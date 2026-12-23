@@ -11,8 +11,8 @@ One criterion is still open: attaching to a program that is already running.
 | 3 | Virtual calls, function pointers, exceptions | ✅ | ✅ |
 | 4 | New functions, globals, templates, libc calls | ✅ | ✅ |
 | 5 | Layout and vtable changes refused before patching | ✅ | ✅ |
-| 6 | 64 functions swapped at once under 8 threads | ✅ 5,000 swaps | ✅ about 1,700 swaps per run, 3 runs per compiler |
-| 7 | Save to live under 1 s | ✅ | ✅ gcc; clang up to 1.35 s on files with heavy headers |
+| 6 | 64 functions swapped at once under 8 threads | ✅ 5,000 swaps | ✅ about 2,500 swaps per run, 9 runs per compiler |
+| 7 | Save to live under 1 s | ✅ | ✅ mostly; 18 of 850 C++ saves took 1.0–1.7 s |
 | 8 | Same on Linux x86-64 | – | ✅ real Intel and AMD hardware |
 | 9 | Attach to a running program | ⏳ not tried | ⏳ not tried |
 
@@ -22,15 +22,26 @@ for 50–100 µs (about 0.7 ms for 64 functions). The rest is the compiler: abou
 `<functional>`, `<thread>` and `<vector>`.
 
 **Real x86-64.** The first runs were emulated by Rosetta on a Mac. The suite
-then passed in CI on real hardware: gcc 15 on an Intel Xeon 6975P-C and clang
-21 on an AMD EPYC 9V74, both with glibc 2.43. Those machines have only 2
-cores, so the 8 threads take turns more than they run at the same moment. A
-machine with more cores would be a harder test of the thread cases.
+now passes in CI on real Intel and AMD machines, with gcc 15, clang 21 and
+glibc 2.43. Those machines have only 2 cores, so the 8 threads take turns more
+than they run at the same moment. A machine with more cores would be a harder
+test of the thread cases.
 
-Save to live there: 14–52 ms for the C file; for the C++ files, 160–680 ms
-with gcc and 270–1,350 ms with clang, while other tests compiled at the same
-time. One function stops the program for 0.1–0.8 ms, 64 functions for about
-7 ms on average.
+Save to live there, while other tests compiled at the same time: 18–190 ms for
+C files; for C++ files typically 0.2 s, at worst 1.3 s with gcc and 1.7 s with
+clang.
+
+**Pausing threads on Linux.** hotcraft stops them from outside with `ptrace`:
+
+| | `ptrace` | signals (fallback) |
+|---|---|---|
+| 64 functions, 8 busy threads | 1.6–2.0 ms on average, 27 ms at worst | 6.1–6.8 ms, 29 ms |
+| 1 function, about 20 threads that wait, start and end | 0.5–0.8 ms, 5 ms | 0.8–1.2 ms, 10 ms |
+| Waiting calls that return early | none | after every patch |
+| A thread that blocks all signals | patched | refused |
+
+`TestWaiting` and `TestWaitingFlips` check this with threads waiting in ten
+kinds of system calls, and that no signal gets lost.
 
 ## What we learned
 
@@ -57,10 +68,20 @@ time. One function stops the program for 0.1–0.8 ms, 64 functions for about
 - **Lambdas:** adding one before another renumbers them, and an existing
   `std::function` then ran the wrong body: it returned -32616578 instead of
   612. Lambdas added, removed, reordered or with other captures are refused.
-- **Linux, threads that block all signals:** the patch hung. Now refused, with
-  the reason.
+- **Linux, threads that block all signals:** the patch hung. They are paused
+  with `ptrace` now, which works.
 - **Linux, late stop signals:** a thread that got its signal after the stop
   was over waited forever. Signals now carry the number of their stop.
+- **Linux, a thread that ends during a stop** froze the program for 1 s when
+  threads were paused with signals. It is noticed within about 1 ms now.
+- **Ctrl-C didn't reach the program:** it inherited hotcraft's own setting to
+  ignore it.
+- **Slow saves:** many editors empty a file before writing it. If the text took
+  over 10 ms to follow, hotcraft compiled the empty file and reported an error
+  or "no function changed". It now waits, and starts over if a file changes
+  during the compile. One CI run failed this way several times. That slow saves
+  caused it is likely, not proven: they do happen there (up to 38 ms), but the
+  old version didn't fail again in 54 more tests.
 
 A related risk was fixed before it showed up: gcc numbers the statics of C
 functions (`n.0`, `n.1`) in an order an edit can change, which could have lost
@@ -68,11 +89,13 @@ their values. They are now identified by the function that uses them.
 
 ## Known limits
 
-- **Linux: blocked calls return early.** Every patch makes a waiting `poll`,
-  `nanosleep` or `epoll_wait` return `EINTR` (5 of 5 patches), because threads
-  are stopped with a signal. macOS has no such effect. The fix is to stop
-  threads from the hotcraft process with `ptrace`, which also covers threads
-  that block signals. Rosetta can't test it; CI can.
+- **Linux: a patch restarts some timeouts.** `epoll_wait`, `semtimedop`,
+  `sigtimedwait` and sockets with a timeout wait their full time again after a
+  patch. `poll`, `select` and `nanosleep` keep the time that was left.
+- **Linux without `ptrace`:** if a debugger holds the program, or a container
+  forbids `ptrace`, hotcraft pauses threads with a signal and says so. Waiting
+  calls then return early, and a thread that blocks all signals makes the
+  patch fail.
 - **Adding a lambda to a function that has one is refused**, even when it
   would be safe. With clang, so are edits that renumber lambdas elsewhere in
   the file. hotgraft's matching by content is the model for improving this.
@@ -87,11 +110,10 @@ their values. They are now identified by the function that uses them.
 
 ## Next
 
-1. Stop threads with `ptrace` on Linux.
-2. `hotcraft attach PID`, through lldb on macOS and `ptrace` on Linux.
-3. Rebuild and restart automatically after a refused change; warn about `-O1`
+1. `hotcraft attach PID`, through lldb on macOS and `ptrace` on Linux.
+2. Rebuild and restart automatically after a refused change; warn about `-O1`
    and above.
-4. Try it on real open-source projects, then build the SDL or raylib demo.
+3. Try it on real open-source projects, then build the SDL or raylib demo.
 
 ## Running the tests
 
