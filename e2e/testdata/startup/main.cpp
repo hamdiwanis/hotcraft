@@ -2,6 +2,7 @@
 // have around the function you edit.
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <iostream>
 #include <map>
 #include <thread>
@@ -20,10 +21,13 @@ std::map<int, std::string> names{{1, "one"}};
 std::string title = "title";
 static std::vector<std::string> list{"a", "b"};
 
+static void bye() {}
+
 // A static with a destructor is registered for exit on first use.
 std::string lookup(int n) {
 	static const std::map<int, std::string> table{{0, "zero"}, {1, "one"}};
-	return table.at(n % 2) + "/" + std::to_string(twice(n % 2));
+	static int registered = std::atexit(bye); // glibc links atexit into the program
+	return table.at(hidden(n) % 2) + "/" + std::to_string(twice(n % 2) + registered);
 }
 
 int main() {

@@ -107,7 +107,13 @@ func (im *Image) readELF() error {
 			continue
 		}
 		v := Sym{Addr: s.Value, Size: s.Size, TLS: t == elf.STT_TLS}
-		if elf.ST_BIND(s.Info) == elf.STB_LOCAL {
+		if vis := elf.ST_VISIBILITY(s.Other); elf.ST_BIND(s.Info) == elf.STB_LOCAL && (vis == elf.STV_HIDDEN || vis == elf.STV_INTERNAL) {
+			// Shared by the program's files, but not with its libraries. The
+			// linker made it local, among the statics of whatever file.
+			if _, ok := im.Globals[s.Name]; !ok {
+				im.Globals[s.Name] = v
+			}
+		} else if elf.ST_BIND(s.Info) == elf.STB_LOCAL {
 			if cur != nil {
 				cur.syms[s.Name] = v
 			}

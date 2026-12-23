@@ -455,15 +455,10 @@ func (l *linker) extern(s *obj.Sym) (uint64, error) {
 
 // dsoHandle returns the address that says which program or library an object
 // belongs to that is destroyed at exit. macOS's linker makes it up: it is the
-// start of the program. On Linux it is a local symbol of a startup file.
+// start of the program. On Linux a startup file has it.
 func (l *linker) dsoHandle() (uint64, error) {
 	if k := l.Globals["__mh_execute_header"]; k != nil {
 		return k.Addr, nil
-	}
-	for _, t := range l.Locals {
-		if k := t["__dso_handle"]; k != nil {
-			return k.Addr, nil
-		}
 	}
 	return 0, errors.New("the program has no __dso_handle")
 }

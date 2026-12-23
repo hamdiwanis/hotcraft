@@ -12,3 +12,4 @@ template <class T> T twice(T x) {
 	return x + x;
 }
 std::string other(int n);
+__attribute__((visibility("hidden"))) int hidden(int n);
