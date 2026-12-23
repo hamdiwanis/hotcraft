@@ -34,7 +34,7 @@ jobs:
           cache: false
       - run: lscpu | grep -E 'Model name|^CPU\(s\)' && $CXX --version | head -1 && ldd --version | head -1
       - run: test -z "$(gofmt -l .)" && go vet ./...
-      - run: go test ./internal/... -count=1 -v
+      - run: go test ./internal/... ./cmd/... -count=1 -v
       - name: edits
         run: go test ./e2e -count=1 -v -timeout 5m -skip 'Threads|Flips|Waiting|Exit|Ended'
         env:

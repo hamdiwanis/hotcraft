@@ -48,3 +48,18 @@ var restartable = map[uint64]bool{
 	syscall.SYS_ACCEPT:          true,
 	syscall.SYS_ACCEPT4:         true,
 }
+
+func where(r *syscall.PtraceRegs) (pc, sp, fp uint64) { return r.Rip, r.Rsp, r.Rbp }
+
+// isCall reports whether the 8 bytes before an address end in a call.
+func isCall(b []byte) bool {
+	if b[3] == 0xe8 {
+		return true // call rel32
+	}
+	for n := 2; n <= 7; n++ { // call through a register or memory
+		if o := b[8-n:]; o[0] == 0xff && o[1]>>3&7 == 2 {
+			return true
+		}
+	}
+	return false
+}

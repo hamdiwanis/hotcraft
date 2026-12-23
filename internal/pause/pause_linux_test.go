@@ -5,7 +5,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
+	"slices"
 	"strconv"
 	"sync/atomic"
 	"syscall"
@@ -64,9 +66,54 @@ func child(name string) {
 			<-done
 		}
 	}()
+	go func() {
+		runtime.LockOSThread()
+		sleeper(c)
+	}()
 	life, _ := strconv.Atoi(os.Getenv("PAUSE_TEST_LIFE"))
 	time.Sleep(time.Duration(life) * time.Millisecond)
 	os.Exit(7)
+}
+
+// sleeper waits in the kernel, below two functions of its own.
+//
+//go:noinline
+func sleeper(c *[counters + 1]atomic.Uint64) {
+	c[counters].Store(uint64(reflect.ValueOf(sleeper).Pointer()))
+	inner()
+}
+
+//go:noinline
+func inner() {
+	for {
+		ts := syscall.Timespec{Sec: 1000}
+		syscall.Syscall(syscall.SYS_NANOSLEEP, uintptr(unsafe.Pointer(&ts)), 0, 0)
+	}
+}
+
+// TestStacks looks for a function that is waiting for one it called.
+func TestStacks(t *testing.T) {
+	cmd, c, p := startChild(t, 60000)
+	defer p.Close()
+	defer Wait(cmd)
+	defer cmd.Process.Kill()
+	for c[counters].Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(20 * time.Millisecond)
+	fn := c[counters].Load()
+	for i := range 50 {
+		at, err := p.Stacks(0)
+		if errors.Is(err, ErrUnavailable) {
+			t.Skip(err)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(at, func(pc uint64) bool { return pc > fn && pc < fn+128 }) {
+			t.Fatalf("look %d: %d addresses, none in sleeper at %#x: %#x", i, len(at), fn, at)
+		}
+	}
 }
 
 func startChild(t *testing.T, life int) (*exec.Cmd, *[counters + 1]atomic.Uint64, Pauser) {

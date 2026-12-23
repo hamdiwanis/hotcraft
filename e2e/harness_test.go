@@ -43,14 +43,15 @@ func TestMain(m *testing.M) {
 }
 
 type app struct {
-	slow time.Duration // how long a save leaves the file empty
-	t    *testing.T
-	dir  string
-	cmd  *exec.Cmd
-	mu   sync.Mutex
-	out  []string // the program's lines
-	log  []string // hotcraft's lines
-	done chan error
+	slow  time.Duration // how long a save leaves the file empty
+	t     *testing.T
+	dir   string
+	cmd   *exec.Cmd
+	mu    sync.Mutex
+	out   []string // the program's lines
+	log   []string // hotcraft's lines
+	notes []string // hotcraft's hints about functions that still run old code
+	done  chan error
 }
 
 // build copies a test program to a temporary folder and compiles it the
@@ -148,7 +149,11 @@ func startProgram(t *testing.T, program string, args ...string) *app {
 		sc := bufio.NewScanner(r)
 		for sc.Scan() {
 			a.mu.Lock()
-			*to = append(*to, sc.Text())
+			if strings.Contains(sc.Text(), "still running its old code") {
+				a.notes = append(a.notes, sc.Text()) // comes later, so it's no answer to a save
+			} else {
+				*to = append(*to, sc.Text())
+			}
 			a.mu.Unlock()
 		}
 	}

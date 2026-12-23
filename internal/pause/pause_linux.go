@@ -37,6 +37,7 @@ type tracer struct {
 	// late are threads that didn't stop in time, or ended while stopped.
 	// They still have to be let go, or collected.
 	late []*thread
+	now  []*thread // stopped at the moment
 }
 
 type thread struct {
@@ -106,7 +107,9 @@ func (t *tracer) do(busy func(pc uint64) bool, f func() error) (time.Duration, e
 		}
 		again := errors.Is(err, errAgain)
 		if err == nil {
+			t.now = threads
 			err = f()
+			t.now = nil
 		}
 		t.resume(threads)
 		if !again {

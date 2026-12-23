@@ -12,6 +12,9 @@ link, no `update()` call, no splitting your program into a DLL.
 hotcraft run -p build -- ./build/app
 ```
 
+For a program that uses the whole terminal, `-log FILE` sends hotcraft's
+messages to a file.
+
 `-p` is the folder with `compile_commands.json`. The program must be a debug
 build (`-O0`), and nothing else about it changes.
 

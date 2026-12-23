@@ -21,7 +21,7 @@
 #define PAGE_MAX_SIZE 65536
 #define POOL_SIZE (32u << 20) // half code, half data
 
-enum { OP_DLSYM = 2, OP_WRITE = 3, OP_EHREG = 4, OP_COMMIT = 5, OP_READ = 6, OP_PREPARE = 7, OP_APPLY = 8, OP_THREAD = 9 };
+enum { OP_DLSYM = 2, OP_WRITE = 3, OP_EHREG = 4, OP_COMMIT = 5, OP_READ = 6, OP_PREPARE = 7, OP_APPLY = 8, OP_THREAD = 9, OP_STACKS = 10 };
 
 struct hello {
 	uint64_t slide, exe, pool, pool_size, page, pid;
@@ -198,6 +198,42 @@ static int stop_threads(const struct redirect *r, size_t n) {
 	} while (found); // again, for threads started meanwhile
 	mach_port_deallocate(self, me);
 	return bad;
+}
+
+// stacks lists where every thread is: its program counter and the return
+// addresses on its stack. All code on macOS keeps frame pointers.
+static uint64_t frames[65536];
+
+static size_t stacks(void) {
+	size_t n = 0, max = sizeof frames / sizeof *frames;
+	task_t self = mach_task_self();
+	(void)stop_threads(0, 0); // if one can't be stopped, the others still count
+	for (size_t i = 0; i < nstopped; i++) {
+#if defined(__aarch64__)
+		arm_thread_state64_t st;
+		mach_msg_type_number_t c = ARM_THREAD_STATE64_COUNT;
+		if (thread_get_state(stopped[i], ARM_THREAD_STATE64, (thread_state_t)&st, &c) || n + 2 > max) continue;
+		frames[n++] = arm_thread_state64_get_pc(st);
+		frames[n++] = arm_thread_state64_get_lr(st);
+		uint64_t fp = arm_thread_state64_get_fp(st);
+#else
+		x86_thread_state64_t st;
+		mach_msg_type_number_t c = x86_THREAD_STATE64_COUNT;
+		if (thread_get_state(stopped[i], x86_THREAD_STATE64, (thread_state_t)&st, &c) || n + 1 > max) continue;
+		frames[n++] = st.__rip;
+		uint64_t fp = st.__rbp;
+#endif
+		for (int depth = 0; depth < 512 && n < max && fp; depth++) {
+			uint64_t pair[2];
+			mach_vm_size_t got = 0; // a bad pointer is an error here, not a crash
+			if (mach_vm_read_overwrite(self, fp, sizeof pair, (mach_vm_address_t)pair, &got) || got != sizeof pair) break;
+			frames[n++] = pair[1] & 0x7fffffffffff; // without a pointer signature
+			if (pair[0] <= fp) break;
+			fp = pair[0];
+		}
+	}
+	resume_threads();
+	return n;
 }
 
 static void sync_cores(void) {}
@@ -569,6 +605,12 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 #endif
 		return reply(fd, 0, &id, 8);
 	}
+	case OP_STACKS: // on Linux, hotcraft looks from outside
+#ifdef __APPLE__
+		return reply(fd, 0, frames, (uint32_t)(stacks() * sizeof *frames));
+#else
+		return reply(fd, 0, 0, 0);
+#endif
 	case OP_READ:
 		return reply(fd, 0, (void *)a, (uint32_t)b);
 	}

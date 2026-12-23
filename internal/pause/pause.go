@@ -17,5 +17,8 @@ type Pauser interface {
 	// thread stopped where busy says it must not be. It returns how long the
 	// process stood still.
 	Do(busy func(pc uint64) bool, f func() error) (time.Duration, error)
+	// Stacks returns where the threads are: program counters and return
+	// addresses in the program itself or in the memory that holds pool.
+	Stacks(pool uint64) ([]uint64, error)
 	Close()
 }

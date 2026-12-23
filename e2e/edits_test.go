@@ -3,6 +3,7 @@ package e2e
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -186,5 +187,56 @@ func TestSlowSave(t *testing.T) {
 		if strings.Contains(l, "✗") || strings.Contains(l, "no function changed") {
 			t.Errorf("hotcraft said %q", l)
 		}
+	}
+}
+
+// TestStartup edits functions in a program with much startup code. Found with
+// btop, where nearly every edit was refused.
+func TestStartup(t *testing.T) {
+	t.Parallel()
+	a := startProgram(t, "startup")
+	// One more string in the file renumbers the startup functions after it.
+	a.patched(a.edit("main.cpp", `return "up"; }`, `return "UP"; }`), "word()")
+	a.want(a.next(), "word", "UP", "dir", "down", "n", "12")
+	// A function with a static that is destroyed at exit. twice<int> differs
+	// between the files, but nobody edited it.
+	said := a.edit("main.cpp", `+ "/" +`, `+ ":" +`)
+	a.patched(said, "lookup", "*")
+	if strings.Contains(said, "twice") {
+		t.Errorf("patched a function nobody edited: %s", said)
+	}
+	a.want(a.next(), "lookup", "one:2", "other", "21.000000")
+	// A new variable moves its neighbours. Their values didn't change.
+	said = a.edit("main.cpp", "std::string lookup(int n) {\n", "std::string lookup(int n) {\n\tstatic bool called = true;\n\tstatic int calls;\n\tcalls += called;\n")
+	a.patched(said, "lookup", "*")
+	if strings.Contains(said, "kept") {
+		t.Errorf("no initial value changed: %s", said)
+	}
+	// Startup code that really changed still needs a restart.
+	if said = a.edit("main.cpp", `std::string title = "title";`, `std::string title = "a longer title";`); !strings.Contains(said, "startup") {
+		t.Errorf("a changed initial value was not refused: %s", said)
+	}
+}
+
+// TestRunning edits a loop that never ends. A new version can't take over in
+// the middle, so hotcraft has to say that the edit has no effect yet.
+func TestRunning(t *testing.T) {
+	t.Parallel()
+	a := startProgram(t, "startup")
+	a.patched(a.edit("main.cpp", `return "up"; }`, `return "UP"; }`), "word()")
+	time.Sleep(1500 * time.Millisecond)
+	if n := a.snapshot(&a.notes); len(n) > 0 {
+		t.Errorf("word() is called all the time, but: %s", n)
+	}
+	a.patched(a.edit("main.cpp", `"tick=%d word`, `"tock=%d word`), "main")
+	if runtime.GOOS == "linux" && a.signals() {
+		return // looking at the threads' stacks needs ptrace
+	}
+	a.poll("the hint about main", func() bool { return len(a.snapshot(&a.notes)) > 0 })
+	if n := a.snapshot(&a.notes)[0]; !strings.Contains(n, "code: main.") {
+		t.Errorf("hotcraft said %q", n)
+	}
+	if st := a.next(); st["tick"] == "" {
+		t.Errorf("the old loop is gone: %v", st)
 	}
 }

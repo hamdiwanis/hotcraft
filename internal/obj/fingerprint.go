@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"slices"
 )
 
 // Fingerprint identifies what an atom does. Two atoms with equal
@@ -22,8 +23,16 @@ func (f *File) Fingerprint(a *Atom) string {
 	}
 	f.fps[a] = "cycle:" + a.Name() // while it is being computed
 	h := sha256.New()
-	fmt.Fprintf(h, "%d %d ", a.Kind, a.Size)
-	h.Write(a.Data)
+	switch a.Kind {
+	case Data, BSS, TLS:
+		// A Mach-O variable reaches to the next one, padding included, and so
+		// depends on its neighbours. A new size is a new type: layout sees it.
+		fmt.Fprintf(h, "%d ", a.Kind)
+		h.Write(bytes.TrimRight(a.Data, "\x00"))
+	default:
+		fmt.Fprintf(h, "%d %d ", a.Kind, a.Size)
+		h.Write(a.Data)
+	}
 	for _, r := range a.Relocs {
 		fmt.Fprintf(h, "\n%d %d ", r.Off, r.Kind)
 		f.target(h, a, r, r.Sym)
@@ -48,19 +57,17 @@ func (f *File) target(w io.Writer, from *Atom, r Reloc, s *Sym) {
 	switch {
 	case t == from:
 		fmt.Fprintf(w, "self %d", off)
+	case IsStartup(name):
+		// Their names are numbered, and any new string shifts the numbers.
+		fmt.Fprintf(w, "startup %d %s", off, f.Fingerprint(t))
 	case name != "" && (t.Kind != ROData || IsVTable(name) || IsTypeInfo(name)):
 		fmt.Fprintf(w, "name %s %d", name, off)
 	case name != "":
 		fmt.Fprintf(w, "const %s %d %s", name, off, f.Fingerprint(t))
 	case t.Kind == ROData && len(t.Relocs) == 0 && len(t.Data) > 0 && r.Kind != Abs64 && t.shared():
 		// ELF keeps all strings of a file in one section. Hash what the
-		// reference points at. An x86 addend is relative to the end of the
-		// instruction, 4 bytes on.
-		at := off
-		if r.Kind == PCRel32 {
-			at += 4
-		}
-		w.Write(t.piece(at))
+		// reference points at.
+		w.Write(f.piece(t, constant(r, s)))
 	default:
 		fmt.Fprintf(w, "private %d %s", off, f.Fingerprint(t))
 	}
@@ -72,23 +79,45 @@ func (a *Atom) shared() bool {
 		bytes.HasPrefix([]byte(a.Section), []byte(".rodata.cst"))
 }
 
-// piece returns the constant at off: the string up to its NUL, and never
-// less than 16 bytes, since it may be a number that starts with a zero byte.
-// Taking a neighbour's bytes too can only make a function look changed.
-func (a *Atom) piece(off int64) []byte {
+// piece returns the constant at off: up to its NUL if it's a string, and up to
+// the next constant that something refers to. Zeros at the end may be padding,
+// which depends on what follows, so they don't count.
+func (f *File) piece(a *Atom, off int64) []byte {
 	if off < 0 || off >= int64(len(a.Data)) {
 		return []byte(fmt.Sprint("outside ", off))
 	}
-	b := a.Data[off:]
-	n := bytes.IndexByte(b, 0) + 1
-	if n == 0 {
-		n = len(b)
+	if f.starts == nil {
+		f.starts = map[*Atom][]int64{}
+		for _, b := range f.Atoms {
+			for _, r := range b.Relocs {
+				if t := r.Sym.Atom; t != nil && t.shared() {
+					f.starts[t] = append(f.starts[t], constant(r, r.Sym))
+				}
+			}
+		}
+		for _, s := range f.starts {
+			slices.Sort(s)
+		}
 	}
-	least := 16
-	if a.EntSize > 1 {
-		least = int(a.EntSize)
-	} else if bytes.HasPrefix([]byte(a.Section), []byte(".rodata.str")) {
-		least = 0
+	s := f.starts[a]
+	next := int64(len(a.Data))
+	if i, _ := slices.BinarySearch(s, off+1); i < len(s) {
+		next = min(next, s[i])
 	}
-	return b[:min(len(b), max(n, least))]
+	end := int64(bytes.IndexByte(a.Data[off:], 0)) + 1 + off
+	if end <= off {
+		end = next
+	}
+	b := a.Data[off:max(end, next)]
+	return bytes.TrimRight(b, "\x00")
+}
+
+// constant returns where in its section a reference points. An x86 addend is
+// relative to the end of the instruction, 4 bytes on.
+func constant(r Reloc, s *Sym) int64 {
+	at := int64(s.Off) + r.Add
+	if r.Kind == PCRel32 {
+		at += 4
+	}
+	return at
 }

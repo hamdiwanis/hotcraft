@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -40,7 +41,18 @@ type Session struct {
 	prog  *link.Program
 	tmp   string
 	sock  net.Listener
+
+	replaced map[uint64]*replaced // by the address of the program's own copy
 }
+
+// replaced is a function with old copies. A thread may still be in one.
+type replaced struct {
+	name string
+	old  []span
+	live span
+}
+
+type span struct{ from, to uint64 }
 
 // Result says what a save did.
 type Result struct {
@@ -53,6 +65,7 @@ type Result struct {
 	Stopped time.Duration // how long the program stood still
 	Jumps   [][2]uint64   // old function and new code
 	Signals string        // why threads were paused with signals, if they were
+	funcs   []uint64
 }
 
 // CompileError is a save that doesn't compile. The program keeps running.
@@ -132,6 +145,32 @@ func (s *Session) Wait() error { return pause.Wait(s.Cmd) }
 // program stood still.
 func (s *Session) Redirect(pairs [][2]uint64) (time.Duration, error) {
 	return s.Conn.Redirect(pairs, s.prog.JumpSize, s.pauser, &s.fallback)
+}
+
+// Running returns which of the functions a save replaced still run their old
+// code somewhere. A call that began before the save goes on with it. Asked
+// some time later, these are loops that don't end.
+func (s *Session) Running(r *Result) []string {
+	var at []uint64
+	var err error
+	switch {
+	case runtime.GOOS == "darwin":
+		at, err = s.Conn.Stacks()
+	case s.pauser != nil && s.fallback == "":
+		at, err = s.pauser.Stacks(s.Conn.Pool)
+	}
+	if err != nil {
+		return nil // it only costs a hint
+	}
+	var out []string
+	for _, f := range r.funcs {
+		if f := s.replaced[f]; slices.ContainsFunc(at, func(pc uint64) bool {
+			return slices.ContainsFunc(f.old, func(o span) bool { return pc > o.from && pc <= o.to })
+		}) {
+			out = append(out, f.name)
+		}
+	}
+	return demangle(out)
 }
 
 func (s *Session) Close() {
@@ -317,13 +356,18 @@ func (s *Session) Patch(files map[string]bool, current func() bool) (*Result, er
 				}
 				r = "the captures of a lambda changed: " + v
 			}
-			if len(reasons) == 0 || reasons[len(reasons)-1] != r {
-				reasons = append(reasons, r)
-			}
+			reasons = append(reasons, r)
 		}
 		changes = append(changes, link.Change{Source: u.Source, New: objs[i].file})
 	}
 	if len(reasons) > 0 {
+		// A changed type also changes the variables and lambdas that hold it.
+		slices.Sort(reasons)
+		reasons = slices.Compact(reasons)
+		isLayout := func(r string) bool { return strings.HasPrefix(r, "the layout of ") }
+		if slices.ContainsFunc(reasons, isLayout) {
+			reasons = slices.DeleteFunc(reasons, func(r string) bool { return !isLayout(r) })
+		}
 		return nil, &link.Restart{Reasons: demangle(reasons)}
 	}
 	p, err := s.prog.Link(changes)
@@ -359,6 +403,19 @@ func (s *Session) Patch(files map[string]bool, current func() bool) (*Result, er
 			return nil, err
 		}
 		res.Signals = s.fallback
+		if s.replaced == nil {
+			s.replaced = map[uint64]*replaced{}
+		}
+		for _, r := range p.Redirects {
+			f := s.replaced[r.At]
+			if f == nil {
+				f = &replaced{name: r.Name, live: span{r.At + s.prog.JumpSize, r.At + r.Size}}
+				s.replaced[r.At] = f
+			}
+			f.old = append(f.old, f.live)
+			f.live = span{r.To, r.To + r.ToSize}
+			res.funcs = append(res.funcs, r.At)
+		}
 	}
 	p.Commit()
 	for i, u := range units {

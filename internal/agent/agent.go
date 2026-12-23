@@ -152,6 +152,20 @@ func (a *Conn) Thread() (int, error) {
 	return int(le.Uint64(b)), nil
 }
 
+// Stacks returns where the program's threads are: program counters and
+// return addresses (macOS).
+func (a *Conn) Stacks() ([]uint64, error) {
+	b, err := a.request(10, nil)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]uint64, len(b)/8)
+	for i := range out {
+		out[i] = le.Uint64(b[i*8:])
+	}
+	return out, nil
+}
+
 // Redirect makes each function at pair[0] jump to pair[1], all at once. It
 // returns how long the program was stopped. If p is nil or isn't allowed to
 // stop the program's threads, the agent stops them; then *fallback says why.

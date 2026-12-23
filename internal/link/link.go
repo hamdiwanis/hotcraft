@@ -5,7 +5,9 @@ package link
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -46,6 +48,8 @@ func (r *Restart) Error() string { return "needs a restart: " + strings.Join(r.R
 
 type Redirect struct {
 	At, To uint64
+	Size   uint64 // of the code at At, or 0
+	ToSize uint64
 	Name   string
 }
 
@@ -147,20 +151,20 @@ func (p *Program) Link(changes []Change) (*Patch, error) {
 	for _, c := range changes {
 		if old := p.Objects[c.Source]; old != nil {
 			l.checkLambdas(old, c.New)
+			if !slices.Equal(startup(old), startup(c.New)) {
+				l.reason("code that runs at startup changed (a global's constructor or initial value)")
+			}
 		}
 		for _, a := range c.New.Atoms {
 			if a.Name() == "" {
 				continue
 			}
-			fp := c.New.Fingerprint(a)
-			k := p.find(c.Source, a)
 			if a.Kind == obj.Text && obj.IsStartup(a.Name()) {
-				if old := l.oldFP(c.Source, a.Name()); old != fp {
-					l.reason("code that runs at startup changed (a global's constructor or initial value)")
-				}
 				continue
 			}
-			if k == nil || k.FP == fp || seen[k] {
+			fp := c.New.Fingerprint(a)
+			k := p.find(c.Source, a)
+			if k == nil || k.FP == fp || seen[k] || l.same(c.Source, a, fp) {
 				continue
 			}
 			switch {
@@ -234,7 +238,7 @@ func (p *Program) Link(changes []Change) (*Patch, error) {
 		return nil, &Restart{[]string{"the memory for patched code is full"}}
 	}
 	for _, c := range funcs {
-		l.patch.Redirects = append(l.patch.Redirects, Redirect{At: c.k.Addr, To: c.pl.addr, Name: c.pl.atom.Name()})
+		l.patch.Redirects = append(l.patch.Redirects, Redirect{At: c.k.Addr, To: c.pl.addr, Size: c.k.Size, ToSize: c.pl.atom.Size, Name: c.pl.atom.Name()})
 	}
 	for _, pl := range l.order {
 		l.publish(pl)
@@ -313,6 +317,36 @@ func (l *linker) publish(pl *place) {
 			l.table(pl.source, n.Global)[n.Name] = &Known{Addr: pl.addr, Size: a.Size, FP: fp}
 		}
 	})
+}
+
+// same reports whether a function or variable that differs from the program's
+// copy didn't change in this file. An inline function has a copy in each file
+// that uses it. The program has one of them, and compilers may emit slightly
+// different code for the others.
+func (l *linker) same(source string, a *obj.Atom, fp string) bool {
+	if old := l.oldFP(source, a.Name()); old != "" {
+		return old == fp
+	}
+	// New in this file. If another file has it too, it's the same function.
+	for src, f := range l.objects {
+		if d := f.Defs[a.Name()]; src != source && d != nil && d.Global && d.Atom != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// startup returns what a file does at startup, in any order: the order is in
+// the function that calls the others.
+func startup(f *obj.File) []string {
+	var out []string
+	for _, a := range f.Atoms {
+		if a.Kind == obj.Text && obj.IsStartup(a.Name()) {
+			out = append(out, f.Fingerprint(a))
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 func (l *linker) oldFP(source, name string) string {
@@ -395,6 +429,9 @@ func (l *linker) extern(s *obj.Sym) (uint64, error) {
 	if k := l.Globals[s.Name]; k != nil {
 		return k.Addr, nil
 	}
+	if strings.TrimLeft(s.Name, "_") == "dso_handle" {
+		return l.dsoHandle()
+	}
 	// Defined in a file of the program, but not in the program: it's new, or
 	// the linker had dropped it.
 	for src, f := range l.objects {
@@ -414,6 +451,21 @@ func (l *linker) extern(s *obj.Sym) (uint64, error) {
 	}
 	l.externs[s.Name] = v
 	return v, nil
+}
+
+// dsoHandle returns the address that says which program or library an object
+// belongs to that is destroyed at exit. macOS's linker makes it up: it is the
+// start of the program. On Linux it is a local symbol of a startup file.
+func (l *linker) dsoHandle() (uint64, error) {
+	if k := l.Globals["__mh_execute_header"]; k != nil {
+		return k.Addr, nil
+	}
+	for _, t := range l.Locals {
+		if k := t["__dso_handle"]; k != nil {
+			return k.Addr, nil
+		}
+	}
+	return 0, errors.New("the program has no __dso_handle")
 }
 
 func (l *linker) apply(pl *place, r obj.Reloc, base uint64, unwind bool) error {

@@ -93,7 +93,8 @@ type File struct {
 	Frames map[*Atom][]*Frame
 	Notes  []string // things the reader could not represent
 
-	fps map[*Atom]string
+	starts map[*Atom][]int64 // where constants begin in shared sections
+	fps    map[*Atom]string
 }
 
 // Name returns the atom's name: that of its first symbol, or "".
