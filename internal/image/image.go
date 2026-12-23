@@ -1,0 +1,181 @@
+// Package image reads the symbols of the program being edited, including
+// the ones it doesn't export: statics, by the source file they belong to.
+package image
+
+import (
+	"debug/elf"
+	"debug/macho"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+)
+
+type Sym struct {
+	Addr uint64 // as linked; add the slide for the address in the process
+	Size uint64
+	TLS  bool
+}
+
+type Image struct {
+	Path    string
+	Globals map[string]Sym
+	units   []unit
+	// TPOff turns the address of a thread-local into its offset from the
+	// thread pointer (Linux).
+	TPOff int64
+}
+
+type unit struct {
+	path string // full path on macOS, base name on Linux
+	syms map[string]Sym
+}
+
+func Open(path string) (*Image, error) {
+	im := &Image{Path: path, Globals: map[string]Sym{}}
+	magic := make([]byte, 4)
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	_, err = f.Read(magic)
+	f.Close()
+	if err != nil {
+		return nil, err
+	}
+	if string(magic) == "\x7fELF" {
+		err = im.readELF()
+	} else {
+		err = im.readMachO()
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return im, nil
+}
+
+// Locals returns the unexported symbols of a source file. It fails if two
+// source files can't be told apart.
+func (im *Image) Locals(src string) (map[string]Sym, error) {
+	var hit []unit
+	for _, u := range im.units {
+		if u.path == src {
+			hit = append(hit, u)
+		}
+	}
+	if len(hit) == 0 {
+		for _, u := range im.units {
+			if filepath.Base(u.path) == filepath.Base(src) {
+				hit = append(hit, u)
+			}
+		}
+	}
+	switch len(hit) {
+	case 0:
+		return nil, nil // the linker kept nothing local of it
+	case 1:
+		return hit[0].syms, nil
+	}
+	return nil, fmt.Errorf("the program has %d source files called %s, and its symbol table doesn't tell them apart", len(hit), filepath.Base(src))
+}
+
+func (im *Image) readELF() error {
+	e, err := elf.Open(im.Path)
+	if err != nil {
+		return err
+	}
+	defer e.Close()
+	syms, err := e.Symbols()
+	if err != nil {
+		return fmt.Errorf("no symbol table (is the program stripped?): %w", err)
+	}
+	for _, p := range e.Progs {
+		if p.Type == elf.PT_TLS {
+			// x86-64 puts the program's block right below the thread pointer.
+			im.TPOff = -int64((p.Memsz + p.Align - 1) / p.Align * p.Align)
+		}
+	}
+	var cur *unit
+	for _, s := range syms {
+		t := elf.ST_TYPE(s.Info)
+		if t == elf.STT_FILE {
+			im.units = append(im.units, unit{path: filepath.Base(s.Name), syms: map[string]Sym{}})
+			cur = &im.units[len(im.units)-1]
+			continue
+		}
+		if s.Section == elf.SHN_UNDEF || s.Section >= elf.SHN_LORESERVE || t == elf.STT_SECTION || s.Name == "" {
+			continue
+		}
+		v := Sym{Addr: s.Value, Size: s.Size, TLS: t == elf.STT_TLS}
+		if elf.ST_BIND(s.Info) == elf.STB_LOCAL {
+			if cur != nil {
+				cur.syms[s.Name] = v
+			}
+		} else {
+			im.Globals[s.Name] = v
+		}
+	}
+	return nil
+}
+
+// Debugger symbol types: they group a Mach-O file's symbols by source file.
+const (
+	nFUN   = 0x24
+	nSTSYM = 0x26
+	nLCSYM = 0x28
+	nSO    = 0x64
+)
+
+func (im *Image) readMachO() error {
+	m, err := macho.Open(im.Path)
+	if err != nil {
+		return err
+	}
+	defer m.Close()
+	if m.Symtab == nil {
+		return fmt.Errorf("no symbol table (is the program stripped?)")
+	}
+	// Mach-O symbols have no size: each one reaches to the next.
+	var addrs []uint64
+	for _, s := range m.Symtab.Syms {
+		if s.Type&0xe0 == 0 && s.Type&0x0e == 0x0e {
+			addrs = append(addrs, s.Value)
+		}
+	}
+	for _, s := range m.Sections {
+		addrs = append(addrs, s.Addr+s.Size)
+	}
+	sort.Slice(addrs, func(i, j int) bool { return addrs[i] < addrs[j] })
+	size := func(a uint64) uint64 {
+		i := sort.Search(len(addrs), func(i int) bool { return addrs[i] > a })
+		if i == len(addrs) {
+			return 0
+		}
+		return addrs[i] - a
+	}
+	var cur *unit
+	dir := ""
+	for _, s := range m.Symtab.Syms {
+		switch {
+		case s.Type == nSO && s.Name == "":
+			cur, dir = nil, ""
+		case s.Type == nSO && s.Name[len(s.Name)-1] == '/':
+			dir = s.Name
+		case s.Type == nSO:
+			p := s.Name
+			if !filepath.IsAbs(p) {
+				p = dir + p
+			}
+			im.units = append(im.units, unit{path: filepath.Clean(p), syms: map[string]Sym{}})
+			cur = &im.units[len(im.units)-1]
+		case cur != nil && s.Name != "" && (s.Type == nFUN || s.Type == nSTSYM || s.Type == nLCSYM):
+			cur.syms[s.Name] = Sym{Addr: s.Value, Size: size(s.Value)}
+		case s.Type&0xe0 == 0 && s.Type&0x0e == 0x0e:
+			v := Sym{Addr: s.Value, Size: size(s.Value)}
+			if s.Type&1 != 0 || s.Type&0x10 != 0 { // external, or hidden
+				im.Globals[s.Name] = v
+			}
+		}
+	}
+	return nil
+}

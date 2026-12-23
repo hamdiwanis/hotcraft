@@ -1,0 +1,41 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Real x86-64: a core may run code another core is changing, which
+  # emulation doesn't reproduce.
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [gcc, clang]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CC: ${{ matrix.cc }}
+      CXX: ${{ matrix.cc == 'gcc' && 'g++' || 'clang++' }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.27.x"
+          cache: false
+      - run: lscpu | grep -E 'Model name|^CPU\(s\)' && $CXX --version | head -1 && ldd --version | head -1
+      - run: test -z "$(gofmt -l .)" && go vet ./...
+      - name: edits
+        run: go test ./e2e -count=1 -v -timeout 5m -skip 'Threads|Flips'
+      - name: threads
+        if: always()
+        run: go test ./e2e -count=3 -v -timeout 8m -run 'Threads|Flips'

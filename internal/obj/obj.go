@@ -1,0 +1,200 @@
+// Package obj reads object files into one model for Mach-O and ELF: atoms
+// (a function or a variable each), the symbols that name them, and the
+// relocations between them.
+package obj
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+type Kind uint8
+
+const (
+	Text   Kind = iota
+	ROData      // constants, vtables, type info
+	Data
+	BSS
+	TLS  // thread-local variables, or their descriptors on macOS
+	Init // pointers to functions that run at startup
+)
+
+// An Atom is a piece of an object file that is linked as a whole.
+type Atom struct {
+	Section string
+	Kind    Kind
+	Align   uint64
+	Data    []byte // nil for BSS
+	Size    uint64
+	Relocs  []Reloc
+	Names   []*Sym // named symbols at offset 0
+	EntSize uint64 // of a mergeable constant section
+	Index   int
+}
+
+// A Sym is a named place. Atom is nil if another object defines it. A
+// reference to an unnamed place has an empty Name.
+type Sym struct {
+	Name   string
+	Raw    string // the name in the file, if Name is a stable one made from it
+	Atom   *Atom
+	Off    uint64
+	Global bool
+	Weak   bool
+}
+
+type RelocKind uint8
+
+const (
+	Abs64        RelocKind = iota
+	PCRel32                // S + A - P
+	PCRel64                // S + A - P
+	Call32                 // S + A - P, may go through a stub
+	Call26                 // arm64 B/BL, may go through a stub
+	Page21                 // arm64 ADRP
+	PageOff12              // arm64 ADD or LDR/STR offset
+	GOTPage21              // ADRP of a pointer to S
+	GOTPageOff12           // LDR offset of a pointer to S
+	GOTPCRel32             // PC-relative address of a pointer to S
+	TPOffGOT32             // PC-relative address of S's offset from the thread pointer
+	Diff32                 // S + A - Sub
+	Diff64                 // S + A - Sub
+)
+
+type Reloc struct {
+	Off  uint64
+	Kind RelocKind
+	Sym  *Sym
+	Sub  *Sym
+	Add  int64
+}
+
+// A Frame is the unwind information of one function: a DWARF FDE, and the
+// CIE it refers to. The word at offset 4 of FDE is left for the linker.
+type Frame struct {
+	Func *Atom
+	CIE  *Record
+	FDE  *Record
+}
+
+type Record struct {
+	Data   []byte
+	Relocs []Reloc
+}
+
+type File struct {
+	Path   string
+	Atoms  []*Atom
+	Defs   map[string]*Sym // named definitions
+	Frames map[*Atom][]*Frame
+	Notes  []string // things the reader could not represent
+
+	fps map[*Atom]string
+}
+
+// Name returns the atom's name: that of its first symbol, or "".
+func (a *Atom) Name() string {
+	if len(a.Names) == 0 {
+		return ""
+	}
+	return a.Names[0].Name
+}
+
+func Open(path string) (*File, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	f := &File{Path: path, Defs: map[string]*Sym{}, Frames: map[*Atom][]*Frame{}}
+	switch {
+	case bytes.HasPrefix(b, []byte("\x7fELF")):
+		err = f.readELF(b)
+	case bytes.HasPrefix(b, []byte("\xcf\xfa\xed\xfe")):
+		err = f.readMachO(b)
+	default:
+		err = fmt.Errorf("not an ELF or Mach-O object (is -flto on?)")
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	for i, a := range f.Atoms {
+		a.Index = i
+	}
+	f.nameStatics()
+	return f, nil
+}
+
+var numbered = regexp.MustCompile(`^(.+)\.\d+$`)
+
+// nameStatics gives the statics inside C functions names that don't depend
+// on the rest of the file. gcc calls them n.0, n.1 and so on, in an order
+// that any edit can change; here they become n@function.
+func (f *File) nameStatics() {
+	users := map[*Atom][]*Atom{}
+	for _, a := range f.Atoms {
+		if a.Kind != Text {
+			continue
+		}
+		for _, r := range a.Relocs {
+			if t := r.Sym.Atom; t != nil && t.Kind != Text && !slices.Contains(users[t], a) {
+				users[t] = append(users[t], a)
+			}
+		}
+	}
+	seen := map[string]int{}
+	for _, a := range f.Atoms {
+		if len(users[a]) != 1 {
+			continue
+		}
+		for _, n := range a.Names {
+			m := numbered.FindStringSubmatch(n.Name)
+			if n.Global || m == nil {
+				continue
+			}
+			name := m[1] + "@" + users[a][0].Name()
+			if seen[name]++; seen[name] > 1 { // two of the same name, in different blocks
+				name += fmt.Sprint("#", seen[name])
+			}
+			delete(f.Defs, n.Name)
+			n.Raw, n.Name = n.Name, name
+			f.Defs[name] = n
+		}
+	}
+}
+
+// Lambda splits the symbol of a lambda's body into the function it is in and
+// its number there.
+func Lambda(name string) (function, id string, ok bool) {
+	m := lambda.FindStringSubmatch(name)
+	if m == nil {
+		return "", "", false
+	}
+	return m[1], m[2], true
+}
+
+// clang: _ZZ4mainENK3$_0clEi. gcc, and clang in inline functions: _ZZ4mainENKUliE_clEi.
+var lambda = regexp.MustCompile(`^(_+Z.*?E)NK?(\d+\$_\d+|Ul.*E\d*_)cl`)
+
+// IsVTable and IsTypeInfo recognize the Itanium C++ ABI's special data, with
+// or without macOS's leading underscore.
+func IsVTable(name string) bool {
+	n := "_" + strings.TrimLeft(name, "_")
+	return strings.HasPrefix(n, "_ZTV") || strings.HasPrefix(n, "_ZTT") || strings.HasPrefix(n, "_ZTC")
+}
+
+func IsTypeInfo(name string) bool {
+	n := "_" + strings.TrimLeft(name, "_")
+	return strings.HasPrefix(n, "_ZTI") || strings.HasPrefix(n, "_ZTS")
+}
+
+// IsStartup reports whether a function only runs at startup, to construct
+// globals.
+func IsStartup(name string) bool {
+	n := strings.TrimLeft(name, "_")
+	return strings.HasPrefix(n, "GLOBAL__") || strings.HasPrefix(n, "cxx_global_var_init") ||
+		strings.HasPrefix(n, "cxx_global_array_dtor") || strings.Contains(n, "__static_initialization_and_destruction_")
+}

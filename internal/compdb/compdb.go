@@ -1,0 +1,159 @@
+// Package compdb reads compile_commands.json and turns the command for a
+// source file into one that compiles it for hotcraft.
+package compdb
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+)
+
+type Entry struct {
+	Dir    string
+	Source string // absolute
+	Args   []string
+}
+
+func Load(dir string) ([]Entry, error) {
+	path := dir
+	if filepath.Ext(path) != ".json" {
+		path = filepath.Join(dir, "compile_commands.json")
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var raw []struct {
+		Directory string
+		File      string
+		Command   string
+		Arguments []string
+	}
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	var out []Entry
+	for _, r := range raw {
+		e := Entry{Dir: r.Directory, Source: r.File, Args: r.Arguments}
+		if len(e.Args) == 0 {
+			if e.Args, err = split(r.Command); err != nil {
+				return nil, fmt.Errorf("%s: %s: %w", path, r.File, err)
+			}
+		}
+		if len(e.Args) == 0 {
+			return nil, fmt.Errorf("%s: no command for %s", path, r.File)
+		}
+		if !filepath.IsAbs(e.Source) {
+			e.Source = filepath.Join(e.Dir, e.Source)
+		}
+		e.Source = filepath.Clean(e.Source)
+		switch filepath.Ext(e.Source) {
+		case ".s", ".S", ".asm", ".m", ".mm":
+			continue
+		}
+		out = append(out, e)
+	}
+	return out, nil
+}
+
+// Command returns the command that compiles the entry's file to out and
+// writes its header list to deps.
+func (e *Entry) Command(out, deps string) []string {
+	var args []string
+	for i := 0; i < len(e.Args); i++ {
+		a := e.Args[i]
+		switch a {
+		case "-o", "-MF", "-MT", "-MQ", "-MJ", "--serialize-diagnostics":
+			i++
+			continue
+		case "-c", "-MD", "-MMD", "-MP", "-M", "-MM", "-MG":
+			continue
+		}
+		if i > 0 && !strings.HasPrefix(a, "-") && e.isSource(a) {
+			continue
+		}
+		args = append(args, a)
+	}
+	args = append(args, "-g", "-fno-inline", "-fno-jump-tables", "-ffunction-sections", "-fdata-sections", "-fno-lto")
+	if runtime.GOOS == "linux" {
+		// Everything outside the file is reached through a pointer, so it
+		// may be anywhere; the program's thread-locals through their offset.
+		args = append(args, "-fPIC", "-ftls-model=initial-exec")
+	}
+	return append(args, "-MMD", "-MF", deps, "-c", e.Source, "-o", out)
+}
+
+func (e *Entry) isSource(a string) bool {
+	if !filepath.IsAbs(a) {
+		a = filepath.Join(e.Dir, a)
+	}
+	return filepath.Clean(a) == e.Source
+}
+
+// Deps reads a header list written by -MMD.
+func Deps(path, dir string) []string {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	s := string(b)
+	if i := strings.Index(s, ": "); i >= 0 {
+		s = s[i+2:]
+	}
+	s = strings.ReplaceAll(s, "\\\n", " ")
+	s = strings.ReplaceAll(s, "\\ ", "\x00")
+	var out []string
+	for _, f := range strings.Fields(s) {
+		f = strings.ReplaceAll(f, "\x00", " ")
+		if !filepath.IsAbs(f) {
+			f = filepath.Join(dir, f)
+		}
+		out = append(out, filepath.Clean(f))
+	}
+	return out
+}
+
+// split breaks a command line into words the way a POSIX shell does, without
+// any expansion.
+func split(s string) ([]string, error) {
+	var out []string
+	var w strings.Builder
+	in, quote := false, byte(0)
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case quote == '\'' && c != '\'', quote == '"' && c != '"' && c != '\\':
+			w.WriteByte(c)
+		case quote != 0 && c == quote:
+			quote = 0
+		case c == '\\' && i+1 < len(s):
+			i++
+			if quote == '"' && !strings.ContainsRune("\"\\$`", rune(s[i])) {
+				w.WriteByte('\\')
+			}
+			w.WriteByte(s[i])
+			in = true
+		case c == '\'' || c == '"':
+			quote, in = c, true
+		case c == ' ' || c == '\t' || c == '\n':
+			if in {
+				out = append(out, w.String())
+				w.Reset()
+				in = false
+			}
+		default:
+			w.WriteByte(c)
+			in = true
+		}
+	}
+	if quote != 0 {
+		return nil, fmt.Errorf("unclosed quote in %q", s)
+	}
+	if in {
+		out = append(out, w.String())
+	}
+	return out, nil
+}

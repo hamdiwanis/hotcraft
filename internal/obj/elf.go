@@ -1,0 +1,187 @@
+package obj
+
+import (
+	"bytes"
+	"debug/elf"
+	"encoding/binary"
+	"fmt"
+	"strings"
+)
+
+var le = binary.LittleEndian
+
+// readELF makes one atom of each section: hotcraft compiles with
+// -ffunction-sections -fdata-sections, so each holds one function or variable.
+func (f *File) readELF(b []byte) error {
+	e, err := elf.NewFile(bytes.NewReader(b))
+	if err != nil {
+		return err
+	}
+	if e.Machine != elf.EM_X86_64 {
+		return fmt.Errorf("unsupported CPU %v", e.Machine)
+	}
+	syms, err := e.Symbols()
+	if err != nil {
+		return err
+	}
+	atoms := make([]*Atom, len(e.Sections))
+	for i, s := range e.Sections {
+		if s.Flags&elf.SHF_ALLOC == 0 || s.Name == ".eh_frame" || s.Type == elf.SHT_NOTE {
+			continue
+		}
+		a := &Atom{Section: s.Name, Align: max(s.Addralign, 1), Size: s.Size}
+		if s.Flags&elf.SHF_MERGE != 0 {
+			a.EntSize = s.Entsize
+		}
+		switch {
+		case s.Flags&elf.SHF_TLS != 0:
+			a.Kind = TLS
+		case s.Type == elf.SHT_NOBITS:
+			a.Kind = BSS
+		case s.Type == elf.SHT_INIT_ARRAY || strings.HasPrefix(s.Name, ".ctors") || s.Type == elf.SHT_FINI_ARRAY:
+			a.Kind = Init
+		case s.Flags&elf.SHF_EXECINSTR != 0:
+			a.Kind = Text
+		case s.Flags&elf.SHF_WRITE != 0 && !strings.HasPrefix(s.Name, ".data.rel.ro"):
+			a.Kind = Data
+		default:
+			a.Kind = ROData
+		}
+		if s.Type != elf.SHT_NOBITS {
+			if a.Data, err = s.Data(); err != nil {
+				return err
+			}
+		}
+		atoms[i] = a
+		f.Atoms = append(f.Atoms, a)
+	}
+	// Symbols() leaves out the null symbol, so symbol n is refs[n].
+	refs := make([]*Sym, len(syms)+1)
+	refs[0] = &Sym{}
+	for i, s := range syms {
+		n := &Sym{Name: s.Name, Off: s.Value, Global: elf.ST_BIND(s.Info) != elf.STB_LOCAL, Weak: elf.ST_BIND(s.Info) == elf.STB_WEAK}
+		refs[i+1] = n
+		if s.Section == elf.SHN_COMMON {
+			// A C tentative definition: Value is its alignment.
+			a := &Atom{Section: "COMMON", Kind: BSS, Align: max(s.Value, 1), Size: s.Size, Names: []*Sym{n}}
+			n.Atom, n.Off = a, 0
+			f.Atoms = append(f.Atoms, a)
+			f.Defs[s.Name] = n
+			continue
+		}
+		if s.Section == elf.SHN_UNDEF || int(s.Section) >= len(atoms) {
+			continue
+		}
+		n.Atom = atoms[s.Section]
+		if n.Atom == nil {
+			continue
+		}
+		switch elf.ST_TYPE(s.Info) {
+		case elf.STT_SECTION, elf.STT_FILE:
+			n.Name = ""
+			continue
+		}
+		if s.Name == "" || strings.HasPrefix(s.Name, ".L") {
+			n.Name = ""
+			continue
+		}
+		f.Defs[s.Name] = n
+		if s.Value == 0 {
+			n.Atom.Names = append(n.Atom.Names, n)
+		}
+	}
+	for _, s := range e.Sections {
+		if s.Type != elf.SHT_RELA || int(s.Info) >= len(atoms) {
+			continue
+		}
+		eh := e.Sections[s.Info].Name == ".eh_frame"
+		if atoms[s.Info] == nil && !eh {
+			continue
+		}
+		d, err := s.Data()
+		if err != nil {
+			return err
+		}
+		var rs []Reloc
+		for ; len(d) >= 24; d = d[24:] {
+			info := le.Uint64(d[8:])
+			r := Reloc{Off: le.Uint64(d), Add: int64(le.Uint64(d[16:]))}
+			if i := info >> 32; i < uint64(len(refs)) {
+				r.Sym = refs[i]
+			}
+			t := elf.R_X86_64(uint32(info))
+			switch t {
+			case elf.R_X86_64_NONE:
+				continue
+			case elf.R_X86_64_64:
+				r.Kind = Abs64
+			case elf.R_X86_64_PC32:
+				r.Kind = PCRel32
+			case elf.R_X86_64_PC64:
+				r.Kind = PCRel64
+			case elf.R_X86_64_PLT32:
+				r.Kind = Call32
+			case elf.R_X86_64_GOTPCREL, elf.R_X86_64_GOTPCRELX, elf.R_X86_64_REX_GOTPCRELX:
+				r.Kind = GOTPCRel32
+			case elf.R_X86_64_GOTTPOFF:
+				r.Kind = TPOffGOT32
+			default:
+				return fmt.Errorf("unsupported relocation %v in %s", t, e.Sections[s.Info].Name)
+			}
+			rs = append(rs, r)
+		}
+		if eh {
+			ehd, err := e.Sections[s.Info].Data()
+			if err != nil {
+				return err
+			}
+			if err := f.readEHFrame(ehd, rs); err != nil {
+				return err
+			}
+			continue
+		}
+		atoms[s.Info].Relocs = append(atoms[s.Info].Relocs, rs...)
+	}
+	return nil
+}
+
+// readEHFrame splits an .eh_frame section into its records.
+func (f *File) readEHFrame(b []byte, rs []Reloc) error {
+	cies := map[uint64]*Record{}
+	for at := uint64(0); at+8 <= uint64(len(b)); {
+		n := uint64(le.Uint32(b[at:]))
+		if n == 0 {
+			break
+		}
+		if n == 0xffffffff || at+4+n > uint64(len(b)) {
+			return fmt.Errorf("unsupported .eh_frame record at %#x", at)
+		}
+		end := at + 4 + n
+		rec := &Record{Data: bytes.Clone(b[at:end])}
+		for _, r := range rs {
+			if r.Off >= at && r.Off < end {
+				r.Off -= at
+				rec.Relocs = append(rec.Relocs, r)
+			}
+		}
+		if id := uint64(le.Uint32(b[at+4:])); id == 0 {
+			cies[at] = rec
+		} else {
+			cie := cies[at+4-id]
+			var fn *Atom
+			for _, r := range rec.Relocs {
+				if r.Off == 8 {
+					fn = r.Sym.Atom
+				}
+			}
+			if cie == nil {
+				return fmt.Errorf("no CIE for the .eh_frame record at %#x", at)
+			}
+			if fn != nil {
+				f.Frames[fn] = append(f.Frames[fn], &Frame{Func: fn, CIE: cie, FDE: rec})
+			}
+		}
+		at = end
+	}
+	return nil
+}

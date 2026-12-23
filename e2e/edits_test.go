@@ -1,0 +1,152 @@
+package e2e
+
+import (
+	"strings"
+	"syscall"
+	"testing"
+)
+
+const sigterm = syscall.SIGTERM
+
+func TestBody(t *testing.T) {
+	t.Parallel()
+	a := start(t)
+	before := a.next()
+	a.want(before, "label", "v1", "ratio", "0.50")
+	a.patched(a.edit("main.cpp", `"v1"`, `"v2"`), "label()")
+	after := a.next()
+	a.want(after, "label", "v2", "pid", before["pid"])
+	if after.num("tick") <= before.num("tick") || after.num("counter") != after.num("tick") {
+		t.Errorf("state was lost: %v, then %v", before, after)
+	}
+	a.patched(a.edit("main.cpp", `return 0.5`, `return 0.25`), "ratio()")
+	a.want(a.next(), "ratio", "0.25", "label", "v2")
+	// Back to the original text: compared with what is live, it changed.
+	a.patched(a.edit("main.cpp", `"v2"`, `"v1"`), "label()")
+	a.want(a.next(), "label", "v1", "ratio", "0.25")
+	if said := a.edit("main.cpp", "// EXTRA", "// EXTRA\n// moves the lines below\n"); !strings.Contains(said, "no function changed") {
+		t.Errorf("a comment: %s", said)
+	}
+	if said := a.edit("main.cpp", `return "v1";`, `return "v1"`); !strings.Contains(said, "compile error") {
+		t.Errorf("a syntax error: %s", said)
+	}
+	a.want(a.next(), "label", "v1")
+	a.patched(a.edit("main.cpp", `return "v1"`, `return "v3";`), "label()")
+	a.want(a.next(), "label", "v3", "pid", before["pid"])
+}
+
+// Statics keep their values, and those with the same name in another file
+// are left alone.
+func TestState(t *testing.T) {
+	t.Parallel()
+	a := start(t)
+	a.patched(a.edit("main.cpp", "counter += 1;", "counter += 1 + 0 * x + 100000;"), "step(int)")
+	st := a.next()
+	n := st.num("tick")
+	if st.num("calls") != n || st.num("tls") != n || st.num("total") != 1000+n || st.num("other") != 500+n {
+		t.Errorf("a static, thread-local or global lost its value: %v", st)
+	}
+	if c := st.num("counter"); c < 100000 || c%100000 != n {
+		t.Errorf("counter=%d at tick %d", c, n)
+	}
+	a.patched(a.edit("other.cpp", "counter += 1;", "counter += 1; counter += 1000000;"), "other_bump()")
+	st = a.next()
+	if o := st.num("other"); o < 1000000 || o%1000000 != 500+st.num("tick") {
+		t.Errorf("other.cpp's counter: %v", st)
+	}
+	a.patched(a.edit("util.c", "n++;", "n++; n += 100000;"), "c_next")
+	st = a.next()
+	if c := st.num("c") % 100000; c > 0 && c != 7000+st.num("tick") {
+		t.Errorf("util.c's n: %v", st)
+	}
+	if said := a.edit("main.cpp", "int total = 1000;", "int total = 5;"); !strings.Contains(said, "kept the current value") {
+		t.Errorf("a new initial value: %s", said)
+	}
+	st = a.next()
+	if st.num("total") != 1000+st.num("tick") {
+		t.Errorf("total: %v", st)
+	}
+}
+
+func TestVirtualAndPointers(t *testing.T) {
+	t.Parallel()
+	a := start(t)
+	a.want(a.next(), "area", "9", "twice", "10", "lookup", "20")
+	a.patched(a.edit("other.cpp", "side * side", "side * side + 1"), "Square::area() const")
+	a.patched(a.edit("main.cpp", "x * 2", "x * 200"), "twice(int)")
+	a.want(a.next(), "area", "10", "twice", "1000")
+	a.patched(a.edit("main.cpp", "{10, 20, 30, 40}", "{10, 21, 30, 40}"), "lookup(int)")
+	a.want(a.next(), "lookup", "21")
+	// Again, over the first patch.
+	a.patched(a.edit("other.cpp", "side * side + 1", "side + 1"), "Square::area() const")
+	a.want(a.next(), "area", "4")
+}
+
+func TestExceptions(t *testing.T) {
+	t.Parallel()
+	a := start(t)
+	a.want(a.next(), "guarded", "2/-31")
+	// Thrown by patched code, through its destructors, to code that isn't.
+	a.patched(a.edit("other.cpp", `runtime_error("odd")`, `out_of_range("oddly")`), "risky(int)")
+	a.want(a.next(), "guarded", "2/-51")
+	// Caught by patched code, with a local object to unwind.
+	a.patched(a.edit("other.cpp", "* 10 - unwound", "* 100 - unwound"), "guarded(int)")
+	a.want(a.next(), "guarded", "2/-501")
+	a.patched(a.edit("other.cpp", "} catch (const std::exception &e) {", "} catch (const std::logic_error &e) {\n\t\treturn -77;\n\t} catch (const std::exception &e) {"), "guarded(int)")
+	a.want(a.next(), "guarded", "2/-77")
+}
+
+func TestNewThings(t *testing.T) {
+	t.Parallel()
+	a := start(t)
+	a.want(a.next(), "extra", "0")
+	a.patched(a.edit("main.cpp",
+		"// EXTRA", `#include <map>
+static int seen = 40;
+static int helper(int x) { static int n; n++; return x + n * 0 + (int)strtol("2", nullptr, 10); }
+// EXTRA`,
+		"int extra() { return 0; }", `int extra() {
+	std::map<std::string, int> m;
+	m["a"] = helper(1);
+	m["b"] = ++seen;
+	return m["a"] * 1000 + m["b"] - m["b"] + (getppid() > 0 ? 7 : 0);
+}`), "extra()", "*")
+	a.want(a.next(), "extra", "3007")
+	// What the first patch added belongs to the program now.
+	a.patched(a.edit("main.cpp", "m[\"b\"] - m[\"b\"]", "(m[\"b\"] > 41)"), "extra()")
+	a.want(a.next(), "extra", "3008")
+	a.patched(a.edit("main.cpp", "return x + n * 0", "return x + 1 + n * 0"), "helper(int)")
+	a.want(a.next(), "extra", "4008")
+}
+
+func TestHeader(t *testing.T) {
+	t.Parallel()
+	a := start(t)
+	a.want(a.next(), "scaled", "7")
+	a.patched(a.edit("app.h", "x * 1", "x * 3"), "scale(int)")
+	a.want(a.next(), "scaled", "21")
+}
+
+// Changes that would break the objects the program already has are refused,
+// and the program goes on.
+func TestRestart(t *testing.T) {
+	t.Parallel()
+	a := start(t)
+	for _, c := range []struct{ file, old, new, why string }{
+		{"app.h", "int a, b;", "int a, b, c;", "the layout of Pair changed"},
+		{"app.h", "int side = 3;", "long side = 3;", "the layout of Shape changed"},
+		{"app.h", "virtual int area() const { return 0; }", "virtual int grow() { return 1; }\n\tvirtual int area() const { return 0; }", "the virtual functions of a class changed"},
+		{"main.cpp", "static int counter = 0;", "static long counter = 0;", "the type of counter changed"},
+		{"main.cpp", "Pair pair = {1, 2};", "Pair pair = {atoi(\"1\"), 2};", "runs at startup"},
+		{"main.cpp", "int extra() { return 0; }", "static thread_local int fresh;\nint extra() { return ++fresh; }", "new thread-local"},
+	} {
+		said := a.edit(c.file, c.old, c.new)
+		if !strings.Contains(said, "not patched") || !strings.Contains(said, c.why) {
+			t.Errorf("%s: want %q, got %s", c.new, c.why, said)
+		}
+		a.edit(c.file, c.new, c.old)
+	}
+	before := a.next()
+	a.patched(a.edit("main.cpp", `"v1"`, `"v2"`), "label()")
+	a.want(a.next(), "label", "v2", "pid", before["pid"])
+}

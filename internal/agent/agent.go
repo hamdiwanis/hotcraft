@@ -1,0 +1,159 @@
+// Package agent talks to the library that hotcraft loads into the program.
+package agent
+
+import (
+	"bytes"
+	"crypto/sha256"
+	_ "embed"
+	"encoding/binary"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+)
+
+//go:embed lib/agent.c
+var source []byte
+
+var le = binary.LittleEndian
+
+// Library returns the path of the compiled agent. It is built with the
+// user's own compiler the first time, and kept in the cache folder.
+func Library() (string, error) {
+	cc := os.Getenv("CC")
+	if cc == "" {
+		cc = "cc"
+	}
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return "", err
+	}
+	args := []string{"-std=gnu11", "-O1", "-g", "-x", "c", "-", "-shared", "-fPIC", "-pthread"}
+	ext := ".so"
+	if runtime.GOOS == "darwin" {
+		ext = ".dylib"
+	} else {
+		args = append(args, "-ldl")
+	}
+	sum := sha256.Sum256(append([]byte(cc+runtime.GOARCH), source...))
+	path := filepath.Join(cache, "hotcraft", "agent-"+hex.EncodeToString(sum[:8])+ext)
+	if _, err := os.Stat(path); err == nil {
+		return path, nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return "", err
+	}
+	tmp := fmt.Sprintf("%s.%d", path, os.Getpid())
+	cmd := exec.Command(cc, append(args, "-o", tmp)...)
+	cmd.Stdin = bytes.NewReader(source)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("compiling the agent with %s: %w\n%s", cc, err, out)
+	}
+	return path, os.Rename(tmp, path)
+}
+
+type Hello struct {
+	Slide, Exe, Pool, PoolSize, Page, PID uint64
+}
+
+type Conn struct {
+	c net.Conn
+	Hello
+}
+
+// Accept waits for the agent to connect.
+func Accept(l net.Listener) (*Conn, error) {
+	c, err := l.Accept()
+	if err != nil {
+		return nil, err
+	}
+	a := &Conn{c: c}
+	b, err := a.reply()
+	if err != nil {
+		c.Close()
+		return nil, err
+	}
+	if len(b) != binary.Size(a.Hello) {
+		c.Close()
+		return nil, errors.New("unexpected greeting from the agent")
+	}
+	_, err = binary.Decode(b, le, &a.Hello)
+	return a, err
+}
+
+func (a *Conn) Close() error { return a.c.Close() }
+
+func (a *Conn) reply() ([]byte, error) {
+	var head [8]byte
+	if _, err := io.ReadFull(a.c, head[:]); err != nil {
+		return nil, err
+	}
+	b := make([]byte, le.Uint32(head[4:]))
+	if _, err := io.ReadFull(a.c, b); err != nil {
+		return nil, err
+	}
+	if le.Uint32(head[:]) != 0 {
+		return nil, fmt.Errorf("agent: %s", b)
+	}
+	return b, nil
+}
+
+func (a *Conn) request(op uint32, body []byte) ([]byte, error) {
+	msg := le.AppendUint32(nil, op)
+	msg = le.AppendUint32(msg, uint32(len(body)))
+	if _, err := a.c.Write(append(msg, body...)); err != nil {
+		return nil, err
+	}
+	return a.reply()
+}
+
+// Dlsym returns the address of an exported symbol, or 0.
+func (a *Conn) Dlsym(name string) (uint64, error) {
+	if runtime.GOOS == "darwin" && len(name) > 0 && name[0] == '_' {
+		name = name[1:]
+	}
+	b, err := a.request(2, []byte(name))
+	if err != nil {
+		return 0, err
+	}
+	return le.Uint64(b), nil
+}
+
+func (a *Conn) Write(addr uint64, b []byte, code bool) error {
+	body := le.AppendUint64(nil, addr)
+	kind := uint64(0)
+	if code {
+		kind = 1
+	}
+	_, err := a.request(3, append(le.AppendUint64(body, kind), b...))
+	return err
+}
+
+// RegisterUnwind makes exceptions and backtraces work in loaded code.
+func (a *Conn) RegisterUnwind(addr, n uint64) error {
+	_, err := a.request(4, le.AppendUint64(le.AppendUint64(nil, addr), n))
+	return err
+}
+
+// Redirect makes each function at pair[0] jump to pair[1], all at once. It
+// returns how long the program was stopped, in nanoseconds.
+func (a *Conn) Redirect(pairs [][2]uint64) (uint64, error) {
+	var body []byte
+	for _, p := range pairs {
+		body = le.AppendUint64(le.AppendUint64(body, p[0]), p[1])
+	}
+	b, err := a.request(5, body)
+	if err != nil {
+		return 0, err
+	}
+	return le.Uint64(b), nil
+}
+
+func (a *Conn) Read(addr, n uint64) ([]byte, error) {
+	return a.request(6, le.AppendUint64(le.AppendUint64(nil, addr), n))
+}
