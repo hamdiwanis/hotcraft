@@ -2,25 +2,35 @@
 
 **Verdict: go for `hotcraft run`.** An unmodified C or C++ debug build can be
 patched while it runs, on macOS arm64 and Linux x86-64, with its state kept.
-Two things are still open: attaching to a program that is already running,
-and a run on real x86-64 hardware.
+One criterion is still open: attaching to a program that is already running.
 
-| # | Criterion | macOS arm64 (clang) | Linux x86-64 (gcc 12) |
+| # | Criterion | macOS arm64 (clang) | Linux x86-64 (gcc 12 and 15, clang 21) |
 |---|---|---|---|
 | 1 | Edited function goes live; same PID, state kept | ✅ | ✅ |
 | 2 | Statics, same-named statics, thread-locals, globals | ✅ | ✅ |
 | 3 | Virtual calls, function pointers, exceptions | ✅ | ✅ |
 | 4 | New functions, globals, templates, libc calls | ✅ | ✅ |
 | 5 | Layout and vtable changes refused before patching | ✅ | ✅ |
-| 6 | 64 functions swapped at once under 8 threads | ✅ 5,000 swaps | ✅ 1,800–5,000 swaps |
-| 7 | Save to live under 1 s | ✅ | ✅ small files; up to 2.2 s, emulated |
-| 8 | Same on Linux x86-64 | – | ✅ **under Rosetta emulation only** |
+| 6 | 64 functions swapped at once under 8 threads | ✅ 5,000 swaps | ✅ about 1,700 swaps per run, 3 runs per compiler |
+| 7 | Save to live under 1 s | ✅ | ✅ gcc; clang up to 1.35 s on files with heavy headers |
+| 8 | Same on Linux x86-64 | – | ✅ real Intel and AMD hardware |
 | 9 | Attach to a running program | ⏳ not tried | ⏳ not tried |
 
 Where the time goes: linking takes about 1 ms and the program stands still
 for 50–100 µs (about 0.7 ms for 64 functions). The rest is the compiler: about
 75 ms for a file without C++ headers, 350–900 ms for one that includes
 `<functional>`, `<thread>` and `<vector>`.
+
+**Real x86-64.** The first runs were emulated by Rosetta on a Mac. The suite
+then passed in CI on real hardware: gcc 15 on an Intel Xeon 6975P-C and clang
+21 on an AMD EPYC 9V74, both with glibc 2.43. Those machines have only 2
+cores, so the 8 threads take turns more than they run at the same moment. A
+machine with more cores would be a harder test of the thread cases.
+
+Save to live there: 14–52 ms for the C file; for the C++ files, 160–680 ms
+with gcc and 270–1,350 ms with clang, while other tests compiled at the same
+time. One function stops the program for 0.1–0.8 ms, 64 functions for about
+7 ms on average.
 
 ## What we learned
 
@@ -62,7 +72,7 @@ their values. They are now identified by the function that uses them.
   `nanosleep` or `epoll_wait` return `EINTR` (5 of 5 patches), because threads
   are stopped with a signal. macOS has no such effect. The fix is to stop
   threads from the hotcraft process with `ptrace`, which also covers threads
-  that block signals. It can't be tested under Rosetta.
+  that block signals. Rosetta can't test it; CI can.
 - **Adding a lambda to a function that has one is refused**, even when it
   would be safe. With clang, so are edits that renumber lambdas elsewhere in
   the file. hotgraft's matching by content is the model for improving this.
@@ -77,13 +87,11 @@ their values. They are now identified by the function that uses them.
 
 ## Next
 
-1. Real x86-64: run the suite in CI. For hotgraft, that is where a crash
-   showed up that the first tests had missed.
-2. Stop threads with `ptrace` on Linux.
-3. `hotcraft attach PID`, through lldb on macOS and `ptrace` on Linux.
-4. Rebuild and restart automatically after a refused change; warn about `-O1`
+1. Stop threads with `ptrace` on Linux.
+2. `hotcraft attach PID`, through lldb on macOS and `ptrace` on Linux.
+3. Rebuild and restart automatically after a refused change; warn about `-O1`
    and above.
-5. Try it on real open-source projects, then build the SDL or raylib demo.
+4. Try it on real open-source projects, then build the SDL or raylib demo.
 
 ## Running the tests
 
