@@ -151,8 +151,12 @@ of btop's files, compiled both ways in turn on an Apple silicon Mac, best of 4:
 | `btop.cpp` | 1.9 s | 1.1 s |
 
 The rest is mostly code for some 4,000 library functions that end up in each
-file. gcc 12 gains 35 to 40% on the small test programs (emulated x86-64).
-gcc 15 and clang on Linux haven't been measured.
+file.
+
+On real Linux x86-64, the small test programs compile in about 0.34 s instead of
+0.69 s with gcc 15, and in 0.17 s instead of 0.48 s with clang 21. Those are
+medians of about 40 saves each in CI, not the same edits side by side. btop
+hasn't been tried there with precompiled headers.
 
 How it works:
 
