@@ -1,3 +1,5 @@
+<a href="../README.md"><img src="logo.svg" alt="hotcraft" width="200"></a>
+
 # Prototype plan
 
 Question to answer: can a tool change functions inside a running C/C++

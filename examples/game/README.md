@@ -1,3 +1,5 @@
+<a href="../../README.md"><img src="../../docs/logo.svg" alt="hotcraft" width="200"></a>
+
 # A game to edit while it runs
 
 A small platformer in C++ and SDL3. Start it with hotcraft, then change its

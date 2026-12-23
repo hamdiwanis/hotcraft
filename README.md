@@ -1,4 +1,6 @@
-# hotcraft
+<p align="center">
+  <img src="docs/logo.svg" alt="hotcraft" width="440">
+</p>
 
 Hot reload for C and C++: save a file and the running program picks up the
 new code, keeping its memory, threads and open connections. No library to

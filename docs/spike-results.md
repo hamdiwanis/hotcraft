@@ -1,3 +1,5 @@
+<a href="../README.md"><img src="logo.svg" alt="hotcraft" width="200"></a>
+
 # Spike results (2026-12-23)
 
 **Verdict: go for `hotcraft run`.** An unmodified C or C++ debug build can be
