@@ -74,6 +74,7 @@ func build(t *testing.T, program string) *app {
 	}
 	var db []entry
 	var objs []string
+	script := "set -e\ncd '" + dir + "'\n[ ! -e slow ] || sleep 2\n[ ! -e broken ] || { echo this build is broken; exit 3; }\n"
 	var wg sync.WaitGroup
 	for _, f := range files {
 		b, err := os.ReadFile(f)
@@ -99,6 +100,7 @@ func build(t *testing.T, program string) *app {
 		args = append(args, "-g", "-O0", "-c", name, "-o", name+".o")
 		db = append(db, entry{dir, filepath.Join(dir, name), args})
 		objs = append(objs, name+".o")
+		script += "[ " + name + ".o -nt " + name + " ] && [ -z \"$(find . -name '*.h' -newer " + name + ".o)\" ] || " + strings.Join(args, " ") + "\n"
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -106,7 +108,12 @@ func build(t *testing.T, program string) *app {
 		}()
 	}
 	wg.Wait()
-	a.sh(append([]string{env("CXX", "c++"), "-g", "-o", "app", "-pthread"}, objs...)...)
+	link := append([]string{env("CXX", "c++"), "-g", "-o", "app", "-pthread"}, objs...)
+	a.sh(link...)
+	script += strings.Join(link, " ") + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "build.sh"), []byte(script), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	b, _ := json.Marshal(db)
 	if err := os.WriteFile(filepath.Join(dir, "compile_commands.json"), b, 0o644); err != nil {
 		t.Fatal(err)
@@ -144,11 +151,27 @@ func startProgram(t *testing.T, program string, args ...string) *app {
 func startMode(t *testing.T, program, mode string, args ...string) *app {
 	t.Helper()
 	a := build(t, program)
+	a.start(mode, nil, args...)
+	return a
+}
+
+// startBuild starts a program that hotcraft builds itself when it has to.
+func startBuild(t *testing.T, program string, args ...string) *app {
+	t.Helper()
+	a := build(t, program)
+	a.start(os.Getenv("HOTCRAFT_FAST"), []string{"-build", "sh '" + a.dir + "/build.sh'"}, args...)
+	return a
+}
+
+func (a *app) start(mode string, flags []string, args ...string) {
+	t := a.t
+	t.Helper()
 	a.mode = mode
 	if t.Failed() {
 		t.FailNow()
 	}
-	a.cmd = exec.Command(bin, append([]string{"run", "-v", "-p", a.dir, "--", filepath.Join(a.dir, "app")}, args...)...)
+	flags = append(append([]string{"run", "-v", "-p", a.dir}, flags...), "--", filepath.Join(a.dir, "app"))
+	a.cmd = exec.Command(bin, append(flags, args...)...)
 	a.cmd.Env = append(os.Environ(), "HOTCRAFT_FAST="+mode)
 	stdout, _ := a.cmd.StdoutPipe()
 	stderr, _ := a.cmd.StderrPipe()
@@ -197,7 +220,6 @@ func startMode(t *testing.T, program, mode string, args ...string) *app {
 	})
 	a.waitLog("watching")
 	a.next()
-	return a
 }
 
 func (a *app) snapshot(which *[]string) []string {

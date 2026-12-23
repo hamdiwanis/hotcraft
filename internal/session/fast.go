@@ -98,8 +98,11 @@ func (s *Session) speedUp(u *unit) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if !f.queued[u] {
-		f.queued[u] = true
-		f.next <- u // it has room for every unit
+		select {
+		case f.next <- u:
+			f.queued[u] = true
+		default: // a new build has more files; the next save asks again
+		}
 	}
 }
 
@@ -148,6 +151,17 @@ func (s *Session) forget(u *unit, f *fast) {
 	if s.faster.ready[u] == f {
 		delete(s.faster.ready, u)
 		os.RemoveAll(filepath.Dir(f.header))
+	}
+}
+
+// drop forgets a unit that the program doesn't have anymore.
+func (s *Session) drop(u *unit) {
+	s.faster.mu.Lock()
+	f := s.faster.ready[u]
+	delete(s.faster.refused, u)
+	s.faster.mu.Unlock()
+	if f != nil {
+		s.forget(u, f)
 	}
 }
 

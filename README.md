@@ -9,8 +9,15 @@ link, no `update()` call, no splitting your program into a DLL.
 [docs/spike-results.md](docs/spike-results.md) for what it has proved so far.
 
 ```bash
-hotcraft run -p build -- ./build/app
+hotcraft run -p build -build "cmake --build build" -- ./build/app
 ```
+
+`-build` is the command that builds your program. hotcraft runs it at the
+start, and when a change can't be patched, such as a new field in a struct. The
+old program runs until the new one is ready, then hotcraft swaps them, and
+what the program had in memory is gone. After a crash, your next save builds
+and starts it again. Without `-build`, hotcraft tells you when a restart is
+needed and leaves it to you.
 
 For a program that uses the whole terminal, `-log FILE` sends hotcraft's
 messages to a file.

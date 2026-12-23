@@ -178,6 +178,33 @@ How it works:
   folder, and at most 1 GB. They are deleted at the end, or by the next run if
   hotcraft was killed.
 
+## Automatic restart
+
+With `-build CMD`, a change that can't be patched leads to a restart, so every
+save that builds ends up running. Tried on btop on an Apple silicon Mac, with
+`ninja -C build`:
+
+| Save | Running after | Of that, the build |
+|---|---|---|
+| New field in a struct in a shared header | about 11 s | 4.5 s |
+| New lambda in `btop_draw.cpp` | about 4.5 s | 2.5 s |
+| Fix after a crash | 2.9 s | 2.5 s |
+
+- The rest is mostly hotcraft compiling the changed files first, to find out
+  that it can't patch them. It uses those results again for the new build, so
+  reading that takes about 0.1 s.
+- The program runs until the new build is ready. If the build fails, it goes
+  on with its old code, and the next save tries again with both changes.
+- It gets SIGTERM and 3 seconds to end, then SIGKILL. The terminal's mode is
+  put back: btop doesn't handle SIGTERM and would leave it without echo.
+- If a file is saved during the build, hotcraft builds again.
+- After a crash (SIGSEGV, SIGABRT and the like), hotcraft waits for the next
+  save, then builds and starts the program. If the program ends in any other
+  way, so does hotcraft.
+
+This also fixed a mistake in plain patching: when two files were saved together
+and one didn't compile, the other's change was lost until it was saved again.
+
 ## Known limits
 
 - **Linux: a patch restarts some timeouts.** `epoll_wait`, `semtimedop`,
@@ -197,15 +224,17 @@ How it works:
   function would silently keep the old code.
 - Two source files with the same name can't be told apart on Linux; hotcraft
   refuses to start.
-- After a refused change, you rebuild and restart yourself.
+- A restart loses the program's state, and processes that it started are left
+  alone: one that holds a port may keep the new program from using it.
+- Only sources and headers are watched. After a change to `CMakeLists.txt`,
+  save a source too.
 - Patched memory is never freed (16 MiB for code).
 - Linux arm64 and Intel Macs aren't supported yet.
 
 ## Next
 
 1. `hotcraft attach PID`, through lldb on macOS and `ptrace` on Linux.
-2. Rebuild and restart automatically after a refused change; warn about `-O1`
-   and above.
+2. Warn about `-O1` and above.
 3. Build the SDL or raylib demo.
 
 ## Running the tests

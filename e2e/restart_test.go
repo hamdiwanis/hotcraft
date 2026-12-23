@@ -1,0 +1,279 @@
+package e2e
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// restarted makes a save that can't be patched and waits for the new build.
+func (a *app) restarted(was state, file string, pairs ...string) state {
+	a.t.Helper()
+	from := len(a.snapshot(&a.log))
+	if said := a.edit(file, pairs...); !strings.Contains(said, "a restart is needed") {
+		a.t.Fatalf("no restart: %s", said)
+	}
+	a.waitLogFrom(from, "● restarted")
+	now := a.next()
+	if now["pid"] == was["pid"] {
+		a.t.Errorf("still the old process: %v", now)
+	}
+	if pid := was.num("pid"); syscall.Kill(pid, 0) == nil {
+		a.t.Errorf("the old process %d still runs", pid)
+	}
+	return now
+}
+
+func (a *app) touch(name string) {
+	a.t.Helper()
+	if err := os.WriteFile(filepath.Join(a.dir, name), nil, 0o644); err != nil {
+		a.t.Fatal(err)
+	}
+}
+
+// ends waits for hotcraft to end with an exit status.
+func (a *app) ends(code int) {
+	a.t.Helper()
+	select {
+	case err := <-a.done:
+		a.done <- err
+		got := 0
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			got = ee.ExitCode()
+		}
+		if got != code {
+			a.t.Errorf("hotcraft ended with %d, want %d", got, code)
+		}
+	case <-time.After(wait()):
+		a.t.Error("hotcraft goes on")
+	}
+}
+
+func TestAutoRestart(t *testing.T) {
+	t.Parallel()
+	a := startBuild(t, "app")
+	first := a.next()
+	a.patched(a.edit("main.cpp", `"v1"`, `"v2"`), "label()")
+
+	// Patched before, and part of the new build.
+	second := a.restarted(first, "app.h", "int a, b;", "int a, b, c;")
+	a.want(second, "label", "v2")
+	if second.num("counter") != second.num("tick") {
+		t.Errorf("not a fresh start: %v", second)
+	}
+
+	// The new build is patched like the first one, statics included.
+	a.patched(a.edit("main.cpp", `"v2"`, `"v3"`, "total += x;", "total += x * 3;"), "step(int)", "label()")
+	third := a.next()
+	a.want(third, "label", "v3", "pid", second["pid"])
+	if third.num("calls") != third.num("tick") || third.num("counter") != third.num("tick") {
+		t.Errorf("state was lost: %v", third)
+	}
+
+	// And replaced like it.
+	fourth := a.restarted(third, "main.cpp", "int total = 1000;", "int total = atoi(\"5000\");")
+	a.want(fourth, "label", "v3")
+	if fourth.num("total") != 5000+3*fourth.num("tick") {
+		t.Errorf("want the new initial value: %v", fourth)
+	}
+	a.patched(a.edit("other.cpp", "return scale(7);", "return scale(8);"), "other_scaled()")
+	a.want(a.next(), "pid", fourth["pid"])
+	for _, l := range a.snapshot(&a.log) {
+		if strings.Contains(l, "read the new build") && !strings.Contains(l, "(0 files compiled again)") {
+			t.Errorf("compiled again what was compiled for the save: %s", l)
+		}
+	}
+}
+
+func TestFailedBuild(t *testing.T) {
+	t.Parallel()
+	a := startBuild(t, "app")
+	before := a.next()
+
+	// A mistake needs no build.
+	said := a.edit("main.cpp", `return "v1";`, `return "v1"`)
+	if !strings.Contains(said, "compile error") || strings.Contains(said, "building") {
+		t.Errorf("want only a compile error: %s", said)
+	}
+	a.edit("main.cpp", `return "v1"`, `return "v1";`)
+
+	// The program goes on when a build fails, and nothing is forgotten.
+	a.touch("broken")
+	from := len(a.snapshot(&a.log))
+	a.edit("app.h", "int a, b;", "int a, b, c;")
+	a.waitLogFrom(from, "the build failed (exit status 3); the program goes on with its old code")
+	a.waitLogFrom(from, "this build is broken")
+	a.want(a.next(), "pid", before["pid"], "label", "v1")
+	os.Remove(filepath.Join(a.dir, "broken"))
+	after := a.restarted(before, "main.cpp", `"v1"`, `"v2"`)
+	a.want(after, "label", "v2")
+
+	// Taking the change back is enough too.
+	a.touch("broken")
+	from = len(a.snapshot(&a.log))
+	a.edit("app.h", "int a, b, c;", "int a, b, c, d;")
+	a.waitLogFrom(from, "the build failed")
+	if said := a.edit("app.h", "int a, b, c, d;", "int a, b, c;"); !strings.Contains(said, "no function changed") {
+		t.Errorf("want nothing to do: %s", said)
+	}
+	a.want(a.next(), "pid", after["pid"])
+
+	// A build that does nothing.
+	os.WriteFile(filepath.Join(a.dir, "build.sh"), nil, 0o644)
+	from = len(a.snapshot(&a.log))
+	a.edit("app.h", "int a, b, c;", "int a, b, c, d;")
+	a.waitLogFrom(from, "didn't bring "+filepath.Join(a.dir, "app")+" up to date: "+filepath.Join(a.dir, "app.h")+" is newer")
+	a.want(a.next(), "pid", after["pid"])
+}
+
+func TestCrash(t *testing.T) {
+	t.Parallel()
+	a := startBuild(t, "app")
+	before := a.next()
+	const crash = `*(volatile int *)8 = 1; return "v1";`
+	a.edit("main.cpp", `return "v1";`, crash)
+	a.waitLog("the program crashed (")
+	from := len(a.snapshot(&a.log))
+	a.edit("main.cpp", crash, `return "v2";`)
+	a.waitLogFrom(from, "● restarted")
+	after := a.next()
+	a.want(after, "label", "v2")
+	if after["pid"] == before["pid"] {
+		t.Errorf("still the old process: %v", after)
+	}
+	a.patched(a.edit("main.cpp", `"v2"`, `"v3"`), "label()")
+	a.want(a.next(), "label", "v3", "pid", after["pid"])
+
+	// A new build that crashes at once.
+	from = len(a.snapshot(&a.log))
+	a.edit("main.cpp", "int total = 1000;", "int total = *(volatile int *)8;")
+	a.waitLogFrom(from, "the program crashed (")
+	from = len(a.snapshot(&a.log))
+	a.edit("main.cpp", "int total = *(volatile int *)8;", "int total = 1000;")
+	a.waitLogFrom(from, "● restarted")
+	a.want(a.next(), "label", "v3")
+
+	// Ctrl-C ends the wait.
+	from = len(a.snapshot(&a.log))
+	a.edit("main.cpp", `return "v3";`, crash)
+	a.waitLogFrom(from, "the program crashed (")
+	a.cmd.Process.Signal(syscall.SIGINT)
+	a.ends(130)
+}
+
+func TestSaveDuringBuild(t *testing.T) {
+	t.Parallel()
+	a := startBuild(t, "app")
+	before := a.next()
+	a.touch("slow")
+	from := len(a.snapshot(&a.log))
+	a.edit("app.h", "int a, b;", "int a, b, c;")
+	a.waitLogFrom(from, "building")
+	tick := a.next().num("tick") // it goes on during the build
+	a.edit("main.cpp", `"v1"`, `"v2"`)
+	os.Remove(filepath.Join(a.dir, "slow"))
+	a.waitLogFrom(from, "● restarted")
+	after := a.next()
+	a.want(after, "label", "v2")
+	if after["pid"] == before["pid"] || tick <= before.num("tick") {
+		t.Errorf("before %v, tick %d during the build, then %v", before, tick, after)
+	}
+	n := 0
+	for _, l := range a.snapshot(&a.log)[from:] {
+		if strings.Contains(l, "● restarted") {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("restarted %d times", n)
+	}
+}
+
+func TestEndDuringBuild(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name string
+		sig  syscall.Signal
+		to   func(a *app) int
+		code int
+	}{
+		{"the program ends", syscall.SIGINT, func(a *app) int { return a.next().num("pid") }, 130},
+		{"hotcraft is stopped", syscall.SIGTERM, func(a *app) int { return a.cmd.Process.Pid }, 143},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			a := startBuild(t, "app")
+			a.touch("slow")
+			from := len(a.snapshot(&a.log))
+			a.edit("app.h", "int a, b;", "int a, b, c;")
+			a.waitLogFrom(from, "building")
+			syscall.Kill(c.to(a), c.sig)
+			a.ends(c.code)
+		})
+	}
+}
+
+func TestStubborn(t *testing.T) {
+	t.Setenv("STUBBORN", "1")
+	a := startBuild(t, "app")
+	before := a.next()
+	a.restarted(before, "app.h", "int a, b;", "int a, b, c;")
+	a.waitLog("the program didn't end within 3s, so it was killed")
+	pid, _ := strconv.Atoi(a.next()["pid"])
+	t.Cleanup(func() { syscall.Kill(pid, syscall.SIGKILL) })
+	syscall.Kill(pid, syscall.SIGKILL)
+	a.ends(137)
+}
+
+// hotcraft builds the program first, if it's told how.
+func TestFirstBuild(t *testing.T) {
+	t.Parallel()
+	a := build(t, "app")
+	os.Remove(filepath.Join(a.dir, "app"))
+	a.start("", []string{"-build", "sh '" + a.dir + "/build.sh'"})
+	a.patched(a.edit("main.cpp", `"v1"`, `"v2"`), "label()")
+	a.want(a.next(), "label", "v2")
+}
+
+// Two files are saved together and one has a mistake. The other's change must
+// arrive with the fix.
+func TestMistakeBesideChange(t *testing.T) {
+	t.Parallel()
+	a := start(t)
+	before := a.next()
+	from := len(a.snapshot(&a.log))
+	replace := func(file, old, new string) {
+		p := filepath.Join(a.dir, file)
+		b, _ := os.ReadFile(p)
+		if strings.Count(string(b), old) != 1 {
+			t.Fatalf("%q is not in %s once", old, file)
+		}
+		os.WriteFile(p, []byte(strings.Replace(string(b), old, new, 1)), 0o644)
+	}
+	replace("app.h", "return x * 1; }", "return x * 1 }")
+	a.waitLogFrom(from, "compile error")
+	from = len(a.snapshot(&a.log))
+	// other.cpp doesn't compile either, because of app.h, but util.c does.
+	replace("util.c", `return "`, `return "new `)
+	line := a.waitLogFrom(from, "hotcraft ")
+	if !strings.Contains(line, "patched c_name") {
+		t.Errorf("a mistake elsewhere kept util.c from being patched: %s", line)
+	}
+	from = len(a.snapshot(&a.log))
+	replace("main.cpp", `"v1"`, `"v2"`)
+	a.waitLogFrom(from, "compile error")
+	from = len(a.snapshot(&a.log))
+	replace("app.h", "return x * 1 }", "return x * 1; }")
+	line = a.waitLogFrom(from, "hotcraft ")
+	if !strings.Contains(line, "patched label()") {
+		t.Errorf("the change made meanwhile was forgotten: %s", line)
+	}
+	a.want(a.next(), "label", "v2", "pid", before["pid"])
+}

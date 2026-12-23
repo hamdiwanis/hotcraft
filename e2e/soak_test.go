@@ -81,8 +81,7 @@ func flips(t *testing.T, program string, args []string, file, old, v1, v2 string
 			lines <- sc.Text()
 		}
 	}()
-	exited := make(chan error, 1)
-	go func() { exited <- s.Wait() }()
+	exited := s.Done
 	defer s.Cmd.Process.Kill()
 
 	src := filepath.Join(a.dir, file)

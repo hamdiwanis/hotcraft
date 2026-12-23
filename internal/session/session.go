@@ -1,10 +1,12 @@
-// Package session runs a program and patches it as its sources change.
+// Package session runs a program and patches it as its sources change. When
+// that isn't possible, it can take over a new build of the program.
 package session
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
@@ -30,17 +32,27 @@ type unit struct {
 	deps   []string
 	types  layout.Types
 	edited bool // worth a faster compile: saved before, or likely to be
+
+	last    compiled           // the latest result
+	made    map[string]version // the files it was made from, or nil if they were changing
+	pending bool               // the program lacks a change in it
 }
 
 type Session struct {
-	Cmd  *exec.Cmd // nil when attached
+	Cmd  *exec.Cmd
 	Conn *agent.Conn
+	Done chan error // gets what waiting for the program returned
+
+	// Rebuilds means that a refused change is not dropped: the caller builds
+	// the program, or tries again with the next save.
+	Rebuilds bool
 
 	pauser   pause.Pauser // nil if the agent stops the threads
 	fallback string       // why it isn't used, once known
 
 	units []*unit
 	prog  *link.Program
+	next  *build
 	tmp   string
 	sock  net.Listener
 
@@ -80,27 +92,56 @@ type CompileError struct{ Output string }
 
 func (e *CompileError) Error() string { return e.Output }
 
-// Prepare compiles every source file as it is now, to compare saves with.
+// Outdated means that a program doesn't have the latest change of a file.
+type Outdated struct{ File, Program string }
+
+func (e *Outdated) Error() string {
+	return fmt.Sprintf("%s was changed after %s was built; build it again first", e.File, e.Program)
+}
+
+// build is a build of the program that hasn't been started.
+type build struct {
+	units []*unit
+	prog  *link.Program
+}
+
+// Prepare gets ready to run a program.
 func Prepare(db string, exe string) (*Session, error) {
-	entries, err := compdb.Load(db)
-	if err != nil {
-		return nil, err
-	}
-	if len(entries) == 0 {
-		return nil, fmt.Errorf("compile_commands.json lists no C or C++ files")
-	}
 	s := &Session{}
 	clean()
+	var err error
 	if s.tmp, err = os.MkdirTemp("", fmt.Sprintf("hotcraft-%d-", os.Getpid())); err != nil {
 		return nil, err
 	}
-	im, err := image.Open(exe)
-	if err != nil {
+	if _, err := s.Read(db, exe); err != nil {
+		s.Close()
 		return nil, err
 	}
-	s.prog = &link.Program{Globals: map[string]*link.Known{}, Locals: map[string]map[string]*link.Known{}, Objects: map[string]*obj.File{}, JumpSize: 4}
+	s.use()
+	return s, nil
+}
+
+// Read gets ready to start a new build of the program. It compiles every
+// source file as it is now, to compare saves with, and returns how many that
+// were: results that still hold are used again. A running program isn't
+// affected.
+func (s *Session) Read(db string, exe string) (int, error) {
+	s.next = nil
+	entries, err := compdb.Load(db)
+	if err != nil {
+		return 0, err
+	}
+	if len(entries) == 0 {
+		return 0, fmt.Errorf("compile_commands.json lists no C or C++ files")
+	}
+	im, err := image.Open(exe)
+	if err != nil {
+		return 0, err
+	}
+	b := &build{}
+	b.prog = &link.Program{Globals: map[string]*link.Known{}, Locals: map[string]map[string]*link.Known{}, Objects: map[string]*obj.File{}, JumpSize: 4}
 	if runtime.GOARCH == "amd64" {
-		s.prog.JumpSize = 5
+		b.prog.JumpSize = 5
 	}
 	known := func(y image.Sym) *link.Known {
 		if y.TLS {
@@ -109,18 +150,31 @@ func Prepare(db string, exe string) (*Session, error) {
 		return &link.Known{Addr: y.Addr, Size: y.Size}
 	}
 	for n, y := range im.Globals {
-		s.prog.Globals[n] = known(y)
+		b.prog.Globals[n] = known(y)
 	}
 	built, err := os.Stat(exe)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
-	for i := range entries {
-		u := &unit{Entry: entries[i]}
-		s.units = append(s.units, u)
+	key := func(e compdb.Entry) string { return fmt.Sprintf("%q", e) }
+	have := map[string]*unit{}
+	for _, u := range s.units {
+		have[key(u.Entry)] = u
+	}
+	var stale []*unit
+	for _, e := range entries {
+		u := have[key(e)]
+		delete(have, key(e))
+		if u == nil {
+			u = &unit{Entry: e}
+		}
+		b.units = append(b.units, u)
+		if !u.current() {
+			stale = append(stale, u)
+		}
 		locals, err := im.Locals(u.Source)
 		if err != nil {
-			return nil, err
+			return 0, err
 		}
 		t := map[string]*link.Known{}
 		for n, y := range locals {
@@ -128,22 +182,75 @@ func Prepare(db string, exe string) (*Session, error) {
 				t[n] = known(y)
 			}
 		}
-		s.prog.Locals[u.Source] = t
+		b.prog.Locals[u.Source] = t
 	}
-	objs, err := s.compile(s.units)
-	if err != nil {
-		return nil, err
+	if _, errs := s.compile(stale); errors.Join(errs...) != nil {
+		return 0, errors.Join(errs...)
 	}
-	for i, u := range s.units {
-		for _, d := range append(u.deps, u.Source) {
+	for _, u := range b.units {
+		for _, d := range u.files() {
 			if fi, err := os.Stat(d); err == nil && fi.ModTime().After(built.ModTime()) {
-				return nil, fmt.Errorf("%s was changed after %s was built; build it again first", d, exe)
+				return 0, &Outdated{d, exe}
 			}
 		}
-		s.prog.Baseline(u.Source, objs[i].file)
-		u.types = objs[i].types
+		b.prog.Baseline(u.Source, u.last.file)
 	}
-	return s, nil
+	s.next = b
+	return len(stale), nil
+}
+
+// Refresh starts to compile what changed since it was last compiled, to save
+// Read the time. Nothing else may be done with the session until the returned
+// function has returned.
+func (s *Session) Refresh() (wait func()) {
+	var stale []*unit
+	for _, u := range s.units {
+		if !u.current() {
+			stale = append(stale, u)
+		}
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.compile(stale) // Read finds the mistakes again
+	}()
+	return func() { <-done }
+}
+
+// use makes the build that was read the current one.
+func (s *Session) use() {
+	gone := s.units
+	s.units, s.prog, s.next, s.replaced = s.next.units, s.next.prog, nil, nil
+	for _, u := range s.units {
+		u.types, u.pending = u.last.types, false
+	}
+	for _, u := range gone {
+		if !slices.Contains(s.units, u) {
+			s.drop(u)
+		}
+	}
+}
+
+func (u *unit) files() []string { return append([]string{u.Source}, u.deps...) }
+
+// version tells two contents of a file apart.
+type version struct{ size, changed int64 }
+
+func versions(files []string) map[string]version {
+	out := map[string]version{}
+	for _, f := range files {
+		if fi, err := os.Stat(f); err == nil {
+			out[f] = version{fi.Size(), fi.ModTime().UnixNano()}
+		} else {
+			out[f] = version{}
+		}
+	}
+	return out
+}
+
+// current reports whether the latest result is what a compile would give now.
+func (u *unit) current() bool {
+	return u.made != nil && maps.Equal(u.made, versions(slices.Collect(maps.Keys(u.made))))
 }
 
 // clean removes what earlier runs left behind when they were killed.
@@ -156,9 +263,6 @@ func clean() {
 		}
 	}
 }
-
-// Wait waits for the program to end. Nothing else may wait for it.
-func (s *Session) Wait() error { return pause.Wait(s.Cmd) }
 
 // Redirect makes old functions jump to new code. It returns how long the
 // program stood still.
@@ -197,6 +301,11 @@ func (s *Session) Close() {
 		s.faster.stop()
 		s.faster.wg.Wait()
 	}
+	s.disconnect()
+	os.RemoveAll(s.tmp)
+}
+
+func (s *Session) disconnect() {
 	if s.pauser != nil {
 		s.pauser.Close()
 	}
@@ -206,16 +315,27 @@ func (s *Session) Close() {
 	if s.sock != nil {
 		s.sock.Close()
 	}
-	os.RemoveAll(s.tmp)
+	s.pauser, s.Conn, s.sock, s.fallback = nil, nil, nil, ""
 }
 
-// Start runs the program with the agent preloaded.
+// ErrEnded means that the program ended before hotcraft could connect to it.
+// Done has the reason.
+var ErrEnded = errors.New("the program ended at once")
+
+// Start runs the program with the agent preloaded: the build read last, if it
+// hasn't been started. The one before must have ended. If Start fails, the
+// program isn't running. ErrEnded means that it ran and ended at once.
 func (s *Session) Start(args []string) error {
+	s.disconnect()
+	if s.next != nil {
+		s.use()
+	}
 	lib, err := agent.Library()
 	if err != nil {
 		return err
 	}
 	path := filepath.Join(s.tmp, "s")
+	os.Remove(path)
 	if s.sock, err = net.Listen("unix", path); err != nil {
 		return err
 	}
@@ -229,10 +349,27 @@ func (s *Session) Start(args []string) error {
 	if err := s.Cmd.Start(); err != nil {
 		return err
 	}
+	// Its end also ends the wait for the agent.
+	cmd, sock := s.Cmd, s.sock
+	s.Done = make(chan error, 1)
+	ended := make(chan struct{})
+	go func() {
+		err := pause.Wait(cmd)
+		s.Done <- err
+		close(ended)
+		sock.Close()
+	}()
 	if err := s.connect(10 * time.Second); err != nil {
+		select {
+		case <-ended:
+			return ErrEnded
+		case <-time.After(200 * time.Millisecond):
+		}
+		cmd.Process.Kill()
+		<-ended
 		return err
 	}
-	if mode := os.Getenv("HOTCRAFT_FAST"); mode != "off" { // both are for tests
+	if mode := os.Getenv("HOTCRAFT_FAST"); mode != "off" && s.faster.next == nil { // both are for tests
 		s.startFaster()
 		s.speedUpFirst(mode == "all")
 	}
@@ -287,7 +424,8 @@ type compiled struct {
 	fast  bool
 }
 
-func (s *Session) compile(units []*unit) ([]compiled, error) {
+// compile returns the results and errors of the units.
+func (s *Session) compile(units []*unit) ([]compiled, []error) {
 	out := make([]compiled, len(units))
 	errs := make([]error, len(units))
 	sem := make(chan struct{}, max(1, runtime.NumCPU()-2))
@@ -302,13 +440,28 @@ func (s *Session) compile(units []*unit) ([]compiled, error) {
 		}()
 	}
 	wg.Wait()
-	return out, errors.Join(errs...)
+	return out, errs
 }
 
 func (s *Session) compileOne(u *unit) (c compiled, err error) {
+	began, before := time.Now(), versions(u.files())
+	u.made = nil
+	defer func() {
+		if err != nil {
+			return
+		}
+		u.deps, u.last = c.deps, c
+		made := versions(u.files())
+		for f, v := range made {
+			// A header that is new here must be older than the compile.
+			if was, ok := before[f]; ok && was != v || !ok && v.changed > began.Add(-50*time.Millisecond).UnixNano() {
+				return
+			}
+		}
+		u.made = made
+	}()
 	if f, src := s.usable(u); f != nil {
 		if c, err = s.compileWith(context.Background(), u, f, src); err == nil {
-			u.deps = c.deps
 			return c, nil
 		}
 		// Most likely a mistake in the source, and the normal compile fails
@@ -319,10 +472,7 @@ func (s *Session) compileOne(u *unit) (c compiled, err error) {
 			}
 		}()
 	}
-	if c, err = s.compileWith(context.Background(), u, nil, ""); err == nil {
-		u.deps = c.deps
-	}
-	return c, err
+	return s.compileWith(context.Background(), u, nil, "")
 }
 
 // compileWith compiles a unit, the fast way if f isn't nil. src is the source
@@ -382,7 +532,7 @@ func (s *Session) Files() []string {
 	seen := map[string]bool{}
 	var out []string
 	for _, u := range s.units {
-		for _, d := range append([]string{u.Source}, u.deps...) {
+		for _, d := range u.files() {
 			if !seen[d] {
 				seen[d] = true
 				out = append(out, d)
@@ -397,26 +547,47 @@ var ErrStale = errors.New("a source changed during the compile")
 
 // Patch brings the program up to date with the changed files. If current is
 // given, it reports whether they are still as they were before the call.
-func (s *Session) Patch(files map[string]bool, current func() bool) (*Result, error) {
+//
+// Changes that didn't get into the program are tried again with the next
+// save: another file of the same save may have had a mistake.
+func (s *Session) Patch(files map[string]bool, current func() bool) (res *Result, err error) {
 	t0 := time.Now()
 	var units []*unit
+	hit := map[*unit]bool{}
 	for _, u := range s.units {
-		hit := files[u.Source]
-		for _, d := range u.deps {
-			hit = hit || files[d]
-		}
-		if hit {
+		hit[u] = slices.ContainsFunc(u.files(), func(f string) bool { return files[f] })
+		if hit[u] || u.pending {
 			units = append(units, u)
 		}
 	}
-	objs, err := s.compile(units)
+	objs, errs := s.compile(units)
 	if current != nil && !current() {
 		return nil, ErrStale
 	}
-	if err != nil {
-		return nil, err
+	var mistakes []error
+	for i, u := range units {
+		if errs[i] != nil && hit[u] {
+			mistakes = append(mistakes, errs[i])
+		}
 	}
-	res := &Result{Compile: time.Since(t0)}
+	if len(mistakes) > 0 {
+		for _, u := range units {
+			u.pending = true
+		}
+		return nil, errors.Join(mistakes...)
+	}
+	// A mistake in a file that this save didn't touch was reported before.
+	for i := len(units) - 1; i >= 0; i-- {
+		if errs[i] != nil {
+			units, objs = slices.Delete(units, i, i+1), slices.Delete(objs, i, i+1)
+		}
+	}
+	defer func() {
+		for _, u := range units {
+			u.pending = err != nil && s.Rebuilds
+		}
+	}()
+	res = &Result{Compile: time.Since(t0)}
 	for i, u := range units {
 		u.edited = u.edited || files[u.Source]
 		if objs[i].fast {

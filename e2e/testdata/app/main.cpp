@@ -65,6 +65,7 @@ int main(int argc, char **argv) {
 	std::vector<std::thread> ts;
 	for (int i = 0; i < workers; i++) ts.emplace_back(worker);
 	if (getenv("DEAF")) ts.emplace_back(deaf);
+	if (getenv("STUBBORN")) signal(SIGTERM, SIG_IGN);
 	Shape *shape = new Square;
 	std::function<int(int)> callback = make_callback(600);
 	int (*fp)(int) = &twice;

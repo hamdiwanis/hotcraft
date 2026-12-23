@@ -1,0 +1,456 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/hamdiwanis/hotcraft/internal/link"
+	"github.com/hamdiwanis/hotcraft/internal/session"
+)
+
+// patience is how long a program may take to end before it is killed.
+const patience = 3 * time.Second
+
+// runner runs the program and brings it up to date on every save.
+type runner struct {
+	db      string
+	command string // builds the program; empty if hotcraft shouldn't
+	verbose bool
+	args    []string // the program and its arguments
+
+	s     *session.Session
+	alive bool              // the program is running
+	seen  map[string]string // the files as they were last handled
+	term  chan os.Signal
+	intr  chan os.Signal
+	tty   *terminal
+
+	noticed time.Time       // when a save was first seen
+	last    *session.Result // the last patch, until its old code was looked for
+	check   time.Time       // when to do that
+	told    bool            // about pausing with signals
+	advised bool            // about -build
+}
+
+// ended ends the run with an exit status.
+type ended struct{ code int }
+
+func (e ended) Error() string { return fmt.Sprintf("exit status %d", e.code) }
+
+func (r *runner) run() (int, error) {
+	err := r.watch()
+	if r.s != nil {
+		r.s.Close()
+	}
+	var e ended
+	if errors.As(err, &e) {
+		return e.code, nil
+	}
+	return 0, err
+}
+
+func (r *runner) watch() error {
+	// Ctrl-C reaches the program too; hotcraft ends when it does. Ignoring
+	// the signal instead would make the program ignore it as well.
+	r.intr, r.term = make(chan os.Signal, 1), make(chan os.Signal, 1)
+	signal.Notify(r.intr, os.Interrupt)
+	signal.Notify(r.term, syscall.SIGTERM, syscall.SIGHUP)
+	r.tty = openTerminal()
+
+	if r.command != "" {
+		say("›", "building: %s", r.command)
+		if _, err := r.build(true); errors.As(err, &ended{}) {
+			return err
+		} else if err != nil {
+			return fmt.Errorf("the build failed: %w", err)
+		}
+	}
+	exe, err := exec.LookPath(r.args[0])
+	if err != nil {
+		return err
+	}
+	r.args[0] = exe
+	if r.db == "" {
+		r.db = filepath.Dir(exe)
+	}
+	if r.s, err = session.Prepare(r.db, exe); err != nil {
+		return err
+	}
+	r.s.Rebuilds = r.command != ""
+	if r.verbose {
+		r.s.Notice = func(text string) { say("·", "%s", text) }
+	}
+	r.seen = stamps(r.s.Files())
+	if err := r.start(); err != nil {
+		return err
+	}
+	if r.alive {
+		say("●", "watching %d files · pid %d", len(r.seen), r.s.Conn.PID)
+	}
+
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case err := <-r.done():
+			if err := r.over(err); err != nil {
+				return err
+			}
+		case sig := <-r.term:
+			if !r.alive {
+				return ended{128 + int(sig.(syscall.Signal))}
+			}
+			r.s.Cmd.Process.Signal(sig)
+		case <-r.intr:
+			if !r.alive {
+				return ended{128 + int(syscall.SIGINT)}
+			}
+		case <-tick.C:
+			if err := r.look(); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+// done gets a value when the running program ends.
+func (r *runner) done() chan error {
+	if !r.alive {
+		return nil
+	}
+	return r.s.Done
+}
+
+// start starts the program. If it ends at once, that isn't an error, unless
+// the run is over.
+func (r *runner) start() error {
+	r.tty.restore()
+	err := r.s.Start(r.args)
+	if errors.Is(err, session.ErrEnded) {
+		return r.over(<-r.s.Done)
+	}
+	r.alive = err == nil
+	return err
+}
+
+// over handles the end of the program. The run is over too, unless it crashed
+// and hotcraft can build it again.
+func (r *runner) over(err error) error {
+	r.alive, r.last = false, nil
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) {
+		if err != nil {
+			return err
+		}
+		return ended{0}
+	}
+	ws, ok := ee.Sys().(syscall.WaitStatus)
+	if !ok || !ws.Signaled() {
+		return ended{ee.ExitCode()}
+	}
+	r.tty.restore() // it had no chance to
+	if r.command != "" && crash(ws.Signal()) {
+		say("✗", "the program crashed (%v). The next save builds and starts it again", ws.Signal())
+		return nil
+	}
+	say("✗", "the program was stopped by %v", ws.Signal())
+	return ended{128 + int(ws.Signal())}
+}
+
+func crash(sig syscall.Signal) bool {
+	switch sig {
+	case syscall.SIGSEGV, syscall.SIGBUS, syscall.SIGILL, syscall.SIGFPE, syscall.SIGABRT, syscall.SIGTRAP, syscall.SIGSYS:
+		return true
+	}
+	return false
+}
+
+// look handles a save, if there was one.
+func (r *runner) look() error {
+	now := stamps(r.s.Files())
+	changed := diff(r.seen, now)
+	if len(changed) == 0 {
+		if r.last != nil && time.Now().After(r.check) {
+			if names := r.s.Running(r.last); len(names) > 0 && len(r.s.Done) == 0 {
+				say("·", "still running its old code: %s. It gets the new code when it is called again", list(names, r.verbose))
+			}
+			r.last = nil
+		}
+		return nil
+	}
+	t0 := time.Now()
+	if r.noticed.IsZero() {
+		r.noticed = t0
+	}
+	saved := r.noticed
+	now, changed = r.settle(now, changed)
+	if !r.alive {
+		r.seen, r.noticed = now, time.Time{}
+		return r.rebuild(saved)
+	}
+	t0 = time.Now()
+	waited := t0.Sub(saved)
+	res, err := r.s.Patch(changed, func() bool { return len(diff(now, stamps(r.s.Files()))) == 0 })
+	if errors.Is(err, session.ErrStale) {
+		return nil // it still differs from what was seen, so the next look starts over
+	}
+	r.seen, r.noticed = now, time.Time{}
+	took := time.Since(t0)
+	defer r.addNew()
+	if err != nil && len(r.s.Done) == 0 && !expected(err) {
+		// If the program just ended, that is why.
+		select {
+		case e := <-r.s.Done:
+			r.s.Done <- e
+		case <-time.After(300 * time.Millisecond):
+		}
+	}
+	if len(r.s.Done) > 0 {
+		return nil
+	}
+	var ce *session.CompileError
+	if err != nil && !errors.As(err, &ce) && r.command != "" {
+		why := err.Error()
+		var re *link.Restart
+		if errors.As(err, &re) {
+			why = strings.Join(re.Reasons, "\n")
+		}
+		say("↻", "not patched, a restart is needed\n%s", why)
+		r.addNew()
+		return r.rebuild(saved)
+	}
+	report(res, err, waited, took, r.verbose)
+	if err != nil && !r.advised && !errors.As(err, &ce) {
+		r.advised = true
+		say("·", "hotcraft can do that itself with -build CMD, where CMD builds the program")
+	}
+	if res != nil && len(res.Patched) > 0 {
+		r.last, r.check = res, time.Now().Add(time.Second)
+	}
+	if res != nil && res.Signals != "" && !r.told {
+		r.told = true
+		say("·", "pausing threads with signals (%s): after a patch, waiting calls such as poll may return early", res.Signals)
+	}
+	return nil
+}
+
+// settle waits until the editor has finished writing. Many empty the file
+// first, and the text can take a while to follow.
+func (r *runner) settle(now map[string]string, changed map[string]bool) (map[string]string, map[string]bool) {
+	for t0 := time.Now(); ; {
+		time.Sleep(10 * time.Millisecond)
+		again := stamps(r.s.Files())
+		if len(diff(now, again)) == 0 && (!emptied(changed, again) || time.Since(t0) > time.Second) {
+			return now, changed
+		}
+		now = again
+		changed = diff(r.seen, now)
+	}
+}
+
+// addNew starts to watch headers that weren't used before.
+func (r *runner) addNew() {
+	for f, st := range stamps(r.s.Files()) {
+		if _, ok := r.seen[f]; !ok {
+			r.seen[f] = st
+		}
+	}
+}
+
+// rebuild builds the program and starts it again. The old one runs until the
+// new one is ready, and goes on if the build fails. saved is when the save
+// was first seen.
+func (r *runner) rebuild(saved time.Time) error {
+	still := func() string {
+		if r.alive {
+			return "the program goes on with its old code"
+		}
+		return "the next save tries again"
+	}
+	var built, read time.Duration
+	var compiled int
+	for {
+		say("›", "building: %s", r.command)
+		t := time.Now()
+		refreshed := r.s.Refresh()
+		out, err := r.build(false)
+		if errors.As(err, &ended{}) {
+			return err
+		}
+		built = time.Since(t)
+		t = time.Now()
+		refreshed()
+		if err == nil {
+			compiled, err = r.s.Read(r.db, r.args[0])
+			out = ""
+		}
+		read = time.Since(t)
+		// What was saved meanwhile may be in the build or not.
+		now := stamps(r.s.Files())
+		if changed := diff(r.seen, now); len(changed) > 0 {
+			r.seen, _ = r.settle(now, changed)
+			say("·", "a file was saved during the build")
+			continue
+		}
+		var old *session.Outdated
+		switch {
+		case errors.As(err, &old):
+			say("✗", "the build command ended well but didn't bring %s up to date: %s is newer; %s", old.Program, old.File, still())
+			return nil
+		case err != nil && out != "":
+			say("✗", "the build failed (%v); %s\n%s", err, still(), out)
+			return nil
+		case err != nil:
+			say("✗", "%v; %s", err, still())
+			return nil
+		}
+		break
+	}
+
+	stopped := time.Now()
+	was := r.alive
+	if err := r.stop(); err != nil {
+		return err
+	}
+	if err := r.start(); errors.As(err, &ended{}) {
+		return err
+	} else if err != nil {
+		say("✗", "%v; %s", err, still())
+		return nil
+	}
+	r.addNew()
+	if !r.alive {
+		return nil // it crashed at once
+	}
+	state := ""
+	if was {
+		state = ". What it had in memory is gone"
+	}
+	say("●", "restarted · pid %d · %.1fs%s", r.s.Conn.PID, time.Since(saved).Seconds(), state)
+	if r.verbose {
+		say("·", "build %v, read the new build %v (%d files compiled again), stop and start %v", built.Round(time.Millisecond), read.Round(time.Millisecond), compiled, time.Since(stopped).Round(time.Millisecond))
+	}
+	return nil
+}
+
+// stop ends the running program to make room for the next one. It fails if
+// the program ended by itself and the run is over.
+func (r *runner) stop() error {
+	if !r.alive {
+		return nil
+	}
+	select {
+	case err := <-r.s.Done:
+		return r.over(err)
+	default:
+	}
+	r.end(syscall.SIGTERM)
+	return nil
+}
+
+// end asks the program to end, or makes it.
+func (r *runner) end(sig os.Signal) (err error) {
+	r.s.Cmd.Process.Signal(sig)
+	select {
+	case err = <-r.s.Done:
+	case <-time.After(patience):
+		say("·", "the program didn't end within %v, so it was killed", patience)
+		r.s.Cmd.Process.Kill()
+		err = <-r.s.Done
+	}
+	r.alive, r.last = false, nil
+	return err
+}
+
+// build runs the build command and returns its output, or shows it if live is
+// true. The program goes on meanwhile. If it ends by itself, or a signal asks
+// hotcraft to end, so does the build.
+func (r *runner) build(live bool) (string, error) {
+	cmd := exec.Command("sh", "-c", r.command)
+	var out bytes.Buffer
+	signalled := func(sig syscall.Signal) { cmd.Process.Signal(sig) }
+	if live {
+		cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
+	} else {
+		cmd.Stdout, cmd.Stderr = &out, &out
+		// Ctrl-C is for the program, which may not even end then.
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		signalled = func(sig syscall.Signal) { syscall.Kill(-cmd.Process.Pid, sig) }
+	}
+	cmd.WaitDelay = time.Second // for a server that the build leaves behind
+	if err := cmd.Start(); err != nil {
+		return "", err
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	cancel := func() {
+		signalled(syscall.SIGTERM)
+		select {
+		case <-done:
+		case <-time.After(patience):
+			signalled(syscall.SIGKILL)
+			<-done
+		}
+	}
+	for {
+		select {
+		case err := <-done:
+			if cmd.ProcessState != nil && cmd.ProcessState.Success() {
+				err = nil
+			}
+			return tail(out.String(), 100), err
+		case err := <-r.done():
+			if err := r.over(err); err != nil {
+				cancel()
+				return "", err
+			}
+		case sig := <-r.term:
+			cancel()
+			if !r.alive {
+				return "", ended{128 + int(sig.(syscall.Signal))}
+			}
+			return "", ended{exitCode(r.end(sig))}
+		case <-r.intr:
+			if !r.alive {
+				cancel()
+				return "", ended{128 + int(syscall.SIGINT)}
+			}
+		}
+	}
+}
+
+// exitCode is what a shell would report.
+func exitCode(err error) int {
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) {
+		return 0
+	}
+	if ws, ok := ee.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+		return 128 + int(ws.Signal())
+	}
+	return ee.ExitCode()
+}
+
+// tail returns the last lines of a text.
+func tail(text string, n int) string {
+	lines := strings.Split(strings.TrimSpace(text), "\n")
+	if skip := len(lines) - n; skip > 0 {
+		lines = append([]string{fmt.Sprintf("(%d lines before)", skip)}, lines[skip:]...)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// expected reports whether a save failed for a reason that is in the source.
+func expected(err error) bool {
+	var re *link.Restart
+	var ce *session.CompileError
+	return errors.As(err, &re) || errors.As(err, &ce)
+}
