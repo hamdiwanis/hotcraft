@@ -30,8 +30,8 @@ func TestMain(m *testing.M) {
 		if dir, err = os.MkdirTemp("", "hotcraft-e2e-"); err != nil {
 			panic(err)
 		}
-		bin = filepath.Join(dir, "hotcraft")
-		if out, err := exec.Command("go", "build", "-o", bin, "../cmd/hotcraft").CombinedOutput(); err != nil {
+		bin = filepath.Join(dir, "hcc")
+		if out, err := exec.Command("go", "build", "-o", bin, "../cmd/hcc").CombinedOutput(); err != nil {
 			fmt.Printf("%s", out)
 			os.Exit(1)
 		}
@@ -200,7 +200,7 @@ func (a *app) launch(mode string, flags []string, program ...string) {
 			// Two kinds of lines come at their own time, and answer no save.
 			if strings.Contains(sc.Text(), "still running its old code") {
 				a.notes = append(a.notes, sc.Text())
-			} else if strings.HasPrefix(sc.Text(), "hotcraft · saves of ") {
+			} else if strings.HasPrefix(sc.Text(), "hcc · saves of ") {
 				a.fast = append(a.fast, sc.Text())
 			} else {
 				*to = append(*to, sc.Text())
@@ -362,7 +362,7 @@ func (a *app) patched(said string, funcs ...string) {
 	if !strings.Contains(line, "✓ patched") {
 		a.t.Fatalf("not patched: %s", said)
 	}
-	list, _, _ := strings.Cut(strings.TrimPrefix(line, "hotcraft ✓ patched "), " · ")
+	list, _, _ := strings.Cut(strings.TrimPrefix(line, "hcc ✓ patched "), " · ")
 	if n := len(funcs) - 1; n >= 0 && funcs[n] == "*" {
 		for _, f := range funcs[:n] {
 			if !strings.Contains(list, f) {

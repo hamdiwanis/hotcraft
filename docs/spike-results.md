@@ -2,7 +2,7 @@
 
 # Spike results (2026-12-23)
 
-**Verdict: go for `hotcraft run`.** An unmodified C or C++ debug build can be
+**Verdict: go for `hcc run`.** An unmodified C or C++ debug build can be
 patched while it runs, on macOS arm64 and Linux x86-64, with its state kept.
 One criterion is still open: attaching to a program that is already running.
 
@@ -297,7 +297,7 @@ On Linux the symbol table has the file names, so `-g` isn't needed.
 
 ## Next
 
-1. `hotcraft attach PID`, through lldb on macOS and `ptrace` on Linux.
+1. `hcc attach PID`, through lldb on macOS and `ptrace` on Linux.
 2. The game on Linux: no program with a window has run there yet.
 
 ## Running the tests

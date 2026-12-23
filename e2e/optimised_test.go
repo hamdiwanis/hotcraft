@@ -41,7 +41,7 @@ func TestOptimisedBuild(t *testing.T) {
 	a.patched(a.edit("main.cpp", `"v2"`, `"v3"`), "label()")
 	a.want(a.next(), "label", "v3")
 	for _, l := range a.snapshot(&a.log)[from:] {
-		if strings.HasPrefix(l, "hotcraft !") {
+		if strings.HasPrefix(l, "hcc !") {
 			t.Errorf("a warning about a debug build: %s", l)
 		}
 	}
@@ -81,7 +81,7 @@ func TestPartlyOptimisedBuild(t *testing.T) {
 	a.waitLog("! other.cpp is built with -O2")
 	said := a.edit("main.cpp", `"v1"`, `"v2"`)
 	a.patched(said, "label()")
-	if strings.Contains(said, "hotcraft !") {
+	if strings.Contains(said, "hcc !") {
 		t.Errorf("a warning about a file that isn't optimised: %s", said)
 	}
 	a.want(a.next(), "label", "v2")
@@ -102,7 +102,7 @@ func TestNoDebugInformation(t *testing.T) {
 		if now := a.next(); now.num("other") <= first.num("other") {
 			t.Errorf("other began again: %v", now)
 		}
-		if said := strings.Join(a.snapshot(&a.log), "\n"); strings.Contains(said, "hotcraft !") {
+		if said := strings.Join(a.snapshot(&a.log), "\n"); strings.Contains(said, "hcc !") {
 			t.Errorf("a warning without a reason: %s", said)
 		}
 		return

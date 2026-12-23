@@ -49,7 +49,7 @@ for (const st of JSON.parse(decodeURIComponent(location.hash.slice(1)))) { // on
     const cur = i === st.row, n = `<span class="ln">${st.first + i}</span>`;
     return `<div class="line${cur ? ' cur' : ''}">${n}${cur ? hl(l.slice(0, st.col)) + '<span class="caret"></span>' + hl(l.slice(st.col)) : hl(l)}</div>`;
   }).join('');
-  part('log').innerHTML = st.log.map(l => '<div class="line">' + (l[0] === '$' ? '<span class="prompt">$</span>' + esc(l.slice(1)) : esc(l).replace(/^hotcraft/, '<span class="dim">hotcraft</span>').replace('✓', '<span class="ok">✓</span>').replace('●', '<span class="ok">●</span>')) + '</div>').join('');
+  part('log').innerHTML = st.log.map(l => '<div class="line">' + (l[0] === '$' ? '<span class="prompt">$</span>' + esc(l.slice(1)) : esc(l).replace(/^hcc/, '<span class="dim">hcc</span>').replace('✓', '<span class="ok">✓</span>').replace('●', '<span class="ok">●</span>')) + '</div>').join('');
   document.body.append(shot);
 }
 </script>

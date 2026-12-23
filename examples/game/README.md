@@ -7,12 +7,12 @@ rules, colours or level in your editor. Each save shows up in the running game,
 and your hero stays where they are.
 
 You need CMake and SDL3 (`brew install cmake sdl3` on a Mac), and hotcraft
-itself: `go build -o bin/hotcraft ./cmd/hotcraft` in the root of this
+itself: `go build -o bin/hcc ./cmd/hcc` in the root of this
 repository. Then, in this folder:
 
 ```bash
 cmake -B build
-../../bin/hotcraft run -p build -build "cmake --build build" -- build/game
+../../bin/hcc run -p build -build "cmake --build build" -- build/game
 ```
 
 Move with the arrow keys or A and D, and jump with space. Tab lets the game play

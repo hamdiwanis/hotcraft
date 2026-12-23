@@ -132,7 +132,7 @@ func (r *runner) warn() {
 	if o := r.s.Unfit(); o != nil {
 		var lines []string
 		if len(o.Optimised) > 0 {
-			lines = append(lines, fmt.Sprintf("%s. Some saves won't take effect then, even if hotcraft says \"patched\"", built(o, true)))
+			lines = append(lines, fmt.Sprintf("%s. Some saves won't take effect then, even if hcc says \"patched\"", built(o, true)))
 		}
 		if len(o.Lost) > 0 {
 			lines = append(lines, fmt.Sprintf("the static functions and variables of %s can't be found, so saves that need them will be refused", files(o.Lost, o.Of, true)))
@@ -296,7 +296,7 @@ func (r *runner) look() error {
 	report(res, err, waited, took, r.verbose)
 	if err != nil && !r.advised && !errors.As(err, &ce) {
 		r.advised = true
-		say("·", "hotcraft can do that itself with -build CMD, where CMD builds the program")
+		say("·", "hcc can do that itself with -build CMD, where CMD builds the program")
 	}
 	if res != nil && len(res.Patched) > 0 {
 		r.last, r.check = res, time.Now().Add(time.Second)

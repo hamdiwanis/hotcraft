@@ -1,4 +1,4 @@
-// Command hotcraft runs a C or C++ program and patches it on every save.
+// Command hcc is hotcraft. It runs a C or C++ program and patches it on every save.
 package main
 
 import (
@@ -15,15 +15,15 @@ import (
 	"github.com/hamdiwanis/hotcraft/internal/session"
 )
 
-const usage = `hotcraft runs a C or C++ program and patches it on every save.
+const usage = `hcc runs a C or C++ program and patches it on every save.
 
-  hotcraft run [-p DIR] [-build CMD] [-log FILE] [-v] -- PROGRAM [ARGS...]
+  hcc run [-p DIR] [-build CMD] [-log FILE] [-v] -- PROGRAM [ARGS...]
 
   -p DIR     the folder with compile_commands.json (default: the program's folder)
   -build CMD the command that builds the program, such as "cmake --build build".
-             hotcraft runs it at the start, and when a change can't be patched
+             hcc runs it at the start, and when a change can't be patched
              or the program crashed: then it starts the new build
-  -log FILE  write hotcraft's messages to a file, for a program that uses the
+  -log FILE  write hcc's messages to a file, for a program that uses the
              whole terminal; read them in another one with tail -f FILE
   -v         print timings
 `
@@ -60,7 +60,7 @@ func main() {
 	if err != nil {
 		say("✗", "%v", err)
 		if messages != os.Stderr {
-			fmt.Fprintf(os.Stderr, "hotcraft ✗ %v\n", err)
+			fmt.Fprintf(os.Stderr, "hcc ✗ %v\n", err)
 		}
 		os.Exit(1)
 	}
@@ -68,8 +68,8 @@ func main() {
 }
 
 func say(mark, format string, args ...any) {
-	text := strings.ReplaceAll(fmt.Sprintf(format, args...), "\n", "\n           ")
-	fmt.Fprintf(messages, "hotcraft %s %s\n", mark, text)
+	text := strings.ReplaceAll(fmt.Sprintf(format, args...), "\n", "\n      ")
+	fmt.Fprintf(messages, "hcc %s %s\n", mark, text)
 }
 
 func report(r *session.Result, err error, waited, took time.Duration, verbose bool) {

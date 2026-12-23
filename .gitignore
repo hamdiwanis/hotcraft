@@ -1,5 +1,5 @@
 # Build output
-/hotcraft
+/hcc
 /bin/
 /dist/
 *.o

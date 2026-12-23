@@ -13,8 +13,10 @@ link, no `update()` call, no splitting your program into a DLL.
 [docs/spike-results.md](docs/spike-results.md) for what it has proved so far.
 
 ```bash
-hotcraft run -p build -build "cmake --build build" -- ./build/app
+hcc run -p build -build "cmake --build build" -- ./build/app
 ```
+
+`hcc` is hotcraft's command.
 
 `-build` is the command that builds your program. hotcraft runs it at the
 start, and when a change can't be patched, such as a new field in a struct. The

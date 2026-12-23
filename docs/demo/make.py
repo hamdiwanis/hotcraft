@@ -57,11 +57,11 @@ def record(tmp):
     change("CMakeLists.txt", "shapes.cpp)", "shapes.cpp capture.cpp)")
     change("main.cpp", "	draw(renderer, game);", "	void capture(SDL_Renderer *);\n	draw(renderer, game);\n	capture(renderer);")
     change("main.cpp", '"hotcraft demo", view_width, view_height', '"hotcraft demo", 1180, 664')
-    subprocess.run(["go", "build", "-o", tmp + "/hotcraft", "./cmd/hotcraft"], cwd=REPO, check=True)
+    subprocess.run(["go", "build", "-o", tmp + "/hcc", "./cmd/hcc"], cwd=REPO, check=True)
     os.utime(game + "/rules.cpp")  # hotcraft gets ready for the file that changed last
     subprocess.run("cmake -B build && cmake --build build", shell=True, cwd=game, check=True, stdout=subprocess.DEVNULL)
     env = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_RENDER_DRIVER="software", CAPTURE_FPS=str(FPS), CAPTURE_SECONDS=str(SECONDS), CAPTURE_TO=tmp + "/game.mkv")
-    p = subprocess.Popen([tmp + "/hotcraft", "run", "-p", "build", "--", "build/game", "--auto"], cwd=game, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    p = subprocess.Popen([tmp + "/hcc", "run", "-p", "build", "--", "build/game", "--auto"], cwd=game, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     lines, started = [], threading.Event()
     def read():
         for l in p.stdout:
@@ -96,7 +96,7 @@ def panes(t, text, states, lines):
     edit = [e for e in EDITS if e[1] == name and e[0] - 1.2 <= max(t, past[-1][0])] or [EDITS[0]]
     at = text[name].index(edit[-1][2][0][0])
     first = max(0, text[name].count("\n", 0, at) - 10)
-    log = ["$ hotcraft run -p build -- build/game --auto"] + [l for at, l in lines if at <= t]
+    log = ["$ hcc run -p build -- build/game --auto"] + [l for at, l in lines if at <= t]
     return {"file": name, "dirty": now != (saved[-1][2] if saved else text[name]), "first": first + 1, "row": row - first, "col": col,
             "lines": now.split("\n")[first:first + ROWS], "log": log[-6:]}
 

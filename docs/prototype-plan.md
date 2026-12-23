@@ -11,7 +11,7 @@ isn't thread-safe, and crashes when a class layout or vtable changes.
 
 ## How it works
 
-1. `hotcraft run -- ./app` starts the program with a small agent library
+1. `hcc run -- ./app` starts the program with a small agent library
    preloaded (`DYLD_INSERT_LIBRARIES` / `LD_PRELOAD`). Nothing is linked in.
 2. On save, hotcraft runs that file's command from `compile_commands.json`,
    plus a few flags, to get a new object file.
@@ -23,7 +23,7 @@ isn't thread-safe, and crashes when a class layout or vtable changes.
 5. The agent writes the result into memory near the program, pauses the
    other threads, and writes a jump at the start of each old function.
 
-All decisions are made in the `hotcraft` process. The agent only does basic
+All decisions are made in the `hcc` process. The agent only does basic
 operations: look up a symbol, write memory, register unwind tables, redirect.
 
 ## Go / no-go

@@ -284,7 +284,7 @@ func TestMistakeBesideChange(t *testing.T) {
 	from = len(a.snapshot(&a.log))
 	// other.cpp doesn't compile either, because of app.h, but util.c does.
 	replace("util.c", `return "`, `return "new `)
-	line := a.waitLogFrom(from, "hotcraft ")
+	line := a.waitLogFrom(from, "hcc ")
 	if !strings.Contains(line, "patched c_name") {
 		t.Errorf("a mistake elsewhere kept util.c from being patched: %s", line)
 	}
@@ -293,7 +293,7 @@ func TestMistakeBesideChange(t *testing.T) {
 	a.waitLogFrom(from, "compile error")
 	from = len(a.snapshot(&a.log))
 	replace("app.h", "return x * 1 }", "return x * 1; }")
-	line = a.waitLogFrom(from, "hotcraft ")
+	line = a.waitLogFrom(from, "hcc ")
 	if !strings.Contains(line, "patched label()") {
 		t.Errorf("the change made meanwhile was forgotten: %s", line)
 	}
