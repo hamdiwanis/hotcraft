@@ -8,6 +8,7 @@
 #include <thread>
 
 #include "shared.h"
+#include "unguarded.h"
 
 // As in the fmt library. From here on, gcc keeps strings in sections named
 // after the first function that uses them.
@@ -35,7 +36,7 @@ static void bye() {}
 std::string lookup(int n) {
 	static const std::map<int, std::string> table{{0, "zero"}, {1, "one"}};
 	static int registered = std::atexit(bye); // glibc links atexit into the program
-	return table.at(hidden(n) % 2) + "/" + std::to_string(twice(n % 2) + registered);
+	return table.at(hidden(n) % 2 * Unguarded().one) + "/" + std::to_string(twice(n % 2) + registered);
 }
 
 int main() {

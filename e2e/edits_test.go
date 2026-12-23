@@ -240,3 +240,56 @@ func TestRunning(t *testing.T) {
 		t.Errorf("the old loop is gone: %v", st)
 	}
 }
+
+func TestPrecompiled(t *testing.T) {
+	t.Parallel()
+	a := startMode(t, "startup", "all")
+	ready := func() int {
+		n := 0
+		for _, l := range a.snapshot(&a.fast) {
+			if strings.Contains(l, " main.cpp are faster now") {
+				n++
+			}
+		}
+		return n
+	}
+	const fast = "with precompiled headers"
+	a.poll("the faster compile", func() bool { return ready() == 1 })
+	said := a.edit("main.cpp", `return "up"; }`, `return "UP"; }`)
+	a.patched(said, "word()")
+	if !strings.Contains(said, "(1 of 1 "+fast) {
+		t.Errorf("the normal compile was used: %s", said)
+	}
+
+	// A mistake is reported with its place in the original file.
+	said = a.edit("main.cpp", `return "UP"; }`, `return "UP" }`)
+	if !strings.Contains(said, "compile error") || !strings.Contains(said, filepath.Join(a.dir, "main.cpp")+":23:") {
+		t.Errorf("no compile error at main.cpp:23: %s", said)
+	}
+	said = a.edit("main.cpp", `return "UP" }`, `return "Up"; }`)
+	a.patched(said, "word()")
+	if !strings.Contains(said, fast) {
+		t.Errorf("a mistake ended the faster compile: %s", said)
+	}
+
+	// The precompiled header is out of date when one of its files changes,
+	// or the includes do.
+	said = a.edit("shared.h", "return x + x;", "return x + x + x;")
+	a.patched(said, "twice", "*")
+	if strings.Contains(said, fast) {
+		t.Errorf("a header changed, but the old one was used: %s", said)
+	}
+	a.poll("the faster compile with the new header", func() bool { return ready() == 2 })
+	said = a.edit("main.cpp", "#include <cstdio>\n", "#include <cmath>\n#include <cstdio>\n", `return "Up"; }`, `return std::sqrt(4.0) == 2 ? "root" : "no"; }`)
+	a.patched(said, "word()", "*")
+	if strings.Contains(said, fast) {
+		t.Errorf("the includes changed, but the old ones were used: %s", said)
+	}
+	a.poll("the faster compile with the new include", func() bool { return ready() == 3 })
+	said = a.edit("main.cpp", `? "root"`, `? "ROOT"`)
+	a.patched(said, "word()")
+	if !strings.Contains(said, fast) {
+		t.Errorf("the normal compile was used: %s", said)
+	}
+	a.want(a.next(), "word", "ROOT", "lookup", "one/3")
+}

@@ -137,6 +137,43 @@ What it brought up:
 - **Messages drew over the program's screen:** `-log FILE` writes them to a
   file.
 
+## Faster saves
+
+Most of a save's wait is the compiler, and a large part of that is reading
+headers. hotcraft now has the includes at the top of a source precompiled. Four
+of btop's files, compiled both ways in turn on an Apple silicon Mac, best of 4:
+
+| File | Before | Now |
+|---|---|---|
+| `btop_draw.cpp` | 2.0 s | 1.3 s |
+| `btop_tools.cpp` | 1.4 s | 0.65 s |
+| `btop_collect.cpp` | 2.2 s | 1.5 s |
+| `btop.cpp` | 1.9 s | 1.1 s |
+
+The rest is mostly code for some 4,000 library functions that end up in each
+file. gcc 12 gains 35 to 40% on the small test programs (emulated x86-64).
+gcc 15 and clang on Linux haven't been measured.
+
+How it works:
+
+- hotcraft prepares it in the background, at a low priority: at the start for
+  the source that changed last, and for others after their first save. That
+  takes 2 to 4 s per file in btop, and saves in the meantime take the normal
+  compile.
+- **It is checked before it's used.** The file is compiled both ways, and all
+  functions, startup code and type layouts have to match. All 14 of btop's files
+  pass. clang orders functions differently this way, and may lay out a
+  function's stack differently or keep an exception handler that can't run;
+  those count as equal if they call and use the same things.
+- If the fast compile fails, the normal one runs too and has the last word. So
+  a mistake is reported a little later than before, but it's always a real one.
+- When a header or the list of includes changes, that save takes the normal
+  compile, and the header is precompiled again. Editing a header is therefore
+  not faster.
+- The precompiled headers take about 30 MB per file in btop, in the temporary
+  folder, and at most 1 GB. They are deleted at the end, or by the next run if
+  hotcraft was killed.
+
 ## Known limits
 
 - **Linux: a patch restarts some timeouts.** `epoll_wait`, `semtimedop`,
@@ -165,9 +202,7 @@ What it brought up:
 1. `hotcraft attach PID`, through lldb on macOS and `ptrace` on Linux.
 2. Rebuild and restart automatically after a refused change; warn about `-O1`
    and above.
-3. Shorten the compile, which is nearly all of the wait in a real project.
-   Precompiled headers may help: over half of btop's 2 s goes into parsing.
-4. Build the SDL or raylib demo.
+3. Build the SDL or raylib demo.
 
 ## Running the tests
 

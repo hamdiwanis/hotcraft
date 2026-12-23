@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -51,6 +52,8 @@ type app struct {
 	out   []string // the program's lines
 	log   []string // hotcraft's lines
 	notes []string // hotcraft's hints about functions that still run old code
+	fast  []string // about precompiled headers
+	mode  string
 	done  chan error
 }
 
@@ -133,11 +136,20 @@ func start(t *testing.T, args ...string) *app {
 
 func startProgram(t *testing.T, program string, args ...string) *app {
 	t.Helper()
+	return startMode(t, program, os.Getenv("HOTCRAFT_FAST"), args...)
+}
+
+// startMode starts a program with HOTCRAFT_FAST set to mode: "all" prepares
+// the faster compile of every file, and edits wait for it. "off" has none.
+func startMode(t *testing.T, program, mode string, args ...string) *app {
+	t.Helper()
 	a := build(t, program)
+	a.mode = mode
 	if t.Failed() {
 		t.FailNow()
 	}
 	a.cmd = exec.Command(bin, append([]string{"run", "-v", "-p", a.dir, "--", filepath.Join(a.dir, "app")}, args...)...)
+	a.cmd.Env = append(os.Environ(), "HOTCRAFT_FAST="+mode)
 	stdout, _ := a.cmd.StdoutPipe()
 	stderr, _ := a.cmd.StderrPipe()
 	if err := a.cmd.Start(); err != nil {
@@ -149,8 +161,11 @@ func startProgram(t *testing.T, program string, args ...string) *app {
 		sc := bufio.NewScanner(r)
 		for sc.Scan() {
 			a.mu.Lock()
+			// Two kinds of lines come at their own time, and answer no save.
 			if strings.Contains(sc.Text(), "still running its old code") {
-				a.notes = append(a.notes, sc.Text()) // comes later, so it's no answer to a save
+				a.notes = append(a.notes, sc.Text())
+			} else if strings.HasPrefix(sc.Text(), "hotcraft · saves of ") {
+				a.fast = append(a.fast, sc.Text())
 			} else {
 				*to = append(*to, sc.Text())
 			}
@@ -173,7 +188,7 @@ func startProgram(t *testing.T, program string, args ...string) *app {
 		}
 		if t.Failed() || testing.Verbose() {
 			a.mu.Lock()
-			t.Logf("hotcraft said:\n%s", strings.Join(a.log, "\n"))
+			t.Logf("hotcraft said:\n%s", strings.Join(append(a.log, a.fast...), "\n"))
 			if n := len(a.out); n > 0 {
 				t.Logf("last output: %s", a.out[n-1])
 			}
@@ -285,6 +300,11 @@ func (a *app) edit(file string, pairs ...string) string {
 			a.t.Fatalf("%q is in %s %d times", pairs[i], file, strings.Count(s, pairs[i]))
 		}
 		s = strings.Replace(s, pairs[i], pairs[i+1], 1)
+	}
+	if ext := filepath.Ext(file); a.mode == "all" && (ext == ".cpp" || ext == ".c") {
+		a.poll("the faster compile of "+file, func() bool {
+			return slices.ContainsFunc(a.snapshot(&a.fast), func(l string) bool { return strings.Contains(l, " "+file+" ") })
+		})
 	}
 	from := len(a.snapshot(&a.log))
 	a.save(p, s)

@@ -88,8 +88,11 @@ func run(db string, verbose bool, args []string) (int, error) {
 	// the signal instead would make the program ignore it as well.
 	signal.Notify(make(chan os.Signal, 1), os.Interrupt)
 	term := make(chan os.Signal, 1)
-	signal.Notify(term, syscall.SIGTERM)
+	signal.Notify(term, syscall.SIGTERM, syscall.SIGHUP)
 	seen := stamps(s.Files())
+	if verbose {
+		s.Notice = func(text string) { say("·", "%s", text) }
+	}
 	if err := s.Start(append([]string{exe}, args[1:]...)); err != nil {
 		if s.Cmd != nil && s.Cmd.Process != nil {
 			s.Cmd.Process.Kill()
@@ -214,7 +217,11 @@ func report(r *session.Result, err error, waited, took time.Duration, verbose bo
 		say("·", "kept the current value of %s; the new initial value applies after a restart", strings.Join(r.Kept, ", "))
 	}
 	if verbose {
-		say("·", "waited %v for the save, compile %v, link %v, load %v, program stopped for %v", waited.Round(time.Millisecond), r.Compile.Round(time.Millisecond), r.Link.Round(10*time.Microsecond), r.Load.Round(10*time.Microsecond), r.Stopped.Round(time.Microsecond))
+		how := ""
+		if r.Fast > 0 {
+			how = fmt.Sprintf(" (%d of %d with precompiled headers)", r.Fast, r.Sources)
+		}
+		say("·", "waited %v for the save, compile %v%s, link %v, load %v, program stopped for %v", waited.Round(time.Millisecond), r.Compile.Round(time.Millisecond), how, r.Link.Round(10*time.Microsecond), r.Load.Round(10*time.Microsecond), r.Stopped.Round(time.Microsecond))
 	}
 }
 

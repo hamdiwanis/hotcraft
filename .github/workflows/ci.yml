@@ -39,6 +39,13 @@ jobs:
         run: go test ./e2e -count=1 -v -timeout 5m -skip 'Threads|Flips|Waiting|Exit|Ended'
         env:
           HOTCRAFT_WANT: ptrace
+          HOTCRAFT_FAST: all
+      - name: edits, without precompiled headers
+        if: always()
+        run: go test ./e2e -count=1 -v -timeout 5m -skip 'Threads|Flips|Waiting|Exit|Ended|Deaf|Interrupt|Precompiled'
+        env:
+          HOTCRAFT_WANT: ptrace
+          HOTCRAFT_FAST: "off"
       - name: threads
         if: always()
         run: go test ./e2e -count=3 -v -timeout 8m -run 'Threads|Flips|Waiting|Exit|Ended'

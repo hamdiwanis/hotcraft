@@ -2,6 +2,7 @@
 package session
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -12,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/agent"
@@ -25,9 +27,9 @@ import (
 
 type unit struct {
 	compdb.Entry
-	deps  []string
-	types layout.Types
-	n     int // compiles so far
+	deps   []string
+	types  layout.Types
+	edited bool // worth a faster compile: saved before, or likely to be
 }
 
 type Session struct {
@@ -43,6 +45,9 @@ type Session struct {
 	sock  net.Listener
 
 	replaced map[uint64]*replaced // by the address of the program's own copy
+
+	faster faster
+	Notice func(string) // told about faster compiles; may be called at any time
 }
 
 // replaced is a function with old copies. A thread may still be in one.
@@ -60,6 +65,8 @@ type Result struct {
 	Added   []string
 	Kept    []string // variables that keep their value although their initial value changed
 	Compile time.Duration
+	Sources int // how many were compiled
+	Fast    int // how many of them with precompiled headers
 	Link    time.Duration
 	Load    time.Duration
 	Stopped time.Duration // how long the program stood still
@@ -83,7 +90,8 @@ func Prepare(db string, exe string) (*Session, error) {
 		return nil, fmt.Errorf("compile_commands.json lists no C or C++ files")
 	}
 	s := &Session{}
-	if s.tmp, err = os.MkdirTemp("", "hotcraft-"); err != nil {
+	clean()
+	if s.tmp, err = os.MkdirTemp("", fmt.Sprintf("hotcraft-%d-", os.Getpid())); err != nil {
 		return nil, err
 	}
 	im, err := image.Open(exe)
@@ -138,6 +146,17 @@ func Prepare(db string, exe string) (*Session, error) {
 	return s, nil
 }
 
+// clean removes what earlier runs left behind when they were killed.
+func clean() {
+	dirs, _ := filepath.Glob(filepath.Join(os.TempDir(), "hotcraft-*-*"))
+	for _, d := range dirs {
+		var pid, n int
+		if _, err := fmt.Sscanf(filepath.Base(d), "hotcraft-%d-%d", &pid, &n); err == nil && syscall.Kill(pid, 0) == syscall.ESRCH {
+			os.RemoveAll(d)
+		}
+	}
+}
+
 // Wait waits for the program to end. Nothing else may wait for it.
 func (s *Session) Wait() error { return pause.Wait(s.Cmd) }
 
@@ -174,6 +193,10 @@ func (s *Session) Running(r *Result) []string {
 }
 
 func (s *Session) Close() {
+	if s.faster.stop != nil {
+		s.faster.stop()
+		s.faster.wg.Wait()
+	}
 	if s.pauser != nil {
 		s.pauser.Close()
 	}
@@ -206,7 +229,14 @@ func (s *Session) Start(args []string) error {
 	if err := s.Cmd.Start(); err != nil {
 		return err
 	}
-	return s.connect(10 * time.Second)
+	if err := s.connect(10 * time.Second); err != nil {
+		return err
+	}
+	if mode := os.Getenv("HOTCRAFT_FAST"); mode != "off" { // both are for tests
+		s.startFaster()
+		s.speedUpFirst(mode == "all")
+	}
+	return nil
 }
 
 func (s *Session) connect(wait time.Duration) error {
@@ -253,6 +283,8 @@ func (s *Session) connect(wait time.Duration) error {
 type compiled struct {
 	file  *obj.File
 	types layout.Types
+	deps  []string
+	fast  bool
 }
 
 func (s *Session) compile(units []*unit) ([]compiled, error) {
@@ -266,14 +298,36 @@ func (s *Session) compile(units []*unit) ([]compiled, error) {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			out[i], errs[i] = s.compileOne(u, i)
+			out[i], errs[i] = s.compileOne(u)
 		}()
 	}
 	wg.Wait()
 	return out, errors.Join(errs...)
 }
 
-func (s *Session) compileOne(u *unit, i int) (c compiled, err error) {
+func (s *Session) compileOne(u *unit) (c compiled, err error) {
+	if f, src := s.usable(u); f != nil {
+		if c, err = s.compileWith(context.Background(), u, f, src); err == nil {
+			u.deps = c.deps
+			return c, nil
+		}
+		// Most likely a mistake in the source, and the normal compile fails
+		// too. If it doesn't, the fast one isn't good for this file.
+		defer func() {
+			if err == nil {
+				s.forget(u, f)
+			}
+		}()
+	}
+	if c, err = s.compileWith(context.Background(), u, nil, ""); err == nil {
+		u.deps = c.deps
+	}
+	return c, err
+}
+
+// compileWith compiles a unit, the fast way if f isn't nil. src is the source
+// then.
+func (s *Session) compileWith(ctx context.Context, u *unit, f *fast, src string) (c compiled, err error) {
 	dir, err := os.MkdirTemp(s.tmp, "o")
 	if err != nil {
 		return c, err
@@ -281,15 +335,17 @@ func (s *Session) compileOne(u *unit, i int) (c compiled, err error) {
 	defer os.RemoveAll(dir)
 	o, deps := filepath.Join(dir, "a.o"), filepath.Join(dir, "a.d")
 	args := u.Command(o, deps)
-	cmd := exec.Command(args[0], args[1:]...)
-	cmd.Dir = u.Dir
-	if b, err := cmd.CombinedOutput(); err != nil {
-		if len(b) == 0 {
-			return c, fmt.Errorf("%s: %w", args[0], err)
+	if f != nil {
+		rest := filepath.Join(dir, filepath.Base(u.Source))
+		if err := os.WriteFile(rest, []byte(u.Rest(src, f.preamble)), 0o600); err != nil {
+			return c, err
 		}
-		return c, &CompileError{strings.TrimSpace(string(b))}
+		args = u.CommandWith(f.header, rest, o, deps, f.clang)
 	}
-	u.deps = compdb.Deps(deps, u.Dir)
+	if _, err := s.exec(ctx, u.Dir, args); err != nil {
+		return c, err
+	}
+	c.deps = s.deps(deps, u)
 	var wg sync.WaitGroup
 	var terr error
 	wg.Add(1)
@@ -299,7 +355,26 @@ func (s *Session) compileOne(u *unit, i int) (c compiled, err error) {
 	}()
 	c.file, err = obj.Open(o)
 	wg.Wait()
-	return c, errors.Join(err, terr)
+	if err = errors.Join(err, terr); err == nil && f != nil {
+		c.fast = true
+		c.file.Equate(f.pairs)
+		for n, l := range f.missing {
+			if _, ok := c.types[n]; !ok {
+				c.types[n] = l
+			}
+		}
+		for _, d := range f.deps {
+			if !slices.Contains(c.deps, d) {
+				c.deps = append(c.deps, d)
+			}
+		}
+	}
+	return c, err
+}
+
+// deps reads a header list, without hotcraft's own files.
+func (s *Session) deps(path string, u *unit) []string {
+	return slices.DeleteFunc(compdb.Deps(path, u.Dir), func(d string) bool { return strings.HasPrefix(d, s.tmp+"/") })
 }
 
 // Files lists the files whose change matters.
@@ -342,6 +417,15 @@ func (s *Session) Patch(files map[string]bool, current func() bool) (*Result, er
 		return nil, err
 	}
 	res := &Result{Compile: time.Since(t0)}
+	for i, u := range units {
+		u.edited = u.edited || files[u.Source]
+		if objs[i].fast {
+			res.Fast++
+		} else if u.edited {
+			defer s.speedUp(u)
+		}
+	}
+	res.Sources = len(units)
 	t0 = time.Now()
 	var reasons []string
 	var changes []link.Change

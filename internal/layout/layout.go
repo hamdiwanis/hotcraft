@@ -253,6 +253,8 @@ func typeName(d *dwarf.Data, e *dwarf.Entry, depth int) (string, error) {
 		return "...", nil
 	}
 	switch t.Tag {
+	case dwarf.TagTypedef: // another name for the same layout
+		return typeName(d, t, depth+1)
 	case dwarf.TagStructType, dwarf.TagClassType, dwarf.TagUnionType:
 		l, err := describe(d, t)
 		return "{" + l + "}", err

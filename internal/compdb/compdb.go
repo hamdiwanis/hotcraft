@@ -62,6 +62,10 @@ func Load(dir string) ([]Entry, error) {
 // Command returns the command that compiles the entry's file to out and
 // writes its header list to deps.
 func (e *Entry) Command(out, deps string) []string {
+	return append(e.flags(), "-MMD", "-MF", deps, "-c", e.Source, "-o", out)
+}
+
+func (e *Entry) flags() []string {
 	var args []string
 	for i := 0; i < len(e.Args); i++ {
 		a := e.Args[i]
@@ -83,7 +87,7 @@ func (e *Entry) Command(out, deps string) []string {
 		// may be anywhere; the program's thread-locals through their offset.
 		args = append(args, "-fPIC", "-ftls-model=initial-exec")
 	}
-	return append(args, "-MMD", "-MF", deps, "-c", e.Source, "-o", out)
+	return args
 }
 
 func (e *Entry) isSource(a string) bool {

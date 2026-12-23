@@ -151,7 +151,7 @@ func (p *Program) Link(changes []Change) (*Patch, error) {
 	for _, c := range changes {
 		if old := p.Objects[c.Source]; old != nil {
 			l.checkLambdas(old, c.New)
-			if !slices.Equal(startup(old), startup(c.New)) {
+			if !slices.Equal(old.Startup(), c.New.Startup()) {
 				l.reason("code that runs at startup changed (a global's constructor or initial value)")
 			}
 		}
@@ -334,19 +334,6 @@ func (l *linker) same(source string, a *obj.Atom, fp string) bool {
 		}
 	}
 	return false
-}
-
-// startup returns what a file does at startup, in any order: the order is in
-// the function that calls the others.
-func startup(f *obj.File) []string {
-	var out []string
-	for _, a := range f.Atoms {
-		if a.Kind == obj.Text && obj.IsStartup(a.Name()) {
-			out = append(out, f.Fingerprint(a))
-		}
-	}
-	slices.Sort(out)
-	return out
 }
 
 func (l *linker) oldFP(source, name string) string {

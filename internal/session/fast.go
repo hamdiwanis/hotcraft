@@ -1,0 +1,347 @@
+package session
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/hamdiwanis/hotcraft/internal/compdb"
+	"github.com/hamdiwanis/hotcraft/internal/layout"
+	"github.com/hamdiwanis/hotcraft/internal/obj"
+)
+
+// Most of a C++ compile goes into the headers. The compiler can load them
+// precompiled, which hotcraft prepares in the background, one file at a time,
+// for the sources that are being edited. A source uses it once both ways of
+// compiling it have given the same result.
+
+// maxFast is how much disk space the precompiled headers may take.
+const maxFast = 1 << 30
+
+// fast is what a source's faster compile needs.
+type fast struct {
+	preamble string // the part of the source it stands for
+	header   string
+	clang    bool
+	deps     []string // headers in it
+	stamp    string
+	pairs    map[string]obj.Pair // functions that come out differently this way
+	missing  layout.Types        // types that the compiler leaves out this way
+	size     int64
+	used     time.Time
+}
+
+type faster struct {
+	ctx   context.Context
+	stop  func()
+	wg    sync.WaitGroup
+	next  chan *unit
+	clang map[string]bool // by compiler; only the worker uses it
+
+	mu      sync.Mutex
+	ready   map[*unit]*fast
+	queued  map[*unit]bool
+	refused map[*unit]refusal
+}
+
+// refusal is what a fast compile didn't work for.
+type refusal struct {
+	preamble string
+	headers  []string
+	stamp    string
+}
+
+func (s *Session) startFaster() {
+	f := &s.faster
+	f.ctx, f.stop = context.WithCancel(context.Background())
+	f.next = make(chan *unit, len(s.units))
+	f.clang, f.ready, f.queued, f.refused = map[string]bool{}, map[*unit]*fast{}, map[*unit]bool{}, map[*unit]refusal{}
+	f.wg.Add(1)
+	go func() {
+		defer f.wg.Done()
+		for {
+			select {
+			case <-f.ctx.Done():
+				return
+			case u := <-f.next:
+				f.mu.Lock()
+				delete(f.queued, u)
+				f.mu.Unlock()
+				t := time.Now()
+				done, err := s.precompile(u)
+				if s.Notice == nil || f.ctx.Err() != nil {
+					continue
+				}
+				if err != nil {
+					s.Notice(fmt.Sprintf("saves of %s take the normal compile: %v", filepath.Base(u.Source), err))
+				} else if done {
+					s.Notice(fmt.Sprintf("saves of %s are faster now: its headers were precompiled in %v", filepath.Base(u.Source), time.Since(t).Round(time.Millisecond)))
+				}
+			}
+		}
+	}()
+}
+
+// speedUp prepares the faster compile of a source, unless it's there already.
+func (s *Session) speedUp(u *unit) {
+	f := &s.faster
+	if f.next == nil || !u.Precompilable() {
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.queued[u] {
+		f.queued[u] = true
+		f.next <- u // it has room for every unit
+	}
+}
+
+// speedUpFirst starts with the source that changed last: it's likely to be
+// the next one too.
+func (s *Session) speedUpFirst(all bool) {
+	units := slices.Clone(s.units)
+	changed := func(u *unit) int64 {
+		if fi, err := os.Stat(u.Source); err == nil {
+			return fi.ModTime().UnixNano()
+		}
+		return 0
+	}
+	slices.SortStableFunc(units, func(a, b *unit) int { return int(min(max(changed(b)-changed(a), -1), 1)) })
+	for i, u := range units {
+		if i == 0 || all {
+			u.edited = true
+			s.speedUp(u)
+		}
+	}
+}
+
+// usable returns the unit's fast compile, if it still fits the source and the
+// headers, and the source.
+func (s *Session) usable(u *unit) (*fast, string) {
+	s.faster.mu.Lock()
+	f := s.faster.ready[u]
+	s.faster.mu.Unlock()
+	if f == nil {
+		return nil, ""
+	}
+	b, err := os.ReadFile(u.Source)
+	if err != nil || compdb.Preamble(string(b)) != f.preamble || stamp(f.deps) != f.stamp {
+		s.forget(u, f)
+		return nil, ""
+	}
+	s.faster.mu.Lock()
+	f.used = time.Now()
+	s.faster.mu.Unlock()
+	return f, string(b)
+}
+
+func (s *Session) forget(u *unit, f *fast) {
+	s.faster.mu.Lock()
+	defer s.faster.mu.Unlock()
+	if s.faster.ready[u] == f {
+		delete(s.faster.ready, u)
+		os.RemoveAll(filepath.Dir(f.header))
+	}
+}
+
+// stamp changes when one of the files does.
+func stamp(files []string) string {
+	var b strings.Builder
+	for _, f := range files {
+		if fi, err := os.Stat(f); err == nil {
+			fmt.Fprintln(&b, f, fi.Size(), fi.ModTime().UnixNano())
+		}
+	}
+	return b.String()
+}
+
+// precompile makes the unit's fast compile and tries it. It reports false if
+// there was nothing to do, or the sources are changing.
+func (s *Session) precompile(u *unit) (done bool, err error) {
+	src, err := os.ReadFile(u.Source)
+	if err != nil {
+		return false, nil
+	}
+	pre := compdb.Preamble(string(src))
+	if f, _ := s.usable(u); f != nil {
+		return false, nil
+	}
+	q := &s.faster
+	q.mu.Lock()
+	r, ok := q.refused[u]
+	q.mu.Unlock()
+	if ok && r.preamble == pre && r.stamp == stamp(r.headers) {
+		return false, nil
+	}
+	var normal compiled
+	refuse := func(format string, args ...any) (bool, error) {
+		h := slices.DeleteFunc(slices.Clone(normal.deps), func(d string) bool { return d == u.Source })
+		q.mu.Lock()
+		q.refused[u] = refusal{pre, h, stamp(h)}
+		q.mu.Unlock()
+		return false, fmt.Errorf(format, args...)
+	}
+
+	if pre == "" {
+		return refuse("it doesn't start with includes")
+	}
+
+	dir, err := os.MkdirTemp(s.tmp, "p")
+	if err != nil {
+		return false, err
+	}
+	defer func() {
+		if !done {
+			os.RemoveAll(dir)
+		}
+	}()
+	began := time.Now()
+	f := &fast{preamble: pre, header: filepath.Join(dir, u.HeaderName())}
+	if f.clang, err = q.isClang(u); err != nil {
+		return refuse("%v", err)
+	}
+	if err := os.WriteFile(f.header, []byte(u.Header(pre)), 0o600); err != nil {
+		return false, err
+	}
+
+	// The normal compile, to compare with, runs at the same time.
+	var nerr error
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		normal, nerr = s.compileWith(q.ctx, u, nil, "")
+	}()
+	deps := filepath.Join(dir, "p.d")
+	args, out := u.Precompile(f.header, deps, f.clang)
+	_, perr := s.exec(q.ctx, u.Dir, args)
+	wg.Wait()
+	f.deps = s.deps(deps, u)
+	f.stamp = stamp(f.deps)
+	changing := func() bool {
+		return stamp(f.deps) != f.stamp || slices.ContainsFunc(f.deps, func(d string) bool {
+			fi, err := os.Stat(d)
+			return err != nil || fi.ModTime().After(began.Add(-50*time.Millisecond))
+		})
+	}
+	for range 3 {
+		if nerr != nil {
+			return false, nil // the source has a mistake in it right now
+		}
+		if perr != nil {
+			return refuse("its headers can't be precompiled: %s", first(perr))
+		}
+		c, err := s.compileWith(q.ctx, u, f, string(src))
+		if changing() {
+			return false, nil // the next save asks again
+		}
+		if err != nil {
+			return refuse("it doesn't compile with precompiled headers: %s", first(err))
+		}
+		again, err := os.ReadFile(u.Source)
+		if err != nil || compdb.Preamble(string(again)) != pre {
+			return false, nil
+		}
+		if string(again) != string(src) { // saved in the meantime
+			src = again
+			normal, nerr = s.compileWith(q.ctx, u, nil, "")
+			continue
+		}
+		pairs, why := obj.Same(normal.file, c.file)
+		if why == "" {
+			if d := append(layout.Changed(normal.types, c.types), layout.Changed(c.types, normal.types)...); len(d) > 0 {
+				why = "the layout of " + d[0] + " differs"
+			}
+		}
+		if why != "" {
+			return refuse("precompiled headers change the result: %s", why)
+		}
+		f.pairs, f.missing = pairs, layout.Types{}
+		for n, l := range normal.types {
+			if _, ok := c.types[n]; !ok {
+				f.missing[n] = l
+			}
+		}
+		f.used = time.Now()
+		if fi, err := os.Stat(out); err == nil {
+			f.size = fi.Size()
+		}
+		s.keep(u, f)
+		return true, nil
+	}
+	return false, nil
+}
+
+// keep makes room for a fast compile and offers it to the next save.
+func (s *Session) keep(u *unit, f *fast) {
+	q := &s.faster
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.ready[u] = f
+	for {
+		var total int64
+		var oldest *unit
+		for v, g := range q.ready {
+			total += g.size
+			if v != u && (oldest == nil || g.used.Before(q.ready[oldest].used)) {
+				oldest = v
+			}
+		}
+		if total <= maxFast || oldest == nil {
+			return
+		}
+		os.RemoveAll(filepath.Dir(q.ready[oldest].header))
+		delete(q.ready, oldest)
+	}
+}
+
+func (q *faster) isClang(u *unit) (bool, error) {
+	c := u.Compiler()
+	k := strings.Join(c, " ")
+	if is, ok := q.clang[k]; ok {
+		return is, nil
+	}
+	cmd := exec.CommandContext(q.ctx, c[0], append(slices.Clone(c[1:]), "--version")...)
+	cmd.Dir = u.Dir
+	b, err := cmd.Output()
+	if err != nil {
+		return false, fmt.Errorf("%s --version: %w", k, err)
+	}
+	q.clang[k] = strings.Contains(string(b), "clang")
+	return q.clang[k], nil
+}
+
+// exec runs a compiler. With a ctx other than the background one, it runs at a
+// low priority, not to slow down a save or the program, and ends with ctx.
+func (s *Session) exec(ctx context.Context, dir string, args []string) (string, error) {
+	low := ctx != context.Background()
+	if low {
+		args = append([]string{"nice", "-n", "10"}, args...)
+	}
+	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
+	cmd.Dir = dir
+	if low {
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	}
+	b, err := cmd.CombinedOutput()
+	if err != nil && len(b) == 0 {
+		return "", fmt.Errorf("%s: %w", args[0], err)
+	} else if err != nil {
+		return "", &CompileError{strings.TrimSpace(string(b))}
+	}
+	return string(b), nil
+}
+
+// first returns the first line of an error.
+func first(err error) string {
+	l, _, _ := strings.Cut(err.Error(), "\n")
+	return l
+}
