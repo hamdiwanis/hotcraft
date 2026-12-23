@@ -83,6 +83,7 @@ func run(db string, verbose bool, args []string) (int, error) {
 	say("●", "watching %d files · pid %d", len(seen), s.Conn.PID)
 
 	told := false
+	var noticed time.Time // when a save was first seen
 	tick := time.NewTicker(20 * time.Millisecond)
 	defer tick.Stop()
 	for {
@@ -108,6 +109,9 @@ func run(db string, verbose bool, args []string) (int, error) {
 			// Wait until the editor has finished writing. Many empty the file
 			// first, and the text can take a while to follow.
 			t0 := time.Now()
+			if noticed.IsZero() {
+				noticed = t0
+			}
 			for {
 				time.Sleep(10 * time.Millisecond)
 				again := stamps(s.Files())
@@ -118,11 +122,12 @@ func run(db string, verbose bool, args []string) (int, error) {
 				changed = diff(seen, now)
 			}
 			t0 = time.Now()
+			waited := t0.Sub(noticed)
 			r, err := s.Patch(changed, func() bool { return len(diff(now, stamps(s.Files()))) == 0 })
 			if errors.Is(err, session.ErrStale) {
 				continue // it still differs from what was seen, so the next tick starts over
 			}
-			seen = now
+			seen, noticed = now, time.Time{}
 			took := time.Since(t0)
 			if err != nil && len(done) == 0 && !expected(err) {
 				// If the program just ended, that is why.
@@ -135,7 +140,7 @@ func run(db string, verbose bool, args []string) (int, error) {
 			if len(done) > 0 {
 				continue
 			}
-			report(r, err, took, verbose)
+			report(r, err, waited, took, verbose)
 			if r != nil && r.Signals != "" && !told {
 				told = true
 				say("·", "pausing threads with signals (%s): after a patch, waiting calls such as poll may return early", r.Signals)
@@ -156,7 +161,7 @@ func expected(err error) bool {
 	return errors.As(err, &re) || errors.As(err, &ce)
 }
 
-func report(r *session.Result, err error, took time.Duration, verbose bool) {
+func report(r *session.Result, err error, waited, took time.Duration, verbose bool) {
 	var re *link.Restart
 	var ce *session.CompileError
 	switch {
@@ -179,7 +184,7 @@ func report(r *session.Result, err error, took time.Duration, verbose bool) {
 		say("·", "kept the current value of %s; the new initial value applies after a restart", strings.Join(r.Kept, ", "))
 	}
 	if verbose {
-		say("·", "compile %v, link %v, load %v, program stopped for %v", r.Compile.Round(time.Millisecond), r.Link.Round(10*time.Microsecond), r.Load.Round(10*time.Microsecond), r.Stopped.Round(time.Microsecond))
+		say("·", "waited %v for the save, compile %v, link %v, load %v, program stopped for %v", waited.Round(time.Millisecond), r.Compile.Round(time.Millisecond), r.Link.Round(10*time.Microsecond), r.Load.Round(10*time.Microsecond), r.Stopped.Round(time.Microsecond))
 	}
 }
 

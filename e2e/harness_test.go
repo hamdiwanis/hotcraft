@@ -331,15 +331,16 @@ func (a *app) want(st state, pairs ...string) {
 // a.slow it stays empty.
 func (a *app) save(path, text string) {
 	a.t.Helper()
+	t0 := time.Now()
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_TRUNC, 0)
 	if err != nil {
 		a.t.Fatal(err)
 	}
-	t0 := time.Now()
+	opened := time.Since(t0)
 	time.Sleep(a.slow)
 	_, err = f.WriteString(text)
 	if d := time.Since(t0); d > a.slow+8*time.Millisecond {
-		a.t.Logf("saving %s: the file was empty for %v", filepath.Base(path), d)
+		a.t.Logf("slow save of %s: %v to empty it, %v in all", filepath.Base(path), opened, d)
 	}
 	if err := errors.Join(err, f.Close()); err != nil {
 		a.t.Fatal(err)
