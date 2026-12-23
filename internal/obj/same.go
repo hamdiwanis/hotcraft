@@ -20,14 +20,14 @@ func Same(a, b *File) (pairs map[string]Pair, why string) {
 	pairs = map[string]Pair{}
 	for _, f := range [2][2]*File{{a, b}, {b, a}} {
 		for n, s := range f[0].Defs {
-			if s.Atom != nil && f[1].Defs[n] == nil && !IsStartup(n) {
+			if s.Atom != nil && f[1].Defs[n] == nil && !numberedByOrder(n) {
 				return nil, "only one has " + n
 			}
 		}
 	}
 	for n, s := range b.Defs {
 		o := a.Defs[n]
-		if s.Atom == nil || o == nil || o.Atom == nil || IsStartup(n) {
+		if s.Atom == nil || o == nil || o.Atom == nil || numberedByOrder(n) {
 			continue
 		}
 		is, as := b.Fingerprint(s.Atom), a.Fingerprint(o.Atom)
@@ -43,6 +43,13 @@ func Same(a, b *File) (pairs map[string]Pair, why string) {
 		return nil, "the startup code differs"
 	}
 	return pairs, ""
+}
+
+// numberedByOrder reports whether a name holds a number that depends on the
+// other functions in the file: startup functions, which are compared apart,
+// and clang's exception tables, which follow from their function's code.
+func numberedByOrder(name string) bool {
+	return IsStartup(name) || strings.HasPrefix(strings.TrimLeft(name, "_"), "GCC_except_table")
 }
 
 // uses lists everything a function refers to, except for what only handles
