@@ -202,6 +202,10 @@ save that builds ends up running. Tried on btop on an Apple silicon Mac, with
   save, then builds and starts the program. If the program ends in any other
   way, so does hotcraft.
 
+The restart tests also pass on real Linux x86-64 with gcc 15 and clang 21. There,
+stopping the old test program and starting the new one takes about 5 ms; on the
+Mac it's 0.2 to 0.3 s. btop hasn't been restarted on Linux.
+
 This also fixed a mistake in plain patching: when two files were saved together
 and one didn't compile, the other's change was lost until it was saved again.
 
