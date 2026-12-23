@@ -65,8 +65,9 @@ func run(db string, verbose bool, args []string) (int, error) {
 		return 0, err
 	}
 	defer s.Close()
-	// Ctrl-C reaches the program too; hotcraft ends when it does.
-	signal.Ignore(os.Interrupt)
+	// Ctrl-C reaches the program too; hotcraft ends when it does. Ignoring
+	// the signal instead would make the program ignore it as well.
+	signal.Notify(make(chan os.Signal, 1), os.Interrupt)
 	term := make(chan os.Signal, 1)
 	signal.Notify(term, syscall.SIGTERM)
 	seen := stamps(s.Files())
@@ -78,9 +79,10 @@ func run(db string, verbose bool, args []string) (int, error) {
 		return 0, err
 	}
 	done := make(chan error, 1)
-	go func() { done <- s.Cmd.Wait() }()
+	go func() { done <- s.Wait() }()
 	say("●", "watching %d files · pid %d", len(seen), s.Conn.PID)
 
+	told := false
 	tick := time.NewTicker(20 * time.Millisecond)
 	defer tick.Stop()
 	for {
@@ -116,7 +118,23 @@ func run(db string, verbose bool, args []string) (int, error) {
 			seen = now
 			t0 := time.Now()
 			r, err := s.Patch(changed)
-			report(r, err, time.Since(t0), verbose)
+			took := time.Since(t0)
+			if err != nil && len(done) == 0 && !expected(err) {
+				// If the program just ended, that is why.
+				select {
+				case e := <-done:
+					done <- e
+				case <-time.After(300 * time.Millisecond):
+				}
+			}
+			if len(done) > 0 {
+				continue
+			}
+			report(r, err, took, verbose)
+			if r != nil && r.Signals != "" && !told {
+				told = true
+				say("·", "pausing threads with signals (%s): after a patch, waiting calls such as poll may return early", r.Signals)
+			}
 			for f, st := range stamps(s.Files()) { // headers may be new
 				if _, ok := seen[f]; !ok {
 					seen[f] = st
@@ -124,6 +142,13 @@ func run(db string, verbose bool, args []string) (int, error) {
 			}
 		}
 	}
+}
+
+// expected reports whether a save failed for a reason that is in the source.
+func expected(err error) bool {
+	var re *link.Restart
+	var ce *session.CompileError
+	return errors.As(err, &re) || errors.As(err, &ce)
 }
 
 func report(r *session.Result, err error, took time.Duration, verbose bool) {

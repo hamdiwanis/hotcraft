@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"bufio"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -27,42 +28,83 @@ func TestThreads(t *testing.T) {
 // TestFlips switches 64 functions between two versions thousands of times
 // under 8 threads.
 func TestFlips(t *testing.T) {
-	a := build(t)
+	flips(t, "app", []string{"8"}, "hot.cpp", "ADD 1\n", "ADD 2\n", "ADD 3\n", 64, 5000)
+}
+
+// TestWaitingFlips does the same to a program whose threads wait, take
+// signals, start and end.
+func TestWaitingFlips(t *testing.T) {
+	st, how := flips(t, "blocked", nil, "blocked.c", "return 1; }", "return 2; }", "return 3; }", 1, 2000)
+	t.Logf("%v", st)
+	checkStuck(t, st)
+	calls := []string{"read", "sem", "lost"}
+	if how == "" {
+		calls = append(calls, "poll", "select", "sleep", "recv", "epoll", "sigwait", "semop", "early")
+	}
+	for _, c := range calls {
+		if st[c] != "0" {
+			t.Errorf("%s=%s, want 0", c, st[c])
+		}
+	}
+}
+
+// flips patches in two versions of some functions and then switches between
+// them. It returns the program's last state, and why signals were used, if so.
+func flips(t *testing.T, program string, args []string, file, old, v1, v2 string, funcs, times int) (state, string) {
+	a := build(t, program)
 	exe := filepath.Join(a.dir, "app")
 	s, err := session.Prepare(a.dir, exe)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	null, _ := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
-	stdout := os.Stdout
-	os.Stdout = null
-	err = s.Start([]string{exe, "8"})
-	os.Stdout = stdout
+	r, w, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
+	stdout := os.Stdout
+	os.Stdout = w
+	err = s.Start(append([]string{exe}, args...))
+	os.Stdout = stdout
+	w.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := make(chan string, 1)
+	go func() {
+		defer close(lines)
+		for sc := bufio.NewScanner(r); sc.Scan(); {
+			select {
+			case <-lines: // keep only the latest
+			default:
+			}
+			lines <- sc.Text()
+		}
+	}()
 	exited := make(chan error, 1)
-	go func() { exited <- s.Cmd.Wait() }()
+	go func() { exited <- s.Wait() }()
 	defer s.Cmd.Process.Kill()
-	hot := filepath.Join(a.dir, "hot.cpp")
-	src, _ := os.ReadFile(hot)
+
+	src := filepath.Join(a.dir, file)
+	text, _ := os.ReadFile(src)
 	var versions [2][][2]uint64
-	for i := range versions {
-		os.WriteFile(hot, []byte(strings.Replace(string(src), "ADD 1", fmt.Sprint("ADD ", i+2), 1)), 0o644)
-		r, err := s.Patch(map[string]bool{hot: true})
+	how := ""
+	for i, v := range []string{v1, v2} {
+		os.WriteFile(src, []byte(strings.Replace(string(text), old, v, 1)), 0o644)
+		r, err := s.Patch(map[string]bool{src: true})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(r.Patched) != 64 {
-			t.Fatalf("patched %d functions", len(r.Patched))
+		if len(r.Patched) != funcs {
+			t.Fatalf("patched %d functions, want %d", len(r.Patched), funcs)
 		}
-		versions[i] = r.Jumps
+		versions[i], how = r.Jumps, r.Signals
 	}
-	var stopped, worst uint64
+	checkPtrace(t, how != "")
+	var stopped, worst time.Duration
 	n, end := 0, time.Now().Add(20*time.Second)
-	for ; n < 5000 && time.Now().Before(end); n++ {
-		ns, err := s.Conn.Redirect(versions[n%2])
+	for ; n < times && time.Now().Before(end); n++ {
+		d, err := s.Redirect(versions[n%2])
 		if err != nil {
 			select {
 			case e := <-exited:
@@ -71,7 +113,7 @@ func TestFlips(t *testing.T) {
 				t.Fatalf("flip %d: %v", n, err)
 			}
 		}
-		stopped, worst = stopped+ns, max(worst, ns)
+		stopped, worst = stopped+d, max(worst, d)
 	}
 	time.Sleep(200 * time.Millisecond)
 	select {
@@ -79,5 +121,6 @@ func TestFlips(t *testing.T) {
 		t.Fatalf("the program ended after %d flips: %v", n, err)
 	default:
 	}
-	t.Logf("%d flips of 64 functions; stopped for %v on average, %v at worst", n, time.Duration(stopped/uint64(n)), time.Duration(worst))
+	t.Logf("%d flips of %d functions; stopped for %v on average, %v at worst; signals: %q", n, funcs, stopped/time.Duration(n), worst, how)
+	return parse(<-lines), how
 }

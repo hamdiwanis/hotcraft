@@ -1,0 +1,173 @@
+package pause
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+	"unsafe"
+)
+
+const counters = 8
+
+func TestMain(m *testing.M) {
+	if f := os.Getenv("PAUSE_TEST_CHILD"); f != "" {
+		child(f)
+	}
+	os.Exit(m.Run())
+}
+
+func shared(name string) (*[counters + 1]atomic.Uint64, error) {
+	f, err := os.OpenFile(name, os.O_RDWR, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	b, err := syscall.Mmap(int(f.Fd()), 0, 4096, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_SHARED)
+	if err != nil {
+		return nil, err
+	}
+	return (*[counters + 1]atomic.Uint64)(unsafe.Pointer(&b[0])), nil
+}
+
+// child counts on 8 threads while others start and end, until it is told
+// to exit.
+func child(name string) {
+	c, err := shared(name)
+	if err != nil {
+		os.Exit(1)
+	}
+	for i := range counters {
+		go func() {
+			runtime.LockOSThread()
+			for {
+				for range 1000 {
+					c[i].Add(1)
+				}
+				time.Sleep(10 * time.Microsecond)
+			}
+		}()
+	}
+	go func() {
+		for {
+			done := make(chan bool)
+			go func() {
+				runtime.LockOSThread() // the thread ends with the goroutine
+				close(done)
+			}()
+			<-done
+		}
+	}()
+	life, _ := strconv.Atoi(os.Getenv("PAUSE_TEST_LIFE"))
+	time.Sleep(time.Duration(life) * time.Millisecond)
+	os.Exit(7)
+}
+
+func startChild(t *testing.T, life int) (*exec.Cmd, *[counters + 1]atomic.Uint64, Pauser) {
+	t.Helper()
+	name := filepath.Join(t.TempDir(), "shared")
+	if err := os.WriteFile(name, make([]byte, 4096), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := shared(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0])
+	cmd.Env = append(os.Environ(), "PAUSE_TEST_CHILD="+name, "PAUSE_TEST_LIFE="+strconv.Itoa(life))
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	p := New(cmd.Process.Pid, 0)
+	if p == nil {
+		t.Fatal("no pidfd_open")
+	}
+	for c[0].Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	return cmd, c, p
+}
+
+func never(uint64) bool { return false }
+
+func sum(c *[counters + 1]atomic.Uint64) (n uint64) {
+	for i := range counters {
+		n += c[i].Load()
+	}
+	return n
+}
+
+// TestStandsStill checks that nothing runs during a pause, and that
+// everything runs after it.
+func TestStandsStill(t *testing.T) {
+	cmd, c, p := startChild(t, 60000)
+	defer p.Close()
+	defer Wait(cmd)
+	defer cmd.Process.Kill()
+	var total, worst time.Duration
+	n := 0
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); n++ {
+		var before, after uint64
+		d, err := p.Do(never, func() error {
+			before = sum(c)
+			time.Sleep(200 * time.Microsecond)
+			after = sum(c)
+			return nil
+		})
+		if errors.Is(err, ErrUnavailable) {
+			t.Skip(err)
+		}
+		if err != nil {
+			t.Fatalf("pause %d: %v", n, err)
+		}
+		if before != after {
+			t.Fatalf("pause %d: the program went on counting, %d to %d", n, before, after)
+		}
+		total, worst = total+d, max(worst, d)
+	}
+	for i := range counters {
+		v := c[i].Load()
+		for end := time.Now().Add(5 * time.Second); c[i].Load() == v; time.Sleep(time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatalf("thread %d doesn't run any more", i)
+			}
+		}
+	}
+	t.Logf("%d pauses, %v on average, %v at worst", n, total/time.Duration(n), worst)
+}
+
+// TestEnds pauses programs until they end. Their exit status must arrive,
+// and nothing may hang.
+func TestEnds(t *testing.T) {
+	for i := range 40 {
+		cmd, _, p := startChild(t, 20+i)
+		done := make(chan error, 1)
+		go func() { done <- Wait(cmd) }()
+		var err error
+		for err == nil {
+			_, err = p.Do(never, func() error { return nil })
+		}
+		if errors.Is(err, ErrUnavailable) {
+			cmd.Process.Kill()
+			t.Skip(err)
+		}
+		select {
+		case err := <-done:
+			var ee *exec.ExitError
+			if !errors.As(err, &ee) || ee.ExitCode() != 7 {
+				t.Fatalf("program %d ended with %v, want exit status 7", i, err)
+			}
+		case <-time.After(5 * time.Second):
+			cmd.Process.Kill()
+			t.Fatalf("program %d never ended; last pause: %v", i, err)
+		}
+		p.Close()
+	}
+}

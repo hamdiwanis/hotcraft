@@ -1,7 +1,6 @@
 package e2e
 
 import (
-	"runtime"
 	"strings"
 	"testing"
 )
@@ -44,14 +43,18 @@ func TestLambdas(t *testing.T) {
 	a.want(a.next(), "callback", "612")
 }
 
-// A thread that blocks every signal can't be stopped with one.
+// A thread that blocks every signal can't be paused with one. hotcraft only
+// uses signals where it can't use ptrace.
 func TestDeafThread(t *testing.T) {
 	t.Setenv("DEAF", "1")
 	a := start(t)
 	said := a.edit("main.cpp", `"v1"`, `"v2"`)
-	if runtime.GOOS == "linux" && strings.Contains(said, "blocks signals") {
+	if a.signals() {
+		if !strings.Contains(said, "blocks signals") {
+			t.Errorf("not refused: %s", said)
+		}
 		a.want(a.next(), "label", "v1")
-		return // refused, and says why
+		return
 	}
 	a.patched(said, "label()")
 	a.want(a.next(), "label", "v2")

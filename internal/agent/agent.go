@@ -15,6 +15,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"time"
+
+	"github.com/hamdiwanis/hotcraft/internal/pause"
 )
 
 //go:embed lib/agent.c
@@ -140,18 +143,50 @@ func (a *Conn) RegisterUnwind(addr, n uint64) error {
 	return err
 }
 
-// Redirect makes each function at pair[0] jump to pair[1], all at once. It
-// returns how long the program was stopped, in nanoseconds.
-func (a *Conn) Redirect(pairs [][2]uint64) (uint64, error) {
-	var body []byte
-	for _, p := range pairs {
-		body = le.AppendUint64(le.AppendUint64(body, p[0]), p[1])
-	}
-	b, err := a.request(5, body)
+// Thread returns the id of the agent's thread (Linux).
+func (a *Conn) Thread() (int, error) {
+	b, err := a.request(9, nil)
 	if err != nil {
 		return 0, err
 	}
-	return le.Uint64(b), nil
+	return int(le.Uint64(b)), nil
+}
+
+// Redirect makes each function at pair[0] jump to pair[1], all at once. It
+// returns how long the program was stopped. If p is nil or isn't allowed to
+// stop the program's threads, the agent stops them; then *fallback says why.
+func (a *Conn) Redirect(pairs [][2]uint64, jump uint64, p pause.Pauser, fallback *string) (time.Duration, error) {
+	var body []byte
+	for _, r := range pairs {
+		body = le.AppendUint64(le.AppendUint64(body, r[0]), r[1])
+	}
+	if _, err := a.request(7, body); err != nil {
+		return 0, err
+	}
+	if p != nil {
+		// A thread in the middle of a jump's bytes would go on in garbage.
+		busy := func(pc uint64) bool {
+			for _, r := range pairs {
+				if pc > r[0] && pc < r[0]+jump {
+					return true
+				}
+			}
+			return false
+		}
+		d, err := p.Do(busy, func() error {
+			_, err := a.request(8, nil)
+			return err
+		})
+		if !errors.Is(err, pause.ErrUnavailable) {
+			return d, err
+		}
+		*fallback = err.Error()
+	}
+	b, err := a.request(5, nil)
+	if err != nil {
+		return 0, err
+	}
+	return time.Duration(le.Uint64(b)), nil
 }
 
 func (a *Conn) Read(addr, n uint64) ([]byte, error) {

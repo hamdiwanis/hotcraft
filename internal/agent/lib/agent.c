@@ -21,7 +21,7 @@
 #define PAGE_MAX_SIZE 65536
 #define POOL_SIZE (32u << 20) // half code, half data
 
-enum { OP_DLSYM = 2, OP_WRITE = 3, OP_EHREG = 4, OP_COMMIT = 5, OP_READ = 6 };
+enum { OP_DLSYM = 2, OP_WRITE = 3, OP_EHREG = 4, OP_COMMIT = 5, OP_READ = 6, OP_PREPARE = 7, OP_APPLY = 8, OP_THREAD = 9 };
 
 struct hello {
 	uint64_t slide, exe, pool, pool_size, page, pid;
@@ -333,7 +333,9 @@ struct dirent64_raw {
 	char name[];
 };
 
-// deaf reports whether a thread blocks the signal that would stop it.
+// deaf reports whether a thread blocks the signal that would stop it, or
+// returns ENDED.
+enum { ENDED = 2 };
 static int deaf(pid_t tid) {
 	char path[64], *o = path, digits[12], buf[4096];
 	int n = 0;
@@ -343,12 +345,15 @@ static int deaf(pid_t tid) {
 	while (n) *o++ = digits[--n];
 	for (const char *c = "/status"; (*o++ = *c++);) {}
 	int fd = (int)syscall(SYS_openat, AT_FDCWD, path, O_RDONLY);
-	if (fd < 0) return 0;
+	if (fd < 0) return ENDED;
 	long got = syscall(SYS_read, fd, buf, sizeof buf - 1);
 	close(fd);
-	if (got <= 0) return 0;
+	if (got <= 0) return ENDED;
 	buf[got] = 0;
-	const char *at = strstr(buf, "SigBlk:");
+	// A main thread that ended stays in the list as long as the others run.
+	const char *at = strstr(buf, "State:\t");
+	if (at && (at[7] == 'Z' || at[7] == 'X')) return ENDED;
+	at = strstr(buf, "SigBlk:");
 	if (!at) return 0;
 	uint64_t mask = 0;
 	for (at += 7; *at == ' ' || *at == '\t'; at++) {}
@@ -387,7 +392,9 @@ static int stop_threads(const struct redirect *r, size_t n) {
 				size_t i = 0;
 				while (i < nstopped && stopped[i] != tid) i++;
 				if (i < nstopped) continue;
-				if (deaf(tid)) {
+				int no = deaf(tid);
+				if (no == ENDED) continue;
+				if (no) {
 					close(fd);
 					return DEAF;
 				}
@@ -404,11 +411,10 @@ static int stop_threads(const struct redirect *r, size_t n) {
 		}
 		close(fd);
 		uint64_t deadline = now_ns() + 1000000000u;
-		while ((__atomic_load_n(&parked, __ATOMIC_SEQ_CST) >> 16) < nstopped) {
-			if (now_ns() > deadline) {
-				if ((__atomic_load_n(&parked, __ATOMIC_SEQ_CST) >> 16) >= alive(pid)) break;
-				return -1; // slow, or it blocked the signal just now
-			}
+		for (int i = 1; (__atomic_load_n(&parked, __ATOMIC_SEQ_CST) >> 16) < nstopped; i++) {
+			// A thread that has reported can't end, so this counts right.
+			if (i % 50 == 0 && (__atomic_load_n(&parked, __ATOMIC_SEQ_CST) >> 16) >= alive(pid)) break;
+			if (now_ns() > deadline) return -1; // slow, or it blocked the signal just now
 			struct timespec ts = {0, 20000};
 			syscall(SYS_nanosleep, &ts, 0);
 		}
@@ -443,21 +449,40 @@ static void agent_init(void) {
 
 static uint64_t page_size;
 
-// commit redirects all functions in one stop, so no thread sees half a save.
-static int commit(const struct redirect *r, size_t n, uint64_t *ns) {
-	static unsigned char jumps[8192][8];
-	if (n > sizeof jumps / sizeof *jumps) return FAIL("too many functions in one save");
-	for (size_t i = 0; i < n; i++)
+// The redirects of one save, ready to be written.
+static struct redirect plan[8192];
+static unsigned char jumps[8192][8];
+static size_t nplan;
+
+static int prepare(const struct redirect *r, size_t n) {
+	nplan = 0;
+	if (n > sizeof plan / sizeof *plan) return FAIL("too many functions in one save");
+	for (size_t i = 0; i < n; i++) {
+		plan[i] = r[i];
 		if (make_jump(r[i].at, r[i].to, jumps[i])) return -1;
+	}
+	nplan = n;
+	return 0;
+}
+
+// apply writes the jumps. Every other thread is stopped, so it must not take
+// a lock: no malloc, no stdio.
+static int apply(void) {
+	int rc = 0;
+	for (size_t i = 0; i < nplan && !rc; i++) rc = write_code(plan[i].at, jumps[i], JUMP_SIZE, page_size);
+	sync_cores();
+	return rc;
+}
+
+// commit redirects all functions in one stop, so no thread sees half a save.
+static int commit(uint64_t *ns) {
 	int busy = 0;
 	uint64_t deaf_since = 0;
 	for (uint64_t give_up = now_ns() + 5000000000u; now_ns() < give_up;) {
 		uint64_t t0 = now_ns();
 		int rc = 0;
-		busy = stop_threads(r, n);
-		if (!busy)
-			for (size_t i = 0; i < n && !rc; i++) rc = write_code(r[i].at, jumps[i], JUMP_SIZE, page_size);
-		sync_cores();
+		busy = stop_threads(plan, nplan);
+		if (!busy) rc = apply();
 		resume_threads();
 		*ns = now_ns() - t0;
 		// Signals are also blocked for a moment while a thread leaves a signal
@@ -528,10 +553,21 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 		__register_frame((void *)a);
 #endif
 		return reply(fd, 0, 0, 0);
-	case OP_COMMIT: {
+	case OP_PREPARE:
+		return reply(fd, prepare((struct redirect *)p, n / sizeof(struct redirect)), 0, 0);
+	case OP_COMMIT: { // stop the threads from in here
 		uint64_t ns = 0;
-		int rc = commit((struct redirect *)p, n / sizeof(struct redirect), &ns);
+		int rc = commit(&ns);
 		return reply(fd, rc, &ns, 8);
+	}
+	case OP_APPLY: // hotcraft has stopped them
+		return reply(fd, apply(), 0, 0);
+	case OP_THREAD: { // the one thread hotcraft must not stop
+		uint64_t id = 0;
+#ifdef __linux__
+		id = (uint64_t)syscall(SYS_gettid);
+#endif
+		return reply(fd, 0, &id, 8);
 	}
 	case OP_READ:
 		return reply(fd, 0, (void *)a, (uint32_t)b);
@@ -544,11 +580,14 @@ static void *serve(void *arg) {
 	int fd = (int)(intptr_t)arg;
 	uint32_t head[2];
 	while (!read_full(fd, head, sizeof head)) {
-		unsigned char *buf = malloc((size_t)head[1] + 1);
+		// OP_APPLY comes while the other threads are stopped. One of them may
+		// hold malloc's lock.
+		static unsigned char small[256];
+		unsigned char *buf = head[1] < sizeof small ? small : malloc((size_t)head[1] + 1);
 		if (!buf || read_full(fd, buf, head[1])) break;
 		buf[head[1]] = 0;
 		int rc = handle(fd, head[0], buf, head[1]);
-		free(buf);
+		if (buf != small) free(buf);
 		if (rc) break;
 	}
 	close(fd); // hotcraft is gone; the program goes on with the code it has

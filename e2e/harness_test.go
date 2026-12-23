@@ -51,16 +51,16 @@ type app struct {
 	done chan error
 }
 
-// build copies the test program to a temporary folder and compiles it the
+// build copies a test program to a temporary folder and compiles it the
 // way any project would be: hotcraft's flags are not involved.
-func build(t *testing.T) *app {
+func build(t *testing.T, program string) *app {
 	t.Helper()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	a := &app{t: t, dir: dir, done: make(chan error, 1)}
-	files, _ := filepath.Glob("testdata/app/*")
+	files, _ := filepath.Glob("testdata/" + program + "/*")
 	type entry struct {
 		Directory string   `json:"directory"`
 		File      string   `json:"file"`
@@ -125,7 +125,12 @@ func (a *app) sh(args ...string) {
 
 func start(t *testing.T, args ...string) *app {
 	t.Helper()
-	a := build(t)
+	return startProgram(t, "app", args...)
+}
+
+func startProgram(t *testing.T, program string, args ...string) *app {
+	t.Helper()
+	a := build(t, program)
 	if t.Failed() {
 		t.FailNow()
 	}
@@ -224,6 +229,16 @@ func (a *app) waitLogFrom(from int, text string) (line string) {
 
 type state map[string]string
 
+func parse(line string) state {
+	st := state{}
+	for _, f := range strings.Fields(line) {
+		if k, v, ok := strings.Cut(f, "="); ok {
+			st[k] = v
+		}
+	}
+	return st
+}
+
 func (s state) num(k string) int {
 	n, err := strconv.Atoi(s[k])
 	if err != nil {
@@ -242,12 +257,7 @@ func (a *app) next() state {
 		if len(out) < n+2 { // the first may have been under way
 			return false
 		}
-		st = state{}
-		for _, f := range strings.Fields(out[len(out)-1]) {
-			if k, v, ok := strings.Cut(f, "="); ok {
-				st[k] = v
-			}
-		}
+		st = parse(out[len(out)-1])
 		return true
 	})
 	return st
@@ -315,6 +325,26 @@ func (a *app) want(st state, pairs ...string) {
 			a.t.Errorf("%s=%s, want %s", pairs[i], st[pairs[i]], pairs[i+1])
 		}
 	}
+}
+
+// tryEdit is edit for a program that may end meanwhile.
+func (a *app) tryEdit(file, old, new string) {
+	a.t.Helper()
+	p := filepath.Join(a.dir, file)
+	b, err := os.ReadFile(p)
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	from := len(a.snapshot(&a.log))
+	if err := os.WriteFile(p, []byte(strings.Replace(string(b), old, new, 1)), 0o644); err != nil {
+		a.t.Fatal(err)
+	}
+	for end := time.Now().Add(wait()); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		if len(a.done) > 0 || len(a.snapshot(&a.log)) > from {
+			return
+		}
+	}
+	a.t.Fatal("hotcraft neither handled the save nor ended")
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }

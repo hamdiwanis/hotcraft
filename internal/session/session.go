@@ -19,6 +19,7 @@ import (
 	"github.com/hamdiwanis/hotcraft/internal/layout"
 	"github.com/hamdiwanis/hotcraft/internal/link"
 	"github.com/hamdiwanis/hotcraft/internal/obj"
+	"github.com/hamdiwanis/hotcraft/internal/pause"
 )
 
 type unit struct {
@@ -31,6 +32,9 @@ type unit struct {
 type Session struct {
 	Cmd  *exec.Cmd // nil when attached
 	Conn *agent.Conn
+
+	pauser   pause.Pauser // nil if the agent stops the threads
+	fallback string       // why it isn't used, once known
 
 	units []*unit
 	prog  *link.Program
@@ -48,6 +52,7 @@ type Result struct {
 	Load    time.Duration
 	Stopped time.Duration // how long the program stood still
 	Jumps   [][2]uint64   // old function and new code
+	Signals string        // why threads were paused with signals, if they were
 }
 
 // CompileError is a save that doesn't compile. The program keeps running.
@@ -120,7 +125,19 @@ func Prepare(db string, exe string) (*Session, error) {
 	return s, nil
 }
 
+// Wait waits for the program to end. Nothing else may wait for it.
+func (s *Session) Wait() error { return pause.Wait(s.Cmd) }
+
+// Redirect makes old functions jump to new code. It returns how long the
+// program stood still.
+func (s *Session) Redirect(pairs [][2]uint64) (time.Duration, error) {
+	return s.Conn.Redirect(pairs, s.prog.JumpSize, s.pauser, &s.fallback)
+}
+
 func (s *Session) Close() {
+	if s.pauser != nil {
+		s.pauser.Close()
+	}
 	if s.Conn != nil {
 		s.Conn.Close()
 	}
@@ -164,6 +181,17 @@ func (s *Session) connect(wait time.Duration) error {
 		return err
 	}
 	s.Conn = c
+	if runtime.GOOS == "linux" {
+		tid, err := c.Thread()
+		if err != nil {
+			return err
+		}
+		if os.Getenv("HOTCRAFT_PAUSE") == "signals" { // for tests
+			s.fallback = "HOTCRAFT_PAUSE=signals"
+		} else if s.pauser = pause.New(int(c.PID), tid); s.pauser == nil {
+			s.fallback = "this kernel has no pidfd_open"
+		}
+	}
 	p := s.prog
 	p.Lookup = c.Dlsym
 	p.Page = c.Page
@@ -320,11 +348,10 @@ func (s *Session) Patch(files map[string]bool) (*Result, error) {
 			pairs[i] = [2]uint64{r.At, r.To}
 		}
 		res.Jumps = pairs
-		ns, err := s.Conn.Redirect(pairs)
-		if err != nil {
+		if res.Stopped, err = s.Redirect(pairs); err != nil {
 			return nil, err
 		}
-		res.Stopped = time.Duration(ns)
+		res.Signals = s.fallback
 	}
 	p.Commit()
 	for i, u := range units {

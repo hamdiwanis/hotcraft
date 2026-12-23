@@ -34,8 +34,18 @@ jobs:
           cache: false
       - run: lscpu | grep -E 'Model name|^CPU\(s\)' && $CXX --version | head -1 && ldd --version | head -1
       - run: test -z "$(gofmt -l .)" && go vet ./...
+      - run: go test ./internal/... -count=1 -v
       - name: edits
-        run: go test ./e2e -count=1 -v -timeout 5m -skip 'Threads|Flips'
+        run: go test ./e2e -count=1 -v -timeout 5m -skip 'Threads|Flips|Waiting|Exit|Ended'
+        env:
+          HOTCRAFT_WANT: ptrace
       - name: threads
         if: always()
-        run: go test ./e2e -count=3 -v -timeout 8m -run 'Threads|Flips'
+        run: go test ./e2e -count=3 -v -timeout 8m -run 'Threads|Flips|Waiting|Exit|Ended'
+        env:
+          HOTCRAFT_WANT: ptrace
+      - name: threads, paused with signals
+        if: always()
+        run: go test ./e2e -count=1 -v -timeout 5m -run 'Threads|Flips|Waiting|Exit|Ended|Deaf'
+        env:
+          HOTCRAFT_PAUSE: signals
