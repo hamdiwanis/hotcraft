@@ -196,6 +196,28 @@ func TestSaveDuringBuild(t *testing.T) {
 	}
 }
 
+// A file is saved while the build compiles it. The object file is newer than
+// the save then, but has the old code, and make would leave it at that.
+func TestSaveDuringCompile(t *testing.T) {
+	t.Parallel()
+	a := startBuild(t, "app")
+	a.touch("late")
+	from := len(a.snapshot(&a.log))
+	a.edit("app.h", "int a, b;", "int a, b, c;")
+	a.waitLogFrom(from, "building")
+	object := filepath.Join(a.dir, "main.cpp.o")
+	was, _ := os.Stat(object)
+	a.poll("the compile", func() bool {
+		now, err := os.Stat(object)
+		return err == nil && now.ModTime().After(was.ModTime())
+	})
+	time.Sleep(500 * time.Millisecond) // the other files
+	a.edit("main.cpp", `"v1"`, `"v2"`)
+	os.Remove(filepath.Join(a.dir, "late"))
+	a.waitLogFrom(from, "● restarted")
+	a.want(a.next(), "label", "v2")
+}
+
 func TestEndDuringBuild(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {

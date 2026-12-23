@@ -4,6 +4,8 @@ Hot reload for C and C++: save a file and the running program picks up the
 new code, keeping its memory, threads and open connections. No library to
 link, no `update()` call, no splitting your program into a DLL.
 
+![Three saves change a running platformer: higher jumps, an evening sky, and a hat for the hero](docs/demo.gif)
+
 **Status: feasibility prototype.** Not ready to use. See
 [docs/prototype-plan.md](docs/prototype-plan.md) for what it has to prove and
 [docs/spike-results.md](docs/spike-results.md) for what it has proved so far.
@@ -24,6 +26,9 @@ messages to a file.
 
 `-p` is the folder with `compile_commands.json`. The program must be a debug
 build (`-O0`), and nothing else about it changes.
+
+The game in the recording is [examples/game](examples/game). It has a list of
+edits to try.
 
 Sister project of [hotgraft](https://github.com/hamdiwanis/hotgraft), which
 does the same for Go.

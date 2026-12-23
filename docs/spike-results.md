@@ -206,8 +206,32 @@ The restart tests also pass on real Linux x86-64 with gcc 15 and clang 21. There
 stopping the old test program and starting the new one takes about 5 ms; on the
 Mac it's 0.2 to 0.3 s. btop hasn't been restarted on Linux.
 
+**A build can miss a save.** If a file is saved while the build compiles it, its
+object file is newer than the save but has the old code, and `make` leaves it at
+that. The `make` that comes with macOS also misses a save in the same second as
+the last build. hotcraft would then have run old code and taken it for new. Now
+it deletes the object files of such sources and builds again.
+
 This also fixed a mistake in plain patching: when two files were saved together
 and one didn't compile, the other's change was lost until it was saved again.
+
+## The game
+
+[examples/game](../examples/game) is a platformer in C++ and SDL3, and the first
+program with a window that was tried: Metal on an Apple silicon Mac. Saves take
+60 to 170 ms once the file's headers are precompiled, and 300 to 550 ms before.
+These were all patched while it ran:
+
+- constants at the top of a file, colours, the level's map
+- changed rules, new drawing code
+- a new struct and a new function with a static `std::vector` in it
+
+A mistake, a new struct field and a crash also went as described above. hotcraft
+needed no change for the game itself. Its main loop calls a function for each
+frame, as games mostly do: code in `main` itself would keep running as it was.
+
+`docs/demo/make.py` makes the recording in the README from a real run. The game
+hasn't been tried on Linux.
 
 ## Known limits
 
@@ -239,7 +263,6 @@ and one didn't compile, the other's change was lost until it was saved again.
 
 1. `hotcraft attach PID`, through lldb on macOS and `ptrace` on Linux.
 2. Warn about `-O1` and above.
-3. Build the SDL or raylib demo.
 
 ## Running the tests
 

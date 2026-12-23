@@ -92,11 +92,14 @@ type CompileError struct{ Output string }
 
 func (e *CompileError) Error() string { return e.Output }
 
-// Outdated means that a program doesn't have the latest change of a file.
-type Outdated struct{ File, Program string }
+// Outdated means that a program doesn't have the latest changes of some files.
+type Outdated struct {
+	Files   []string
+	Program string
+}
 
 func (e *Outdated) Error() string {
-	return fmt.Sprintf("%s was changed after %s was built; build it again first", e.File, e.Program)
+	return fmt.Sprintf("%s was changed after %s was built; build it again first", e.Files[0], e.Program)
 }
 
 // build is a build of the program that hasn't been started.
@@ -187,13 +190,17 @@ func (s *Session) Read(db string, exe string) (int, error) {
 	if _, errs := s.compile(stale); errors.Join(errs...) != nil {
 		return 0, errors.Join(errs...)
 	}
+	var late []string
 	for _, u := range b.units {
 		for _, d := range u.files() {
-			if fi, err := os.Stat(d); err == nil && fi.ModTime().After(built.ModTime()) {
-				return 0, &Outdated{d, exe}
+			if fi, err := os.Stat(d); err == nil && fi.ModTime().After(built.ModTime()) && !slices.Contains(late, d) {
+				late = append(late, d)
 			}
 		}
 		b.prog.Baseline(u.Source, u.last.file)
+	}
+	if len(late) > 0 {
+		return 0, &Outdated{late, exe}
 	}
 	s.next = b
 	return len(stale), nil
@@ -215,6 +222,18 @@ func (s *Session) Refresh() (wait func()) {
 		s.compile(stale) // Read finds the mistakes again
 	}()
 	return func() { <-done }
+}
+
+// Discard deletes what the project's own build made from these files, so that
+// it makes it again. Many build tools only look whether an object file is
+// newer than its source. It is, but without the change, if the source was saved
+// during its compile. And make on macOS doesn't see a save in the same second.
+func (s *Session) Discard(files []string) {
+	for _, u := range s.units {
+		if o := u.Object(); o != "" && slices.ContainsFunc(u.files(), func(f string) bool { return slices.Contains(files, f) }) {
+			os.Remove(o)
+		}
+	}
 }
 
 // use makes the build that was read the current one.

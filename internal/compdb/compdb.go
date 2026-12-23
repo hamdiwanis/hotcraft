@@ -59,6 +59,24 @@ func Load(dir string) ([]Entry, error) {
 	return out, nil
 }
 
+// Object returns the object file that the project's own build makes from the
+// source, or "" if the command doesn't say.
+func (e *Entry) Object() string {
+	for i, a := range e.Args {
+		out, ok := strings.CutPrefix(a, "-o")
+		if ok && out == "" && i+1 < len(e.Args) {
+			out = e.Args[i+1]
+		}
+		if ok && strings.HasSuffix(out, ".o") {
+			if !filepath.IsAbs(out) {
+				out = filepath.Join(e.Dir, out)
+			}
+			return out
+		}
+	}
+	return ""
+}
+
 // Command returns the command that compiles the entry's file to out and
 // writes its header list to deps.
 func (e *Entry) Command(out, deps string) []string {

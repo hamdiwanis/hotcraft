@@ -110,7 +110,7 @@ func build(t *testing.T, program string) *app {
 	wg.Wait()
 	link := append([]string{env("CXX", "c++"), "-g", "-o", "app", "-pthread"}, objs...)
 	a.sh(link...)
-	script += strings.Join(link, " ") + "\n"
+	script += "[ ! -e late ] || { echo; sleep 2; touch *.o; }\n" + strings.Join(link, " ") + "\n"
 	if err := os.WriteFile(filepath.Join(dir, "build.sh"), []byte(script), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -164,14 +164,21 @@ func startBuild(t *testing.T, program string, args ...string) *app {
 }
 
 func (a *app) start(mode string, flags []string, args ...string) {
+	a.t.Helper()
+	a.launch(mode, append([]string{"-p", a.dir}, flags...), append([]string{filepath.Join(a.dir, "app")}, args...)...)
+	a.waitLog("watching")
+	a.next()
+}
+
+// launch runs hotcraft with flags on a program with arguments.
+func (a *app) launch(mode string, flags []string, program ...string) {
 	t := a.t
 	t.Helper()
 	a.mode = mode
 	if t.Failed() {
 		t.FailNow()
 	}
-	flags = append(append([]string{"run", "-v", "-p", a.dir}, flags...), "--", filepath.Join(a.dir, "app"))
-	a.cmd = exec.Command(bin, append(flags, args...)...)
+	a.cmd = exec.Command(bin, append(append(append([]string{"run", "-v"}, flags...), "--"), program...)...)
 	a.cmd.Env = append(os.Environ(), "HOTCRAFT_FAST="+mode)
 	stdout, _ := a.cmd.StdoutPipe()
 	stderr, _ := a.cmd.StderrPipe()
@@ -218,8 +225,6 @@ func (a *app) start(mode string, flags []string, args ...string) {
 			a.mu.Unlock()
 		}
 	})
-	a.waitLog("watching")
-	a.next()
 }
 
 func (a *app) snapshot(which *[]string) []string {

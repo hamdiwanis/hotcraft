@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; background: #0b0d10; overflow: hidden; }
+  .shot { position: relative; width: 1200px; height: 560px; overflow: hidden; }
+  body { font-family: "JetBrains Mono", "SF Mono", Menlo, monospace; font-size: 13.5px; color: #e6edf3; }
+  .pane { position: absolute; background: #161b22; border: 1px solid #2a313b; border-radius: 9px; overflow: hidden; box-sizing: border-box; }
+  .bar { height: 30px; position: relative; border-bottom: 1px solid #222a33; background: #1b2129; }
+  .dots { position: absolute; left: 13px; top: 10px; }
+  .dots i { display: inline-block; width: 11px; height: 11px; border-radius: 50%; margin-right: 6px; }
+  .title { text-align: center; line-height: 30px; font-family: -apple-system, "Helvetica Neue", sans-serif; font-size: 12.5px; color: #9aa4b2; }
+  .dirty { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: #d0d7de; margin-left: 8px; }
+  .body { padding: 12px 14px; white-space: pre; line-height: 20px; }
+  .line { height: 20px; tab-size: 4; }
+  .ln { color: #6e7681; display: inline-block; width: 34px; }
+  .cur { background: rgba(86, 156, 214, .16); margin: 0 -14px; padding: 0 14px; }
+  .kw { color: #ff7b72; } .st { color: #a5d6ff; } .nu { color: #79c0ff; } .cm { color: #8b949e; }
+  .caret { display: inline-block; width: 2px; height: 16px; background: #e6edf3; vertical-align: -3px; margin-right: -2px; }
+  .prompt, .ok { color: #7ee787; } .dim { color: #8b949e; }
+</style>
+</head>
+<body>
+<template>
+<div class="shot">
+<div class="pane" style="left:16px;top:16px;width:560px;height:528px">
+  <div class="bar"><span class="dots"><i style="background:#ff5f57"></i><i style="background:#febc2e"></i><i style="background:#28c840"></i></span>
+    <div class="title" data-is="file"></div></div>
+  <div class="body" data-is="editor"></div>
+</div>
+<div class="pane" style="left:592px;top:16px;width:592px;height:364px">
+  <div class="bar"><span class="dots"><i style="background:#ff5f57"></i><i style="background:#febc2e"></i><i style="background:#28c840"></i></span>
+    <div class="title">hotcraft demo</div></div>
+</div>
+<div class="pane" style="left:592px;top:396px;width:592px;height:148px">
+  <div class="body" data-is="log"></div>
+</div>
+</div>
+</template>
+<script>
+const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const RE = /(\/\/.*)|("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')|\b(const|static|void|float|int|bool|char|unsigned|if|else|for|return|struct|auto)\b|\b(0x[0-9a-fA-F]+|\d+(?:\.\d+)?f?)\b/g;
+const hl = s => { let out = '', last = 0; for (const m of s.matchAll(RE)) { out += esc(s.slice(last, m.index)) + `<span class="${m[1] ? 'cm' : m[2] ? 'st' : m[3] ? 'kw' : 'nu'}">${esc(m[0])}</span>`; last = m.index + m[0].length; } return out + esc(s.slice(last)); };
+for (const st of JSON.parse(decodeURIComponent(location.hash.slice(1)))) { // one below the other
+  const shot = document.querySelector('template').content.cloneNode(true), part = n => shot.querySelector(`[data-is=${n}]`);
+  part('file').innerHTML = esc(st.file) + (st.dirty ? '<span class="dirty"></span>' : '');
+  part('editor').innerHTML = st.lines.map((l, i) => {
+    const cur = i === st.row, n = `<span class="ln">${st.first + i}</span>`;
+    return `<div class="line${cur ? ' cur' : ''}">${n}${cur ? hl(l.slice(0, st.col)) + '<span class="caret"></span>' + hl(l.slice(st.col)) : hl(l)}</div>`;
+  }).join('');
+  part('log').innerHTML = st.log.map(l => '<div class="line">' + (l[0] === '$' ? '<span class="prompt">$</span>' + esc(l.slice(1)) : esc(l).replace(/^hotcraft/, '<span class="dim">hotcraft</span>').replace('✓', '<span class="ok">✓</span>').replace('●', '<span class="ok">●</span>')) + '</div>').join('');
+  document.body.append(shot);
+}
+</script>
+</body>
+</html>

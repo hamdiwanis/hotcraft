@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -277,6 +279,7 @@ func (r *runner) rebuild(saved time.Time) error {
 	}
 	var built, read time.Duration
 	var compiled int
+	again := false
 	for {
 		say("›", "building: %s", r.command)
 		t := time.Now()
@@ -296,14 +299,19 @@ func (r *runner) rebuild(saved time.Time) error {
 		// What was saved meanwhile may be in the build or not.
 		now := stamps(r.s.Files())
 		if changed := diff(r.seen, now); len(changed) > 0 {
-			r.seen, _ = r.settle(now, changed)
+			r.seen, changed = r.settle(now, changed)
+			r.s.Discard(slices.Collect(maps.Keys(changed)))
 			say("·", "a file was saved during the build")
 			continue
 		}
 		var old *session.Outdated
 		switch {
+		case errors.As(err, &old) && !again:
+			again = true
+			r.s.Discard(old.Files)
+			continue
 		case errors.As(err, &old):
-			say("✗", "the build command ended well but didn't bring %s up to date: %s is newer; %s", old.Program, old.File, still())
+			say("✗", "the build command ended well but didn't bring %s up to date: %s is newer; %s", old.Program, old.Files[0], still())
 			return nil
 		case err != nil && out != "":
 			say("✗", "the build failed (%v); %s\n%s", err, still(), out)
