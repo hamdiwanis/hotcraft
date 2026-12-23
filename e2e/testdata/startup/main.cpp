@@ -9,6 +9,14 @@
 
 #include "shared.h"
 
+// As in the fmt library. From here on, gcc keeps strings in sections named
+// after the first function that uses them.
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC push_options
+#pragma GCC optimize("Og")
+#pragma GCC pop_options
+#endif
+
 const char *direction(bool up) { return up ? "up" : "down"; }
 
 const char *word() { return "up"; }

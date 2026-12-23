@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"regexp"
 	"slices"
 )
 
@@ -74,10 +75,13 @@ func (f *File) target(w io.Writer, from *Atom, r Reloc, s *Sym) {
 }
 
 // shared reports whether the atom is a whole section holding many constants.
+// gcc may put a function's name in the section's, but other functions use the
+// constants in it too.
 func (a *Atom) shared() bool {
-	return a.Section == ".rodata" || bytes.HasPrefix([]byte(a.Section), []byte(".rodata.str")) ||
-		bytes.HasPrefix([]byte(a.Section), []byte(".rodata.cst"))
+	return a.Section == ".rodata" || constants.MatchString(a.Section)
 }
+
+var constants = regexp.MustCompile(`^\.rodata\.(.+\.)?(str\d+\.|cst)\d+$`)
 
 // piece returns the constant at off: up to its NUL if it's a string, and up to
 // the next constant that something refers to. Zeros at the end may be padding,
