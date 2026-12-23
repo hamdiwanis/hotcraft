@@ -5,6 +5,7 @@ package e2e
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -42,6 +43,7 @@ func TestMain(m *testing.M) {
 }
 
 type app struct {
+	slow time.Duration // how long a save leaves the file empty
 	t    *testing.T
 	dir  string
 	cmd  *exec.Cmd
@@ -280,9 +282,7 @@ func (a *app) edit(file string, pairs ...string) string {
 		s = strings.Replace(s, pairs[i], pairs[i+1], 1)
 	}
 	from := len(a.snapshot(&a.log))
-	if err := os.WriteFile(p, []byte(s), 0o644); err != nil {
-		a.t.Fatal(err)
-	}
+	a.save(p, s)
 	var said string
 	a.poll("hotcraft to handle the save", func() bool {
 		log := a.snapshot(&a.log)
@@ -327,6 +327,25 @@ func (a *app) want(st state, pairs ...string) {
 	}
 }
 
+// save writes a file the way many editors do: it empties the file first. For
+// a.slow it stays empty.
+func (a *app) save(path, text string) {
+	a.t.Helper()
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_TRUNC, 0)
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	t0 := time.Now()
+	time.Sleep(a.slow)
+	_, err = f.WriteString(text)
+	if d := time.Since(t0); d > a.slow+8*time.Millisecond {
+		a.t.Logf("saving %s: the file was empty for %v", filepath.Base(path), d)
+	}
+	if err := errors.Join(err, f.Close()); err != nil {
+		a.t.Fatal(err)
+	}
+}
+
 // tryEdit is edit for a program that may end meanwhile.
 func (a *app) tryEdit(file, old, new string) {
 	a.t.Helper()
@@ -336,9 +355,7 @@ func (a *app) tryEdit(file, old, new string) {
 		a.t.Fatal(err)
 	}
 	from := len(a.snapshot(&a.log))
-	if err := os.WriteFile(p, []byte(strings.Replace(string(b), old, new, 1)), 0o644); err != nil {
-		a.t.Fatal(err)
-	}
+	a.save(p, strings.Replace(string(b), old, new, 1))
 	for end := time.Now().Add(wait()); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
 		if len(a.done) > 0 || len(a.snapshot(&a.log)) > from {
 			return

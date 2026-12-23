@@ -91,7 +91,7 @@ func flips(t *testing.T, program string, args []string, file, old, v1, v2 string
 	how := ""
 	for i, v := range []string{v1, v2} {
 		os.WriteFile(src, []byte(strings.Replace(string(text), old, v, 1)), 0o644)
-		r, err := s.Patch(map[string]bool{src: true})
+		r, err := s.Patch(map[string]bool{src: true}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -105,19 +105,24 @@ func run(db string, verbose bool, args []string) (int, error) {
 			if len(changed) == 0 {
 				continue
 			}
-			// Wait until the editor has finished writing.
+			// Wait until the editor has finished writing. Many empty the file
+			// first, and the text can take a while to follow.
+			t0 := time.Now()
 			for {
 				time.Sleep(10 * time.Millisecond)
 				again := stamps(s.Files())
-				if len(diff(now, again)) == 0 {
+				if len(diff(now, again)) == 0 && (!emptied(changed, again) || time.Since(t0) > time.Second) {
 					break
 				}
 				now = again
+				changed = diff(seen, now)
 			}
-			changed = diff(seen, now)
+			t0 = time.Now()
+			r, err := s.Patch(changed, func() bool { return len(diff(now, stamps(s.Files()))) == 0 })
+			if errors.Is(err, session.ErrStale) {
+				continue // it still differs from what was seen, so the next tick starts over
+			}
 			seen = now
-			t0 := time.Now()
-			r, err := s.Patch(changed)
 			took := time.Since(t0)
 			if err != nil && len(done) == 0 && !expected(err) {
 				// If the program just ended, that is why.
@@ -188,6 +193,15 @@ func stamps(files []string) map[string]string {
 		}
 	}
 	return out
+}
+
+func emptied(changed map[string]bool, now map[string]string) bool {
+	for f := range changed {
+		if strings.HasPrefix(now[f], "0 ") {
+			return true
+		}
+	}
+	return false
 }
 
 func diff(a, b map[string]string) map[string]bool {

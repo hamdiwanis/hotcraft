@@ -278,8 +278,12 @@ func (s *Session) Files() []string {
 	return out
 }
 
-// Patch brings the program up to date with the changed files.
-func (s *Session) Patch(files map[string]bool) (*Result, error) {
+// ErrStale means a source changed while it was compiled. Nothing was done.
+var ErrStale = errors.New("a source changed during the compile")
+
+// Patch brings the program up to date with the changed files. If current is
+// given, it reports whether they are still as they were before the call.
+func (s *Session) Patch(files map[string]bool, current func() bool) (*Result, error) {
 	t0 := time.Now()
 	var units []*unit
 	for _, u := range s.units {
@@ -292,6 +296,9 @@ func (s *Session) Patch(files map[string]bool) (*Result, error) {
 		}
 	}
 	objs, err := s.compile(units)
+	if current != nil && !current() {
+		return nil, ErrStale
+	}
 	if err != nil {
 		return nil, err
 	}

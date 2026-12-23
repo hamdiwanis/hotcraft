@@ -1,9 +1,12 @@
 package e2e
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 const sigterm = syscall.SIGTERM
@@ -149,4 +152,39 @@ func TestRestart(t *testing.T) {
 	before := a.next()
 	a.patched(a.edit("main.cpp", `"v1"`, `"v2"`), "label()")
 	a.want(a.next(), "label", "v2", "pid", before["pid"])
+}
+
+// TestSlowSave saves files in ways that let hotcraft see them half done. It
+// must wait for the end, and say nothing about the rest.
+func TestSlowSave(t *testing.T) {
+	t.Parallel()
+	a := start(t)
+	label := func(from, to string) string { return a.edit("main.cpp", `"`+from+`"`, `"`+to+`"`) }
+	// The file stays empty for a while.
+	for i, d := range []time.Duration{15, 40, 80, 300} {
+		a.slow = d * time.Millisecond
+		v := itoa(i + 1)
+		a.patched(label("v"+v, "v"+itoa(i+2)), "label()")
+	}
+	a.slow = 0
+	// The next save comes while the last one compiles.
+	p := filepath.Join(a.dir, "main.cpp")
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 5; i < 9; i++ {
+		go func() {
+			time.Sleep(time.Duration(60*(i-4)) * time.Millisecond)
+			os.WriteFile(p+".new", []byte(strings.Replace(string(b), `"v5"`, `"v`+itoa(i+1)+`"`, 1)), 0o644)
+			os.Rename(p+".new", p)
+		}()
+	}
+	from := len(a.snapshot(&a.log))
+	a.poll("the last save to be live", func() bool { return a.next()["label"] == "v9" })
+	for _, l := range a.snapshot(&a.log)[from:] {
+		if strings.Contains(l, "✗") || strings.Contains(l, "no function changed") {
+			t.Errorf("hotcraft said %q", l)
+		}
+	}
 }
