@@ -105,17 +105,26 @@ one process:
   compiler: these files take that long to build without hotcraft too. The
   program itself stood still for 0.06 to 1.8 ms.
 
-On Linux x86-64 with gcc 15, 11 of the 14 steps did what they should. The other
-three were refused for causes that are fixed now, but the session hasn't been
-repeated there. A save took 4.7 to 10.6 s on the CI machine. The debug build
-made with clang 21 crashes there at the start, also without hotcraft, so it
-couldn't be tried.
+On real Linux x86-64 with gcc 15 the same session goes as it should too. At
+first 3 of the 14 steps were refused; the causes are below. The CI machine has 2
+cores, so a save took 5.0 to 11.5 s, and 45 s for the header, which most files
+include. The program stood still for 0.15 to 0.27 ms. The debug build made with
+clang 21 crashes there at the start, also without hotcraft, so it couldn't be
+tried.
+
+Starting takes a while in a project of this size, because hotcraft compiles
+every file once: 5 to 7 s on the Mac, 52 s on the CI machine.
 
 What it brought up:
 
 - **Most edits were refused** because "code that runs at startup changed". A
   new string renumbers the functions that set up global objects. They are
   compared by content now, also through gcc's tables of string addresses.
+- **gcc, functions nobody touched were patched, or startup code looked
+  changed:** the fmt library sets an `optimize` pragma, after which gcc names
+  string sections after a function. They were compared as a whole; now each
+  string counts by itself. Editing a lambda's body in btop still patches 12
+  functions with gcc, against 1 on macOS. That is harmless, and not looked into.
 - **"The program has no ___dso_handle"** (macOS) and **"no atexit"** (Linux):
   edits to functions with a static that is destroyed at exit, and any use of a
   hidden symbol, were refused.
@@ -123,8 +132,8 @@ What it brought up:
   different copies of an inline function per file.
 - **"Patched", but nothing changed on screen:** a main loop never returns, so
   it keeps running its old code. hotcraft now says so a second after the patch.
-  On Linux with clang this hint didn't appear in a test. The likely cause, an
-  old return address left on the stack, is fixed, but not checked there yet.
+  With clang on Linux the hint didn't appear at first: most likely an old return
+  address left on the stack ended the search. Since that is handled, it does.
 - **Messages drew over the program's screen:** `-log FILE` writes them to a
   file.
 
