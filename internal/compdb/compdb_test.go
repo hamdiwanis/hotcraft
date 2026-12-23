@@ -19,3 +19,23 @@ func TestObject(t *testing.T) {
 		}
 	}
 }
+
+func TestOptimised(t *testing.T) {
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"cc", "-c", "a.c"}, ""},
+		{[]string{"cc", "-O0", "-c", "a.c"}, ""},
+		{[]string{"cc", "-O2", "-c", "a.c"}, "-O2"},
+		{[]string{"cc", "-O2", "-g", "-O0", "-c", "a.c"}, ""},
+		{[]string{"cc", "-O0", "-O", "-c", "a.c"}, "-O"},
+		{[]string{"cc", "-Og", "-c", "a.c"}, "-Og"},
+		{[]string{"cc", "-Ofast", "-c", "a.c"}, "-Ofast"},
+		{[]string{"cc", "-ObjC", "-Wl,-O1", "-c", "a.c"}, ""},
+	} {
+		if got := (&Entry{Args: c.args}).Optimised(); got != c.want {
+			t.Errorf("%v: %q, want %q", c.args, got, c.want)
+		}
+	}
+}

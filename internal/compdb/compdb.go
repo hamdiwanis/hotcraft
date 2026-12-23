@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 )
@@ -75,6 +76,23 @@ func (e *Entry) Object() string {
 		}
 	}
 	return ""
+}
+
+var level = regexp.MustCompile(`^-O(\d*|[sgz]|fast)$`) // not -ObjC
+
+// Optimised returns the option that has the compiler optimise the source, or
+// "" if it doesn't.
+func (e *Entry) Optimised() string {
+	last := "-O0"
+	for _, a := range e.Args {
+		if level.MatchString(a) {
+			last = a
+		}
+	}
+	if last == "-O0" {
+		return ""
+	}
+	return last
 }
 
 // Command returns the command that compiles the entry's file to out and

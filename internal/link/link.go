@@ -29,6 +29,9 @@ type Program struct {
 	Locals  map[string]map[string]*Known // by source file
 	Objects map[string]*obj.File         // latest live object of each source file
 	Lookup  func(name string) (uint64, error)
+	Partial map[string]bool // source files of which the program may use functions that aren't found in it
+
+	absent map[string]map[string]bool // by source file: what it had when the program was built, but isn't found
 
 	Page            uint64
 	Code, CodeEnd   uint64 // free part of the code pool
@@ -88,6 +91,7 @@ type linker struct {
 	slots   map[uint64]uint64 // pointer value to the address of its slot
 	stubs   map[uint64]uint64
 	reasons []string
+	lost    []string // variables that the program should have
 	externs map[string]uint64
 }
 
@@ -116,6 +120,10 @@ func (p *Program) find(source string, a *obj.Atom) *Known {
 // compiled from the sources it was built from.
 func (p *Program) Baseline(source string, f *obj.File) {
 	p.Objects[source] = f
+	if p.absent == nil {
+		p.absent = map[string]map[string]bool{}
+	}
+	p.absent[source] = map[string]bool{}
 	for _, a := range f.Atoms {
 		for _, n := range a.Names {
 			t := p.table(source, n.Global)
@@ -128,6 +136,9 @@ func (p *Program) Baseline(source string, f *obj.File) {
 			if k := t[n.Name]; k != nil {
 				k.FP = f.Fingerprint(a)
 			}
+		}
+		if a.Name() != "" && p.find(source, a) == nil {
+			p.absent[source][a.Name()] = true
 		}
 	}
 }
@@ -164,6 +175,9 @@ func (p *Program) Link(changes []Change) (*Patch, error) {
 			}
 			fp := c.New.Fingerprint(a)
 			k := p.find(c.Source, a)
+			if k == nil && a.Kind == obj.Text && p.Partial[c.Source] && p.absent[c.Source][a.Name()] && l.oldFP(c.Source, a.Name()) != fp {
+				l.reason("the program has no copy of %s that can be replaced", a.Name())
+			}
 			if k == nil || k.FP == fp || seen[k] || l.same(c.Source, a, fp) {
 				continue
 			}
@@ -204,6 +218,16 @@ func (p *Program) Link(changes []Change) (*Patch, error) {
 				l.visit(pl, r, true)
 			}
 		}
+	}
+	if n := len(l.lost); n == 1 {
+		l.reason("the variable %s can't be found in the program, and its value would be lost", l.lost[0])
+	} else if n > 1 {
+		more := ""
+		if n > 4 {
+			more = fmt.Sprintf(" and %d more", n-3)
+			l.lost = l.lost[:3]
+		}
+		l.reason("%d variables can't be found in the program, and their values would be lost: %s%s", n, strings.Join(l.lost, ", "), more)
 	}
 	if len(l.reasons) > 0 {
 		return nil, &Restart{l.reasons}
@@ -370,7 +394,13 @@ func (l *linker) visit(pl *place, r obj.Reloc, unwind bool) {
 		if s == nil {
 			continue
 		}
-		if _, err := l.resolve(pl, s, r, unwind); err != nil {
+		_, err := l.resolve(pl, s, r, unwind)
+		var lost lostError
+		if errors.As(err, &lost) {
+			if !slices.Contains(l.lost, string(lost)) {
+				l.lost = append(l.lost, string(lost))
+			}
+		} else if err != nil {
 			l.reason("%v", err)
 		}
 	}
@@ -408,9 +438,17 @@ func (l *linker) resolve(pl *place, s *obj.Sym, r obj.Reloc, unwind bool) (uint6
 		}
 	case k != nil:
 		return k.Addr + s.Off, nil
+	case l.absent[pl.source][t.Name()]:
+		return 0, lostError(t.Name())
 	}
 	return l.load(pl.file, pl.source, t).addr + s.Off, nil
 }
+
+// lostError names a variable that the program should have. A new copy would
+// lack what the program has done with it.
+type lostError string
+
+func (e lostError) Error() string { return "no variable " + string(e) + " in the program" }
 
 func (l *linker) extern(s *obj.Sym) (uint64, error) {
 	if k := l.Globals[s.Name]; k != nil {
@@ -423,6 +461,9 @@ func (l *linker) extern(s *obj.Sym) (uint64, error) {
 	// the linker had dropped it.
 	for src, f := range l.objects {
 		if d := f.Defs[s.Name]; d != nil && d.Global && d.Atom != nil {
+			if (d.Atom.Kind == obj.Data || d.Atom.Kind == obj.BSS) && l.absent[src][d.Atom.Name()] {
+				return 0, lostError(d.Atom.Name())
+			}
 			return l.load(f, src, d.Atom).addr + d.Off, nil
 		}
 	}

@@ -31,6 +31,8 @@ type unit struct {
 	compdb.Entry
 	deps   []string
 	types  layout.Types
+	used   bool // the program has functions of it
+	lost   bool // but its unexported ones and its static variables can't be found
 	edited bool // worth a faster compile: saved before, or likely to be
 
 	last    compiled           // the latest result
@@ -84,6 +86,7 @@ type Result struct {
 	Stopped time.Duration // how long the program stood still
 	Jumps   [][2]uint64   // old function and new code
 	Signals string        // why threads were paused with signals, if they were
+	Unfit   *Unfit        // where the old code may still be in use, or nil
 	funcs   []uint64
 }
 
@@ -101,6 +104,46 @@ type Outdated struct {
 func (e *Outdated) Error() string {
 	return fmt.Sprintf("%s was changed after %s was built; build it again first", e.Files[0], e.Program)
 }
+
+// Unfit is the part of a program that isn't built for hotcraft.
+type Unfit struct {
+	Of int // how many files were looked at
+
+	// The compiler may have copied a function of these into its callers, or
+	// worked out its result. A new version doesn't reach those places.
+	Optimised []string
+	Options   []string // such as -O2
+
+	// The program doesn't say which static functions and variables are from
+	// these files. On macOS, the debug information does.
+	Lost []string
+}
+
+// unfit returns nil if there is no such file.
+func unfit(units []*unit) *Unfit {
+	o := &Unfit{}
+	for _, u := range units {
+		if !u.used {
+			continue
+		}
+		o.Of++
+		if opt := u.Optimised(); opt != "" {
+			o.Optimised = append(o.Optimised, u.Source)
+			if !slices.Contains(o.Options, opt) {
+				o.Options = append(o.Options, opt)
+			}
+		} else if u.lost {
+			o.Lost = append(o.Lost, u.Source)
+		}
+	}
+	if len(o.Optimised)+len(o.Lost) == 0 {
+		return nil
+	}
+	return o
+}
+
+// Unfit looks at the build that was started last.
+func (s *Session) Unfit() *Unfit { return unfit(s.units) }
 
 // build is a build of the program that hasn't been started.
 type build struct {
@@ -142,7 +185,7 @@ func (s *Session) Read(db string, exe string) (int, error) {
 		return 0, err
 	}
 	b := &build{}
-	b.prog = &link.Program{Globals: map[string]*link.Known{}, Locals: map[string]map[string]*link.Known{}, Objects: map[string]*obj.File{}, JumpSize: 4}
+	b.prog = &link.Program{Globals: map[string]*link.Known{}, Locals: map[string]map[string]*link.Known{}, Objects: map[string]*obj.File{}, Partial: map[string]bool{}, JumpSize: 4}
 	if runtime.GOARCH == "amd64" {
 		b.prog.JumpSize = 5
 	}
@@ -165,6 +208,7 @@ func (s *Session) Read(db string, exe string) (int, error) {
 		have[key(u.Entry)] = u
 	}
 	var stale []*unit
+	found := map[*unit]bool{} // in the program's symbol table
 	for _, e := range entries {
 		u := have[key(e)]
 		delete(have, key(e))
@@ -179,6 +223,7 @@ func (s *Session) Read(db string, exe string) (int, error) {
 		if err != nil {
 			return 0, err
 		}
+		found[u] = locals != nil
 		t := map[string]*link.Known{}
 		for n, y := range locals {
 			if im.Globals[n].Addr != y.Addr {
@@ -198,6 +243,18 @@ func (s *Session) Read(db string, exe string) (int, error) {
 			}
 		}
 		b.prog.Baseline(u.Source, u.last.file)
+		u.used = slices.ContainsFunc(u.last.file.Atoms, func(a *obj.Atom) bool {
+			return a.Kind == obj.Text && slices.ContainsFunc(a.Names, func(n *obj.Sym) bool {
+				if n.Global {
+					return !n.Weak && b.prog.Globals[n.Name] != nil // any file can have the weak ones
+				}
+				return b.prog.Locals[u.Source][n.Name] != nil
+			})
+		})
+		u.lost = u.used && !found[u] && slices.ContainsFunc(u.last.file.Atoms, func(a *obj.Atom) bool {
+			return a.Name() != "" && !a.Names[0].Global && (a.Kind == obj.Data || a.Kind == obj.BSS || a.Kind == obj.Text && !obj.IsStartup(a.Name()))
+		})
+		b.prog.Partial[u.Source] = u.lost || u.Optimised() != ""
 	}
 	if len(late) > 0 {
 		return 0, &Outdated{late, exe}
@@ -697,6 +754,7 @@ func (s *Session) Patch(files map[string]bool, current func() bool) (res *Result
 	}
 	res.Load = time.Since(t0)
 	res.Patched, res.Added, res.Kept = demangle(p.Names()), demangle(p.Added), demangle(p.Kept)
+	res.Unfit = unfit(units)
 	return res, nil
 }
 

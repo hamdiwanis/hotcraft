@@ -61,6 +61,12 @@ type app struct {
 // way any project would be: hotcraft's flags are not involved.
 func build(t *testing.T, program string) *app {
 	t.Helper()
+	return buildWith(t, program, func(string) []string { return []string{"-g", "-O0"} })
+}
+
+// buildWith builds with other options for each file.
+func buildWith(t *testing.T, program string, options func(name string) []string) *app {
+	t.Helper()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -97,7 +103,7 @@ func build(t *testing.T, program string) *app {
 		default:
 			continue
 		}
-		args = append(args, "-g", "-O0", "-c", name, "-o", name+".o")
+		args = append(append(args, options(name)...), "-c", name, "-o", name+".o")
 		db = append(db, entry{dir, filepath.Join(dir, name), args})
 		objs = append(objs, name+".o")
 		script += "[ " + name + ".o -nt " + name + " ] && [ -z \"$(find . -name '*.h' -newer " + name + ".o)\" ] || " + strings.Join(args, " ") + "\n"

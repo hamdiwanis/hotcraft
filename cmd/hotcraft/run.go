@@ -40,6 +40,7 @@ type runner struct {
 	check   time.Time       // when to do that
 	told    bool            // about pausing with signals
 	advised bool            // about -build
+	warned  string          // about the kind of build
 }
 
 // ended ends the run with an exit status.
@@ -96,6 +97,7 @@ func (r *runner) watch() error {
 	}
 	if r.alive {
 		say("●", "watching %d files · pid %d", len(r.seen), r.s.Conn.PID)
+		r.warn()
 	}
 
 	tick := time.NewTicker(20 * time.Millisecond)
@@ -121,6 +123,68 @@ func (r *runner) watch() error {
 			}
 		}
 	}
+}
+
+// warn says so if the program isn't a debug build. Otherwise nothing shows it:
+// the saves that have no effect look like the others.
+func (r *runner) warn() {
+	text := ""
+	if o := r.s.Unfit(); o != nil {
+		var lines []string
+		if len(o.Optimised) > 0 {
+			lines = append(lines, fmt.Sprintf("%s. Some saves won't take effect then, even if hotcraft says \"patched\"", built(o, true)))
+		}
+		if len(o.Lost) > 0 {
+			lines = append(lines, fmt.Sprintf("the static functions and variables of %s can't be found, so saves that need them will be refused", files(o.Lost, o.Of, true)))
+		}
+		text = strings.Join(append(lines, debugBuild(r.db, o)), "\n")
+	}
+	if text != "" && text != r.warned {
+		say("!", "%s", text)
+	}
+	r.warned = text
+}
+
+// files names some of the files of a program.
+func files(paths []string, of int, whole bool) string {
+	var names []string
+	for _, p := range paths {
+		names = append(names, filepath.Base(p))
+	}
+	if n := len(names); whole && n > 1 {
+		if n == of {
+			return "the program"
+		}
+		return fmt.Sprintf("%d of %d files (%s)", n, of, list(names, false))
+	}
+	return list(names, false)
+}
+
+// built says which files are optimised, of the whole program or of a save.
+func built(o *session.Unfit, whole bool) string {
+	who, is := files(o.Optimised, o.Of, whole), "is"
+	if n := len(o.Optimised); n > 1 && (!whole || n < o.Of) {
+		is = "are"
+	}
+	return fmt.Sprintf("%s %s built with %s", who, is, strings.Join(o.Options, " and "))
+}
+
+// debugBuild says how to get a build that hotcraft can work with.
+func debugBuild(db string, o *session.Unfit) string {
+	dir := db
+	if filepath.Ext(dir) == ".json" {
+		dir = filepath.Dir(dir)
+	}
+	cache, err := os.ReadFile(filepath.Join(dir, "CMakeCache.txt"))
+	switch {
+	case err == nil && !bytes.Contains(cache, []byte("\nCMAKE_BUILD_TYPE:STRING=Debug\n")):
+		return fmt.Sprintf("Switch to a debug build with cmake -DCMAKE_BUILD_TYPE=Debug %s, then build it again", dir)
+	case len(o.Lost) == 0:
+		return "Build with -O0 instead"
+	case len(o.Optimised) == 0:
+		return "Build with -g, and without -flto"
+	}
+	return "Build with -g -O0, and without -flto"
 }
 
 // done gets a value when the running program ends.
@@ -343,6 +407,7 @@ func (r *runner) rebuild(saved time.Time) error {
 		state = ". What it had in memory is gone"
 	}
 	say("●", "restarted · pid %d · %.1fs%s", r.s.Conn.PID, time.Since(saved).Seconds(), state)
+	r.warn()
 	if r.verbose {
 		say("·", "build %v, read the new build %v (%d files compiled again), stop and start %v", built.Round(time.Millisecond), read.Round(time.Millisecond), compiled, time.Since(stopped).Round(time.Millisecond))
 	}

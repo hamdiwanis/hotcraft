@@ -91,6 +91,9 @@ func report(r *session.Result, err error, waited, took time.Duration, verbose bo
 	} else {
 		say("✓", "patched %s · %dms", list(r.Patched, verbose), took.Milliseconds())
 	}
+	if r.Unfit != nil && len(r.Unfit.Optimised) > 0 {
+		say("!", "%s, so the program may still use old code", built(r.Unfit, false))
+	}
 	if len(r.Kept) > 0 {
 		say("·", "kept the current value of %s; the new initial value applies after a restart", strings.Join(r.Kept, ", "))
 	}

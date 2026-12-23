@@ -27,7 +27,8 @@ For a program that uses the whole terminal, `-log FILE` sends hotcraft's
 messages to a file.
 
 `-p` is the folder with `compile_commands.json`. The program must be a debug
-build (`-O0`), and nothing else about it changes.
+build (`-g -O0`), and nothing else about it changes. If it isn't one, hotcraft
+says so at the start.
 
 The game in the recording is [examples/game](examples/game). It has a list of
 edits to try.

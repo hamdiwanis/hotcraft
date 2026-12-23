@@ -89,6 +89,12 @@ A related risk was fixed before it showed up: gcc numbers the statics of C
 functions (`n.0`, `n.1`) in an order an edit can change, which could have lost
 their values. They are now identified by the function that uses them.
 
+- **macOS, a program built without `-g`:** static variables started again from
+  their initial value after a patch, without a word, because hotcraft took them
+  for new ones. In btop's release build that ended the program. A patch that
+  needs a variable hotcraft can't find is refused now. See
+  [Optimised builds](#optimised-builds-and-builds-without--g).
+
 ## Trying it on btop
 
 [btop](https://github.com/aristocratos/btop) 1.4.8 is a C++23 system monitor
@@ -235,6 +241,33 @@ frame, as games mostly do: code in `main` itself would keep running as it was.
 `docs/demo/make.py` makes the recording in the README from a real run. The game
 hasn't been tried on Linux.
 
+## Optimised builds, and builds without `-g`
+
+The same nine edits to a small test program, built with each level:
+
+| Built with | Apple clang 21, macOS | gcc 12, Linux |
+|---|---|---|
+| `-O0` | 9 work | 9 work |
+| `-Og` | 4 work, **5 silently don't** | 7 work, 2 are refused |
+| `-O1` | 4 work, **5 silently don't** | 3 work, 2 are refused, **4 silently don't** |
+| `-O2` | 4 work, **5 silently don't** | 3 work, 3 are refused, **3 silently don't** |
+| `-O3` | 4 work, **5 silently don't** | 4 work, 2 are refused, **3 silently don't** |
+
+"Silently" means that hotcraft said "patched" and the program kept using the old
+code. The compiler had copied the function into its callers, or worked out its
+result. An edit to an inline function in a header could also end in "no function
+changed", because the program had no copy of it left. That is refused now.
+
+hotcraft now warns at the start if files of the program are optimised, says how
+to get a debug build, and repeats the warning after each save of such a file.
+Files that aren't part of the program, such as its tests, don't count.
+
+A program built without `-g` is a problem on macOS even at `-O0`: only the debug
+information says which file a static variable or function belongs to. CMake
+leaves `-g` out when no build type is set. hotcraft warns about this too, and
+refuses the saves that need such a variable or function. The others are patched.
+On Linux the symbol table has the file names, so `-g` isn't needed.
+
 ## Known limits
 
 - **Linux: a patch restarts some timeouts.** `epoll_wait`, `semtimedop`,
@@ -250,8 +283,9 @@ hasn't been tried on Linux.
 - **A function that never returns keeps its old code,** such as a main loop.
   Moving the loop's body into a function of its own makes it editable.
 - Only the main program is patched, not its shared libraries.
-- `-O0` is assumed, not checked: in an optimised build, inlined copies of a
-  function would silently keep the old code.
+- Only `-O0` builds are fully patched. The check for others reads the options in
+  `compile_commands.json`, so it misses an optimised program that was built in
+  another folder than the one given with `-p`.
 - Two source files with the same name can't be told apart on Linux; hotcraft
   refuses to start.
 - A restart loses the program's state, and processes that it started are left
@@ -264,7 +298,7 @@ hasn't been tried on Linux.
 ## Next
 
 1. `hotcraft attach PID`, through lldb on macOS and `ptrace` on Linux.
-2. Warn about `-O1` and above.
+2. The game on Linux: no program with a window has run there yet.
 
 ## Running the tests
 
