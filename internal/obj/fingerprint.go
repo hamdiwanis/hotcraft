@@ -64,7 +64,7 @@ func (f *File) target(w io.Writer, from *Atom, r Reloc, s *Sym) {
 		fmt.Fprintf(w, "name %s %d", name, off)
 	case name != "":
 		fmt.Fprintf(w, "const %s %d %s", name, off, f.Fingerprint(t))
-	case t.Kind == ROData && len(t.Relocs) == 0 && len(t.Data) > 0 && r.Kind != Abs64 && t.shared():
+	case t.Kind == ROData && len(t.Relocs) == 0 && len(t.Data) > 0 && t.shared():
 		// ELF keeps all strings of a file in one section. Hash what the
 		// reference points at.
 		w.Write(f.piece(t, constant(r, s)))

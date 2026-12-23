@@ -99,6 +99,10 @@ func (im *Image) readELF() error {
 	for _, s := range syms {
 		t := elf.ST_TYPE(s.Info)
 		if t == elf.STT_FILE {
+			if s.Name == "" {
+				cur = nil
+				continue
+			}
 			im.units = append(im.units, unit{path: filepath.Base(s.Name), syms: map[string]Sym{}})
 			cur = &im.units[len(im.units)-1]
 			continue
@@ -107,18 +111,19 @@ func (im *Image) readELF() error {
 			continue
 		}
 		v := Sym{Addr: s.Value, Size: s.Size, TLS: t == elf.STT_TLS}
-		if vis := elf.ST_VISIBILITY(s.Other); elf.ST_BIND(s.Info) == elf.STB_LOCAL && (vis == elf.STV_HIDDEN || vis == elf.STV_INTERNAL) {
-			// Shared by the program's files, but not with its libraries. The
-			// linker made it local, among the statics of whatever file.
+		vis := elf.ST_VISIBILITY(s.Other)
+		switch {
+		case elf.ST_BIND(s.Info) != elf.STB_LOCAL:
+			im.Globals[s.Name] = v
+		case cur == nil || vis == elf.STV_HIDDEN || vis == elf.STV_INTERNAL:
+			// A hidden symbol: the program's files share it, but not with its
+			// libraries. Linkers make it local. GNU ld lists them after a file
+			// without a name, lld keeps the mark.
 			if _, ok := im.Globals[s.Name]; !ok {
 				im.Globals[s.Name] = v
 			}
-		} else if elf.ST_BIND(s.Info) == elf.STB_LOCAL {
-			if cur != nil {
-				cur.syms[s.Name] = v
-			}
-		} else {
-			im.Globals[s.Name] = v
+		default:
+			cur.syms[s.Name] = v
 		}
 	}
 	return nil

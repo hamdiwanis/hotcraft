@@ -87,6 +87,47 @@ A related risk was fixed before it showed up: gcc numbers the statics of C
 functions (`n.0`, `n.1`) in an order an edit can change, which could have lost
 their values. They are now identified by the function that uses them.
 
+## Trying it on btop
+
+[btop](https://github.com/aristocratos/btop) 1.4.8 is a C++23 system monitor
+with threads, templates, lambdas and many global objects. It was built in debug
+mode, without changing it, and edited while it ran.
+
+On an Apple silicon Mac, a 14-step session went as it should twice, each time in
+one process:
+
+- **Patched:** text and strings, a helper in another file, two files in one
+  save, an inline function in a header, a lambda's body, a new function with a
+  new static, and the data collector on another thread.
+- **Refused, with the reason:** a compile error, a lambda added before another,
+  and a new field in a struct. The next edit was patched again.
+- **Save to live:** 1.5 to 4.1 s, usually a little over 2 s. Nearly all of it is the
+  compiler: these files take that long to build without hotcraft too. The
+  program itself stood still for 0.06 to 1.8 ms.
+
+On Linux x86-64 with gcc 15, 11 of the 14 steps did what they should. The other
+three were refused for causes that are fixed now, but the session hasn't been
+repeated there. A save took 4.7 to 10.6 s on the CI machine. The debug build
+made with clang 21 crashes there at the start, also without hotcraft, so it
+couldn't be tried.
+
+What it brought up:
+
+- **Most edits were refused** because "code that runs at startup changed". A
+  new string renumbers the functions that set up global objects. They are
+  compared by content now, also through gcc's tables of string addresses.
+- **"The program has no ___dso_handle"** (macOS) and **"no atexit"** (Linux):
+  edits to functions with a static that is destroyed at exit, and any use of a
+  hidden symbol, were refused.
+- **Functions nobody touched were patched,** because compilers emit slightly
+  different copies of an inline function per file.
+- **"Patched", but nothing changed on screen:** a main loop never returns, so
+  it keeps running its old code. hotcraft now says so a second after the patch.
+  On Linux with clang this hint didn't appear in a test. The likely cause, an
+  old return address left on the stack, is fixed, but not checked there yet.
+- **Messages drew over the program's screen:** `-log FILE` writes them to a
+  file.
+
 ## Known limits
 
 - **Linux: a patch restarts some timeouts.** `epoll_wait`, `semtimedop`,
@@ -99,6 +140,8 @@ their values. They are now identified by the function that uses them.
 - **Adding a lambda to a function that has one is refused**, even when it
   would be safe. With clang, so are edits that renumber lambdas elsewhere in
   the file. hotgraft's matching by content is the model for improving this.
+- **A function that never returns keeps its old code,** such as a main loop.
+  Moving the loop's body into a function of its own makes it editable.
 - Only the main program is patched, not its shared libraries.
 - `-O0` is assumed, not checked: in an optimised build, inlined copies of a
   function would silently keep the old code.
@@ -113,7 +156,9 @@ their values. They are now identified by the function that uses them.
 1. `hotcraft attach PID`, through lldb on macOS and `ptrace` on Linux.
 2. Rebuild and restart automatically after a refused change; warn about `-O1`
    and above.
-3. Try it on real open-source projects, then build the SDL or raylib demo.
+3. Shorten the compile, which is nearly all of the wait in a real project.
+   Precompiled headers may help: over half of btop's 2 s goes into parsing.
+4. Build the SDL or raylib demo.
 
 ## Running the tests
 
