@@ -26,6 +26,7 @@ func (t *tracer) Stacks(pool uint64) (out []uint64, err error) {
 				continue
 			}
 			pc, sp, fp, link := where(&r)
+			sp -= below
 			for _, s := range stacks {
 				if sp >= s.from && sp < s.to {
 					// A deep stack is cut off: 1 MiB holds thousands of calls.

@@ -19,12 +19,12 @@ func (t *tracer) Active(code, frames [][2]uint64, pool uint64, held int, stack u
 		if th.gone || syscall.PtraceGetRegs(th.tid, &r) != nil {
 			continue
 		}
-		pc, sp, fp := where(&r)
+		pc, sp, fp, link := where(&r)
 		if n := slices.IndexFunc(code, func(s [2]uint64) bool { return pc > s[0] && pc < s[1] }); n >= 0 {
 			return n, th.tid == held
 		}
 		if th.tid == held {
-			sp, fp = stack, stack
+			sp, fp, link = stack, stack, 0
 		}
 		i := slices.IndexFunc(stacks, func(s span) bool { return sp >= s.from && sp < s.to })
 		if i < 0 {
@@ -37,7 +37,7 @@ func (t *tracer) Active(code, frames [][2]uint64, pool uint64, held int, stack u
 			return len(code), th.tid == held
 		}
 		w := walker{mem: mem, text: text, code: all, sp: sp, stack: b[:n&^7]}
-		if n := w.active(code, frames, fp, th.tid == held); n >= 0 {
+		if n := w.active(code, frames, fp, link, th.tid == held); n >= 0 {
 			return n, th.tid == held
 		}
 	}
@@ -48,7 +48,7 @@ func (t *tracer) Active(code, frames [][2]uint64, pool uint64, held int, stack u
 // frame pointers as long as they lead from one function that keeps them to the
 // next. Elsewhere, any address after a call counts, also an old one that lies
 // around. If exact is true, fp is certain to be a frame.
-func (w *walker) active(code, frames [][2]uint64, fp uint64, exact bool) int {
+func (w *walker) active(code, frames [][2]uint64, fp, link uint64, exact bool) int {
 	which := func(v uint64) int {
 		// A call at the very end of a function doesn't return.
 		n := slices.IndexFunc(code, func(s [2]uint64) bool { return v > s[0] && v < s[1] })
@@ -59,7 +59,7 @@ func (w *walker) active(code, frames [][2]uint64, fp uint64, exact bool) int {
 	}
 	scan := func(i, end int) int {
 		for ; i+8 <= end; i += 8 {
-			if n := which(w.at(i)); n >= 0 {
+			if n := which(w.address(i)); n >= 0 {
 				return n
 			}
 		}
@@ -74,8 +74,11 @@ func (w *walker) active(code, frames [][2]uint64, fp uint64, exact bool) int {
 		})
 		return n > 0 && v <= frames[n-1][1]
 	}
+	if n := which(link); n >= 0 {
+		return n
+	}
 	for i := 0; ; {
-		if !w.frame(fp, i-8) || !w.returns(w.code, w.at(int(fp-w.sp)+8)) {
+		if !w.frame(fp, i-8) || !w.returns(w.code, w.address(int(fp-w.sp)+8)) {
 			return scan(i, len(w.stack))
 		}
 		at := int(fp - w.sp)
@@ -84,7 +87,7 @@ func (w *walker) active(code, frames [][2]uint64, fp uint64, exact bool) int {
 				return n
 			}
 		}
-		caller := w.at(at + 8)
+		caller := w.address(at + 8)
 		if n := which(caller); n >= 0 {
 			return n
 		}

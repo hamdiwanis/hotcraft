@@ -87,7 +87,7 @@ func TestArm64(t *testing.T) {
 	for _, cc := range []string{"gcc", "clang"} {
 		t.Run(cc, func(t *testing.T) {
 			p := arm64Program(t, cc)
-			patch, err := p.Link([]Change{{"a.cpp", arm64File(t, "after", cc)}})
+			patch, err := p.Link([]Change{{Source: "a.cpp", New: arm64File(t, "after", cc)}})
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -57,6 +57,8 @@ var restartable = map[uint64]bool{
 	syscall.SYS_ACCEPT4:         true,
 }
 
+const below = 0
+
 func where(r *syscall.PtraceRegs) (pc, sp, fp, link uint64) { return r.Rip, r.Rsp, r.Rbp, 0 }
 
 func unsigned(v uint64) uint64 { return v }

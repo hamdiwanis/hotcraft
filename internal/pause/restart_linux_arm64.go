@@ -131,10 +131,12 @@ var restartable = map[uint64]bool{
 	syscall.SYS_ACCEPT4:         true,
 }
 
-// where includes the 16 bytes below the stack pointer, where Go keeps the
-// frame record of the current function.
+// below is the size of the frame record of the current function in Go code,
+// which is below the stack pointer.
+const below = 16
+
 func where(r *syscall.PtraceRegs) (pc, sp, fp, link uint64) {
-	return r.Pc, r.Sp - 16, r.Regs[29], unsigned(r.Regs[30])
+	return r.Pc, r.Sp, r.Regs[29], unsigned(r.Regs[30])
 }
 
 // unsigned removes the signature that newer CPUs add to a return address.

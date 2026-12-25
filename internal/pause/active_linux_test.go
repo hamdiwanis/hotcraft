@@ -10,8 +10,10 @@ import (
 // Made-up stacks, some with a return address into old code.
 func TestActive(t *testing.T) {
 	call := []byte{0, 0, 0, 0xe8, 0, 0, 0, 0} // call rel32
+	signature := uint64(0)
 	if runtime.GOARCH == "arm64" {
 		call = []byte{0, 0, 0, 0, 0, 0, 0, 0x94} // bl
+		signature = 0x2a << 48
 	}
 	code := bytes.Repeat(call, 0x300) // every multiple of 8 follows a call
 	const (
@@ -38,11 +40,17 @@ func TestActive(t *testing.T) {
 	} {
 		var b []byte
 		for _, v := range c.stack {
+			if v != 0 && v < 0x1800 {
+				v |= signature
+			}
 			b = binary.LittleEndian.AppendUint64(b, v)
 		}
 		w := walker{mem: bytes.NewReader(code), text: []span{{0, 0x1000}}, code: []span{{0, 0x1000}, {0x1000, 0x1800}}, sp: sp, stack: b}
-		if got := w.active([][2]uint64{{0xf0, 0x110}}, [][2]uint64{{0x1f0, 0x210}, {0x2f0, 0x310}}, c.fp, c.exact); got != c.want {
+		if got := w.active([][2]uint64{{0xf0, 0x110}}, [][2]uint64{{0x1f0, 0x210}, {0x2f0, 0x310}}, c.fp, 0, c.exact); got != c.want {
 			t.Errorf("%s: %d, want %d", c.name, got, c.want)
+		}
+		if got := w.active([][2]uint64{{0xf0, 0x110}}, nil, c.fp, old, c.exact); got != 0 {
+			t.Errorf("%s: the caller that is only in a register is missing", c.name)
 		}
 	}
 }
