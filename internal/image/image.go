@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 
 	"github.com/hamdiwanis/hotcraft/internal/obj"
 )
@@ -42,20 +43,19 @@ type Image struct {
 	TPOff     int64
 	ExecStack bool // the program may run code on its stack
 
-	code   []content
-	stacks string
-}
+	Text  []Part // its code
+	Data  []Part // what has an initial value, without its bytes
+	Entry uint64 // the C library's code that calls main (ELF)
+	Loads bool   // it finds functions by name while it runs
 
-type content struct {
-	addr uint64
-	data []byte
+	stacks string
 }
 
 // Code returns the program's bytes at an address, or fewer if it has none.
 func (im *Image) Code(addr, n uint64) []byte {
-	for _, s := range im.code {
-		if off := addr - s.addr; addr >= s.addr && off < uint64(len(s.data)) {
-			return s.data[off:min(off+n, uint64(len(s.data)))]
+	for _, s := range im.Text {
+		if off := addr - s.Addr; addr >= s.Addr && off < uint64(len(s.Bytes)) {
+			return s.Bytes[off:min(off+n, uint64(len(s.Bytes)))]
 		}
 	}
 	return nil
@@ -133,14 +133,16 @@ func (im *Image) readELF() error {
 			}
 		}
 	}
-	im.sized = true
+	im.sized, im.Entry = true, e.Entry
 	for _, s := range e.Sections {
+		part := Part{Name: s.Name, Addr: s.Addr, Size: s.Size}
 		if s.Flags&elf.SHF_EXECINSTR != 0 && s.Type == elf.SHT_PROGBITS {
-			b, err := s.Data()
-			if err != nil {
+			if part.Bytes, err = s.Data(); err != nil {
 				return err
 			}
-			im.code = append(im.code, content{s.Addr, b})
+			im.Text = append(im.Text, part)
+		} else if s.Flags&(elf.SHF_ALLOC|elf.SHF_TLS) == elf.SHF_ALLOC && slices.Contains([]elf.SectionType{elf.SHT_PROGBITS, elf.SHT_INIT_ARRAY, elf.SHT_FINI_ARRAY, elf.SHT_PREINIT_ARRAY}, s.Type) {
+			im.Data = append(im.Data, part)
 		}
 	}
 	if err := im.readDynamic(e); err != nil {
@@ -235,12 +237,15 @@ func (im *Image) readMachO() error {
 	}
 	for _, s := range m.Sections {
 		addrs = append(addrs, s.Addr+s.Size)
-		if s.Seg == "__TEXT" && s.Name == "__text" {
-			b, err := s.Data()
-			if err != nil {
+		part := Part{Name: s.Name, Addr: s.Addr, Size: s.Size}
+		const instructions = 0x80000400 // S_ATTR_PURE_INSTRUCTIONS, S_ATTR_SOME_INSTRUCTIONS
+		if s.Flags&instructions != 0 {
+			if part.Bytes, err = s.Data(); err != nil {
 				return err
 			}
-			im.code = append(im.code, content{s.Addr, b})
+			im.Text = append(im.Text, part)
+		} else if strings.HasPrefix(s.Seg, "__DATA") && s.Offset != 0 { // the others begin as zeros
+			im.Data = append(im.Data, part)
 		}
 	}
 	sort.Slice(addrs, func(i, j int) bool { return addrs[i] < addrs[j] })

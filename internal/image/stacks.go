@@ -21,4 +21,5 @@ func (im *Image) named(symbol string) {
 	if slices.Contains(switches, n) {
 		im.stacks = n
 	}
+	im.Loads = im.Loads || slices.Contains([]string{"dlopen", "dlmopen", "dlsym", "dlvsym"}, n)
 }

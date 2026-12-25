@@ -467,7 +467,7 @@ func function(d *data, e *dwarf.Entry, symbol string, out Types) error {
 	// An enum that is only passed on isn't in memory.
 	quiet := *d
 	d, quiet.stored = &quiet, map[string]string{}
-	how, err := typeName(d, decl, true, 0)
+	how, err := passed(d, decl)
 	if err != nil {
 		return err
 	}
@@ -483,7 +483,7 @@ func function(d *data, e *dwarf.Entry, symbol string, out Types) error {
 		}
 		switch c.Tag {
 		case dwarf.TagFormalParameter:
-			t, err := typeName(d, c, true, 0)
+			t, err := passed(d, c)
 			if err != nil {
 				return err
 			}
@@ -578,6 +578,18 @@ func unnamed(d *data, e *dwarf.Entry) (*dwarf.Entry, error) {
 		}
 	}
 	return t, nil
+}
+
+// passed names the type of a parameter or result. A signed integer is passed in
+// the same way as an unsigned one, unless it's smaller than a register.
+func passed(d *data, e *dwarf.Entry) (string, error) {
+	n, err := typeName(d, e, true, 0)
+	name, size, _ := strings.Cut(n, "/")
+	word := func(w string) bool { return w == "int" || w == "long" || w == "unsigned" || w == "signed" }
+	if words := strings.Fields(name); (size == "4" || size == "8") && !slices.ContainsFunc(words, func(w string) bool { return !word(w) }) {
+		return "integer/" + size, err
+	}
+	return n, err
 }
 
 // typeName names the type of an entry. behind means behind a pointer, where

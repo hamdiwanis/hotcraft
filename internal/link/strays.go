@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/hamdiwanis/hotcraft/internal/obj"
 )
@@ -107,12 +106,11 @@ func (w *whole) strays() error {
 		w.reason("something in %s refers to %s, which moved or is gone", where, o.name)
 	}
 	for _, s := range w.held.Data {
-		slots := strings.HasPrefix(strings.TrimLeft(s.Name, "._"), "got") || strings.HasPrefix(s.Name, "__auth_got") || s.Name == "__la_symbol_ptr"
 		for i := int(-s.Addr & 7); i+8 <= len(s.Bytes); i += 8 {
 			o, at := gone.at(le.Uint64(s.Bytes[i:])), s.Addr+uint64(i)
 			switch {
 			case o == nil || ours.at(at) != nil:
-			case slots:
+			case slots(s.Name):
 				gone = append(gone, old{from: at, to: at + 8, name: o.name}) // it matters if someone uses it
 			default:
 				stray(s.Name, o)
@@ -125,15 +123,7 @@ func (w *whole) strays() error {
 		if w.JumpSize == 4 {
 			targets, offsets = targetsARM64, offsetsARM64
 		}
-		for i := 0; i < len(s.Bytes); {
-			if o := ours.at(s.Addr + uint64(i)); o != nil {
-				i = int(o.to - s.Addr)
-				continue
-			}
-			end := i
-			for end < len(s.Bytes) && ours.at(s.Addr+uint64(end)) == nil {
-				end++
-			}
+		ours.others(s, func(i, end int) {
 			where := fmt.Sprintf("%s+%#x", s.Name, i)
 			targets(s.Bytes[i:end], s.Addr+uint64(i), func(to uint64) {
 				if o := gone.at(to); o != nil {
@@ -147,8 +137,7 @@ func (w *whole) strays() error {
 					}
 				})
 			}
-			i = end
-		}
+		})
 	}
 	return nil
 }
@@ -156,6 +145,9 @@ func (w *whole) strays() error {
 // targetsX86 calls hit with every address that the code may refer to. It
 // doesn't know where instructions begin, so there can be some that aren't.
 func targetsX86(b []byte, addr uint64, hit func(uint64)) {
+	for i := 0; addr>>32 == 0 && i+4 <= len(b); i++ { // a program without -pie has whole addresses, too
+		hit(uint64(le.Uint32(b[i:])))
+	}
 	for i := 1; i+4 <= len(b); i++ {
 		op := b[i-1]
 		to := addr + uint64(i) + 4 + uint64(int64(int32(le.Uint32(b[i:]))))

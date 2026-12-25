@@ -58,6 +58,7 @@ type Program struct {
 	Foreign   map[string]string           // and those that weren't compiled as expected, with a function that shows it
 	Read      func(addr, n uint64) []byte // the program's own code
 	taken     map[string]map[string]bool  // by source file: functions that the program may have pointers to
+	ours      ranges                      // what the objects described when the program was built, as linked
 	old       []retired                   // code that may still run
 	written   []written                   // code of patches
 	plain     map[string]*plain           // source files that run without optimisation for now
@@ -166,10 +167,11 @@ type Patch struct {
 	Loaded             []*Loaded
 	Joined             []string // files that the program had nothing of
 	Moves              []Move
-	Lost               []string // functions of the program that no file defines anymore
-	Libs               []string // functions and variables found in a library
-	Idle               []string // new and changed functions that nothing in the program uses
-	Rivals             []Rival  // that the program has from elsewhere, or did without
+	Lost               []string   // functions of the program that no file defines anymore
+	Libs               []string   // functions and variables found in a library
+	Idle               []string   // new and changed functions that nothing in the program uses
+	Rivals             []Rival    // that the program has from elsewhere, or did without
+	Recast             []Redirect // functions whose parameters or result changed: At, Name and Source
 
 	recast []string // functions that weren't redirected: old callers need the old ones
 
@@ -368,6 +370,11 @@ func (p *Program) Baseline(source string, f *obj.File) {
 			p.absent[source][a.Name()] = true
 		}
 	}
+	for n, s := range f.Defs {
+		if k := p.table(source, s.Global)[n]; k != nil && !k.TLS && s.Atom != nil {
+			p.ours = append(p.ours, old{from: k.Addr, to: k.Addr + max(k.Size, 1), name: n})
+		}
+	}
 }
 
 func (l *linker) refuseUnsure() {
@@ -485,6 +492,9 @@ func (l *linker) compare(source string, f *obj.File, a *obj.Atom) {
 // the file that it was in.
 func (l *linker) edit(k *Known, from, source string, f *obj.File, a *obj.Atom) {
 	recast := l.isRecast(source, a.Name())
+	if recast {
+		l.patch.Recast = append(l.patch.Recast, Redirect{At: k.Addr, Name: a.Name(), Source: source})
+	}
 	if recast && strings.TrimPrefix(a.Name(), "_") == "main" {
 		l.reason("the parameters or the result of main changed, and nothing calls it again")
 	}

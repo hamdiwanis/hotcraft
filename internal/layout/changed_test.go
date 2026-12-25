@@ -73,6 +73,14 @@ func TestFunctions(t *testing.T) {
 	}
 }
 
+func TestPassedAlike(t *testing.T) {
+	old := read(t, "a.c", "int a(int n, long m) { return 1; } int b(char c) { return 1; } int c(int n) { return 1; } long d(void) { return 1; } int e(float f) { return 1; }")
+	new := read(t, "a.c", "unsigned a(unsigned n, unsigned long m) { return 1; } int b(unsigned char c) { return 1; } int c(long n) { return 1; } long long d(void) { return 1; } int e(int f) { return 1; }")
+	if got, want := Changed(old, new), []string{"function b", "function c", "function e"}; !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
 func TestConst(t *testing.T) {
 	old := read(t, "a.c", "struct A { char *s; void *p; } a; int i; int f(char *s, void *p) { return 1; }")
 	new := read(t, "a.c", "struct A { const char *s; const void *p; } a; const int i; int f(const char *restrict s, const void *p) { return 1; }")

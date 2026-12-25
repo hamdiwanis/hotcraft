@@ -957,6 +957,11 @@ func (s *Session) change(mods []*module, patches []*link.Patch, units map[*part]
 			f.next = nil
 		}
 	}()
+	if why, err := s.strangers(mods, patches); err != nil {
+		return err
+	} else if len(why) > 0 {
+		return &link.Restart{Reasons: demangle(why)}
+	}
 	if held, err := s.holders(patches); err != nil {
 		return err
 	} else if len(held) > 0 {

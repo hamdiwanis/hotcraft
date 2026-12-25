@@ -5,8 +5,10 @@ import (
 	"debug/elf"
 	"debug/macho"
 	"encoding/binary"
+	"errors"
 	"io"
 	"os"
+	"slices"
 )
 
 type Library struct {
@@ -80,6 +82,22 @@ func (im *Image) readDynamic(e *elf.File) error {
 		}
 	}
 	return nil
+}
+
+// Imports reports whether a library may use something from another file by name.
+func Imports(library, name string) bool {
+	if e, err := elf.Open(library); err == nil {
+		defer e.Close()
+		syms, err := e.DynamicSymbols()
+		return err != nil && !errors.Is(err, elf.ErrNoSymbols) || slices.ContainsFunc(syms, func(s elf.Symbol) bool { return s.Section == elf.SHN_UNDEF && s.Name == name })
+	}
+	m, err := macho.Open(library)
+	if err != nil {
+		return true
+	}
+	defer m.Close()
+	names, err := m.ImportedSymbols()
+	return err != nil || slices.Contains(names, name)
 }
 
 // Same reports whether what a library can't change in memory is what its file

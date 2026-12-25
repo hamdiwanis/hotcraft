@@ -1037,7 +1037,9 @@ where threads have them. On Linux, libstdc++ has one for `std::call_once`, which
   build every edit of one needs a restart, and its loop can hold a copy of the
   function you edit. hotcraft then names the loop as what still runs its old code.
 - **New parameters or another result type are refused** for a function that is
-  passed around as a pointer: something may still call it the old way.
+  passed around as a pointer: something may still call it the old way. The same
+  goes for one that code without a known source uses, and for one that a library
+  or `dlsym` may have found by its name.
 - **A constant can't change while the program keeps a pointer to it** in a
   variable or on the heap: that pointer would lead to the old one. hotcraft
   looks through the program's memory and refuses. A pointer that another function
