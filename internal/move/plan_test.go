@@ -322,17 +322,20 @@ func TestPrefixes(t *testing.T) {
 	for _, c := range []struct {
 		sizes []int
 		block int // begins with this instruction
+		lines map[int]string
 		want  int
 	}{
-		{[]int{3, 4, 3}, 0, 0},
-		{[]int{4, 3, 3}, 0, 1},
-		{[]int{4, 1, 3}, 0, 2},
-		{[]int{4, 1, 3}, 2, 0}, // something leads there
-		{[]int{4, 1, 1, 3}, 0, 0},
-		{[]int{1, 1, 1, 1, 1, 7}, 0, 2},
-		{[]int{4, 1}, 0, 0},
+		{[]int{3, 4, 3}, 0, nil, 0},
+		{[]int{4, 3, 3}, 0, nil, 1},
+		{[]int{4, 1, 3}, 0, nil, 2},
+		{[]int{4, 1, 3}, 2, nil, 0}, // something leads there
+		{[]int{4, 1, 1, 3}, 0, nil, 0},
+		{[]int{4, 1, 1, 3}, 0, map[int]string{4: "a.c:1"}, 1},
+		{[]int{4, 1, 1, 3}, 0, map[int]string{4: "a.c:1", 5: "a.c:2", 6: "a.c:3"}, 0},
+		{[]int{1, 1, 1, 1, 1, 7}, 0, nil, 2},
+		{[]int{4, 1}, 0, nil, 0},
 	} {
-		f := &Func{blocks: []block{{}, {from: c.block}}}
+		f := &Func{blocks: []block{{}, {from: c.block}}, lines: c.lines}
 		for i, n := range c.sizes {
 			f.ins = append(f.ins, ins{off: len(f.Code), n: n})
 			f.Code = append(f.Code, make([]byte, n)...)

@@ -1,6 +1,7 @@
 package link
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"path/filepath"
@@ -50,20 +51,28 @@ const after = 5 + 15 // how much of what comes after a function counts: a jump, 
 
 // Entry says why a jump can't be written at the start of a function, or "".
 func (p *Program) Entry(source string, k *Known, name string) string {
-	const small = "%s is too small to redirect"
 	if p.JumpSize == 4 || k.jumps || k.Size == 0 {
 		return ""
 	}
 	if p.Read == nil {
 		if k.Size < p.JumpSize {
-			return fmt.Sprintf(small, name)
+			return tooSmall(name)
 		}
 		return ""
 	}
+	jump := entry.Place(p.Bytes(k.Addr, k.Size))
+	return p.under(source, k, name, jump, jump+int(p.JumpSize))
+}
+
+// Free reports whether a jump can take a function's code from one offset to another.
+func (p *Program) Free(source, name string, at uint64, from, to int) bool {
+	k := cmp.Or(p.Locals[source][name], p.Globals[name])
+	return k != nil && k.Addr == at && p.Read != nil && p.under(source, k, name, from, to) == ""
+}
+
+func (p *Program) under(source string, k *Known, name string, from, to int) string {
 	code := p.Bytes(k.Addr, k.Size+after)
-	size := int64(min(k.Size, uint64(len(code))))
-	jump := int64(entry.Place(code[:size]))
-	end := jump + int64(p.JumpSize)
+	size, jump, end := int64(min(k.Size, uint64(len(code)))), int64(from), int64(to)
 	inside := func(at int64) bool { return at > jump && at < end }
 	for at := int64(0); at < size; {
 		in, ok := x86.Decode(code[at:])
@@ -85,7 +94,7 @@ func (p *Program) Entry(source string, k *Known, name string) string {
 	for at := size; at < end; {
 		in, ok := x86.Decode(code[at:])
 		if !ok || in.Kind != x86.Nop && code[at] != 0xcc {
-			return fmt.Sprintf(small, name)
+			return tooSmall(name)
 		}
 		at += int64(in.Len)
 	}
@@ -110,6 +119,8 @@ func (p *Program) Entry(source string, k *Known, name string) string {
 	}
 	return ""
 }
+
+func tooSmall(name string) string { return name + " is too small to redirect" }
 
 // Bytes returns the code of a function: the program's own, or what a patch
 // loaded.

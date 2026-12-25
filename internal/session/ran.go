@@ -369,7 +369,7 @@ func (s *Session) count(f *counted, text []byte) ([]byte, error) {
 			return nil, errors.New(why)
 		}
 	}
-	h, err := s.enter(f.in, link.Redirect{At: f.Addr, Name: f.Name, Old: f.Code}, text)
+	h, err := s.enter(f.in, link.Redirect{At: f.Addr, Size: f.Size, Name: f.Name, Source: f.source, Old: f.Code}, text)
 	if err != nil {
 		return nil, err
 	}

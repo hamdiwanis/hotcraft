@@ -1,0 +1,41 @@
+package obj
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+)
+
+func TestLines(t *testing.T) {
+	dir := t.TempDir()
+	src, out := filepath.Join(dir, "a.s"), filepath.Join(dir, "a.o")
+	const code = `	.text
+	.globl _f
+	.file 1 "a.c"
+_f:
+	.loc 1 3 1 is_stmt 1
+	nop
+	nop
+	.loc 1 4 2 is_stmt 0
+	nop
+`
+	if err := os.WriteFile(src, []byte(code), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := exec.Command("cc", "-c", src, "-o", out).CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, b)
+	}
+	f, err := OpenDebug(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines, err := f.Lines()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := f.Defs["_f"].Atom
+	if got := lines[a.Addr+a.Size/3*2].String(); got != "a.c:4" || len(lines) != 2 {
+		t.Errorf("%s in %v", got, lines)
+	}
+}

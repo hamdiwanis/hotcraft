@@ -362,6 +362,7 @@ func TestDebuggerOrders(t *testing.T) {
 			a.start(os.Getenv("HOTCRAFT_FAST"), nil, "2")
 			a.prepared("main.cpp") // at a low priority, which the breakpoints below leave no time for
 			d := a.debug(name)
+			a.waitLogNote("compiled every file once") // the stopped program leaves it the CPU
 			for i, version := range []string{"v2", "v3", "v4"} {
 				before := []string{"label", "twice", "main.cpp:" + itoa(a.line("main.cpp", "return calls"))}[i]
 				if file, line, ok := strings.Cut(before, ":"); ok {
@@ -664,7 +665,7 @@ const holdingProgram = `#include <stdio.h>
 #include <unistd.h>
 
 int hooked = 0;
-int quick();
+int quick(), crowded();
 
 void hook() {
 	return;
@@ -683,7 +684,7 @@ int main(int, char **argv) {
 		__asm__ volatile("nop"); // 4
 		hold(argv[1]);
 		hook();
-		printf("pid=%d hooked=%d quick=%d version=1\n", (int)getpid(), hooked, quick());
+		printf("pid=%d hooked=%d quick=%d crowded=%d version=1\n", (int)getpid(), hooked, quick(), crowded());
 		fflush(stdout);
 		usleep(1000);
 	}
@@ -699,6 +700,17 @@ int quick() {
 	FOUR_BYTES; // 5
 	FOUR_BYTES; // 6
 	return 1;
+}
+
+int crowded() {
+	__asm__ volatile("nop");
+	__asm__ volatile("nop");
+	__asm__ volatile("nop");
+	__asm__ volatile("nop");
+	__asm__ volatile("nop");
+	__asm__ volatile("nop");
+	__asm__ volatile("nop");
+	return 3;
 }
 `
 
@@ -721,7 +733,15 @@ func breakOldLines(t *testing.T, name, link string) {
 	})
 	held := filepath.Join(a.dir, "held")
 	a.start(os.Getenv("HOTCRAFT_FAST"), nil, held)
-	a.patched(a.edit("quick.cpp", "return 1", "return 2"), "quick()")
+	said := a.edit("quick.cpp", "return 1", "return 2")
+	if a.patched(said, "quick()"); strings.Contains(said, "breakpoint") {
+		t.Errorf("a needless warning: %s", said)
+	}
+	said = a.edit("quick.cpp", "return 3", "return 4")
+	unsafe := link == "-no-pie" && runtime.GOARCH == "amd64"
+	if a.patched(said, "crowded()"); strings.Contains(said, "don't set a breakpoint on old lines of crowded() (quick.cpp:") != unsafe {
+		t.Errorf("a breakpoint is unsafe there: %v, but it says %s", unsafe, said)
+	}
 	if err := os.WriteFile(held, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -746,5 +766,5 @@ func breakOldLines(t *testing.T, name, link string) {
 	d.run(func() { a.want(a.next(), "hooked", "1", "quick", "2", "version", "2") })
 	d.detach()
 	a.patched(a.edit("main.cpp", "version=2", "version=3"), "main")
-	a.want(a.next(), "hooked", "1", "quick", "2", "version", "3")
+	a.want(a.next(), "hooked", "1", "quick", "2", "crowded", "4", "version", "3")
 }

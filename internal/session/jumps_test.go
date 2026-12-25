@@ -4,9 +4,12 @@ import (
 	"maps"
 	"math/rand/v2"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/hamdiwanis/hotcraft/internal/link"
+	"github.com/hamdiwanis/hotcraft/internal/obj"
 )
 
 func TestSlots(t *testing.T) {
@@ -60,7 +63,7 @@ func TestMirrorFar(t *testing.T) {
 			for b := uint64(at-backwards) &^ (block - 1); b < at+1<<30; b += block {
 				s.gates.blocks[b] = true
 			}
-			to, _ := s.mirror(&module{rooms: h}, at-5, 0)
+			to, _ := s.mirror(&module{rooms: h}, at-5, func() int { return 0 })
 			if d := int64(code - to); (to != 0) != (code > at) || to != 0 && d != int64(int32(d)) {
 				t.Errorf("%#x can't jump to %#x", to, code)
 			}
@@ -223,7 +226,7 @@ func TestMirror(t *testing.T) {
 			h.mirrors[end+uint64(c.prefixes)+0x3fcccccc+4] = 1
 		}
 		for range 2 {
-			to, used := s.mirror(m, c.at, c.prefixes)
+			to, used := s.mirror(m, c.at, func() int { return c.prefixes })
 			if uint32(to-end-uint64(used)) != c.distance || used != c.used {
 				t.Errorf("%+v: %#x with %d prefixes", c, to, used)
 			}
@@ -246,12 +249,12 @@ func TestSlotsWithPrefix(t *testing.T) {
 	h := &gates{taken: map[uint64]bool{}}
 	n := 0
 	for ; ; n++ {
-		out, ok := h.free(region, end, nop, 1)
+		out, ok := h.free(region, end, 0x90, 1)
 		if !ok {
 			break
 		}
 		for i, a := range out {
-			if d := uint32(a - end); byte(d>>16) != 0xcc || byte(d>>8) != []byte{nop, 0xcc}[i] || h.taken[a] || a%slotSize != 0 {
+			if d := uint32(a - end); byte(d>>16) != 0xcc || byte(d>>8) != []byte{0x90, 0xcc}[i] || h.taken[a] || a%slotSize != 0 {
 				t.Fatalf("%d: distance %#x", n, d)
 			}
 			h.taken[a] = true
@@ -262,10 +265,90 @@ func TestSlotsWithPrefix(t *testing.T) {
 	}
 }
 
-func TestReturns(t *testing.T) {
-	for code, want := range map[string]bool{"\x90\x5d\xc3": true, "\x90\xc9\xc3U": true, "\x90\x5d": false, "\x90\x90\x5d\xc3": false, "": false} {
-		if returns([]byte(code)) != want {
-			t.Errorf("% x: want %v", code, want)
+func TestOpen(t *testing.T) {
+	at := uint64(0x401000)
+	for _, c := range []struct {
+		to       uint64
+		prefixes int
+		want     []int
+	}{
+		{at + 5 - backwards, 0, nil},
+		{0, 0, []int{1, 2, 3, 4}},
+		{0x40000000, 0, []int{4}},
+		{0x40000000, 2, []int{6}},
+	} {
+		if got := slices.Collect(open(at, c.to, c.prefixes)); !slices.Equal(got, c.want) {
+			t.Errorf("%+v: %v", c, got)
+		}
+	}
+}
+
+func TestExposed(t *testing.T) {
+	h := &gates{}
+	h.expose("draw", "a.c:3")
+	h.expose("draw", "a.c:4")
+	h.expose("step", "")
+	if got := h.exposed(); len(got) != 1 || got[0] != "don't set a breakpoint on old lines of draw (a.c:3, a.c:4), step: the program could crash" {
+		t.Errorf("%q", got)
+	}
+	h.expose("draw", "a.c:3")
+	if got := h.exposed(); got != nil {
+		t.Errorf("again: %q", got)
+	}
+	for i := range 7 {
+		h.expose("f"+strconv.Itoa(i), "")
+	}
+	if got := h.exposed(); len(got) != 1 || !strings.Contains(got[0], "f3, f4 and 2 more: ") {
+		t.Errorf("%q", got)
+	}
+}
+
+// Which jump a function gets depends on what begins under its last byte.
+func TestEnterLines(t *testing.T) {
+	const at = 0x401000
+	for _, c := range []struct {
+		name     string
+		code     string
+		lines    []uint64
+		known    bool
+		prefixes int
+		told     int
+	}{
+		{"nothing begins there", "\xb8\x01\x00\x00\x00\xc3\x90\x90", nil, true, 0, 0},
+		{"an instruction", "\x48\x83\xec\x08\x31\xc0\xc3\x90", []uint64{0}, true, 1, 0},
+		{"only instructions", "\xf3\x0f\x1e\xfa\x90\x90\x90\xc3", []uint64{0, 4}, true, 1, 0},
+		{"a line", "\x48\x83\xec\x08\x31\xc0\xc3\x90", []uint64{0, 4}, true, 1, 0},
+		{"no debug information", "\x48\x83\xec\x08\x31\xc0\xc3\x90", nil, false, 1, 0},
+		{"two lines", "\xf3\x0f\x1e\xfa\x53\x31\xc0\x5b\xc3", []uint64{0, 4, 5}, true, 2, 0},
+		{"three lines", "\xf3\x0f\x1e\xfa\x90\x90\x90\xc3", []uint64{0, 4, 5, 6}, true, 0, 1},
+		{"something leads there", "\xf3\x0f\x1e\xfa\x53\x31\xc0\x75\xfc\xc3", []uint64{0, 4, 5}, true, 0, 1},
+	} {
+		code := []byte(c.code)
+		f := &obj.File{Defs: map[string]*obj.Sym{"f": {Atom: &obj.Atom{Addr: 1 << 32, Size: uint64(len(code)), Data: code}}}}
+		k := &link.Known{Addr: at, Size: uint64(len(code))}
+		m := &module{prog: &link.Program{JumpSize: 5, Objects: map[string]*obj.File{"a.c": f}, Globals: map[string]*link.Known{"f": k},
+			Read: func(from, n uint64) []byte {
+				return code[min(from-at, uint64(len(code))):min(from-at+n, uint64(len(code)))]
+			}}}
+		m.rooms.all = []room{{code: at + 0x7e000000, codeEnd: at + 0x7e800000}}
+		s := &Session{exe: m}
+		h := &s.gates
+		*h = gates{at: map[uint64]*gate{}, blocks: map[uint64]bool{}, mirrors: map[uint64]uint64{}}
+		for b := uint64(0x40000000); b < 0x42000000; b += block {
+			h.blocks[b] = true
+		}
+		if c.known {
+			h.source, h.lines = f, map[uint64]obj.Line{}
+			for i, off := range c.lines {
+				h.lines[1<<32+off] = obj.Line{File: "a.c", N: i + 1}
+			}
+		}
+		g, err := s.enter(m, link.Redirect{At: at, Size: k.Size, Name: "f", Source: "a.c"}, slices.Clone(code))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := len(g.was) - 5; n != c.prefixes || g.to[0] == 0 || len(h.open) != c.told {
+			t.Errorf("%s: %d prefixes to %#x, told %q", c.name, n, g.to[0], h.open)
 		}
 	}
 }

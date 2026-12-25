@@ -219,6 +219,7 @@ hcc stops all threads for a moment to put a patch in.
 | `agent: a thread stayed at the start of a function being replaced` | It was about to run the code where the jump has to go | Save again |
 | `a debugger has a breakpoint at the start of draw; delete it and save again`<br>`a debugger has a breakpoint in the loop of main; delete it and save again`<br>`a debugger may have a breakpoint at the start of draw; detach it and save again`<br>`a debugger may have a breakpoint in the loop of main; detach it and save again` | The breakpoint is where the jump has to go. Nothing is lost, and hcc doesn't restart the program for this | Do that |
 | `the change needs a moment when none of the changed functions run, and hcc can't see which ones do while a debugger is attached; detach it and save again` | The same, for an optimised file | Do that |
+| `don't set a breakpoint on old lines of draw (draw.c:12): the program could crash` | Not a refusal: the patch is in. A debugger also sets a breakpoint in the old code, and there hcc's jump is in the way | [Keep it off that line](restart.md#debugger) |
 
 ## A restart that needs a build
 

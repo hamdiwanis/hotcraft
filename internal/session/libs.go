@@ -1202,6 +1202,7 @@ func (s *Session) follow(mods []*module, patches []*link.Patch, res *Result, sav
 	}
 	t0 := time.Now()
 	s.moveLoops(res, redirects)
+	res.Notes = append(res.Notes, s.gates.exposed()...)
 	res.Load += time.Since(t0)
 	if res.Stays != "" {
 		res.Patched = slices.DeleteFunc(res.Patched, func(n string) bool { return n == res.Stays })

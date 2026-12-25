@@ -23,6 +23,8 @@ type Func struct {
 	rows []row
 	vars []*variable
 
+	lines map[int]string // all that begin at an offset, also inside a statement
+
 	inlined []span // code of other functions
 
 	refs map[uint64]string // what it refers to, by offset; nil for the program's own code

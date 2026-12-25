@@ -35,7 +35,7 @@ type Jump struct {
 	// they are one instruction.
 	Whole bool
 	// Prefixes is how many bytes should come before the jump so that no
-	// instruction begins in its last byte. There is room for them.
+	// instruction begins in its last byte, or at least no line. There is room for them.
 	Prefixes int
 }
 
@@ -571,8 +571,16 @@ func (f *Func) prefixes(i, end int) int {
 			return n
 		}
 	}
+	for n := range 3 {
+		if f.room(i, end+n) && f.Line(end+n-1) == "" {
+			return n
+		}
+	}
 	return 0
 }
+
+// Line returns the line that begins at an offset, or "".
+func (f *Func) Line(off int) string { return f.lines[off] }
 
 // room reports whether a jump can replace the code from an instruction to end.
 func (f *Func) room(i, end int) bool {

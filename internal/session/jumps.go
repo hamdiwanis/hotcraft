@@ -2,16 +2,20 @@ package session
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"iter"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/agent"
 	"github.com/hamdiwanis/hotcraft/internal/entry"
 	"github.com/hamdiwanis/hotcraft/internal/link"
+	"github.com/hamdiwanis/hotcraft/internal/obj"
 	"github.com/hamdiwanis/hotcraft/internal/pause"
 )
 
@@ -38,6 +42,10 @@ type gates struct {
 	ready   map[uint64]bool   // pages of slots
 	blocks  map[uint64]bool   // memory that a distance of breakpoints leads to
 	mirrors map[uint64]uint64 // the slots in blocks, and where the jump to each ends
+
+	open, told [][2]string // functions and lines that a debugger had better leave alone
+	source     *obj.File   // what lines is of
+	lines      map[uint64]obj.Line
 }
 
 const (
@@ -46,7 +54,6 @@ const (
 	backwards = 1<<32 - 0xcccccccc // how far back a distance of breakpoints leads
 	block     = 1 << 16
 	highest   = 0x3f // the last byte of a distance, in reach of all that the program reaches
-	nop       = 0x90
 )
 
 func (s *Session) gate(mods []*module, patches []*link.Patch) error {
@@ -95,27 +102,48 @@ func (s *Session) enter(m *module, r link.Redirect, code []byte) (*gate, error) 
 	} else {
 		entry.Heal(code, r.Old)
 		place := entry.Place(code)
+		line := func(off int) (string, bool) { return s.lineAt(m, r, code, place, off) }
+		hidden := func(n int) bool {
+			_, begins := line(place + 4 + n)
+			return !begins && (n == 0 || place+5+n <= len(code) && m.prog.Free(cmp.Or(r.From, r.Source), r.Name, r.At, place, place+5+n))
+		}
 		switch {
 		case place > 0 && reaches(m.rooms.region, r.At):
 			h.at += uint64(place)
 			h.pop = 1
 			third := code[place+3]
-			if returns(code[place+3:]) || third == nop && entry.Prefixes(code, place) == 1 {
-				prefixes = 1 // or the next line could begin in the last byte of the jump
-			}
 			var err error
-			if h.to, err = s.slots(m, h.at, third, prefixes); err != nil && prefixes == 1 {
-				prefixes = 0
-				h.to, err = s.slots(m, h.at, third, 0)
+			if !hidden(0) && hidden(1) {
+				if h.to, err = s.slots(m, h.at, third, 1); err == nil {
+					prefixes = 1
+				}
 			}
-			if err != nil {
-				return nil, err
+			if prefixes == 0 {
+				if h.to, err = s.slots(m, h.at, third, 0); err != nil {
+					return nil, err
+				}
 			}
 		case entry.Into(code, 1, 5):
 			return nil, errLoop
 		default:
-			h.to[0], prefixes = s.mirror(m, h.at, entry.Prefixes(code, 0))
+			place = 0
+			h.to[0], prefixes = s.mirror(m, h.at, func() int {
+				inside := func(n int) bool { return !entry.Begins(code, 0, 4+n) && hidden(n) }
+				for _, safe := range []func(int) bool{inside, hidden} {
+					for n := range 3 {
+						if safe(n) {
+							return n
+						}
+					}
+				}
+				return 0
+			})
 			h.to[1] = h.to[0]
+		}
+		for off := range open(h.at, h.to[0], prefixes) {
+			if l, begins := line(place + off); begins {
+				s.gates.expose(r.Name, l)
+			}
 		}
 	}
 	h.was = bytes.Clone(code[h.at-r.At:][:int(m.prog.JumpSize)+prefixes])
@@ -144,20 +172,103 @@ func (s *Session) slots(m *module, at uint64, third byte, prefixes int) ([2]uint
 }
 
 // mirror returns a slot that a jump reaches with breakpoints in all bytes of its distance, or else
-// in all but the last. Then it has these prefixes. It returns 0 if there is no such memory, or if
-// it is too far from the new code. Rooms that come later will be in its reach.
-func (s *Session) mirror(m *module, at uint64, prefixes int) (to uint64, used int) {
+// in all but the last. Then it has the prefixes that choose returns. It returns 0 if there is no
+// such memory, or if it is too far from the new code. Rooms that come later will be in its reach.
+func (s *Session) mirror(m *module, at uint64, choose func() int) (to uint64, prefixes int) {
 	const breaks = 0xcccccc
 	if to = at + 5 - backwards; s.reflect(m, at+5, to) {
 		return to, 0
 	}
+	prefixes = choose()
+	end := at + 5 + uint64(prefixes)
 	for high := uint64(highest); high > 0; high-- {
-		end := at + 5 + uint64(prefixes)
 		if to = end + high<<24 + breaks; s.reflect(m, end, to) {
 			return to, prefixes
 		}
 	}
 	return 0, 0
+}
+
+// open yields the bytes of a jump that can't become a breakpoint.
+func open(at, to uint64, prefixes int) iter.Seq[int] {
+	from, end := 4+prefixes, 5+prefixes
+	switch to {
+	case at + 5 - backwards:
+		end = from
+	case 0:
+		from = 1
+	}
+	return func(yield func(int) bool) {
+		for i := from; i < end && yield(i); i++ {
+		}
+	}
+}
+
+// lineAt returns the line that begins at an offset of the program's own code, and whether one
+// does or it can't tell. The jump will be at from.
+func (s *Session) lineAt(m *module, r link.Redirect, code []byte, from, off int) (string, bool) {
+	if r.Size > 0 {
+		code = code[:min(len(code), int(r.Size))]
+	}
+	if !entry.Begins(code, from, off) {
+		return "", false
+	}
+	h := &s.gates
+	f := m.prog.Objects[cmp.Or(r.From, r.Source)]
+	if f == nil {
+		return "", true
+	}
+	if h.source != f {
+		h.source = f
+		h.lines, _ = f.Lines()
+	}
+	d := f.Defs[r.Name]
+	if h.lines == nil || d == nil || d.Atom == nil || d.Off != 0 || d.Atom.Size != uint64(len(code)) {
+		return "", true
+	}
+	l, ok := h.lines[d.Atom.Addr+uint64(off)]
+	if !ok {
+		return "", false
+	}
+	return l.String(), true
+}
+
+// expose keeps a line for exposed. It is told once.
+func (h *gates) expose(name, line string) {
+	if e := [2]string{name, line}; !slices.Contains(h.told, e) {
+		h.told, h.open = append(h.told, e), append(h.open, e)
+	}
+}
+
+// exposed says where a debugger's breakpoint can still make a jump lead anywhere.
+func (h *gates) exposed() []string {
+	h.source, h.lines = nil, nil
+	if len(h.open) == 0 {
+		return nil
+	}
+	var names []string
+	at := map[string]string{}
+	for _, e := range h.open {
+		if at[e[0]] == "" && !slices.Contains(names, e[0]) {
+			names = append(names, e[0])
+		}
+		if e[1] != "" {
+			at[e[0]] += ", " + e[1]
+		}
+	}
+	h.open = nil
+	const most = 5
+	out := demangle(names[:min(len(names), most)])
+	for i := range out {
+		if l := at[names[i]]; l != "" {
+			out[i] += " (" + l[2:] + ")"
+		}
+	}
+	list := strings.Join(out, ", ")
+	if n := len(names) - most; n > 0 {
+		list += fmt.Sprintf(" and %d more", n)
+	}
+	return []string{"don't set a breakpoint on old lines of " + list + ": the program could crash"}
 }
 
 func (s *Session) reflect(m *module, end, to uint64) bool {
@@ -223,11 +334,6 @@ func (h *gates) free(region, end uint64, was byte, prefixes int) ([2]uint64, boo
 		}
 	}
 	return [2]uint64{}, false
-}
-
-// returns reports whether code is what a function without variables ends with.
-func returns(code []byte) bool {
-	return len(code) > 2 && code[0] == nop && (code[1] == 0x5d || code[1] == 0xc9) && code[2] == 0xc3
 }
 
 var (

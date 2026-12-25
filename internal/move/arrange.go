@@ -205,7 +205,7 @@ func (f *Func) arrange(shifts []shift, owners map[int][]*variable, runs []bool) 
 			}
 		}
 	}
-	t := &Func{Name: f.Name, Code: slices.Clone(f.Code), rows: f.rows, refs: f.refs, pads: f.pads, inlined: f.inlined, moved: shifts}
+	t := &Func{Name: f.Name, Code: slices.Clone(f.Code), rows: f.rows, lines: f.lines, refs: f.refs, pads: f.pads, inlined: f.inlined, moved: shifts}
 	for i := range f.ins {
 		off, s, ok := f.slot(i)
 		if !ok {

@@ -460,7 +460,7 @@ func (s *Session) move(f *replaced, v *body, stacks []pause.Stack) error {
 	for i, j := range jumps {
 		sizes[i] = f.in.prog.JumpSize
 		if !j.Whole { // a debugger can have a breakpoint in the middle later
-			to, prefixes := s.mirror(f.in, v.at+uint64(j.At), j.Prefixes)
+			to, prefixes := s.mirror(f.in, v.at+uint64(j.At), func() int { return j.Prefixes })
 			mirrors[i] = to
 			sizes[i] += uint64(prefixes)
 		}
@@ -511,6 +511,13 @@ func (s *Session) move(f *replaced, v *body, stacks []pause.Stack) error {
 	if _, err := s.Conn.Redirect(c, f.in.prog.JumpSize, pauser, &s.fallback, nil); err != nil {
 		_, broken := s.intact(f, v, run, jumps, sizes)
 		return cmp.Or(broken, err)
+	}
+	for i, j := range jumps {
+		for off := range open(v.at+uint64(j.At), mirrors[i], int(sizes[i]-f.in.prog.JumpSize)) {
+			if l := run.Line(j.At + off); l != "" && !j.Whole {
+				s.gates.expose(f.name, l)
+			}
+		}
 	}
 	v.way = &way{to: to, edit: l.edit, plan: l.plan, jumps: between, flag: flag, was: was, is: is}
 	for _, j := range between {

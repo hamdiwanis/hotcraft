@@ -81,11 +81,11 @@ What to know:
   parameters have their values the second time.
 - hcc doesn't patch a function that has a breakpoint right where its jump must go. It
   says so, and changes nothing.
-- In [rare cases](spike-results.md#debuggers), a breakpoint that you set at an old line
-  of a patched function can crash the program. If that happens, switch the old place
-  off before the program goes on: such a breakpoint has a place in the old code and one
-  in the new, and `disable 1.1` in gdb or `breakpoint disable 1.1` in lldb switches off
-  the first one of breakpoint 1.
+- hcc says `don't set a breakpoint on old lines of draw() (draw.cpp:12): the program
+  could crash` in [rare cases](spike-results.md#debuggers). A breakpoint at that line or
+  at `draw` itself gets a place in the old code too, where hcc's jump is. If you need
+  it, switch the old place off before the program goes on: `disable 1.1` in gdb or
+  `breakpoint disable 1.1` in lldb switches off the first one of breakpoint 1.
 - On Ubuntu, only root may attach to a program that is running already, unless
   you allow it with `sudo sysctl kernel.yama.ptrace_scope=0`.
 - On macOS, tell lldb first to look for patched code:

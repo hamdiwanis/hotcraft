@@ -976,11 +976,16 @@ What doesn't work:
   doesn't begin with a frame pointer: a breakpoint there can't be told from the
   jump.
 - **A breakpoint on an old line can still crash the program in rare cases.** It takes
-  one that is set after the patch, on a line that began in the last byte of a jump,
-  where hotcraft had no better jump: in a `-no-pie` program at the start of an
-  optimised function or in a loop that hasn't gone on in the new code yet, if the
-  instructions there have only one byte. Or in any program, if more than 32 patched
-  functions had only a `return;`.
+  one that is set after the patch, on a line that began under a jump, where hotcraft
+  had no better jump:
+  - in a `-no-pie` program at the start of an optimised function or in a loop that
+    hasn't gone on in the new code yet, if several lines there have an instruction of
+    only one byte
+  - in any program, if more than 32 patched functions had only a `return;`
+  - in any program that has no free memory where the jumps could lead: neither 820 MB
+    below the code nor in 63 places up to 1 GB above it
+
+  hotcraft knows it when it writes the jump, and says once which lines these are.
   [What you can do](restart.md#debugger)
 - **lldb 18 itself has two mistakes** that programs without hotcraft have too, if
   you interrupt them while they run into breakpoints that lldb skips. After

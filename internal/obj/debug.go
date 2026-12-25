@@ -6,7 +6,10 @@ import (
 	"debug/elf"
 	"debug/macho"
 	"errors"
+	"fmt"
+	"io"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -47,6 +50,43 @@ func (f *File) Debug() (*dwarf.Data, error) {
 		return nil, err
 	}
 	return m.DWARF()
+}
+
+// Line is a place in a source file.
+type Line struct {
+	File string
+	N    int
+}
+
+func (l Line) String() string { return fmt.Sprintf("%s:%d", filepath.Base(l.File), l.N) }
+
+// Lines returns which line begins at an address, even inside a statement: lldb stops there too.
+func (f *File) Lines() (map[uint64]Line, error) {
+	d, err := f.Debug()
+	if err != nil {
+		return nil, err
+	}
+	out := map[uint64]Line{}
+	for r := d.Reader(); ; r.SkipChildren() {
+		cu, err := r.Next()
+		if err != nil || cu == nil {
+			return out, err
+		}
+		lr, err := d.LineReader(cu)
+		if err != nil {
+			return nil, err
+		}
+		for e := (dwarf.LineEntry{}); lr != nil; {
+			if err := lr.Next(&e); err == io.EOF {
+				break
+			} else if err != nil {
+				return nil, err
+			}
+			if !e.EndSequence && e.Line != 0 && e.File != nil {
+				out[e.Address] = Line{e.File.Name, e.Line}
+			}
+		}
+	}
 }
 
 // addressOf returns the address that a section's code gets. In the file, all

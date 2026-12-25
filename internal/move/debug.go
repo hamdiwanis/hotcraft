@@ -5,6 +5,7 @@ import (
 	"debug/dwarf"
 	"debug/elf"
 	"errors"
+	"fmt"
 	"io"
 	"path/filepath"
 	"slices"
@@ -164,6 +165,7 @@ func (f *Func) readLines(d *dwarf.Data, cu *dwarf.Entry, addr uint64) error {
 		return errors.New("it has no line numbers")
 	}
 	end := addr + uint64(len(f.Code))
+	f.lines = map[int]string{}
 	for {
 		var e dwarf.LineEntry
 		if err := lr.Next(&e); err == io.EOF {
@@ -171,10 +173,14 @@ func (f *Func) readLines(d *dwarf.Data, cu *dwarf.Entry, addr uint64) error {
 		} else if err != nil {
 			return err
 		}
-		if e.EndSequence || !e.IsStmt || e.Line == 0 || e.Address < addr || e.Address >= end || e.File == nil {
+		if e.EndSequence || e.Line == 0 || e.Address < addr || e.Address >= end || e.File == nil {
 			continue
 		}
 		w := row{int(e.Address - addr), filepath.Base(e.File.Name), e.Line}
+		f.lines[w.off] = fmt.Sprintf("%s:%d", w.file, w.line)
+		if !e.IsStmt {
+			continue
+		}
 		// clang enters a loop with a jump to the next instruction.
 		for i := f.index(w.off); i >= 0 && i < len(f.ins)-1 && f.ins[i].flow == jump && f.ins[i].to == f.ins[i].end(); i++ {
 			w.off = f.ins[i].to

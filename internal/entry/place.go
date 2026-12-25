@@ -45,23 +45,17 @@ func Into(code []byte, from, to int) bool {
 	return false
 }
 
-// Prefixes returns how many bytes a jump at an offset gets in front, 0 or 1, so
-// that no instruction of the x86-64 code begins in its last byte. It returns 0
-// if neither will do. Nothing can lead to the byte that 1 adds.
-func Prefixes(code []byte, at int) int {
-	const last = x86Jump - 1
-	i := at
-	for i < at+last {
-		in, ok := x86.Decode(code[i:])
+// Begins reports whether an instruction of an x86-64 function begins at an
+// offset, or can't be read there. One begins at from.
+func Begins(code []byte, from, off int) bool {
+	for from < off {
+		in, ok := x86.Decode(code[from:])
 		if !ok {
-			return 0
+			return true
 		}
-		i += in.Len
+		from += in.Len
 	}
-	if in, ok := x86.Decode(code[i:]); ok && i == at+last && in.Len > 1 {
-		return 1
-	}
-	return 0
+	return from == off && off < len(code)
 }
 
 // Breakpoint is int3 of x86-64.
