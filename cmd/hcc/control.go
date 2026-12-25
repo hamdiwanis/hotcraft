@@ -304,23 +304,40 @@ func (r *runner) pressed() bool {
 	}
 }
 
+// statusWait is how long a status may take.
+const statusWait = 10 * time.Second
+
 // sessions returns the running ones, or only the one that pid belongs to: the
 // program or its hcc. The error is about others that may count too.
-func sessions(pid int) (found []control.Session, states []control.Status, err error) {
-	all := control.Sessions()
-	if i := slices.IndexFunc(all, func(s control.Session) bool { return s.PID == pid }); i >= 0 {
-		all = all[i : i+1] // the others may be slow to answer
+func sessions(pid int, wait time.Duration) (found []control.Session, states []control.Status, err error) {
+	type answer struct {
+		i  int
+		st control.Status
+		error
 	}
-	for _, s := range all {
-		var st control.Status
-		switch e := s.Call("status", nil, &st, 10*time.Second); {
-		case errors.Is(e, control.ErrGone):
-		case e != nil:
-			err = errors.Join(err, e)
-		case pid != 0 && (pid == st.HCC || pid == st.PID):
-			return []control.Session{s}, []control.Status{st}, nil
+	all := control.Sessions()
+	answers, got := make(chan answer, len(all)), make([]answer, len(all))
+	for i, s := range all {
+		go func() {
+			a := answer{i: i}
+			a.error = s.Call("status", nil, &a.st, wait)
+			answers <- a
+		}()
+	}
+	for range all {
+		a := <-answers
+		if pid != 0 && a.error == nil && (pid == a.st.HCC || pid == a.st.PID) {
+			return all[a.i : a.i+1], []control.Status{a.st}, nil // the others may be slow to answer
+		}
+		got[a.i] = a
+	}
+	for i, a := range got {
+		switch {
+		case errors.Is(a.error, control.ErrGone):
+		case a.error != nil:
+			err = errors.Join(err, a.error)
 		case pid == 0:
-			found, states = append(found, s), append(states, st)
+			found, states = append(found, all[i]), append(states, a.st)
 		}
 	}
 	if len(found) == 0 && err == nil {
@@ -332,9 +349,20 @@ func sessions(pid int) (found []control.Session, states []control.Status, err er
 	return found, states, err
 }
 
-// choose returns the one hcc that runs, or the one of pid.
+// choose returns the one hcc that runs, or the one of pid. While that compiles
+// it doesn't answer, so it is only asked who it is if that isn't clear.
 func choose(pid int) (control.Session, error) {
-	found, states, err := sessions(pid)
+	all := control.Sessions()
+	for _, s := range all {
+		if s.PID == pid || pid == 0 && len(all) == 1 {
+			return s, nil
+		}
+	}
+	wait := statusWait
+	if pid != 0 {
+		wait = 0
+	}
+	found, states, err := sessions(pid, wait)
 	if err != nil {
 		return control.Session{}, err
 	}
@@ -375,7 +403,7 @@ func pidFlag(cmd string, args []string, more ...func(*flag.FlagSet)) int {
 
 func showStatus(args []string) error {
 	asJSON := false
-	_, states, err := sessions(pidFlag("status", args, func(fs *flag.FlagSet) { fs.BoolVar(&asJSON, "json", false, "") }))
+	_, states, err := sessions(pidFlag("status", args, func(fs *flag.FlagSet) { fs.BoolVar(&asJSON, "json", false, "") }), statusWait)
 	for _, st := range states {
 		if asJSON {
 			json.NewEncoder(os.Stdout).Encode(st)

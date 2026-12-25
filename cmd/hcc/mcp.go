@@ -67,11 +67,12 @@ func mcpTools() []mcpTool {
 	}
 	return []mcpTool{
 		tool("programs", "List the programs that run under hcc: their process ids, whether they run, which saves wait while hcc is paused, the mistakes that stand, and the functions that are patched.", true, func(mcpArgs) (any, error) {
-			_, states, err := sessions(0)
-			if len(states) > 0 {
-				err = nil
+			_, states, err := sessions(0, statusWait)
+			list := map[string]any{"programs": states}
+			if len(states) > 0 && err != nil {
+				list["missing"], err = err.Error(), nil
 			}
-			return map[string]any{"programs": states}, err
+			return list, err
 		}),
 		tool("result", "Wait until hcc has handled what was saved, and get its result. files says which saves it is about. event is patched, unchanged, compile_error (see errors, with file and line), refused (see reasons: it needs a build and a restart), watching (the program was started again), crashed (message says whether it waits for a fix), or paused (the files wait for the tool patch). then lists what happened after that, such as a crash, or functions that still run their old code (still_running).", true, order("result")),
 		tool("patch", "Patch the program now with everything that was saved, also while hcc is paused, and get the result as the tool result gives it. If hcc knows how to build the program, a change that can't be patched restarts it.", false, order("patch")),
