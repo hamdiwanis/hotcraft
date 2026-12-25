@@ -179,6 +179,7 @@ func stamp(files []string) string {
 // precompile makes the unit's fast compile and tries it. It reports false if
 // there was nothing to do, or the sources are changing.
 func (s *Session) precompile(u *unit) (done bool, err error) {
+	saved := stamp([]string{u.Source})
 	src, err := os.ReadFile(u.Source)
 	if err != nil {
 		return false, nil
@@ -259,12 +260,13 @@ func (s *Session) precompile(u *unit) (done bool, err error) {
 		if err != nil {
 			return refuse("it doesn't compile with precompiled headers: %s", first(err))
 		}
+		latest := stamp([]string{u.Source})
 		again, err := os.ReadFile(u.Source)
 		if err != nil || compdb.Preamble(string(again)) != pre {
 			return false, nil
 		}
-		if string(again) != string(src) { // saved in the meantime
-			src = again
+		if latest != saved { // even if a second save has undone the first
+			src, saved = again, latest
 			normal, nerr = s.compileWith(q.ctx, u, nil, "")
 			continue
 		}
