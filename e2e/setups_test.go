@@ -652,3 +652,41 @@ func TestSpaces(t *testing.T) {
 		t.Errorf("libraries: %v, %v", made, err)
 	}
 }
+
+func TestSharedSection(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("there, each function is on its own in any section")
+	}
+	t.Parallel()
+	a := scratch(t, map[string]string{"main.cpp": `#include <cstdio>
+#include <unistd.h>
+#define HOT __attribute__((section("hot")))
+#define KEPT __attribute__((section("kept")))
+HOT int first(int n) { return n + 1; }
+HOT static int second(int n) { return n + 2; }
+int plain(int n) { return n + 3; }
+// NEW
+KEPT int one = 1;
+KEPT static int two = 2;
+int sum() { one += 1; two = two + 2; return second(0) * 10; }
+int main() {
+  for (int n = 1;; n++) {
+    int s = sum();
+    std::printf("n=%d first=%d plain=%d sum=%d one=%d two=%d\n", n, first(0), plain(0), s, one - n, two - 2 * n);
+    std::fflush(stdout);
+    usleep(20000);
+  }
+}
+`})
+	a.made("", "CXX -g -O0 -o main.o -c main.cpp", "CXX -o app main.o")
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+	a.want(a.next(), "first", "1", "plain", "3", "sum", "20", "one", "1", "two", "2")
+	a.refused(a.edit("main.cpp", "n + 2", "n + 20"), "the section hot has several functions")
+	a.edit("main.cpp", "n + 20", "n + 2")
+	a.patched(a.edit("main.cpp", "n + 3", "n + 30"), "plain(int)")
+	a.patched(a.edit("main.cpp", "* 10", "* 20"), "sum()")
+	a.want(a.next(), "first", "1", "plain", "30", "sum", "40", "one", "1", "two", "2")
+	a.edit("main.cpp", "// NEW", "KEPT int zero = 5;")
+	a.refused(a.edit("main.cpp", "* 20", "* 30 + zero"), "the section kept has several variables")
+	a.want(a.next(), "plain", "30", "sum", "40", "one", "1", "two", "2")
+}
