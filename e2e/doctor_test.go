@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"cmp"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,7 +12,7 @@ import (
 
 func (a *app) in(args ...string) (string, int) {
 	a.t.Helper()
-	c := exec.Command(bin, args...)
+	c := exec.Command(cmp.Or(a.bin, bin), args...)
 	c.Dir, c.Env = a.dir, append(os.Environ(), a.env...)
 	b, err := c.CombinedOutput()
 	if c.ProcessState == nil {

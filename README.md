@@ -156,6 +156,28 @@ over, delete the folder.
 The game in the recording is [examples/game](examples/game). It has a list of
 edits to try too.
 
+## What it leaves on your computer
+
+hotcraft sends nothing anywhere. It opens no network connection, looks for no
+updates and counts nothing. The one exception is `hcc try`, which fetches the
+program that you ask for.
+
+To uninstall it, end the programs that run under it, then delete:
+
+- the command: `brew uninstall hotcraft`, or `rm "$(command -v hcc)"`
+- `~/.cache/hotcraft`, on a Mac `~/Library/Caches/hotcraft`. It has the small
+  libraries that hotcraft built, the compile commands that it learned from your
+  builds, the programs of `hcc test`, and its messages from the last run of each program. If you set
+  `XDG_CACHE_HOME`, it is in there on Linux
+- the folders called `hotcraft-` and a number in `$TMPDIR` or `/tmp`. There are
+  none, unless hcc was killed. The next hcc deletes those too
+
+In your projects, there is only what you put there: `hotcraft.json`,
+`hcc-report.txt`, or the folder of `hcc try`.
+
+See also the [changelog](CHANGELOG.md), and how to
+[report a security problem](SECURITY.md).
+
 Sister project of [hotgraft](https://github.com/hamdiwanis/hotgraft), which
 does the same for Go.
 

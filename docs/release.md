@@ -19,14 +19,18 @@ It has not run on GitHub yet.
 
 ## Every time
 
-1. Start the workflow under Actions → release → Run workflow, with a version
+1. In `CHANGELOG.md`, give what is under "Unreleased" the version and the date.
+2. Start the workflow under Actions → release → Run workflow, with a version
    such as `0.1.0`, or with
    `gh workflow run release.yml -f version=0.1.0`.
-2. Look at the draft under Releases. Try the Mac archive on a Mac: CI has none.
+3. Look at the draft under Releases. Try the Mac archive on a Mac: CI has none.
    To start over, delete the draft first.
-3. Publish it. That creates the tag `v0.1.0`, on the commit that was built.
-4. Put the release's `hotcraft.rb` into the tap as `Formula/hotcraft.rb`, and
+4. Publish it. That creates the tag `v0.1.0`, on the commit that was built.
+5. Put the release's `hotcraft.rb` into the tap as `Formula/hotcraft.rb`, and
    push. Then `brew install hamdiwanis/tap/hotcraft` and `brew test hotcraft`.
+
+Before the repository becomes public, turn on private vulnerability reporting
+under Settings → Security. `SECURITY.md` sends people there.
 
 After the first release, take the lines about it out of the README's Install
 section.
