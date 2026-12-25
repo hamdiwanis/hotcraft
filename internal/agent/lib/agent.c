@@ -1112,6 +1112,18 @@ static size_t alive(pid_t pid) {
 	return n;
 }
 
+static int ask_to_stop(pid_t pid, pid_t tid) {
+	siginfo_t si;
+	memset(&si, 0, sizeof si);
+	si.si_code = SI_QUEUE;
+	si.si_pid = pid;
+	si.si_uid = getuid();
+	si.si_value.sival_int = (int)gen;
+	if (syscall(SYS_rt_tgsigqueueinfo, pid, tid, stop_sig, &si)) return -1;
+	stopped[nstopped++] = tid;
+	return 0;
+}
+
 // stop_threads: as on macOS, nothing may take a lock until resume_threads,
 // so it lists threads with raw system calls instead of opendir.
 static int stop_threads(const struct redirect *r, size_t n) {
@@ -1126,6 +1138,17 @@ static int stop_threads(const struct redirect *r, size_t n) {
 	}
 	__atomic_store_n(&parked, 0, __ATOMIC_SEQ_CST);
 	int found, bad = 0;
+	// A fork with one thread may rely on the number that its next file gets, so
+	// that thread stands still before this one opens any.
+	if (stop_sig == SIGURG && pid != me && !ask_to_stop(pid, pid)) {
+		for (uint64_t give_up = now_ns() + 100000000u; !(__atomic_load_n(&parked, __ATOMIC_SEQ_CST) >> 16) && now_ns() < give_up;) {
+			struct timespec ts = {0, 20000};
+			syscall(SYS_nanosleep, &ts, 0);
+		}
+		int no = __atomic_load_n(&parked, __ATOMIC_SEQ_CST) >> 16 ? 0 : deaf(pid);
+		if (no == ENDED) nstopped = 0;
+		else if (no) return no == UNLISTED ? no : DEAF;
+	}
 	do {
 		found = 0;
 		int fd = open_tasks();
@@ -1148,15 +1171,7 @@ static int stop_threads(const struct redirect *r, size_t n) {
 					close(fd);
 					return no == UNLISTED ? no : DEAF;
 				}
-				siginfo_t si;
-				memset(&si, 0, sizeof si);
-				si.si_code = SI_QUEUE;
-				si.si_pid = pid;
-				si.si_uid = getuid();
-				si.si_value.sival_int = (int)gen;
-				if (syscall(SYS_rt_tgsigqueueinfo, pid, tid, stop_sig, &si)) continue;
-				stopped[nstopped++] = tid;
-				found = 1;
+				if (!ask_to_stop(pid, tid)) found = 1;
 			}
 		}
 		close(fd);
