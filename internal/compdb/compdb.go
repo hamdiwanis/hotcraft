@@ -175,6 +175,18 @@ func Deps(path, dir string) []string {
 	return out
 }
 
+var plain = regexp.MustCompile(`^[\w./+=,:@%-]+$`)
+
+func Quote(args ...string) string {
+	out := slices.Clone(args)
+	for i, a := range out {
+		if !plain.MatchString(a) {
+			out[i] = "'" + strings.ReplaceAll(a, "'", `'\''`) + "'"
+		}
+	}
+	return strings.Join(out, " ")
+}
+
 // split breaks a command line into words the way a POSIX shell does, without
 // any expansion.
 func split(s string) ([]string, error) {

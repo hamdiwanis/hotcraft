@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/attach"
+	"github.com/hamdiwanis/hotcraft/internal/config"
 	"github.com/hamdiwanis/hotcraft/internal/control"
 	"github.com/hamdiwanis/hotcraft/internal/link"
 	"github.com/hamdiwanis/hotcraft/internal/record"
@@ -35,6 +37,10 @@ type runner struct {
 	rec     *record.Recorder // of the build, if there is no compile_commands.json
 	pid     int              // of a program that ran before, or 0
 	target  *attach.Target
+
+	settings config.Settings
+	base     string          // the folder where the build command runs; empty for here
+	unmade   map[string]bool // saved, but the generate command failed
 
 	s     *session.Session
 	alive bool                 // the program is running
@@ -217,13 +223,14 @@ func (r *runner) prepare() error {
 	}
 	r.args[0] = exe
 	r.findCommands()
-	if r.s, err = session.Prepare(r.db, exe); err != nil {
+	if r.s, err = session.Prepare(r.db, exe, r.choices()); err != nil {
 		var old *session.Outdated
 		if r.pid != 0 && errors.As(err, &old) {
 			return fmt.Errorf("%s is newer than the running program. Build it, start it again, and attach to that", old.Files[0])
 		}
 		return r.advise(err)
 	}
+	r.s.Inputs = r.settings.Inputs()
 	return nil
 }
 
@@ -406,6 +413,12 @@ func (r *runner) look() error {
 		r.seen, r.noticed = now, time.Time{}
 		return r.rebuild(saved)
 	}
+	if !held {
+		var made bool
+		if now, changed, made = r.generate(now, changed); !made {
+			return nil
+		}
+	}
 	t0 = time.Now()
 	waited := t0.Sub(saved)
 	res, err := r.s.Patch(changed, func() bool { return len(diff(now, stamps(r.s.Files()))) == 0 })
@@ -552,7 +565,7 @@ func (r *runner) rebuild(saved time.Time) error {
 			r.tell(control.Event{Event: "error"}, "✗", "the build command ended well but didn't bring %s up to date: %s is newer; %s", old.Program, old.Files[0], still())
 			return nil
 		case err != nil && out != "":
-			r.tell(control.Event{Event: "error", Diagnostics: control.Diagnostics(out, ".", folder(r.db))}, "✗", "the build failed (%v); %s\n%s", err, still(), out)
+			r.tell(control.Event{Event: "error", Diagnostics: control.Diagnostics(out, cmp.Or(r.base, "."), folder(r.db))}, "✗", "the build failed (%v); %s\n%s", err, still(), out)
 			return nil
 		case err != nil:
 			e := r.outcome(nil, err, nil, 0)
@@ -624,6 +637,7 @@ func (r *runner) end(sig os.Signal) (err error) {
 // hotcraft to end, so does the build.
 func (r *runner) build(live bool) (string, error) {
 	cmd := exec.Command("sh", "-c", r.command)
+	cmd.Dir = r.base
 	var out bytes.Buffer
 	signalled := func(sig syscall.Signal) { cmd.Process.Signal(sig) }
 	if live {

@@ -53,7 +53,7 @@ func TestWaitingFlips(t *testing.T) {
 func open(t *testing.T, a *app, args ...string) (*session.Session, chan string) {
 	t.Helper()
 	exe := filepath.Join(a.dir, "app")
-	s, err := session.Prepare(a.dir, exe)
+	s, err := session.Prepare(a.dir, exe, session.Settings{})
 	if err != nil {
 		t.Fatal(err)
 	}

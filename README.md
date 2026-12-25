@@ -46,6 +46,9 @@ A build only runs what is out of date. If the program was built before, run
 `make clean` once, so that hotcraft sees every file. It remembers the commands
 after that, and names the files that it doesn't know.
 
+To start with `hcc run` alone, put the program and the build command into a
+[settings file](docs/settings.md).
+
 The program must be a debug build (`-g -O0`), and nothing else about it
 changes. If it isn't one, hotcraft says so at the start.
 

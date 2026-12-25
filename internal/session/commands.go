@@ -15,9 +15,9 @@ import (
 
 var ErrUnknown = errors.New("hcc doesn't know how the program is compiled")
 
-func commands(db string, im *image.Image) (entries []compdb.Entry, missing []string, err error) {
+func commands(db string, im *image.Image, jobs int) (entries []compdb.Entry, missing []string, err error) {
 	if record.Is(db) {
-		entries, missing, err = record.Load(db, im.Path, im.Sources())
+		entries, missing, err = record.Load(db, im.Path, im.Sources(), jobs)
 		for i := range entries {
 			entries[i].Respond()
 		}

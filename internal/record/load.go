@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"sync"
@@ -23,7 +22,7 @@ type way struct {
 }
 
 // sources are what the program says it was made from, some without their folder.
-func Load(path, exe string, sources []string) (entries []compdb.Entry, missing []string, err error) {
+func Load(path, exe string, sources []string, jobs int) (entries []compdb.Entry, missing []string, err error) {
 	all, err := read(path)
 	if err != nil {
 		return nil, nil, err
@@ -66,7 +65,7 @@ func Load(path, exe string, sources []string) (entries []compdb.Entry, missing [
 			sort(s, w)
 		}
 	}
-	same := again(doubtful)
+	same := again(doubtful, jobs)
 	for s, w := range doubtful {
 		if same[s] {
 			good[s] = w
@@ -154,7 +153,7 @@ func (m made) ways(of map[string]bool, exe string) map[string][]*way {
 }
 
 // A command that still makes the same object file as another build holds.
-func again(ways map[string]*way) map[string]bool {
+func again(ways map[string]*way, jobs int) map[string]bool {
 	same := map[string]bool{}
 	dir, err := os.MkdirTemp("", "hotcraft-"+strconv.Itoa(os.Getpid())+"-")
 	if err != nil {
@@ -163,7 +162,7 @@ func again(ways map[string]*way) map[string]bool {
 	defer os.RemoveAll(dir)
 	var mu sync.Mutex
 	var wg sync.WaitGroup
-	sem := make(chan struct{}, max(1, runtime.NumCPU()-2))
+	sem := make(chan struct{}, jobs)
 	n := 0
 	for s, w := range ways {
 		n++

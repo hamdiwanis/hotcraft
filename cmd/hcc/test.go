@@ -5,10 +5,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
-	"strings"
 	"time"
 
+	"github.com/hamdiwanis/hotcraft/internal/compdb"
 	"github.com/hamdiwanis/hotcraft/internal/partial"
 )
 
@@ -58,11 +57,8 @@ func prepareTest(args []string) (*runner, error) {
 	if *target != "" {
 		command = append(command, "-target", *target)
 	}
-	for i, a := range command {
-		command[i] = quote(a)
-	}
 	program := append([]string{exe}, fs.Args()[min(2, fs.NArg()):]...)
-	return &runner{db: dir, command: strings.Join(append(command, quote(src)), " "), began: began, verbose: *verbose, args: program}, nil
+	return &runner{db: dir, command: compdb.Quote(append(command, src)...), began: began, verbose: *verbose, args: program}, nil
 }
 
 func database(src string) (string, error) {
@@ -76,13 +72,4 @@ func database(src string) (string, error) {
 			return "", fmt.Errorf("no compile_commands.json above %s; name its folder with -p. CMake makes one with -DCMAKE_EXPORT_COMPILE_COMMANDS=ON", src)
 		}
 	}
-}
-
-var plain = regexp.MustCompile(`^[\w./+-]+$`)
-
-func quote(s string) string {
-	if plain.MatchString(s) {
-		return s
-	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

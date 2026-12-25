@@ -19,7 +19,7 @@ import (
 
 const usage = `hcc runs a C or C++ program and patches it on every save.
 
-  hcc run [-p DIR] [-build CMD] [-log FILE] [-v] -- PROGRAM [ARGS...]
+  hcc run [-p DIR] [-build CMD] [-log FILE] [-v] [-- PROGRAM [ARGS...]]
   hcc attach [-p DIR] [-log FILE] [-v] PID
   hcc test [-p DIR] [-target NAME] [-n] [-log FILE] [-v] FILE [-- ARGS...]
   hcc status [-pid N]
@@ -40,6 +40,9 @@ const usage = `hcc runs a C or C++ program and patches it on every save.
 
 hcc attach does the same for a program that is already running, without a
 restart. When hcc ends, the program goes on with the code it has.
+
+A file called hotcraft.json can hold the program and these options, and more.
+Then hcc run alone starts the program. See docs/settings.md.
 
 test builds the program of one test from only the files that the test needs,
 and runs it. It works with Ninja and with CMake's Makefiles.
@@ -110,17 +113,22 @@ func main() {
 		build = fs.String("build", "", "")
 	}
 	fs.Parse(os.Args[2:])
-	pid, err := strconv.Atoi(fs.Arg(0))
-	if fs.NArg() == 0 || attaching && (fs.NArg() > 1 || err != nil || pid <= 0) {
+	r := &runner{db: *db, command: *build, verbose: *verbose, args: fs.Args()}
+	usable := true
+	if attaching {
+		pid, err := strconv.Atoi(fs.Arg(0))
+		r.pid, usable = pid, fs.NArg() == 1 && err == nil && pid > 0
+	}
+	var err error
+	if usable {
+		err = r.configure(fs, log)
+	}
+	if !usable || err == nil && len(r.args) == 0 {
 		fs.Usage()
 		os.Exit(2)
 	}
 	logTo(*log)
-	r := &runner{db: *db, command: *build, verbose: *verbose, args: fs.Args()}
-	if attaching {
-		r.pid = pid
-	}
-	finish(r, nil)
+	finish(r, err)
 }
 
 func logTo(path string) {

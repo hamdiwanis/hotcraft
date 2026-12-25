@@ -55,6 +55,9 @@ type Session struct {
 	// the program, or tries again with the next save.
 	Rebuilds bool
 
+	settings Settings
+	Inputs   []string // more files to watch, that no compiler reads
+
 	pauser   pause.Pauser // nil if the agent stops the threads
 	fallback string       // why it isn't used, once known
 
@@ -177,8 +180,8 @@ type build struct {
 }
 
 // Prepare gets ready to run a program.
-func Prepare(db string, exe string) (*Session, error) {
-	s := &Session{}
+func Prepare(db string, exe string, settings Settings) (*Session, error) {
+	s := &Session{settings: settings}
 	clean()
 	var err error
 	if s.tmp, err = os.MkdirTemp("", fmt.Sprintf("hotcraft-%d-", os.Getpid())); err != nil {
@@ -202,11 +205,12 @@ func (s *Session) Read(db string, exe string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	entries, missing, err := commands(db, im)
+	entries, missing, err := commands(db, im, s.settings.jobs())
 	if err != nil {
 		return 0, err
 	}
 	ignorePCH(entries)
+	s.settings.change(entries)
 	b := &build{unread: unread{files: missing}}
 	b.prog = &link.Program{Globals: map[string]*link.Known{}, Locals: map[string]map[string]*link.Known{}, Objects: map[string]*obj.File{}, Partial: map[string]bool{}, Unsure: map[string]*link.Unsure{}, ExecStack: im.ExecStack, JumpSize: 4}
 	if runtime.GOARCH == "amd64" {
@@ -236,12 +240,12 @@ func (s *Session) Read(db string, exe string) (int, error) {
 	if len(in) == 0 {
 		return 0, fmt.Errorf("%s wasn't built from any of the files in compile_commands.json", exe)
 	}
-	b.others = others
-	b.foreign, others, err = foreign(db, im)
+	var more []string
+	b.foreign, more, err = foreign(db, im)
 	if err != nil {
 		return 0, err
 	}
-	b.others = append(b.others, others...)
+	b.others = slices.DeleteFunc(append(others, more...), s.ignored)
 	unsure := map[*unit]string{}
 	for _, m := range in {
 		u := have[key(m.Entry)]
@@ -333,7 +337,7 @@ func (s *Session) Refresh() (wait func()) {
 func (s *Session) Saved(after time.Time) []string {
 	var out []string
 	add := func(f string) {
-		if fi, err := os.Stat(f); err == nil && fi.ModTime().After(after) && !slices.Contains(out, f) {
+		if fi, err := os.Stat(f); err == nil && fi.ModTime().After(after) && !slices.Contains(out, f) && !s.ignored(f) {
 			out = append(out, f)
 		}
 	}
@@ -345,7 +349,7 @@ func (s *Session) Saved(after time.Time) []string {
 			}
 		}
 	}
-	for _, f := range slices.Concat(s.unread.files, slices.Sorted(maps.Keys(s.foreign))) {
+	for _, f := range slices.Concat(s.unread.files, slices.Sorted(maps.Keys(s.foreign)), s.Inputs) {
 		add(f)
 	}
 	return out
@@ -615,7 +619,7 @@ type compiled struct {
 func (s *Session) compile(units []*unit) ([]compiled, []error) {
 	out := make([]compiled, len(units))
 	errs := make([]error, len(units))
-	sem := make(chan struct{}, max(1, runtime.NumCPU()-2))
+	sem := make(chan struct{}, s.settings.jobs())
 	var wg sync.WaitGroup
 	for i, u := range units {
 		wg.Add(1)
@@ -725,20 +729,23 @@ func (s *Session) deps(path string, u *unit) []string {
 // Files lists the files whose change matters.
 func (s *Session) Files() []string {
 	seen := map[string]bool{}
-	out := slices.Sorted(maps.Keys(s.foreign))
+	var out []string
 	add := func(files []string) {
 		for _, d := range files {
 			if !seen[d] {
 				seen[d] = true
-				out = append(out, d)
+				if !s.ignored(d) {
+					out = append(out, d)
+				}
 			}
 		}
 	}
+	add(slices.Sorted(maps.Keys(s.foreign)))
 	for _, u := range s.units {
 		add(u.files())
 	}
 	add(s.unread.files)
-	return out
+	return append(out, s.Inputs...)
 }
 
 // Others lists the sources that are built for other programs only.
