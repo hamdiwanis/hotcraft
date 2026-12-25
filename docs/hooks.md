@@ -48,9 +48,71 @@ HOTCRAFT_AFTER_PATCH(sound) {
   on.
 - They run on the thread that is in `hotcraft_frame()`. Without that call, they
   run on a thread of their own, while your program goes on.
-- They only run when a function gets new code.
+- They only run when a function gets new code, or a struct a new layout.
 - If something goes wrong between the two, such as a thread that can't be
   stopped, the "after" hooks run too, with the old code and with `patch->failed`
   set.
 - A hook has 5 seconds. If one before the patch takes longer, nothing is
   patched. An exception that leaves a hook ends the program.
+
+## Change a struct and keep its objects
+
+A new field in a struct normally needs a restart, because the objects in memory
+have the old layout. If your hooks save these objects and make them again,
+hotcraft can patch it:
+
+```cpp
+struct Hero { int lives = 3; int x = 0; };
+static Hero hero;
+
+HOTCRAFT_CARRIES(Hero);
+
+static int lives, x;
+
+HOTCRAFT_BEFORE_PATCH(hero) {
+	if (!hotcraft_changed(patch, "Hero")) return;
+	lives = hero.lives;
+	x = hero.x;
+}
+
+HOTCRAFT_AFTER_PATCH(hero) {
+	if (!hotcraft_changed(patch, "Hero")) return;
+	new (&hero) Hero;
+	hero.lives = lives;
+	hero.x = x;
+}
+```
+
+`HOTCRAFT_CARRIES` is your promise that the hooks take care of every object of
+the type. hotcraft can't check that. A type that contains a `Hero` and changes
+with it needs its own promise, and hotcraft names it if that is missing. Adding or
+moving virtual functions works the same way.
+
+What the hooks have to do:
+
+- **Save into something that doesn't change**, so not into another `Hero`.
+- **Construct variables first.** Global and static variables of the type get new
+  memory, which holds their constant initial value or zeros. hotcraft lists them.
+  A static variable in a function is constructed when the function runs next.
+- **Set pointers again.** A pointer to such a variable still points to the old one.
+- **Delete objects on the heap before the patch**, and create them after it.
+  Replace a `std::vector` of them by an empty one, so that its old memory is
+  gone too.
+- **Keep other threads away** from the objects, for example with a mutex that
+  you lock before the patch and unlock after it.
+- **Mind `patch->failed`.** Then the old code runs on: the layout is the old one,
+  and variables are where they were. The example does the right thing.
+
+At exit, neither the old nor the new copy of a moved variable is destroyed.
+
+hotcraft patches such a change only during `hotcraft_frame()`, and only if no
+thread is in a function that it replaces. So `main` can't have a local `Hero`
+if it also calls `hotcraft_frame()`; put it in a global, or on the heap. A
+coroutine or fiber that is waiting is invisible to hotcraft: make sure that none
+of them uses the type.
+
+These still need a restart: thread-local variables of the type, global arrays
+of a type with a destructor, a variable with an initial value that holds the
+address of a moved one, other base classes, code that runs at startup and
+changes too, and files built with `-O1` or higher. On Linux it also needs
+ptrace, which some containers forbid.

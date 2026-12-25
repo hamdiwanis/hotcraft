@@ -286,8 +286,8 @@ On Linux the symbol table has the file names, so `-g` isn't needed.
   patch. `poll`, `select` and `nanosleep` keep the time that was left.
 - **Linux without `ptrace`:** if a debugger holds the program, or a container
   forbids `ptrace`, hotcraft pauses threads with a signal and says so. Waiting
-  calls then return early, and a thread that blocks all signals makes the
-  patch fail.
+  calls then return early, a thread that blocks all signals makes the patch
+  fail, and changed structs need a restart in spite of [hooks](hooks.md).
 - **Adding a lambda to a function that has one is refused**, even when it
   would be safe. With clang, so are edits that renumber lambdas elsewhere in
   the file. hotgraft's matching by content is the model for improving this.

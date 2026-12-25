@@ -1,0 +1,94 @@
+package pause
+
+import (
+	"fmt"
+	"os"
+	"slices"
+	"syscall"
+)
+
+func (t *tracer) Active(code, frames [][2]uint64, pool uint64, held int, stack uint64) (int, bool) {
+	mem, err := os.Open(fmt.Sprintf("/proc/%d/mem", t.pid))
+	if err != nil {
+		return len(code), true
+	}
+	defer mem.Close()
+	text, all, stacks := t.maps(pool)
+	for _, th := range t.now {
+		var r syscall.PtraceRegs
+		if th.gone || syscall.PtraceGetRegs(th.tid, &r) != nil {
+			continue
+		}
+		pc, sp, fp := where(&r)
+		if n := slices.IndexFunc(code, func(s [2]uint64) bool { return pc > s[0] && pc < s[1] }); n >= 0 {
+			return n, th.tid == held
+		}
+		if th.tid == held {
+			sp, fp = stack, stack
+		}
+		i := slices.IndexFunc(stacks, func(s span) bool { return sp >= s.from && sp < s.to })
+		if i < 0 {
+			return len(code), th.tid == held
+		}
+		b := make([]byte, (stacks[i].to-sp)&^7)
+		if _, err := mem.ReadAt(b, int64(sp)); err != nil {
+			return len(code), th.tid == held
+		}
+		w := walker{mem: mem, text: text, code: all, sp: sp, stack: b}
+		if n := w.active(code, frames, fp, th.tid == held); n >= 0 {
+			return n, th.tid == held
+		}
+	}
+	return -1, false
+}
+
+// active is walk for when a mistake is not only a wrong hint. It follows the
+// frame pointers as long as they lead from one function that keeps them to the
+// next. Elsewhere, any address after a call counts, also an old one that lies
+// around. If exact is true, fp is certain to be a frame.
+func (w *walker) active(code, frames [][2]uint64, fp uint64, exact bool) int {
+	which := func(v uint64) int {
+		// A call at the very end of a function doesn't return.
+		n := slices.IndexFunc(code, func(s [2]uint64) bool { return v > s[0] && v < s[1] })
+		if n >= 0 && !w.returns(w.text, v) {
+			return -1
+		}
+		return n
+	}
+	scan := func(i, end int) int {
+		for ; i+8 <= end; i += 8 {
+			if n := which(w.at(i)); n >= 0 {
+				return n
+			}
+		}
+		return -1
+	}
+	keeps := func(v uint64) bool {
+		n, _ := slices.BinarySearchFunc(frames, v, func(s [2]uint64, v uint64) int {
+			if s[0] < v {
+				return -1
+			}
+			return 1
+		})
+		return n > 0 && v <= frames[n-1][1]
+	}
+	for i := 0; ; {
+		if !w.frame(fp, i-8) || !w.returns(w.code, w.at(int(fp-w.sp)+8)) {
+			return scan(i, len(w.stack))
+		}
+		at := int(fp - w.sp)
+		if !exact {
+			if n := scan(i, at); n >= 0 {
+				return n
+			}
+		}
+		caller := w.at(at + 8)
+		if n := which(caller); n >= 0 {
+			return n
+		}
+		fp, i, exact = w.at(at), at+16, true
+		if !keeps(caller) {
+			return scan(i, len(w.stack))
+		}
+	}
+}

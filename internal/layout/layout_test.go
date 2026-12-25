@@ -1,0 +1,91 @@
+package layout
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+const source = `
+struct Hero { int x; FIELD };
+struct Game { Hero *hero; };
+namespace a { struct Dot { int x; }; }
+namespace b { struct Dot { int x, y; }; }
+typedef struct { int q; MORE } Plain;
+template <class T> struct Box { T it; };
+namespace far { struct Key { int k; virtual int key(); }; }
+
+Hero hero;
+static Hero heroes[2] = {{1}};
+Game game;
+struct Holder { DOTS::Dot *dot; } holder;
+Plain plain;
+Box<Hero> box;
+far::Key key;
+thread_local Hero mine;
+static __attribute__((used)) Hero *hotcraft_carries_12;
+Hero *local() { static Hero h; return &h + heroes[1].x + plain.q + mine.x; }
+`
+
+func TestTypes(t *testing.T) {
+	cxx := os.Getenv("CXX")
+	if cxx == "" {
+		cxx = "c++"
+	}
+	compilers := map[string][]string{"here": {cxx}}
+	if _, err := exec.LookPath("clang"); err == nil {
+		compilers["macos"] = []string{"clang", "-target", "arm64-apple-macos13"}
+		compilers["linux"] = []string{"clang", "-target", "x86_64-linux-gnu", "-gdwarf-5"}
+	}
+	for name, c := range compilers {
+		t.Run(name, func(t *testing.T) {
+			read := func(options ...string) Types {
+				dir := t.TempDir()
+				in, out := filepath.Join(dir, "a.cpp"), filepath.Join(dir, "a.o")
+				if err := os.WriteFile(in, []byte(source), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				args := slices.Concat(c[1:], []string{"-std=c++11", "-DFIELD=", "-DMORE=", "-DDOTS=a", "-g", "-c", in, "-o", out}, options)
+				if b, err := exec.Command(c[0], args...).CombinedOutput(); err != nil {
+					t.Fatalf("%v: %s", err, b)
+				}
+				types, err := Read(out)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return types
+			}
+			first := read()
+			objects := map[string]string{}
+			for n, of := range first {
+				if n, ok := strings.CutPrefix(n, "object "); ok {
+					if name == "macos" {
+						n = strings.TrimPrefix(n, "_")
+					}
+					objects[n] = of
+				}
+			}
+			for n, of := range map[string]string{
+				"hero": "Hero", "_ZL6heroes": "Hero", "game": "Game", "plain": "Plain", "box": "Box<Hero>",
+				"key": "far::Key", "?mine": "Hero", "_ZZ5localvE1h": "Hero",
+			} {
+				if objects[n] != of {
+					t.Errorf("%s is an object of %q, want %q", n, objects[n], of)
+				}
+			}
+			if _, ok := first["carries Hero"]; !ok {
+				t.Error("no declaration for Hero")
+			}
+			for _, c := range []struct{ option, want string }{{"-DFIELD=int y;", "Box<Hero> Hero"}, {"-DMORE=int r;", "Plain"}, {"-DDOTS=b", "Holder"}} {
+				got := Changed(first, read("-U"+c.option[2:strings.Index(c.option, "=")], c.option))
+				slices.Sort(got)
+				if strings.Join(got, " ") != c.want {
+					t.Errorf("with %s, %q changed, want %q", c.option, got, c.want)
+				}
+			}
+		})
+	}
+}

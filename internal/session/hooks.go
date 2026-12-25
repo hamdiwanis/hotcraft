@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hamdiwanis/hotcraft/internal/agent"
 	"github.com/hamdiwanis/hotcraft/internal/link"
 	"github.com/hamdiwanis/hotcraft/internal/obj"
 )
@@ -42,6 +43,14 @@ type hooks struct {
 	armed   uint64 // where the program's hotcraft_at_frame was set
 	holding bool   // or trying to
 	stuck   string // the hook that hasn't returned
+	moment  agent.Moment
+}
+
+// about is what a patch does.
+type about struct {
+	functions []string
+	types     []string // with a new layout, but carried over
+	old       *oldCode // what uses their old layout, if there are any
 }
 
 // symbol returns the name that a C function has in object files.
@@ -129,6 +138,7 @@ func (s *Session) framed() bool {
 // wait waits for a moment when the program can be patched. If the program
 // calls hotcraft_frame(), a thread is held there until release.
 func (s *Session) wait() error {
+	s.hooks.moment = agent.Moment{}
 	if s.hooks.armed == 0 {
 		return nil
 	}
@@ -146,6 +156,7 @@ func (s *Session) wait() error {
 	if m, err = s.Conn.Hold(true, frameTime); err == nil && !m.Ready {
 		err = ErrWaiting
 	}
+	s.hooks.moment = m
 	return err
 }
 
@@ -163,7 +174,7 @@ func (s *Session) release() {
 }
 
 // runHooks runs the hooks of one kind, in the order of their names.
-func (s *Session) runHooks(kind string, live map[string]uint64, functions []string, failed bool) error {
+func (s *Session) runHooks(kind string, live map[string]uint64, a about, failed bool) error {
 	var names []string
 	for n := range live {
 		if strings.HasPrefix(n, symbol(kind)) {
@@ -175,7 +186,7 @@ func (s *Session) runHooks(kind string, live map[string]uint64, functions []stri
 	}
 	slices.Sort(names)
 	arg := s.prog.DataEnd
-	if err := s.Conn.Write(arg, patchInfo(arg, functions, failed), false); err != nil {
+	if err := s.Conn.Write(arg, patchInfo(arg, a, failed), false); err != nil {
 		return err
 	}
 	for _, n := range names {
@@ -196,24 +207,26 @@ func (s *Session) runHooks(kind string, live map[string]uint64, functions []stri
 }
 
 // patchInfo is a struct hotcraft_patch at the address at, with what it points to.
-func patchInfo(at uint64, functions []string, failed bool) []byte {
+func patchInfo(at uint64, a about, failed bool) []byte {
 	le := binary.LittleEndian
-	table := at + 24
-	text := table + uint64(len(functions))*8
-	b := le.AppendUint64(nil, uint64(len(functions)))
-	b = le.AppendUint64(b, table)
+	const size = 40
+	names := append(slices.Clone(a.functions), a.types...)
+	table := at + size
+	text := table + uint64(len(names))*8
+	head := []uint64{uint64(len(a.functions)), table, uint64(len(a.types)), table + uint64(len(a.functions))*8, 0}
 	if failed {
-		b = le.AppendUint64(b, 1)
-	} else {
-		b = le.AppendUint64(b, 0)
+		head[4] = 1
 	}
-	var names []byte
-	for _, f := range functions {
-		if text+uint64(len(names)+len(f)) >= at+hookRoom-uint64(len(functions)) {
-			f = ""
+	var b, chars []byte
+	for _, v := range head {
+		b = le.AppendUint64(b, v)
+	}
+	for _, n := range names {
+		if text+uint64(len(chars)+len(n)) >= at+hookRoom-uint64(len(names)) {
+			n = ""
 		}
-		b = le.AppendUint64(b, text+uint64(len(names)))
-		names = append(append(names, f...), 0)
+		b = le.AppendUint64(b, text+uint64(len(chars)))
+		chars = append(append(chars, n...), 0)
 	}
-	return append(b, names...)
+	return append(b, chars...)
 }

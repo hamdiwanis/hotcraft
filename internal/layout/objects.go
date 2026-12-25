@@ -1,0 +1,198 @@
+package layout
+
+import (
+	"bytes"
+	"debug/dwarf"
+	"debug/elf"
+	"debug/macho"
+	"encoding/binary"
+	"os"
+	"strings"
+)
+
+var le = binary.LittleEndian
+
+// objects finds the variables that are objects of a named type.
+type objects struct {
+	symbols
+	seen  []object
+	carry []dwarf.Offset // variables that a HOTCRAFT_CARRIES makes
+}
+
+type object struct {
+	at     dwarf.Offset
+	symbol string
+}
+
+// see notes a variable. It reports false for one that isn't the program's.
+func (o *objects) see(e *dwarf.Entry, name string, loc []byte) bool {
+	if n := name[strings.LastIndex(name, ":")+1:]; strings.HasPrefix(n, "hotcraft_carries_") {
+		o.carry = append(o.carry, e.Offset)
+		return false
+	}
+	symbol := o.symbols.find(loc)
+	if symbol == "" {
+		symbol = "?" + name
+	}
+	o.seen = append(o.seen, object{e.Offset, symbol})
+	return !strings.HasSuffix(name, "::") && name != ""
+}
+
+func (o *objects) add(d *data, out Types) error {
+	for _, v := range o.seen {
+		t, err := typeOf(d, v.at, false)
+		if err != nil {
+			return err
+		}
+		if t != "" {
+			out["object "+v.symbol] = t
+		}
+	}
+	for _, v := range o.carry {
+		t, err := typeOf(d, v, true)
+		if err != nil {
+			return err
+		}
+		if t != "" {
+			out["carries "+t] = ""
+		}
+	}
+	return nil
+}
+
+// typeOf returns the name of the type that an entry is an object of, or
+// points to.
+func typeOf(d *data, at dwarf.Offset, pointer bool) (string, error) {
+	r := d.Reader()
+	for range 64 {
+		if n := d.named[at]; n != "" {
+			return n, nil
+		}
+		r.Seek(at)
+		e, err := r.Next()
+		if err != nil || e == nil {
+			return "", err
+		}
+		next, ok := e.Val(dwarf.AttrType).(dwarf.Offset)
+		switch e.Tag {
+		case dwarf.TagPointerType:
+			ok = ok && pointer
+			pointer = false
+		case dwarf.TagVariable:
+			if origin, is := e.Val(dwarf.AttrAbstractOrigin).(dwarf.Offset); is && !ok {
+				next, ok = origin, true
+			}
+			if decl, is := e.Val(dwarf.AttrSpecification).(dwarf.Offset); is && !ok {
+				next, ok = decl, true
+			}
+		case dwarf.TagMember, dwarf.TagTypedef, dwarf.TagConstType, dwarf.TagVolatileType, dwarf.TagArrayType:
+		default:
+			ok = false
+		}
+		if !ok {
+			return "", nil
+		}
+		at = next
+	}
+	return "", nil
+}
+
+// symbols finds the symbol at an address that the debug information gives.
+type symbols struct {
+	names map[uint64]string
+	table []byte // addresses that it refers to by number
+}
+
+func (s symbols) find(loc []byte) string {
+	const addr, addrx = 0x03, 0xa1
+	switch {
+	case len(loc) == 9 && loc[0] == addr:
+		return s.names[le.Uint64(loc[1:])]
+	case loc[0] == addrx:
+		if n, size := binary.Uvarint(loc[1:]); size == len(loc)-1 && 8*n+16 <= uint64(len(s.table)) {
+			return s.names[le.Uint64(s.table[8+8*n:])] // after its header
+		}
+	}
+	return ""
+}
+
+func open(path string) (*dwarf.Data, symbols, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, symbols{}, err
+	}
+	if bytes.HasPrefix(b, []byte("\x7fELF")) {
+		return openELF(b)
+	}
+	m, err := macho.NewFile(bytes.NewReader(b))
+	if err != nil {
+		return nil, symbols{}, err
+	}
+	s := symbols{names: map[uint64]string{}}
+	if m.Symtab != nil {
+		for _, y := range m.Symtab.Syms {
+			const stab, kind, inSection = 0xe0, 0x0e, 0x0e
+			if y.Type&stab == 0 && y.Type&kind == inSection && !strings.HasPrefix(y.Name, "ltmp") {
+				s.names[y.Value] = y.Name
+			}
+		}
+	}
+	if t := m.Section("__debug_addr"); t != nil {
+		if s.table, err = t.Data(); err != nil {
+			return nil, s, err
+		}
+	}
+	d, err := m.DWARF()
+	return d, s, err
+}
+
+// openELF moves the sections of an object file apart, by changing the values
+// of its symbols: all begin at address 0, and each holds one variable.
+func openELF(b []byte) (*dwarf.Data, symbols, error) {
+	s := symbols{names: map[uint64]string{}}
+	e, err := elf.NewFile(bytes.NewReader(b))
+	if err != nil {
+		return nil, s, err
+	}
+	table := e.SectionByType(elf.SHT_SYMTAB)
+	if table == nil {
+		return nil, s, elf.ErrNoSymbols
+	}
+	syms := b[table.Offset : table.Offset+table.Size]
+	for ; len(syms) >= elf.Sym64Size; syms = syms[elf.Sym64Size:] {
+		if i := int(le.Uint16(syms[6:])); i < len(e.Sections) && e.Sections[i].Flags&elf.SHF_ALLOC != 0 {
+			le.PutUint64(syms[8:], le.Uint64(syms[8:])+uint64(i)<<32)
+		}
+	}
+	if e, err = elf.NewFile(bytes.NewReader(b)); err != nil {
+		return nil, s, err
+	}
+	list, err := e.Symbols()
+	if err != nil {
+		return nil, s, err
+	}
+	for _, y := range list {
+		if t := elf.ST_TYPE(y.Info); t == elf.STT_OBJECT {
+			s.names[y.Value] = y.Name
+		}
+	}
+	if t := e.Section(".debug_addr"); t != nil {
+		if s.table, err = t.Data(); err != nil {
+			return nil, s, err
+		}
+		if r := e.Section(".rela.debug_addr"); r != nil {
+			rela, err := r.Data()
+			if err != nil {
+				return nil, s, err
+			}
+			for ; len(rela) >= 24; rela = rela[24:] {
+				at, sym := le.Uint64(rela), le.Uint64(rela[8:])>>32
+				if sym > 0 && sym <= uint64(len(list)) && at+8 <= uint64(len(s.table)) {
+					le.PutUint64(s.table[at:], list[sym-1].Value+le.Uint64(rela[16:]))
+				}
+			}
+		}
+	}
+	d, err := e.DWARF()
+	return d, s, err
+}

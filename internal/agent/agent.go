@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/pause"
@@ -167,10 +168,30 @@ func (a *Conn) Stacks() ([]uint64, error) {
 	return out, nil
 }
 
+// Avoid is code that no thread may be in, or return to.
+type Avoid struct {
+	Old    [][2]uint64
+	Frames [][2]uint64 // sorted: functions that keep frame pointers (Linux)
+	Moment
+}
+
+// ErrStacks means that hotcraft can't tell whether a thread is in some code.
+var ErrStacks = errors.New("the stacks of the threads can't be read")
+
+// Busy means that a thread is in code to avoid.
+type Busy struct {
+	Which int  // of Avoid.Old; anything else means that it isn't known
+	Held  bool // it's the held thread, so waiting is no use
+}
+
+func (b *Busy) Error() string { return "a thread is still in old code" }
+
 // Redirect makes each function at pair[0] jump to pair[1], all at once. It
 // returns how long the program was stopped. If p is nil or isn't allowed to
 // stop the program's threads, the agent stops them; then *fallback says why.
-func (a *Conn) Redirect(pairs [][2]uint64, jump uint64, p pause.Pauser, fallback *string) (time.Duration, error) {
+//
+// With avoid, it does nothing and returns a *Busy if a thread is in that code.
+func (a *Conn) Redirect(pairs [][2]uint64, jump uint64, p pause.Pauser, fallback *string, avoid *Avoid) (time.Duration, error) {
 	var body []byte
 	for _, r := range pairs {
 		body = le.AppendUint64(le.AppendUint64(body, r[0]), r[1])
@@ -189,6 +210,11 @@ func (a *Conn) Redirect(pairs [][2]uint64, jump uint64, p pause.Pauser, fallback
 			return false
 		}
 		d, err := p.Do(busy, func() error {
+			if avoid != nil {
+				if n, held := p.Active(avoid.Old, avoid.Frames, a.Pool, avoid.Thread, avoid.Stack); n >= 0 {
+					return &Busy{n, held}
+				}
+			}
 			_, err := a.request(8, nil)
 			return err
 		})
@@ -197,9 +223,28 @@ func (a *Conn) Redirect(pairs [][2]uint64, jump uint64, p pause.Pauser, fallback
 		}
 		*fallback = err.Error()
 	}
+	if avoid != nil {
+		if runtime.GOOS != "darwin" {
+			return 0, fmt.Errorf("%w: %s", ErrStacks, *fallback)
+		}
+		body = body[:0]
+		for _, o := range avoid.Old {
+			body = le.AppendUint64(le.AppendUint64(body, o[0]), o[1])
+		}
+		if _, err := a.request(14, body); err != nil {
+			return 0, err
+		}
+	}
 	b, err := a.request(5, nil)
 	if err != nil {
 		return 0, err
+	}
+	if le.Uint64(b) == ^uint64(0) {
+		at, err := a.Stacks()
+		n := slices.IndexFunc(avoid.Old, func(o [2]uint64) bool {
+			return slices.ContainsFunc(at, func(pc uint64) bool { return pc > o[0] && pc < o[1] })
+		})
+		return 0, errors.Join(&Busy{n, false}, err)
 	}
 	return time.Duration(le.Uint64(b)), nil
 }

@@ -224,7 +224,9 @@ func TestHeaderAlone(t *testing.T) {
 	const text = `#include "hotcraft.h"
 #include "hotcraft.h"
 static int ran;
-HOTCRAFT_BEFORE_PATCH(one) { ran++; }
+struct hero { int x; };
+HOTCRAFT_CARRIES(struct hero);
+HOTCRAFT_BEFORE_PATCH(one) { ran += hotcraft_changed(patch, "hero"); }
 HOTCRAFT_AFTER_PATCH(one) { ran += patch->count; }
 int main(void) { hotcraft_frame(); return ran; }
 `

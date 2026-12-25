@@ -34,6 +34,7 @@ type Program struct {
 
 	Unsure map[string]*Unsure // source files that may not be what the program has
 
+	left   map[uint64][][2]uint64     // by destructor: abandoned objects, which it must not touch
 	absent map[string]map[string]bool // by source file: what it had when the program was built, but isn't found
 
 	Page            uint64
@@ -52,6 +53,11 @@ type Change struct {
 	Source string
 	New    *obj.File
 	Keep   []string // functions to load although nothing calls them
+
+	// The program carries its objects over to a new layout. These variables
+	// and vtables, which are objects of it or belong to it, start anew.
+	Carry bool
+	Fresh []*obj.Atom
 }
 
 // Restart is the error for a save that can't be patched in.
@@ -62,7 +68,8 @@ func (r *Restart) Error() string { return "needs a restart: " + strings.Join(r.R
 type Redirect struct {
 	At, To uint64
 	Size   uint64 // of the code at At, or 0
-	ToSize uint64
+	Body   uint64 // the new function, if To isn't it
+	ToSize uint64 // its size
 	Name   string
 }
 
@@ -110,7 +117,9 @@ type linker struct {
 	slots   map[uint64]uint64 // pointer value to the address of its slot
 	stubs   map[uint64]uint64
 	reasons []string
-	lost    []string // variables that the program should have
+	lost    []string               // variables that the program should have
+	moved   map[*Known]string      // what starts anew, by its old copy
+	leave   map[uint64][][2]uint64 // new entries for Program.left
 	externs map[string]uint64
 }
 
@@ -133,6 +142,27 @@ func (p *Program) find(source string, a *obj.Atom) *Known {
 		}
 	}
 	return nil
+}
+
+// Functions returns the functions of a source file that the program has.
+func (p *Program) Functions(source string) (out []*Known) {
+	for _, a := range p.Objects[source].Atoms {
+		if a.Kind == obj.Text {
+			if k := p.find(source, a); k != nil {
+				out = append(out, k)
+			}
+		}
+	}
+	return out
+}
+
+// find leaves out what this save moves.
+func (l *linker) find(source string, a *obj.Atom) *Known {
+	k := l.Program.find(source, a)
+	if l.moved[k] != "" {
+		return nil
+	}
+	return k
 }
 
 // Baseline records what the program's own code looks like, from an object
@@ -184,7 +214,8 @@ func (p *Program) Clone() *Program {
 // Link prepares one save. It returns a nil patch if nothing changed.
 func (p *Program) Link(changes []Change) (*Patch, error) {
 	l := &linker{Program: p, objects: map[string]*obj.File{}, patch: &Patch{},
-		placed: map[*obj.Atom]*place{}, slots: map[uint64]uint64{}, stubs: map[uint64]uint64{}, externs: map[string]uint64{}}
+		placed: map[*obj.Atom]*place{}, slots: map[uint64]uint64{}, stubs: map[uint64]uint64{}, externs: map[string]uint64{},
+		moved: map[*Known]string{}, leave: map[uint64][][2]uint64{}}
 	for s, f := range p.Objects {
 		l.objects[s] = f
 	}
@@ -207,6 +238,7 @@ func (p *Program) Link(changes []Change) (*Patch, error) {
 	}
 	var funcs []changed
 	seen := map[*Known]bool{}
+	carry := l.move(changes)
 	for _, c := range changes {
 		if old := p.Objects[c.Source]; old != nil {
 			l.checkLambdas(old, c.New)
@@ -226,7 +258,10 @@ func (p *Program) Link(changes []Change) (*Patch, error) {
 			if k == nil && a.Kind == obj.Text && p.Partial[c.Source] && p.absent[c.Source][a.Name()] && l.oldFP(c.Source, a.Name()) != fp {
 				l.reason("the program has no copy of %s that can be replaced", a.Name())
 			}
-			if k == nil || k.FP == fp || seen[k] || l.same(c.Source, a, fp) {
+			if carry && k != nil && a.Kind != obj.Text && l.moved[k] == "" {
+				l.checkSize(c.Source, a)
+			}
+			if k == nil || k.FP == fp || seen[k] || l.moved[k] != "" || l.same(c.Source, a, fp) {
 				continue
 			}
 			switch {
@@ -240,12 +275,30 @@ func (p *Program) Link(changes []Change) (*Patch, error) {
 				l.patch.commit = append(l.patch.commit, func() { k.FP = fp })
 			case obj.IsVTable(a.Name()):
 				l.reason("the virtual functions of a class changed: %s", a.Name())
+			case obj.IsTypeInfo(a.Name()):
+				l.reason("the base classes of a class changed: %s", a.Name())
+			case carry && a.Kind == obj.Data:
+				l.reason("the initial value of %s changed, perhaps because of the new layout", a.Name())
 			case a.Kind == obj.Data || a.Kind == obj.BSS || a.Kind == obj.TLS:
 				seen[k] = true
 				l.patch.Kept = append(l.patch.Kept, a.Name())
 				l.patch.commit = append(l.patch.commit, func() { k.FP = fp })
 			}
 		}
+	}
+	for _, u := range l.users() {
+		k := p.find(u.source, u.atom)
+		if seen[k] {
+			continue
+		}
+		if k.Size != 0 && k.Size < p.JumpSize {
+			l.reason("%s is too small to redirect", u.atom.Name())
+			continue
+		}
+		seen[k] = true
+		funcs = append(funcs, changed{k, l.load(u.file, u.source, u.atom)})
+		fp := u.file.Fingerprint(u.atom)
+		l.patch.commit = append(l.patch.commit, func() { k.FP = fp })
 	}
 	for _, c := range changes {
 		for _, n := range c.Keep {
@@ -313,11 +366,11 @@ func (p *Program) Link(changes []Change) (*Patch, error) {
 	if err := l.unwind(); err != nil {
 		return nil, err
 	}
+	for _, c := range funcs {
+		l.patch.Redirects = append(l.patch.Redirects, Redirect{At: c.k.Addr, To: l.guard(c.k, c.pl.addr), Size: c.k.Size, Body: c.pl.addr, ToSize: c.pl.atom.Size, Name: c.pl.atom.Name()})
+	}
 	if l.patch.CodeAddr+uint64(len(l.patch.Code)) > p.CodeEnd || l.patch.DataAddr+uint64(len(l.patch.Data)) > p.DataEnd {
 		return nil, &Restart{[]string{"the memory for patched code is full"}}
-	}
-	for _, c := range funcs {
-		l.patch.Redirects = append(l.patch.Redirects, Redirect{At: c.k.Addr, To: c.pl.addr, Size: c.k.Size, ToSize: c.pl.atom.Size, Name: c.pl.atom.Name()})
 	}
 	for _, pl := range l.order {
 		l.publish(pl)
@@ -506,7 +559,7 @@ type lostError string
 func (e lostError) Error() string { return "no variable " + string(e) + " in the program" }
 
 func (l *linker) extern(s *obj.Sym) (uint64, error) {
-	if k := l.Globals[s.Name]; k != nil {
+	if k := l.Globals[s.Name]; k != nil && l.moved[k] == "" {
 		return k.Addr, nil
 	}
 	if strings.TrimLeft(s.Name, "_") == "dso_handle" {

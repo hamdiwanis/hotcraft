@@ -112,15 +112,20 @@ func (h *runner) report(r *session.Result, err error, changed map[string]bool, w
 		h.tell(e, "✗", "%v", err)
 		return
 	}
-	if len(r.Patched) == 0 && len(r.Hooks) == 0 {
-		h.tell(e, "·", "no function changed")
-	} else if len(r.Patched) > 0 {
+	notes := r.Notes
+	switch {
+	case len(r.Patched) > 0:
 		h.tell(e, "✓", "patched %s · %dms", list(r.Patched, h.verbose), took.Milliseconds())
+	case len(notes) > 0:
+		h.tell(e, "·", "%s", notes[0])
+		notes = notes[1:]
+	default:
+		h.tell(e, "·", "no function changed")
 	}
 	if text := unsure(r); text != "" {
 		say("!", "%s", text)
 	}
-	for _, n := range r.Hooks {
+	for _, n := range notes {
 		say("·", "%s", n)
 	}
 	if len(r.Kept) > 0 {

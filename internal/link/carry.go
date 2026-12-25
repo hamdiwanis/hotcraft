@@ -1,0 +1,213 @@
+package link
+
+import (
+	"slices"
+	"strings"
+
+	"github.com/hamdiwanis/hotcraft/internal/obj"
+)
+
+// move notes what starts anew because the program carries its objects over to
+// a new layout. It reports whether that is so.
+func (l *linker) move(changes []Change) (carry bool) {
+	for _, c := range changes {
+		carry = carry || c.Carry
+		for _, a := range c.Fresh {
+			k := l.Program.find(c.Source, a)
+			if k == nil || l.moved[k] != "" {
+				continue
+			}
+			if old := l.Objects[c.Source]; old != nil && a.Kind != obj.ROData {
+				l.abandon(c.Source, old, a.Name(), k)
+			}
+			l.moved[k] = a.Name()
+			l.load(c.New, c.Source, a)
+		}
+	}
+	return carry
+}
+
+// abandon looks for the destructor that the program has registered for the
+// old copy of a variable. It would run the new code on the old layout.
+func (l *linker) abandon(source string, old *obj.File, name string, k *Known) {
+	d := old.Defs[name]
+	if d == nil || d.Atom == nil {
+		l.reason("%s has no old version to compare with", name)
+		return
+	}
+	for _, a := range old.Atoms {
+		if a.Kind != obj.Text {
+			continue
+		}
+		var args []*obj.Sym
+		for _, r := range a.Relocs {
+			// gcc and clang make such a function for an array.
+			if n := function(old, a, r.Off); r.Sym.Atom == d.Atom && (strings.HasPrefix(n, "tcf_") || strings.HasPrefix(n, "cxx_global_array_dtor")) {
+				l.reason("the objects in %s are destroyed at exit, which can't be changed", name)
+				return
+			}
+			atexit := strings.TrimLeft(r.Sym.Name, "_") == "cxa_atexit"
+			if !atexit && r.Kind != obj.Call32 && r.Kind != obj.Call26 {
+				args = append(args, r.Sym)
+				continue
+			}
+			if atexit && slices.ContainsFunc(args, func(s *obj.Sym) bool { return s.Atom == d.Atom }) {
+				l.spare(source, name, args, [2]uint64{k.Addr, d.Atom.Size})
+			}
+			args = nil
+		}
+	}
+}
+
+// function returns the name of the function at an offset in an atom, without
+// underscores: clang puts all code that runs at startup into one section.
+func function(f *obj.File, a *obj.Atom, off uint64) string {
+	var in *obj.Sym
+	for _, d := range f.Defs {
+		if d.Atom == a && d.Off <= off && (in == nil || d.Off > in.Off) {
+			in = d
+		}
+	}
+	if in == nil {
+		return ""
+	}
+	return strings.TrimLeft(in.Name, "_")
+}
+
+// spare has the destructor among a call's arguments leave an object alone.
+func (l *linker) spare(source, name string, args []*obj.Sym, object [2]uint64) {
+	for _, s := range args {
+		k := l.Globals[s.Name]
+		if s.Atom != nil {
+			k = l.Program.find(source, s.Atom)
+			if s.Atom.Kind != obj.Text {
+				continue
+			}
+		} else if strings.TrimLeft(s.Name, "_") == "dso_handle" {
+			continue
+		}
+		if k == nil {
+			l.reason("the program has no copy of the destructor of %s that can be replaced", name)
+			return
+		}
+		l.leave[k.Addr] = append(l.leave[k.Addr], object)
+	}
+}
+
+type user struct {
+	file   *obj.File
+	source string
+	atom   *obj.Atom
+}
+
+// users returns the functions that need a new version although their code may
+// be the same: they use something that moves, or destroy what stays behind.
+func (l *linker) users() (out []user) {
+	if len(l.moved) == 0 {
+		return nil
+	}
+	known := func(source string, s *obj.Sym) *Known {
+		if s == nil {
+			return nil
+		}
+		if s.Atom != nil {
+			return l.Program.find(source, s.Atom)
+		}
+		return l.Globals[s.Name]
+	}
+	var sources []string
+	for s := range l.objects {
+		sources = append(sources, s)
+	}
+	slices.Sort(sources)
+	for _, source := range sources {
+		f := l.objects[source]
+		for _, a := range f.Atoms {
+			if a.Kind == obj.Init || a.Kind == obj.Text && obj.IsStartup(a.Name()) {
+				continue
+			}
+			k := l.Program.find(source, a)
+			unknown := k == nil && a.Name() != "" && !l.absent[source][a.Name()]
+			if l.moved[k] != "" || unknown {
+				continue
+			}
+			what := ""
+			for _, r := range a.Relocs {
+				if n := l.moved[known(source, r.Sym)] + l.moved[known(source, r.Sub)]; n != "" {
+					what = n
+				}
+			}
+			switch {
+			case a.Kind == obj.Text && k == nil:
+				if what != "" && l.Partial[source] {
+					l.reason("the program has no copy of %s that can be replaced", a.Name())
+				}
+			case a.Kind == obj.Text && (what != "" || l.leave[k.Addr] != nil):
+				out = append(out, user{f, source, a})
+			case a.Kind != obj.Text && what != "":
+				holder := a.Name()
+				if holder == "" {
+					holder = "a constant in " + source
+				}
+				l.reason("%s holds the address of %s, which moves", holder, what)
+			}
+		}
+	}
+	return out
+}
+
+// checkSize refuses a variable whose memory doesn't fit any more, but isn't
+// known to be of a type that is carried over.
+func (l *linker) checkSize(source string, a *obj.Atom) {
+	if f := l.Objects[source]; f != nil && a.Kind != obj.ROData {
+		if d := f.Defs[a.Name()]; d != nil && d.Atom != nil && d.Atom.Size != a.Size {
+			l.reason("the size of %s changed", a.Name())
+		}
+	}
+}
+
+// guard returns the address of code that goes on at to, unless it is called
+// for an object that was left behind.
+func (l *linker) guard(k *Known, to uint64) uint64 {
+	objects := append(slices.Clone(l.left[k.Addr]), l.leave[k.Addr]...)
+	if len(objects) == 0 {
+		return to
+	}
+	if l.leave[k.Addr] != nil {
+		l.patch.commit = append(l.patch.commit, func() {
+			if l.left == nil {
+				l.left = map[uint64][][2]uint64{}
+			}
+			l.left[k.Addr] = objects
+		})
+	}
+	l.patch.Code = pad(l.patch.Code, 16)
+	at := l.patch.CodeAddr + uint64(len(l.patch.Code))
+	b := &l.patch.Code
+	for _, o := range objects {
+		if l.JumpSize == 4 {
+			w := func(in uint32) { *b = le.AppendUint32(*b, in) }
+			w(0xd2800010 | uint32(o[0]&0xffff)<<5)     // movz x16, #a
+			w(0xf2a00010 | uint32(o[0]>>16&0xffff)<<5) // movk x16, #a, lsl #16
+			w(0xf2c00010 | uint32(o[0]>>32&0xffff)<<5) // movk x16, #a, lsl #32
+			w(0xd2800011 | uint32(o[1]&0xffff)<<5)     // movz x17, #n
+			w(0xf2a00011 | uint32(o[1]>>16&0xffff)<<5) // movk x17, #n, lsl #16
+			w(0xcb100010)                              // sub x16, x0, x16
+			w(0xeb11021f)                              // cmp x16, x17
+			w(0x54000042)                              // b.hs +8
+			w(0xd65f03c0)                              // ret
+			continue
+		}
+		*b = le.AppendUint64(append(*b, 0x49, 0xbb), o[0])         // movabs r11, a
+		*b = append(*b, 0x48, 0x89, 0xf8, 0x4c, 0x29, 0xd8)        // mov rax, rdi; sub rax, r11
+		*b = le.AppendUint32(append(*b, 0x48, 0x3d), uint32(o[1])) // cmp rax, n
+		*b = append(*b, 0x73, 0x01, 0xc3)                          // jae +1; ret
+	}
+	here := l.patch.CodeAddr + uint64(len(*b))
+	if l.JumpSize == 4 {
+		*b = le.AppendUint32(*b, 0x14000000|uint32(int64(to-here)>>2)&0x03ffffff)
+	} else {
+		*b = le.AppendUint32(append(*b, 0xe9), uint32(to-here-5))
+	}
+	return at
+}

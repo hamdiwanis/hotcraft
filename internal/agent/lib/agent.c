@@ -21,7 +21,7 @@
 #define PAGE_MAX_SIZE 65536
 #define POOL_SIZE (32u << 20) // half code, half data
 
-enum { OP_DLSYM = 2, OP_WRITE = 3, OP_EHREG = 4, OP_COMMIT = 5, OP_READ = 6, OP_PREPARE = 7, OP_APPLY = 8, OP_THREAD = 9, OP_STACKS = 10, OP_HOLD = 11, OP_CALL = 12, OP_RELEASE = 13 };
+enum { OP_DLSYM = 2, OP_WRITE = 3, OP_EHREG = 4, OP_COMMIT = 5, OP_READ = 6, OP_PREPARE = 7, OP_APPLY = 8, OP_THREAD = 9, OP_STACKS = 10, OP_HOLD = 11, OP_CALL = 12, OP_RELEASE = 13, OP_AVOID = 14 };
 
 struct hello {
 	uint64_t slide, exe, pool, pool_size, page, pid, at_frame;
@@ -68,6 +68,13 @@ static int make_jump(uint64_t at, uint64_t to, unsigned char *out) {
 
 // What stop_threads returns when it can't stop a thread.
 enum { DEAF = -2 };
+
+// Code that no thread may be in, or return to, when the next jumps are
+// written. On Linux, hotcraft looks from outside.
+static struct {
+	uint64_t from, to;
+} avoid[16384];
+static size_t navoid;
 
 // inside reports whether a thread stopped at pc would resume in the middle
 // of a jump, after its first byte.
@@ -203,37 +210,68 @@ static int stop_threads(const struct redirect *r, size_t n) {
 // stacks lists where every thread is: its program counter and the return
 // addresses on its stack. All code on macOS keeps frame pointers.
 static uint64_t frames[65536];
+static int unseen; // whether walk may have missed some
 
-static size_t stacks(void) {
+static size_t walk(void) {
 	size_t n = 0, max = sizeof frames / sizeof *frames;
 	task_t self = mach_task_self();
-	(void)stop_threads(0, 0); // if one can't be stopped, the others still count
+	unseen = 0;
 	for (size_t i = 0; i < nstopped; i++) {
 #if defined(__aarch64__)
 		arm_thread_state64_t st;
 		mach_msg_type_number_t c = ARM_THREAD_STATE64_COUNT;
-		if (thread_get_state(stopped[i], ARM_THREAD_STATE64, (thread_state_t)&st, &c) || n + 2 > max) continue;
+		if (thread_get_state(stopped[i], ARM_THREAD_STATE64, (thread_state_t)&st, &c) || n + 2 > max) {
+			unseen = 1;
+			continue;
+		}
 		frames[n++] = arm_thread_state64_get_pc(st);
 		frames[n++] = arm_thread_state64_get_lr(st);
 		uint64_t fp = arm_thread_state64_get_fp(st);
 #else
 		x86_thread_state64_t st;
 		mach_msg_type_number_t c = x86_THREAD_STATE64_COUNT;
-		if (thread_get_state(stopped[i], x86_THREAD_STATE64, (thread_state_t)&st, &c) || n + 1 > max) continue;
+		if (thread_get_state(stopped[i], x86_THREAD_STATE64, (thread_state_t)&st, &c) || n + 1 > max) {
+			unseen = 1;
+			continue;
+		}
 		frames[n++] = st.__rip;
 		uint64_t fp = st.__rbp;
 #endif
-		for (int depth = 0; depth < 512 && n < max && fp; depth++) {
+		for (int depth = 0; fp; depth++) {
+			if (depth == 512 || n == max) {
+				unseen = 1;
+				break;
+			}
 			uint64_t pair[2];
 			mach_vm_size_t got = 0; // a bad pointer is an error here, not a crash
-			if (mach_vm_read_overwrite(self, fp, sizeof pair, (mach_vm_address_t)pair, &got) || got != sizeof pair) break;
+			if (mach_vm_read_overwrite(self, fp, sizeof pair, (mach_vm_address_t)pair, &got) || got != sizeof pair) {
+				unseen = 1;
+				break;
+			}
 			frames[n++] = pair[1] & 0x7fffffffffff; // without a pointer signature
-			if (pair[0] <= fp) break;
+			if (pair[0] <= fp) {
+				unseen |= pair[0] != 0; // on another stack
+				break;
+			}
 			fp = pair[0];
 		}
 	}
+	return n;
+}
+
+static size_t stacks(void) {
+	(void)stop_threads(0, 0); // if one can't be stopped, the others still count
+	size_t n = walk();
 	resume_threads();
 	return n;
+}
+
+// in_old_code runs with the threads stopped.
+static int in_old_code(void) {
+	for (size_t n = navoid ? walk() : 0; n--;)
+		for (size_t i = 0; i < navoid; i++)
+			if (frames[n] > avoid[i].from && frames[n] < avoid[i].to) return 1;
+	return navoid && unseen;
 }
 
 static void sync_cores(void) {}
@@ -460,6 +498,8 @@ static int stop_threads(const struct redirect *r, size_t n) {
 	return bad;
 }
 
+static int in_old_code(void) { return 0; }
+
 // x86 requires every core to serialize before it runs code another core wrote.
 static void sync_cores(void) {
 #ifdef MEMBARRIER_CMD_PRIVATE_EXPEDITED_SYNC_CORE
@@ -511,6 +551,7 @@ static int apply(void) {
 }
 
 // commit redirects all functions in one stop, so no thread sees half a save.
+// *ns is UINT64_MAX if nothing was done because of a thread in code to avoid.
 static int commit(uint64_t *ns) {
 	int busy = 0;
 	uint64_t deaf_since = 0;
@@ -518,9 +559,10 @@ static int commit(uint64_t *ns) {
 		uint64_t t0 = now_ns();
 		int rc = 0;
 		busy = stop_threads(plan, nplan);
-		if (!busy) rc = apply();
+		int old = !busy && in_old_code();
+		if (!busy && !old) rc = apply();
 		resume_threads();
-		*ns = now_ns() - t0;
+		*ns = old ? UINT64_MAX : now_ns() - t0;
 		// Signals are also blocked for a moment while a thread leaves a signal
 		// handler or starts another thread. Only one that keeps it up is deaf.
 		if (busy != DEAF) deaf_since = 0;
@@ -710,6 +752,7 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 	case OP_COMMIT: { // stop the threads from in here
 		uint64_t ns = 0;
 		int rc = commit(&ns);
+		navoid = 0;
 		return reply(fd, rc, &ns, 8);
 	}
 	case OP_APPLY: // hotcraft has stopped them
@@ -735,6 +778,11 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 		uint64_t v = rc == 1;
 		return reply(fd, rc < 0, &v, 8);
 	}
+	case OP_AVOID: // first and last address of each piece of code
+		if (n > sizeof avoid) return reply(fd, FAIL("too much old code to look for"), 0, 0);
+		memcpy(avoid, p, n);
+		navoid = n / sizeof *avoid;
+		return reply(fd, 0, 0, 0);
 	case OP_RELEASE:
 		release();
 		return reply(fd, 0, 0, 0);

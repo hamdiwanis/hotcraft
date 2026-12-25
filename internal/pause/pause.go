@@ -20,5 +20,10 @@ type Pauser interface {
 	// Stacks returns where the threads are: program counters and return
 	// addresses in the program itself or in the memory that holds pool.
 	Stacks(pool uint64) ([]uint64, error)
+	// Active returns which piece of code a thread may be in, or return to:
+	// -1 is none, and len(code) means that it can't tell. Do must be running it. The functions in frames, which are sorted,
+	// keep frame pointers. The thread held waits below the frame at stack, in
+	// code that doesn't matter; for it, the second result is true.
+	Active(code, frames [][2]uint64, pool uint64, held int, stack uint64) (int, bool)
 	Close()
 }

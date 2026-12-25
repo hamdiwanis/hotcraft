@@ -95,7 +95,7 @@ type Result struct {
 	Stopped time.Duration // how long the program stood still
 	Jumps   [][2]uint64   // old function and new code
 	Signals string        // why threads were paused with signals, if they were
-	Hooks   []string      // what is new about the program's hooks
+	Notes   []string      // about hooks and changed types
 	Unfit   *Unfit        // where the old code may still be in use, or nil
 	funcs   []uint64
 }
@@ -373,7 +373,7 @@ func clean() {
 // Redirect makes old functions jump to new code. It returns how long the
 // program stood still.
 func (s *Session) Redirect(pairs [][2]uint64) (time.Duration, error) {
-	return s.Conn.Redirect(pairs, s.prog.JumpSize, s.pauser, &s.fallback)
+	return s.Conn.Redirect(pairs, s.prog.JumpSize, s.pauser, &s.fallback, nil)
 }
 
 // Running returns which of the functions a save replaced still run their old
@@ -697,14 +697,22 @@ func (s *Session) Patch(files map[string]bool, current func() bool) (res *Result
 		return nil, errors.Join(mistakes...)
 	}
 	// A mistake in a file that this save didn't touch was reported before.
+	var broken []error
 	for i := len(units) - 1; i >= 0; i-- {
 		if errs[i] != nil {
+			if units[i].used {
+				broken = append(broken, errs[i])
+			}
 			units, objs = slices.Delete(units, i, i+1), slices.Delete(objs, i, i+1)
 		}
 	}
+	var carried carry
+	var first []string
 	defer func() {
+		// A carried layout must reach every file that uses it, or none.
+		keep := s.Rebuilds || len(carried.names) > 0 || errors.Is(err, ErrWaiting)
 		for _, u := range units {
-			u.pending = err != nil && s.Rebuilds || errors.Is(err, ErrWaiting)
+			u.pending = err != nil && keep
 		}
 	}()
 	res = &Result{Compile: time.Since(t0)}
@@ -718,10 +726,17 @@ func (s *Session) Patch(files map[string]bool, current func() bool) (res *Result
 	}
 	res.Sources = len(units)
 	t0 = time.Now()
+	carried, first = s.carry(units, objs)
+	if len(carried.names) > 0 && len(broken) > 0 {
+		return nil, errors.Join(broken...)
+	}
 	var reasons []string
 	var changes []link.Change
 	for i, u := range units {
 		for _, n := range layout.Changed(u.types, objs[i].types) {
+			if carried.types[n] {
+				continue
+			}
 			r := "the layout of " + n + " changed"
 			if v, ok := strings.CutPrefix(n, "variable "); ok {
 				r = "the type of " + v + " changed"
@@ -733,13 +748,13 @@ func (s *Session) Patch(files map[string]bool, current func() bool) (res *Result
 			}
 			reasons = append(reasons, r)
 		}
-		c := link.Change{Source: u.Source, New: objs[i].file}
+		c := link.Change{Source: u.Source, New: objs[i].file, Carry: len(carried.types) > 0, Fresh: carried.fresh[u]}
 		if u.used {
 			c.Keep = append(hooksIn(c.New, before), hooksIn(c.New, after)...)
 		}
 		changes = append(changes, c)
 	}
-	if len(reasons) > 0 {
+	if len(reasons)+len(first) > 0 {
 		// A changed type also changes the variables and lambdas that hold it.
 		slices.Sort(reasons)
 		reasons = slices.Compact(reasons)
@@ -747,7 +762,7 @@ func (s *Session) Patch(files map[string]bool, current func() bool) (res *Result
 		if slices.ContainsFunc(reasons, isLayout) {
 			reasons = slices.DeleteFunc(reasons, func(r string) bool { return !isLayout(r) })
 		}
-		return nil, &link.Restart{Reasons: demangle(reasons)}
+		return nil, &link.Restart{Reasons: demangle(append(first, reasons...))}
 	}
 	p, err := s.prog.Link(changes)
 	if err != nil {
@@ -758,22 +773,26 @@ func (s *Session) Patch(files map[string]bool, current func() bool) (res *Result
 		return nil, err
 	}
 	res.Link = time.Since(t0)
-	names := demangle(p.Names())
+	about := about{functions: demangle(p.Names()), types: carried.names}
+	hooked := len(p.Redirects) > 0 || len(carried.names) > 0
 	was, err := s.live()
 	if err != nil {
 		return nil, err
 	}
-	if len(p.Redirects) > 0 {
+	if hooked {
 		if err := s.wait(); err != nil {
 			return nil, err
 		}
-		if err := s.runHooks(before, was, names, false); err != nil {
+		if about.old, err = s.oldCode(p, carried); err != nil {
+			return nil, err
+		}
+		if err := s.runHooks(before, was, about, false); err != nil {
 			return nil, err
 		}
 	}
-	if err := s.load(p, res); err != nil {
-		if len(p.Redirects) > 0 {
-			err = errors.Join(err, s.runHooks(after, was, names, true))
+	if err := s.load(p, res, about.old); err != nil {
+		if hooked {
+			err = errors.Join(err, s.runHooks(after, was, about, true))
 		}
 		return nil, err
 	}
@@ -785,25 +804,25 @@ func (s *Session) Patch(files map[string]bool, current func() bool) (res *Result
 	if err != nil {
 		return nil, err
 	}
-	res.Hooks = changedHooks(was, is)
-	if len(p.Redirects) > 0 {
-		err := s.runHooks(after, is, names, false)
+	res.Notes = append(changedHooks(was, is), carried.notes...)
+	if hooked {
+		err := s.runHooks(after, is, about, false)
 		if errors.As(err, new(*HookEnded)) {
 			return nil, err
 		} else if err != nil {
-			res.Hooks = append(res.Hooks, err.Error())
+			res.Notes = append(res.Notes, err.Error())
 		}
 	}
 	for i, u := range units {
 		u.types = objs[i].types
 	}
-	res.Patched, res.Added, res.Kept = names, demangle(p.Added), demangle(p.Kept)
+	res.Patched, res.Added, res.Kept = about.functions, demangle(p.Added), demangle(p.Kept)
 	res.Unfit = unfit(units)
 	return res, nil
 }
 
 // load writes a patch into the program and lets the old functions jump to it.
-func (s *Session) load(p *link.Patch, res *Result) (err error) {
+func (s *Session) load(p *link.Patch, res *Result, old *oldCode) (err error) {
 	t0 := time.Now()
 	defer func() { res.Load = time.Since(t0) }()
 	if len(p.Data) > 0 {
@@ -830,7 +849,12 @@ func (s *Session) load(p *link.Patch, res *Result) (err error) {
 		pairs[i] = [2]uint64{r.At, r.To}
 	}
 	res.Jumps = pairs
-	if res.Stopped, err = s.Redirect(pairs); err != nil {
+	if old != nil {
+		res.Stopped, err = s.redirectWithout(pairs, old)
+	} else {
+		res.Stopped, err = s.Redirect(pairs)
+	}
+	if err != nil {
 		return err
 	}
 	res.Signals = s.fallback
@@ -844,7 +868,7 @@ func (s *Session) load(p *link.Patch, res *Result) (err error) {
 			s.replaced[r.At] = f
 		}
 		f.old = append(f.old, f.live)
-		f.live = span{r.To, r.To + r.ToSize}
+		f.live = span{r.Body, r.Body + r.ToSize}
 		res.funcs = append(res.funcs, r.At)
 	}
 	return nil

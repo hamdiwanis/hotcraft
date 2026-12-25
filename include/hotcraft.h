@@ -25,6 +25,8 @@
 typedef struct hotcraft_patch {
 	int count; /* functions with new code */
 	const char *const *functions;
+	int type_count; /* types with a new layout, see HOTCRAFT_CARRIES */
+	const char *const *types;
 	int failed; /* only after: nothing was patched after all */
 } hotcraft_patch;
 
@@ -55,5 +57,23 @@ void hotcraft_frame(void) {
 	HOTCRAFT_C void name(const hotcraft_patch *patch __attribute__((unused))) HOTCRAFT_NOEXCEPT
 #define HOTCRAFT_BEFORE_PATCH(name) HOTCRAFT_HOOK(hotcraft_before_##name)
 #define HOTCRAFT_AFTER_PATCH(name) HOTCRAFT_HOOK(hotcraft_after_##name)
+
+/* HOTCRAFT_CARRIES(type); promises that the hooks save and make again every
+ * object of the type when its layout changes, so hcc doesn't refuse that. */
+#define HOTCRAFT_CARRIES(...) HOTCRAFT_CARRIES_AT(__LINE__, __VA_ARGS__)
+#define HOTCRAFT_CARRIES_AT(line, ...) HOTCRAFT_CARRIES_LINE(line, __VA_ARGS__)
+#define HOTCRAFT_CARRIES_LINE(line, ...) \
+	static __attribute__((used)) __VA_ARGS__ *hotcraft_carries_##line = 0
+
+/* For hooks: whether the layout of a type changed. The name is as hcc shows it. */
+static __inline__ __attribute__((unused)) int hotcraft_changed(const hotcraft_patch *patch, const char *type) {
+	int i, j;
+	for (i = 0; i < patch->type_count; i++) {
+		for (j = 0; type[j] && type[j] == patch->types[i][j]; j++) {
+		}
+		if (type[j] == patch->types[i][j]) return 1;
+	}
+	return 0;
+}
 
 #endif

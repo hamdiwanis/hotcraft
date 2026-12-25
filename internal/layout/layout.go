@@ -5,10 +5,7 @@ package layout
 
 import (
 	"debug/dwarf"
-	"debug/elf"
-	"debug/macho"
 	"fmt"
-	"os"
 	"sort"
 	"strings"
 )
@@ -17,17 +14,28 @@ import (
 // layout, "variable NAME" to the type of each static or global variable, and
 // "lambda SYMBOL" to the captures of the lambda with that body. gcc doesn't
 // give the symbol; there it is "lambda in FUNCTION, number N".
+//
+// "object SYMBOL" is the name of a variable's own type, if that is one of
+// these or an array of them, and "carries TYPE" is there for each type in a
+// HOTCRAFT_CARRIES.
 type Types map[string]string
 
 func Read(path string) (Types, error) {
-	d, err := open(path)
+	file, syms, err := open(path)
 	if err != nil {
 		return nil, err
 	}
+	d := &data{file, map[dwarf.Offset]string{}}
 	out := Types{}
-	calls := &operators{class: map[dwarf.Offset]dwarf.Offset{}, body: map[dwarf.Offset]string{}, unnamed: map[string]string{}, count: map[string]int{}}
+	calls := &operators{class: map[dwarf.Offset]dwarf.Offset{}, body: map[dwarf.Offset]string{}, unnamed: map[string]string{}, count: map[string]int{},
+		objects: objects{symbols: syms}}
 	if err := walk(d, d.Reader(), "", out, calls); err != nil {
 		return nil, err
+	}
+	for _, f := range calls.later {
+		if err := f(); err != nil {
+			return nil, err
+		}
 	}
 	for n, l := range calls.unnamed {
 		out["lambda "+n] = l
@@ -47,7 +55,14 @@ func Read(path string) (Types, error) {
 			return nil, err
 		}
 	}
-	return out, nil
+	return out, calls.objects.add(d, out)
+}
+
+// data knows the full names of the types that have an entry, and of those
+// that another file has.
+type data struct {
+	*dwarf.Data
+	named map[dwarf.Offset]string
 }
 
 // operators collects the operator() of unnamed classes, which is what a
@@ -58,6 +73,16 @@ type operators struct {
 
 	unnamed map[string]string // position to layout, for bodies without a symbol
 	count   map[string]int
+
+	objects objects
+	later   []func() error // descriptions, which need the names of all types
+}
+
+func (o *operators) describe(d *data, e *dwarf.Entry, out map[string]string, name string) {
+	o.later = append(o.later, func() (err error) {
+		out[name], err = describe(d, e)
+		return err
+	})
 }
 
 func (o *operators) member(class dwarf.Offset, m *dwarf.Entry) {
@@ -70,27 +95,11 @@ func (o *operators) member(class dwarf.Offset, m *dwarf.Entry) {
 	}
 }
 
-func open(path string) (*dwarf.Data, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	if e, err := elf.NewFile(f); err == nil {
-		return e.DWARF()
-	}
-	m, err := macho.NewFile(f)
-	if err != nil {
-		return nil, err
-	}
-	return m.DWARF()
-}
-
 // Changed lists the types whose layout differs, among those both files have.
 func Changed(old, new Types) []string {
 	var out []string
 	for n, l := range new {
-		if o, ok := old[n]; ok && o != l {
+		if o, ok := old[n]; ok && o != l && !strings.HasPrefix(n, "object ") {
 			out = append(out, n)
 		}
 	}
@@ -98,7 +107,7 @@ func Changed(old, new Types) []string {
 	return out
 }
 
-func walk(d *dwarf.Data, r *dwarf.Reader, scope string, out Types, calls *operators) error {
+func walk(d *data, r *dwarf.Reader, scope string, out Types, calls *operators) error {
 	for {
 		e, err := r.Next()
 		if err != nil {
@@ -112,12 +121,11 @@ func walk(d *dwarf.Data, r *dwarf.Reader, scope string, out Types, calls *operat
 		switch e.Tag {
 		case dwarf.TagStructType, dwarf.TagClassType, dwarf.TagUnionType:
 			decl, _ := e.Val(dwarf.AttrDeclaration).(bool)
+			if name != "" {
+				d.named[e.Offset] = scope + name
+			}
 			if name != "" && !decl {
-				l, err := describe(d, e)
-				if err != nil {
-					return err
-				}
-				out[scope+name] = l
+				calls.describe(d, e, out, scope+name)
 			}
 			if name == "" && !decl && e.Children {
 				m := d.Reader()
@@ -133,13 +141,9 @@ func walk(d *dwarf.Data, r *dwarf.Reader, scope string, out Types, calls *operat
 					}
 					calls.member(e.Offset, c)
 					if n, _ := c.Val(dwarf.AttrName).(string); n == "operator()" && c.Val(dwarf.AttrLowpc) != nil && c.Val(dwarf.AttrLinkageName) == nil {
-						l, err := describe(d, e)
-						if err != nil {
-							return err
-						}
 						fn := strings.TrimSuffix(scope, "::")
 						calls.count[fn]++
-						calls.unnamed[fmt.Sprintf("in %s, number %d", fn, calls.count[fn])] = l
+						calls.describe(d, e, calls.unnamed, fmt.Sprintf("in %s, number %d", fn, calls.count[fn]))
 					}
 					if c.Children {
 						m.SkipChildren()
@@ -147,6 +151,16 @@ func walk(d *dwarf.Data, r *dwarf.Reader, scope string, out Types, calls *operat
 				}
 			}
 			inner += name + "::"
+		case dwarf.TagTypedef:
+			t, err := unnamed(d, e)
+			if err != nil {
+				return err
+			}
+			if t != nil {
+				d.named[e.Offset] = scope + name
+				calls.describe(d, t, out, scope+name)
+			}
+			continue
 		case dwarf.TagNamespace:
 			inner += name + "::"
 		case dwarf.TagSubprogram:
@@ -166,12 +180,11 @@ func walk(d *dwarf.Data, r *dwarf.Reader, scope string, out Types, calls *operat
 			inner += name + "::"
 		case dwarf.TagCompileUnit, dwarf.TagLexDwarfBlock:
 		case dwarf.TagVariable:
-			if loc, _ := e.Val(dwarf.AttrLocation).([]byte); name != "" && static(loc) {
-				t, err := typeName(d, e, 0)
-				if err != nil {
+			if loc, _ := e.Val(dwarf.AttrLocation).([]byte); static(loc) && calls.objects.see(e, scope+name, loc) {
+				calls.later = append(calls.later, func() (err error) {
+					out["variable "+scope+name], err = typeName(d, e, 0)
 					return err
-				}
-				out["variable "+scope+name] = t
+				})
 			}
 			if e.Children {
 				r.SkipChildren()
@@ -204,7 +217,7 @@ func static(loc []byte) bool {
 
 // describe lists a type's size and its members' names, offsets and types.
 // A member's own struct type is named, not expanded: it has its own entry.
-func describe(d *dwarf.Data, e *dwarf.Entry) (string, error) {
+func describe(d *data, e *dwarf.Entry) (string, error) {
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "size %v", e.Val(dwarf.AttrByteSize))
 	if !e.Children {
@@ -234,10 +247,29 @@ func describe(d *dwarf.Data, e *dwarf.Entry) (string, error) {
 	}
 }
 
-func typeName(d *dwarf.Data, e *dwarf.Entry, depth int) (string, error) {
+// unnamed returns the struct, class or union that a typedef gives its only
+// name, or nil.
+func unnamed(d *data, e *dwarf.Entry) (*dwarf.Entry, error) {
+	off, ok := e.Val(dwarf.AttrType).(dwarf.Offset)
+	if !ok {
+		return nil, nil
+	}
+	r := d.Reader()
+	r.Seek(off)
+	t, err := r.Next()
+	if err != nil || t == nil || t.Val(dwarf.AttrName) != nil || t.Tag != dwarf.TagStructType && t.Tag != dwarf.TagClassType && t.Tag != dwarf.TagUnionType {
+		return nil, err
+	}
+	return t, nil
+}
+
+func typeName(d *data, e *dwarf.Entry, depth int) (string, error) {
 	off, ok := e.Val(dwarf.AttrType).(dwarf.Offset)
 	if !ok {
 		return "void", nil
+	}
+	if n := d.named[off]; n != "" { // it has an entry of its own
+		return n, nil
 	}
 	r := d.Reader()
 	r.Seek(off)
@@ -245,8 +277,7 @@ func typeName(d *dwarf.Data, e *dwarf.Entry, depth int) (string, error) {
 	if err != nil || t == nil {
 		return "?", err
 	}
-	name, _ := t.Val(dwarf.AttrName).(string)
-	if name != "" && t.Tag != dwarf.TagTypedef {
+	if name, _ := t.Val(dwarf.AttrName).(string); name != "" && t.Tag != dwarf.TagTypedef {
 		return fmt.Sprintf("%s/%v", name, t.Val(dwarf.AttrByteSize)), nil
 	}
 	if depth > 16 {
