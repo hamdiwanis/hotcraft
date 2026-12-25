@@ -46,6 +46,34 @@ func TestOutcome(t *testing.T) {
 	}
 }
 
+// hcc attach answers before it is connected to the program, which runs.
+func TestStatusAttaching(t *testing.T) {
+	tmp, err := os.MkdirTemp("", "hcc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(tmp) })
+	t.Setenv("TMPDIR", tmp)
+	dir := filepath.Join(tmp, fmt.Sprintf("hotcraft-%d-x", os.Getpid()))
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r := &runner{pid: 4711, exe: "app", args: []string{"app"}, s: &session.Session{}}
+	if r.control, err = control.Listen(dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(r.control.Close)
+	go func() {
+		for c := range r.control.Calls() {
+			c.Answer(r.status(c.Request, r.facts()))
+		}
+	}()
+	_, states, err := sessions(0, 5*time.Second)
+	if err != nil || len(states) != 1 || states[0].PID != 4711 || states[0].State != "running" {
+		t.Errorf("%+v %v", states, err)
+	}
+}
+
 // An hcc that is stuck doesn't answer.
 func TestChooseBusy(t *testing.T) {
 	tmp, err := os.MkdirTemp("", "hcc")

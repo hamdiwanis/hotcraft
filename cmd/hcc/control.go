@@ -175,7 +175,11 @@ func (r *runner) status(q control.Request, st control.Status) (any, error) {
 	if p, err := filepath.Abs(st.Program); err == nil {
 		st.Program = p
 	}
-	if r.alive {
+	attaching := r.pid != 0 && !r.started
+	if attaching {
+		st.PID = r.pid
+	}
+	if r.alive || attaching {
 		if st.State = "running"; r.s.Stopped() {
 			st.State = "stopped"
 		}
