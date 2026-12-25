@@ -363,38 +363,55 @@ func TestLoopClosure(t *testing.T) {
 	}
 }
 
-// Breakpoints in a loop that moved, and after a restart without a build. The
-// lambda in the loop gets another number.
+// Breakpoints in a loop that moved, in a lambda that got another number, and
+// after a restart without a build.
 func TestDebuggerJoined(t *testing.T) {
 	eachDebugger(t, func(t *testing.T, name string) {
 		a := startBuild(t, "files")
 		first := a.next()
-		stops := func(was state) *debugger {
+		stops := func(text, print string) (*debugger, int) {
 			t.Helper()
 			d := a.debug(name)
-			at := a.line("main.cpp", "int calls = step(1);")
+			at := a.line("main.cpp", text)
 			d.breakAt("main.cpp", at)
-			d.want(d.do("continue"), fmt.Sprintf("main.cpp:%d", at))
-			d.want(d.do("bt"), "main")
-			if n := d.print("counter"); n < was.num("counter") {
-				t.Errorf("counter is %d after %v", n, was)
+			line := fmt.Sprintf("main.cpp:%d", at)
+			said := d.do("continue")
+			if !strings.Contains(said, line) {
+				said = d.do("continue") // lldb stops at the next line of main first
 			}
+			d.want(said, line)
+			d.want(d.do("bt"), "main")
+			n := d.print(print)
 			d.deleteAll()
-			return d
+			return d, n
 		}
 
 		const one = "\t\tcounter += [](int n) { return n; }(1);\n"
 		a.patched(a.edit("main.cpp", "\t\tcounter += 1;\n", "\t\tfflush(stderr);\n"+one), "main")
-		a.patched(a.edit("main.cpp", one, "\t\ttotal += [](int n) { return n * 1000; }(tick > 0);\n"+one), "main")
-		d := stops(first)
+		a.patched(a.edit("main.cpp", one, "\t\ttotal += [](int more) {\n\t\t\treturn more * 1000;\n\t\t}(tick > 0);\n"+one), "main")
+		d, n := stops("int calls = step(1);", "counter")
+		if n < first.num("counter") {
+			t.Errorf("counter is %d after %v", n, first)
+		}
+		d.run(func() { a.next() })
+		d.detach()
+		a.next()
+		d, n = stops("return more * 1000;", "more")
+		if n != 1 {
+			t.Errorf("more is %d", n)
+		}
 		d.run(func() {
-			a.patched(a.edit("main.cpp", "return n * 1000;", "return n * 2000;"), "*")
+			a.patched(a.edit("main.cpp", "return more * 1000;", "return more * 2000;"), "*")
 			a.next()
 		})
 		d.detach()
 
 		now := a.restartAlong(a.next())
-		stops(state{}).detach()
+		d, n = stops("return more * 2000;", "more")
+		if n != 1 {
+			t.Errorf("more is %d after the restart", n)
+		}
+		d.detach()
 		a.want(a.next(), "pid", now["pid"])
 	})
 }
