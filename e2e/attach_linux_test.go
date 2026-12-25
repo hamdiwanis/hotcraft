@@ -103,6 +103,10 @@ func TestAttach(t *testing.T) {
 	a.attach(cmd)
 	a.waitLog("watching")
 	before := a.next()
+	if said := a.edit("app.h", "int a, b;", "int a, b, c;"); !strings.Contains(said, "not patched") || !strings.Contains(said, "the layout of") {
+		t.Errorf("a new field in the first save: %s", said)
+	}
+	a.edit("app.h", "int a, b, c;", "int a, b;")
 	a.patched(a.edit("main.cpp", `return "v1"`, `return "v2"`, "total += x;", "total += 2 * x;"), "step(int)", "label()", "*")
 	st := a.next()
 	a.want(st, "label", "v2", "pid", strconv.Itoa(cmd.Process.Pid), "calls", st["tick"], "tls", st["tick"], "bad", "0")

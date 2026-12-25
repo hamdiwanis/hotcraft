@@ -535,6 +535,7 @@ func (s *Session) speedUpAll() {
 // Attach takes over the program that was read, which is running already. When
 // the session is closed, it goes on with the code it has then.
 func (s *Session) Attach(t *attach.Target) error {
+	s.unpatch()
 	lib, err := agent.Library()
 	if err != nil {
 		return err
