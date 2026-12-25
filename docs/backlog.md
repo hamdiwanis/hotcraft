@@ -11,6 +11,8 @@ without changing your program.**
 Sizes compare with work that is already done. **S** is like the check for
 optimised builds, **M** like automatic restart, **L** is several of those.
 
+"State" says how far each item is, and what is missing.
+
 ## Where hotcraft stands
 
 Compared with Live++'s [documentation](https://liveplusplus.tech/docs/documentation.html),
@@ -40,43 +42,43 @@ version 2.11.5, on 25 December 2026.
 
 After this, hotcraft is an honest alternative for debug builds.
 
-| # | Feature | Why | Done when | Size |
-|---|---|---|---|---|
-| 1 | **Loops in `main`** | Small programs, raylib's first example among them, have their loop there. A newcomer edits it and nothing happens. | With `-build`, the program restarts by itself when the changed function never returns. | S |
-| 2 | **Fast start** | Every file is compiled once at the start: 5 to 7 s for btop on a Mac, 52 s in CI. | Watching starts within a second or two, from the object files of your own build. | M |
-| 3 | **No `compile_commands.json` needed** | Projects with a plain Makefile, such as Redis, don't have one. | hotcraft records the commands while `-build` runs. | M |
-| 4 | **Six real programs** | It decides whether hotcraft can be trusted. | 20 ordinary edits each on Doom, Redis, OpenTTD, Dear ImGui, tmux and SQLite, on both systems: never a wrong "patched", and at least 80% of function edits go live. | M |
-| 5 | **A window on Linux** | No program with a window has run there yet. | The demo game takes its three edits on Linux. | S |
-| 6 | **Shared libraries** | Engines and larger programs are split into them. | An edit in a `.so` or `.dylib` goes live, also if it was loaded later. | L |
-| 7 | **Debugger** | Nobody gives up breakpoints. | gdb and lldb stop, step and show variables in patched code. | L |
-| 8 | **Release** | C and C++ developers may not have Go. | Ready-made downloads, a Homebrew package and install steps in the README. The repository is public. | S |
+| # | Feature | Why | Done when | Size | State |
+|---|---|---|---|---|---|
+| 1 | **Loops in `main`** | Small programs, raylib's first example among them, have their loop there. A newcomer edits it and nothing happens. | With `-build`, the program restarts by itself when the changed function never returns. | S | to do |
+| 2 | **Fast start** | Every file is compiled once at the start: 5 to 7 s for btop on a Mac, 52 s in CI. | Watching starts within a second or two, from the object files of your own build. | M | to do |
+| 3 | **No `compile_commands.json` needed** | Projects with a plain Makefile, such as Redis, don't have one. | hotcraft records the commands while `-build` runs. | M | to do |
+| 4 | **Six real programs** | It decides whether hotcraft can be trusted. | 20 ordinary edits each on Doom, Redis, OpenTTD, Dear ImGui, tmux and SQLite, on both systems: never a wrong "patched", and at least 80% of function edits go live. | M | to do |
+| 5 | **A window on Linux** | No program with a window has run there yet. | The demo game takes its three edits on Linux. | S | to do |
+| 6 | **Shared libraries** | Engines and larger programs are split into them. | An edit in a `.so` or `.dylib` goes live, also if it was loaded later. | L | to do |
+| 7 | **Debugger** | Nobody gives up breakpoints. | gdb and lldb stop, step and show variables in patched code. | L | to do |
+| 8 | **Release** | C and C++ developers may not have Go. | Ready-made downloads, a Homebrew package and install steps in the README. The repository is public. | S | to do |
 
 ## Step 2: what Live++ is known for
 
-| # | Feature | Live++ calls it | Done when | Size |
-|---|---|---|---|---|
-| 9 | **Crash, fix, continue** | Hot-Fix | The crashed program waits. You save the fix, and it goes on by running the function again or leaving it. | L, a small experiment first |
-| 10 | **Fast restart** | Hot-Restart | A restart takes the patches along and skips the build. A key restarts on demand. | M |
-| 11 | **Fewer refusals** | – | New globals with a constructor, new thread-locals, safe lambda changes and new source files go live. | L, one at a time |
-| 12 | **Hooks and a safe moment** | Hooks, synchronized agent | A small optional header: run code before and after a patch, and patch only between two frames. | M |
-| 13 | **Changed structs** | Structural changes | With hooks from 12, a program can carry its objects over to a new layout. | M |
-| 14 | **Optimised builds** | – | The nine test edits work at `-O2`, or are refused. Never silently without effect. | L |
-| 15 | **Turn off optimisation for one file** | Hot-Deoptimize | One command makes a file easy to debug in the running program, and another puts it back. | M, after 14 |
-| 16 | **Several processes** | Multi-process editing | One save patches client and server together. | M |
-| 17 | **VS Code** | Visual Studio and Rider support | Errors show in the editor, with buttons for restart and "what is patched". | M |
-| 18 | **Linux on ARM** | – | The test suite passes on Linux arm64. | M |
+| # | Feature | Live++ calls it | Done when | Size | State |
+|---|---|---|---|---|---|
+| 9 | **Crash, fix, continue** | Hot-Fix | The crashed program waits. You save the fix, and it goes on by running the function again or leaving it. | L, a small experiment first | to do |
+| 10 | **Fast restart** | Hot-Restart | A restart takes the patches along and skips the build. A key restarts on demand. | M | to do |
+| 11 | **Fewer refusals** | – | New globals with a constructor, new thread-locals, safe lambda changes and new source files go live. | L, one at a time | to do |
+| 12 | **Hooks and a safe moment** | Hooks, synchronized agent | A small optional header: run code before and after a patch, and patch only between two frames. | M | to do |
+| 13 | **Changed structs** | Structural changes | With hooks from 12, a program can carry its objects over to a new layout. | M | to do |
+| 14 | **Optimised builds** | – | The nine test edits work at `-O2`, or are refused. Never silently without effect. | L | to do |
+| 15 | **Turn off optimisation for one file** | Hot-Deoptimize | One command makes a file easy to debug in the running program, and another puts it back. | M, after 14 | to do |
+| 16 | **Several processes** | Multi-process editing | One save patches client and server together. | M | to do |
+| 17 | **VS Code** | Visual Studio and Rider support | Errors show in the editor, with buttons for restart and "what is patched". | M | to do |
+| 18 | **Linux on ARM** | – | The test suite passes on Linux arm64. | M | to do |
 
 ## Step 3: what Live++ doesn't have
 
-- **Change a loop while it runs,** without a restart. Live++ says its way of
+- *To do.* **Change a loop while it runs,** without a restart. Live++ says its way of
   patching can't do this.
-- **`hcc attach PID`** for programs that are already running. Live++ needs its
+- *To do.* **`hcc attach PID`** for programs that are already running. Live++ needs its
   agent in the program, so this isn't needed to match it.
-- **"What ran?"** Press a button in your program, see which of your functions
+- *To do.* **"What ran?"** Press a button in your program, see which of your functions
   ran, and edit one.
-- **Start before the build ends:** run one test as soon as the files it needs are
+- *To do.* **Start before the build ends:** run one test as soon as the files it needs are
   compiled.
-- **`hcc try doom`:** one command fetches, builds and starts a famous program,
+- *To do.* **`hcc try doom`:** one command fetches, builds and starts a famous program,
   ready to edit.
 
 ## Not planned
