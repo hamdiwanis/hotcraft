@@ -259,6 +259,49 @@ it deletes the object files of such sources and builds again.
 This also fixed a mistake in plain patching: when two files were saved together
 and one didn't compile, the other's change was lost until it was saved again.
 
+## New source files
+
+A file that is added while the program runs goes live when something calls it.
+From then on it is like the others: its saves are patched, its headers watched,
+and its variables keep their values.
+
+- **With `compile_commands.json` up to date:** hotcraft reads the file again when
+  it changes, and takes over new files, removed ones and changed options. New
+  options that only change what the code says (`-D`, `-I`, warnings) are patched
+  like an edit. All others, such as `-O2` or `-std=`, need a restart.
+- **Without:** if a save uses a function that nothing has, hotcraft looks for it
+  in files next to the known ones that are new, or were saved, since the program
+  was built. It does the same if it recorded the commands of the build, and in a
+  program that `hcc attach` took over. It compiles them with the options of the nearest source in the same
+  language, and says which. Exactly one file has to define the function. A file
+  that also defines something the program has, such as a test with its own
+  `main`, doesn't count. A file that the build has, but the program was built
+  without, is taken in the same way.
+- **In any order:** if the caller is saved first, it is patched as soon as the
+  new header and source are there. Other files can be patched meanwhile.
+- **Functions that move** to another file, also with `git mv`, keep their address,
+  their static variables and their lambdas, and may change in the same save. So
+  does a function or variable that isn't `static` anymore, or is now. A global
+  with a constructor isn't set up again. gcc has one function that sets up all of
+  a file's globals, so there only the whole file can move, not some of these.
+- **A copy in a second file** is refused until the first one is gone. Then it
+  takes effect without another save.
+- **A struct that no file uses anymore** is remembered, because the program may
+  still have objects of it. If it comes back with another layout, that is
+  refused.
+- **Globals with a constructor, thread-locals and lambdas** in a new file work as
+  in the others, with the same limits (see below). With gcc, such a global is
+  also refused if the file includes an `inline` one that the program has.
+- A new file is refused if it sees a struct in another way than the program does,
+  or has a function that the program uses from a library. A function that replaces
+  a weak one of the program is patched in.
+- A file or function that nothing uses yet isn't loaded, and hotcraft says so
+  instead of "patched".
+
+A new file's functions are only loaded when they are needed. So a file that
+nothing calls, and that only registers itself at startup, does nothing until a
+restart.
+
 ## The game
 
 [examples/game](../examples/game) is a platformer in C++ and SDL3, and the first
@@ -745,8 +788,10 @@ where threads have them. On Linux, libstdc++ has one for `std::call_once`, which
   as a string.
 - A restart loses the program's state, and processes that it started are left
   alone: one that holds a port may keep the new program from using it.
-- Only sources and headers are watched. After a change to `CMakeLists.txt`,
-  save a source too.
+- Only sources, headers and `compile_commands.json` are watched. After a change
+  to `CMakeLists.txt`, save a source too.
+- New files are only found next to the known ones, and in new folders there. For
+  others, `compile_commands.json` has to list them.
 - Patched memory is never freed (16 MiB for code).
 - Intel Macs aren't supported yet. Linux arm64 has only run in emulation.
 - **Linux arm64:** a call such as `epoll_wait` may rarely return `EINTR` after

@@ -112,6 +112,7 @@ func TestOdd(t *testing.T) {
 		{name: "constant labels", a: with("K", "const", "MORE", "n = !n;").Replace(interp), file: "a.c", text: with("K", "const", "MORE", "n = ~n;").Replace(interp), patched: []string{"f"}},
 		{name: "labels put into memory by code", a: "int f(int n) { static void *to; if (!to) to = n ? &&a : &&b; goto *to; a: return n; b: return 1; }", file: "a.c", text: "int f(int n) { static void *to; if (!to) to = n ? &&a : &&b; goto *to; a: return n; b: return 2; }", refused: "labels"},
 		{name: "one more static in front", a: strings.Replace(warned, "MORE", "", 1), file: "a.c", text: strings.Replace(warned, "MORE", "{ static int n; n += 3; }", 1), refused: "several static variables"},
+		{name: "a second static in front", a: "int f(void) { static int n = 1; return ++n; }\n", file: "a.c", text: "int f(void) { { static int n = 1; n += 2; } static int n = 1; return ++n; }\n", refused: "several static variables"},
 		{name: "another static in front", a: strings.Replace(warned, "MORE", "", 1), file: "a.c", text: strings.Replace(warned, "MORE", "{ static int m; m += 3; }", 1), patched: []string{"f"}},
 		{name: "static of an inline function", a: strings.Replace(both, "MORE", "", 1), file: "a.c", text: strings.Replace(both, "MORE", "static int m, k; m += ++k;", 1), patched: []string{"f"}},
 

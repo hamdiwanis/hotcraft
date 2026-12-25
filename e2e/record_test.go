@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -60,7 +61,8 @@ func (a *app) silent() {
 
 func (a *app) write(name, text string) {
 	a.t.Helper()
-	if err := os.WriteFile(filepath.Join(a.dir, name), []byte(text), 0o644); err != nil {
+	path := filepath.Join(a.dir, name)
+	if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, []byte(text), 0o644)); err != nil {
 		a.t.Fatal(err)
 	}
 }
@@ -91,9 +93,13 @@ func TestMakefile(t *testing.T) {
 			a.patched(a.edit("lib/util.c", "+ 2000", "+ 3000"), "part_count")
 			a.want(a.next(), "area", "54", "pid", second["pid"])
 
-			// A new file.
+			// A new file, without a command and with one.
 			a.write("extra.cpp", "#include <cstdlib>\nstatic int seven = std::getenv(\"NONE\") ? 0 : 7;\nint more() { return seven; }\n")
-			third := a.restarted(second, "main.cpp", "static int extra() { return 0; }", "int more();\nstatic int extra() { return more(); }")
+			said := a.edit("main.cpp", "static int extra() { return 0; }", "int more();\nstatic int extra() { return more(); }")
+			a.patched(said, "extra()", "*")
+			contains(t, said, "extra.cpp is new in the program, compiled like ", "Make sure that the next build has it too")
+			a.want(a.next(), "extra", "7", "pid", second["pid"])
+			third := a.restarted(second, "shape.h", "int side;", "int side, more;")
 			a.want(third, "extra", "7", "label", "v2")
 			a.patched(a.edit("extra.cpp", "int more() { return seven;", "static int eight = std::getenv(\"NONE\") ? 0 : 8;\nint more() { return eight;"), "more()")
 			a.want(a.next(), "extra", "8", "pid", third["pid"])

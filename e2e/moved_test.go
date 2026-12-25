@@ -1,0 +1,173 @@
+package e2e
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+const callsBump = "extern \"C\" long bump(long n);\nint extra() { return (int)bump(41); }"
+
+// both saves two files at once.
+func (a *app) both(files map[string]string) string {
+	a.t.Helper()
+	return a.hears(func() {
+		for name, text := range files {
+			if err := os.WriteFile(filepath.Join(a.dir, name+".new"), []byte(text), 0o644); err != nil {
+				a.t.Fatal(err)
+			}
+		}
+		for name := range files {
+			if err := os.Rename(filepath.Join(a.dir, name+".new"), filepath.Join(a.dir, name)); err != nil {
+				a.t.Fatal(err)
+			}
+		}
+	})
+}
+
+func (a *app) read(name string, pairs ...string) string {
+	a.t.Helper()
+	b, err := os.ReadFile(filepath.Join(a.dir, name))
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	for i := 0; i < len(pairs); i += 2 {
+		if strings.Count(string(b), pairs[i]) != 1 {
+			a.t.Fatalf("%q isn't in %s once", pairs[i], name)
+		}
+	}
+	return strings.NewReplacer(pairs...).Replace(string(b))
+}
+
+// A static function that another file calls now, in each order of the saves.
+func TestNotStaticFunction(t *testing.T) {
+	t.Parallel()
+	for _, order := range []string{"caller first", "function first", "together"} {
+		t.Run(order, func(t *testing.T) {
+			t.Parallel()
+			a := startProgram(t, "files")
+			main, util := a.read("main.cpp", oldExtra, callsBump), a.read("util.c", "static long bump", "long bump")
+			switch order {
+			case "caller first":
+				contains(t, a.both(map[string]string{"main.cpp": main}), "not patched", "the program has no bump")
+				a.want(a.next(), "extra", "0")
+				a.patched(a.both(map[string]string{"util.c": util}), "extra()", "*")
+			case "function first":
+				a.both(map[string]string{"util.c": util})
+				a.patched(a.both(map[string]string{"main.cpp": main}), "extra()", "*")
+			default:
+				a.patched(a.both(map[string]string{"main.cpp": main, "util.c": util}), "extra()", "*")
+			}
+			a.want(a.next(), "extra", "42")
+			a.patched(a.edit("util.c", "return n + 1;", "return n + 1 + (n == 41 ? calls * 1000 : 0);"), "bump")
+			if st := a.next(); st.num("extra")/1000 < st.num("tick") {
+				t.Errorf("calls began again: %v", st)
+			}
+		})
+	}
+}
+
+const (
+	step     = "int step(int x) {\n\tstatic int calls = 0;\n\tcalls++;\n\ttls_calls++;\n\ttotal += x;\n\treturn calls;\n}\n"
+	stepElse = "int step(int x) {\n\tstatic int calls = 0;\n\tcalls++;\n\ttls_calls++;\n\ttotal += x;\n\treturn calls + 1000000;\n}\n"
+)
+
+func (a *app) stepped() {
+	a.t.Helper()
+	st := a.next()
+	if st.num("calls") != 1000000+st.num("tick") || st.num("total") != 1000+st.num("tick") || st.num("tls") != st.num("tick") {
+		a.t.Errorf("not the new code, or a variable lost its value: %v", st)
+	}
+}
+
+// A function goes to another file of the program and changes in the same save.
+func TestMovedAndChanged(t *testing.T) {
+	t.Parallel()
+	a := startProgram(t, "files")
+	said := a.both(map[string]string{"main.cpp": a.read("main.cpp", step, ""), "other.cpp": a.read("other.cpp") + stepElse})
+	a.patched(said, "step(int)", "*")
+	contains(t, said, "other.cpp has functions that were in main.cpp")
+	a.stepped()
+	a.patched(a.edit("other.cpp", "calls + 1000000", "calls + 2000000"), "step(int)")
+}
+
+// A changed copy in another file does nothing until the first one is gone.
+func TestCopiedThenCut(t *testing.T) {
+	t.Parallel()
+	a := startProgram(t, "files")
+	contains(t, a.both(map[string]string{"other.cpp": a.read("other.cpp") + stepElse}), "not patched", "step(int) is in main.cpp and in other.cpp, and only one of them can be part of the program")
+	st := a.next()
+	a.want(st, "calls", st["tick"])
+	a.patched(a.both(map[string]string{"main.cpp": a.read("main.cpp", step, "")}), "step(int)", "*")
+	a.stepped()
+}
+
+// The program's objects of a type are still there when no file has it anymore.
+func TestTypeThatCameBack(t *testing.T) {
+	t.Parallel()
+	const shape, wider = "struct Shape {\n\tint side;\n};\n", "struct Shape {\n\tint more, side;\n};\n"
+	const own = "static Shape own;\nint extra() { return own.side + 1; }"
+	for _, back := range []struct {
+		name, header, main string
+		refused            bool
+	}{
+		{"in the header", wider, own, true},
+		{"in another file", "", wider + own, true},
+		{"as it was", "", shape + own, false},
+	} {
+		t.Run(back.name, func(t *testing.T) {
+			t.Parallel()
+			a := startProgram(t, "files")
+			a.patched(a.both(map[string]string{
+				"app.h":     a.read("app.h", shape, ""),
+				"other.cpp": a.read("other.cpp", "static Shape shape = {7};\n", "", "scale(shape.side)", "scale(8)"),
+			}), "other_scaled()", "*")
+			a.want(a.next(), "scaled", "8")
+			if back.header != "" { // nothing uses it yet
+				contains(t, a.both(map[string]string{"app.h": a.read("app.h", "#pragma once\n", "#pragma once\n"+back.header)}), "no function changed")
+			}
+			said := a.both(map[string]string{"main.cpp": a.read("main.cpp", oldExtra, back.main)})
+			if back.refused {
+				contains(t, said, "not patched", "the layout of Shape changed")
+				a.want(a.next(), "extra", "0")
+				return
+			}
+			a.patched(said, "extra()", "*")
+			a.want(a.next(), "extra", "1")
+		})
+	}
+}
+
+// The closures of a function that goes to a new file.
+func TestMovedClosures(t *testing.T) {
+	t.Parallel()
+	for _, order := range []string{"together", "the old file first"} {
+		t.Run(order, func(t *testing.T) {
+			t.Parallel()
+			c := startClosures(t)
+			const head, decl = "#include \"fn.h\"\nextern int calls;\n", "Fn *more(Fn *to, int a);\n"
+			start := c.app.read("main.cpp")
+			i := strings.Index(start, "Fn *more(")
+			more := start[i : i+strings.Index(start[i:], "}\n\n")+2]
+			save := func(when, main, new string) {
+				t.Helper()
+				c.version++
+				main = strings.Replace(main, "version() { return 0; }", fmt.Sprintf("version() { return %d; }", c.version), 1)
+				contains(t, c.both(map[string]string{"main.cpp": main, "new.cpp": new}), "✓ patched")
+				c.live()
+				c.check(when)
+			}
+			pid, there := c.next()["pid"], strings.Replace(start, more, decl, 1)
+			if order != "together" {
+				c.both(map[string]string{"main.cpp": there})
+			}
+			save("moved", there, head+more)
+			front := strings.Replace(more, "\t*to++", "\t*to++ = [a](int x) { return x * 5 - a + 7013; };\n\t*to++", 1)
+			save("one in front", there, head+front)
+			save("a change", there, head+strings.Replace(front, "x - a + 7011", "x - a * 3 + 7111", 1))
+			c.want(c.next(), "pid", pid)
+		})
+	}
+}

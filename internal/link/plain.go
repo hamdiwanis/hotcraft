@@ -38,6 +38,7 @@ func Deoptimize(parts []Part) ([]*Patch, error) {
 			show = append(show, l.deoptimize(c))
 		}
 	}
+	follow(ls)
 	out, err := finish(ls)
 	for _, f := range show {
 		f()

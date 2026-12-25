@@ -214,6 +214,10 @@ func plain(name string) string {
 
 var nameless = regexp.MustCompile(`[(<](lambda|unnamed|anonymous (struct|class|union|enum))`)
 
+// Nameless reports whether a type is in a lambda, or made with a type that has
+// no name. Others can have the same name.
+func Nameless(name string) bool { return nameless.MatchString(name) || mangled.MatchString(name) }
+
 // add adds a layout. Templates used with several unnamed types can have the
 // same name; then each layout is on a line of its own. Lambdas' captures are
 // compared apart, so there it's enough to know which layouts there are.
@@ -267,7 +271,7 @@ func same(old, new string) bool {
 func Changed(old, new Types) []string {
 	var out []string
 	for n, l := range new {
-		if o, ok := old[n]; ok && !same(o, l) && !strings.HasPrefix(n, "object ") && (!strings.HasPrefix(n, "enum ") || renumbered(o, l)) {
+		if o, ok := old[n]; ok && !same(o, l) && !agree(o, l) && !strings.HasPrefix(n, "object ") && (!strings.HasPrefix(n, "enum ") || renumbered(o, l)) {
 			out = append(out, n)
 		}
 	}
@@ -293,6 +297,18 @@ func After(old, new Types) Types {
 		}
 	}
 	return out
+}
+
+var size = regexp.MustCompile(`/(\d+|<nil>)`)
+
+// agree reports whether two descriptions differ only in sizes that one of them
+// doesn't have: a file may know no more of a type than its name.
+func agree(a, b string) bool {
+	if size.ReplaceAllString(a, "") != size.ReplaceAllString(b, "") {
+		return false
+	}
+	as, bs := size.FindAllString(a, -1), size.FindAllString(b, -1)
+	return slices.EqualFunc(as, bs, func(a, b string) bool { return a == b || a == "/<nil>" || b == "/<nil>" })
 }
 
 func walk(d *data, r *dwarf.Reader, scope string, out Types, calls *operators) error {

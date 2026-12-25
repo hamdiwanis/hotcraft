@@ -110,7 +110,15 @@ func (s *Session) Optimize(name string) (*Result, error) {
 // as is the same file, compiled by another command. The one that makes
 // precompiled headers may be busy with the unit itself.
 func (u *unit) as(e compdb.Entry, optimised *compdb.Entry) *unit {
-	return &unit{Entry: e, key: keyOf(e), optimised: optimised, deps: u.deps, with: u.with, objects: u.objects, used: u.used, lost: u.lost, edited: u.edited}
+	return &unit{Entry: e, key: keyOf(e), optimised: optimised, deps: u.deps, with: u.with, objects: u.objects, used: u.used, lost: u.lost, edited: u.edited, lib: u.lib, like: u.like, news: u.news, waiting: u.waiting}
+}
+
+// usual is the command that the project builds it with.
+func (u *unit) usual() *compdb.Entry {
+	if u.optimised != nil {
+		return u.optimised
+	}
+	return &u.Entry
 }
 
 func (s *Session) exchange(u, v *unit) {
@@ -186,7 +194,7 @@ func (s *Session) switchTo(to map[*unit]*unit, relies map[*unit]func(string) boo
 			return readable(err)
 		}
 		res.Link = time.Since(t0)
-		if err := s.change(mods, patches, res, carry{}, true); err != nil {
+		if err := s.change(mods, patches, res, carry{}, true, func() {}); err != nil {
 			return err
 		}
 		for _, p := range patches {

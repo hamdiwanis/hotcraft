@@ -44,8 +44,10 @@ func linked(f *obj.File) *Program {
 	const code, data = 0x10000000, 0x18000000
 	p := &Program{Globals: map[string]*Known{}, Locals: map[string]map[string]*Known{}, Objects: map[string]*obj.File{}, Partial: map[string]bool{},
 		Lookup: func(string) (uint64, error) { return code - 0x1000, nil },
-		Module: Module{Thread: func(name string) (uint64, uint64, error) { return 0, 0, fmt.Errorf("the program has no thread-local variable %s", name) }},
-		Page:   4096, Code: code, CodeEnd: data, DataAt: data, DataEnd: data + 0x1000000, JumpSize: 5}
+		Module: Module{Thread: func(name string) (uint64, uint64, error) {
+			return 0, 0, fmt.Errorf("the program has no thread-local variable %s", name)
+		}},
+		Page: 4096, Code: code, CodeEnd: data, DataAt: data, DataEnd: data + 0x1000000, JumpSize: 5}
 	if runtime.GOARCH == "arm64" {
 		p.JumpSize = 4
 	}

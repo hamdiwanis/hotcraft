@@ -74,6 +74,8 @@ func hooksIn(f *obj.File, kind string) (out []string) {
 	return out
 }
 
+func hooksOf(f *obj.File) []string { return append(hooksIn(f, before), hooksIn(f, after)...) }
+
 // hook is one of the program or of a library, which can have the same names.
 type hook struct {
 	name string
@@ -85,7 +87,7 @@ func (s *Session) live() (map[hook]uint64, error) {
 	out := map[hook]uint64{}
 	for _, p := range s.parts() {
 		f := p.in.prog.Objects[p.unit.Source]
-		for _, n := range append(hooksIn(f, before), hooksIn(f, after)...) {
+		for _, n := range hooksOf(f) {
 			k := p.in.prog.Globals[n]
 			if k == nil {
 				return nil, &link.Restart{Reasons: []string{"the linker left the hook " + hookName(n) + " out of " + p.in.name()}}

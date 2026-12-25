@@ -393,6 +393,11 @@ func crash(sig syscall.Signal) bool {
 
 // look handles a save, if there was one.
 func (r *runner) look() error {
+	if r.alive {
+		for _, f := range r.s.Arrived() {
+			r.seen[f] = ""
+		}
+	}
 	now := stamps(r.s.Files())
 	changed := diff(r.seen, now)
 	held := false
@@ -443,6 +448,9 @@ func (r *runner) look() error {
 		say("·", "%v", err)
 		return nil
 	}
+	if errors.Is(err, session.ErrNothing) {
+		return nil
+	}
 	if r.gone(err) {
 		if errors.As(err, new(*session.HookEnded)) || errors.As(err, new(*session.SetUpEnded)) {
 			say("✗", "%v", err)
@@ -478,7 +486,7 @@ func (r *runner) look() error {
 func (r *runner) elsewhere() {
 	now := stamps(r.s.Others())
 	changed := diff(r.other[0], now)
-	if r.other[0] == nil || len(changed) == 0 {
+	if r.other[0] == nil || len(changed) == 0 || r.s.Lacks() {
 		r.other[0] = now
 	} else if len(diff(r.other[1], now)) == 0 && !emptied(changed, now) {
 		say("·", "%s: not part of this program", files(slices.Sorted(maps.Keys(changed)), 0, false))
@@ -600,6 +608,7 @@ func (r *runner) addNew() {
 func (r *runner) rebuild(saved time.Time) error {
 	r.building = true
 	defer func() { r.building = false }()
+	defer r.s.Built()
 	still := func() string {
 		if r.alive {
 			return "the program goes on with its old code"

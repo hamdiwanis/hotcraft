@@ -48,14 +48,20 @@ func Link(parts []Part) ([]*Patch, error) {
 		l.lostHalf(l.changes)
 		l.carry = l.move()
 	}
+	for _, l := range ls {
+		l.compareAll()
+	}
+	follow(ls)
 	changed := map[*Known]bool{}
 	for _, l := range ls {
-		l.compare()
 		for _, c := range l.funcs {
 			changed[c.k] = true
 		}
 	}
 	for _, l := range ls {
+		if len(l.order)+len(l.reasons) > 0 {
+			l.check(l.changes, l.funcs)
+		}
 		l.checkInits(changed)
 	}
 	return finish(ls)
@@ -64,17 +70,12 @@ func Link(parts []Part) ([]*Patch, error) {
 func linkers(parts []Part) []*linker {
 	var ls []*linker
 	for i, p := range parts {
-		l := &linker{Program: p.Program, index: i, changes: p.Changes, objects: map[string]*obj.File{}, patch: &Patch{},
+		l := &linker{Program: p.Program, index: i, changes: p.Changes, given: map[string]map[string]*Known{}, found: map[string]found{}, edited: map[*Known]bool{}, spent: map[*obj.File]map[*obj.Atom]bool{}, patch: &Patch{},
 			placed: map[*obj.Atom]*place{}, slots: map[uint64]uint64{}, stubs: map[uint64]uint64{}, uses: map[string][]uint64{}, externs: map[string]uint64{}, pairs: map[[2]uint64]uint64{}, bound: map[*Known]uint64{},
 			several: map[string]*place{}, apart: map[*obj.File]*obj.File{}, once: map[*obj.Atom]bool{}, blocks: p.blocks, finds: map[uint64]bool{},
 			moved: map[*Known]string{}, leave: map[uint64][][2]uint64{}}
-		for s, f := range p.Objects {
-			l.objects[s] = f
-		}
 		l.refuseUnsure()
-		for _, c := range l.changes {
-			l.objects[c.Source] = c.New
-		}
+		l.arrange()
 		ls = append(ls, l)
 	}
 	for _, l := range ls {
@@ -83,14 +84,17 @@ func linkers(parts []Part) []*linker {
 	return ls
 }
 
-// finish makes patches that replace functions, unless there is a reason not to.
-func finish(ls []*linker) ([]*Patch, error) {
-	// Load what the changed functions need and the program doesn't have.
+// follow loads what the changed functions need and the program doesn't have.
+func follow(ls []*linker) {
 	for slices.ContainsFunc(ls, func(l *linker) bool { return l.seen < len(l.order) }) {
 		for _, l := range ls {
 			l.follow()
 		}
 	}
+}
+
+// finish makes patches that replace functions, unless there is a reason not to.
+func finish(ls []*linker) ([]*Patch, error) {
 	re := &Restart{}
 	for _, l := range ls {
 		l.refuseLost()
@@ -101,6 +105,9 @@ func finish(ls []*linker) ([]*Patch, error) {
 			}
 		}
 		re.Also = append(re.Also, l.also...)
+		if !l.Library {
+			re.Missing = l.missing
+		}
 	}
 	if len(re.Reasons) > 0 {
 		return nil, re
@@ -269,11 +276,22 @@ func pair(k obj.RelocKind) bool {
 
 func (l *linker) thread(pl *place, s *obj.Sym) (module, offset uint64, err error) {
 	name, k := s.Name, l.Globals[s.Name]
-	f, source, d := l.defined(name)
+	var f *obj.File
+	var source string
+	var d *obj.Sym
 	if s.Atom != nil {
 		o, t := l.origin(pl, s.Atom)
 		f, source, d = o.file, o.source, &obj.Sym{Atom: t}
 		name, k = t.Name(), l.find(source, t)
+	} else if k == nil {
+		in := l.source(name, true)
+		if in.err != nil {
+			return 0, 0, in.err
+		}
+		if source = in.file; source != "" {
+			f = l.file(source)
+			d = f.Defs[name]
+		}
 	}
 	switch {
 	case k == nil && d != nil:

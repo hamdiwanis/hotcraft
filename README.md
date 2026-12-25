@@ -25,6 +25,9 @@ what the program had in memory is gone. After a crash, your next save builds
 and starts it again. Without `-build`, hotcraft tells you when a restart is
 needed and leaves it to you.
 
+A new source file goes live as soon as something calls it, even if the build
+doesn't know it yet.
+
 From another terminal, `hcc status` shows what runs and which functions are
 patched, and `hcc restart` starts the program again: from a new build if you
 gave `-build`, otherwise as it was built, without the patches. Ctrl-\ in hcc's

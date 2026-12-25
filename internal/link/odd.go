@@ -104,14 +104,39 @@ func (l *linker) checkStatics(source string, old, new *obj.File) {
 // checkNew refuses a new function or variable if the program did without it,
 // or uses the one of a library.
 func (l *linker) checkNew(source string, old, new *obj.File) {
-	fresh := map[string]bool{}
-	for n, d := range new.Defs {
-		if d.Atom != nil && d.Global && !d.Weak && old.Defs[n] == nil && l.Globals[n] == nil {
-			fresh[n] = true
+	fresh := l.unknown(old, new)
+	weak, library := l.without(fresh, new)
+	for _, n := range weak {
+		l.reason("the program was linked without %s, which is in %s now", n, filepath.Base(source))
+	}
+	for _, n := range library {
+		l.reason("%s is in %s now, and the program uses the one of a library", n, filepath.Base(source))
+	}
+	for _, n := range fresh {
+		if new.Defs[n].Hidden || slices.ContainsFunc(l.peers, func(p *linker) bool { return p.defines(source, n) }) {
+			continue // or a part of both
+		}
+		if who := l.another(n, false); who != "" {
+			l.reason("%s is in %s now, and %s has one too, which the loader may take", n, filepath.Base(source), who)
 		}
 	}
-	if len(fresh) == 0 {
-		return
+}
+
+// unknown returns what is new in a file and in the program.
+func (l *linker) unknown(old, new *obj.File) (out []string) {
+	for _, n := range slices.Sorted(maps.Keys(new.Defs)) {
+		if strong(new, n) && old.Defs[n] == nil && l.Globals[n] == nil {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// without returns those of a file's names that the program uses already: it did
+// without them, or has them from a library.
+func (l *linker) without(names []string, new *obj.File) (weak, library []string) {
+	if len(names) == 0 {
+		return nil, nil
 	}
 	for _, p := range append([]*linker{l}, l.peers...) {
 		if p != l && !l.Lasting {
@@ -120,28 +145,27 @@ func (l *linker) checkNew(source string, old, new *obj.File) {
 		for _, src := range slices.Sorted(maps.Keys(p.Objects)) {
 			for _, a := range p.Objects[src].Atoms {
 				for _, r := range a.Relocs {
-					if r.Sym == nil || r.Sym.Atom != nil || !fresh[r.Sym.Name] || p.Globals[r.Sym.Name] != nil || a.Name() != "" && p.Program.find(src, a) == nil {
+					if r.Sym == nil || r.Sym.Atom != nil || !slices.Contains(names, r.Sym.Name) || p.Globals[r.Sym.Name] != nil || a.Name() != "" && p.Program.find(src, a) == nil {
 						continue
 					}
-					if p != l && new.Defs[r.Sym.Name].Hidden {
+					if p != l && new.Defs[r.Sym.Name].Hidden || slices.Contains(weak, r.Sym.Name) || slices.Contains(library, r.Sym.Name) {
 						continue
 					}
 					if r.Sym.Weak {
-						l.reason("the program was linked without %s, which is in %s now", r.Sym.Name, filepath.Base(source))
+						weak = append(weak, r.Sym.Name)
 					} else {
-						l.reason("%s is in %s now, and the program uses the one of a library", r.Sym.Name, filepath.Base(source))
+						library = append(library, r.Sym.Name)
 					}
 				}
 			}
 		}
 	}
-	for _, n := range slices.Sorted(maps.Keys(fresh)) {
-		if new.Defs[n].Hidden || slices.ContainsFunc(l.peers, func(p *linker) bool { return p.defines(source, n) }) {
-			continue // or a part of both
-		}
-		if who := l.another(n, false); who != "" {
-			l.reason("%s is in %s now, and %s has one too, which the loader may take", n, filepath.Base(source), who)
-		}
+	return weak, library
+}
+
+func (l *linker) checkStack() {
+	if !l.ExecStack {
+		l.reason("the address of a nested function is used, and the program can't run code on its stack")
 	}
 }
 
@@ -241,7 +265,13 @@ func (l *linker) checkPlace(k *Known, source string, a *obj.Atom) {
 		return // Mach-O doesn't say how large and how aligned they are
 	}
 	l.checkSize(source, a)
-	if d := l.Objects[source].Defs[a.Name()]; a.Kind != obj.TLS && d != nil && d.Atom != nil && d.Atom.Align < a.Align && k.Addr%a.Align != 0 {
+	align := uint64(1) // it was in another file
+	if defines(l.Objects[source], a.Name()) {
+		align = l.Objects[source].Defs[a.Name()].Atom.Align
+	} else if k.Size != 0 && k.Size < a.Size {
+		l.reason("the size of %s changed", a.Name())
+	}
+	if a.Kind != obj.TLS && align < a.Align && k.Addr%a.Align != 0 {
 		l.reason("%s has to be at a multiple of %d now", a.Name(), a.Align)
 	}
 }

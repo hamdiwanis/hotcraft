@@ -202,6 +202,9 @@ func (f *File) number(u *mangle.Unnamed) int {
 // Renumber gave.
 func (f *File) Current(name string) string { return f.Numbered(name, f.number) }
 
+// Mentions returns the IDs of the unnamed types in a symbol.
+func (f *File) Mentions(name string) []string { return f.symbol(name).ids }
+
 // Numbered returns a symbol with other numbers.
 func (f *File) Numbered(name string, to mangle.Numbers) string { return f.symbol(name).Rename(to) }
 

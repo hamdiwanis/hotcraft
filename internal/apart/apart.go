@@ -33,6 +33,7 @@ const box = `template <class T> struct hotcraft_plain { typedef T type; }; ` +
 func Mark(src, dir string, vars []Var, first int) (string, error) {
 	var edits []edit
 	lines := index(src, dir)
+	boxes := map[string]int{}
 	for _, v := range vars {
 		at := find(src, lines[place{filepath.Clean(v.File), v.Line}], v.Name)
 		if at < 0 {
@@ -61,8 +62,13 @@ func Mark(src, dir string, vars []Var, first int) (string, error) {
 		if end(src, value) < 0 {
 			return "", fmt.Errorf("%s is declared together with others", v.Name)
 		}
+		// The next save has to find the same code, whatever else is new then.
+		name := "hotcraft_box_" + v.Name
+		if boxes[v.Name]++; boxes[v.Name] > 1 {
+			name += fmt.Sprint("_", boxes[v.Name])
+		}
 		edits = append(edits, edit{at, at, func(n int) string {
-			return fmt.Sprintf("; static ::hotcraft_box<__typeof__(%s), &%s> hotcraft_box_%d%s", v.Name, v.Name, n, priority(n))
+			return fmt.Sprintf("; static ::hotcraft_box<__typeof__(%s), &%s> %s%s", v.Name, v.Name, name, priority(n))
 		}})
 	}
 	slices.SortFunc(edits, func(a, b edit) int { return a.from - b.from })

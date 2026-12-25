@@ -154,6 +154,20 @@ func TestAttachClosures(t *testing.T) {
 	c.save("one less, and a change", one, "", "x * a + 7002", "x * a * 3 + 7102")
 }
 
+func TestNewFileAttach(t *testing.T) {
+	t.Parallel()
+	a, cmd := alone(t, "files")
+	a.attach(cmd)
+	a.waitLog("watching")
+	a.write("new.h", newHeader)
+	a.write("new.cpp", newFile)
+	a.patched(a.edit("main.cpp", oldExtra, newExtra), "extra()", "*")
+	a.want(a.counts("extra", 2), "pid", strconv.Itoa(cmd.Process.Pid))
+	a.patched(a.edit("new.cpp", "add(x)", "add(x) + 1"), "from_new_file(int)")
+	a.detach()
+	a.counts("extra", 3)
+}
+
 // TestAttachBlocked attaches to a program whose threads wait in system calls,
 // take signals, and start and end all the time. It must not notice.
 func TestAttachBlocked(t *testing.T) {

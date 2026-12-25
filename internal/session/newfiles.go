@@ -1,0 +1,974 @@
+package session
+
+import (
+	"cmp"
+	"errors"
+	"fmt"
+	"maps"
+	"math"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/hamdiwanis/hotcraft/internal/compdb"
+	"github.com/hamdiwanis/hotcraft/internal/image"
+	"github.com/hamdiwanis/hotcraft/internal/layout"
+	"github.com/hamdiwanis/hotcraft/internal/link"
+	"github.com/hamdiwanis/hotcraft/internal/obj"
+	"github.com/hamdiwanis/hotcraft/internal/record"
+)
+
+// around is what a session knows about files that the program has nothing of.
+type around struct {
+	db     string
+	read   version                   // of db
+	listed map[string][]compdb.Entry // by source; what db said last
+	fresh  []compdb.Entry            // what it says now, for the next save
+
+	files   map[string]version // sources and headers next to the program's
+	folders map[string]bool    // whose files are in there
+	inside  map[string]bool    // folders in those, which aren't looked at
+	changed map[string]bool    // files that are new since the program was built, or changed
+	came    map[string]bool    // those that are new
+	arrived map[string]bool    // files since the last save; true if the build may have made them
+	built   []string           // those of the last build, for the next Arrived
+	looked  time.Time
+
+	units   map[string]*unit     // of sources that were tried
+	away    map[string]time.Time // sources of units that are missing, and since when
+	gone    []*unit              // that the build doesn't have anymore, but the program does
+	left    []*part              // that the program had once
+	added   []string             // sources that are new in db
+	dropped []string
+	options []string // why other compiler options need a restart
+	said    string   // why the last save wasn't patched
+}
+
+// NewFile is a source that the program had nothing of.
+type NewFile struct {
+	Source string
+	Like   string // the source whose command it was compiled with, or "" if it has its own
+}
+
+// ErrNothing means that new files changed nothing.
+var ErrNothing = errors.New("nothing to patch")
+
+// lookEvery is how often a session looks for new files.
+const lookEvery = 200 * time.Millisecond
+
+func bySource(entries []compdb.Entry) map[string][]compdb.Entry {
+	out := map[string][]compdb.Entry{}
+	for _, e := range entries {
+		out[e.Source] = append(out[e.Source], e)
+	}
+	return out
+}
+
+func same(e compdb.Entry, in []compdb.Entry) bool {
+	return slices.ContainsFunc(in, func(o compdb.Entry) bool { return e.Alike(o) })
+}
+
+func at(path string) version { return versions([]string{path})[path] }
+
+func missing(path string) bool {
+	_, err := os.Stat(path)
+	return errors.Is(err, os.ErrNotExist)
+}
+
+// vanished reports whether a unit's source is missing. Many editors delete a file
+// for a moment when they save it, so it isn't sure at once.
+func (s *Session) vanished(u *unit) (is, sure bool) {
+	if !missing(u.Source) {
+		delete(s.around.away, u.Source)
+		return false, false
+	}
+	since, ok := s.around.away[u.Source]
+	if !ok {
+		since = time.Now()
+		s.around.away[u.Source] = since
+	}
+	return true, time.Since(since) > lookEvery
+}
+
+// part reports whether the program or one of its libraries has something of a
+// unit, or may have.
+func (s *Session) part(u *unit) bool {
+	return slices.ContainsFunc(s.modules(), func(m *module) bool { return m.part(u) != nil })
+}
+
+// ownUnit returns the one of a source that the program itself is built from.
+func (s *Session) ownUnit(source string) *unit {
+	for _, u := range s.units {
+		if u.Source == source && !u.lib {
+			return u
+		}
+	}
+	return nil
+}
+
+// Lacks reports whether a new file could bring something that the program
+// lacks.
+func (s *Session) Lacks() bool {
+	return slices.ContainsFunc(s.units, func(u *unit) bool {
+		_, gone := s.vanished(u)
+		return u.pending || u.waiting || gone && s.exe.part(u) != nil
+	})
+}
+
+func objects(list []compdb.Entry) []string {
+	var out []string
+	for _, e := range list {
+		if o := e.Object(); o != "" {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
+// nearest returns the command that the program would be built with, of those
+// for one source: other programs may have it too. It goes by the object files,
+// and isn't sure if several are as near to those of the program.
+func nearest(list []compdb.Entry, objects []string) (best compdb.Entry, sure bool) {
+	best, sure = list[0], true
+	most := math.MinInt
+	for _, e := range list {
+		if n := near(e, objects); n > most {
+			best, most, sure = e, n, true
+		} else if n == most && !best.Alike(e) {
+			sure = false
+		}
+	}
+	return best, sure
+}
+
+func near(e compdb.Entry, objects []string) int {
+	most := math.MinInt + 1
+	for _, o := range objects {
+		if o == e.Object() {
+			return math.MaxInt
+		}
+		most = max(most, common(filepath.Dir(o), filepath.Dir(e.Object())))
+	}
+	return most
+}
+
+// choose returns the command of a source that the program has nothing of, and
+// whether a library is built from it instead of the program.
+func (s *Session) choose(list []compdb.Entry) (e compdb.Entry, lib, sure bool) {
+	var own, libs []string
+	for _, u := range s.units {
+		if o := u.Object(); o != "" && u.lib {
+			libs = append(libs, o)
+		} else if o != "" && s.part(u) {
+			own = append(own, o)
+		}
+	}
+	e, sure = nearest(list, own)
+	if o, ok := nearest(list, libs); near(o, libs) > near(e, own) {
+		return o, true, ok
+	}
+	return e, false, sure
+}
+
+// Arrived returns files that matter now although the program has nothing of
+// them: the list of commands if it says something else than before, and new
+// sources and headers while the program lacks something. Files lists them until
+// the next Patch.
+func (s *Session) Arrived() []string {
+	n := &s.around
+	if out := n.built; len(out) > 0 {
+		n.built = nil
+		return out
+	}
+	if time.Since(n.looked) < lookEvery {
+		return nil
+	}
+	defer func() { n.looked = time.Now() }()
+	var out []string
+	if v := at(n.db); v != n.read && v != (version{}) && !record.Is(n.db) {
+		// A list that can't be read is still being written.
+		if entries, err := compdb.Load(n.db); err == nil && len(entries) > 0 {
+			n.read = v
+			if now := bySource(entries); len(now) != len(n.listed) || slices.ContainsFunc(entries, func(e compdb.Entry) bool {
+				return !slices.ContainsFunc(n.listed[e.Source], func(o compdb.Entry) bool { return e.Alike(o) && e.Object() == o.Object() })
+			}) {
+				n.fresh = entries
+				out = append(out, n.db)
+			}
+		}
+	}
+	if s.Lacks() {
+		out = append(out, s.survey()...)
+	}
+	for _, f := range out {
+		n.arrived[f] = false
+	}
+	return out
+}
+
+// Built says that a build has just ended. What came during it may help, but
+// doesn't need another one: the build may have made it.
+func (s *Session) Built() {
+	n := &s.around
+	last := n.built
+	n.looked, n.built = time.Time{}, nil
+	n.built = append(last, s.Arrived()...)
+	for _, f := range n.built {
+		n.arrived[f] = true
+	}
+}
+
+// settle starts over with a new build.
+func (a *around) settle(b *build) {
+	*a = around{db: b.db, read: b.read, listed: b.listed, looked: time.Now()}
+	a.files, a.folders, a.inside = map[string]version{}, map[string]bool{}, map[string]bool{}
+	a.changed, a.came, a.arrived = map[string]bool{}, map[string]bool{}, map[string]bool{}
+	a.away, a.units = map[string]time.Time{}, map[string]*unit{}
+}
+
+func header(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".h", ".hh", ".hpp", ".hxx", ".h++", ".inc", ".inl", ".ipp", ".tcc", ".tpp", ".def":
+		return true
+	}
+	return false
+}
+
+// survey looks at the sources and headers next to the program's files, and
+// returns those that are new, or changed, since the last time.
+func (s *Session) survey() []string {
+	n := &s.around
+	known, folders := map[string]bool{}, map[string]bool{}
+	for _, u := range s.units {
+		for _, f := range u.files() {
+			known[f], folders[filepath.Dir(f)] = true, true
+		}
+	}
+	for _, f := range slices.Concat(s.unread.files, slices.Collect(maps.Keys(s.foreign))) {
+		known[f] = true
+	}
+	now := map[string]version{}
+	var out []string
+	var look func(dir string, old bool)
+	look = func(dir string, old bool) {
+		list, _ := os.ReadDir(dir)
+		n.folders[dir] = true
+		for _, e := range list {
+			name, path := e.Name(), filepath.Join(dir, e.Name())
+			if strings.HasPrefix(name, ".") || strings.HasPrefix(name, "#") {
+				continue // an editor's own
+			}
+			if e.IsDir() {
+				if old {
+					n.inside[path] = true
+				} else if !n.inside[path] && !folders[path] {
+					look(path, false)
+				}
+				continue
+			}
+			if known[path] || compdb.Dialect(name) == "" && !header(name) {
+				continue
+			}
+			fi, err := e.Info()
+			if err != nil {
+				continue
+			}
+			v := version{fi.Size(), fi.ModTime().UnixNano()}
+			now[path] = v
+			if was, ok := n.files[path]; !old && (!ok || was != v) {
+				n.changed[path], n.came[path] = true, n.came[path] || !ok
+				out = append(out, path)
+			}
+		}
+	}
+	for _, d := range slices.Sorted(maps.Keys(folders)) {
+		up := filepath.Dir(d)
+		look(d, !n.folders[d] && (!n.folders[up] || n.inside[d]))
+	}
+	n.files = now
+	return out
+}
+
+// reload takes over what the list of commands says now.
+func (s *Session) reload() {
+	n := &s.around
+	if n.fresh == nil {
+		return
+	}
+	was, now := n.listed, bySource(n.fresh)
+	maps.DeleteFunc(n.units, func(src string, u *unit) bool { return now[src] != nil && !same(u.Entry, now[src]) })
+	s.entries, n.listed, n.fresh = n.fresh, now, nil
+	other := map[string][]string{} // options to sources
+	for _, u := range slices.Clone(s.units) {
+		is, list := u.usual(), now[u.Source]
+		switch {
+		case same(*is, list):
+			u.like, u.objects = "", objects(list)
+		case len(list) == 0 && u.like != "":
+			s.entries = append(s.entries, *is)
+		case len(list) == 0 && s.part(u) && s.exe.part(u) == nil:
+			// a library that is loaded still has it
+		case len(list) == 0:
+			s.units = slices.DeleteFunc(s.units, func(o *unit) bool { return o == u })
+			s.drop(u)
+			if s.exe.part(u) != nil {
+				n.gone = append(n.gone, u)
+				n.dropped = append(n.dropped, u.Source)
+			}
+			delete(s.exe.prog.Spare, u.Source)
+			delete(s.exe.prog.Fresh, u.Source)
+		default:
+			e, sure := nearest(list, []string{u.Object()})
+			if u.like == "" && same(e, was[u.Source]) {
+				continue // reported before
+			}
+			options, harmless := e.Changed(is)
+			if s.part(u) && (!harmless || !sure) {
+				o := strings.Join(options, " ")
+				other[o] = append(other[o], u.Source)
+				continue
+			}
+			v := u.as(e, nil)
+			if u.optimised != nil {
+				v = u.as(e.Unoptimised(), &e)
+			}
+			v.last, v.pending, v.like, v.objects, v.news = u.last, u.pending, "", objects(list), true
+			s.exchange(u, v)
+		}
+	}
+	for _, src := range slices.Sorted(maps.Keys(now)) {
+		if was[src] != nil || slices.ContainsFunc(s.units, func(u *unit) bool { return u.Source == src }) {
+			continue
+		}
+		n.added = append(n.added, src)
+		e, lib, sure := s.choose(now[src])
+		if !sure {
+			s.others = append(s.others, src)
+			continue
+		}
+		s.units = append(s.units, &unit{Entry: e, key: keyOf(e), lib: lib, objects: objects(now[src]), news: true})
+		s.exe.prog.Fresh[src] = !lib
+		delete(n.units, src)
+	}
+	for _, o := range slices.Sorted(maps.Keys(other)) {
+		who := filepath.Base(other[o][0])
+		if n := len(other[o]); n > 1 {
+			who = fmt.Sprintf("%d files", n)
+		}
+		n.options = append(n.options, fmt.Sprintf("the compiler options of %s changed: %s", who, o))
+	}
+}
+
+// Patch brings the program up to date with the changed files. If current is
+// given, it reports whether they are still as they were before the call.
+//
+// Changes that didn't get into the program are tried again with the next
+// save: another file of the same save may have had a mistake.
+func (s *Session) Patch(files map[string]bool, current func() bool) (*Result, error) {
+	n := &s.around
+	s.reload()
+	hit := map[*unit]bool{}
+	waiting := false
+	for _, u := range s.units {
+		if u.news || slices.ContainsFunc(u.files(), func(f string) bool { return files[f] }) {
+			hit[u] = true
+			if files[u.Source] && s.exe.prog.Spare[u.Source] != nil && !u.lib {
+				s.exe.prog.Fresh[u.Source] = true
+			}
+		} else if u.waiting {
+			waiting = true
+		}
+	}
+	s.regroup(hit)
+	maps.DeleteFunc(hit, func(_ *unit, is bool) bool { return !is })
+	var res *Result
+	var err error
+	var re *link.Restart
+	if len(n.options) > 0 && s.Rebuilds {
+		for u := range hit {
+			u.pending = true
+		}
+		err = &link.Restart{Reasons: n.options}
+	} else if res, err = s.save(files, hit, waiting, current); waiting && len(hit) > 0 && errors.As(err, &re) {
+		res, err = s.save(files, hit, false, current)
+	}
+	if errors.Is(err, ErrStale) || errors.Is(err, ErrWaiting) {
+		return nil, err
+	}
+	made := !slices.Contains(slices.Collect(maps.Values(n.arrived)), false)
+	clear(n.arrived)
+	for _, u := range s.units {
+		u.news = false
+	}
+	if err != nil {
+		again := err.Error() == n.said
+		n.said = err.Error()
+		if again && len(hit) == 0 && (made || !s.Rebuilds || !errors.As(err, &re)) {
+			return nil, ErrNothing
+		}
+		return nil, err
+	}
+	if !slices.ContainsFunc(s.units, func(u *unit) bool { return u.pending || u.waiting }) {
+		n.said = ""
+	}
+	res.Listed, res.Dropped, res.Options = n.added, n.dropped, n.options
+	res.Listed = slices.DeleteFunc(res.Listed, func(src string) bool {
+		return slices.ContainsFunc(res.New, func(f NewFile) bool { return f.Source == src })
+	})
+	res.Dropped = slices.DeleteFunc(res.Dropped, func(src string) bool {
+		return slices.ContainsFunc(res.Moved, func(m link.Move) bool { return m.From == src })
+	})
+	n.added, n.dropped, n.options, n.gone = nil, nil, nil, nil
+	if len(hit) == 0 && len(res.Patched)+len(res.New)+len(res.Moved)+len(res.Listed)+len(res.Dropped)+len(res.Options)+len(res.Notes) == 0 {
+		return nil, ErrNothing
+	}
+	return res, nil
+}
+
+// A search looks for new files that have what the changed ones need.
+type search struct {
+	*Session
+	mods    []*module   // the first is the program itself
+	parts   []link.Part // of the same; the files that a module has nothing of come last
+	behind  [][]*part   // the others
+	carried carry
+	more    []*unit // of the files that it found
+	asked   map[string]bool
+	hints   []string
+	took    time.Duration
+	shown   bool
+}
+
+func (q *search) add(u *unit, c link.Change) {
+	c.Source, c.New = u.Source, u.last.file
+	q.exe.prog.Optimised[u.Source] = u.Optimised() != ""
+	q.parts[0].Changes = append(q.parts[0].Changes, c)
+}
+
+func (q *search) change(source string) *link.Change {
+	list := q.parts[0].Changes
+	if i := slices.IndexFunc(list, func(c link.Change) bool { return c.Source == source }); i >= 0 {
+		return &list[i]
+	}
+	return nil
+}
+
+// match gives the unnamed types of all changed files their numbers.
+func (q *search) match(carry bool) []string {
+	for _, p := range q.parts {
+		for i := range p.Changes {
+			p.Changes[i].Carry = carry
+		}
+	}
+	reasons := link.Match(q.parts)
+	for i, list := range q.behind {
+		for j, p := range list {
+			p.next = p.unit.last
+			if f := q.parts[i].Changes[j].New; f != p.next.file {
+				p.next.file, p.next.types = f, p.next.types.Rename(f.Current)
+			}
+		}
+	}
+	return reasons
+}
+
+// adapt prepares the changes for link, after match.
+func (q *search) adapt() {
+	for i, part := range q.parts {
+		for j := range part.Changes {
+			c := &part.Changes[j]
+			if j >= len(q.behind[i]) {
+				if c.New != nil {
+					c.Keep = hooksOf(c.New)
+				}
+				continue
+			}
+			p := q.behind[i][j]
+			c.Fresh = q.carried.fresh[p]
+			if p.used {
+				c.Keep = hooksOf(c.New)
+			}
+			if c.Apart != nil {
+				c.Apart = c.Apart.Follow(c.New)
+			}
+		}
+	}
+}
+
+func (q *search) find(names []string, listed bool) bool {
+	names = slices.DeleteFunc(slices.Clone(names), func(n string) bool { return q.asked[n] })
+	for _, n := range names {
+		q.asked[n] = true
+	}
+	t := time.Now()
+	found, hints := q.search(names, listed, func(u *unit) bool { return q.change(u.Source) != nil })
+	q.took += time.Since(t)
+	for _, u := range found {
+		q.add(u, link.Change{Stray: !slices.Contains(q.units, u), Old: !q.around.changed[u.Source]})
+	}
+	q.more, q.hints = append(q.more, found...), append(q.hints, hints...)
+	return len(found) > 0
+}
+
+// gone adds the files that are gone, and new ones that took over their
+// functions.
+func (q *search) gone() {
+	remove := func(source string) {
+		q.parts[0].Changes = append(q.parts[0].Changes, link.Change{Source: source})
+	}
+	for _, u := range q.around.gone {
+		remove(u.Source)
+	}
+	for _, u := range q.units {
+		if _, gone := q.vanished(u); !gone || u.lib {
+			continue
+		}
+		f := q.exe.prog.Objects[u.Source]
+		if f == nil || q.exe.part(u) == nil {
+			if q.exe.prog.Spare[u.Source] != nil {
+				remove(u.Source)
+			}
+			continue
+		}
+		names := functions(f)
+		if q.find(names, false); slices.ContainsFunc(names, func(n string) bool {
+			return slices.ContainsFunc(q.parts[0].Changes, func(c link.Change) bool {
+				return c.New != nil && c.New.Defs[n] != nil && c.New.Defs[n].Atom != nil
+			})
+		}) {
+			remove(u.Source)
+		}
+	}
+}
+
+// link links the changes. If the program itself uses something that it doesn't
+// have, or one of its functions isn't where it was, link looks for it in new
+// files. When a library is being loaded, it doesn't.
+func (q *search) link(look bool) (patches []*link.Patch, err error) {
+	defer func() {
+		if slices.ContainsFunc(q.more, func(u *unit) bool { return !u.current() }) {
+			err = ErrStale
+		}
+	}()
+	for {
+		patches, err = link.Link(q.parts)
+		var re *link.Restart
+		switch {
+		case errors.As(err, &re):
+			if !look || len(re.Missing) == 0 || !q.find(re.Missing, true) {
+				re.Reasons = append(re.Reasons, q.hints...)
+				return nil, err
+			}
+		case err != nil:
+			return nil, err
+		case !look:
+			return patches, nil
+		default:
+			p := patches[0]
+			if !q.find(append(p.Lost, slices.DeleteFunc(p.Libs, q.exe.prog.Refers)...), false) && !q.show(p.Joined) {
+				return patches, nil
+			}
+		}
+		carry := len(q.carried.types) > 0
+		if reasons := q.match(carry); len(reasons) > 0 {
+			return nil, &link.Restart{Reasons: reasons}
+		}
+		if carry {
+			q.carried, _ = q.carry(slices.Concat(q.behind...))
+		}
+		q.adapt()
+	}
+}
+
+// show compiles files again whose debug information wasn't kept, as the
+// program had nothing of them.
+func (q *search) show(joined []string) bool {
+	if q.shown {
+		return false
+	}
+	q.shown = true
+	t := time.Now()
+	defer func() { q.took += time.Since(t) }()
+	again := false
+	for _, src := range joined {
+		u := q.unit(src)
+		if u.keep != "" && !missing(u.keep) {
+			continue
+		}
+		again = true
+		u.keep = q.object(u)
+		q.compile([]*unit{u})
+		if !slices.Contains(q.more, u) {
+			q.more = append(q.more, u)
+		}
+		if c := q.change(src); c != nil {
+			c.New = u.last.file
+		} else {
+			q.add(u, link.Change{Stray: true, Old: true})
+		}
+	}
+	return again
+}
+
+// unit returns the one that a joined file is from.
+func (q *search) unit(source string) *unit { return cmp.Or(q.ownUnit(source), q.around.units[source]) }
+
+// types returns those that a file has after the patch.
+func (q *search) types(m int, source string) layout.Types {
+	for _, p := range q.behind[m] {
+		if p.unit.Source == source {
+			return p.next.types
+		}
+	}
+	if p := q.mods[m].parts[source]; p != nil {
+		return p.types
+	}
+	u := q.unit(source)
+	if c := q.change(source); c != nil && c.New != u.last.file {
+		return u.last.types.Rename(c.New.Current)
+	}
+	return u.last.types
+}
+
+// functions returns the names of a file's functions that others can call.
+func functions(f *obj.File) []string {
+	var out []string
+	for n, d := range f.Defs {
+		if d.Atom != nil && d.Atom.Kind == obj.Text && d.Global && !d.Weak {
+			out = append(out, n)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// search compiles files that the program has nothing of, and returns those
+// that define one of the symbols. Only new ones count, or a project's leftovers
+// would end up in the program, and if listed is set those that the build has a
+// command for. If there is more to say, hints has it.
+func (s *Session) search(symbols []string, listed bool, have func(*unit) bool) (found []*unit, hints []string) {
+	if len(symbols) == 0 {
+		return nil, nil
+	}
+	s.survey()
+	n := &s.around
+	word := words(symbols)
+	mentions := func(path string) bool {
+		b, err := os.ReadFile(path)
+		return err == nil && word.Match(b)
+	}
+	defines := func(u *unit) bool {
+		return slices.ContainsFunc(symbols, func(n string) bool {
+			d := u.last.file.Defs[n]
+			return d != nil && d.Atom != nil && d.Global
+		})
+	}
+	var try, old []*unit
+	for _, u := range s.units {
+		switch {
+		case s.part(u) || have(u) || !u.lib && s.exe.prog.Spare[u.Source] != nil && u.current() || !mentions(u.Source):
+		case u.lib:
+			hints = append(hints, fmt.Sprintf("%s may have it, but it is built into a library", filepath.Base(u.Source)))
+		default:
+			try = append(try, u)
+		}
+	}
+	files := slices.Concat(slices.Collect(maps.Keys(n.files)), s.others)
+	slices.Sort(files)
+	for _, f := range slices.Compact(files) {
+		if compdb.Dialect(f) == "" || !n.changed[f] && !listed && n.listed[f] != nil || !mentions(f) {
+			continue
+		}
+		u := n.units[f]
+		if u == nil {
+			var why string
+			if u, why = s.outsider(f); u == nil {
+				hints = append(hints, fmt.Sprintf("%s may have it, but %s", filepath.Base(f), why))
+				continue
+			}
+			n.units[f] = u
+		}
+		if !n.changed[f] && n.listed[f] == nil {
+			old = append(old, u)
+		} else if !have(u) {
+			try = append(try, u)
+		}
+	}
+	for _, u := range try {
+		u.keep = s.object(u)
+	}
+	_, errs := s.compile(try)
+	for i, u := range try {
+		var ce *CompileError
+		if errors.As(errs[i], &ce) {
+			hints = append(hints, fmt.Sprintf("%s may have it, but doesn't compile:\n%s", filepath.Base(u.Source), ce.Output))
+		} else if errs[i] == nil && defines(u) {
+			found = append(found, u)
+		}
+	}
+	if len(found) > 0 || len(old) == 0 {
+		return found, hints
+	}
+	old = old[:min(4, len(old))]
+	_, errs = s.compile(old)
+	for i, u := range old {
+		if errs[i] == nil && defines(u) {
+			hints = append(hints, fmt.Sprintf("%s has it, but was there before, and %s doesn't have it. If it belongs to the program, save it", filepath.Base(u.Source), s.list()))
+		}
+	}
+	return nil, hints
+}
+
+func (s *Session) list() string {
+	if record.Is(s.around.db) {
+		return "the build"
+	}
+	return "compile_commands.json"
+}
+
+// outsider returns a unit for a file that the session has none of, with its own
+// command or that of the program's most similar source. If it can't, why says
+// so.
+func (s *Session) outsider(file string) (u *unit, why string) {
+	if l := s.around.listed[file]; l != nil {
+		e, lib, sure := s.choose(l)
+		if lib {
+			return nil, "it is built into a library"
+		} else if !sure {
+			return nil, fmt.Sprintf("it is built %d times with different options, and hcc can't tell which of them belongs to the program", len(l))
+		}
+		return &unit{Entry: e, key: keyOf(e), objects: objects(l)}, ""
+	}
+	var best *unit
+	most := math.MinInt
+	for _, u := range s.units {
+		if !u.lib && !s.part(u) || compdb.Dialect(u.Source) != compdb.Dialect(file) {
+			continue
+		}
+		if n := common(filepath.Dir(u.Source), filepath.Dir(file)); n > most || n == most && best.lib && !u.lib {
+			best, most = u, n
+		}
+	}
+	if best != nil && best.lib {
+		return nil, "it is next to the files of a library, and hotcraft can't add a file to one"
+	}
+	if best == nil {
+		return nil, fmt.Sprintf("the program has no other file in %s, so its compiler options aren't known", compdb.Dialect(file))
+	}
+	e := best.usual().For(file)
+	return &unit{Entry: e, key: keyOf(e), like: best.Source, objects: objects([]compdb.Entry{e})}, ""
+}
+
+// common returns how close two folders are to each other.
+func common(a, b string) int {
+	as, bs := strings.Split(a, "/"), strings.Split(b, "/")
+	n := 0
+	for n < min(len(as), len(bs)) && as[n] == bs[n] {
+		n++
+	}
+	return 2*n - len(as) - len(bs)
+}
+
+var mangled = regexp.MustCompile(`^_+Z(?:T[VTISWH])?(?:N[rVK]*[RO]?)?(?:S[a-z])?`)
+
+// words matches the names of symbols in a source.
+func words(symbols []string) *regexp.Regexp {
+	var out []string
+	for _, n := range symbols {
+		if p := mangled.FindString(n); p != "" {
+			rest := n[len(p):]
+			n = ""
+			for {
+				var size, digits int
+				if _, err := fmt.Sscanf(rest, "%d", &size); err != nil {
+					break
+				}
+				for digits < len(rest) && rest[digits] >= '0' && rest[digits] <= '9' {
+					digits++
+				}
+				if size <= 0 || digits+size > len(rest) {
+					break
+				}
+				n, rest = rest[digits:digits+size], rest[digits+size:]
+			}
+			if n == "" {
+				n = "operator"
+			}
+		}
+		n = strings.TrimLeft(n, "_")
+		if n = regexp.QuoteMeta(n); !slices.Contains(out, n) {
+			out = append(out, n)
+		}
+	}
+	return regexp.MustCompile(`\b_*(` + strings.Join(out, "|") + `)\b`)
+}
+
+// strange returns the types and variables that a patch's new files, or files
+// that took over functions, see in another way than the program.
+func (q *search) strange(patches []*link.Patch) []string {
+	var out []string
+	check := func(source string, old, now layout.Types, shared func(string) bool) {
+		for _, n := range layout.Changed(old, now) {
+			if shared(n) {
+				out = append(out, fmt.Sprintf("%s in %s isn't laid out as in the program", strings.TrimPrefix(n, "kind of "), filepath.Base(source)))
+			}
+		}
+	}
+	for _, src := range patches[0].Joined {
+		now, own := q.types(0, src), map[string]bool{}
+		for _, p := range q.exe.parts {
+			for n := range p.types {
+				own[n] = true
+			}
+			check(src, p.types, now, q.exe.shared)
+		}
+		for _, was := range q.exe.past {
+			check(src, was, now, q.exe.shared)
+		}
+		for _, m := range q.libs {
+			for _, p := range m.parts {
+				check(src, p.types, now, func(n string) bool { return !own[n] && q.exe.shared(n) })
+			}
+		}
+	}
+	for i, p := range patches {
+		for _, move := range p.Moves {
+			old := q.mods[i].past[move.From]
+			if p := q.mods[i].parts[move.From]; p != nil {
+				old = p.types
+			}
+			check(move.To, old, q.types(i, move.To), func(n string) bool { return !strings.Contains(n, "(lambda") && !strings.Contains(n, "<lambda") })
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// shared reports whether a type or variable of one file is the same in all
+// others.
+func (m *module) shared(name string) bool {
+	for _, of := range []string{"variable ", "enum of "} {
+		if v, ok := strings.CutPrefix(name, of); ok {
+			return m.prog.HasGlobal(v)
+		}
+	}
+	name = strings.TrimPrefix(strings.TrimPrefix(name, "kind of "), "enum ")
+	unnamed := strings.HasPrefix(name, "::") || strings.Contains(name, "::::")
+	return !unnamed && !layout.Nameless(name)
+}
+
+// known returns the files of a save that the build may have used already.
+func (s *Session) known(files map[string]bool) map[string]bool {
+	n, out := &s.around, maps.Clone(files)
+	maps.DeleteFunc(out, func(f string, _ bool) bool {
+		_, arrived := n.arrived[f]
+		return arrived && (n.came[f] || compdb.Dialect(f) != "")
+	})
+	return out
+}
+
+// back returns the types that are new in a file and were in another one with
+// another layout. If the program still had them, that file would say so.
+func (q *search) back(p *part) (out []string) {
+	past := slices.Collect(maps.Values(p.in.past))
+	for _, o := range p.in.parts {
+		if o != p {
+			gone, now := maps.Clone(o.types), o.unit.last.types
+			maps.DeleteFunc(gone, func(n, _ string) bool { return now[n] != "" })
+			past = append(past, gone)
+		}
+	}
+	for _, was := range past {
+		for _, n := range layout.Changed(was, p.next.types) {
+			if p.types[n] == "" && p.in.shared(n) {
+				out = append(out, n)
+			}
+		}
+	}
+	return out
+}
+
+// unlisted returns the commands of files that a new build has, but its list of
+// commands doesn't.
+func (s *Session) unlisted(b *build, im *image.Image) []compdb.Entry {
+	var out []compdb.Entry
+	for _, u := range s.units {
+		if u.like == "" || b.listed[u.Source] != nil || slices.Contains(b.unread.files, u.Source) || missing(u.Source) {
+			continue
+		}
+		if _, errs := s.compile([]*unit{u}); errs[0] == nil && slices.ContainsFunc(functions(u.last.file), func(n string) bool { return im.Globals[n].Addr != 0 }) {
+			out = append(out, u.Entry)
+		}
+	}
+	return out
+}
+
+// adopt keeps the new files of a patch that is loaded, but may not go live.
+func (s *Session) adopt(p *link.Patch) {
+	for _, src := range p.Joined {
+		if u := s.around.units[src]; u != nil && s.ownUnit(src) == nil {
+			s.units = append(s.units, u)
+			s.others = slices.DeleteFunc(s.others, func(o string) bool { return o == src })
+			delete(s.around.units, src)
+		}
+	}
+}
+
+// live records what the program has now.
+func (q *search) live(patches []*link.Patch, res *Result) {
+	without := func(t layout.Types) layout.Types {
+		t = maps.Clone(t)
+		maps.DeleteFunc(t, func(n, _ string) bool { return q.carried.types[n] })
+		return t
+	}
+	joined := map[string]layout.Types{}
+	for _, src := range patches[0].Joined {
+		joined[src] = q.types(0, src)
+	}
+	for _, m := range q.mods {
+		for _, p := range m.parts {
+			p.types = without(p.types)
+		}
+		for f, t := range m.past {
+			m.past[f] = without(t)
+		}
+	}
+	for _, p := range slices.Concat(q.behind...) {
+		p.types = layout.After(p.types, p.next.types)
+	}
+	var idle []string
+	for _, p := range patches {
+		res.Moved, idle = append(res.Moved, p.Moves...), append(idle, p.Idle...)
+		for _, r := range p.Rivals {
+			res.Rivals = append(res.Rivals, link.Rival{Name: demangle([]string{r.Name})[0], Source: r.Source})
+		}
+	}
+	res.Idle = demangle(idle)
+	q.adopt(patches[0])
+	exe := q.exe
+	for src, t := range joined {
+		u := q.ownUnit(src)
+		exe.parts[src] = &part{in: exe, unit: u, types: t, first: t, used: true}
+		u.edited = true
+		res.New = append(res.New, NewFile{src, u.like})
+		q.speedUp(u)
+	}
+	slices.SortFunc(res.New, func(a, b NewFile) int { return strings.Compare(a.Source, b.Source) })
+	// A file that is gone may come back, and is a new one then.
+	for src, p := range exe.parts {
+		if exe.prog.Objects[src] != nil || exe.prog.Unsure[src] != nil {
+			continue
+		}
+		exe.past[src] = p.types
+		q.around.left = append(q.around.left, p)
+		delete(exe.parts, src)
+		if !q.part(p.unit) {
+			q.units = slices.DeleteFunc(q.units, func(u *unit) bool { return u == p.unit })
+			q.drop(p.unit)
+		}
+	}
+	mark(q.units, q.modules())
+}

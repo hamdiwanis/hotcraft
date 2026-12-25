@@ -13,6 +13,7 @@ func (l *linker) move() (carry bool) {
 	for _, c := range l.changes {
 		carry = carry || c.Carry
 		for _, a := range c.Fresh {
+			l.reset = with(l.reset, a, true)
 			k := l.Program.find(c.Source, a)
 			if k == nil || l.moved[k] != "" {
 				continue

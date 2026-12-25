@@ -3,6 +3,7 @@ package link
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"regexp"
 	"runtime"
 	"slices"
@@ -64,6 +65,17 @@ func (p *Program) Unsplit(c Change) []string {
 	return out
 }
 
+// parts returns a startup function and those that it calls.
+func parts(a *obj.Atom) []*obj.Atom {
+	out := []*obj.Atom{a}
+	for _, r := range a.Relocs {
+		if t := r.Sym.Atom; t != nil && t != a && t.Kind == obj.Text && obj.IsStartup(t.Name()) {
+			out = append(out, parts(t)...)
+		}
+	}
+	return out
+}
+
 // setUp returns the variables that a startup function refers to.
 func setUp(f *obj.File, a *obj.Atom) []*obj.Atom {
 	var out []*obj.Atom
@@ -93,10 +105,10 @@ func isBox(name string) bool { return strings.Contains(name, "hotcraft_box") }
 // startup looks for new globals that need code to set them up. Everything
 // else that a file does at startup must have been done.
 func (l *linker) startup(c Change) {
-	f, old, ran := c.New, l.Objects[c.Source], l.ran[c.Source]
+	f, old, ran := c.New, l.Objects[c.Source], l.hasRun(c.Source)
 	fns, ok := f.Starts()
-	if !ok || old != nil && ran == nil {
-		if old == nil || ran != nil || !slices.Equal(old.Startup(), f.Startup()) {
+	if known := l.ran[c.Source] != nil; !ok || old != nil && !known {
+		if old == nil || known || !slices.Equal(old.Startup(), f.Startup()) {
 			l.reason(startupChanged)
 		}
 		return
@@ -162,21 +174,29 @@ func (l *linker) startup(c Change) {
 		if l.ran[c.Source] == nil {
 			l.ran[c.Source] = map[string]bool{}
 		}
-		for k := range runs(c.New) {
-			l.ran[c.Source][k] = true
+		maps.Copy(l.ran[c.Source], runs(c.New))
+		if c.Apart != nil {
+			maps.Copy(l.ran[c.Source], runs(c.Apart))
 		}
 	})
 }
 
-// spent returns the functions of a file that only code calls that has run at
-// startup: a change to them would have no effect.
-func (l *linker) spent(c Change) map[*obj.Atom]bool {
+// isSpent reports whether only code calls a function that has run at startup: a
+// change to it would have no effect.
+func (l *linker) isSpent(f *obj.File, a *obj.Atom) bool {
+	if l.spent[f] == nil {
+		l.spent[f] = l.findSpent(f)
+	}
+	return l.spent[f][a]
+}
+
+func (l *linker) findSpent(f *obj.File) map[*obj.Atom]bool {
 	out, startup := map[*obj.Atom]bool{}, map[*obj.Atom]bool{}
 	var todo []*obj.Atom
 	calls := func(a *obj.Atom, r obj.Reloc) bool {
 		return a.Calls(r) || a.Kind == obj.Init && !a.AtExit()
 	}
-	for _, a := range c.New.Atoms {
+	for _, a := range f.Atoms {
 		if a.Kind == obj.Text && obj.IsStartup(a.Name()) || a.Kind == obj.Init && !a.AtExit() {
 			startup[a] = true
 			todo = append(todo, a)
@@ -205,7 +225,7 @@ func (l *linker) spent(c Change) map[*obj.Atom]bool {
 	}
 	for n := -1; n != len(out); {
 		n = len(out)
-		for _, a := range c.New.Atoms {
+		for _, a := range f.Atoms {
 			for _, r := range a.Relocs {
 				if r.Sym.Atom != a && (!out[a] && !startup[a] || !calls(a, r)) {
 					delete(out, r.Sym.Atom)
@@ -276,7 +296,12 @@ func (l *linker) checkInits(changed map[*Known]bool) {
 	if len(l.inits) > 0 {
 		l.patch.keeps = append(l.patch.keeps, func() {
 			for _, c := range l.changes {
-				l.arrived(c)
+				if l.objects[c.Source] != nil {
+					l.arrived(c)
+				}
+			}
+			for _, src := range l.patch.Joined {
+				l.arrived(Change{Source: src, New: l.shelf[src]})
 			}
 		})
 	}
@@ -297,7 +322,7 @@ func (l *linker) checkInits(changed map[*Known]bool) {
 		}
 		var new []string
 		for _, v := range setUp(pl.file, pl.atom) {
-			if l.Program.find(pl.source, l.main(pl.file, v)) == nil {
+			if l.was(pl.source, l.main(pl.file, v)) == nil {
 				new = append(new, v.Name())
 			}
 		}
