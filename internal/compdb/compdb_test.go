@@ -1,6 +1,9 @@
 package compdb
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 func TestObject(t *testing.T) {
 	for _, c := range []struct {
@@ -37,5 +40,12 @@ func TestOptimised(t *testing.T) {
 		if got := (&Entry{Args: c.args}).Optimised(); got != c.want {
 			t.Errorf("%v: %q, want %q", c.args, got, c.want)
 		}
+	}
+}
+
+func TestSplitTypes(t *testing.T) {
+	e := Entry{Dir: "/b", Source: "/b/a.c", Args: []string{"cc", "-gsplit-dwarf", "-gsplit-dwarf=single", "-fdebug-types-section", "-O2", "-c", "a.c"}}
+	if got := e.Command("a.o", "a.d"); !slices.Equal(got[:3], []string{"cc", "-O2", "-g"}) {
+		t.Errorf("%v", got)
 	}
 }

@@ -121,6 +121,8 @@ func (e *Entry) flags() []string {
 			continue
 		case "-c", "-MD", "-MMD", "-MP", "-M", "-MM", "-MG":
 			continue
+		case "-gsplit-dwarf", "-gsplit-dwarf=split", "-gsplit-dwarf=single", "-fdebug-types-section": // hides types from hotcraft
+			continue
 		}
 		if i > 0 && !strings.HasPrefix(a, "-") && e.isSource(a) {
 			continue

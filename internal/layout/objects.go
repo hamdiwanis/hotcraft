@@ -140,7 +140,7 @@ func open(path string) (*dwarf.Data, symbols, error) {
 	if err != nil {
 		return nil, symbols{}, err
 	}
-	if m.Section("__debug_info") == nil {
+	if m.Section("__debug_info") == nil && m.Section("__zdebug_info") == nil {
 		return nil, symbols{}, nil
 	}
 	s := symbols{names: map[uint64]string{}}
@@ -169,7 +169,7 @@ func openELF(b []byte) (*dwarf.Data, symbols, error) {
 	if err != nil {
 		return nil, s, err
 	}
-	if e.Section(".debug_info") == nil {
+	if e.Section(".debug_info") == nil && e.Section(".zdebug_info") == nil {
 		return nil, s, nil
 	}
 	table := e.SectionByType(elf.SHT_SYMTAB)
