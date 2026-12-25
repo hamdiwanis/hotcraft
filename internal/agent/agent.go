@@ -271,8 +271,10 @@ func (b *Busy) Error() string { return "a thread is still in old code" }
 // stop the program's threads, the agent stops them; then *fallback says why.
 //
 // With avoid, it does nothing and returns a *Busy if a thread is in that code.
-func (a *Conn) Redirect(pairs [][2]uint64, jump uint64, p pause.Pauser, fallback *string, avoid *Avoid) (time.Duration, error) {
-	return a.replace(7, pairs, jump, p, fallback, avoid)
+// Each pair of was is an address and the bytes that must still be there, or
+// else nothing changes; a jump's size counts.
+func (a *Conn) Redirect(pairs [][2]uint64, jump uint64, p pause.Pauser, fallback *string, avoid *Avoid, was ...[2]uint64) (time.Duration, error) {
+	return a.replace(7, pairs, jump, p, fallback, avoid, was...)
 }
 
 // Restore does the same with the bytes in pair[1] instead of a jump there.
@@ -280,13 +282,22 @@ func (a *Conn) Restore(pairs [][2]uint64, jump uint64, p pause.Pauser, fallback 
 	return a.replace(16, pairs, jump, p, fallback, nil)
 }
 
-func (a *Conn) replace(op uint32, pairs [][2]uint64, jump uint64, p pause.Pauser, fallback *string, avoid *Avoid) (time.Duration, error) {
+func (a *Conn) replace(op uint32, pairs [][2]uint64, jump uint64, p pause.Pauser, fallback *string, avoid *Avoid, was ...[2]uint64) (time.Duration, error) {
 	var body []byte
 	for _, r := range pairs {
 		body = le.AppendUint64(le.AppendUint64(body, r[0]), r[1])
 	}
 	if _, err := a.request(op, body); err != nil {
 		return 0, err
+	}
+	if len(was) > 0 {
+		body = nil
+		for _, r := range was {
+			body = le.AppendUint64(le.AppendUint64(body, r[0]), r[1])
+		}
+		if _, err := a.request(72, body); err != nil {
+			return 0, err
+		}
 	}
 	if p != nil {
 		// A thread in the middle of a jump's bytes would go on in garbage.

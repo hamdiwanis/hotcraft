@@ -92,6 +92,20 @@ func (f *Func) Loose() bool { return !f.arm }
 // GCC reports whether gcc compiled it.
 func (f *Func) GCC() bool { return f.gcc }
 
+// Breakpoint reports whether a debugger has one in code, which is at an offset
+// in the running function.
+func (f *Func) Breakpoint(code []byte, off int) bool {
+	is := func(b []byte) bool {
+		if f.arm {
+			return len(b) >= 4 && le.Uint32(b)&^(0xffff<<5) == 0xd4200000
+		}
+		return len(b) > 0 && b[0] == 0xcc
+	}
+	return slices.ContainsFunc(f.ins, func(in ins) bool {
+		return in.off >= off && in.off < off+len(code) && is(code[in.off-off:]) && !is(f.Code[in.off:])
+	})
+}
+
 // Is reports whether code, as it runs, is this function. Its first bytes may
 // have been replaced, and references are filled in.
 func (f *Func) Is(code []byte, skip int) bool {

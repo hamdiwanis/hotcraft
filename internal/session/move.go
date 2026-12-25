@@ -1,7 +1,9 @@
 package session
 
 import (
+	"cmp"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
@@ -40,8 +42,9 @@ type way struct {
 	to    *body
 	edit  *move.Edit
 	plan  *move.Plan
-	jumps span   // the code between the two copies
-	flag  uint64 // where the program notes that a call went there
+	jumps span        // the code between the two copies
+	flag  uint64      // where the program notes that a call went there
+	was   [][2]uint64 // the code in place of the jumps: an address, and bytes of which a jump's size counts
 	taken bool
 	over  bool // no call is left that could
 }
@@ -246,7 +249,16 @@ func (v *body) calls(stacks []pause.Stack) (at []int) {
 // moveLoops lets calls that run old code go on in the new one, where that is
 // safe: loops that don't end would never get it otherwise.
 func (s *Session) moveLoops(r *Result, redirects []link.Redirect) {
-	if len(redirects) == 0 {
+	var funcs []*replaced
+	for _, d := range redirects {
+		funcs = append(funcs, s.replaced[d.At])
+	}
+	for _, f := range s.replaced {
+		if !slices.Contains(funcs, f) && slices.ContainsFunc(f.old, func(c *old) bool { return blocked(c.why) }) {
+			funcs = append(funcs, f)
+		}
+	}
+	if len(funcs) == 0 {
 		return
 	}
 	stacks, err := s.stacks()
@@ -254,8 +266,7 @@ func (s *Session) moveLoops(r *Result, redirects []link.Redirect) {
 	main := s.replaced[s.main()]
 	var busy []*replaced
 	brief := false // most calls end soon, and need nothing
-	for _, d := range redirects {
-		f := s.replaced[d.At]
+	for _, f := range funcs {
 		if f == main && r.Stays != "" || len(f.stuck(stacks, known)) == 0 {
 			continue
 		}
@@ -278,7 +289,7 @@ func (s *Session) moveLoops(r *Result, redirects []link.Redirect) {
 			if c.why = s.move(f, c.body, stacks); c.way != nil {
 				ways, names[c.way] = append(ways, c.way), f.name
 			} else if f == main {
-				r.Stays, r.Why, c.done = demangle([]string{f.name})[0], c.why, !s.Rebuilds
+				r.Stays, r.Why, c.done = demangle([]string{f.name})[0], c.why, !s.Rebuilds || blocked(c.why)
 			}
 		}
 	}
@@ -334,12 +345,16 @@ func (s *Session) move(f *replaced, v *body, stacks []pause.Stack) error {
 		}
 	}
 	jumps := l.plan.Jumps
-	size := len(jumps) * move.TrampolineSize
-	room, flag, err := s.prog.Room(size)
+	run, err := v.run()
 	if err != nil {
 		return err
 	}
-	run, err := v.run()
+	was, err := s.intact(f, v, run, jumps)
+	if err != nil {
+		return err
+	}
+	size := len(jumps) * move.TrampolineSize
+	room, flag, err := s.prog.Room(size)
 	if err != nil {
 		return err
 	}
@@ -361,14 +376,32 @@ func (s *Session) move(f *replaced, v *body, stacks []pause.Stack) error {
 	if s.traces() {
 		pauser = pauser.Deep()
 	}
-	if _, err := s.Conn.Redirect(pairs, s.prog.JumpSize, pauser, &s.fallback, nil); err != nil {
-		return err
+	if _, err := s.Conn.Redirect(pairs, s.prog.JumpSize, pauser, &s.fallback, nil, was...); err != nil {
+		_, broken := s.intact(f, v, run, jumps)
+		return cmp.Or(broken, err)
 	}
-	v.way = &way{to: to, edit: l.edit, plan: l.plan, jumps: span{room - 1, room + uint64(size)}, flag: flag}
+	v.way = &way{to: to, edit: l.edit, plan: l.plan, jumps: span{room - 1, room + uint64(size)}, flag: flag, was: was}
 	if to != f.live {
 		f.moved = append(f.moved, to)
 	}
 	return l.stays(at, false)
+}
+
+// intact returns the code that the jumps replace. A debugger would write its
+// byte back into the middle of a jump.
+func (s *Session) intact(f *replaced, v *body, run *move.Func, jumps []move.Jump) (was [][2]uint64, err error) {
+	for _, j := range jumps {
+		at := v.at + uint64(j.At)
+		b, err := s.Conn.Read(at, s.prog.JumpSize)
+		if err != nil {
+			return nil, err
+		}
+		if run.Breakpoint(b, j.At) {
+			return nil, &Debugger{fmt.Sprintf("a debugger has a breakpoint in the loop of %s; delete it and save again", demangle([]string{f.name})[0])}
+		}
+		was = append(was, [2]uint64{at, binary.LittleEndian.Uint64(append(b, make([]byte, 8)...))})
+	}
+	return was, nil
 }
 
 // copy loads the copy of the live code whose variables are where the running

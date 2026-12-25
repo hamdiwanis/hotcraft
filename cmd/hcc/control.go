@@ -194,6 +194,8 @@ func (r *runner) outcome(res *session.Result, err error, changed map[string]bool
 		e.Event, e.Reasons = "refused", reasons(err)
 	case len(res.Patched) == 0 && res.Stays != "":
 		e.Event, e.Reasons = "refused", []string{again(res)}
+	case len(res.Patched) == 0 && len(res.Moved) > 0:
+		e.Event, e.Functions, e.Moved = "patched", res.Moved, res.Moved
 	case len(res.Patched) == 0:
 		e.Event, e.Kept = "unchanged", res.Kept
 	default:

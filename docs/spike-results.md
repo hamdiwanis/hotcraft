@@ -368,6 +368,9 @@ If a call can't move, hotcraft says why:
   it. But if it's the function that a thread was started for, waiting makes no
   difference, because nothing will call it again.
 - **No restart** while a thread waits after a crash.
+- **No restart** because of a debugger's breakpoint in the place of the jump. The
+  function keeps its old code until you delete it and save again. This is known
+  only for breakpoints that are there before the save.
 - **No restart** if the new code was seen running too, as in a function that
   calls itself, or if you took the change back. And if the old call returns
   before the new program is ready, the old one goes on.

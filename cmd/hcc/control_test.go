@@ -28,6 +28,8 @@ func TestOutcome(t *testing.T) {
 			"refused [] [] [main keeps its old code, because it runs until the program ends and can't go on in the new one (a reason): build and start the program again] {[] []}"},
 		{&session.Result{Patched: []string{"f()"}, Stays: "main", Why: errors.New("a reason")}, nil,
 			"patched [f()] [] [] {[] []} main keeps its old code, because it runs until the program ends and can't go on in the new one (a reason): build and start the program again"},
+		{&session.Result{Stays: "main", Why: &session.Debugger{Why: "a breakpoint"}}, nil, "refused [] [] [main keeps its old code for now: a breakpoint] {[] []}"},
+		{&session.Result{Moved: []string{"main"}}, nil, "patched [main] [] [] {[] []}"},
 		{nil, &link.Restart{Reasons: []string{"one", "two"}}, "refused [] [] [one two] {[] []}"},
 		{nil, errors.New("no memory"), "refused [] [] [no memory] {[] []}"},
 		{nil, errors.Join(&session.CompileError{Output: shared}, &session.CompileError{Output: shared + "\n/src/a.c:3: error: no"}), "compile_error [] [] [] {[{/src/b.h 1 2 expected ';' []} {/src/a.c 3 0 no []}] []}"},

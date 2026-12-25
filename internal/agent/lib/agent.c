@@ -22,7 +22,7 @@
 #define PAGE_MAX_SIZE 65536
 #define POOL_SIZE (32u << 20) // half code, half data
 
-enum { OP_DLSYM = 2, OP_WRITE = 3, OP_EHREG = 4, OP_COMMIT = 5, OP_READ = 6, OP_PREPARE = 7, OP_APPLY = 8, OP_THREAD = 9, OP_STACKS = 10, OP_HOLD = 11, OP_CALL = 12, OP_RELEASE = 13, OP_AVOID = 14, OP_RESTORE = 16, OP_RESUME = 20, OP_SETTLE = 21, OP_THAW = 35, OP_POINTERS = 41, OP_BEGIN = 50, OP_SPARE = 51 };
+enum { OP_DLSYM = 2, OP_WRITE = 3, OP_EHREG = 4, OP_COMMIT = 5, OP_READ = 6, OP_PREPARE = 7, OP_APPLY = 8, OP_THREAD = 9, OP_STACKS = 10, OP_HOLD = 11, OP_CALL = 12, OP_RELEASE = 13, OP_AVOID = 14, OP_RESTORE = 16, OP_RESUME = 20, OP_SETTLE = 21, OP_THAW = 35, OP_POINTERS = 41, OP_BEGIN = 50, OP_SPARE = 51, OP_EXPECT = 72 };
 
 struct hello {
 	uint64_t slide, exe, pool, pool_size, page, pid, at_frame;
@@ -748,8 +748,12 @@ static struct redirect plan[8192];
 static unsigned char jumps[8192][8];
 static size_t nplan;
 
+// What must still be there, or else a debugger has just set a breakpoint.
+static struct redirect expected[8192];
+static size_t nexpected;
+
 static int prepare(const struct redirect *r, size_t n) {
-	nplan = 0;
+	nplan = nexpected = 0;
 	if (n > sizeof plan / sizeof *plan) return FAIL("too many functions in one save");
 	for (size_t i = 0; i < n; i++) {
 		plan[i] = r[i];
@@ -761,6 +765,7 @@ static int prepare(const struct redirect *r, size_t n) {
 
 // restore prepares to write other bytes than a jump to an address.
 static int restore(const struct redirect *r, size_t n) {
+	nexpected = 0;
 	if (n > sizeof plan / sizeof *plan) return FAIL("too many functions at once");
 	for (size_t i = 0; i < n; i++) {
 		plan[i] = r[i];
@@ -775,6 +780,8 @@ static volatile uint64_t applied; // how often
 // a lock: no malloc, no stdio.
 static int apply(void) {
 	int rc = 0;
+	for (size_t i = 0; i < nexpected; i++)
+		if (memcmp((void *)expected[i].at, &expected[i].to, JUMP_SIZE)) return FAIL("the code changed meanwhile");
 	for (size_t i = 0; i < nplan && !rc; i++) rc = write_code(plan[i].at, jumps[i], JUMP_SIZE, page_size);
 	sync_cores();
 	applied++;
@@ -1027,6 +1034,11 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 		return reply(fd, prepare((struct redirect *)p, n / sizeof(struct redirect)), 0, 0);
 	case OP_RESTORE: // address, 8 bytes, of which those that a jump takes count
 		return reply(fd, restore((struct redirect *)p, n / sizeof(struct redirect)), 0, 0);
+	case OP_EXPECT: // address, 8 bytes, of which those that a jump takes count
+		if (n > sizeof expected) return reply(fd, FAIL("too many functions in one save"), 0, 0);
+		memcpy(expected, p, n);
+		nexpected = n / sizeof *expected;
+		return reply(fd, 0, 0, 0);
 	case OP_COMMIT: { // stop the threads from in here
 		uint64_t ns = 0;
 		int rc = commit(&ns);

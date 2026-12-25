@@ -237,6 +237,8 @@ func (h *runner) report(r *session.Result, err error, changed map[string]bool, w
 		h.tell(e, "✓", "patched %s%s · %dms", list(r.Patched, h.verbose), moved, took.Milliseconds())
 	case r.Stays != "":
 		h.tell(e, "↻", "%s", again(r))
+	case len(r.Moved) > 0:
+		h.tell(e, "✓", "moved %s to the new code · %dms", loops(r.Moved, false, h.verbose), took.Milliseconds())
 	case len(notes) > 0:
 		h.tell(e, "·", "%s", notes[0])
 		notes = notes[1:]
@@ -273,6 +275,9 @@ func warnings(r *session.Result) (out []string) {
 }
 
 func again(r *session.Result) string {
+	if errors.As(r.Why, new(*session.Debugger)) {
+		return fmt.Sprintf("%s keeps its old code for now: %v", r.Stays, r.Why)
+	}
 	return fmt.Sprintf("%s keeps its old code, because it runs until the program ends and can't go on in the new one (%v): build and start the program again", r.Stays, r.Why)
 }
 

@@ -1,6 +1,7 @@
 package session
 
 import (
+	"errors"
 	"fmt"
 	"runtime"
 	"slices"
@@ -160,11 +161,15 @@ func (s *Session) stays(r link.Redirect) error {
 
 // needed asks for a restart if main can't get its new code without one.
 func (s *Session) needed(r *Result) error {
-	if r.Stays == "" || !s.Rebuilds {
+	if r.Stays == "" || !s.Rebuilds || blocked(r.Why) {
 		return nil
 	}
 	return &link.Restart{Reasons: []string{fmt.Sprintf("%s runs until the program ends, and can't go on in its new code: %v", r.Stays, r.Why)}}
 }
+
+// blocked reports whether a function only keeps its old code because of a
+// debugger. The next save tries again.
+func blocked(why error) bool { return errors.As(why, new(*Debugger)) }
 
 // has reports whether a thread is in one of the copies, or between two.
 func (f *replaced) has(at []uint64) bool {
@@ -255,7 +260,7 @@ func (s *Session) Look() (o Old) {
 			})
 			// Without -build there is nothing more to do, and new code that runs
 			// shows that the save had an effect.
-			c.done = c.done || c.told && (!s.Rebuilds || called || c.unsure >= enough)
+			c.done = c.done || c.told && (!s.Rebuilds || called || c.unsure >= enough || blocked(c.why))
 		}
 	}
 	for _, c := range open {

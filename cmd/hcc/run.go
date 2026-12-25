@@ -527,7 +527,7 @@ func (r *runner) look() error {
 		return r.again(saved)
 	}
 	r.report(res, err, changed, waited, took)
-	restart := errors.As(err, new(*link.Restart)) || err == nil && res.Stays != ""
+	restart := errors.As(err, new(*link.Restart)) || err == nil && res.Stays != "" && !errors.As(res.Why, new(*session.Debugger))
 	if len(r.crashes) > 0 && res != nil && len(res.Patched) > 0 {
 		if err := r.goOn(func(c *session.Crash) (*session.Way, error) { return r.s.Plan(c, res) }); err != nil && r.command != "" {
 			r.tell(control.Event{Event: "restarting", Reasons: []string{err.Error()}, Diagnostics: r.standing}, "↻", "it can't go on with the new code, a restart is needed\n%v", err)
@@ -604,6 +604,7 @@ func (r *runner) old() error {
 	for _, can := range []bool{false, true} {
 		e := control.Event{Event: "still_running"}
 		var names []string
+		loop := false
 		for _, f := range old.Running {
 			if f.Can != can {
 				continue
@@ -614,6 +615,7 @@ func (r *runner) old() error {
 				e.Reasons = append(e.Reasons, n)
 			}
 			names, e.Functions = append(names, n), append(e.Functions, f.Name)
+			loop = loop || !errors.As(f.Why, new(*session.Debugger))
 		}
 		if len(names) == 0 {
 			continue
@@ -622,7 +624,7 @@ func (r *runner) old() error {
 		if can {
 			then = "leaves that loop"
 		}
-		if r.command != "" {
+		if r.command != "" && loop {
 			then += ". If it goes on for long, hcc restarts the program"
 		}
 		r.tell(e, "·", "still running its old code: %s. It gets the new code when it %s", strings.Join(names, ", "), then)
