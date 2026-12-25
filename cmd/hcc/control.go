@@ -91,6 +91,7 @@ func (r *runner) tell(e control.Event, mark, format string, args ...any) {
 	write(mark, e.Text)
 	r.latest = e
 	r.control.Emit(e)
+	r.inform(e)
 }
 
 // outcome is the event for what a save led to.

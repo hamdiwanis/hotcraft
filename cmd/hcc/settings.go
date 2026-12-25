@@ -44,13 +44,20 @@ func (r *runner) configure(fs *flag.FlagSet, log *string) error {
 	path("log", log, set.Log)
 
 	var taken []string
-	r.base = here
-	if !given["build"] && set.Build != "" {
-		r.command, r.base = set.Build, folder
-		taken = append(taken, "build: "+set.Build)
+	command := func(name string, value, in *string, other string) {
+		*in = here
+		if !given[name] && other != "" {
+			*value, *in = other, folder
+			taken = append(taken, strings.ReplaceAll(name, "-", "_")+": "+other)
+		}
 	}
+	command("build", &r.command, &r.base, set.Build)
+	command("on-patch", &r.informer.command, &r.informer.folder, set.OnPatch)
 	if set.Generate != "" {
 		taken = append(taken, "generate: "+set.Generate)
+	}
+	if !given["notify"] {
+		r.informer.notify = set.Notify
 	}
 	if len(r.args) == 0 && set.Program != "" {
 		r.args = append([]string{set.Program}, set.Args...)

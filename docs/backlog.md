@@ -106,3 +106,4 @@ What other tools have too, found when hotcraft was compared with them.
 |---|---|---|
 | **Settings file** | A project has a `hotcraft.json` with the program, the build and more, and `hcc run` alone starts it. Flags win, and a misspelled setting is an error. | done, see [settings.md](settings.md). It can't name another compiler or map paths of a build on another machine |
 | **`hcc doctor` and `hcc report`** | `doctor` names what keeps hcc from working, each with a fix. `report` puts versions, commands and messages into one file, and sends nothing. `-v` shows the compile commands. | done on Linux. The checks of a Mac's signatures and programs haven't run on one |
+| **Tell others what happened** | After a save was patched, was refused or didn't compile, and after a restart, `-on-patch CMD` runs a command with the result, and `-notify` shows a notification. | done on Linux. `osascript` hasn't run on a Mac |

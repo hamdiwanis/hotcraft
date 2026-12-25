@@ -31,6 +31,8 @@ and `hcc try` don't.
 | `drop_options`, `add_options` | Lists of compiler options to leave out or to add when hcc compiles, such as `"-Werror"` |
 | `generate` | A command that makes generated code. hcc runs it after a save, before it compiles. Your build has to do the same, because hcc leaves it out when it builds |
 | `generate_from` | A list of the files that this command reads, such as `"protos/*.proto"`. hcc watches them too, and only runs the command when one of them was saved. Without this list, it runs on every save of a source file |
+| `on_patch` | Same as `-on-patch`, see below |
+| `notify` | Same as `-notify`: `true` shows on the desktop what a save led to |
 | `jobs` | How many files hcc compiles at once. Otherwise, two fewer than there are processor cores. Precompiled headers are made on top of that, one at a time, with low priority |
 
 `ignore` and `generate_from` work like `.gitignore`: `"third_party"` or
@@ -42,6 +44,29 @@ messages. Others, such as `-O2` or `-D`, may change the code, and then a patch
 wouldn't fit the running program. Change those in your build.
 
 A misspelled setting is an error, with its line.
+
+## A command after each save
+
+`on_patch`, or `-on-patch CMD`, runs a command when a save was patched, was
+refused or didn't compile, and when the program was started again. It gets the
+result in environment variables:
+
+| Variable | What is in it |
+|---|---|
+| `HOTCRAFT_RESULT` | `patched`, `refused`, `error` or `restarted` |
+| `HOTCRAFT_TEXT` | What hcc says about it |
+| `HOTCRAFT_FILES` | The saved files, one per line |
+| `HOTCRAFT_FUNCTIONS` | The patched functions, one per line |
+| `HOTCRAFT_PID` | The process id of the program, if it runs |
+
+For example, this has the program reload its levels after a patch:
+
+```json
+"on_patch": "[ $HOTCRAFT_RESULT != patched ] || kill -USR1 $HOTCRAFT_PID"
+```
+
+hcc doesn't wait for the command, but starts it only when the one before has
+ended. What it prints appears among hcc's own messages.
 
 ## It runs commands
 

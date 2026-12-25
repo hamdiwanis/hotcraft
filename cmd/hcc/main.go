@@ -19,8 +19,9 @@ import (
 
 const usage = `hcc runs a C or C++ program and patches it on every save.
 
-  hcc run [-p DIR] [-build CMD] [-log FILE] [-v] [-- PROGRAM [ARGS...]]
-  hcc attach [-p DIR] [-log FILE] [-v] PID
+  hcc run [-p DIR] [-build CMD] [-log FILE] [-v] [-notify] [-on-patch CMD]
+          [-- PROGRAM [ARGS...]]
+  hcc attach [-p DIR] [-log FILE] [-v] [-notify] [-on-patch CMD] PID
   hcc test [-p DIR] [-target NAME] [-n] [-log FILE] [-v] FILE [-- ARGS...]
   hcc status [-pid N]
   hcc restart [-pid N]
@@ -39,6 +40,11 @@ const usage = `hcc runs a C or C++ program and patches it on every save.
   -log FILE  write hcc's messages to a file, for a program that uses the
              whole terminal; read them in another one with tail -f FILE
   -v         print timings and compile commands
+  -notify    show on the desktop what a save led to
+  -on-patch CMD
+             run a command after every save that was patched, was refused or
+             didn't compile, and after every restart. HOTCRAFT_RESULT has
+             "patched", "refused", "error" or "restarted"
 
 hcc attach does the same for a program that is already running, without a
 restart. When hcc ends, the program goes on with the code it has.
@@ -118,8 +124,10 @@ func main() {
 	if !attaching {
 		build = fs.String("build", "", "")
 	}
+	onPatch := fs.String("on-patch", "", "")
+	notify := fs.Bool("notify", false, "")
 	fs.Parse(os.Args[2:])
-	r := &runner{db: *db, command: *build, verbose: *verbose, args: fs.Args()}
+	r := &runner{db: *db, command: *build, verbose: *verbose, args: fs.Args(), informer: informer{command: *onPatch, notify: *notify}}
 	if attaching {
 		pid, err := strconv.Atoi(fs.Arg(0))
 		if fs.NArg() != 1 || err != nil || pid <= 0 {

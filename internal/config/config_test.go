@@ -33,14 +33,15 @@ func TestFind(t *testing.T) {
   "program": "build/game", "args": ["-level", "2"],
   "build": "make", "compile_commands": "build", "log": "/tmp/x.log",
   "ignore": ["build"], "add_options": ["-Wno-error"], "drop_options": ["-Werror"],
-  "generate": "make protos", "generate_from": ["protos"], "jobs": 3
+  "generate": "make protos", "generate_from": ["protos"], "jobs": 3,
+  "on_patch": "make check", "notify": true
 }`)
 	s, err := Find(deep)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := &Settings{Path: filepath.Join(dir, "a", Name), Program: "build/game", Args: []string{"-level", "2"}, Build: "make", CompileCommands: "build", Log: "/tmp/x.log",
-		Ignore: []string{"build"}, AddOptions: []string{"-Wno-error"}, DropOptions: []string{"-Werror"}, Generate: "make protos", GenerateFrom: []string{"protos"}, Jobs: 3}
+		Ignore: []string{"build"}, AddOptions: []string{"-Wno-error"}, DropOptions: []string{"-Werror"}, Generate: "make protos", GenerateFrom: []string{"protos"}, Jobs: 3, OnPatch: "make check", Notify: true}
 	if !reflect.DeepEqual(s, want) {
 		t.Errorf("%+v, want %+v", s, want)
 	}
@@ -54,7 +55,7 @@ func TestFind(t *testing.T) {
 
 func TestMistakes(t *testing.T) {
 	for text, want := range map[string]string{
-		"{\n  \"build\": \"make\",\n  \"biuld\": \"make\"\n}": `:3: there is no setting "biuld", only program, args, build, compile_commands, log, ignore, add_options, drop_options, generate, generate_from, jobs`,
+		"{\n  \"build\": \"make\",\n  \"biuld\": \"make\"\n}": `:3: there is no setting "biuld", only program, args, build, compile_commands, log, ignore, add_options, drop_options, generate, generate_from, jobs, on_patch, notify`,
 		"{\n  \"Build\": \"make\"}":                           `:2: there is no setting "Build"`,
 		"{\n\"build\": \"a\",\n\"build\": \"b\"}":             `:3: "build" is there twice`,
 		"{\n\"program\": [\"a\"]}":                            `:2: "program" has to be a text`,
@@ -65,6 +66,7 @@ func TestMistakes(t *testing.T) {
 		"{\n\"ignore\": [\"[a\"]}":                            `:2: "ignore" can't have the pattern "[a"`,
 		"{\n\"build\": \"make\"\n\"log\": \"x\"}":             `:3: invalid character`,
 		"{\n\"build\": \"make\"\n":                            `:3: unexpected end`,
+		"{\n\"notify\": \"yes\"}":                             `:2: "notify" has to be true or false`,
 		"[]":                                                  `:1: the settings have to be inside { }`,
 		"":                                                    `:1: unexpected end`,
 		`{"args": ["a"]}`:                                     `"args" needs "program" too`,

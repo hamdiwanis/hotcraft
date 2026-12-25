@@ -46,6 +46,9 @@ A build only runs what is out of date. If the program was built before, run
 `make clean` once, so that hotcraft sees every file. It remembers the commands
 after that, and names the files that it doesn't know.
 
+With `-notify`, a desktop notification tells what a save led to, and `-on-patch CMD`
+[runs a command](docs/settings.md#a-command-after-each-save) then.
+
 To start with `hcc run` alone, put the program and the build command into a
 [settings file](docs/settings.md).
 

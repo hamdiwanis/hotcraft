@@ -41,6 +41,7 @@ type runner struct {
 	settings config.Settings
 	base     string          // the folder where the build command runs; empty for here
 	unmade   map[string]bool // saved, but the generate command failed
+	informer informer
 
 	s     *session.Session
 	alive bool                 // the program is running
@@ -77,6 +78,7 @@ type ended struct{ code int }
 func (e ended) Error() string { return fmt.Sprintf("exit status %d", e.code) }
 
 func (r *runner) run() (int, error) {
+	defer r.informer.start()()
 	err := r.watch()
 	var e ended
 	over := control.Event{Event: "ended", Code: &e.code}

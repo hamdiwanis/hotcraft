@@ -31,6 +31,8 @@ type Settings struct {
 	Generate        string
 	GenerateFrom    []string
 	Jobs            int
+	OnPatch         string
+	Notify          bool
 
 	ignored map[string]bool // what was asked before
 }
@@ -55,6 +57,8 @@ func (s *Settings) keys() []key {
 		{"generate", &s.Generate, text},
 		{"generate_from", &s.GenerateFrom, list},
 		{"jobs", &s.Jobs, "a whole number"},
+		{"on_patch", &s.OnPatch, text},
+		{"notify", &s.Notify, "true or false"},
 	}
 }
 
