@@ -50,6 +50,9 @@ func TestFind(t *testing.T) {
 					{"_Z6holder6Holder", 26, Nothing, true},
 					{"_Z5twiceIiET_S0_", 27, Scalar, false},
 					{"_ZNK5Point3lenEv", 5, Scalar, false},
+					{"_ZZ5makesiEN5Local3getEi", 29, Scalar, false},
+					{"_ZZ6lambdaiENKUliE_clEi", 30, Scalar, false},
+					{"_Z6lambdai", 30, Scalar, false},
 				} {
 					symbol := c.symbol
 					if _, ok := at[symbol]; !ok { // macOS

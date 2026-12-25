@@ -26,3 +26,6 @@ void owner(int n, Owner o) {}
 void holder(Holder h) { local(Plain()); }
 template <typename T> T twice(T t) { return t + t; }
 int use() { return twice(1) + (int)Point().len(); }
+int makes(int a) { if (a > 1) { struct Local { int n; int get(int by) { return n + by; } } l{a}; return l.get(1); } return 0; }
+inline int lambda(int a) { { auto f = [a](int x) { return x + a; }; return f(3); } }
+int uses() { return lambda(1); }

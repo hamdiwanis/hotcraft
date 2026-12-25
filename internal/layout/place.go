@@ -46,15 +46,19 @@ func Find(d *dwarf.Data, arch string, pc uint64) (p Code, ok bool) {
 	if err != nil {
 		return p, false
 	}
+	depth := 0 // how far it is inside of a function, which can have local classes and lambdas
 	for {
 		e, err := r.Next()
 		if err != nil || e == nil || e.Tag == dwarf.TagCompileUnit {
 			return p, false
 		}
-		if e.Tag == dwarf.TagNamespace {
+		in := depth > 0
+		switch e.Tag {
+		case 0:
+			depth = max(depth-1, 0)
 			continue
-		}
-		if e.Tag == dwarf.TagSubprogram {
+		case dwarf.TagNamespace:
+		case dwarf.TagSubprogram:
 			spans, _ := d.Ranges(e)
 			if slices.ContainsFunc(spans, func(s [2]uint64) bool { return pc >= s[0] && pc < s[1] }) {
 				p.Returns = returns(d, e)
@@ -65,8 +69,19 @@ func Find(d *dwarf.Data, arch string, pc uint64) (p Code, ok bool) {
 				})
 				return p, true
 			}
+			in = true
+		case dwarf.TagLexDwarfBlock, dwarf.TagStructType, dwarf.TagClassType, dwarf.TagUnionType:
+			if !in {
+				r.SkipChildren()
+				continue
+			}
+		default:
+			r.SkipChildren()
+			continue
 		}
-		r.SkipChildren()
+		if in && e.Children {
+			depth++
+		}
 	}
 }
 
