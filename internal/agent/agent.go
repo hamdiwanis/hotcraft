@@ -122,6 +122,7 @@ type Conn struct {
 	Hello
 	since   atomic.Int64 // when the unanswered request was made
 	replies chan answer
+	over    chan struct{} // closed when nothing more is read
 	loads   chan uint32
 	Forks   *Forks   // of the program, or nil
 	images  []Loaded // the latest list
@@ -198,7 +199,7 @@ func Greet(c net.Conn) (*Conn, error) {
 }
 
 func listen(c net.Conn) *Conn {
-	a := &Conn{c: c, replies: make(chan answer, 1), loads: make(chan uint32, 1)}
+	a := &Conn{c: toEnd{c}, over: make(chan struct{}), replies: make(chan answer, 1), loads: make(chan uint32, 1)}
 	go a.read()
 	return a
 }
@@ -212,6 +213,36 @@ func decode(b []byte, to any) error {
 }
 
 func (a *Conn) Close() error { return a.c.Close() }
+
+// End closes the connection of a process that has ended, once all that it sent
+// is read.
+func (a *Conn) End() {
+	a.c.SetReadDeadline(time.Unix(1, 0))
+	<-a.over
+	a.c.Close()
+}
+
+// toEnd still reads what is there already after a deadline.
+type toEnd struct{ net.Conn }
+
+func (s toEnd) Read(b []byte) (int, error) {
+	n, err := s.Conn.Read(b)
+	c, ok := s.Conn.(syscall.Conn)
+	if !ok || !errors.Is(err, os.ErrDeadlineExceeded) {
+		return n, err
+	}
+	raw, err := c.SyscallConn()
+	if err != nil {
+		return 0, err
+	}
+	var failed error
+	if err := raw.Control(func(fd uintptr) { n, failed = syscall.Read(int(fd), b) }); err != nil {
+		return 0, err
+	} else if failed != nil || n == 0 {
+		return 0, io.EOF
+	}
+	return n, nil
+}
 
 type answer struct {
 	b   []byte
@@ -227,6 +258,7 @@ const (
 )
 
 func (a *Conn) read() {
+	defer close(a.over)
 	for {
 		kind, b, err := a.message()
 		switch {

@@ -772,7 +772,7 @@ func (s *Session) connect(v *Visit) error {
 	close(v.in)
 	go func() {
 		<-v.over
-		c.Close() // a process that the program started may keep the connection open
+		c.End() // a process that the program started may keep the connection open
 	}()
 	return s.connected(c, nil)
 }
