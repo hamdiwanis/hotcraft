@@ -142,6 +142,19 @@ func TestIdleAfterSetUp(t *testing.T) {
 	})
 }
 
+func TestIdleThreadLocal(t *testing.T) {
+	eachCompiler(t, func(t *testing.T, cxx string) {
+		p := linked(builtBy(t, cxx, "int f() { return 1; }\n"))
+		patch, err := p.Link([]Change{{Source: "a.cpp", New: builtBy(t, cxx, "extern \"C\" int getpid();\nthread_local int made = getpid();\nint unused() { return made; }\nint f() { return 2; }\n")}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(patch.Idle) != 1 || !strings.Contains(patch.Idle[0], "unused") {
+			t.Errorf("idle: %q", patch.Idle)
+		}
+	})
+}
+
 // The code that came with it is in the program, and can change again.
 func TestCodeAfterSetUp(t *testing.T) {
 	old := build(t, "int f() { return 1; }\n")

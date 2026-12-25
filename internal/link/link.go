@@ -454,7 +454,7 @@ func (l *linker) compare(source string, f *obj.File, a *obj.Atom) {
 		if l.Partial[source] && l.absent[source][a.Name()] {
 			l.reason("the program has no copy of %s that can be replaced", a.Name())
 		}
-		if !a.Names[0].Weak && l.objects[source] != nil && !l.setsUp(f)[a] {
+		if !a.Names[0].Weak && l.objects[source] != nil && !isThreadInit(a) && !l.setsUp(f)[a] {
 			l.idle = append(l.idle, a)
 		}
 	}
