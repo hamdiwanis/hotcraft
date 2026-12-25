@@ -22,6 +22,8 @@ func TestTakeModules(t *testing.T) {
 	write("impl.cpp", "module calc;\n")
 	write("plain.cpp", "import calc;\n")
 	write("one.cppm", "export module one;\nimport two;\n")
+	write("early.cpp", "export module early;\nimport calc;\n")
+	write("soon.cpp", "import early;\n")
 	write("two.cppm", "export module two;\nimport one;\n")
 	write("calc.modmap", "-x c++-module\n-fmodule-output=o/calc.pcm\n-fmodule-file=calc:part=o/part.pcm\n-fmodule-file=std=/lib/std.pcm\n")
 	write("impl.map", "$root o\ncalc calc.gcm\nother other.gcm\n")
@@ -29,6 +31,7 @@ func TestTakeModules(t *testing.T) {
 	for _, c := range []string{
 		"start.S", "-fmodule-output=o/base.pcm base.cppm", "part.cppm", "@calc.modmap calc.cppm",
 		"-fmodules-ts -fmodule-mapper=impl.map impl.cpp", "plain.cpp", "one.cppm", "two.cppm",
+		"@o/early.modmap early.cpp", "@o/soon.modmap soon.cpp", "@o/options early.cpp",
 	} {
 		args := append([]string{"c++", "-DX"}, strings.Fields(c)...)
 		db = append(db, map[string]any{"directory": dir, "file": args[len(args)-1], "arguments": args})
@@ -62,6 +65,9 @@ func TestTakeModules(t *testing.T) {
 		"plain.cpp:  <- | plain.cpp",
 		"one.cppm: one <- two from two.cppm | one.cppm",
 		"two.cppm: two <- one? | two.cppm",
+		"early.cpp: early <- calc from calc.cppm | -x c++-module early.cpp",
+		"soon.cpp:  <- early from early.cpp | soon.cpp",
+		"early.cpp:  <- | @o/options early.cpp",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

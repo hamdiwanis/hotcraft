@@ -157,6 +157,7 @@ func (e *Entry) Folders() []string {
 func (e *Entry) takeModule() {
 	e.files = map[string]string{}
 	var args []string
+	early := -1
 	for _, a := range e.Args {
 		option, value, _ := strings.Cut(a, "=")
 		name, file, named := strings.Cut(value, "=")
@@ -172,6 +173,8 @@ func (e *Entry) takeModule() {
 		case option == "-fmodule-mapper":
 			e.Modular = true
 			e.readMapper(value)
+		case strings.HasPrefix(a, "@") && strings.HasSuffix(a, ".modmap"): // CMake writes it with the first build
+			e.Modular, early = true, len(args)
 		default:
 			e.Modular = e.Modular || a == "-fmodules-ts" || a == "-fmodules" || a == "c++-module" || option == "-fprebuilt-module-path"
 			args = append(args, a)
@@ -198,6 +201,9 @@ func (e *Entry) takeModule() {
 		} else {
 			add(name)
 		}
+	}
+	if e.Module != "" && early >= 0 {
+		e.Args = slices.Insert(e.Args, early, "-x", "c++-module")
 	}
 	if e.made == "" {
 		e.made = e.files[e.Module]

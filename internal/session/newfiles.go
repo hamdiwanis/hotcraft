@@ -206,18 +206,8 @@ func (s *Session) Arrived() []string {
 	}
 	defer func() { n.looked = time.Now() }()
 	var out []string
-	if v := at(n.db); v != n.read && v != (version{}) && !record.Is(n.db) {
-		// A list that can't be read is still being written.
-		if entries, err := compdb.Load(n.db); err == nil && len(entries) > 0 {
-			s.settings.change(entries)
-			n.read = v
-			if now := bySource(entries); len(now) != len(n.listed) || slices.ContainsFunc(entries, func(e compdb.Entry) bool {
-				return !slices.ContainsFunc(n.listed[e.Source], func(o compdb.Entry) bool { return e.Alike(o) && e.Object() == o.Object() })
-			}) {
-				n.fresh = entries
-				out = append(out, n.db)
-			}
-		}
+	if s.relist() {
+		out = append(out, n.db)
 	}
 	if s.Lacks() {
 		out = append(out, s.survey()...)
@@ -226,6 +216,29 @@ func (s *Session) Arrived() []string {
 		n.arrived[f] = false
 	}
 	return out
+}
+
+// relist reads the list of commands if it was written since, and reports
+// whether it says something else.
+func (s *Session) relist() bool {
+	n := &s.around
+	v := at(n.db)
+	if v == n.read || v == (version{}) || record.Is(n.db) {
+		return false
+	}
+	entries, err := compdb.Load(n.db)
+	if err != nil || len(entries) == 0 {
+		return false // it is still being written
+	}
+	s.settings.change(entries)
+	n.read = v
+	if now := bySource(entries); len(now) == len(n.listed) && !slices.ContainsFunc(entries, func(e compdb.Entry) bool {
+		return !slices.ContainsFunc(n.listed[e.Source], func(o compdb.Entry) bool { return e.Alike(o) && e.Object() == o.Object() })
+	}) {
+		return false
+	}
+	n.fresh = entries
+	return true
 }
 
 // Built says that a build has just ended. What came during it may help, but
@@ -423,6 +436,9 @@ func (s *Session) Patch(ctx context.Context, files map[string]bool, current func
 		}
 	}
 	n := &s.around
+	if len(files) > 0 { // the save may need a command that was just added
+		s.relist()
+	}
 	s.reload()
 	hit := map[*unit]bool{}
 	waiting := false

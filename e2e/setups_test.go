@@ -603,7 +603,7 @@ func TestModulesWithSettings(t *testing.T) {
 
 func TestNewModule(t *testing.T) {
 	t.Parallel()
-	for _, how := range []string{"listed", "unlisted"} {
+	for _, how := range []string{"listed", "seen", "unlisted"} {
 		t.Run(how, func(t *testing.T) {
 			t.Parallel()
 			place := "gcm.cache"
@@ -616,7 +616,7 @@ func TestNewModule(t *testing.T) {
 			first := a.next()
 			a.write("more.cppm", "export module more;\nimport calc;\nexport int more(int n) { return inlined(n) + 1000; }\n")
 			a.write("extra.cpp", "import more;\nint extra(int n) { return more(n) + 1; }\n")
-			if how == "listed" {
+			if how != "unlisted" {
 				a.commands(func(db []command) []command {
 					for _, f := range []string{"more.cppm", "extra.cpp"} {
 						args := strings.Fields(strings.Replace(compile(f), "CXX", env("CXX", "c++"), 1))
@@ -625,9 +625,21 @@ func TestNewModule(t *testing.T) {
 					return db
 				})
 			}
-			a.refused(a.edit("main.cpp", "static void row(int n) {", "int extra(int n);\nstatic void row(int n) {\n  std::printf(\"extra=%d \", extra(0));"),
-				"extra.cpp may have it, but doesn't compile", "more")
-			a.want(a.next(), "inlined", "2", "pid", first["pid"])
+			if how == "seen" {
+				a.waitLog("compile_commands.json has extra.cpp, more.cppm now")
+			}
+			use := []string{"static void row(int n) {", "int extra(int n);\nstatic void row(int n) {\n  std::printf(\"extra=%d \", extra(0));"}
+			if how == "unlisted" {
+				a.refused(a.edit("main.cpp", use...), "extra.cpp may have it, but doesn't compile", "more")
+				a.want(a.next(), "inlined", "2", "pid", first["pid"])
+			} else {
+				a.tryEdit("main.cpp", use[0], use[1])
+				a.waitLog("patched row(int)")
+				a.want(a.next(), "extra", "1003", "inlined", "2", "pid", first["pid"])
+				a.tryEdit("more.cppm", "+ 1000", "+ 2000")
+				a.waitLog("patched more@more(int)")
+				a.want(a.next(), "extra", "2003", "pid", first["pid"])
+			}
 			if after := a.files("build"); after != before {
 				t.Errorf("the project's own files changed:\n%s\nwas\n%s", after, before)
 			}

@@ -1252,11 +1252,13 @@ map of a JIT compiler or a link, hotcraft leaves it alone. Forks get theirs with
 the next patch. Tried with perf 6.8.
 
 Sanitizers look only at files. In a program with one, the memory for a patch
-comes from a small file with the names, in hotcraft's temporary folder. clang's
-reports then name the function, through `llvm-symbolizer`. gcc's only know
-libraries that were there at the start, but they print the name of the file, and
-hotcraft calls it after the function: `(/tmp/hotcraft-…/scale(int)+0x1023)`, or
-`scale(int) and 2 more` if a save changed more. If the file can't be used, for
+comes from a small file with the names, in hotcraft's temporary folder. The
+sanitizers of clang 21 and gcc 16 only know the files that `dl_iterate_phdr`
+lists, so hotcraft's library adds this one to the list. A report then names the
+function if the sanitizer can read names itself or finds `llvm-symbolizer`. It
+always prints the name of the file, which hotcraft calls after the function:
+`(/tmp/hotcraft-…/scale(int)+0x1023)`, or `scale(int) and 2 more` if a save
+changed more. After `hcc attach`, newer sanitizers don't see that list. If the file can't be used, for
 example because the folder allows no programs (`noexec`), the patch works, and
 reports have no names. `-v` says why.
 
@@ -1323,7 +1325,8 @@ nested function's jump to a label of the function around it went to the old copy
   that say at their start that nobody should edit them.
 - **Modules:** header units (`import <vector>;`) aren't supported, nor is clang
   with `--precompile` as a step of its own. An edit that imports another module
-  restarts the program, and a new file that exports one needs a build.
+  restarts the program. A new file that exports one needs a command in
+  `compile_commands.json`, or a build.
 - **Names of patched functions:** sanitizers show the function, but not the line.
   A program that prints its own stack (`backtrace_symbols`, `dladdr`) gets an
   address only. So do `sample`, Instruments and sanitizers on macOS, which
