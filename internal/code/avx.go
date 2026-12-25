@@ -90,6 +90,17 @@ func avx(in insn, op int, pre byte, direct bool, reg, rm, third, digit int, imm 
 			kind = ternary
 		case low == 0xf2, low == 0xf5, low == 0xf7:
 			kind, regBank, rmBank = binary, 0, 0
+		case low == 0xf3 || low == 0xf6: // blsr and such, mulx
+			if low == 0xf6 {
+				in.reads, in.writes = append(in.reads, 2), append(in.writes, reg)
+			}
+			in.writes = append(in.writes, third)
+			if direct {
+				in.reads = append(in.reads, rm)
+			} else {
+				in.mem = load
+			}
+			return in, nil
 		}
 	case 0x0f3a:
 		switch {

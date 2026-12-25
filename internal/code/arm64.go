@@ -38,17 +38,17 @@ func arm64(b []byte) (insn, error) {
 	switch {
 	case w&0xfffff01f == 0xd503201f: // hints
 	case w&0x7c000000 == 0x14000000:
-		in.flow, in.back = jump, w>>25&1 == 1
+		in.flow, in.jump = jump, int64(int32(w<<6)>>6)*4
 		if wide {
 			in.flow = call
 		}
 	case w&0xff000000 == 0x54000000, w&0x7e000000 == 0x34000000:
-		in.flow, in.back = jump, w>>23&1 == 1
+		in.flow, in.jump, in.cond = jump, int64(int32(w<<8)>>13)*4, true
 		if w&0xff000000 != 0x54000000 {
 			read(d)
 		}
 	case w&0x7e000000 == 0x36000000:
-		in.flow, in.back = jump, w>>18&1 == 1
+		in.flow, in.jump, in.cond = jump, int64(int32(w<<13)>>18)*4, true
 		read(d)
 	case w&0xfe000000 == 0xd6000000:
 		in.flow = jump

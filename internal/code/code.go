@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 )
 
@@ -78,7 +79,8 @@ type insn struct {
 	frame bool  // the frame pointer becomes the stack pointer + off
 	upper bool  // it clears all vector registers but their first 16 bytes
 	flow  flow
-	back  bool // a jump to code before it
+	jump  int64 // how far a jump to a fixed place goes, from the instruction's start
+	cond  bool  // a jump that may not happen
 	ret   bool
 }
 
@@ -101,7 +103,10 @@ type reader struct {
 	results   []int // of a call
 	first     bool  // still in the code before the first jump or call
 	stale     map[int]bool
-	stackArgs int64 // where arguments on the stack begin
+	own       map[int]bool            // registers that the function has written on every way here
+	later     map[uint64]map[int]bool // the same for the ways that jump to a place
+	ended     bool                    // the instruction before never goes on to this one
+	stackArgs int64                   // where arguments on the stack begin
 }
 
 // Reads reports whether the call that returns to an offset only reads what the
@@ -112,7 +117,7 @@ type Reads func(ret uint64, this bool) bool
 func Read(arch string, code []byte, only Reads) (*Func, error) {
 	r := &reader{
 		fn:   &Func{Used: map[int]int{}, Saved: map[int]Slot{}},
-		regs: map[int]value{}, slots: map[int64]value{}, stale: map[int]bool{}, addrs: map[int]int64{}, only: only, hasSP: true, first: true,
+		regs: map[int]value{}, slots: map[int64]value{}, stale: map[int]bool{}, addrs: map[int]int64{}, own: map[int]bool{}, later: map[uint64]map[int]bool{}, only: only, hasSP: true, first: true,
 	}
 	var decode func([]byte) (insn, error)
 	switch arch {
@@ -144,6 +149,7 @@ func Read(arch string, code []byte, only Reads) (*Func, error) {
 		if err != nil {
 			return nil, fmt.Errorf("at %#x: %w", at, err)
 		}
+		r.meet(uint64(at))
 		if err := r.step(in, uint64(at)); err != nil {
 			return nil, fmt.Errorf("at %#x: %w", at, err)
 		}
@@ -156,7 +162,7 @@ func Read(arch string, code []byte, only Reads) (*Func, error) {
 var errUnusual = errors.New("unusual code")
 
 func (r *reader) use(reg, n int) error {
-	if r.stale[reg] {
+	if r.stale[reg] && !r.own[reg] {
 		// Something else came before the arguments were saved, such as a
 		// profiler's call. They may be anywhere.
 		return errUnusual
@@ -171,6 +177,27 @@ func (r *reader) set(reg int) {
 	delete(r.regs, reg)
 	delete(r.stale, reg)
 	delete(r.addrs, reg)
+	r.own[reg] = true
+}
+
+// meet has only those registers in own that each way to a place has written.
+func (r *reader) meet(pc uint64) {
+	there, ok := r.later[pc]
+	if r.ended {
+		r.own = map[int]bool{}
+		maps.Copy(r.own, there)
+	} else if ok {
+		maps.DeleteFunc(r.own, func(g int, _ bool) bool { return !there[g] })
+	}
+}
+
+func (r *reader) saved(arg int) bool {
+	for _, v := range r.slots {
+		if v.reg == arg {
+			return true
+		}
+	}
+	return false
 }
 
 // escapes gives up on the place that a register points to.
@@ -249,7 +276,7 @@ func (r *reader) step(in insn, pc uint64) error {
 
 	var got value
 	if in.from != noReg {
-		if r.stale[in.from] {
+		if r.stale[in.from] && !r.own[in.from] {
 			return errUnusual
 		}
 		got = r.regs[in.from]
@@ -292,6 +319,9 @@ func (r *reader) step(in insn, pc uint64) error {
 		r.set(in.to)
 		if got.size > 0 {
 			r.regs[in.to] = value{got.reg, min(got.size, in.n)}
+			if !r.saved(got.reg) {
+				delete(r.own, in.to)
+			}
 		}
 		if copied {
 			r.addrs[in.to] = at
@@ -325,9 +355,18 @@ func (r *reader) step(in insn, pc uint64) error {
 	if in.flow != next {
 		clear(r.addrs)
 	}
+	r.ended = in.flow == jump && !in.cond
+	if in.jump > 0 {
+		to := pc + uint64(in.jump)
+		if there, ok := r.later[to]; ok {
+			maps.DeleteFunc(there, func(g int, _ bool) bool { return !r.own[g] })
+		} else {
+			r.later[to] = maps.Clone(r.own)
+		}
+	}
 	switch {
 	case in.flow == next:
-	case in.flow == jump && in.back && r.first && len(r.slots) == 0:
+	case in.flow == jump && in.jump < 0 && r.first && len(r.slots) == 0:
 		r.hasSP = false // a loop that makes room for a large frame
 	default:
 		if r.first {

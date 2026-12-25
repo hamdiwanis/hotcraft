@@ -140,7 +140,9 @@ func TestUnusual(t *testing.T) {
 	}{
 		{"amd64", "\x55\x48\x89\xe5\xe8\x00\x00\x00\x00\x89\x7d\xfc\xc3"}, // calls something, then saves edi
 		{"amd64", "\x55\x48"}, // cut off
-		{"arm64", "\x00\x00\x00\x94\xe0\x0f\x00\xb9\xe2\x0b\x00\xb9\xc0\x03\x5f\xd6"}, // the same
+		{"amd64", "\x55\x48\x89\xe5\x85\xc0\x74\x07\xb9\x01\x00\x00\x00\xeb\x00\xe8\x00\x00\x00\x00\x89\x4d\xfc\xc3"}, // writes ecx only on one of two ways
+		{"amd64", "\x55\x48\x89\xe5\x89\xf9\x74\x05\xe8\x00\x00\x00\x00\x89\x4d\xfc\xc3"},                             // keeps edi in ecx, calls something, then saves it
+		{"arm64", "\x00\x00\x00\x94\xe0\x0f\x00\xb9\xe2\x0b\x00\xb9\xc0\x03\x5f\xd6"},                                 // the same
 	} {
 		if f, err := Read(c.arch, []byte(c.code), nil); err == nil {
 			t.Errorf("read % x: %+v", c.code, f)
@@ -169,7 +171,6 @@ func TestVectors(t *testing.T) {
 		{"vmovdqa64 %xmm16,%xmm1", "\x62\xb1\xfd\x08\x6f\xc8", -1, 0},
 		{"vmovdqa64 %xmm1,%xmm16", "\x62\xe1\xfd\x08\x6f\xc1", -1, 0},
 		{"vpcmpeqb %ymm1,%ymm0,%k0", "\x62\xf1\x7d\x28\x74\xc1", -1, 0},
-		{"blsr %eax,%ecx", "\xc4\xe2\x70\xf3\xc8", -1, 0},
 	} {
 		f, err := Read("amd64", []byte(start+c.code+end), nil)
 		switch {
@@ -182,6 +183,28 @@ func TestVectors(t *testing.T) {
 		case f.Used[Vec] != c.used || f.Stack != int64(c.stack):
 			t.Errorf("%s: uses %d bytes of xmm0 and %d of the stack, want %d and %d", c.name, f.Used[Vec], f.Stack, c.used, c.stack)
 		}
+	}
+}
+
+// gcc 15 keeps a part of the result in ecx while it checks the stack guard:
+// the call doesn't return.
+func TestGuard(t *testing.T) {
+	code := "\x55\x48\x89\xe5\x89\x7d\xdc" + // mov %edi,-0x24(%rbp)
+		"\x8b\x45\xe0\x89\xc1" + // mov -0x20(%rbp),%eax; mov %eax,%ecx
+		"\x74\x05\xe8\x00\x00\x00\x00" + // je over the call
+		"\x89\xc8\xc9\xc3" // mov %ecx,%eax
+	f, err := Read("amd64", []byte(code), nil)
+	if err != nil || f.Lost() || len(f.Used) != 1 || f.Used[7] != 4 {
+		t.Errorf("%+v, %v", f, err)
+	}
+}
+
+func TestBits(t *testing.T) {
+	// mulx %rdi,%rax,%rcx writes rcx, so what is saved isn't an argument.
+	code := "\x55\x48\x89\xe5\xc4\xe2\xfb\xf6\xcf\x48\x89\x4d\xf8\x5d\xc3"
+	f, err := Read("amd64", []byte(code), nil)
+	if err != nil || len(f.Used) != 2 || f.Used[2] == 0 || f.Used[7] == 0 {
+		t.Errorf("%+v, %v", f, err)
 	}
 }
 

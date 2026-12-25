@@ -364,7 +364,7 @@ prefixes:
 		}
 		return in, nil
 	case op == 0xe9, op == 0xeb, one && low >= 0x70 && low < 0x80, two && low >= 0x80 && low < 0x90, one && low >= 0xe0 && low < 0xe4:
-		in.flow, in.back = jump, value+int64(in.size) < 0
+		in.flow, in.jump, in.cond = jump, value+int64(in.size), op != 0xe9 && op != 0xeb
 		return in, nil
 	case op == 0xc3, op == 0xc2, op == 0xc9, op == 0xf4, op == 0xcc, op == 0x0f0b, op == 0xff && digit > 2 && digit < 6:
 		in.flow, in.ret = jump, op == 0xc3
