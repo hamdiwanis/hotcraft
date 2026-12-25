@@ -71,6 +71,9 @@ func child(name string) {
 		sleeper(c)
 	}()
 	life, _ := strconv.Atoi(os.Getenv("PAUSE_TEST_LIFE"))
+	for c[0].Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
 	time.Sleep(time.Duration(life) * time.Millisecond)
 	os.Exit(7)
 }
