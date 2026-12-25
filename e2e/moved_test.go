@@ -182,6 +182,9 @@ func TestMovedClosures(t *testing.T) {
 			front := strings.Replace(more, "\t*to++", "\t*to++ = [a](int x) { return x * 5 - a + 7013; };\n\t*to++", 1)
 			save("one in front", there, head+front)
 			save("a change", there, head+strings.Replace(front, "x - a + 7011", "x - a * 3 + 7111", 1))
+			back := strings.Replace(start, more, strings.Replace(front, "x - a + 7011", "x - a * 3 + 7111", 1), 1)
+			save("back", back, head)
+			save("a change where it was first", strings.Replace(back, "x - a * 3 + 7111", "x - a * 4 + 7211", 1), head)
 			c.want(c.next(), "pid", pid)
 		})
 	}

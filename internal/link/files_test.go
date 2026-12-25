@@ -444,6 +444,33 @@ func TestMoves(t *testing.T) {
 	}
 }
 
+// A static function with two names goes to another file and comes back.
+func TestThereAndBack(t *testing.T) {
+	if runtime.GOOS == "darwin" || strings.Contains(os.Getenv("CC"), "macos") {
+		t.Skip("ELF only")
+	}
+	const both = "static int n = 5; static int next(void) { return ++n; } static int again(void) __attribute__((alias(\"next\"))); int f(void) { return again(); }\n"
+	f, none := cfile(t, both), cfile(t, "int x;\n")
+	p := running(t, map[string]string{"main.c": mainC, "f.c": both})
+	n, again, next := p.Locals["f.c"]["n"], p.Locals["f.c"]["again"], p.Locals["f.c"]["next"]
+	for _, to := range []string{"new.c", "f.c", "new.c"} {
+		from := "f.c"
+		if to == from {
+			from = "new.c"
+		}
+		change := Change{Source: from, New: none}
+		if from == "new.c" {
+			change.New = nil
+		}
+		if l := p.live(t, change, Change{Source: to, New: f}); len(l.Names()) > 0 {
+			t.Errorf("to %s: patched %q", to, l.Names())
+		}
+		if l := p.Locals[to]; l["n"] != n || l["again"] != again || l["next"] != next || p.Locals[from]["n"] != nil || p.Locals[from]["again"] != nil || p.Locals[from]["next"] != nil {
+			t.Errorf("%s has %v, and %s %v", to, l, from, p.Locals[from])
+		}
+	}
+}
+
 // A function that moves unchanged uses what its new file calls by a name.
 func TestMovesToOthersOfTheName(t *testing.T) {
 	const helper, other = "static int helper(void) { return 21; }\n", "static int helper(void) { return 90; }\n"

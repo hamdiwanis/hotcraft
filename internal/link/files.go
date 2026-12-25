@@ -593,6 +593,12 @@ func (l *linker) inherit(from, to string, a *obj.Atom) *Known {
 		l.patch.commit = append(l.patch.commit, func() {
 			delete(table, n)
 			l.table(to, global)[name] = k
+			for _, s := range a.Names[1:] {
+				if o := table[s.Name]; o != nil && o.Addr == k.Addr {
+					delete(table, s.Name)
+					l.table(to, s.Global)[s.Name] = o
+				}
+			}
 			l.past.went = with(l.past.went, Gone{n, from}, k)
 		})
 		return k
