@@ -98,6 +98,30 @@ func TestStarts(t *testing.T) {
 	}
 }
 
+func TestEmptyModule(t *testing.T) {
+	for _, c := range []struct {
+		name, code string
+		want       bool
+	}{
+		{"_ZGIW1m", "c3", true},
+		{"_ZGIW1m", "f30f1efac3", true},
+		{"_ZGIW1m", "554889e55dc3", true},
+		{"__ZGIW1m", "c0035fd6", true},
+		{"_ZGIW1m", "31c0c3", false},
+		{"_ZGIW1m", "", false},
+		{"_ZGIW1m", "e8000000 00c3", false},
+		{"_Z5startv", "c3", false},
+	} {
+		b, err := hex.DecodeString(strings.ReplaceAll(c.code, " ", ""))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := empty(&Atom{Kind: Text, Data: b, Names: []*Sym{{Name: c.name}}}); got != c.want {
+			t.Errorf("%s with %q: %v", c.name, c.code, got)
+		}
+	}
+}
+
 func TestModuleStarts(t *testing.T) {
 	cxx := os.Getenv("CXX")
 	if cxx == "" {
@@ -157,7 +181,9 @@ func TestModuleStarts(t *testing.T) {
 		t.Errorf("an import runs %q", names)
 	}
 	_, with := starts("user.cpp", user)
-	starts("m.cppm", fmt.Sprintf(m, ""))
+	if names, _ := starts("m.cppm", fmt.Sprintf(m, "")); len(names) != 0 {
+		t.Errorf("a module with nothing to set up runs %q", names)
+	}
 	if _, without := starts("user.cpp", user); len(with) != 1 || !slices.Equal(with, without) {
 		t.Errorf("a global has the key %q with a module that is set up, and %q without", with, without)
 	}

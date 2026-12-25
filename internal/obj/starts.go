@@ -63,7 +63,7 @@ func (f *File) hooks() (out []*Atom, ok bool) {
 // onlyModules reports whether a function has nothing but the modules that a
 // file imports set up. Each of them also does that by itself.
 func onlyModules(a *Atom) bool {
-	some := false
+	some := empty(a)
 	for _, r := range a.Relocs {
 		switch n := strings.TrimLeft(r.Sym.Name, "_"); {
 		case strings.HasPrefix(n, "ZGIW") && a.Calls(r):
@@ -76,6 +76,16 @@ func onlyModules(a *Atom) bool {
 		}
 	}
 	return some
+}
+
+// empty reports whether a module has nothing to set up, which clang writes a
+// function for.
+func empty(a *Atom) bool {
+	if !strings.HasPrefix(strings.TrimLeft(a.Name(), "_"), "ZGIW") || len(a.Relocs) > 0 {
+		return false
+	}
+	calls := driver(slices.Clone(a.Data), 0)
+	return calls != nil && len(calls) == 0 || string(a.Data) == "\xc0\x03\x5f\xd6" // ret on arm64
 }
 
 // Elsewhere returns the functions of other files that this one has run at
