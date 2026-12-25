@@ -100,12 +100,12 @@ func files(d *dwarf.Data, unit *dwarf.Entry) []*dwarf.LineFile {
 // it doesn't say itself. The compiler's own functions, such as a destructor
 // that nobody wrote, have no place.
 func place(d *dwarf.Data, e *dwarf.Entry, files []*dwarf.LineFile) (obj.Place, bool) {
-	var file, line int64
+	file, line := int64(-1), int64(0) // clang calls the source itself file 0
 	for range 4 {
 		if own, _ := e.Val(dwarf.AttrArtificial).(bool); own {
 			return obj.Place{}, false
 		}
-		if v, ok := e.Val(dwarf.AttrDeclFile).(int64); ok && file == 0 {
+		if v, ok := e.Val(dwarf.AttrDeclFile).(int64); ok && file < 0 {
 			file = v
 		}
 		if v, ok := e.Val(dwarf.AttrDeclLine).(int64); ok && line == 0 {
@@ -143,6 +143,8 @@ func lines(d *dwarf.Data, unit *dwarf.Entry) *dwarf.LineReader {
 	for _, f := range r.Files() {
 		if f != nil && !filepath.IsAbs(f.Name) {
 			f.Name = filepath.Join(dir, f.Name)
+		} else if f != nil {
+			f.Name = filepath.Clean(f.Name)
 		}
 	}
 	return r

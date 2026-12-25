@@ -1,6 +1,7 @@
 package layout
 
 import (
+	"cmp"
 	"maps"
 	"os"
 	"os/exec"
@@ -208,6 +209,46 @@ int fourth(int x) {
 			}
 			if slices.Sort(lines); !slices.Equal(lines, want) {
 				t.Errorf("%s: %s has copies of the functions in lines %v, want %v", level, name, lines, want)
+			}
+		}
+	}
+}
+
+// A method that a header declares is where the source defines it, however the
+// build names the source.
+func TestPlacesByName(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{"src", "build"} {
+		os.Mkdir(filepath.Join(dir, d), 0o755)
+	}
+	header, source, object := filepath.Join(dir, "src/a.h"), filepath.Join(dir, "src/a.cpp"), filepath.Join(dir, "a.o")
+	os.WriteFile(header, []byte("struct S {\n\tint outside();\n\tint inside() { return 1; }\n};\n"), 0o600)
+	os.WriteFile(source, []byte("#include \"a.h\"\n\nint S::outside() { return inside(); }\nint plain() { return [] { return 5; }(); }\n"), 0o600)
+	cxx := cmp.Or(os.Getenv("CXX"), "c++")
+	for _, c := range [][2]string{{"src", "a.cpp"}, {".", "src/a.cpp"}, {"build", "../src/a.cpp"}, {"build", source}} {
+		for _, version := range []string{"-gdwarf-5", "-gdwarf-4"} {
+			cmd := exec.Command(cxx, "-g", version, "-O0", "-c", c[1], "-o", object)
+			cmd.Dir = filepath.Join(dir, c[0])
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			got, _, err := Places(object)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lambda, at := false, map[string]obj.Place{}
+			for n, p := range got {
+				if runtime.GOOS == "darwin" {
+					n = strings.TrimPrefix(n, "_")
+				}
+				at[n] = p
+				lambda = lambda || strings.Contains(n, "plainv") && n != "_Z5plainv" && p == obj.Place{File: source, Line: 4}
+			}
+			if at["_ZN1S7outsideEv"] != (obj.Place{File: source, Line: 3}) || at["_ZN1S6insideEv"] != (obj.Place{File: header, Line: 3}) || at["_Z5plainv"] != (obj.Place{File: source, Line: 4}) || !lambda {
+				t.Errorf("%s in %s, %s: %v", c[1], c[0], version, got)
 			}
 		}
 	}
