@@ -235,6 +235,34 @@ func TestLibraryRooms(t *testing.T) {
 	}
 }
 
+// A pointer in the data of a patch isn't one that the program has stored.
+func TestPlaced(t *testing.T) {
+	const exe, lib = 0x555500000000, 0x7ffff0000000
+	h := newHouse(t, 5, exe)
+	one, gone := aModule("libone.so", 5, lib), room{code: lib - 200*mib, codeEnd: lib - 199*mib, data: lib - 199*mib, dataEnd: lib - 198*mib}
+	h.house(one)
+	h.libs, h.closed = []*module{one}, []room{gone}
+	h.give = []uint64{exe - 200*mib, lib - 40*mib, lib - 60*mib}
+	for _, m := range []*module{h.exe, one} {
+		if err := h.grow(m, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(h.exe.rooms.all) != 2 || len(one.rooms.all) == 0 {
+		t.Fatalf("%+v %+v", h.exe.rooms, one.rooms)
+	}
+	for _, r := range slices.Concat(h.exe.rooms.all, one.rooms.all, h.closed) {
+		for at, code := range map[uint64]bool{r.code: true, r.codeEnd - 1: true, r.data: false, r.dataEnd - 1: false} {
+			if !h.placed(at) || h.added(at) != code {
+				t.Errorf("%#x of %+v: placed %v, added %v", at, r, h.placed(at), h.added(at))
+			}
+		}
+	}
+	if !h.placed(h.hookAt) || h.placed(exe) || h.placed(lib) || h.placed(h.hookAt+hookRoom) {
+		t.Error("the program's own memory counts as hotcraft's, or the other way around")
+	}
+}
+
 func TestReach(t *testing.T) {
 	const g = 1 << 30
 	for _, c := range []struct {

@@ -133,7 +133,7 @@ func (s *Session) uses(old []link.Moved) (out []Use, err error) {
 				name, known = m.prog.Variable(f[0])
 			}
 		}
-		if slices.ContainsFunc(into, func(m [2]uint64) bool { return f[0] >= m[0] && f[0] < m[1] }) || !known && (s.added(f[0]) || s.describes(f[0])) {
+		if slices.ContainsFunc(into, func(m [2]uint64) bool { return f[0] >= m[0] && f[0] < m[1] }) || !known && (s.placed(f[0]) || s.describes(f[0])) {
 			continue
 		} else if known {
 			out = append(out, Use{What: what(f[1]), in: name})

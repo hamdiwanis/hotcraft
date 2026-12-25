@@ -282,15 +282,26 @@ func (s *Session) Rooms() []Room {
 
 // newCode is where the program has code of patches.
 func (s *Session) newCode() [][2]uint64 {
+	var out [][2]uint64
+	for _, r := range s.filled() {
+		out = append(out, [2]uint64{r.code, r.codeEnd})
+	}
+	return out
+}
+
+func (s *Session) filled() []room {
 	all := slices.Clone(s.closed)
 	for _, m := range s.modules() {
 		all = append(all, m.rooms.all...)
 	}
-	var out [][2]uint64
-	for _, r := range all {
-		out = append(out, [2]uint64{r.code, r.codeEnd})
-	}
-	return out
+	return all
+}
+
+// placed reports whether code or data of hotcraft is at an address.
+func (s *Session) placed(at uint64) bool {
+	return at-s.hookAt < hookRoom || slices.ContainsFunc(s.filled(), func(r room) bool {
+		return at >= r.code && at < r.codeEnd || at >= r.data && at < r.dataEnd
+	})
 }
 
 // added reports whether a function came with a patch.
