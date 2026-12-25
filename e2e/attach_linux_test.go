@@ -6,7 +6,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -124,6 +126,46 @@ func TestAttach(t *testing.T) {
 	a.waitLog("can't restart it")
 	a.patched(a.edit("other.cpp", "side * side", "side * side + 1"), "Square::area() const", "*")
 	a.want(a.next(), "area", "10", "pid", strconv.Itoa(cmd.Process.Pid), "bad", "0")
+}
+
+// TestAttachEvents is what an editor hears about a program that hcc can't
+// restart.
+func TestAttachEvents(t *testing.T) {
+	t.Parallel()
+	a, cmd := alone(t, "app")
+	a.env = []string{"TMPDIR=" + temporary(t)}
+	editor := a.follow(a.dir)
+	a.attach(cmd)
+	if st := editor.next("attached").Status; !st.Attached || st.PID != cmd.Process.Pid || st.Program != filepath.Join(a.dir, "app") || st.Build != "" {
+		t.Errorf("attached to %+v", st)
+	}
+	a.waitLog("watching")
+	a.edit("app.h", "int a, b;", "int a, b, c;")
+	if e := editor.next("refused"); !slices.Contains(e.Reasons, "the layout of Pair changed") {
+		t.Errorf("event %+v", e)
+	}
+	a.edit("app.h", "int a, b, c;", "int a, b;")
+	a.edit("other.cpp", "return scale(7);", "return nothing(7);")
+	editor.next("compile_error")
+
+	before := a.status()
+	if len(before.Errors) == 0 || !before.Attached {
+		t.Errorf("status %+v", before)
+	}
+	for _, ask := range []func(){func() { a.hcc("restart") }, func() { a.cmd.Process.Signal(syscall.SIGQUIT) }} {
+		ask()
+		for e := editor.next("message"); !strings.Contains(e.Message, "can't restart it"); e = editor.next("message") {
+		}
+	}
+	if after := a.status(); !reflect.DeepEqual(before, after) {
+		t.Errorf("status was %+v and is %+v", before, after)
+	}
+	a.says("status", "hcc didn't start it")
+	a.detach()
+	if e := editor.next("exited"); e.Code == nil || *e.Code != 0 {
+		t.Errorf("event %+v", e)
+	}
+	a.want(a.next(), "pid", strconv.Itoa(cmd.Process.Pid))
 }
 
 // TestAttachBlocked attaches to a program whose threads wait in system calls,

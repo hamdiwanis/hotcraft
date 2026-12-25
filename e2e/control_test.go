@@ -45,6 +45,15 @@ func (a *app) says(cmd string, texts ...string) {
 	}
 }
 
+func (a *app) status() (st control.Status) {
+	a.t.Helper()
+	out, err := a.hccArgs("status", "-json", "-pid", itoa(a.cmd.Process.Pid))
+	if err := errors.Join(err, json.Unmarshal([]byte(out), &st)); err != nil {
+		a.t.Fatalf("%v: %s", err, out)
+	}
+	return st
+}
+
 // restart restarts the program from another terminal, and waits until its own
 // has the message too.
 func (a *app) restart(texts ...string) {
@@ -129,6 +138,17 @@ func TestWatchEvents(t *testing.T) {
 	}
 }
 
+// temporary makes a folder in which no other hcc puts its own.
+func temporary(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "hc") // t.TempDir is too long for a socket on macOS
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	return dir
+}
+
 type told struct {
 	control.Event
 	HCC    int
@@ -188,11 +208,7 @@ func (w watcher) next(kind string) told {
 
 func TestWatchCommand(t *testing.T) {
 	t.Parallel()
-	tmp, err := os.MkdirTemp("", "hc")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(tmp) })
+	tmp := temporary(t)
 	a := build(t, "app")
 	a.env = []string{"TMPDIR=" + tmp}
 	link := filepath.Join(tmp, "link")
@@ -356,12 +372,7 @@ func TestPatchedPlaces(t *testing.T) {
 			t.Fatalf("no %q in %s", text, file)
 		}
 		want := control.Function{Name: name, File: filepath.Join(a.dir, file), Line: strings.Count(before, "\n") + 1}
-		out, err := a.hccArgs("status", "-json", "-pid", itoa(a.cmd.Process.Pid))
-		var st control.Status
-		if err := errors.Join(err, json.Unmarshal([]byte(out), &st)); err != nil {
-			t.Fatalf("%v: %s", err, out)
-		}
-		if !slices.Contains(st.Patched, want) {
+		if st := a.status(); !slices.Contains(st.Patched, want) {
 			t.Errorf("patched %+v, want %+v", st.Patched, want)
 		}
 	}
@@ -380,11 +391,7 @@ func TestPatchedPlaces(t *testing.T) {
 
 func TestStatus(t *testing.T) {
 	t.Parallel()
-	tmp, err := os.MkdirTemp("", "hc")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(tmp) })
+	tmp := temporary(t)
 	a, b := build(t, "app"), build(t, "app")
 	a.env, b.env = []string{"TMPDIR=" + tmp}, []string{"TMPDIR=" + tmp}
 	if out, err := a.hccArgs("status"); err == nil || !strings.Contains(out, "no program runs under hcc") {

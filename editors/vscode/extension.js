@@ -181,7 +181,8 @@ function show() {
   bar.backgroundColor = colour && new vscode.ThemeColor(`statusBarItem.${colour}Background`);
   bar.tooltip = [...sessions.values()].map(describe).join('\n\n');
   bar.show();
-  if (s) restartButton.show();
+  if (s && !s.status.attached) restartButton.show();
+  else restartButton.hide();
 }
 
 // short fits a text into the status bar, where $( would begin an icon.
@@ -220,6 +221,7 @@ function status(s) {
 
 function describe(s) {
   const lines = [[s.status.program, ...(s.status.args || [])].join(' '), `hcc ${s.hcc}, program ${s.status.pid || 'not running'}`];
+  if (s.status.attached) lines.push("hcc didn't start it, so it can't restart it");
   if (s.message) lines.push(s.message.split('\n').slice(0, 8).join('\n'));
   return lines.join('\n');
 }

@@ -10,10 +10,12 @@ program on every save and keeps its state. This extension shows what its command
   functions are patched, and why a restart is needed. There are no pop-ups for saves.
 - **What is patched:** click the status bar to list the functions, and choose one to
   go there.
-- **Restart:** the button beside it.
+- **Restart:** the button beside it. It is missing for a program that hcc didn't
+  start, as after `hcc attach`.
 
-It finds a running `hcc run` by itself, in any terminal, if the program or its
-sources are in the open workspace. Otherwise it shows nothing.
+It finds a running `hcc run`, `hcc test` or `hcc attach` by itself, in any terminal,
+if the program or its sources are in the open workspace. Otherwise it shows nothing.
+It can't see an hcc that runs with `sudo`.
 
 You need `hcc` on macOS or Linux. If it isn't in your `PATH`, set `hotcraft.hcc` in
 your user settings to its full path.

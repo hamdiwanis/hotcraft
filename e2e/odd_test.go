@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -149,6 +150,15 @@ func (a *app) precompile(header string) []string {
 	return []string{"-fPIC", "-Winvalid-pch", "-include", made}
 }
 
+// refusedEvent checks what editors hear about the last save.
+func (a *app) refusedEvent(why string) {
+	a.t.Helper()
+	l := a.status().Last
+	if l == nil || l.Event != "refused" || !slices.ContainsFunc(l.Reasons, func(r string) bool { return strings.HasPrefix(r, why) }) {
+		a.t.Errorf("the last event is %+v, want %q", l, why)
+	}
+}
+
 func TestOddFiles(t *testing.T) {
 	t.Parallel()
 	a := buildFiles(t, oddFiles)
@@ -169,6 +179,7 @@ func TestOddFiles(t *testing.T) {
 	a.want(a.next(), "hook", "2")
 	a.edit("unpack.c", "int unpack(", "int strong(void) { return 2; }\nint hook(void) { return 4; }\nint unpack(")
 	a.waitLog("hook is in strong.c and in unpack.c")
+	a.refusedEvent("hook is in strong.c and in unpack.c")
 	a.want(a.next(), "hook", "2")
 	a.edit("strong.c", "int hook(void) { return 2; }", "")
 	a.want(a.next(), "hook", "4")
@@ -182,6 +193,7 @@ func TestOddFiles(t *testing.T) {
 	a.edit("pack.c", steps, "")
 	a.edit("pack.c", "#include", strings.Replace(steps, "FIRST", "ZEROTH, FIRST", 1)+"#include")
 	a.waitLog("the values of the enum of step changed")
+	a.refusedEvent("the values of the enum of step changed")
 
 	if said := a.edit("blob.txt", "one", "two"); strings.Contains(said, "✓") {
 		a.want(a.next(), "blob", "two")
@@ -191,6 +203,7 @@ func TestOddFiles(t *testing.T) {
 	}
 	a.edit("low.S", "movl $1", "movl $2")
 	a.waitLog("low.S is assembly, which hotcraft can't patch")
+	a.refusedEvent("low.S is assembly, which hotcraft can't patch")
 	a.want(a.next(), "low", "1")
 }
 

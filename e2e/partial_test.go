@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -319,4 +320,87 @@ func TestPartialMistakes(t *testing.T) {
 	if out, said, code := a.once(bin, "test", "-target", "few", "tests/shapes_test.cpp", "--", "shapes"); code != 0 || !strings.Contains(out, "plugins=0\narea=1 ") {
 		t.Errorf("status %d: %s\n%s", code, out, said)
 	}
+}
+
+// TestPartialEvents has compilers that name files from the folder of the
+// project's own build.
+func TestPartialEvents(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("ninja"); err != nil && os.Getenv("CI") == "" {
+		t.Skip("ninja is not installed")
+	}
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &app{t: t, dir: dir, done: make(chan error, 1), env: []string{"HOME=" + dir, "XDG_CACHE_HOME=" + dir + "/cache", "TMPDIR=" + temporary(t)}}
+	cxx := env("CXX", "c++")
+	command := func(name string) string { return cxx + " -g -O0 -c ../" + name + ".cpp -o " + name + ".o" }
+	db, _ := json.Marshal([]map[string]string{
+		{"directory": dir + "/build", "file": "../one_test.cpp", "command": command("one_test")},
+		{"directory": dir + "/build", "file": "../area.cpp", "command": command("area")},
+	})
+	for name, text := range map[string]string{
+		"area.h":   "struct Pair { int a, b; };\nextern Pair pair;\nint area(int n);\n",
+		"area.cpp": "#include \"area.h\"\nPair pair = {1, 2};\nint area(int n) { return n * pair.b; }\n",
+		"one_test.cpp": `#include "area.h"
+#include <stdio.h>
+#include <unistd.h>
+int main() {
+	for (int n = 1;; n++) {
+		printf("tick=%d area=%d\n", n, area(3));
+		fflush(stdout);
+		usleep(10000);
+	}
+}
+`,
+		"build/build.ninja": `rule compile
+  command = ` + cxx + ` -g -O0 -MD -MF $out.d -c $in -o $out
+  deps = gcc
+  depfile = $out.d
+rule link
+  command = ` + cxx + ` $in -o $out
+rule again
+  command = touch $out
+  generator = 1
+build build.ninja: again compile_commands.json
+build one_test.o: compile ../one_test.cpp
+build area.o: compile ../area.cpp
+build one_test: link one_test.o area.o
+`,
+		"build/compile_commands.json": string(db),
+	} {
+		p := filepath.Join(dir, name)
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	editor := a.follow(dir)
+	a.begin("", "test", "-v", dir+"/one_test.cpp")
+	if st := editor.next("attached").Status; filepath.Base(st.Program) != "one_test" || !strings.Contains(st.Build, " test -n ") || st.Attached {
+		t.Errorf("attached to %+v", st)
+	}
+	a.waitLog("watching")
+	a.want(a.next(), "area", "6")
+
+	a.edit("area.h", "int a, b;", "int a, b, c;")
+	if e := editor.next("restarting"); !slices.Contains(e.Reasons, "the layout of Pair changed") {
+		t.Errorf("event %+v", e)
+	}
+	editor.next("building")
+	editor.next("watching")
+	a.edit("area.cpp", "return n", "return *(volatile int *)8 + n")
+	if e := editor.next("crashed"); e.Signal != "segmentation fault" {
+		t.Errorf("event %+v", e)
+	}
+	a.edit("area.cpp", "return *(volatile int *)8 + n", "return nothing + n")
+	if e := editor.next("compile_error"); len(e.Errors) != 1 || e.Errors[0].File != dir+"/area.cpp" || e.Errors[0].Line != 3 {
+		t.Errorf("event %+v", e)
+	}
+	a.edit("area.cpp", "nothing", "1")
+	if e := editor.next("watching"); len(e.Errors) > 0 {
+		t.Errorf("event %+v", e)
+	}
+	a.want(a.next(), "area", "7")
 }

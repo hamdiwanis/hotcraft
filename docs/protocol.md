@@ -7,18 +7,19 @@ standard output. Mistakes go to standard error, with exit status 1.
 
 | Command | What it does |
 |---|---|
-| `hcc watch [DIR...]` | Prints what happens in every running `hcc run` of this user, until it is stopped. |
+| `hcc watch [DIR...]` | Prints what happens in every running hcc of this user, until it is stopped. |
 | `hcc status -json [-pid N]` | Prints the status of each running hcc, or of one. |
-| `hcc restart [-pid N]` | Restarts the program, and ends when it runs again. The text on standard output is for people. |
+| `hcc restart [-pid N]` | Restarts the program, and ends when it runs again. That fails for a program that hcc didn't start (`hcc attach`). The text on standard output is for people. |
 
-`N` is the process id of hcc or of the program.
+`N` is the process id of hcc or of the program. `hcc run`, `hcc test` and
+`hcc attach` all count, but only root can reach one that runs with `sudo`.
 
 The [VS Code extension](../editors/vscode) works this way.
 
 ## hcc watch
 
-Start it once and keep it running. It finds each `hcc run` by itself, also those
-that start later. With folders, only programs count that are in one of them, or
+Start it once and keep it running. It finds each hcc by itself, also those that
+start later. With folders, only programs count that are in one of them, or
 are built from a file in one of them. It ends when the process that started it
 ends.
 
@@ -49,8 +50,9 @@ hcc that it is about:
 | `still_running` | A second after a patch, these functions still run their old code. | `functions` |
 | `crashed` | The program crashed. `waiting` or `exited` follows. | `signal` |
 | `waiting` | No program runs. The next save tries again. | |
+| `ran` | Somebody asked [what ran](#what-ran). | `ran`, `idle`, `unsure` |
 | `warning`, `message` | Anything else that hcc says. | |
-| `exited` | Last, for each hcc. | `code`, unless hcc was killed |
+| `exited` | Last, for each hcc. After `hcc attach` the program may go on. | `code`, unless hcc was killed |
 
 | Field | |
 |---|---|
@@ -59,7 +61,7 @@ hcc that it is about:
 | `functions` | Names, as a C++ programmer would write them. |
 | `added` | New functions and variables. |
 | `kept` | Variables whose new initial value waits for a restart. |
-| `unsure` | Why the patch may have no effect, such as an optimised build. |
+| `unsure` | Why the patch may have no effect, such as an optimised build. In `ran`, why functions that ran may be missing. |
 | `reasons` | Why the save can't be patched in, or why the program restarts. |
 | `files` | Full paths of the saved files. |
 | `duration_ms` | Milliseconds since the save was seen, or since the restart was asked for. |
@@ -88,12 +90,13 @@ hcc watch | jq --unbuffered -r 'select(.event == "compile_error").errors[] | "\(
 | `version` | 1, as in the events. |
 | `hcc` | The process id of hcc. |
 | `pid` | The program's process id. Missing if it isn't running. |
-| `program`, `args`, `build` | What was started, and the `-build` command. |
+| `program`, `args`, `build` | What was started, and the `-build` command. `hcc test` has one of its own. |
+| `attached` | `true` if hcc didn't start the program (`hcc attach`). It can't restart it then. |
 | `state` | `running`, `building`, or `waiting`: the program crashed, and the next save starts it. |
 | `files` | How many files are watched. |
 | `patched` | The functions patched since the program started, each with `name`, `file` and `line`. The place is that of the last compile, and missing if it isn't known. |
 | `errors`, `warnings` | The mistakes that stand. |
-| `last` | The last event, other than `compiling`, `waiting`, `warning` and `message`. |
+| `last` | The last event, other than `compiling`, `waiting`, `ran`, `warning` and `message`. |
 
 ## The socket
 
@@ -108,6 +111,30 @@ one line with `"ok":true` and the fields above, or `"ok":false` and `"error"`. A
 connection that doesn't read is closed when 256 events wait for it.
 
 A request waits while a save compiles, but not during a build.
+
+### What ran
+
+This is how `hcc ran` lists the functions that ran, for example because somebody
+pressed a button in the program:
+
+1. Send `{"cmd":"ran-start"}`, and leave the program alone. After a second the answer
+   is `{"ok":true,"id":1}`. What ran until then runs all the time, and won't be listed.
+2. Use the program.
+3. Send `{"cmd":"ran-stop","id":1}`. The answer is a `ran` event, and all watchers get
+   the same one:
+
+```json
+{"ok":true,"version":1,"time":"2026-12-25T09:32:10.004Z","event":"ran","ran":[{"name":"jump(Game&)","file":"/src/rules.cpp","line":42,"count":1}],"idle":3}
+```
+
+| Field | |
+|---|---|
+| `ran` | The program's own functions that were called, by file and line. `count` says how often. If the field is missing, none were. |
+| `idle` | How many were left out because they run all the time. |
+
+Only one can ask at a time: a new `ran-start` ends the one before, whose `ran-stop`
+fails then. Without an `id`, `ran-stop` ends any. Both fail if the program doesn't
+run, or was started again in between.
 
 ## What stays
 

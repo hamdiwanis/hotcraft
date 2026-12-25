@@ -29,6 +29,7 @@ const patience = 3 * time.Second
 // runner runs the program and brings it up to date on every save.
 type runner struct {
 	db      string
+	from    string    // the folder of the build, if it isn't that of db
 	command string    // builds the program; empty if hotcraft shouldn't
 	began   time.Time // the first build, if it is done already
 	verbose bool
@@ -586,7 +587,7 @@ func (r *runner) rebuild(saved time.Time) error {
 		case errors.As(err, &old):
 			return r.failed(control.Event{Event: "error"}, "the build command ended well but didn't bring %s up to date: %s is newer; %s", old.Program, old.Files[0], still())
 		case err != nil && out != "":
-			e := control.Event{Event: "error", Diagnostics: control.Diagnose(out, cmp.Or(r.base, "."), folder(r.db))}
+			e := control.Event{Event: "error", Diagnostics: control.Diagnose(out, cmp.Or(r.base, "."), cmp.Or(r.from, folder(r.db)))}
 			if len(e.Errors) > 0 {
 				e.Event = "compile_error"
 			}

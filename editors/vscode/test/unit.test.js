@@ -203,6 +203,25 @@ test('what is patched, and restart', async () => {
   assert.equal(ui.picks.pop().length, 2);
 });
 
+test('hcc attach can\'t restart a program', async () => {
+  begin();
+  send(status());
+  await until('the button', () => ui.bars['hotcraft.restart'].visible);
+  send({ ...status({ attached: true }), hcc: 17 });
+  await until('no button', () => !ui.bars['hotcraft.restart'].visible);
+  assert.match(ui.bars['hotcraft.status'].tooltip, /hcc 17, program 8\nhcc didn't start it/);
+  send({ event: 'unchanged' });
+  await until('the button for the other', () => ui.bars['hotcraft.restart'].visible);
+  send({ event: 'exited' });
+  await until('no button', () => !ui.bars['hotcraft.restart'].visible);
+  fs.writeFileSync(path.join(dir, 'hcc'), "#!/bin/sh\necho \"hcc ✗ hcc didn't start this program, so it can't restart it\" >&2; exit 1\n");
+  await ui.run('restart');
+  assert.equal(ui.messages.pop().text, "hotcraft: hcc didn't start this program, so it can't restart it");
+  send({ hcc: 17, event: 'ran', ran: [{ name: 'f()', count: 2 }], idle: 3 });
+  send({ hcc: 17, event: 'refused', reasons: ['low.S is assembly'] });
+  await says('restart needed: low.S is assembly');
+});
+
 test('start', async () => {
   begin();
   ui.answer = (text, actions) => actions[0];
