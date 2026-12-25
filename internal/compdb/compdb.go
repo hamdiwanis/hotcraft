@@ -145,7 +145,7 @@ func (e *Entry) Command(out, deps string) []string {
 }
 
 // Alone returns a command for people to run, which needs none of hotcraft's own files.
-func (e *Entry) Alone(clang bool) string {
+func (e *Entry) Alone(clang bool, more ...string) string {
 	var first []string
 	switch {
 	case e.PCH != "" && clang: // without -Xclang it takes the project's precompiled file, which has other options
@@ -156,7 +156,32 @@ func (e *Entry) Alone(clang bool) string {
 		first = []string{"-include", os.DevNull}
 	}
 	args := append(e.flags(), "-c", e.source(), "-o", os.DevNull)
-	return "cd " + Quote(e.Dir) + " && " + Quote(slices.Insert(args, len(e.Compiler()), first...)...)
+	return "cd " + Quote(e.Dir) + " && " + Quote(slices.Insert(args, len(e.Compiler()), append(first, more...)...)...)
+}
+
+// Macros returns the command that lists the macros that the compiler defines by
+// itself: with hotcraft's own options, or as in the build.
+func (e *Entry) Macros(own bool) []string {
+	args := e.flags()
+	if !own {
+		args = e.options()
+		for _, a := range e.Args {
+			if counts.MatchString(a) {
+				args = append(args, a)
+			}
+		}
+	}
+	const drop = "\x00"
+	args = (&Entry{Args: args}).arguments(func(string, string) string { return drop })
+	var out []string
+	for _, a := range args {
+		if option, ok := strings.CutSuffix(a, drop); ok && option == "" {
+			out = out[:len(out)-1] // the option before it
+		} else if !ok && !strings.Contains(a, "-prefix-map=") {
+			out = append(out, a)
+		}
+	}
+	return append(out, "-x", strings.TrimSuffix(e.headerLanguage(), "-header"), "-dM", "-E", os.DevNull)
 }
 
 // List returns the command that only writes the header list.

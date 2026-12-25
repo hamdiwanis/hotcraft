@@ -115,4 +115,5 @@ hcc optimize src/part.cpp
 
 The first gives the file's functions unoptimised code, and the second puts them
 back, with your edits. Use both while no debugger is attached. Copies of its
-functions inside other files stay optimised.
+functions inside other files stay optimised. The file is compiled as with
+`-O0`, so code under `#ifdef __OPTIMIZE__` isn't in it.

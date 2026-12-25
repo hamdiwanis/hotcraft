@@ -199,6 +199,165 @@ int main() {
 	a.want(a.next(), "own", st["own"], "other", st["other"])
 }
 
+// Patches see the compiler's macros as the build has them, in each way that
+// hotcraft compiles, and inline assembly that depends on them fits.
+func TestCompilerMacros(t *testing.T) {
+	t.Parallel()
+	const header = `#ifndef SEE_H
+#define SEE_H
+#ifdef __PIC__
+#define PIC __PIC__
+#else
+#define PIC 0
+#endif
+#ifdef __PIE__
+#define PIE __PIE__
+#else
+#define PIE 0
+#endif
+static inline int from_header(void) { return 100 + PIC * 10 + PIE; }
+#endif
+`
+	const how = `
+int shared = 7;
+static int *reach(void) {
+	int *p = &shared;
+#if defined(__x86_64__) && defined(__linux__)
+#if PIE
+	__asm__("leaq shared(%%rip), %0" : "=r"(p));
+#elif PIC
+	__asm__("movq shared@GOTPCREL(%%rip), %0" : "=r"(p));
+#else
+	__asm__("movl $shared, %k0" : "=r"(p));
+#endif
+#endif
+	return p;
+}
+`
+	for name, options := range map[string][]string{
+		"default": nil, "pie": {"-fpie", "-pie"}, "PIE": {"-fPIE", "-pie"}, "no pie": {"-fno-pie", "-no-pie"}, "library": {"-fPIC"}, "small library": {"-fpic"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if runtime.GOOS == "darwin" && name == "no pie" {
+				t.Skip("macOS only runs such programs as arm64 if they are position-independent")
+			}
+			a := buildFiles(t, map[string]string{
+				"see.h":     header,
+				"in_c.c":    "#include \"see.h\"\n" + strings.ReplaceAll(how, "shared", "shared_c") + "int in_c(void) { return PIC * 10 + PIE; }\nint head_c(void) { return from_header(); }\nint asm_c(void) { return *reach(); }\n",
+				"in_cc.cpp": "#include \"see.h\"\nextern \"C\" {" + how + "}\nint in_cc() { return PIC * 10 + PIE; }\nint head_cc() { return from_header(); }\nint asm_cc() { return *reach(); }\n",
+				"before.c":  "int before(void) { return PIC * 10 + PIE; }\n",
+				"main.cpp": `#include <cstdio>
+#include <unistd.h>
+extern "C" int in_c(void), head_c(void), asm_c(void), before(void);
+int in_cc(), head_cc(), asm_cc();
+int main() {
+	for (int tick = 1;; tick++) {
+		printf("tick=%d c=%d cc=%d head=%d/%d asm=%d/%d before=%d\n", tick, in_c(), in_cc(), head_c(), head_cc(), asm_c(), asm_cc(), before());
+		fflush(stdout);
+		usleep(5000);
+	}
+}
+`}, func(file string) []string {
+				if file == "before.c" {
+					return append([]string{"-g", "-O0", "-include", "see.h"}, options...)
+				}
+				return append([]string{"-g", "-O0"}, options...)
+			})
+			cc := env("CC", "cc")
+			made := []string{"-include", "see.h"}
+			if strings.Contains(cc, "clang") || runtime.GOOS == "darwin" {
+				a.sh(append([]string{cc, "-g", "-O0", "-x", "c-header", "see.h", "-o", "see.h.pch"}, options...)...)
+				made = []string{"-Xclang", "-include-pch", "-Xclang", "see.h.pch", "-Xclang", "-include", "-Xclang", "see.h"}
+			} else {
+				a.sh(append([]string{cc, "-g", "-O0", "-x", "c-header", "see.h", "-o", "see.h.gch"}, options...)...)
+			}
+			a.commands(func(db []command) []command {
+				for i, c := range db {
+					if at := slices.Index(c.Arguments, "-include"); at > 0 {
+						db[i].Arguments = slices.Concat(c.Arguments[:at], made, c.Arguments[at+2:])
+						a.sh(db[i].Arguments...)
+					}
+				}
+				return db
+			})
+			parts := []string{"in_c.c.o", "in_cc.cpp.o", "before.c.o"}
+			if strings.HasSuffix(name, "library") {
+				a.sh(append([]string{env("CXX", "c++"), "-shared", "-o", "libsee.so"}, parts...)...)
+				parts = []string{a.dir + "/libsee.so"}
+			}
+			a.sh(slices.Concat([]string{env("CXX", "c++"), "-o", "app", "main.cpp.o"}, parts, options)...)
+			a.start("all", nil)
+			st := a.next()
+			n := st.num("c")
+			if st.num("before") != n || st.num("cc") != n {
+				t.Fatalf("the build has %v", st)
+			}
+			check := func(step int) {
+				t.Helper()
+				v := itoa(n + step*1000)
+				h := itoa(100 + n + step*1000)
+				a.want(a.next(), "c", v, "cc", v, "before", v, "head", h+"/"+h, "asm", itoa(7+step*1000)+"/"+itoa(7+step*1000))
+			}
+			a.poll("the faster compiles", func() bool {
+				n := 0
+				for _, l := range a.snapshot(&a.fast) {
+					if strings.Contains(l, "in_c") && strings.Contains(l, " are faster now") {
+						n++
+					}
+				}
+				return n == 2
+			})
+			for step, was := 1, ""; step <= 2; step++ {
+				now := itoa(step*1000) + " + "
+				for _, f := range []string{"in_c.c", "in_cc.cpp"} {
+					said := a.edit(f, "return "+was+"PIC", "return "+now+"PIC", "return "+was+"*reach", "return "+now+"*reach")
+					contains(t, said, "✓ patched")
+					if step == 1 {
+						contains(t, said, "with precompiled headers")
+					}
+				}
+				contains(t, a.edit("before.c", "return "+was+"PIC", "return "+now+"PIC"), "✓ patched")
+				contains(t, a.edit("see.h", "return "+was+"100", "return "+now+"100"), "✓ patched")
+				check(step)
+				was = now
+			}
+		})
+	}
+}
+
+// A compiler that doesn't say which macros it has.
+func TestUnknownMacros(t *testing.T) {
+	t.Parallel()
+	a := buildFiles(t, map[string]string{
+		"how.cpp":   "int how() {\n#ifdef __PIE__\n\treturn 10;\n#else\n\treturn 20;\n#endif\n}\n",
+		"plain.cpp": "int plain() { return 1; }\n",
+		"main.cpp": `#include <cstdio>
+#include <unistd.h>
+int how(), plain();
+int main() {
+	for (int tick = 1;; tick++) {
+		printf("tick=%d how=%d plain=%d\n", tick, how(), plain());
+		fflush(stdout);
+		usleep(5000);
+	}
+}
+`}, func(string) []string { return []string{"-g", "-O0"} })
+	a.write("quiet.sh", "#!/bin/sh\ncase \"$*\" in *-dM*) exit 1;; esac\nexec \"$@\"\n")
+	os.Chmod(a.dir+"/quiet.sh", 0o755)
+	a.commands(func(db []command) []command {
+		for i := range db {
+			db[i].Arguments = append([]string{a.dir + "/quiet.sh"}, db[i].Arguments...)
+		}
+		return db
+	})
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+	st := a.next()
+	contains(t, a.edit("plain.cpp", "return 1;", "return 2;"), "✓ patched plain()")
+	a.refused(a.edit("how.cpp", "10;", "11;", "20;", "21;"), "how.cpp uses __PIE__, which hcc can't make the same as in the build")
+	a.want(a.next(), "how", st["how"], "plain", "2")
+}
+
 // Lambdas are numbered within their function. An existing std::function
 // must never end up running another lambda's body.
 func TestLambdas(t *testing.T) {

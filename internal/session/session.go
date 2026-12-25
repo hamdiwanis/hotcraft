@@ -160,15 +160,16 @@ type Session struct {
 	joined  bool                    // the program was running before
 	asked   int                     // how often the latest save called Agree
 
-	naming naming
-	group  atomic.Pointer[Group] // of programs that run together, or nil
-	guest  bool                  // what it has made is for the others too
-	pchs   pchs
-	clang  sync.Map // by compiler
-	faster faster
-	sped   bool // speedUpAll did its work
-	recent recent
-	Notice func(string) // told about faster compiles; may be called at any time
+	naming     naming
+	group      atomic.Pointer[Group] // of programs that run together, or nil
+	guest      bool                  // what it has made is for the others too
+	pchs       pchs
+	clang      sync.Map // by compiler
+	predefined sync.Map // by the commands that ask for them
+	faster     faster
+	sped       bool // speedUpAll did its work
+	recent     recent
+	Notice     func(string) // told about faster compiles; may be called at any time
 	// Brought is told what a library got that was just loaded, also while Patch
 	// and others compile. The error can be a *Behind.
 	Brought func(*Result, error, time.Duration)
@@ -1139,8 +1140,9 @@ func (s *Session) show(ctx context.Context, u *unit) {
 	if s.settings.Compiling == nil || u.in != nil {
 		return
 	}
-	if clang, err := s.isClang(ctx, &u.Entry); err == nil {
-		s.settings.Compiling(u.Alone(clang))
+	clang, err := s.isClang(ctx, &u.Entry)
+	if m, merr := s.macros(ctx, &u.Entry); err == nil && merr == nil {
+		s.settings.Compiling(u.Alone(clang, m.options...))
 	}
 }
 
@@ -1152,6 +1154,11 @@ func (s *Session) compileWith(ctx context.Context, u *unit, f *fast, src, keep s
 		return c, err
 	}
 	defer os.RemoveAll(dir)
+	defer func() {
+		if err == nil && u.optimised == nil {
+			err = s.sameMacros(ctx, &u.Entry, c.deps)
+		}
+	}()
 	if u.in != nil {
 		defer func() { c.deps, c.all = u.in.names(c.deps), u.in.names(c.all) }()
 	}
@@ -1184,7 +1191,7 @@ func (s *Session) compileWith(ctx context.Context, u *unit, f *fast, src, keep s
 		}()
 		s.show(ctx, u)
 	}
-	if _, err := s.exec(ctx, u.Dir, args); errors.Is(err, errSlow) {
+	if err := s.compiler(ctx, &u.Entry, args); errors.Is(err, errSlow) {
 		return c, s.tooSlow(u.Source, u.Dir)
 	} else if err != nil {
 		return c, err

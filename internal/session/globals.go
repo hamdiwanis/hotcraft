@@ -112,7 +112,7 @@ func (s *Session) apart(u *unit, c compiled, names []string) (*obj.File, error) 
 		return nil, err
 	}
 	defer s.releaseAll(uses)
-	if _, err := s.exec(s.ctx, u.Dir, args); err != nil {
+	if err := s.compiler(s.ctx, &u.Entry, args); err != nil {
 		return nil, err
 	}
 	b, err := os.ReadFile(src)
@@ -130,7 +130,7 @@ func (s *Session) apart(u *unit, c compiled, names []string) (*obj.File, error) 
 		return nil, err
 	}
 	defer s.releaseAll(uses)
-	if _, err := s.exec(s.ctx, u.Dir, args); err != nil {
+	if err := s.compiler(s.ctx, &u.Entry, args); err != nil {
 		return nil, err
 	}
 	f, err := obj.Open(o)

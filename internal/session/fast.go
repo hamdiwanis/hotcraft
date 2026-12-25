@@ -264,7 +264,7 @@ func (s *Session) precompile(u *unit) (done bool, why string, err error) {
 	}()
 	deps := filepath.Join(dir, "p.d")
 	args, out := u.Precompile(f.header, deps, f.clang)
-	_, perr := s.exec(q.ctx, u.Dir, args)
+	perr := s.compiler(q.ctx, &u.Entry, args)
 	wg.Wait()
 	f.deps, f.all = s.deps(deps, &u.Entry)
 	f.stamp = stamp(f.deps)

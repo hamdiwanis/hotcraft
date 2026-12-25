@@ -97,7 +97,7 @@ func (s *Session) compileModule(ctx context.Context, e *compdb.Entry, known []st
 	if args, err = e.WithModules(args, all(p.uses, map[string]string{}), filepath.Join(dir, "map"), out, p.clang); err != nil {
 		return p, err
 	}
-	if _, err = s.exec(ctx, e.Dir, args); errors.Is(err, errSlow) {
+	if err = s.compiler(ctx, e, args); errors.Is(err, errSlow) {
 		return p, s.tooSlow(e.Source, e.Dir)
 	} else if err != nil {
 		return p, err
@@ -108,5 +108,5 @@ func (s *Session) compileModule(ctx context.Context, e *compdb.Entry, known []st
 		p.deps = merge(p.deps, m.deps)
 	}
 	s.date(p, e, before, began)
-	return p, nil
+	return p, s.sameMacros(ctx, e, p.deps)
 }

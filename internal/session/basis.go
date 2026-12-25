@@ -702,7 +702,7 @@ func (s *Session) headers(u *unit) []string {
 		}
 		args = u.WithPCH(args, h, false)
 	}
-	if _, err := s.exec(s.ctx, u.Dir, args); err != nil {
+	if err := s.compiler(s.ctx, &u.Entry, args); err != nil {
 		return u.deps
 	}
 	deps, _ := s.deps(f.Name(), &u.Entry)

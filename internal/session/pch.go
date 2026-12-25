@@ -211,7 +211,7 @@ func (s *Session) precompilePCH(ctx context.Context, u *unit, known []string) (p
 
 	deps := filepath.Join(dir, "p.d")
 	args, out := u.PrecompilePCH(p.file, deps, p.clang)
-	if _, err = s.exec(ctx, u.Dir, args); errors.Is(err, errSlow) {
+	if err = s.compiler(ctx, &u.Entry, args); errors.Is(err, errSlow) {
 		return nil, s.tooSlow(u.PCH, u.Dir)
 	} else if err != nil {
 		return nil, err

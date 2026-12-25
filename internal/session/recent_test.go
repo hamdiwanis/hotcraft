@@ -159,7 +159,7 @@ func TestRecentMeanwhile(t *testing.T) {
 	p := newTrial(t, "-I.")
 	p.write("a.cpp", "#if __has_include(<opt.h>)\n#include <opt.h>\n#else\n#define N 1\n#endif\nint value() { return N; }\n")
 	p.write("new.h", "#define N 2\n")
-	p.write("cc", "#!/bin/sh\necho >> "+p.dir+"/runs\n"+cmp.Or(os.Getenv("CXX"), "c++")+" \"$@\"\n[ \"$1\" = --version ] || mv -f new.h opt.h 2>/dev/null; true\n")
+	p.write("cc", "#!/bin/sh\necho >> "+p.dir+"/runs\n"+cmp.Or(os.Getenv("CXX"), "c++")+" \"$@\"\ncase \"$*\" in --version|*-dM*) ;; *) mv -f new.h opt.h 2>/dev/null; esac; true\n")
 	p.compiles(true, 1)
 	p.compiles(true, 2)
 	p.compiles(false, 2)
