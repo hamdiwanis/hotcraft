@@ -44,11 +44,17 @@ type fast struct {
 	used     time.Time
 }
 
+type job struct {
+	*Session
+	*unit
+}
+
 type faster struct {
 	ctx  context.Context
 	stop func()
 	wg   sync.WaitGroup
-	next chan *unit
+	next chan job
+	all  bool
 
 	mu      sync.Mutex
 	ready   map[string]*fast // by the unit's key, as are the others
@@ -66,7 +72,7 @@ type refusal struct {
 func (s *Session) startFaster() {
 	f := s.quick()
 	f.ctx, f.stop = context.WithCancel(context.Background())
-	f.next = make(chan *unit, len(s.units))
+	f.next = make(chan job, 1024)
 	f.ready, f.queued, f.refused = map[string]*fast{}, map[string]bool{}, map[string]refusal{}
 	f.wg.Add(1)
 	go func() {
@@ -75,17 +81,20 @@ func (s *Session) startFaster() {
 			select {
 			case <-f.ctx.Done():
 				return
-			case u := <-f.next:
+			case j := <-f.next:
+				s, u := j.Session, j.unit
 				f.mu.Lock()
 				delete(f.queued, u.key)
 				f.mu.Unlock()
 				t := time.Now()
-				done, err := s.precompile(u)
+				done, why, err := s.precompile(u)
 				if s.Notice == nil || f.ctx.Err() != nil {
 					continue
 				}
 				if err != nil {
 					s.Notice(fmt.Sprintf("saves of %s take the normal compile: %v", filepath.Base(u.Source), err))
+				} else if why != "" {
+					s.Notice(fmt.Sprintf("saves of %s take the normal compile for now: %s", filepath.Base(u.Source), why))
 				} else if done {
 					s.Notice(fmt.Sprintf("saves of %s are faster now: its headers were precompiled in %v", filepath.Base(u.Source), time.Since(t).Round(time.Millisecond)))
 				}
@@ -97,16 +106,16 @@ func (s *Session) startFaster() {
 // speedUp prepares the faster compile of a source, unless it's there already.
 func (s *Session) speedUp(u *unit) {
 	f := s.quick()
-	if f.next == nil || !u.Precompilable() {
+	if f.next == nil {
 		return
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if !f.queued[u.key] {
 		select {
-		case f.next <- u:
+		case f.next <- job{s, u}:
 			f.queued[u.key] = true
-		default: // a new build has more files; the next save asks again
+		default: // the next save asks again
 		}
 	}
 }
@@ -184,40 +193,49 @@ func stamp(files []string) string {
 }
 
 // precompile makes the unit's fast compile and tries it. It reports false if
-// there was nothing to do, or the sources are changing.
-func (s *Session) precompile(u *unit) (done bool, err error) {
+// there was nothing to do, or why the next save has to ask again.
+func (s *Session) precompile(u *unit) (done bool, why string, err error) {
 	saved := stamp([]string{u.Source})
 	src, err := os.ReadFile(u.Source)
 	if err != nil {
-		return false, nil
+		return false, "it can't be read", nil
 	}
 	pre := compdb.Preamble(string(src))
 	if f, _ := s.usable(u); f != nil {
-		return false, nil
+		return false, "", nil
 	}
 	q := s.quick()
 	q.mu.Lock()
 	r, ok := q.refused[u.key]
 	q.mu.Unlock()
 	if ok && r.preamble == pre && r.stamp == stamp(r.headers) {
-		return false, nil
+		return false, "", nil
 	}
+	const changed = "its files changed meanwhile"
 	var normal compiled
-	refuse := func(format string, args ...any) (bool, error) {
+	refuse := func(format string, args ...any) (bool, string, error) {
 		h := slices.DeleteFunc(slices.Clone(normal.deps), func(d string) bool { return d == u.Source })
 		q.mu.Lock()
 		q.refused[u.key] = refusal{pre, h, stamp(h)}
 		q.mu.Unlock()
-		return false, fmt.Errorf(format, args...)
+		return false, "", fmt.Errorf(format, args...)
 	}
 
+	switch {
+	case u.PCH != "":
+		return refuse("the project precompiles its headers itself")
+	case u.Modular:
+		return refuse("it uses modules")
+	case !u.Precompilable():
+		return refuse("its command leaves no room for precompiled headers")
+	}
 	if pre == "" {
 		return refuse("it doesn't start with headers")
 	}
 
 	dir, err := os.MkdirTemp(s.tmp, "p")
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	defer func() {
 		if !done {
@@ -230,7 +248,7 @@ func (s *Session) precompile(u *unit) (done bool, err error) {
 		return refuse("%v", err)
 	}
 	if err := os.WriteFile(f.header, []byte(s.first()+u.Header(pre)), 0o600); err != nil {
-		return false, err
+		return false, "", err
 	}
 
 	// The normal compile, to compare with, runs at the same time.
@@ -255,14 +273,14 @@ func (s *Session) precompile(u *unit) (done bool, err error) {
 	}
 	for range 3 {
 		if nerr != nil {
-			return false, nil // the source has a mistake in it right now
+			return false, "it doesn't compile now", nil
 		}
 		if perr != nil {
 			return refuse("its headers can't be precompiled: %s", first(perr))
 		}
 		c, err := s.compileWith(q.ctx, u, f, string(src), "")
 		if changing() {
-			return false, nil // the next save asks again
+			return false, changed, nil
 		}
 		if err != nil {
 			return refuse("it doesn't compile with precompiled headers: %s", first(err))
@@ -270,7 +288,7 @@ func (s *Session) precompile(u *unit) (done bool, err error) {
 		latest := stamp([]string{u.Source})
 		again, err := os.ReadFile(u.Source)
 		if err != nil || compdb.Preamble(string(again)) != pre {
-			return false, nil
+			return false, changed, nil
 		}
 		if latest != saved { // even if a second save has undone the first
 			src, saved = again, latest
@@ -297,16 +315,16 @@ func (s *Session) precompile(u *unit) (done bool, err error) {
 		}
 		var ok bool
 		if f.found, ok = s.found(&u.Entry, append([]string{u.Source}, f.deps...), began); !ok {
-			return false, nil
+			return false, changed, nil
 		}
 		f.used = time.Now()
 		if fi, err := os.Stat(out); err == nil {
 			f.size = fi.Size()
 		}
 		s.keep(u, f)
-		return true, nil
+		return true, "", nil
 	}
-	return false, nil
+	return false, changed, nil
 }
 
 // keep makes room for a fast compile and offers it to the next save.

@@ -168,6 +168,9 @@ func (r *runner) saves(cmd string) (any, error) {
 		if err := r.catchUp(); err != nil {
 			return nil, fatal{err}
 		}
+		if r.doomed() && r.result.Time == before {
+			return nil, errEnding
+		}
 		return r.result, nil
 	}
 	err := r.catchUp()
@@ -176,6 +179,9 @@ func (r *runner) saves(cmd string) (any, error) {
 	}
 	if err != nil {
 		return nil, fatal{err}
+	}
+	if r.doomed() && r.result.Time == before {
+		return nil, errEnding
 	}
 	if h.on && r.result.Time == before && !r.waiting && !slices.Contains(failures, r.result.Event.Event) {
 		return control.Event{Event: "unchanged", Mark: "·", Message: "nothing new since the last patch"}.Stamp(), nil

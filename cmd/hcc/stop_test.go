@@ -290,6 +290,22 @@ func TestOrdersAtTheEnd(t *testing.T) {
 	}
 }
 
+// hcc sees the signal after the request, or while it carries it out.
+func TestOrdersWithSignal(t *testing.T) {
+	r := quietRunner(t, true)
+	r.term <- syscall.SIGTERM
+	for _, cmd := range []string{"restart", "patch", "result", "resume"} {
+		if _, err := r.request(control.Request{Cmd: cmd}); err != errEnding {
+			t.Errorf("hcc %s: got %v", cmd, err)
+		}
+	}
+	for _, cmd := range []string{"patch", "result"} {
+		if v, err := r.saves(cmd); err != errEnding {
+			t.Errorf("hcc %s, already begun: got %v, %v", cmd, v, err)
+		}
+	}
+}
+
 // Others can always ask how it is.
 func TestStatusWhileBusy(t *testing.T) {
 	tmp, err := os.MkdirTemp("", "hcc")

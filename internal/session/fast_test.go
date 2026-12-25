@@ -71,8 +71,8 @@ exec `+cxx+` "$@"
 	s.startFaster()
 	defer s.faster.wg.Wait()
 	defer s.faster.stop()
-	if done, err := s.precompile(u); !done || err != nil {
-		t.Fatalf("not precompiled: %v, %v", done, err)
+	if done, why, err := s.precompile(u); !done || err != nil {
+		t.Fatalf("not precompiled: %v, %s, %v", done, why, err)
 	}
 	if _, err := os.Stat(once); err != nil {
 		t.Fatal("the source wasn't saved during the compile")
@@ -106,5 +106,53 @@ gone.h:1:1: error: no
 cc1plus: all warnings being treated as errors`, "@", dir+"/")
 	if got != want {
 		t.Errorf("%s\nwant\n%s", got, want)
+	}
+}
+
+// With -v, hcc says why a file has no faster compile.
+func TestPrecompileSays(t *testing.T) {
+	cxx := os.Getenv("CXX")
+	if cxx == "" {
+		cxx = "c++"
+	}
+	for _, c := range []struct {
+		name, text, want string
+		set              func(*compdb.Entry)
+	}{
+		{"mistake", "#include <cstddef>\nint f( { return 1; }\n", "take the normal compile for now: it doesn't compile now", func(*compdb.Entry) {}},
+		{"changing", "#include \"a.h\"\nint f() { return 1; }\n", "take the normal compile for now: its files changed meanwhile", func(*compdb.Entry) {}},
+		{"modules", "import a;\n", "take the normal compile: it uses modules", func(e *compdb.Entry) { e.Modular = true }},
+		{"own", "#include <cstddef>\n", "take the normal compile: the project precompiles its headers itself", func(e *compdb.Entry) { e.PCH = "all.h" }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			source := filepath.Join(dir, "a.cpp")
+			for name, text := range map[string]string{source: c.text, filepath.Join(dir, "a.h"): "int g();\n"} {
+				if err := os.WriteFile(name, []byte(text), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			at := time.Now().Add(-time.Hour)
+			if c.name == "changing" {
+				at = time.Now().Add(time.Hour)
+			}
+			os.Chtimes(filepath.Join(dir, "a.h"), at, at)
+			u := &unit{Entry: compdb.Entry{Dir: dir, Source: source, Args: []string{cxx, "-O0", "-c", source, "-o", "a.o"}}}
+			c.set(&u.Entry)
+			said := make(chan string, 1)
+			s := &Session{tmp: dir, units: []*unit{u}, Notice: func(text string) { said <- text }}
+			s.startFaster()
+			defer s.faster.wg.Wait()
+			defer s.faster.stop()
+			s.speedUp(u)
+			select {
+			case text := <-said:
+				if text != "saves of a.cpp "+c.want {
+					t.Errorf("hcc said %q", text)
+				}
+			case <-time.After(20 * time.Second):
+				t.Error("hcc said nothing")
+			}
+		})
 	}
 }

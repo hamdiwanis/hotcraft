@@ -53,7 +53,7 @@ func (r *runner) request(q control.Request) (any, error) {
 		}
 		return r.status(q, r.facts())
 	}
-	if r.ordered {
+	if r.doomed() {
 		return nil, errEnding
 	}
 	switch q.Cmd {

@@ -62,6 +62,12 @@ func (a *app) silent() {
 func (a *app) write(name, text string) {
 	a.t.Helper()
 	path := filepath.Join(a.dir, name)
+	if _, err := os.Stat(path); a.cmd != nil && err != nil {
+		if a.wrote == nil {
+			a.wrote = map[string]bool{}
+		}
+		a.wrote[name] = true
+	}
 	if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, []byte(text), 0o644)); err != nil {
 		a.t.Fatal(err)
 	}

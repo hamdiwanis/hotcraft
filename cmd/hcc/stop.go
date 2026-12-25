@@ -221,6 +221,9 @@ func (r *runner) signalled() bool {
 	return r.ordered || r.toRestart() || len(r.term)+len(r.intr) > 0 || len(r.quit) > 0 && (r.started || r.s == nil || r.vacant)
 }
 
+// doomed reports whether a signal that ends the run has come.
+func (r *runner) doomed() bool { return r.ordered || len(r.term) > 0 }
+
 // stopped says how the run ends because of a signal, unless that is up to the
 // main loop.
 func (r *runner) stopped() error {

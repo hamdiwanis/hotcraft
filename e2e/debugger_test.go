@@ -360,6 +360,7 @@ func TestDebuggerOrders(t *testing.T) {
 			}
 			a := buildWith(t, "app", func(string) []string { return []string{"-g", "-O0", flag} })
 			a.start(os.Getenv("HOTCRAFT_FAST"), nil, "2")
+			a.prepared("main.cpp") // at a low priority, which the breakpoints below leave no time for
 			d := a.debug(name)
 			for i, version := range []string{"v2", "v3", "v4"} {
 				before := []string{"label", "twice", "main.cpp:" + itoa(a.line("main.cpp", "return calls"))}[i]

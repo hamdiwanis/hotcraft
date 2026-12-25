@@ -65,6 +65,8 @@ type app struct {
 	done  chan error
 	cwd   string // where hotcraft runs; empty for here
 	bin   string // what to run in hotcraft's place, if not empty
+
+	wrote map[string]bool // files that the program may not have
 }
 
 // build copies a test program to a temporary folder and compiles it the
@@ -396,11 +398,7 @@ func (a *app) edit(file string, pairs ...string) string {
 		}
 		s = strings.Replace(s, pairs[i], pairs[i+1], 1)
 	}
-	if ext := filepath.Ext(file); a.mode == "all" && (ext == ".cpp" || ext == ".c") {
-		a.poll("the faster compile of "+file, func() bool {
-			return slices.ContainsFunc(a.snapshot(&a.fast), func(l string) bool { return strings.Contains(l, " "+filepath.Base(file)+" ") })
-		})
-	}
+	a.prepared(file)
 	from := len(a.snapshot(&a.log))
 	a.save(p, s)
 	var said string
@@ -417,6 +415,23 @@ func (a *app) edit(file string, pairs ...string) string {
 		return true
 	})
 	return said
+}
+
+// prepared waits until hotcraft has done what it can for the next save.
+func (a *app) prepared(file string) {
+	a.t.Helper()
+	if ext := filepath.Ext(file); a.mode == "all" && (ext == ".cpp" || ext == ".c") && a.knows(file) {
+		a.poll("the faster compile of "+file, func() bool {
+			return slices.ContainsFunc(a.snapshot(&a.fast), func(l string) bool { return strings.Contains(l, " "+filepath.Base(file)+" ") })
+		})
+	}
+}
+
+// knows reports whether a file belongs to the program, as far as hotcraft said.
+func (a *app) knows(file string) bool {
+	return !a.wrote[file] || slices.ContainsFunc(a.snapshot(&a.log), func(l string) bool {
+		return strings.Contains(l, " "+filepath.Base(file)+" is new in the program")
+	})
 }
 
 // patched checks the list of patched functions. A last "*" allows more: a

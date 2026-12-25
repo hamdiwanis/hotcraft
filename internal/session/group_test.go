@@ -84,3 +84,31 @@ func TestGroupHeader(t *testing.T) {
 	}
 	<-h.turn
 }
+
+// Each program of a group gets its faster compiles, not only the first.
+func TestGroupFaster(t *testing.T) {
+	t.Setenv("HOTCRAFT_FAST", "")
+	g, said := NewGroup(), make(chan string, 4)
+	for _, name := range []string{"server", "client"} {
+		dir := t.TempDir()
+		source := filepath.Join(dir, name+".c")
+		write(t, source, "int a;\n")
+		u := &unit{Entry: compdb.Entry{Dir: dir, Source: source, Args: []string{"cc", "-c", source}}, key: name}
+		s := &Session{tmp: dir, units: []*unit{u}, Notice: func(text string) { said <- name + ": " + text }}
+		s.group.Store(g)
+		s.speedUpAll()
+		s.speedUpAll()
+	}
+	defer g.faster.wg.Wait()
+	defer g.faster.stop()
+	for _, name := range []string{"server", "client"} {
+		select {
+		case text := <-said:
+			if want := name + ": saves of " + name + ".c take the normal compile: it doesn't start with headers"; text != want {
+				t.Errorf("got %q, want %q", text, want)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("nothing about %s", name)
+		}
+	}
+}

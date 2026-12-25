@@ -161,6 +161,7 @@ type Session struct {
 	pchs   pchs
 	clang  sync.Map // by compiler
 	faster faster
+	sped   bool // speedUpAll did its work
 	recent recent
 	Notice func(string) // told about faster compiles; may be called at any time
 	// Brought is told what a library got that was just loaded, also while Patch
@@ -874,8 +875,12 @@ func (s *Session) Signal(sig os.Signal) {
 }
 
 func (s *Session) speedUpAll() {
-	if mode := os.Getenv("HOTCRAFT_FAST"); mode != "off" && s.quick().next == nil { // both are for tests
-		s.startFaster()
+	if mode := os.Getenv("HOTCRAFT_FAST"); mode != "off" && !s.sped { // both are for tests
+		s.sped = true
+		if s.quick().next == nil {
+			s.startFaster()
+			s.quick().all = mode == "all"
+		}
 		s.speedUpFirst(mode == "all")
 	}
 }
