@@ -701,6 +701,59 @@ func TestLibraryRan(t *testing.T) {
 	a.ends(0)
 }
 
+// TestLibraryRooms makes functions so large, and the memory for them so small,
+// that each library needs more of it again and again.
+func TestLibraryRooms(t *testing.T) {
+	t.Parallel()
+	a := buildLibs(t)
+	a.env = append(a.env, "HOTCRAFT_POOL=2097152")
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil, a.dir)
+	before := a.next()
+	const large = `__asm__(".rept 60000\n nop\n nop\n nop\n nop\n .endr"); `
+	warnings := func(name string) int {
+		return strings.Count(strings.Join(a.snapshot(&a.log), "\n"), "the memory for new code of "+library(name)+" is ")
+	}
+
+	a.patched(a.edit("engine.cpp", "{ return scale(7); }", "{ "+large+"return scale(7) + 0; }"), "engine_scaled()")
+	press := func(presses int) {
+		t.Helper()
+		r := a.ran()
+		a.touch("press")
+		a.poll("the press", func() bool { return a.next()["pressed"] == itoa(presses) })
+		if list, said := r.ends("\n"); !strings.Contains(list, "engine_press()") || strings.Count(list, "\n") != 1 {
+			t.Errorf("got\n%s%s", list, said)
+		}
+	}
+	press(1)
+	for n := 1; n <= 10; n++ {
+		a.patched(a.edit("engine.cpp", fmt.Sprintf("scale(7) + %d;", n-1), fmt.Sprintf("scale(7) + %d;", n)), "engine_scaled()")
+		a.want(a.next(), "scaled", "7/"+itoa(7+n))
+	}
+	press(2)
+	if n := warnings("engine"); n < 2 {
+		t.Errorf("%d warnings", n)
+	}
+	a.patched(a.edit("engine.cpp", `runtime_error("odd")`, `out_of_range("oddly")`), "engine_risky(int)")
+	a.patched(a.edit("engine.cpp", "return scale(7) + 10;", "return scale(7) + 11;", ".size() * 10;", ".size() * 100;"), "engine_scaled()", "engine_guarded(int)")
+	a.want(a.next(), "scaled", "7/18", "risky", "-2/2", "guarded", "-500")
+
+	a.loads(true)
+	a.patched(a.edit("plugin.cpp", "\tcounter++;", "\t"+large+"counter++;", "counter * 10 + 1", "counter * 10 + 0"), "plugin_tick")
+	for n := 1; n <= 5; n++ {
+		a.patched(a.edit("plugin.cpp", fmt.Sprintf("counter * 10 + %d;", n-1), fmt.Sprintf("counter * 10 + %d;", n)), "plugin_tick")
+	}
+	if n := a.next().num("plugin"); n%10 != 5 || warnings("plugin") == 0 {
+		t.Errorf("the plugin says %d, after %d warnings", n, warnings("plugin"))
+	}
+	a.says("status", "memory for patches: 0.0 of 1 MiB for code", "memory for patches in "+library("engine")+": ", "memory for patches in "+library("plugin")+": ")
+	a.loads(false)
+	a.patched(a.edit("engine.cpp", "scale(7) + 11;", "scale(7) + 12;"), "engine_scaled()")
+	a.says("status", "memory for patches in "+library("engine")+": ", "memory for patches in closed libraries: ")
+	a.want(a.loadsPatched("plugin_tick"), "plugin", "9015", "spoiled", "0", "scaled", "7/19", "pid", before["pid"])
+	a.touch("stop")
+	a.ends(0)
+}
+
 // TestLibraryMakefile has no compile_commands.json.
 func TestLibraryMakefile(t *testing.T) {
 	t.Parallel()

@@ -137,6 +137,9 @@ func (r *runner) status() control.Status {
 	}
 	if r.alive {
 		st.State, st.PID = "running", int(r.s.Conn.PID)
+		for _, m := range r.s.Rooms() {
+			st.Memory = append(st.Memory, control.Memory(m))
+		}
 	}
 	if len(r.crashes) > 0 {
 		st.State = "crashed"
@@ -441,6 +444,14 @@ func describe(st control.Status) string {
 	text := fmt.Sprintf("%s\n  %s · %d files watched\n  patched since it started: %s\n", title(st), state, st.Files, patched)
 	if len(st.Deoptimized) > 0 {
 		text += fmt.Sprintf("  without optimisation: %s\n", files(st.Deoptimized, 0, false))
+	}
+	for i, m := range st.Memory {
+		in := ""
+		if i > 0 {
+			in = " in " + m.In
+		}
+		mib := func(n uint64) float64 { return float64(n) / (1 << 20) }
+		text += fmt.Sprintf("  memory for patches%s: %.1f of %.0f MiB for code, %.1f of %.0f MiB for data\n", in, mib(m.Code), mib(m.CodeSize), mib(m.Data), mib(m.DataSize))
 	}
 	if l := st.Last; l != nil && slices.Contains(failures, l.Event) {
 		text += "  last: " + strings.ReplaceAll(l.Message, "\n", "\n        ") + "\n"

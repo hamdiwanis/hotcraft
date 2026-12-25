@@ -797,6 +797,7 @@ func (r *runner) loaded(n uint32) error {
 	case len(res.Patched) > 0:
 		r.tell(e, "✓", "patched %s · %dms · in %s, loaded just now", list(res.Patched, r.verbose), took.Milliseconds(), strings.Join(res.Libraries, ", "))
 	}
+	fills(res)
 	r.wait(r.s.Describe)
 	r.warn()
 	return nil

@@ -274,6 +274,7 @@ func (h *runner) report(r *session.Result, err error, changed map[string]bool, w
 	if w := unsure(r); w != "" {
 		say("!", "%s", w)
 	}
+	fills(r)
 	for _, n := range notes {
 		say("·", "%s", n)
 	}
@@ -286,6 +287,12 @@ func (h *runner) report(r *session.Result, err error, changed map[string]bool, w
 			how = fmt.Sprintf(" (%d of %d with precompiled headers)", r.Fast, r.Sources)
 		}
 		say("·", "waited %v for the save, compile %v%s, link %v, load %v, program stopped for %v", waited.Round(time.Millisecond), r.Compile.Round(time.Millisecond), how, r.Link.Round(10*time.Microsecond), r.Load.Round(10*time.Microsecond), r.Stopped.Round(time.Microsecond))
+	}
+}
+
+func fills(r *session.Result) {
+	for _, text := range r.Filling {
+		say("!", "%s", text)
 	}
 }
 

@@ -284,11 +284,12 @@ func (s *Session) stubs(m *module, list []*counted) ([]*counted, error) {
 	if c.stubs == nil {
 		c.stubs = map[[2]uint64]stub{}
 	}
-	if p.CodeEnd == 0 && len(list) > 0 {
-		if err := p.NewPool(p); err != nil {
+	if len(m.rooms.all) == 0 && len(list) > 0 {
+		if err := s.grow(m, 0); err != nil {
 			return nil, err
 		}
 	}
+	blind := len(c.blind)
 	base, counter := (p.Code+p.Page-1)&^(p.Page-1), (p.DataAt+7)&^7
 	var code []byte
 	var out, fresh []*counted
@@ -321,7 +322,11 @@ func (s *Session) stubs(m *module, list []*counted) ([]*counted, error) {
 	}
 	end, dataEnd := base+uint64(len(code)), counter+8*uint64(len(fresh))
 	if end > p.CodeEnd || dataEnd > p.DataEnd {
-		return nil, errors.New("the memory for patched code is full")
+		if err := s.grow(m, uint64(max(len(code), 8*len(fresh)))+p.Page); err != nil {
+			return nil, err
+		}
+		c.blind = c.blind[:blind]
+		return s.stubs(m, list)
 	}
 	if err := s.Conn.Write(base, code, true); err != nil {
 		return nil, err
@@ -354,27 +359,27 @@ func (s *Session) count(f *counted, text []byte) ([]byte, error) {
 	return entry.Counted(runtime.GOARCH, text, int(h.at-f.Addr+p.JumpSize), f.Addr, f.at, f.counter)
 }
 
-// counters reads each module's own memory, which may be far from the others'.
+// counters reads only the pages that have some: what is between two rooms may
+// not be there.
 func (s *Session) counters(list []*counted) ([]uint64, error) {
-	at := map[*module]span{}
-	for _, f := range list {
-		r, ok := at[f.in]
-		if !ok {
-			r = span{f.counter, f.counter}
-		}
-		at[f.in] = span{min(r.from, f.counter), max(r.to, f.counter)}
+	out, at := make([]uint64, len(list)), make([]int, len(list))
+	for i := range at {
+		at[i] = i
 	}
-	out := make([]uint64, len(list))
-	for m, r := range at {
-		b, err := s.Conn.Read(r.from, r.to+8-r.from)
+	slices.SortFunc(at, func(a, b int) int { return cmp.Compare(list[a].counter, list[b].counter) })
+	for len(at) > 0 {
+		n, from := 1, list[at[0]].counter
+		for n < len(at) && list[at[n]].counter-list[at[n-1]].counter <= 4096 {
+			n++
+		}
+		b, err := s.Conn.Read(from, list[at[n-1]].counter+8-from)
 		if err != nil {
 			return nil, err
 		}
-		for i, f := range list {
-			if f.in == m {
-				out[i] = binary.LittleEndian.Uint64(b[f.counter-r.from:])
-			}
+		for _, i := range at[:n] {
+			out[i] = binary.LittleEndian.Uint64(b[list[i].counter-from:])
 		}
+		at = at[n:]
 	}
 	return out, nil
 }

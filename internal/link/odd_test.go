@@ -302,3 +302,33 @@ func TestPersonality(t *testing.T) {
 		}
 	}
 }
+
+func TestNewPool(t *testing.T) {
+	for goos, cc := range compilers() {
+		f := func(n string) *obj.File {
+			return object(t, cc[0], "int data["+n+"] = {1}; int f(void) { return data[0] + "+n+"; }")
+		}
+		p := started(goos, map[string]*obj.File{"a.c": object(t, cc[0], "int f(void) { return 1; }")})
+		change := []Change{{Source: "a.c", New: f("3000")}}
+		p.CodeEnd, p.DataEnd = p.Code+8192, p.DataAt+8192
+		if _, err := p.Link(change); err == nil || !strings.Contains(err.Error(), "full") {
+			t.Errorf("%s: no pool: %v", goos, err)
+		}
+		p.NewPool = func(q *Program, need uint64) error {
+			if q != p || need < 12000 || need > 20000 {
+				t.Errorf("%s: %d bytes are needed", goos, need)
+			}
+			p.Code, p.CodeEnd, p.DataAt, p.DataEnd = 4<<20, 4<<20+need, 5<<20, 5<<20+need
+			return nil
+		}
+		l, err := p.Link(change)
+		if err != nil || l.CodeAddr != 4<<20 || l.DataAddr != 5<<20 || len(l.Redirects) != 1 || l.Redirects[0].To != 4<<20 {
+			t.Errorf("%s: %+v %v", goos, l, err)
+		}
+		p.NewPool = func(*Program, uint64) error { return errors.New("no more") }
+		p.CodeEnd = p.Code
+		if _, err := p.Link(change); err == nil || err.Error() != "no more" {
+			t.Errorf("%s: %v", goos, err)
+		}
+	}
+}

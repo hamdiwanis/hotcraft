@@ -108,8 +108,10 @@ type Session struct {
 	mistaken error         // in sources of a library that was loaded
 	starting []starting    // new globals that aren't set up yet
 
-	hooks  hooks
-	around around
+	hooks    hooks
+	hookAt   uint64 // memory for what they are told
+	roomSize uint64 // of the program's
+	around   around
 
 	basis *basis // nil if the program's code is known
 	left  atomic.Int64
@@ -117,7 +119,8 @@ type Session struct {
 	loaded  []agent.Loaded          // all that the program has loaded, in that order
 	images  map[uint64]*module      // the same by number; nil if hotcraft leaves it alone
 	strange map[uint64]*image.Image // those that it leaves alone, once elsewhere has read them
-	pools   []pool                  // of libraries that were closed
+	closed  []room                  // what libraries used that were closed
+	free    []room                  // and what they left
 	held    bool                    // the program waits when it loads a library
 	joined  bool                    // the program was running before
 
@@ -146,6 +149,7 @@ type Result struct {
 	Why     error         // it can't be moved to the new code
 	funcs   []uint64      // that got new code
 
+	Filling   []string // warnings that the memory for new code is getting full
 	Libraries []string // that something was patched in
 	Away      []string // saved sources of libraries that the program hasn't loaded
 
@@ -502,7 +506,7 @@ func (s *Session) disconnect() {
 	}
 	s.pauser, s.Conn, s.sock, s.fallback, s.hooks, s.calls, s.early, s.stopped = nil, nil, nil, "", hooks{}, calls{}, nil, nil
 	s.replaced, s.looks, s.objects, s.news, s.gates, s.quieted, s.frames, s.old = nil, looks{}, nil, nil, gates{}, false, nil, olds{}
-	s.libs, s.loaded, s.images, s.strange, s.pools, s.starting, s.held, s.joined = nil, nil, nil, nil, nil, nil, false, false
+	s.libs, s.loaded, s.images, s.strange, s.closed, s.free, s.starting, s.held, s.joined = nil, nil, nil, nil, nil, nil, nil, false, false
 }
 
 // ErrEnded means that the program ended before hotcraft could connect to it.
@@ -639,13 +643,8 @@ func (s *Session) connected(c *agent.Conn) error {
 	s.Conn = c
 	s.connections()
 	p := s.exe.prog
-	if p.JumpSize == 5 {
-		c.PoolSize /= 2
-		s.gates.regions = []uint64{c.Pool + c.PoolSize}
-	}
 	p.Page = c.Page
-	p.Code, p.CodeEnd = c.Pool, c.Pool+c.PoolSize/2
-	p.DataAt, p.DataEnd = c.Pool+c.PoolSize/2, c.Pool+c.PoolSize
+	s.firstRoom(c)
 	s.exe.slide(c.Slide)
 	if err := s.steady(func() error { return nil }); err != nil {
 		return err
@@ -653,7 +652,6 @@ func (s *Session) connected(c *agent.Conn) error {
 	for _, m := range s.libs {
 		m.prog.Lasting = true
 	}
-	p.DataEnd -= hookRoom
 	return nil
 }
 
@@ -668,6 +666,7 @@ func (s *Session) connections() {
 	}
 	p.Thread = func(name string) (uint64, uint64, error) { return s.thread(s.exe, name) }
 	p.Another = func(name string, gone bool) (string, error) { return s.another(s.exe, name, gone) }
+	s.house(s.exe)
 }
 
 // equip prepares for hooks and for pausing the program's threads.

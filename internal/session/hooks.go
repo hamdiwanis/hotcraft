@@ -28,7 +28,7 @@ const (
 const (
 	frameTime = time.Second
 	hookTime  = 5 * time.Second
-	hookRoom  = 1 << 20 // for what the hooks are told, at the end of the data pool
+	hookRoom  = 1 << 20 // for what the hooks are told
 )
 
 // ErrWaiting means that the program didn't call hotcraft_frame() in time. The
@@ -203,7 +203,7 @@ func (s *Session) runHooks(kind string, live map[hook]uint64, a about, failed bo
 		return nil
 	}
 	slices.SortFunc(run, func(a, b hook) int { return cmp.Or(cmp.Compare(a.name, b.name), cmp.Compare(a.in.path, b.in.path)) })
-	arg := s.exe.prog.DataEnd
+	arg := s.hookAt
 	if err := s.Conn.Write(arg, patchInfo(arg, a, failed), false); err != nil {
 		return err
 	}

@@ -879,6 +879,30 @@ func TestDeoptimizeModules(t *testing.T) {
 	}
 }
 
+func TestDeoptimizeFull(t *testing.T) {
+	is := func(v string) *obj.File {
+		return file(nil, funcs{"f": {body: v, calls: "g", global: true}, "g": {body: v}})
+	}
+	p := built(is("1"), nil)
+	p.CodeEnd = p.Code
+	g := p.Locals[source]["g"]
+	var re *Restart
+	if _, err := deoptimize(p, is("p"), never); !errors.As(err, &re) || p.Plain(source) || p.Locals[source]["g"] != g {
+		t.Fatalf("no memory is left: %v", err)
+	}
+	p.NewPool = func(q *Program, need uint64) error {
+		q.Code, q.CodeEnd = 0x700000, 0x700000+need
+		return nil
+	}
+	patch, err := deoptimize(p, is("p"), never)
+	if err != nil || patch.CodeAddr != 0x700000 || redirected(patch) != "f" {
+		t.Fatalf("%v, %+v", err, patch)
+	}
+	if live(patch); !p.Plain(source) {
+		t.Error("it isn't switched")
+	}
+}
+
 // Code of the program itself can't reach a library's variable. An address can
 // come from memory instead, a value can't.
 func TestFarVariable(t *testing.T) {

@@ -83,8 +83,10 @@ func Compile(name string, source []byte) (string, error) {
 }
 
 type Hello struct {
-	Slide, Exe, Pool, PoolSize, Page, PID uint64
-	AtFrame                               uint64 // what hotcraft_frame() has to call
+	Slide, Exe           uint64
+	FirstPool, FirstSize uint64 // memory for new code; more comes from NewPool
+	Page, PID            uint64
+	AtFrame              uint64 // what hotcraft_frame() has to call
 }
 
 type Conn struct {

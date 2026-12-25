@@ -188,7 +188,8 @@ func (s *Session) optimised() (done func(error), err error) {
 func (s *Session) take(n *Session) {
 	s.Cmd, s.Conn, s.Done, s.pauser, s.fallback, s.sock = n.Cmd, n.Conn, n.Done, n.pauser, n.fallback, n.sock
 	s.units, s.others, s.exe, s.libs = n.units, n.others, n.exe, n.libs
-	s.loaded, s.images, s.strange, s.pools, s.held = n.loaded, n.images, n.strange, n.pools, n.held
+	s.loaded, s.images, s.strange, s.closed, s.free, s.held = n.loaded, n.images, n.strange, n.closed, n.free, n.held
+	s.hookAt, s.roomSize = n.hookAt, n.roomSize
 	s.around.gone, s.around.left, s.around.said = nil, nil, ""
 	s.replaced, s.gates, s.news, s.frames, s.hooks, s.patched, s.old = n.replaced, n.gates, n.news, n.frames, n.hooks, nil, olds{}
 	s.mistaken = errors.Join(s.mistaken, n.mistaken)

@@ -133,7 +133,7 @@ func (s *Session) uses(old []link.Moved) (out []Use, err error) {
 				name, known = m.prog.Variable(f[0])
 			}
 		}
-		if slices.ContainsFunc(into, func(m [2]uint64) bool { return f[0] >= m[0] && f[0] < m[1] }) || !known && (s.pooled(f[0]) || s.describes(f[0])) {
+		if slices.ContainsFunc(into, func(m [2]uint64) bool { return f[0] >= m[0] && f[0] < m[1] }) || !known && (s.added(f[0]) || s.describes(f[0])) {
 			continue
 		} else if known {
 			out = append(out, Use{What: what(f[1]), in: name})
@@ -268,7 +268,7 @@ func (p program) other(pc uint64) bool {
 	if p.plain(pc) != 0 {
 		return false
 	}
-	if s.pooled(pc) || slices.ContainsFunc(s.gates.regions, func(r uint64) bool { return pc-r < 2*window }) || s.gates.blocks[pc&^(block-1)] {
+	if s.added(pc) || s.gates.has(pc) {
 		return true
 	}
 	return slices.ContainsFunc(s.modules(), func(m *module) bool {
@@ -314,7 +314,7 @@ func (s *Session) copies() (out []copied) {
 					return
 				}
 				plain := frames(p) && !m.prog.Optimised[source]
-				if !s.pooled(k.Addr) { // the unit may have been optimised when the program was built
+				if !s.added(k.Addr) { // the unit may have been optimised when the program was built
 					plain = frames(p) && p.unit.Optimised() == "" && p.unit.optimised == nil
 				}
 				out = append(out, copied{span{k.Addr, k.Addr + k.Size}, k.Addr, name, plain, false})

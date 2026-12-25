@@ -80,6 +80,7 @@ type Status struct {
 	Paused   bool       `json:"paused,omitempty"`
 	Changed  []string   `json:"changed,omitempty"` // files that wait, while it is paused
 	Patched  []Function `json:"patched,omitempty"` // since the program started
+	Memory   []Memory   `json:"memory,omitempty"`  // of the program while it runs, and of each library that was patched
 	Diagnostics
 	Deoptimized []string `json:"deoptimized,omitempty"` // sources that run without optimisation for now
 	Last        *Event   `json:"last,omitempty"`
@@ -92,6 +93,16 @@ type Function struct {
 	File  string `json:"file,omitempty"`
 	Line  int    `json:"line,omitempty"`
 	Count uint64 `json:"count,omitempty"` // of calls, in "ran"
+}
+
+// Memory is what patches use of the program's memory, in bytes. When a part of
+// it is full, hcc takes more if some is free nearby.
+type Memory struct {
+	In       string `json:"in"` // the program, a library, or "closed libraries"
+	Code     uint64 `json:"code"`
+	CodeSize uint64 `json:"code_size"`
+	Data     uint64 `json:"data"`
+	DataSize uint64 `json:"data_size"`
 }
 
 // Call is a request that waits for its answer.

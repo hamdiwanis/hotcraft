@@ -196,7 +196,7 @@ running program.
 | `the variable count can't be found in the program, and its value would be lost`<br>`3 variables can't be found in the program, and their values would be lost: a, b, c` | The program and its sources don't fit | Build with `-O0`, and don't strip the program |
 | `hcc doesn't know how util.c is compiled`<br>`util.h may be used by files that hcc can't compile, such as util.c` | The build had no reason to compile it while hcc was learning | Make a clean build once, see [Makefile](build-systems.md#makefile) |
 | `util.h was changed after app was built`<br>`util.h was changed after util.c was compiled, and the build didn't notice` | The program is older than its sources, so hcc doesn't know what it has | Build again, or use `-build` |
-| `the memory for patched code is full` | There are 16 MiB for it, and old patches are never removed | |
+| `the memory for new code is full, and no more is free near the program`<br>`the memory for new code of libgame.so is full, and no more is free near it`<br>`the memory for the jumps to new code is full` | Old patches are never removed. hcc takes more memory when it needs some, but a jump doesn't reach everywhere. It says so at 80%, and `hcc status` shows how much is used | |
 
 ## The program doesn't stand still
 

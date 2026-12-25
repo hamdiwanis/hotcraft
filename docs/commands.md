@@ -9,7 +9,7 @@
 | `hcc run` | Starts a program and patches it on every save. See [getting started](start.md) |
 | `hcc attach` | Does that for a program that is [already running](#hcc-attach) |
 | `hcc test` | Builds and runs [one test](#hcc-test) from only the files that it needs |
-| `hcc status` | Shows what runs under hcc, and which functions are patched |
+| `hcc status` | Shows what runs under hcc, which functions are patched, and how much memory the patches take |
 | `hcc restart` | Starts the program [again](restart.md), with everything you saved |
 | `hcc retry`, `hcc skip` | After a [crash](restart.md#crash): runs the function again, or leaves it |
 | `hcc deoptimize`, `hcc optimize` | Gives one file code that a [debugger](restart.md#optimised-code-in-a-debugger) can follow, and puts it back |

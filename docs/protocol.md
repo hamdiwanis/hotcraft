@@ -111,6 +111,7 @@ hcc watch | jq --unbuffered -r 'select(.event == "compile_error").errors[] | "\(
 | `paused` | `true` if saves wait for `hcc patch`. |
 | `changed` | The files that wait then. One that was saved and is as before doesn't count. |
 | `patched` | The functions patched since the program started, each with `name`, `file` and `line`. The place is that of the last compile, and missing if it isn't known. |
+| `memory` | What patches use of the program's memory, while it runs: `in` (the program, a library, or `closed libraries`), and in bytes `code` of `code_size` and `data` of `data_size`. |
 | `deoptimized` | The files that run without optimisation. |
 | `errors`, `warnings` | The mistakes that stand. |
 | `last` | The last event, other than `compiling`, `waiting`, `paused`, `saved`, `resumed`, `ran`, `warning` and `message`. |

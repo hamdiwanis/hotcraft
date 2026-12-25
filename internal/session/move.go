@@ -182,7 +182,7 @@ func (s *Session) prepare(m *module, p *link.Patch, units map[*part]*unit) {
 			source := cmp.Or(r.From, r.Source)
 			from := cmp.Or(s.partOf(m, source, nil), of)
 			f = &replaced{in: m, at: r.At, name: r.Name, source: r.Source, to: r.At}
-			if s.pooled(r.At) { // an earlier save added it
+			if s.added(r.At) { // an earlier save added it
 				was := m.prog.Objects[source]
 				f.live = s.newBody(from, was, r.Name, r.Was, m.prog.Renewed(source, find(was, r.Name)), r.At, r.Size)
 				f.live.optimised = m.prog.Optimised[source]

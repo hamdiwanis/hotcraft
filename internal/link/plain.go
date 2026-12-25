@@ -31,6 +31,10 @@ func (p *Program) Plain(source string) bool { return p.plain[source] != nil }
 // rest is called is up to the compiler, and just old code that still runs
 // calls the old ones.
 func Deoptimize(parts []Part) ([]*Patch, error) {
+	return roomy(func() ([]*Patch, error) { return unoptimise(parts) })
+}
+
+func unoptimise(parts []Part) ([]*Patch, error) {
 	ls := linkers(parts)
 	var show []func()
 	for _, l := range ls {

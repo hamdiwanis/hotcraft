@@ -96,7 +96,7 @@ func (s *Session) functions(pcs []uint64) map[uint64]*function {
 		if o := r.in.prog.Objects[r.source]; o == nil || o.Defs[r.name] == nil {
 			r.source = "" // the function may be in another file now
 		}
-		if s.pooled(r.live.at) {
+		if s.added(r.live.at) {
 			add(function{in: r.in, name: r.name, source: r.source, at: at, from: r.live.at, to: r.live.to, patched: true, entered: r.entered()})
 		}
 		for _, o := range r.old {
@@ -109,7 +109,7 @@ func (s *Session) functions(pcs []uint64) map[uint64]*function {
 	for _, m := range s.modules() {
 		known := func(source string, t map[string]*link.Known) {
 			for n, k := range t {
-				add(function{in: m, name: n, source: source, at: k.Addr, from: k.Addr, to: k.Addr + k.Size, patched: s.pooled(k.Addr), old: s.replaced[k.Addr].jumps(k.Addr)})
+				add(function{in: m, name: n, source: source, at: k.Addr, from: k.Addr, to: k.Addr + k.Size, patched: s.added(k.Addr), old: s.replaced[k.Addr].jumps(k.Addr)})
 			}
 		}
 		for src, t := range m.prog.Locals {

@@ -1167,13 +1167,19 @@ where threads have them. On Linux, libstdc++ has one for `std::call_once`, which
   to `CMakeLists.txt`, save a source too.
 - New files are only found next to the known ones, and in new folders there. For
   others, `compile_commands.json` has to list them.
-- Patched memory is never freed (16 MiB for code).
+- Old code stays in the program's memory, as something may still use it. A save
+  takes at least a page: 4 KiB, or 16 KiB on a Mac. hcc starts with 16 MiB for
+  code, and with 4 MiB for a library at its first patch. At 80% it says so and
+  reserves more, if some is free in reach of a jump: 2 GiB on x86-64, but only
+  128 MiB on arm64, about 3,000 small saves on a Mac. After that it takes a
+  restart. What a closed library didn't use goes to other libraries nearby.
+  `hcc status` shows the use of each. More than the first memory has not been
+  tried on a Mac.
 - Intel Macs aren't supported yet. Linux arm64 has only run in emulation.
 - **Linux arm64:** a call such as `epoll_wait` may rarely return `EINTR` after
   a patch, probably if it had only just begun. In theory it could also be
   repeated with the first argument of an earlier call. The compiler must know
-  `-mno-outline-atomics`. With 64 KiB pages there is room for 256 patches, as
-  each takes a page.
+  `-mno-outline-atomics`. With 64 KiB pages, 16 MiB are full after 256 patches.
 
 ## Next
 

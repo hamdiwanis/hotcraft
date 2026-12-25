@@ -46,6 +46,8 @@ type swap struct {
 	source string
 }
 
+const after = 5 + 15 // how much of what comes after a function counts: a jump, and an instruction
+
 // Entry says why a jump can't be written at the start of a function, or "".
 func (p *Program) Entry(source string, k *Known, name string) string {
 	const small = "%s is too small to redirect"
@@ -58,7 +60,7 @@ func (p *Program) Entry(source string, k *Known, name string) string {
 		}
 		return ""
 	}
-	code := p.Bytes(k.Addr, k.Size+p.JumpSize+15)
+	code := p.Bytes(k.Addr, k.Size+after)
 	size := int64(min(k.Size, uint64(len(code))))
 	jump := int64(entry.Place(code[:size]))
 	end := jump + int64(p.JumpSize)
@@ -109,13 +111,11 @@ func (p *Program) Entry(source string, k *Known, name string) string {
 	return ""
 }
 
-// Bytes returns the code at an address: the program's own, or what a patch
+// Bytes returns the code of a function: the program's own, or what a patch
 // loaded.
 func (p *Program) Bytes(addr, n uint64) []byte {
-	for _, c := range p.written {
-		if off := addr - c.at; off < uint64(len(c.code)) {
-			return c.code[off:min(off+n, uint64(len(c.code)))]
-		}
+	if code, ok := p.written[addr]; ok {
+		return code[:min(n, uint64(len(code)))]
 	}
 	return p.Read(addr, n)
 }

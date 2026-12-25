@@ -69,7 +69,8 @@ func (a *Conn) Keep(library uint64) (bool, error) {
 	return err == nil && le.Uint64(b) == 1, err
 }
 
-// NewPool returns memory that a jump in the given range reaches.
+// NewPool returns memory that a jump in the given range reaches, and that
+// reaches all of it.
 func (a *Conn) NewPool(from, to, size uint64) (uint64, error) {
 	b, err := a.request(62, le.AppendUint64(le.AppendUint64(le.AppendUint64(nil, from), to), size))
 	if err != nil {

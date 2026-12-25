@@ -160,7 +160,7 @@ enum { DEAF = -2, UNLISTED = -3 };
 // written. On Linux, hotcraft looks from outside.
 static struct {
 	uint64_t from, to;
-} avoid[16384];
+} avoid[65536];
 static size_t navoid;
 
 // inside reports whether a thread stopped at pc would resume in the middle
@@ -174,28 +174,27 @@ static int inside(uint64_t pc, const struct redirect *r, size_t n) {
 
 static void *map_at(uint64_t at, uint64_t size); // or 0 if something is there
 
-static int pool_within(uint64_t lo, uint64_t hi, uint64_t reach, uint64_t size, uint64_t *out) {
-	for (uint64_t d = 1u << 20; d + size < reach; d += 4u << 20) {
-		// Below it first: the program's heap grows above it.
-		uint64_t try[2] = {lo > d + size + 65536 ? lo - d - size : 0, hi + reach - size - d};
-		for (int i = 0; i < 2; i++) {
-			if (!try[i] || !map_at(try[i], size)) continue;
-			*out = try[i];
-			return 0;
-		}
-	}
-	return -1;
-}
-
-// pool_near finds memory that a jump reaches from anywhere in the range.
+// pool_near finds memory that a jump reaches from anywhere in the range, and
+// the other way round.
 static int pool_near(uint64_t from, uint64_t to, uint64_t size, uint64_t *out) {
 	uint64_t lo = from & ~(uint64_t)(PAGE_MAX_SIZE - 1);
 	uint64_t hi = (to + PAGE_MAX_SIZE - 1) & ~(uint64_t)(PAGE_MAX_SIZE - 1);
-	uint64_t most = 0x7ff00000; // 2 GiB are what x86-64 code reaches, and the highest address in a -no-pie program
-	uint64_t far = JUMP_SIZE == 4 ? 100u << 20 : most - (hi < most ? hi : hi - lo);
-	uint64_t near = far < 1u << 30 ? far : 1u << 30; // some functions can't have a debugger's breakpoints if it is farther
-	if (pool_within(lo, hi, near, size, out) && pool_within(lo, hi, far, size, out)) return FAIL("no free memory near the program");
-	return 0;
+	uint64_t most = JUMP_SIZE == 4 ? 1u << 27 : 0x7ff00000; // on x86-64 also the highest address in a -no-pie program
+	uint64_t reach[2] = {most / 2, most}; // some functions can't have a debugger's breakpoints if it is farther
+	for (int k = 0; k < 2; k++) {
+		uint64_t bottom = hi > reach[k] ? hi - reach[k] : PAGE_MAX_SIZE, top = lo + reach[k];
+		if (hi < most && top > most) top = most;
+		for (uint64_t d = 1u << 20; bottom + d + size <= top; d += 4u << 20) {
+			// Below it first: the program's heap grows above it.
+			uint64_t try[2] = {lo >= bottom + d + size ? lo - d - size : 0, top - d - size};
+			for (int i = 0; i < 2; i++) {
+				if (!try[i] || !map_at(try[i], size)) continue;
+				*out = try[i];
+				return 0;
+			}
+		}
+	}
+	return FAIL("no free memory near the program");
 }
 
 struct image {
@@ -715,7 +714,10 @@ static void *map_at(uint64_t at, uint64_t size) {
 	return 0;
 }
 
-static int make_pool(struct hello *h) { return pool_near(prog.lo, prog.hi, POOL_SIZE, &h->pool); }
+// make_pool gives a program that is too large for a jump a pool near its start.
+static int make_pool(struct hello *h) {
+	return pool_near(prog.lo, prog.hi, POOL_SIZE, &h->pool) && pool_near(prog.lo, prog.lo, POOL_SIZE, &h->pool);
+}
 
 static uint64_t thread_pointer(void) {
 	uint64_t v;

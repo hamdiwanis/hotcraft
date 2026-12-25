@@ -357,7 +357,7 @@ func (s *Session) exec(ctx context.Context, dir string, args []string) (string, 
 	}
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
 	cmd.Dir = dir
-	cmd.Env = plain(cmd.Environ())
+	cmd.Env = append(plain(cmd.Environ()), "TMPDIR="+s.tmp) // it doesn't clean up when it's stopped
 	if low {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }

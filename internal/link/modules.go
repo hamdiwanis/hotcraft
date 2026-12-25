@@ -1,6 +1,7 @@
 package link
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -18,8 +19,8 @@ type Module struct {
 	Late      bool   // the thread pointer says nothing about its thread-locals
 	Thread    func(name string) (module, offset uint64, err error)
 
-	NewPool func(*Program) error
-	Lasting bool // it is never unloaded, so others may use what is new in it
+	NewPool func(p *Program, need uint64) error // replaces both pools when there is none, or when one is too small
+	Lasting bool                                // it is never unloaded, so others may use what is new in it
 	Library bool
 
 	// Another returns who else has a new function or variable of this module,
@@ -43,6 +44,35 @@ func (p *Program) Link(changes []Change) (*Patch, error) {
 
 // Link prepares one save, in all modules or in none.
 func Link(parts []Part) ([]*Patch, error) {
+	return roomy(func() ([]*Patch, error) { return link(parts) })
+}
+
+// full is the error for a patch that needs more memory than its module has.
+type full struct {
+	*Program
+	need uint64
+}
+
+func (*full) Error() string { return "the memory for new code is full" }
+
+// roomy calls f again when a module that had too little memory has more.
+func roomy[T any](f func() (T, error)) (T, error) {
+	for {
+		out, err := f()
+		var m *full
+		if !errors.As(err, &m) {
+			return out, err
+		}
+		if m.NewPool == nil {
+			return out, &Restart{Reasons: []string{m.Error()}}
+		}
+		if err := m.NewPool(m.Program, m.need); err != nil {
+			return out, err
+		}
+	}
+}
+
+func link(parts []Part) ([]*Patch, error) {
 	ls := linkers(parts)
 	for _, l := range ls {
 		l.lostHalf(l.changes)
@@ -69,7 +99,15 @@ func Link(parts []Part) ([]*Patch, error) {
 
 // Copy prepares another copy of a function that a module has, compiled from the
 // same source. Nothing calls it. It returns its address.
-func Copy(mods []*Program, in *Program, source string, f *obj.File, a *obj.Atom) (*Patch, uint64, error) {
+func Copy(mods []*Program, in *Program, source string, f *obj.File, a *obj.Atom) (patch *Patch, at uint64, err error) {
+	patch, err = roomy(func() (*Patch, error) {
+		patch, at, err = clone(mods, in, source, f, a)
+		return patch, err
+	})
+	return patch, at, err
+}
+
+func clone(mods []*Program, in *Program, source string, f *obj.File, a *obj.Atom) (*Patch, uint64, error) {
 	var parts []Part
 	for _, p := range mods {
 		parts = append(parts, Part{Program: p})
@@ -94,12 +132,14 @@ func Copy(mods []*Program, in *Program, source string, f *obj.File, a *obj.Atom)
 
 // Room returns where n more bytes of code can go, and where a flag can.
 func (p *Program) Room(n int) (code, flag uint64, err error) {
-	code, flag = align(p.Code, p.Page), align(p.DataAt, 8)
-	if code+uint64(n) > p.CodeEnd || flag+8 > p.DataEnd {
-		return 0, 0, errFull
+	code, err = roomy(func() (uint64, error) {
+		code, flag = align(p.Code, p.Page), align(p.DataAt, 8)
+		return code, p.enough(code+uint64(n), flag+8)
+	})
+	if err == nil {
+		p.Code, p.DataAt = code+uint64(n), flag+8
 	}
-	p.Code, p.DataAt = code+uint64(n), flag+8
-	return code, flag, nil
+	return code, flag, err
 }
 
 // Extend adds code that calls of a function can be in, now that it's replaced.
@@ -120,7 +160,7 @@ func (p *Program) linker() *linker {
 		given: map[string]map[string]*Known{}, found: map[string]found{}, edited: map[*Known]bool{}, spent: map[*obj.File]map[*obj.Atom]bool{}, begins: map[*obj.File]map[*obj.Atom]bool{},
 		placed: map[*obj.Atom]*place{}, slots: map[uint64]uint64{}, stubs: map[uint64]uint64{}, uses: map[string][]uint64{},
 		externs: map[string]uint64{}, pairs: map[[2]uint64]uint64{}, bound: map[*Known]uint64{},
-		several: map[string]*place{}, apart: map[*obj.File]*obj.File{}, once: map[*obj.Atom]bool{}, blocks: p.blocks, finds: map[uint64]bool{},
+		several: map[string]*place{}, apart: map[*obj.File]*obj.File{}, once: map[*obj.Atom]bool{}, blocks: p.Blocks, finds: map[uint64]bool{},
 		moved: map[*Known]string{}, leave: map[uint64][][2]uint64{}}
 }
 

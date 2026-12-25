@@ -4,6 +4,7 @@
 package link
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -60,7 +61,7 @@ type Program struct {
 	taken     map[string]map[string]bool  // by source file: functions that the program may have pointers to
 	ours      ranges                      // what the objects described when the program was built, as linked
 	old       []retired                   // code that may still run
-	written   []written                   // code of patches
+	written   map[uint64][]byte           // by address: the code of functions that patches added, with what comes after it
 	plain     map[string]*plain           // source files that run without optimisation for now
 
 	ExecStack bool // the program may run code on its stack
@@ -82,15 +83,10 @@ type Program struct {
 	Page            uint64
 	Code, CodeEnd   uint64 // free part of the code pool
 	DataAt, DataEnd uint64 // free part of the data pool
-	blocks          uint64 // used part of the block for new thread-locals
+	Blocks          uint64 // used part of the block for new thread-locals
 	JumpSize        uint64 // of the jump written over an old function
 
 	Module // what matters only if there are several
-}
-
-type written struct {
-	at   uint64
-	code []byte
 }
 
 // Unsure is a source file whose code can't be matched with the program's.
@@ -130,8 +126,6 @@ type Restart struct {
 }
 
 func (r *Restart) Error() string { return "needs a restart: " + strings.Join(r.Reasons, "; ") }
-
-var errFull = &Restart{Reasons: []string{"the memory for patched code is full"}}
 
 type Redirect struct {
 	At, To  uint64
@@ -566,11 +560,6 @@ func (l *linker) refuseLost() {
 
 func (l *linker) layout() error {
 	p := l.Program
-	if p.CodeEnd == 0 {
-		if err := p.NewPool(p); err != nil {
-			return err
-		}
-	}
 	l.patch.CodeAddr = align(p.Code, p.Page)
 	l.patch.DataAddr = align(p.DataAt, 64)
 	for _, pl := range l.order {
@@ -592,7 +581,7 @@ func (l *linker) layout() error {
 			l.inBlocks(pl)
 		}
 	}
-	return nil
+	return l.enough(l.patch.CodeAddr+uint64(len(l.patch.Code)), l.patch.DataAddr+uint64(len(l.patch.Data)))
 }
 
 func (l *linker) relocate() error {
@@ -649,10 +638,16 @@ func (l *linker) spans(pl *place) []Span {
 
 func (l *linker) room() error {
 	l.patch.Code = padCode(l.patch.Code, 16)
-	if l.patch.CodeAddr+uint64(len(l.patch.Code)) > l.CodeEnd || l.patch.DataAddr+uint64(len(l.patch.Data)) > l.DataEnd {
-		return errFull
+	return l.enough(l.patch.CodeAddr+uint64(len(l.patch.Code)), l.patch.DataAddr+uint64(len(l.patch.Data)))
+}
+
+// enough reports that a module needs more memory, if new code or data would
+// end after what it has.
+func (p *Program) enough(code, data uint64) error {
+	if code <= p.CodeEnd && data <= p.DataEnd {
+		return nil
 	}
-	return nil
+	return &full{p, max(code-p.Code, data-p.DataAt) + p.Page}
 }
 
 func (l *linker) place(pl *place, r obj.Reloc, at uint64) error {
@@ -678,10 +673,7 @@ func (l *linker) finish() {
 		l.publish(pl)
 	}
 	end, dend := l.patch.CodeAddr+uint64(len(l.patch.Code)), l.patch.DataAddr+uint64(len(l.patch.Data))
-	l.patch.spend = func() {
-		p.Code, p.DataAt, p.blocks = end, dend, l.blocks
-		p.written = append(p.written, written{l.patch.CodeAddr, l.patch.Code})
-	}
+	l.patch.spend = func() { p.Code, p.DataAt, p.Blocks = end, dend, l.blocks }
 }
 
 func (l *linker) record() {
@@ -743,6 +735,9 @@ func (l *linker) publish(pl *place) {
 	}
 	l.patch.keeps = append(l.patch.keeps, func() {
 		l.renewals = max(l.renewals, since)
+		if a.Kind == obj.Text {
+			l.remember(pl)
+		}
 		for _, n := range a.Names {
 			if n.Global && l.moved[l.Globals[n.Name]] != "" {
 				if l.anew == nil {
@@ -758,6 +753,15 @@ func (l *linker) publish(pl *place) {
 			}
 		}
 	})
+}
+
+// remember keeps the code of a function that the program's file doesn't have.
+func (l *linker) remember(pl *place) {
+	if l.written == nil {
+		l.written = map[uint64][]byte{}
+	}
+	code := l.bytes(pl.addr)
+	l.written[pl.addr] = bytes.Clone(code[:min(uint64(len(code)), pl.atom.Size+after)])
 }
 
 // same reports whether a function or variable that differs from the program's

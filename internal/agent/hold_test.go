@@ -89,7 +89,7 @@ func TestBegin(t *testing.T) {
 // Without hotcraft, a program that waits goes on as it was built.
 func TestHotcraftGoneBeforeBegin(t *testing.T) {
 	c, _, end := hold(t)
-	if err := c.Write(c.Pool, []byte{1, 2, 3, 4}, true); err != nil {
+	if err := c.Write(c.FirstPool, []byte{1, 2, 3, 4}, true); err != nil {
 		t.Error(err)
 	}
 	c.Close()

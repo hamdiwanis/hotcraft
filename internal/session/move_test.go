@@ -212,7 +212,7 @@ func TestCodeChangedMeanwhile(t *testing.T) {
 	}
 	was := read()
 	for _, p := range []pause.Pauser{g.pauser, nil} {
-		_, err := g.Conn.Redirect(agent.Code{Jumps: [][2]uint64{{at, g.Conn.Pool}}, Was: [][2]uint64{breakpoint(was, g.exe.prog.JumpSize)}}, g.exe.prog.JumpSize, p, &g.fallback, nil)
+		_, err := g.Conn.Redirect(agent.Code{Jumps: [][2]uint64{{at, g.Conn.FirstPool}}, Was: [][2]uint64{breakpoint(was, g.exe.prog.JumpSize)}}, g.exe.prog.JumpSize, p, &g.fallback, nil)
 		if err == nil || !strings.Contains(err.Error(), "the code changed meanwhile") || read() != was {
 			t.Errorf("%v, and the code went from %x to %x", err, was, read())
 		}

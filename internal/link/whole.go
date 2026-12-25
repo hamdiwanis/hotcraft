@@ -123,6 +123,10 @@ type whole struct {
 // their new initial values, and what doesn't fit in its old place moves,
 // together with everything that refers to it.
 func (p *Program) Whole(units []Unit, held *Held) (*Patch, error) {
+	return roomy(func() (*Patch, error) { return p.link(units, held) })
+}
+
+func (p *Program) link(units []Unit, held *Held) (*Patch, error) {
 	w := &whole{
 		linker: p.linker(),
 		held:   held, units: units, latest: map[string][]def{}, built: map[string][]def{}, defs: map[string]def{},
@@ -179,7 +183,6 @@ func (p *Program) Whole(units []Unit, held *Held) (*Patch, error) {
 	}
 	w.patch.Loaded = w.loaded()
 	w.publish()
-	p.written = append(p.written, written{w.patch.CodeAddr, w.patch.Code})
 	p.Code, p.DataAt = w.patch.CodeAddr+uint64(len(w.patch.Code)), w.patch.DataAddr+uint64(len(w.patch.Data))
 	return w.patch, nil
 }
@@ -808,6 +811,9 @@ func (w *whole) publish() {
 		u := w.units[it.unit]
 		fp := u.Latest.Fingerprint(it.a)
 		pl := w.placed[it.a]
+		if pl != nil && it.a.Kind == obj.Text {
+			w.remember(pl)
+		}
 		if it.state == placed {
 			for _, n := range w.inner[it.a] {
 				delete(w.table(u.Source, n.Global), n.Name)

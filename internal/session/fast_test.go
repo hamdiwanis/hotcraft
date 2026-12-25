@@ -1,12 +1,37 @@
 package session
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/compdb"
 )
+
+func TestStoppedCompile(t *testing.T) {
+	s, other := &Session{tmp: t.TempDir()}, t.TempDir()
+	t.Setenv("TMPDIR", other)
+	left := func(dir string) []string {
+		names, _ := filepath.Glob(dir + "/*")
+		return names
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	go func() {
+		for len(left(s.tmp))+len(left(other)) == 0 && ctx.Err() == nil {
+			time.Sleep(5 * time.Millisecond)
+		}
+		stop()
+	}()
+	s.exec(ctx, other, []string{"sh", "-c", "mktemp $TMPDIR/ccXXXXXX; exec sleep 60"})
+	if n := left(other); len(n) > 0 {
+		t.Errorf("a compiler that was stopped left %q", n)
+	}
+	if n := left(s.tmp); len(n) != 1 {
+		t.Errorf("the session's folder has %q", n)
+	}
+}
 
 // The source is saved while the normal compile reads it, and undone after it.
 func TestPrecompileUndone(t *testing.T) {

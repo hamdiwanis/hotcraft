@@ -11,11 +11,11 @@ import (
 
 func TestSlots(t *testing.T) {
 	const region = 0x555540000000
-	h := &gates{regions: []uint64{region}, taken: map[uint64]bool{}}
+	h := &gates{taken: map[uint64]bool{}}
 	r := rand.New(rand.NewPCG(1, 2))
 	for i := range 20000 {
 		end, was := uint64(region+r.IntN(1<<30)-1<<29), byte(r.IntN(256))
-		out, ok := h.free(end, was)
+		out, ok := h.free(region, end, was)
 		if !ok {
 			t.Fatalf("%d: no slot for %#x", i, end)
 		}
@@ -40,20 +40,26 @@ func TestSlots(t *testing.T) {
 }
 
 func TestNear(t *testing.T) {
-	h := &gates{regions: []uint64{0x555540000000, 0x7ffff6000000}}
+	regions := []uint64{0x555540000000, 0x7ffff6000000}
 	for at, want := range map[uint64]bool{0x555560000000: true, 0x555520000000: true, 0x5555c0000000: false, 0x5554c0000000: false, 0x7ffff7000000: true, 0x7ffe00000000: false, 0x401000: false} {
-		if (h.near(at) != 0) != want {
+		if (reaches(regions[0], at) || reaches(regions[1], at)) != want {
 			t.Errorf("%#x: %v", at, !want)
 		}
+	}
+	if reaches(0, 0x401000) {
+		t.Error("there is a region at 0")
 	}
 }
 
 func TestMirrorFar(t *testing.T) {
 	const at = 0x555560000000
 	for _, code := range []uint64{at + 0x55000000, at - 0xc0000000} {
-		s := &Session{}
-		if to := s.mirror(&module{prog: &link.Program{Code: code, CodeEnd: code + 1<<25}}, at); to[0] != 0 {
-			t.Errorf("%#x can't jump to %#x", to[0], code)
+		far, near := room{code: code, codeEnd: code + 1<<25}, room{code: at - 1<<26, codeEnd: at - 1<<25}
+		for _, h := range []rooms{{all: []room{far}}, {all: []room{far, near}}, {all: []room{near}, spare: far}} {
+			s := &Session{}
+			if to := s.mirror(&module{rooms: h}, at); to[0] != 0 {
+				t.Errorf("%#x can't jump to %#x", to[0], code)
+			}
 		}
 	}
 }

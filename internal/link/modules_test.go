@@ -60,6 +60,66 @@ func TestAllModulesOrNone(t *testing.T) {
 }
 
 // The loader has sent calls of g to another module.
+// A library has no memory for new code before its first patch.
+func TestNewPoolOfOne(t *testing.T) {
+	change := []Change{{Source: "a.c", New: compile(t, "int more = 3; int f(void) { return more; }")}}
+	a, b := programAt(compile(t, "int f(void) { return 1; }"), 1<<30), programAt(compile(t, "int f(void) { return 1; }"), 1<<30+1<<24)
+	left := [4]uint64{a.Code, a.CodeEnd, a.DataAt, a.DataEnd}
+	b.Code, b.CodeEnd, b.DataAt, b.DataEnd = 0, 0, 0, 0
+	a.NewPool = func(*Program, uint64) error { return errors.New("a has enough") }
+	asked := 0
+	b.NewPool = func(q *Program, need uint64) error {
+		asked++
+		q.Code, q.CodeEnd, q.DataAt, q.DataEnd = 5<<28, 5<<28+need, 6<<28, 6<<28+need
+		return nil
+	}
+	ps, err := Link([]Part{{a, change}, {b, change}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if asked != 1 || ps[1].CodeAddr != 5<<28 || ps[1].DataAddr != 6<<28 || len(ps[1].Redirects) != 1 {
+		t.Errorf("asked %d times, %+v", asked, ps[1])
+	}
+	if ps[0].CodeAddr != left[0] || left != [4]uint64{a.Code, a.CodeEnd, a.DataAt, a.DataEnd} {
+		t.Errorf("the other one: %+v", ps[0])
+	}
+	for _, p := range ps {
+		p.Commit()
+	}
+	if a.Globals[prefix()+"more"].Addr == b.Globals[prefix()+"more"].Addr {
+		t.Error("both have the same new variable")
+	}
+}
+
+// Loops that go on in new code need memory too.
+func TestNewPoolForLoops(t *testing.T) {
+	f := compile(t, "int f(int n) { while (n > 9) n--; return n; }")
+	p := programAt(f, 1<<30)
+	p.CodeEnd = p.Code
+	at := uint64(5 << 28)
+	p.NewPool = func(q *Program, need uint64) error {
+		if need > 1<<20 {
+			return errors.New("no more")
+		}
+		q.Code, q.CodeEnd, q.DataAt, q.DataEnd = at, at+need, at+1<<24, at+1<<24+need
+		at += 1 << 26
+		return nil
+	}
+	patch, copied, err := Copy([]*Program{p}, p, "a.c", f, f.Defs[prefix()+"f"].Atom)
+	if err != nil || copied != 5<<28 || patch.CodeAddr != copied {
+		t.Fatalf("a copy at %#x: %v", copied, err)
+	}
+	patch.Spend()
+	code, flag, err := p.Room(64 << 10)
+	if err != nil || code != 5<<28+1<<26 || flag < code || p.Code != code+64<<10 || p.DataAt != flag+8 {
+		t.Errorf("room at %#x, %#x: %v", code, flag, err)
+	}
+	was := p.Code
+	if _, _, err := p.Room(2 << 20); err == nil || err.Error() != "no more" || p.Code != was {
+		t.Errorf("no memory: %v", err)
+	}
+}
+
 func TestBound(t *testing.T) {
 	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
 		t.Skip("reads x86-64 code")

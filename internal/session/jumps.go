@@ -93,11 +93,11 @@ func (s *Session) enter(m *module, r link.Redirect, code []byte) (*gate, error) 
 		entry.Heal(code, r.Old)
 		place := entry.Place(code)
 		switch {
-		case place > 0 && s.gates.near(r.At) != 0:
+		case place > 0 && reaches(m.rooms.region, r.At):
 			h.at += uint64(place)
 			h.pop = 1
 			var err error
-			if h.to, err = s.slots(h.at+5, code[place+3]); err != nil {
+			if h.to, err = s.slots(m, h.at+5, code[place+3]); err != nil {
 				return nil, err
 			}
 		case entry.Into(code, 1, 5):
@@ -112,11 +112,11 @@ func (s *Session) enter(m *module, r link.Redirect, code []byte) (*gate, error) 
 }
 
 // slots returns what a jump that ends at end reaches with was and with a breakpoint in its third byte.
-func (s *Session) slots(end uint64, was byte) ([2]uint64, error) {
+func (s *Session) slots(m *module, end uint64, was byte) ([2]uint64, error) {
 	h := &s.gates
-	out, ok := h.free(end, was)
+	out, ok := h.free(m.rooms.region, end, was)
 	if !ok {
-		return out, &link.Restart{Reasons: []string{"the memory for patched code is full"}}
+		return out, &link.Restart{Reasons: []string{"the memory for the jumps to new code is full"}}
 	}
 	for _, a := range out {
 		h.taken[a] = true
@@ -131,12 +131,14 @@ func (s *Session) slots(end uint64, was byte) ([2]uint64, error) {
 }
 
 // mirror returns the slot that a distance of breakpoints leads to, or 0 if that memory is taken
-// or too far from the new code.
+// or too far from the new code. Rooms that come later will be in its reach.
 func (s *Session) mirror(m *module, end uint64) [2]uint64 {
 	to := end - backwards
-	for _, code := range []uint64{m.prog.Code, m.prog.CodeEnd} {
-		if far := int64(code - to - 5); far != int64(int32(far)) {
-			return [2]uint64{}
+	for _, r := range append(slices.Clone(m.rooms.all), m.rooms.spare) {
+		for _, code := range []uint64{r.code, r.codeEnd} {
+			if far := int64(code - to - 5); !r.empty() && far != int64(int32(far)) {
+				return [2]uint64{}
+			}
 		}
 	}
 	for at := to &^ (block - 1); at < to+slotSize; at += block {
@@ -145,17 +147,19 @@ func (s *Session) mirror(m *module, end uint64) [2]uint64 {
 		}
 		s.gates.blocks[at] = true
 	}
+	m.rooms.slots = m.rooms.slots.with(span{to, to + slotSize})
 	return [2]uint64{to, to}
 }
 
-// near returns a region that a jump at an address reaches, or 0.
-func (h *gates) near(at uint64) uint64 {
-	for _, r := range h.regions {
-		if far := int64(r - at); far > -1<<31+2*window && far < 1<<31-3*window {
-			return r
-		}
-	}
-	return 0
+// near reports whether a jump at an address reaches all of a region.
+func reaches(region, at uint64) bool {
+	far := int64(region - at)
+	return region != 0 && far > -1<<31+2*window && far < 1<<31-3*window
+}
+
+// has reports whether an address is in one of the slots.
+func (h *gates) has(at uint64) bool {
+	return h.blocks[at&^(block-1)] || slices.ContainsFunc(h.regions, func(r uint64) bool { return at-r < 2*window })
 }
 
 // forget is for functions that a closed library had.
@@ -169,8 +173,8 @@ func (h *gates) forget(inside func(at uint64) bool) {
 	})
 }
 
-func (h *gates) free(end uint64, was byte) ([2]uint64, bool) {
-	base := end + (h.near(end)-end+window-1)&^(window-1)
+func (h *gates) free(region, end uint64, was byte) ([2]uint64, bool) {
+	base := end + (region-end+window-1)&^(window-1)
 	for low := -base % slotSize; low < 1<<16; low += slotSize {
 		out := [2]uint64{base + uint64(was)<<16 + low, base + entry.Breakpoint<<16 + low}
 		if !h.taken[out[0]] && !h.taken[out[1]] {

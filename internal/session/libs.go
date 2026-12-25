@@ -31,6 +31,7 @@ type module struct {
 	prog  *link.Program
 	parts map[string]*part // by source file
 	at    agent.Image
+	rooms rooms
 	fresh bool            // loaded just now, with the code of its build
 	uses  map[string]bool // nil until refersTo needs it
 	armed uint64          // where its hotcraft_at_frame was set
@@ -51,10 +52,7 @@ type part struct {
 	lost  bool         // but its unexported ones and its static variables can't be found
 }
 
-const (
-	libraryPool = 8 << 20
-	history     = 8 // results to keep of each source
-)
+const history = 8 // results to keep of each source
 
 func newModule(path string, im *image.Image) *module {
 	p := &link.Program{Globals: map[string]*link.Known{}, Locals: map[string]map[string]*link.Known{}, Objects: map[string]*obj.File{}, Partial: map[string]bool{}, Unsure: map[string]*link.Unsure{}, Optimised: map[string]bool{}, Fresh: map[string]bool{}, Foreign: map[string]string{}, ExecStack: im.ExecStack, JumpSize: 4}
@@ -281,54 +279,23 @@ func (s *Session) look() error {
 	return nil
 }
 
-// gone uses only the free part of the code pool again: something may still
-// point to the rest. Another library can be loaded where this one was.
+// gone forgets a library that was closed. Another one can be loaded where it was.
 func (s *Session) gone(m *module) {
 	s.starting = slices.DeleteFunc(s.starting, func(n starting) bool { return n.in == m })
 	inside := func(at uint64) bool { return at >= m.at.From && at < m.at.To }
-	if end := m.prog.CodeEnd; end != 0 {
-		s.pools = append(s.pools, pool{m.prog.Code, end, m.prog.DataAt, m.prog.DataEnd})
-		loaded := func(o span) bool { return o.to > end-libraryPool/2 && o.to <= end }
-		s.objects = slices.DeleteFunc(s.objects, func(o object) bool {
-			return slices.ContainsFunc(o.funcs, loaded) && s.Conn.Forget(o.id) == nil
-		})
-		s.calls.code = slices.DeleteFunc(s.calls.code, loaded)
+	loaded := func(o span) bool {
+		return slices.ContainsFunc(m.rooms.all, func(r room) bool { return o.to > r.code && o.to <= r.codeEnd })
 	}
+	s.objects = slices.DeleteFunc(s.objects, func(o object) bool {
+		return slices.ContainsFunc(o.funcs, loaded) && s.Conn.Forget(o.id) == nil
+	})
+	s.calls.code = slices.DeleteFunc(s.calls.code, loaded)
+	s.vacate(m)
 	s.gates.forget(inside)
 	s.old.all = slices.DeleteFunc(s.old.all, func(o link.Moved) bool { return inside(o.From) })
 	maps.DeleteFunc(s.replaced, func(at uint64, _ *replaced) bool { return inside(at) })
 	maps.DeleteFunc(s.calls.stubs, func(at [2]uint64, _ stub) bool { return inside(at[0]) })
 	maps.DeleteFunc(s.calls.on, func(f *counted, _ bool) bool { return f.in == m })
-}
-
-type pool struct{ code, codeEnd, data, dataEnd uint64 }
-
-func (s *Session) newPool(m *module) error {
-	if h := &s.gates; m.prog.JumpSize == 5 && (h.near(m.at.From) == 0 || h.near(m.at.To) == 0) {
-		region, err := s.Conn.NewPool(m.at.From, m.at.To, 2*window)
-		if err != nil {
-			return err
-		}
-		h.regions = append(h.regions, region)
-	}
-	reach := uint64(1 << 30)
-	if m.prog.JumpSize == 4 {
-		reach = 100 << 20
-	}
-	for i, p := range s.pools {
-		if p.code+1<<20 < p.codeEnd && p.data+1<<20 < p.dataEnd && p.dataEnd < m.at.From+reach && m.at.To < p.code+reach {
-			m.prog.Code, m.prog.CodeEnd, m.prog.DataAt, m.prog.DataEnd = p.code, p.codeEnd, p.data, p.dataEnd
-			s.pools = slices.Delete(s.pools, i, i+1)
-			return nil
-		}
-	}
-	at, err := s.Conn.NewPool(m.at.From, m.at.To, libraryPool)
-	if err != nil {
-		return err
-	}
-	m.prog.Code, m.prog.CodeEnd = at, at+libraryPool/2
-	m.prog.DataAt, m.prog.DataEnd = at+libraryPool/2, at+libraryPool
-	return nil
 }
 
 func libraries(db, exe string) (out []string) {
@@ -567,7 +534,7 @@ func (s *Session) lookups(m *module) {
 	p.Another = func(name string, gone bool) (string, error) { return s.another(m, name, gone) }
 	p.Bound = func(name string, own uint64) (uint64, error) { return s.boundTo(m, name, own) }
 	p.Thread = func(name string) (uint64, uint64, error) { return s.thread(m, name) }
-	p.NewPool = func(*link.Program) error { return s.newPool(m) }
+	s.house(m)
 }
 
 // loadedFrom reports whether a library's file is still the one it was loaded
@@ -1077,6 +1044,7 @@ func (s *Session) change(mods []*module, patches []*link.Patch, units map[*part]
 	live()
 	s.old.add(patches)
 	res.Patched, res.Added, res.Fresh, res.Kept = about.functions, unique(added), unique(fresh), unique(kept)
+	res.Filling = append(res.Filling, s.filling()...)
 	// A library that is closed from here on doesn't matter.
 	if err := s.arm(); err != nil && !errors.Is(err, agent.ErrClosed) {
 		return err
@@ -1232,28 +1200,4 @@ func changedTypes(names []string, old, new layout.Types, carried map[string]bool
 		out = append(out, r)
 	}
 	return out
-}
-
-func (s *Session) text() [][2]uint64 {
-	out := s.patches()
-	for _, m := range s.modules() {
-		out = append(out, [2]uint64{m.at.From, m.at.To})
-	}
-	return out
-}
-
-// patches returns the memory for new code.
-func (s *Session) patches() [][2]uint64 {
-	out := [][2]uint64{{s.Conn.Pool, s.Conn.Pool + s.Conn.PoolSize}}
-	for _, m := range s.libs {
-		if m.prog.CodeEnd != 0 {
-			out = append(out, [2]uint64{m.prog.CodeEnd - libraryPool/2, m.prog.CodeEnd})
-		}
-	}
-	return out
-}
-
-// pooled reports whether hotcraft put there what is at an address.
-func (s *Session) pooled(at uint64) bool {
-	return slices.ContainsFunc(s.patches(), func(p [2]uint64) bool { return at >= p[0] && at < p[1] })
 }

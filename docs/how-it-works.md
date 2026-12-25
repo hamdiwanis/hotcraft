@@ -16,9 +16,10 @@ When you save a file:
 3. **Check.** hcc compares the layout of every type, the virtual functions, what runs at
    startup and [more](refusals.md). If something doesn't fit the
    running program, it stops here. Nothing was touched yet.
-4. **Link.** The new functions get a place in 16 MiB of memory that the agent reserved
-   close to the program. Their calls and variables are connected to what the program
-   already has. That's why your variables keep their values.
+4. **Link.** The new functions get a place in memory that the agent reserved close to
+   the program: 16 MiB, and hcc takes more when that is almost full. Their calls and
+   variables are connected to what the program already has. That's why your variables
+   keep their values.
 5. **Switch.** All threads stand still for a moment, usually less than a tenth of a
    millisecond. hcc writes a jump at the start of each old function that leads to the
    new one. Then the threads go on.

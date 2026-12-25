@@ -245,8 +245,9 @@ func TestDocsVariables(t *testing.T) {
 		"HOTCRAFT_SOCKET", "HOTCRAFT_RECORD", "HOTCRAFT_RECORD_WITH", "HOTCRAFT_ATTACH_LIB", "HOTCRAFT_ATTACH_SOCKET",
 		"PATH", "PWD", "HOMEBREW_PREFIX", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
 		"LANG", "LC_ALL", "LC_CTYPE", "PRETTY_NAME",
-		"L_Z",          // in names
-		"ASAN_OPTIONS", // the doctor explains it
+		"L_Z",           // in names
+		"ASAN_OPTIONS",  // the doctor explains it
+		"HOTCRAFT_POOL", // for tests
 	}
 	name := regexp.MustCompile(`^(CC|CXX|PATH|PWD|LANG|LC_ALL|TMPDIR|VISUAL|EDITOR|[A-Z]+_[A-Z_]*[A-Z])=?$`)
 	var known, documented []string

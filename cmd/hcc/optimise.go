@@ -90,6 +90,7 @@ func (r *runner) optimise(q control.Request) (any, error) {
 		text += "\n" + e.Unsure
 	}
 	r.tell(e, "✓", "%s", strings.Join(append([]string{text}, res.Notes...), "\n"))
+	fills(res)
 	r.wait(r.s.Describe)
 	return r.latest, nil
 }
