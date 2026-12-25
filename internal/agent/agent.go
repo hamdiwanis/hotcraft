@@ -367,6 +367,16 @@ type Code struct {
 	Was   [][2]uint64 // the bytes that must still be there, or else nothing changes
 }
 
+// Outside fails if a thread is in some code, or returns to it. The program is
+// stopped by p.
+func (a *Conn) Outside(p pause.Pauser, code []pause.Code, since time.Time) error {
+	// One that crashed is in a signal handler now, so its stack says nothing.
+	if yes, err := a.anyCrashed(); err != nil || yes {
+		return errors.Join(&pause.InUse{Code: pause.Code{Name: "a function that crashed"}}, err)
+	}
+	return p.Outside(code, since)
+}
+
 // Redirect makes all these changes at once. It returns how long the program
 // was stopped. If p is nil or isn't allowed to stop the program's threads, the
 // agent stops them; then *fallback says why.
@@ -407,7 +417,6 @@ func (a *Conn) Redirect(c Code, jump uint64, p pause.Pauser, fallback *string, a
 		since := time.Now()
 		d, err := p.Do(busy, func() error {
 			if avoid != nil {
-				// It is in a signal handler now, so its stack says nothing.
 				if yes, err := a.anyCrashed(); err != nil || yes {
 					return errors.Join(&Busy{len(avoid.Old), true}, err)
 				}
@@ -416,10 +425,7 @@ func (a *Conn) Redirect(c Code, jump uint64, p pause.Pauser, fallback *string, a
 				}
 			}
 			if len(empty) > 0 {
-				if yes, err := a.anyCrashed(); err != nil || yes {
-					return errors.Join(&pause.InUse{Code: pause.Code{Name: "a function that crashed"}}, err)
-				}
-				if err := p.Outside(empty, since); err != nil {
+				if err := a.Outside(p, empty, since); err != nil {
 					return err
 				}
 			}

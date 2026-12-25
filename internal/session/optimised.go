@@ -153,7 +153,9 @@ func (s *Session) settle() {
 		old = append(old, m.prog.Old()...)
 	}
 	for len(old) > 0 {
-		_, err := s.pauser.Do(func(uint64) bool { return false }, func() error { return s.pauser.Outside(append(codes(old), s.counting()...), time.Time{}) })
+		_, err := s.pauser.Do(func(uint64) bool { return false }, func() error {
+			return s.Conn.Outside(s.pauser, append(codes(old), s.counting()...), time.Time{})
+		})
 		var u *pause.InUse
 		if err == nil {
 			for _, m := range s.modules() {

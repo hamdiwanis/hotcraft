@@ -791,6 +791,7 @@ func (s *Session) steady(do func() error) error {
 	for try := 0; ; try++ {
 		err := s.look()
 		if err == nil {
+			s.settle()
 			err = do()
 		}
 		if !errors.Is(err, agent.ErrClosed) || errors.As(err, new(*HookEnded)) || try == 5 {
