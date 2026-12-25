@@ -811,3 +811,28 @@ func TestDeoptimizeModules(t *testing.T) {
 		t.Errorf("put back %+v and %+v", ps[0].Originals, ps[2].Originals)
 	}
 }
+
+// Code of the program itself can't reach a library's variable. An address can
+// come from memory instead, a value can't.
+func TestFarVariable(t *testing.T) {
+	was, now := funcs{"f": {body: "1", global: true}}, funcs{"f": {body: "2", takes: "cerr", global: true}}
+	for op, want := range map[byte]string{0x8d: "", 0x8b: "the program hasn't used cerr before"} {
+		p, f := built(file(nil, was), was), file(nil, now)
+		p.Lookup = func(string) (uint64, error) { return 0x7f0012345678, nil }
+		f.Atoms[0].Data[1] = op
+		patch, err := p.Link([]Change{{Source: source, New: f}})
+		if want != "" {
+			if !errors.As(err, new(*Restart)) || !strings.Contains(err.Error(), want) {
+				t.Errorf("%#x: %v", op, err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		slot := patch.CodeAddr + 7 + uint64(int64(int32(le.Uint32(patch.Code[3:]))))
+		if string(patch.Code[:3]) != "\x48\x8b\x05" || slot < patch.DataAddr || le.Uint64(patch.Data[slot-patch.DataAddr:]) != 0x7f0012345678 {
+			t.Errorf("% x with % x", patch.Code[:7], patch.Data)
+		}
+	}
+}

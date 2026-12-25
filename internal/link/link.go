@@ -457,7 +457,11 @@ func (l *linker) relocate() error {
 	p := l.Program
 	for _, pl := range l.order {
 		for _, r := range pl.atom.Relocs {
-			if err := l.apply(pl, r, pl.addr, false); err != nil {
+			err := l.apply(pl, r, pl.addr, false)
+			var far farError
+			if errors.As(err, &far) {
+				return &Restart{Reasons: []string{fmt.Sprintf("the program hasn't used %s before, and %s can't reach it without a new build", string(far), pl.atom.Name())}}
+			} else if err != nil {
 				return fmt.Errorf("%s+%#x: %w", pl.atom.Name(), r.Off, err)
 			}
 		}
@@ -731,6 +735,11 @@ type lostError string
 
 func (e lostError) Error() string { return "no variable " + string(e) + " in the program" }
 
+// farError names a variable of a library that code can't reach.
+type farError string
+
+func (e farError) Error() string { return string(e) + " is out of reach" }
+
 func picked(name string) error {
 	return fmt.Errorf("%s is one of several functions, picked at startup (ifunc or target_clones)", name)
 }
@@ -827,16 +836,25 @@ func (l *linker) apply(pl *place, r obj.Reloc, base uint64, unwind bool) error {
 		le.PutUint64(l.bytes(at), v-at)
 		return nil
 	case obj.PCRel32, obj.Offset32:
-		if err := l.put32(at, int64(v-at)); err != nil {
-			return fmt.Errorf("%s is out of reach", r.Sym.Name)
+		if l.put32(at, int64(v-at)) == nil {
+			return nil
 		}
-		return nil
+		if pl.atom.Kind == obj.Text && !unwind && r.Off >= 3 && l.lea(at-3) {
+			l.bytes(at - 2)[0] = 0x8b // load it from a slot instead
+			return l.put32(at, int64(l.slot(v+4)-4-at))
+		}
+		return farError(r.Sym.Name)
 	case obj.Abs32:
 		if v != uint64(uint32(v)) {
-			return fmt.Errorf("%s is out of reach", r.Sym.Name)
+			return farError(r.Sym.Name)
 		}
 		return l.put32(at, int64(int32(v)))
-	case obj.Abs32S, obj.TPOff32:
+	case obj.Abs32S:
+		if l.put32(at, int64(v)) != nil {
+			return farError(r.Sym.Name)
+		}
+		return nil
+	case obj.TPOff32:
 		return l.put32(at, int64(v))
 	case obj.Call32:
 		if d := int64(v - at); d != int64(int32(d)) {
@@ -856,7 +874,7 @@ func (l *linker) apply(pl *place, r obj.Reloc, base uint64, unwind bool) error {
 		}
 		d := int64(v&^0xfff-at&^0xfff) >> 12
 		if d < -(1<<20) || d >= 1<<20 {
-			return fmt.Errorf("%s is out of reach", r.Sym.Name)
+			return farError(r.Sym.Name)
 		}
 		return l.insn(at, 3<<29|0x7ffff<<5, uint32(d&3)<<29|uint32(d>>2&0x7ffff)<<5)
 	case obj.GOTPageOff12, obj.TPPageOff12, obj.PageOff12:
@@ -892,6 +910,12 @@ func (l *linker) put32(at uint64, v int64) error {
 	}
 	le.PutUint32(l.bytes(at), uint32(v))
 	return nil
+}
+
+// lea reports whether an instruction computes an address from its own.
+func (l *linker) lea(at uint64) bool {
+	b := l.bytes(at)
+	return l.JumpSize == 5 && b[0]&0xfb == 0x48 && b[1] == 0x8d && b[2]&0xc7 == 0x05
 }
 
 func (l *linker) insn(at uint64, mask, bits uint32) error {

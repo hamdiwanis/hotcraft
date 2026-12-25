@@ -669,6 +669,8 @@ in all three.
     then (`ifunc`, `target_clones`), and functions that call those;
   - one of several functions in a section with a name, and a new, larger or
     moved variable in such a section;
+  - the first use of a library's variable, such as `stderr`, in code that gcc
+    optimised;
   - an alias that names another function, and calls that `--wrap` redirects;
   - a new function that a library has too, or that was only declared `weak`,
     if older code calls it;
