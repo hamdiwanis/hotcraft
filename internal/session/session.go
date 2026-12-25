@@ -68,6 +68,7 @@ type Session struct {
 	exe   version
 
 	replaced map[uint64]*replaced // by the address of the program's own copy
+	calls    calls
 
 	hooks hooks
 
@@ -380,6 +381,9 @@ func clean() {
 // Redirect makes old functions jump to new code. It returns how long the
 // program stood still.
 func (s *Session) Redirect(pairs [][2]uint64) (time.Duration, error) {
+	if err := s.unwatch(); err != nil {
+		return 0, err
+	}
 	return s.Conn.Redirect(pairs, s.prog.JumpSize, s.pauser, &s.fallback, nil)
 }
 
@@ -428,7 +432,7 @@ func (s *Session) disconnect() {
 	if s.sock != nil {
 		s.sock.Close()
 	}
-	s.pauser, s.Conn, s.sock, s.fallback, s.hooks = nil, nil, nil, "", hooks{}
+	s.pauser, s.Conn, s.sock, s.fallback, s.hooks, s.calls = nil, nil, nil, "", hooks{}, calls{}
 }
 
 // ErrEnded means that the program ended before hotcraft could connect to it.
@@ -565,10 +569,11 @@ func (s *Session) connected(c *agent.Conn) error {
 }
 
 type compiled struct {
-	file  *obj.File
-	types layout.Types
-	deps  []string
-	fast  bool
+	file   *obj.File
+	types  layout.Types
+	places map[string]layout.Place // of its functions, by symbol
+	deps   []string
+	fast   bool
 }
 
 // compile returns the results and errors of the units.
@@ -648,10 +653,14 @@ func (s *Session) compileWith(ctx context.Context, u *unit, f *fast, src string)
 	c.deps = s.deps(deps, u)
 	var wg sync.WaitGroup
 	var terr error
-	wg.Add(1)
+	wg.Add(2)
 	go func() {
 		defer wg.Done()
 		c.types, terr = layout.Read(o)
+	}()
+	go func() {
+		defer wg.Done()
+		c.places, _ = layout.Places(o) // without them, only "what ran?" has less to say
 	}()
 	c.file, err = obj.Open(o)
 	wg.Wait()

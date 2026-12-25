@@ -373,6 +373,31 @@ took over two minutes. The whole suite hasn't been run.
 Emulation can't show mistakes in cache flushing or memory order. Those need a
 real machine, and so do pages of 16 and 64 KiB.
 
+## What ran?
+
+`hcc ran` counts the calls of the program's own functions for a while. Libraries
+and their headers don't count as the program's own.
+
+- **How it counts:** the first bytes of each function become a jump to a small
+  piece of code near the program. That adds 1 to a counter, does what those bytes
+  did, and goes on in the function. The program's threads are stopped to write
+  the jumps, 256 functions at a time, as for a patch.
+- **Why not breakpoints:** a function with one ends the program if its thread
+  blocks the breakpoint's signal, and signal handlers often block all of them.
+  Breakpoints also clash with a debugger. This way needs no signal, and if hcc is
+  killed meanwhile, the program just goes on.
+- **Quiet first:** functions that run in the first second, while you do nothing,
+  aren't watched any longer. They run at full speed again.
+- **All functions can be watched in a debug build:** the 6,053 of Redis, the 1,818
+  of Doom and the 12,604 of btop. In Redis, `SET a b` ran 313 of them, from
+  reading the socket to `setCommand`. A function that can't be watched is named,
+  so that it doesn't look as if it hadn't run.
+- **A save ends it early,** and hcc says so. What ran before the save is listed.
+
+This also brought up a crash in patching: gcc without `-fcf-protection` can start a
+loop 4 bytes into a function. A call that was still in that loop went back into the
+middle of the 5-byte jump to the new code. Such a function isn't patched any more.
+
 ## Known limits
 
 - **Recording a build** misses compilers that are linked statically (Linux) and
@@ -382,6 +407,10 @@ real machine, and so do pages of 16 and 64 KiB.
   `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON`. A folder that `cmake` or `configure` sets
   up during `-build` on macOS remembers hotcraft's link as its compiler; it goes
   on working as long as `hcc` and the cache folder are there.
+- **"What ran?" lists calls.** A function that was already running, such as `main`,
+  isn't in it. In an optimised build, neither are functions that the compiler copied
+  into their callers. On arm64 the count can be a little too low when several
+  threads call a function at the same moment.
 - **Linux: a patch restarts some timeouts.** `epoll_wait`, `semtimedop`,
   `sigtimedwait` and sockets with a timeout wait their full time again after a
   patch. `poll`, `select` and `nanosleep` keep the time that was left.

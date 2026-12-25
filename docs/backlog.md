@@ -81,7 +81,7 @@ After this, hotcraft is an honest alternative for debug builds.
   program's own code, so it doesn't notice a patched library).*
   **`hcc attach PID`** for programs that are already running. Live++ needs its
   agent in the program, so this isn't needed to match it.
-- *To do.* **"What ran?"** Press a button in your program, see which of your functions
+- *Done.* **"What ran?"** Press a button in your program, see which of your functions
   ran, and edit one.
 - *To do.* **Start before the build ends:** run one test as soon as the files it needs are
   compiled.

@@ -204,11 +204,20 @@ func (b *Busy) Error() string { return "a thread is still in old code" }
 //
 // With avoid, it does nothing and returns a *Busy if a thread is in that code.
 func (a *Conn) Redirect(pairs [][2]uint64, jump uint64, p pause.Pauser, fallback *string, avoid *Avoid) (time.Duration, error) {
+	return a.replace(7, pairs, jump, p, fallback, avoid)
+}
+
+// Restore does the same with the bytes in pair[1] instead of a jump there.
+func (a *Conn) Restore(pairs [][2]uint64, jump uint64, p pause.Pauser, fallback *string) (time.Duration, error) {
+	return a.replace(15, pairs, jump, p, fallback, nil)
+}
+
+func (a *Conn) replace(op uint32, pairs [][2]uint64, jump uint64, p pause.Pauser, fallback *string, avoid *Avoid) (time.Duration, error) {
 	var body []byte
 	for _, r := range pairs {
 		body = le.AppendUint64(le.AppendUint64(body, r[0]), r[1])
 	}
-	if _, err := a.request(7, body); err != nil {
+	if _, err := a.request(op, body); err != nil {
 		return 0, err
 	}
 	if p != nil {

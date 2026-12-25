@@ -1,0 +1,172 @@
+package layout
+
+import (
+	"bytes"
+	"debug/dwarf"
+	"debug/elf"
+	"debug/macho"
+	"encoding/binary"
+	"os"
+	"slices"
+	"strings"
+)
+
+// Place is where a function is in the sources.
+type Place struct {
+	File string
+	Line int
+}
+
+// Places finds the functions of an object file in the sources. The keys are
+// their symbols.
+func Places(path string) (map[string]Place, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var d *dwarf.Data
+	var names map[uint64][]string
+	if bytes.HasPrefix(b, []byte(elf.ELFMAG)) {
+		d, names, err = elfFunctions(b)
+	} else {
+		d, names, err = machoFunctions(b)
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]Place{}
+	var files []*dwarf.LineFile
+	var unit *dwarf.Entry
+	var opening map[uint64]Place
+	r := d.Reader()
+	for {
+		e, err := r.Next()
+		if e == nil || err != nil {
+			return out, err
+		}
+		switch e.Tag {
+		case dwarf.TagCompileUnit:
+			unit, files, opening = e, nil, nil
+			if lr, err := d.LineReader(e); err == nil && lr != nil {
+				files = lr.Files()
+			}
+		case dwarf.TagSubprogram:
+			pc, ok := e.Val(dwarf.AttrLowpc).(uint64)
+			if !ok || names[pc] == nil {
+				continue
+			}
+			p, ok := place(d, e, files)
+			if n, _ := e.Val(dwarf.AttrName).(string); !ok && strings.HasPrefix(n, "operator()") {
+				if opening == nil {
+					opening = openings(d, unit, names)
+				}
+				p, ok = opening[pc]
+			}
+			if ok {
+				for _, n := range names[pc] {
+					out[n] = p
+				}
+			}
+		}
+	}
+}
+
+// place looks at a function's entry, and at those that it refers to for what
+// it doesn't say itself. The compiler's own functions, such as a destructor
+// that nobody wrote, have no place.
+func place(d *dwarf.Data, e *dwarf.Entry, files []*dwarf.LineFile) (Place, bool) {
+	var file, line int64
+	for range 4 {
+		if own, _ := e.Val(dwarf.AttrArtificial).(bool); own {
+			return Place{}, false
+		}
+		if v, ok := e.Val(dwarf.AttrDeclFile).(int64); ok && file == 0 {
+			file = v
+		}
+		if v, ok := e.Val(dwarf.AttrDeclLine).(int64); ok && line == 0 {
+			line = v
+		}
+		at, ok := e.Val(dwarf.AttrSpecification).(dwarf.Offset)
+		if !ok {
+			at, ok = e.Val(dwarf.AttrAbstractOrigin).(dwarf.Offset)
+		}
+		if !ok {
+			break
+		}
+		r := d.Reader()
+		r.Seek(at)
+		next, err := r.Next()
+		if err != nil || next == nil {
+			break
+		}
+		e = next
+	}
+	if line == 0 || file < 0 || file >= int64(len(files)) || files[file] == nil {
+		return Place{}, false
+	}
+	return Place{files[file].Name, int(line)}, true
+}
+
+// openings returns the first line of each function. gcc says nowhere else where
+// the body of a lambda is.
+func openings(d *dwarf.Data, unit *dwarf.Entry, names map[uint64][]string) map[uint64]Place {
+	out := map[uint64]Place{}
+	r, err := d.LineReader(unit)
+	if r == nil || err != nil {
+		return out
+	}
+	for {
+		var l dwarf.LineEntry
+		if r.Next(&l) != nil {
+			return out
+		}
+		if _, ok := out[l.Address]; !ok && names[l.Address] != nil && l.File != nil {
+			out[l.Address] = Place{l.File.Name, l.Line}
+		}
+	}
+}
+
+// elfFunctions reads the debug information of an object file in which every
+// function has a section of its own. All of them start at address 0. To tell
+// them apart, section n is moved to n<<32 first.
+func elfFunctions(b []byte) (*dwarf.Data, map[uint64][]string, error) {
+	e, err := elf.NewFile(bytes.NewReader(b))
+	if err != nil {
+		return nil, nil, err
+	}
+	syms, err := e.Symbols()
+	if err != nil {
+		return nil, nil, err
+	}
+	table := e.Sections[slices.IndexFunc(e.Sections, func(s *elf.Section) bool { return s.Type == elf.SHT_SYMTAB })]
+	names := map[uint64][]string{}
+	for i, s := range syms {
+		if s.Section == elf.SHN_UNDEF || int(s.Section) >= len(e.Sections) || e.Sections[s.Section].Flags&elf.SHF_EXECINSTR == 0 {
+			continue
+		}
+		at := uint64(s.Section)<<32 + s.Value
+		binary.LittleEndian.PutUint64(b[table.Offset+uint64(i+1)*elf.Sym64Size+8:], at)
+		if elf.ST_TYPE(s.Info) == elf.STT_FUNC {
+			names[at] = append(names[at], s.Name)
+		}
+	}
+	d, err := e.DWARF()
+	return d, names, err
+}
+
+func machoFunctions(b []byte) (*dwarf.Data, map[uint64][]string, error) {
+	m, err := macho.NewFile(bytes.NewReader(b))
+	if err != nil {
+		return nil, nil, err
+	}
+	names := map[uint64][]string{}
+	if m.Symtab != nil {
+		for _, s := range m.Symtab.Syms {
+			if s.Type&0xe0 == 0 && s.Type&0x0e == 0x0e && !strings.HasPrefix(s.Name, "l") {
+				names[s.Value] = append(names[s.Value], s.Name)
+			}
+		}
+	}
+	d, err := m.DWARF()
+	return d, names, err
+}

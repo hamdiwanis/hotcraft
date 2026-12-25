@@ -21,7 +21,7 @@
 #define PAGE_MAX_SIZE 65536
 #define POOL_SIZE (32u << 20) // half code, half data
 
-enum { OP_DLSYM = 2, OP_WRITE = 3, OP_EHREG = 4, OP_COMMIT = 5, OP_READ = 6, OP_PREPARE = 7, OP_APPLY = 8, OP_THREAD = 9, OP_STACKS = 10, OP_HOLD = 11, OP_CALL = 12, OP_RELEASE = 13, OP_AVOID = 14 };
+enum { OP_DLSYM = 2, OP_WRITE = 3, OP_EHREG = 4, OP_COMMIT = 5, OP_READ = 6, OP_PREPARE = 7, OP_APPLY = 8, OP_THREAD = 9, OP_STACKS = 10, OP_HOLD = 11, OP_CALL = 12, OP_RELEASE = 13, OP_AVOID = 14, OP_RESTORE = 15 };
 
 struct hello {
 	uint64_t slide, exe, pool, pool_size, page, pid, at_frame;
@@ -547,6 +547,17 @@ static int prepare(const struct redirect *r, size_t n) {
 	return 0;
 }
 
+// restore prepares to write other bytes than a jump to an address.
+static int restore(const struct redirect *r, size_t n) {
+	if (n > sizeof plan / sizeof *plan) return FAIL("too many functions at once");
+	for (size_t i = 0; i < n; i++) {
+		plan[i] = r[i];
+		memcpy(jumps[i], &r[i].to, sizeof jumps[i]);
+	}
+	nplan = n;
+	return 0;
+}
+
 // apply writes the jumps. Every other thread is stopped, so it must not take
 // a lock: no malloc, no stdio.
 static int apply(void) {
@@ -764,6 +775,8 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 		return reply(fd, 0, 0, 0);
 	case OP_PREPARE:
 		return reply(fd, prepare((struct redirect *)p, n / sizeof(struct redirect)), 0, 0);
+	case OP_RESTORE: // address, 8 bytes, of which those that a jump takes count
+		return reply(fd, restore((struct redirect *)p, n / sizeof(struct redirect)), 0, 0);
 	case OP_COMMIT: { // stop the threads from in here
 		uint64_t ns = 0;
 		int rc = commit(&ns);

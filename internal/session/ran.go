@@ -1,0 +1,302 @@
+package session
+
+import (
+	"cmp"
+	"encoding/binary"
+	"errors"
+	"path/filepath"
+	"runtime"
+	"slices"
+
+	"github.com/hamdiwanis/hotcraft/internal/entry"
+	"github.com/hamdiwanis/hotcraft/internal/obj"
+)
+
+// Function is one of the program's own, and how often it was called.
+type Function struct {
+	Name  string
+	File  string
+	Line  int
+	Calls uint64
+}
+
+// Ran says what ran between Quiet and Ran.
+type Ran struct {
+	Functions []Function // by file and line
+	Idle      int        // how many aren't in it because they ran before Quiet too
+	Blind     []string   // functions that can't be watched
+	Unfit     *Unfit     // where functions may have no code of their own, or nil
+	Cut       bool       // a save ended it early
+}
+
+// calls counts calls. The first bytes of each function become a jump to a stub
+// in the memory for patched code, which adds 1 to a counter, does what those
+// bytes did, and goes on in the function. If hotcraft ends meanwhile, the
+// program can go on like that.
+type calls struct {
+	stubs map[[2]uint64]stub // by the address of a function and that of its live code
+	now   []*counted         // the functions that are watched, or nil
+	blind []string
+	cut   bool
+}
+
+type stub struct {
+	at, counter uint64
+	was         uint64 // what the jump to it replaces
+}
+
+type counted struct {
+	Function
+	stub
+	addr, live, size uint64
+	start            uint64 // the counter then
+	idle             bool
+	on               bool // the jump is there
+}
+
+// atOnce is how many functions are changed in one stop of the program. It
+// shouldn't miss a frame.
+const atOnce = 256
+
+// Watch starts to count the calls of the program's own functions. It returns
+// how many those are.
+func (s *Session) Watch() (int, error) {
+	c := &s.calls
+	if c.now != nil {
+		return 0, errors.New("the program is being watched already")
+	}
+	list, err := s.stubs(s.own())
+	if err != nil {
+		return 0, err
+	}
+	if len(list) == 0 {
+		return 0, errors.New("none of the program's functions can be watched")
+	}
+	now, err := s.counters(list)
+	if err != nil {
+		return 0, err
+	}
+	for i, f := range list {
+		f.start = now[i]
+	}
+	c.now, c.cut = list, false
+	for part := range slices.Chunk(list, atOnce) {
+		var pairs [][2]uint64
+		for _, f := range part {
+			pairs = append(pairs, [2]uint64{f.addr, f.at})
+		}
+		if _, err := s.Conn.Redirect(pairs, s.prog.JumpSize, s.pauser, &s.fallback, nil); err != nil {
+			err = errors.Join(err, s.unwatch())
+			c.now = nil
+			return 0, err
+		}
+		for _, f := range part {
+			f.on = true
+		}
+	}
+	return len(list), nil
+}
+
+var errNotWatched = errors.New("the program isn't being watched, or it was started again meanwhile")
+
+// Quiet ends the time in which nothing happens in the program. What ran until
+// now runs all the time, and isn't watched any longer.
+func (s *Session) Quiet() error {
+	list := s.calls.now
+	if list == nil {
+		return errNotWatched
+	}
+	now, err := s.counters(list)
+	if err != nil {
+		return err
+	}
+	for i, f := range list {
+		f.idle = now[i] != f.start
+	}
+	return s.unhook(slices.DeleteFunc(slices.Clone(list), func(f *counted) bool { return !f.idle }))
+}
+
+// Ran stops watching and returns what ran since Quiet.
+func (s *Session) Ran() (*Ran, error) {
+	c := &s.calls
+	if c.now == nil {
+		return nil, errNotWatched
+	}
+	if err := s.unhook(c.now); err != nil {
+		return nil, err
+	}
+	now, err := s.counters(c.now)
+	if err != nil {
+		return nil, err
+	}
+	r := &Ran{Blind: demangle(c.blind), Cut: c.cut}
+	// Each file has its own copy of a static function in a header.
+	idle, ran := map[Function]bool{}, map[Function]uint64{}
+	for i, f := range c.now {
+		if f.idle {
+			idle[f.Function] = true
+		} else if now[i] != f.start {
+			ran[f.Function] += now[i] - f.start
+		}
+	}
+	r.Idle = len(idle)
+	var names []string
+	for f, n := range ran {
+		if !idle[f] {
+			f.Calls = n
+			names = append(names, f.Name)
+			r.Functions = append(r.Functions, f)
+		}
+	}
+	for i, n := range demangle(names) {
+		r.Functions[i].Name = n
+	}
+	slices.SortFunc(r.Functions, func(a, b Function) int {
+		return cmp.Or(cmp.Compare(a.File, b.File), cmp.Compare(a.Line, b.Line), cmp.Compare(a.Name, b.Name))
+	})
+	if u := s.Unfit(); u != nil && len(u.Optimised) > 0 {
+		r.Unfit = u
+	}
+	c.now = nil
+	return r, nil
+}
+
+// unwatch is for whoever changes the start of functions next.
+func (s *Session) unwatch() error {
+	s.calls.cut = s.calls.now != nil
+	return s.unhook(s.calls.now)
+}
+
+func (s *Session) unhook(list []*counted) error {
+	list = slices.DeleteFunc(slices.Clone(list), func(f *counted) bool { return !f.on })
+	for part := range slices.Chunk(list, atOnce) {
+		var pairs [][2]uint64
+		for _, f := range part {
+			pairs = append(pairs, [2]uint64{f.addr, f.was})
+		}
+		if _, err := s.Conn.Restore(pairs, s.prog.JumpSize, s.pauser, &s.fallback); err != nil {
+			return err
+		}
+		for _, f := range part {
+			f.on = false
+		}
+	}
+	return nil
+}
+
+// own lists the functions that are from the project's files, and not from the
+// headers of a library.
+func (s *Session) own() []*counted {
+	files, seen := map[string]bool{}, map[uint64]bool{}
+	for _, f := range s.Files() {
+		files[f] = true
+	}
+	var out []*counted
+	for _, u := range s.units {
+		if !u.used {
+			continue
+		}
+		for _, f := range s.prog.Functions(u.Source) {
+			if len(f.Names) == 0 {
+				continue
+			}
+			name := f.Names[0].Name
+			if i := slices.IndexFunc(f.Names, func(n *obj.Sym) bool { return n.Global }); i > 0 {
+				name = f.Names[i].Name
+			}
+			p, ok := u.last.places[name]
+			if p.File = filepath.Clean(p.File); !ok || !files[p.File] || seen[f.Addr] {
+				continue
+			}
+			seen[f.Addr] = true
+			c := &counted{Function: Function{Name: name, File: p.File, Line: p.Line}, addr: f.Addr, live: f.Addr, size: f.Size}
+			if r := s.replaced[f.Addr]; r != nil {
+				c.live = r.live.from
+			}
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// stubs gives each function its stub, and returns the list without those that
+// can't have one.
+func (s *Session) stubs(list []*counted) ([]*counted, error) {
+	p, c := s.prog, &s.calls
+	if c.stubs == nil {
+		c.stubs = map[[2]uint64]stub{}
+	}
+	c.blind = nil
+	base, counter := (p.Code+p.Page-1)&^(p.Page-1), (p.DataAt+7)&^7
+	var code []byte
+	var out, fresh []*counted
+	for _, f := range list {
+		if st, ok := c.stubs[[2]uint64{f.addr, f.live}]; ok {
+			f.stub = st
+			out = append(out, f)
+			continue
+		}
+		for len(code)%16 != 0 {
+			code = append(code, 0)
+		}
+		f.stub = stub{at: base + uint64(len(code)), counter: counter + 8*uint64(len(fresh))}
+		text, err := s.Conn.Read(f.addr, max(f.size, p.JumpSize))
+		if err != nil {
+			return nil, err
+		}
+		b, err := f.count(text, p.JumpSize)
+		if err != nil {
+			c.blind = append(c.blind, f.Name)
+			continue
+		}
+		code = append(code, b...)
+		fresh = append(fresh, f)
+	}
+	if len(fresh) == 0 {
+		return out, nil
+	}
+	end, dataEnd := base+uint64(len(code)), counter+8*uint64(len(fresh))
+	if end > p.CodeEnd || dataEnd > p.DataEnd {
+		return nil, errors.New("the memory for patched code is full")
+	}
+	if err := s.Conn.Write(base, code, true); err != nil {
+		return nil, err
+	}
+	p.Code, p.DataAt = end, dataEnd
+	for _, f := range fresh {
+		c.stubs[[2]uint64{f.addr, f.live}] = f.stub
+	}
+	return append(out, fresh...), nil
+}
+
+// count returns the code of a function's stub. text is what is at its address.
+func (f *counted) count(text []byte, jump uint64) ([]byte, error) {
+	var was [8]byte
+	copy(was[:jump], text)
+	f.was = binary.LittleEndian.Uint64(was[:])
+	switch {
+	case f.live != f.addr:
+		return entry.CountedJump(runtime.GOARCH, f.live, f.at, f.counter)
+	case f.size < jump:
+		return nil, errors.New("it is too small")
+	case entry.Loops(runtime.GOARCH, text):
+		return nil, errors.New("it has a loop at its start")
+	}
+	return entry.Counted(runtime.GOARCH, text, f.addr, f.at, f.counter)
+}
+
+func (s *Session) counters(list []*counted) ([]uint64, error) {
+	lo, hi := list[0].counter, list[0].counter
+	for _, f := range list {
+		lo, hi = min(lo, f.counter), max(hi, f.counter)
+	}
+	b, err := s.Conn.Read(lo, hi+8-lo)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]uint64, len(list))
+	for i, f := range list {
+		out[i] = binary.LittleEndian.Uint64(b[f.counter-lo:])
+	}
+	return out, nil
+}

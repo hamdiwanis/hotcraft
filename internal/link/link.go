@@ -145,12 +145,18 @@ func (p *Program) find(source string, a *obj.Atom) *Known {
 	return nil
 }
 
+// Function is one that the program has.
+type Function struct {
+	Names []*obj.Sym
+	*Known
+}
+
 // Functions returns the functions of a source file that the program has.
-func (p *Program) Functions(source string) (out []*Known) {
+func (p *Program) Functions(source string) (out []Function) {
 	for _, a := range p.Objects[source].Atoms {
 		if a.Kind == obj.Text {
 			if k := p.find(source, a); k != nil {
-				out = append(out, k)
+				out = append(out, Function{a.Names, k})
 			}
 		}
 	}

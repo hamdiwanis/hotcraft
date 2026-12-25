@@ -69,6 +69,19 @@ systems let only root look into a program that is already running: use `sudo hcc
 attach`, or start the program with `hcc run`, which needs no rights. On macOS it
 goes through `lldb` and hasn't been tried yet.
 
+**What ran?** While `hcc run` runs your program, type `hcc ran` in a second
+terminal. Leave the program alone for a second, then press a button in it, and
+Enter in the terminal. hcc lists which of your functions that ran, where they are,
+and how often they were called:
+
+```
+rules.cpp:42: jump(Game&, float)
+sound.cpp:12: Beep::play(int) ×2
+```
+
+Functions that run all the time, such as those that draw a frame, are left out.
+`hcc ran -edit` then opens the one you pick in your `$EDITOR`.
+
 ## Install
 
 There is no release yet, so build it from source for now. It needs Go 1.25:

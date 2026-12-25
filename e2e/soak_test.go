@@ -48,16 +48,16 @@ func TestWaitingFlips(t *testing.T) {
 	}
 }
 
-// flips patches in two versions of some functions and then switches between
-// them. It returns the program's last state, and why signals were used, if so.
-func flips(t *testing.T, program string, args []string, file, old, v1, v2 string, funcs, times int) (state, string) {
-	a := build(t, program)
+// open starts a program without the hcc command. The channel has the latest
+// line that the program printed.
+func open(t *testing.T, a *app, args ...string) (*session.Session, chan string) {
+	t.Helper()
 	exe := filepath.Join(a.dir, "app")
 	s, err := session.Prepare(a.dir, exe)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
+	t.Cleanup(s.Close)
 	r, w, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
@@ -70,6 +70,7 @@ func flips(t *testing.T, program string, args []string, file, old, v1, v2 string
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { s.Cmd.Process.Kill() })
 	lines := make(chan string, 1)
 	go func() {
 		defer close(lines)
@@ -81,8 +82,15 @@ func flips(t *testing.T, program string, args []string, file, old, v1, v2 string
 			lines <- sc.Text()
 		}
 	}()
+	return s, lines
+}
+
+// flips patches in two versions of some functions and then switches between
+// them. It returns the program's last state, and why signals were used, if so.
+func flips(t *testing.T, program string, args []string, file, old, v1, v2 string, funcs, times int) (state, string) {
+	a := build(t, program)
+	s, lines := open(t, a, args...)
 	exited := s.Done
-	defer s.Cmd.Process.Kill()
 
 	src := filepath.Join(a.dir, file)
 	text, _ := os.ReadFile(src)
