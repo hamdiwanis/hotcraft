@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -120,4 +121,179 @@ func TestLibraryMistake(t *testing.T) {
 	if st := a.next(); st.num("plugin")%10 != 2 {
 		t.Errorf("the plugin has its old code: %v", st)
 	}
+}
+
+// restartAlong starts the program again, which must not build.
+func (a *app) restartAlong(was state) state {
+	a.t.Helper()
+	from := len(a.snapshot(&a.log))
+	a.restart()
+	if said := strings.Join(a.snapshot(&a.log)[from:], "\n"); strings.Contains(said, "building") {
+		a.t.Fatalf("there was a build: %s", said)
+	}
+	now := a.next()
+	if was["pid"] != "" && now["pid"] == was["pid"] {
+		a.t.Errorf("still the old process: %v", now)
+	}
+	return now
+}
+
+// What a save added goes into a restarted program too, and later saves find it
+// there.
+func TestGlobalAlong(t *testing.T) {
+	t.Parallel()
+	a := startBuild(t, "globals")
+	first := a.next()
+	a.patched(a.edit("main.cpp", "// GLOBALS", "static Track fresh(\"fresh\", triple(14));\n// GLOBALS", "value() { return 0; }", "value() { return fresh.n; }"), "value()")
+	now := a.restartAlong(first)
+	a.want(now, "value", "42", "text", first["text"], "primes", first["primes"])
+	a.patched(a.edit("main.cpp", "return fresh.n;", "return ++fresh.n;"), "value()")
+	a.patched(a.edit("main.cpp", "// GLOBALS", "static Track second_one(\"second one\", triple(100));\n// GLOBALS", "return ++fresh.n;", "return ++fresh.n + second_one.n;"), "value()")
+	if st := a.next(); st.num("value") < 343 || st["pid"] != now["pid"] {
+		t.Errorf("%v", st)
+	}
+	st := a.restartAlong(now)
+	a.want(st, "value", itoa(342+st.num("tick")))
+}
+
+func TestThreadLocalAlong(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("new thread-locals need a build")
+	}
+	t.Parallel()
+	a := startBuild(t, "threadlocals")
+	first := a.next()
+	const body = "if (!who) who = id + 1; return base + who;"
+	a.patched(a.edit("main.cpp", "work(int id) { return id; }", "work(int id) { "+body+" }", "// GLOBALS", "static thread_local int who;\nthread_local long base = 500;\n// GLOBALS"), "work(int)")
+	now := a.restartAlong(first)
+	a.want(now, "a", "501", "b", "502", "c", "503")
+	a.patched(a.edit("main.cpp", body, "if (id < 2) base += 1000; return base + who;"), "work(int)")
+	a.next()
+	if st := a.next(); st.num("a")%1000 != 501 || st.num("a") < 1501 || st["pid"] != now["pid"] {
+		t.Errorf("%v", st)
+	}
+	a.patched(a.edit("main.cpp", "// GLOBALS", "static thread_local long more = 20000;\n// GLOBALS", "return base + who;", "return more + who;"), "work(int)")
+	a.next()
+	a.want(a.next(), "a", "20001", "b", "20002", "pid", now["pid"])
+}
+
+func TestClosuresAlong(t *testing.T) {
+	t.Parallel()
+	c := newClosures(startBuild(t, "closures"))
+	first := c.next()
+	const one = "\t*to++ = [a](int x) { return x + a + 7001; };\n"
+	c.save("one before", one, "\t*to++ = [a](int x) { return x - a * 2 + 7005; };\n"+one)
+	c.save("one less", "\t*to++ = [a](int x) { return x * a + 7002; };\n", "")
+	c.restartAlong(first)
+	n := &closures{app: c.app, version: c.version, now: map[int]int{}}
+	n.live()
+	n.check("after the restart")
+	n.save("one more", one, one+"\t*to++ = [a](int x) { return x - a * 3 + 7006; };\n")
+	n.save("a change", "x - a * 2 + 7005", "x - a * 4 + 7105")
+}
+
+// The build still has the function in its first file.
+func TestMovedAlong(t *testing.T) {
+	t.Parallel()
+	a := startBuild(t, "files")
+	first := a.next()
+	a.patched(a.both(map[string]string{"main.cpp": a.read("main.cpp", step, ""), "other.cpp": a.read("other.cpp") + stepElse}), "step(int)", "*")
+	a.restartAlong(first)
+	a.stepped()
+	a.patched(a.edit("other.cpp", "calls + 1000000", "calls + 2000000"), "step(int)")
+	if st := a.next(); st.num("calls") != 2000000+st.num("tick") {
+		t.Errorf("not the new code, or the variable lost its value: %v", st)
+	}
+}
+
+// A lambda that got another number crashes, and goes on.
+func TestCrashClosure(t *testing.T) {
+	t.Parallel()
+	c := startClosures(t)
+	const one = "\t*to++ = [a](int x) { return x + a + 7001; };\n"
+	c.save("one before", one, "\t*to++ = [a](int x) { return x - a * 2 + 7005; };\n"+one)
+	pid := c.next()["pid"]
+	said := c.saves("It waits", "main.cpp", "{ return x + a + 7001; }", "{ "+null+" return x + a + 7001; }")
+	c.matches(said, `the program crashed \(segmentation fault\) in make\(.*lambda.* at main\.cpp:\d+`)
+	c.edit("main.cpp", "{ "+null+" return x + a + 7001; }", "{ return x + a + 7001; }")
+	c.check("after the crash")
+	c.want(c.next(), "pid", pid)
+}
+
+// A function of a new file crashes, and again after it moved to another one.
+func TestCrashNewFile(t *testing.T) {
+	t.Parallel()
+	a := startProgram(t, "files")
+	first := a.next()
+	a.write("new.h", newHeader)
+	a.write("new.cpp", newFile)
+	a.patched(a.edit("main.cpp", oldExtra, newExtra), "extra()", "*")
+	a.counts("extra", 2)
+	const good, bad = "return ++calls * 1000 + add(x);", null + " return ++calls * 1000 + add(x);"
+	a.matches(a.saves("It waits", "new.cpp", good, bad), `segmentation fault\) in from_new_file\(int\) at new\.cpp:3, called by extra\(\) at main\.cpp`)
+	a.matches(a.saves("the program goes on", "new.cpp", bad, good), `from_new_file\(int\) runs again`)
+	was := a.counts("extra", 2)
+
+	const moved = "int from_new_file(int x) { " + good + " }\n"
+	said := a.both(map[string]string{"new.cpp": a.read("new.cpp", moved, "", "static int calls = 0;\n", ""), "other.cpp": a.read("other.cpp") + "#include \"new.h\"\nstatic int calls = 0;\n" + moved})
+	contains(t, said, "other.cpp has functions that were in new.cpp")
+	a.matches(a.saves("It waits", "other.cpp", good, bad), `segmentation fault\) in from_new_file\(int\) at other\.cpp:\d+, called by extra\(\) at main\.cpp`)
+	a.matches(a.saves("the program goes on", "other.cpp", bad, good), `from_new_file\(int\) runs again`)
+	now := a.counts("extra", 2)
+	a.want(now, "pid", first["pid"])
+	if now.num("extra") < was.num("extra") {
+		t.Errorf("calls began again: %v, then %v", was, now)
+	}
+}
+
+// One file runs without optimisation, and main is optimised.
+func TestCrashDeoptimized(t *testing.T) {
+	t.Parallel()
+	a := buildOptimised(t)
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+	first := a.next()
+	a.switched("deoptimize", "work.cpp")
+	const good, bad = "x * by + (x ^ by) % 3", null + " return x * by + (x ^ by) % 3"
+	a.matches(a.saves("It waits", "work.cpp", "return "+good, bad), `segmentation fault\) in scaled\(int, int\) at work\.cpp`)
+	a.matches(a.saves("the program goes on", "work.cpp", bad, "return "+good), `scaled\(int, int\) runs again`)
+	a.switched("optimize", "work.cpp")
+	st := a.next()
+	for k, v := range first {
+		if k != "tick" && k != "counter" && k != "seen" && st[k] != v {
+			t.Errorf("%s is %s, and was %s", k, st[k], v)
+		}
+	}
+	a.want(st, "counter", st["tick"])
+
+	// A restart that fails leaves it as it is, and the next one ends it.
+	a.switched("deoptimize", "work.cpp")
+	const more = good + " + 1000"
+	a.patched(a.edit("work.cpp", good, more), "scaled(int, int)")
+	contains(t, a.edit("work.cpp", more, more+" +"), "compile error")
+	if out, err := a.hcc("restart"); err == nil {
+		t.Errorf("restarted with a mistake in the file: %s", out)
+	}
+	contains(t, a.edit("work.cpp", more+" +", more), "no function changed")
+	st = a.next()
+	a.want(st, "how", "plain/plain", "scaled", "2035", "pid", first["pid"])
+	a.want(a.restartAlong(st), "how", "fast/fast", "scaled", "2035")
+}
+
+// The debugger sees the crash first.
+func TestDebuggerCrash(t *testing.T) {
+	eachDebugger(t, func(t *testing.T, name string) {
+		a := startProgram(t, "files")
+		first := a.next()
+		d := a.debug(name)
+		from, mark := d.send("continue")
+		a.edit("other.cpp", "\treturn counter;", "\t"+null+"\n\treturn counter;")
+		d.want(d.answer(from, mark), "SIGSEGV", "other_bump")
+		d.run(func() {
+			a.waitLog("It waits")
+			a.matches(a.saves("the program goes on", "other.cpp", null+"\n", ""), `other_bump\(\) runs again`)
+			a.next()
+		})
+		d.detach()
+		a.want(a.next(), "pid", first["pid"])
+	})
 }
