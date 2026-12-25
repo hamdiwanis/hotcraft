@@ -169,3 +169,19 @@ func sockets() (a, b *net.UnixConn, err error) {
 	a, err2 := l.AcceptUnix()
 	return a, b, errors.Join(err1, err2)
 }
+
+// The next one can come before hcc has noticed the end of the last.
+func TestDoorEarly(t *testing.T) {
+	v := visiting(t)
+	first := v.run(v.path, "100")
+	v.comes()
+	v.door.mu.Lock()
+	v.door.last.over = make(chan struct{})
+	v.door.mu.Unlock()
+	first.Process.Kill()
+	first.Wait()
+	second := v.run(v.path, "100")
+	if got := v.comes(); got.pid != second.Process.Pid {
+		t.Errorf("pid %d came, want %d", got.pid, second.Process.Pid)
+	}
+}

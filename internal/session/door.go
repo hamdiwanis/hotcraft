@@ -105,7 +105,7 @@ func (d *door) open(c *net.UnixConn, k agent.Knock, pid int) bool {
 	}
 	if d.last == nil {
 		close(d.first)
-	} else if !d.last.ended() {
+	} else if !d.last.ended() && syscall.Kill(d.last.pid, 0) != syscall.ESRCH { // over can be a moment late
 		d.more(pid)
 		return false
 	}
