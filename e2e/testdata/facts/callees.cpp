@@ -30,4 +30,23 @@ FUNCTION void poke() {
 	if (saved) ++*saved;
 }
 
+FUNCTION int leaf(int x) { return x ^ 5; }
+
+#endif
+
+#ifdef FAR
+int effects, watched, other, seen;
+int *volatile saved;
+
+NOINLINE int beside(int x) {
+	try {
+		return both(x);
+	} catch (int e) {
+		return e + 1;
+	}
+}
+#endif
+
+#ifdef CALLEES_IN_PROGRAM
+int main() { return run(); }
 #endif

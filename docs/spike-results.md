@@ -656,7 +656,9 @@ in all three.
   switches stacks itself, many saves are refused; a library that does so without
   the program's own files calling it isn't noticed. If a header declares a
   function with `__attribute__((const))` or `pure`, a running loop in another
-  file may keep its old result. Builds with `-flto` are refused.
+  file may keep its old result, and so may one in the same file if the function
+  calls such a one of a library whose sources hotcraft doesn't know. Builds with
+  `-flto` are refused.
 - **Linux without `-g`:** two source files with the same name can't be told
   apart, so an edit to one of them is refused.
 - **What needs a restart although only functions changed:**

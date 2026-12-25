@@ -11,8 +11,13 @@ struct Big {
 	int a[6];
 };
 
-extern int effects, watched, other;
+extern int effects, watched, other, seen;
 extern int *volatile saved;
+
+NOINLINE static int both(int x) {
+	seen = x;
+	return x;
+}
 
 #ifdef FAR
 int computes(int x);
@@ -26,4 +31,9 @@ int user(int x);
 int fixed(int x);
 void looks(int *p);
 void poke();
+int beside(int x);
+__attribute__((const)) int leaf(int x);
+int run();
+#else
+#define beside(x) x
 #endif
