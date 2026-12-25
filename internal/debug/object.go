@@ -50,6 +50,12 @@ func Object(p *link.Patch, f *link.Loaded, steps []uint64) ([]byte, error) {
 		// gdb steps through a section of this name without stopping
 		w.section(".plt", elf.SHT_PROGBITS, elf.SHF_ALLOC|elf.SHF_EXECINSTR, at, make([]byte, 8))
 	}
+	// Without a symbol, lldb gets the caller of a stub wrong. It finds the
+	// section of a symbol by its name.
+	for i, at := range f.Stubs {
+		sec := w.section(fmt.Sprintf(".stub%d", i), elf.SHT_PROGBITS, elf.SHF_ALLOC|elf.SHF_EXECINSTR, at, p.Code[at-p.CodeAddr:][:8])
+		w.symbol("stub", sec, at, 8, true, false)
+	}
 	if p.Unwind != 0 {
 		at := p.Unwind - p.DataAddr
 		w.section(".eh_frame", elf.SHT_PROGBITS, elf.SHF_ALLOC, p.Unwind, p.Data[at:at+p.UnwindLen])

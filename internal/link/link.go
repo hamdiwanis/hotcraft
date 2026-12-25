@@ -162,6 +162,7 @@ type linker struct {
 	order   []*place
 	slots   map[uint64]uint64 // pointer value to the address of its slot
 	stubs   map[uint64]uint64
+	uses    map[string][]uint64 // the stubs of each source
 	reasons []string
 	also    []string
 	lost    []string               // variables that the program should have
@@ -858,14 +859,14 @@ func (l *linker) apply(pl *place, r obj.Reloc, base uint64, unwind bool) error {
 		return l.put32(at, int64(v))
 	case obj.Call32:
 		if d := int64(v - at); d != int64(int32(d)) {
-			v = l.stub(s) + uint64(r.Add)
+			v = l.stub(pl.source, s) + uint64(r.Add)
 		}
 		return l.put32(at, int64(v-at))
 	case obj.GOTPCRel32, obj.TPOffGOT32:
 		return l.put32(at, int64(l.slot(s)+uint64(r.Add)-at))
 	case obj.Call26:
 		if d := int64(v - at); d < -(1<<27) || d >= 1<<27 {
-			v = l.stub(v)
+			v = l.stub(pl.source, v)
 		}
 		return l.insn(at, 0x03ffffff, uint32(int64(v-at)>>2))
 	case obj.GOTPage21, obj.TPPage21, obj.Page21:
@@ -937,19 +938,22 @@ func (l *linker) slot(v uint64) uint64 {
 }
 
 // stub returns the address of code that jumps to v, however far it is.
-func (l *linker) stub(v uint64) uint64 {
-	if a, ok := l.stubs[v]; ok {
-		return a
+func (l *linker) stub(source string, v uint64) uint64 {
+	a, ok := l.stubs[v]
+	if !ok {
+		l.patch.Code = padCode(l.patch.Code, 16)
+		a = l.patch.CodeAddr + uint64(len(l.patch.Code))
+		if l.JumpSize == 4 { // arm64: ldr x16, [pc, #8]; br x16; address
+			l.patch.Code = append(l.patch.Code, 0x50, 0, 0, 0x58, 0, 2, 0x1f, 0xd6)
+		} else { // x86-64: jmp [rip+2]; padding; address
+			l.patch.Code = append(l.patch.Code, 0xff, 0x25, 2, 0, 0, 0, 0xcc, 0xcc)
+		}
+		l.patch.Code = le.AppendUint64(l.patch.Code, v)
+		l.stubs[v] = a
 	}
-	l.patch.Code = padCode(l.patch.Code, 16)
-	a := l.patch.CodeAddr + uint64(len(l.patch.Code))
-	if l.JumpSize == 4 { // arm64: ldr x16, [pc, #8]; br x16; address
-		l.patch.Code = append(l.patch.Code, 0x50, 0, 0, 0x58, 0, 2, 0x1f, 0xd6)
-	} else { // x86-64: jmp [rip+2]; padding; address
-		l.patch.Code = append(l.patch.Code, 0xff, 0x25, 2, 0, 0, 0, 0xcc, 0xcc)
+	if !slices.Contains(l.uses[source], a) {
+		l.uses[source] = append(l.uses[source], a)
 	}
-	l.patch.Code = le.AppendUint64(l.patch.Code, v)
-	l.stubs[v] = a
 	return a
 }
 

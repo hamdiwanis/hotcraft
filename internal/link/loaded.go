@@ -8,6 +8,7 @@ type Loaded struct {
 	Source string
 	File   *obj.File
 	Pieces []Piece
+	Stubs  []uint64 // jumps to functions that are too far for a call
 
 	l *linker
 }
@@ -24,7 +25,7 @@ func (l *linker) loaded() []*Loaded {
 	for _, pl := range l.order {
 		f := by[pl.source]
 		if f == nil {
-			f = &Loaded{Source: pl.source, File: pl.file, l: l}
+			f = &Loaded{Source: pl.source, File: pl.file, Stubs: l.uses[pl.source], l: l}
 			by[pl.source] = f
 			out = append(out, f)
 		}

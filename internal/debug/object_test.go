@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -30,7 +31,7 @@ int last(int a) {
 }
 `
 
-const after = `static int hidden = 5;
+const after = `static int hidden = 5; int far(void);
 int shared = 6;
 int same(int a) {
 	return a + 1;
@@ -41,7 +42,7 @@ int added(int n) {
 int changed(int a) {
 	int local = added(a);
 	hidden += local;
-	shared += local;
+	shared += local + far();
 	return local;
 }
 int last(int a) {
@@ -96,7 +97,7 @@ func patch(t *testing.T, cc []string) *link.Patch {
 		},
 		Locals:  map[string]map[string]*link.Known{"a.c": {name("hidden"): {Addr: hidden, Size: 4}}},
 		Objects: map[string]*obj.File{}, Partial: map[string]bool{},
-		Lookup: func(string) (uint64, error) { return 0, nil },
+		Lookup: func(n string) (uint64, error) { return map[string]uint64{name("far"): 1 << 20}[n], nil },
 		Page:   0x4000, Code: code, CodeEnd: code + 1<<20, DataAt: data, DataEnd: data + 1<<20, JumpSize: 4,
 	}
 	p.Baseline("a.c", was)
@@ -148,6 +149,9 @@ func TestObject(t *testing.T) {
 			}
 			if s := e.Section(".plt"); s == nil || s.Addr != 0x7004000000 {
 				t.Errorf("no steps: %v", s)
+			}
+			if s := e.Section(".stub0"); s == nil || !slices.Equal(p.Loaded[0].Stubs, []uint64{s.Addr}) || at["stub"] != s.Addr {
+				t.Errorf("the call of far() goes through %#x: %v", p.Loaded[0].Stubs, s)
 			}
 			d, err := e.DWARF()
 			if err != nil {

@@ -57,7 +57,7 @@ func linkers(parts []Part) []*linker {
 	var ls []*linker
 	for i, p := range parts {
 		l := &linker{Program: p.Program, index: i, changes: p.Changes, objects: map[string]*obj.File{}, patch: &Patch{},
-			placed: map[*obj.Atom]*place{}, slots: map[uint64]uint64{}, stubs: map[uint64]uint64{}, externs: map[string]uint64{}, pairs: map[[2]uint64]uint64{}, bound: map[*Known]uint64{},
+			placed: map[*obj.Atom]*place{}, slots: map[uint64]uint64{}, stubs: map[uint64]uint64{}, uses: map[string][]uint64{}, externs: map[string]uint64{}, pairs: map[[2]uint64]uint64{}, bound: map[*Known]uint64{},
 			moved: map[*Known]string{}, leave: map[uint64][][2]uint64{}}
 		for s, f := range p.Objects {
 			l.objects[s] = f
