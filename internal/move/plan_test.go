@@ -130,10 +130,10 @@ func (c compiler) compile(text string, args ...string) (*Func, error) {
 	return c.object(append(args, "-c", c.source(text))...)
 }
 
-func (c compiler) program(text string) (*Func, error) {
+func (c compiler) program(text string, args ...string) (*Func, error) {
 	c.t.Helper()
 	p := filepath.Join(c.t.TempDir(), "x")
-	if out, err := exec.Command(c.args[0], append(c.args[1:], "-w", "-g", "-O0", "-o", p, c.source(text))...).CombinedOutput(); err != nil {
+	if out, err := exec.Command(c.args[0], slices.Concat(c.args[1:], []string{"-w", "-g", "-O0", "-o", p, c.source(text)}, args)...).CombinedOutput(); err != nil {
 		c.t.Fatalf("%v\n%s", err, out)
 	}
 	e, err := elf.Open(p)
@@ -456,12 +456,8 @@ func TestSwitch(t *testing.T) {
 		t.Run(format, func(t *testing.T) {
 			cc.t = t
 			program := format != "macOS" && runtime.GOOS == "linux"
-			n := 6
-			if program {
-				n = 20 // gcc 15 makes no table for a few
-			}
 			var cases strings.Builder
-			for i := range n {
+			for i := range 6 {
 				fmt.Fprintf(&cases, "\t\tcase %d: total += rest(%d); break;\n", i, i)
 			}
 			was := change(t, source, []string{"\t\tcalls++;\n", "\t\tswitch (calls++) {\n" + cases.String() + "\t\t}\n"})
@@ -475,7 +471,7 @@ func TestSwitch(t *testing.T) {
 			}
 			run := must(cc.compile(was))
 			if program {
-				run = must(cc.program(was + "int rest(int n) { return n; }\nint wide(int *p, long n) { return *p; }\nint main() { return run(1); }\n"))
+				run = must(cc.program(was+"int rest(int n) { return n; }\nint wide(int *p, long n) { return *p; }\nint main() { return run(1); }\n", "-fjump-tables")) // which gcc 15 only does if asked
 				if !slices.ContainsFunc(run.ins, func(n ins) bool { return n.flow == computed }) || run.wild {
 					t.Error("no table was found")
 				}
