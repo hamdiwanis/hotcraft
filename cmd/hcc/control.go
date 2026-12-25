@@ -38,7 +38,10 @@ type fatal struct{ error }
 
 func (f fatal) Unwrap() error { return f.error }
 
-var errNotOurs = errors.New("hcc didn't start this program, so it can't restart it")
+var (
+	errNotOurs = errors.New("hcc didn't start this program, so it can't restart it")
+	errEnding  = errors.New("hcc is about to end: it got a signal")
+)
 
 // request carries out what another terminal or an editor asks for. The run
 // goes on after an error, unless it is fatal.
@@ -53,6 +56,11 @@ func (r *runner) request(q control.Request) (any, error) {
 			return nil, errors.New("the program is from another folder")
 		}
 		return r.status(), nil
+	}
+	if r.ordered {
+		return nil, errEnding
+	}
+	switch q.Cmd {
 	case "restart":
 		if r.building {
 			r.loop = false

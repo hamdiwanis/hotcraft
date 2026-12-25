@@ -802,6 +802,14 @@ func TestAttachEarly(t *testing.T) {
 	a.want(st, "label", "v2", "pid", first["pid"], "calls", st["tick"])
 }
 
+func TestStopAttachPatch(t *testing.T) {
+	t.Parallel()
+	a := buildSlow(t)
+	a.attach(a.alone())
+	a.waitLogNote("compiled every file once")
+	a.stopsPatch(syscall.SIGINT, 0)
+}
+
 func TestStopAttachDebugged(t *testing.T) {
 	eachDebugger(t, func(t *testing.T, name string) {
 		a, cmd := alone(t, "app")

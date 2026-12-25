@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hamdiwanis/hotcraft/internal/control"
 	"github.com/hamdiwanis/hotcraft/internal/session"
 )
 
@@ -256,4 +257,15 @@ func TestStopBuild(t *testing.T) {
 func exists(path string) bool {
 	fi, err := os.Stat(path)
 	return err == nil && fi.Size() > 0
+}
+
+// The program may go on for some seconds after the signal.
+func TestOrdersAtTheEnd(t *testing.T) {
+	r := quietRunner(t, true)
+	r.ordered, r.command = true, "echo built"
+	for _, cmd := range []string{"restart", "patch", "result", "retry", "resume"} {
+		if _, err := r.request(control.Request{Cmd: cmd}); err != errEnding {
+			t.Errorf("hcc %s: got %v", cmd, err)
+		}
+	}
 }

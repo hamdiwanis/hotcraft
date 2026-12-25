@@ -243,6 +243,58 @@ func TestStopIgnored(t *testing.T) {
 	}
 }
 
+// The program goes on for a while after the signal. Nothing may start it again
+// then.
+func TestStopOrders(t *testing.T) {
+	t.Parallel()
+	a := buildSlow(t)
+	a.env = []string{"STUBBORN=1"}
+	a.ready("off", []string{"-build", "sh '" + a.dir + "/build.sh'"})
+	a.cmd.Process.Signal(syscall.SIGTERM)
+	replace(t, a.dir+"/main.cpp", `"v1"`, `"v2"`)
+	for _, order := range []string{"patch", "restart"} {
+		if out, err := a.hcc(order); err == nil {
+			t.Errorf("hcc %s: %s", order, out)
+		}
+	}
+	a.ends(137)
+	if log := strings.Join(a.snapshot(&a.log), "\n"); strings.Contains(log, "restarted") || strings.Contains(log, "patched label") || strings.Count(log, "building") > 1 {
+		t.Error(log)
+	}
+}
+
+func TestStopPatch(t *testing.T) {
+	t.Parallel()
+	for sig, code := range map[syscall.Signal]int{syscall.SIGINT: 130, syscall.SIGTERM: 143} {
+		t.Run(sig.String(), func(t *testing.T) {
+			t.Parallel()
+			a := buildSlow(t)
+			a.group = sig == syscall.SIGINT
+			a.ready("off", nil)
+			a.stopsPatch(sig, code)
+		})
+	}
+}
+
+// stopsPatch sends a signal while hcc patch waits for a compile.
+func (a *app) stopsPatch(sig syscall.Signal, code int) {
+	a.t.Helper()
+	a.says("pause", "paused")
+	a.hang("main.cpp")
+	replace(a.t, a.dir+"/main.cpp", `"v1"`, `"v2"`)
+	asked := make(chan string, 1)
+	go func() {
+		out, _ := a.hcc("patch")
+		asked <- out
+	}()
+	a.stops(sig, code)
+	select {
+	case <-asked:
+	case <-time.After(wait()):
+		a.t.Error("hcc patch still waits")
+	}
+}
+
 func TestCompileLimit(t *testing.T) {
 	t.Parallel()
 	a := buildSlow(t)

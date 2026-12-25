@@ -264,7 +264,7 @@ func (r *runner) watch() error {
 			if err := r.answer(c); err != nil {
 				return err
 			}
-			if err := r.look(); err != nil { // many calls would put off the tick for good
+			if err := look(); err != nil { // many calls would put off the tick for good
 				return err
 			}
 		case <-r.calm:
