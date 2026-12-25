@@ -1,8 +1,32 @@
 package obj
 
 import (
+	"cmp"
 	"slices"
+	"strings"
 )
+
+// Parts returns the functions or variables of an atom that holds more than
+// one, in order. Only an ELF section that the source names does.
+func (f *File) Parts(a *Atom) []*Sym {
+	if f.parts == nil {
+		f.parts = map[*Atom][]*Sym{}
+		for _, s := range f.Defs {
+			if s.Atom != nil {
+				f.parts[s.Atom] = append(f.parts[s.Atom], s)
+			}
+		}
+		for a, p := range f.parts {
+			slices.SortFunc(p, func(a, b *Sym) int {
+				return cmp.Or(cmp.Compare(a.Off, b.Off), strings.Compare(a.Name, b.Name))
+			})
+			if p[0].Off == p[len(p)-1].Off || IsStartup(p[0].Name) {
+				delete(f.parts, a)
+			}
+		}
+	}
+	return f.parts[a]
+}
 
 // Labels reports whether data holds the addresses of places inside a function:
 // the table of a computed goto.

@@ -68,7 +68,11 @@ func started(goos string, files map[string]*obj.File) *Program {
 		}
 		for _, d := range f.Defs {
 			if n := cmp.Or(d.Raw, d.Name); d.Atom != nil && (!d.Weak || p.Globals[n] == nil) {
-				p.table(src, d.Global)[n] = &Known{Addr: where[d.Atom] + d.Off, Size: d.Atom.Size}
+				size := d.Atom.Size
+				if strings.HasPrefix(n, "asm_") {
+					size = 0
+				}
+				p.table(src, d.Global)[n] = &Known{Addr: where[d.Atom] + d.Off, Size: size}
 			}
 		}
 		p.Baseline(src, f)
@@ -88,6 +92,8 @@ type edit struct {
 func TestOdd(t *testing.T) {
 	const (
 		interp = "int f(int n) { static void *K ops[] = {&&a, &&b}; MORE goto *ops[n]; a: return 1; b: return 2; }\n"
+		places = "__attribute__((section(\".text.hot\"))) int one(void) { return 1; }\n__attribute__((section(\".text.hot\"))) int two(void) { return TWO; }\n"
+		vars   = "__attribute__((section(\".data.mine\"))) int x = 1;\n__attribute__((section(\".data.mine\"))) int y = Y;\n"
 	)
 	with := strings.NewReplacer
 	for _, e := range []edit{
@@ -100,6 +106,11 @@ func TestOdd(t *testing.T) {
 		{name: "labels elsewhere", a: with("K", "", "MORE", "").Replace(interp), file: "a.c", text: with("K", "", "MORE", "n = ~n;").Replace(interp), patched: []string{"f"}},
 		{name: "constant labels", a: with("K", "const", "MORE", "n = !n;").Replace(interp), file: "a.c", text: with("K", "const", "MORE", "n = ~n;").Replace(interp), patched: []string{"f"}},
 		{name: "labels put into memory by code", a: "int f(int n) { static void *to; if (!to) to = n ? &&a : &&b; goto *to; a: return n; b: return 1; }", file: "a.c", text: "int f(int n) { static void *to; if (!to) to = n ? &&a : &&b; goto *to; a: return n; b: return 2; }", refused: "labels"},
+
+		{name: "second function of a section", a: strings.Replace(places, "TWO", "2", 1), file: "a.c", text: strings.Replace(places, "TWO", "3", 1), refused: "several functions", elf: true},
+		{name: "second variable of a section", a: strings.Replace(vars, "Y", "2", 1), file: "a.c", text: strings.Replace(vars, "Y", "3", 1), elf: true},
+		{name: "variable between others", a: strings.Replace(vars, "Y", "2", 1), file: "a.c", text: "__attribute__((section(\".data.mine\"))) int z = 1;\n" + strings.Replace(vars, "Y", "2", 1), refused: "several variables", elf: true},
+		{name: "small assembly", a: "__asm__(\".globl asm_f\\nasm_f: nop\\nret\\n\");", file: "a.c", text: "__asm__(\".globl asm_f\\nasm_f: ret\\nnop\\n\");", refused: "too small", elf: true},
 	} {
 		for goos, cc := range compilers() {
 			if goos == "darwin" && e.elf {

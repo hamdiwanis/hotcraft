@@ -99,6 +99,7 @@ type File struct {
 	ExecStack bool // it puts code on the stack
 
 	starts map[*Atom][]int64 // where constants begin in shared sections
+	parts  map[*Atom][]*Sym
 	fps    map[*Atom]string
 }
 

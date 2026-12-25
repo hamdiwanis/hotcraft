@@ -198,6 +198,9 @@ func (p *Program) Baseline(source string, f *obj.File) {
 			}
 			if k := t[n.Name]; k != nil {
 				k.FP = f.Fingerprint(a)
+				if k.Size == 0 && a.Kind == obj.Text && a.Size < p.JumpSize {
+					k.Size = a.Size // assembly may not say
+				}
 			}
 		}
 		if a.Name() != "" && p.find(source, a) == nil {
@@ -465,6 +468,11 @@ func (l *linker) publish(pl *place) {
 	l.patch.commit = append(l.patch.commit, func() {
 		for _, n := range a.Names {
 			l.table(pl.source, n.Global)[n.Name] = &Known{Addr: pl.addr, Size: a.Size, FP: fp}
+		}
+		for _, n := range pl.file.Parts(a) {
+			if n.Off > 0 {
+				l.table(pl.source, n.Global)[n.Name] = &Known{Addr: pl.addr + n.Off, FP: fp}
+			}
 		}
 	})
 }

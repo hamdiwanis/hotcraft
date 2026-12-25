@@ -1,6 +1,7 @@
 package link
 
 import (
+	"fmt"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -11,7 +12,35 @@ import (
 // checkOdd refuses changes that a jump from the old functions to the new ones
 // can't make.
 func (l *linker) checkOdd(source string, old, new *obj.File) {
+	l.checkSections(old, new)
 	l.checkNew(source, old, new)
+}
+
+// checkSections refuses changes in an ELF section with several functions or
+// variables. Their places in it are those of the program.
+func (l *linker) checkSections(old, new *obj.File) {
+	places := func(p []*obj.Sym) (out []string) {
+		for _, s := range p {
+			out = append(out, fmt.Sprint(s.Name, " ", s.Off))
+		}
+		return out
+	}
+	for _, n := range slices.Sorted(maps.Keys(new.Defs)) {
+		o, d := old.Defs[n], new.Defs[n]
+		if o == nil || o.Atom == nil || d.Atom == nil {
+			continue
+		}
+		was, is := old.Parts(o.Atom), new.Parts(d.Atom)
+		switch {
+		case was == nil && is == nil:
+		case d.Atom.Kind == obj.Text:
+			if old.Fingerprint(o.Atom) != new.Fingerprint(d.Atom) {
+				l.reason("the section %s has several functions, and one of them changed", d.Atom.Section)
+			}
+		case o.Atom.Size != d.Atom.Size || !slices.Equal(places(was), places(is)):
+			l.reason("the section %s has several variables, and they changed", d.Atom.Section)
+		}
+	}
 }
 
 // checkNew refuses a new function or variable if the program did without it,
