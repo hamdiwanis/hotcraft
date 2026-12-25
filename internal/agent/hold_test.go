@@ -28,18 +28,7 @@ int main(void) {
 // hold starts a program that waits before its own code runs.
 func hold(t *testing.T) (c *Conn, value uint64, end func() string) {
 	t.Helper()
-	dir := t.TempDir()
-	src, exe := filepath.Join(dir, "a.c"), filepath.Join(dir, "a")
-	if err := os.WriteFile(src, []byte(waits), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	cc := os.Getenv("CC")
-	if cc == "" {
-		cc = "cc"
-	}
-	if out, err := exec.Command(cc, "-g", "-D_GNU_SOURCE", "-o", exe, src, "-ldl").CombinedOutput(); err != nil {
-		t.Fatalf("%v\n%s", err, out)
-	}
+	c, exe, end := start(t, waits, nil, "HOTCRAFT_HOLD=1")
 	im, err := image.Open(exe)
 	if err != nil {
 		t.Fatal(err)
@@ -47,6 +36,26 @@ func hold(t *testing.T) (c *Conn, value uint64, end func() string) {
 	k := im.Globals["value"]
 	if runtime.GOOS == "darwin" {
 		k = im.Globals["_value"]
+	}
+	return c, k.Addr + c.Slide, end
+}
+
+// start builds a program and starts it with the agent. It is killed when the
+// test ends.
+func start(t *testing.T, text string, flags []string, env ...string) (c *Conn, exe string, end func() string) {
+	t.Helper()
+	dir := t.TempDir()
+	src := filepath.Join(dir, "a.c")
+	exe = filepath.Join(dir, "a")
+	if err := os.WriteFile(src, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cc := os.Getenv("CC")
+	if cc == "" {
+		cc = "cc"
+	}
+	if out, err := exec.Command(cc, append([]string{"-g", "-D_GNU_SOURCE", "-o", exe, src, "-ldl"}, flags...)...).CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
 	}
 	lib, err := Library(t.Context())
 	if err != nil {
@@ -64,7 +73,7 @@ func hold(t *testing.T) (c *Conn, value uint64, end func() string) {
 	}
 	defer l.Close()
 	cmd := exec.Command(exe)
-	cmd.Env = append(os.Environ(), "HOTCRAFT_SOCKET="+path, "HOTCRAFT_HOLD=1", "LD_PRELOAD="+lib, "DYLD_INSERT_LIBRARIES="+lib)
+	cmd.Env = append(os.Environ(), append(env, "HOTCRAFT_SOCKET="+path, "LD_PRELOAD="+lib, "DYLD_INSERT_LIBRARIES="+lib)...)
 	out := make(chan string, 1)
 	go func() {
 		b, err := cmd.CombinedOutput()
@@ -74,8 +83,11 @@ func hold(t *testing.T) (c *Conn, value uint64, end func() string) {
 		out <- string(b)
 	}()
 	c = welcome(t, l)
-	t.Cleanup(func() { c.Close() })
-	return c, k.Addr + c.Slide, func() string { return <-out }
+	t.Cleanup(func() {
+		c.Close()
+		cmd.Process.Kill()
+	})
+	return c, exe, func() string { return <-out }
 }
 
 func welcome(t *testing.T, l net.Listener) *Conn {

@@ -81,6 +81,9 @@ func (t *Thread) Has(at uint64, mem io.ReaderAt) bool {
 // Calls lists the calls of the program that the thread is in, the latest
 // first. It fails if it can't be sure of them.
 func (t *Thread) Calls(c Functions) (out []Call, ok bool) {
+	if t.SP < t.From { // no thread runs on this stack now
+		return nil, false
+	}
 	seen := map[uint64]bool{}
 	returns := func(v uint64) bool { // to the instruction after a call
 		if is, ok := seen[v]; ok {

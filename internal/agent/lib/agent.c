@@ -877,7 +877,7 @@ static int write_data(uint64_t at, const unsigned char *src, size_t n, int prot,
 // Threads are stopped with a signal: each one reports where it was and
 // waits in the handler.
 static int stop_sig;
-static volatile uint32_t gen, parked;
+static volatile uint32_t gen, parked, reporting;
 static volatile uint64_t park_pc[4096];
 static ucontext_t *volatile park_uc[4096];
 static volatile pid_t park_tid[4096];
@@ -896,7 +896,11 @@ static void on_stop(int sig, siginfo_t *si, void *uc_) {
 	// The signal says which stop it belongs to. If that one is over, the
 	// thread has nothing to wait for.
 	uint32_t g = (uint32_t)si->si_value.sival_int;
-	if (__atomic_load_n(&gen, __ATOMIC_SEQ_CST) != g) return;
+	__atomic_fetch_add(&reporting, 1, __ATOMIC_SEQ_CST);
+	if (__atomic_load_n(&gen, __ATOMIC_SEQ_CST) != g) {
+		__atomic_fetch_sub(&reporting, 1, __ATOMIC_SEQ_CST);
+		return;
+	}
 	ucontext_t *uc = uc_;
 #if defined(__x86_64__)
 	uint64_t pc = (uint64_t)uc->uc_mcontext.gregs[REG_RIP];
@@ -911,6 +915,7 @@ static void on_stop(int sig, siginfo_t *si, void *uc_) {
 		park_own[slot] = (uint64_t)(uintptr_t)pthread_self();
 	}
 	__atomic_fetch_add(&parked, 0x10000, __ATOMIC_SEQ_CST); // the high half counts finished reports
+	__atomic_fetch_sub(&reporting, 1, __ATOMIC_SEQ_CST);
 	while (__atomic_load_n(&gen, __ATOMIC_SEQ_CST) == g) futex(&gen, FUTEX_WAIT, g, 0);
 	errno = saved;
 }
@@ -976,6 +981,12 @@ static int stop_threads(const struct redirect *r, size_t n) {
 	pid_t pid = getpid(), me = (pid_t)syscall(SYS_gettid);
 	struct sigaction sa;
 	if (!stop_sig || sigaction(stop_sig, 0, &sa) || sa.sa_sigaction != on_stop) return DEAF; // the signal would end the program
+	// A slow thread may still report for the last stop, and would count for this one.
+	for (uint64_t give_up = now_ns() + 1000000000u; __atomic_load_n(&reporting, __ATOMIC_SEQ_CST);) {
+		if (now_ns() > give_up) return -1;
+		struct timespec ts = {0, 20000};
+		syscall(SYS_nanosleep, &ts, 0);
+	}
 	__atomic_store_n(&parked, 0, __ATOMIC_SEQ_CST);
 	int found, bad = 0;
 	do {
@@ -2253,6 +2264,9 @@ static void in_child(void) {
 	if (is_ours(fd)) close(fd);
 	link_to.fd = -1;
 	nstopped = 0;
+#ifdef __linux__
+	reporting = 0;
+#endif
 	pthread_mutex_init(&safe.lock, 0);
 	pthread_cond_init(&safe.wake, 0);
 	safe.pid = 0;

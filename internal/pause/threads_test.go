@@ -87,6 +87,9 @@ func TestCalls(t *testing.T) {
 		{"no thread", 0, 0, []uint64{0, 0}, "?"},
 	} {
 		th := Thread{PC: v.pc, SP: sp, FP: v.fp, From: sp, Stack: words(v.stack...)}
+		if v.pc == 0 {
+			th.SP = 0
+		}
 		frames, ok := th.Calls(c)
 		var got string
 		for i, f := range frames {
