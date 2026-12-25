@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"errors"
 	"net"
 	"os"
@@ -63,13 +64,17 @@ func start(t *testing.T, l *net.UnixListener, text string, flags []string, env .
 	}
 	cmd := exec.Command(exe)
 	cmd.Env = append(os.Environ(), append(env, "HOTCRAFT_SOCKET="+l.Addr().String(), "LD_PRELOAD="+lib, "DYLD_INSERT_LIBRARIES="+lib)...)
+	var b bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &b, &b
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
 	out := make(chan string, 1)
 	go func() {
-		b, err := cmd.CombinedOutput()
-		if err != nil {
-			b = append(b, err.Error()...)
+		if err := cmd.Wait(); err != nil {
+			b.WriteString(err.Error())
 		}
-		out <- string(b)
+		out <- b.String()
 	}()
 	c = welcome(t, l)
 	t.Cleanup(func() {
