@@ -25,5 +25,24 @@ type Pauser interface {
 	// keep frame pointers. The thread held waits below the frame at stack, in
 	// code that doesn't matter; for it, the second result is true.
 	Active(code, frames [][2]uint64, pool uint64, held int, stack uint64) (int, bool)
+	// Learn tells where the unwind records of code are that was loaded later.
+	Learn([]Frame)
+	// Outside is for f: it fails if a thread is in one of these pieces of code,
+	// or returns to it. Do tries again then, for up to a second after since.
+	Outside(code []Code, since time.Time) error
 	Close()
 }
+
+// Frame is the unwind record of a piece of code.
+type Frame struct{ From, To, Record uint64 }
+
+// Code is a function's code, or a part of it.
+type Code struct {
+	From, To uint64
+	Name     string
+}
+
+// InUse means that a thread runs a function it should have left.
+type InUse struct{ Code }
+
+func (e *InUse) Error() string { return e.Name + " is still running" }

@@ -38,9 +38,10 @@ type tracer struct {
 	calls       chan func()
 	// late are threads that didn't stop in time, or ended while stopped.
 	// They still have to be let go, or collected.
-	late  []*thread
-	now   []*thread // stopped at the moment
-	child bool
+	late   []*thread
+	now    []*thread // stopped at the moment
+	child  bool
+	loaded []Frame
 }
 
 type thread struct {

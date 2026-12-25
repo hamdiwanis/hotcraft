@@ -128,10 +128,11 @@ func (l *linker) checkNew(source string, old, new *obj.File) {
 }
 
 // replaceable reports whether a function can jump to its new version.
-func (l *linker) replaceable(k *Known, f *obj.File, a *obj.Atom) bool {
+func (l *linker) replaceable(source string, k *Known, f *obj.File, a *obj.Atom) bool {
+	why := l.entry(source, k, a.Name())
 	switch {
-	case k.Size != 0 && k.Size < l.JumpSize:
-		l.reason("%s is too small to redirect", a.Name())
+	case why != "":
+		l.reason("%s", why)
 	case k.Picks || slices.ContainsFunc(a.Names, func(s *obj.Sym) bool { return s.Picks }):
 		l.reason("%s ran at startup, to pick a function (ifunc or target_clones)", a.Name())
 	case constructor(f, a):

@@ -62,6 +62,15 @@ func TestSteps(t *testing.T) {
 	}
 }
 
+func TestUse(t *testing.T) {
+	a, b := span{1, 2}, span{3, 4}
+	f := &replaced{live: a}
+	f.use(b)
+	if f.use(a); f.live != a || !slices.Equal(f.old, []span{b}) {
+		t.Errorf("%+v", f)
+	}
+}
+
 func TestLook(t *testing.T) {
 	was := []byte{0x48, 0x89, 0xe5, 0x8b, 0x45}
 	with := func(i int, b byte) []byte {

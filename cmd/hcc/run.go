@@ -227,15 +227,14 @@ func (r *runner) prepare() error {
 	return nil
 }
 
-// warn says so if the program isn't a debug build. Otherwise nothing shows it:
-// the saves that have no effect look like the others.
+// warn says so if the program isn't a debug build. More saves are refused then.
 func (r *runner) warn() {
 	r.warnMissing()
 	text := ""
 	if o := r.s.Unfit(); o != nil {
 		var lines []string
 		if len(o.Optimised) > 0 {
-			lines = append(lines, fmt.Sprintf("%s. Some saves won't take effect then, even if hcc says \"patched\"", built(o, true)))
+			lines = append(lines, fmt.Sprintf("%s, so a change gets into every function that a compiler copied the code to. hcc patches all of them, or refuses the save if one can't be replaced, such as main() while it runs", built(o)))
 		}
 		if len(o.Lost) > 0 {
 			lines = append(lines, fmt.Sprintf("the static functions and variables of %s can't be found, so saves that need them will be refused", files(o.Lost, o.Of, true)))
@@ -263,10 +262,10 @@ func files(paths []string, of int, whole bool) string {
 	return list(names, false)
 }
 
-// built says which files are optimised, of the whole program or of a save.
-func built(o *session.Unfit, whole bool) string {
-	who, is := files(o.Optimised, o.Of, whole), "is"
-	if n := len(o.Optimised); n > 1 && (!whole || n < o.Of) {
+// built says which files are optimised.
+func built(o *session.Unfit) string {
+	who, is := files(o.Optimised, o.Of, true), "is"
+	if n := len(o.Optimised); n > 1 && n < o.Of {
 		is = "are"
 	}
 	return fmt.Sprintf("%s %s built with %s", who, is, strings.Join(o.Options, " and "))
@@ -280,7 +279,7 @@ func debugBuild(db string, o *session.Unfit) string {
 	case err == nil && !bytes.Contains(cache, []byte("\nCMAKE_BUILD_TYPE:STRING=Debug\n")):
 		return fmt.Sprintf("Switch to a debug build with cmake -DCMAKE_BUILD_TYPE=Debug %s, then build it again", dir)
 	case len(o.Lost) == 0:
-		return "Build with -O0 instead"
+		return "More saves work if you build with -O0"
 	case len(o.Optimised) == 0:
 		return "Build with -g, and without -flto"
 	}

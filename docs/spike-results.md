@@ -331,24 +331,51 @@ needs. After a crash, the next save builds and starts the test again, as with
 
 ## Optimised builds, and builds without `-g`
 
-The same nine edits to a small test program, built with each level:
+The same nine edits to a small test program, built with each level, on Linux
+x86-64:
 
-| Built with | Apple clang 21, macOS | gcc 12, Linux |
+| Built with | gcc 13 | clang 18 |
 |---|---|---|
 | `-O0` | 9 work | 9 work |
-| `-Og` | 4 work, **5 silently don't** | 7 work, 2 are refused |
-| `-O1` | 4 work, **5 silently don't** | 3 work, 2 are refused, **4 silently don't** |
-| `-O2` | 4 work, **5 silently don't** | 3 work, 3 are refused, **3 silently don't** |
-| `-O3` | 4 work, **5 silently don't** | 4 work, 2 are refused, **3 silently don't** |
+| `-Og` | 9 work | 5 work, 4 are refused |
+| `-O1` | 6 work, 3 are refused | 5 work, 4 are refused |
+| `-O2` | 5 work, 4 are refused | 5 work, 4 are refused |
+| `-O3` | 5 work, 4 are refused | 5 work, 4 are refused |
+| `-Os` | 6 work, 3 are refused | 5 work, 4 are refused |
 
-"Silently" means that hotcraft said "patched" and the program kept using the old
-code. The compiler had copied the function into its callers, or worked out its
-result. An edit to an inline function in a header could also end in "no function
-changed", because the program had no copy of it left. That is refused now.
+All but one of the refused edits got into `main()`, which never returns in this
+program. A program whose loop calls a function of another file does better: 19
+edits that go against what the compilers worked out about a function
+([contracts_test.go](../e2e/contracts_test.go)) are 15 to 19 that work, and the
+rest are refused. Neither has run on macOS yet.
 
-hotcraft now warns at the start if files of the program are optimised, says how
-to get a debug build, and repeats the warning after each save of such a file.
-Files that aren't part of the program, such as its tests, don't count.
+Before, hotcraft said "patched" for three to five of the nine, and the program
+kept using the old code: the compiler had copied the function into its callers,
+or worked out its result.
+
+**How it works.** hotcraft compiles the old and the new source with the program's
+own options and replaces every function whose code differs, all at once. Then the
+program has the code that a new build would have. This needs four checks:
+
+- The compile of the old source must give the code that the program has.
+  Otherwise the options are different, and every save of that file is refused.
+- Old code that still runs may rely on the functions it calls: that they leave a
+  register alone, never return, or give 0 to 3. hotcraft stops the threads,
+  follows their stacks with the unwind tables, and waits up to a second until
+  none is in such code. This needs `ptrace` on Linux.
+- If a function only computes a result, a compiler calls it once before a loop
+  and keeps that result. A caller that is in such a loop would never see the new
+  code, so the same wait applies to it.
+- A variable that the compiler left out, split or made a constant has no value to
+  keep. An edit that needs one is refused.
+
+These are refused too: functions too small for a jump, a pointer to a function
+that is now called in another way, one of two functions that share their code
+(`-Wl,--icf=all`, `-fipa-icf`), a header whose code is also in a file that isn't
+in `compile_commands.json`, and `-flto`. If the program switches stacks itself
+(`swapcontext`, Boost.Context), so is every edit that needs the look at the
+stacks. With clang, so is a change in a coroutine: its optimised code doesn't say
+what a suspended one keeps.
 
 A program built without `-g` is a problem on macOS even at `-O0`: only the debug
 information says which file a static variable or function belongs to. CMake
@@ -506,6 +533,9 @@ What doesn't work:
   those declared inside a function, and none in lldb.
 - **Functions that weren't patched** keep the line numbers of the last build, so
   they are off if lines were added above them.
+- **Optimised files on Linux, while a debugger is attached:** only one tracer can
+  look at the program's stacks, so hotcraft can't tell what is running. Saves
+  that need to know are refused until the debugger is detached.
 - **Optimised functions of a `-no-pie` program:** a breakpoint set within the first
   5 bytes of one after it was patched can crash the program.
 
@@ -528,7 +558,8 @@ What doesn't work:
 - **Linux without `ptrace`:** if a debugger is attached, or a container forbids
   `ptrace`, hotcraft pauses threads with a signal and says so. Waiting
   calls then return early, a thread that blocks all signals makes the patch
-  fail, and changed structs need a restart in spite of [hooks](hooks.md).
+  fail, many saves of optimised files are refused, and changed structs need a
+  restart in spite of [hooks](hooks.md).
 - **`hcc attach` refuses** programs that are statically linked, stopped or held
   by a debugger, that restrict their own system calls (seccomp), that run with a
   shadow stack (CET), that use musl or ThreadSanitizer, that were patched
@@ -547,9 +578,12 @@ What doesn't work:
 - **A function that never returns keeps its old code,** such as a main loop.
   Moving the loop's body into a function of its own makes it editable.
 - Only the main program is patched, not its shared libraries.
-- Only `-O0` builds are fully patched. The check for others reads the options in
-  `compile_commands.json`, so it misses an optimised program that was built in
-  another folder than the one given with `-p`.
+- **Optimised builds:** hotcraft can't see copies of a function in a file that
+  isn't in `compile_commands.json` and has no debug information. If the program
+  switches stacks itself, many saves are refused; a library that does so without
+  the program's own files calling it isn't noticed. If a header declares a
+  function with `__attribute__((const))` or `pure`, a running loop in another
+  file may keep its old result. Builds with `-flto` are refused.
 - **Linux without `-g`:** two source files with the same name can't be told
   apart, so an edit to one of them is refused.
 - **What needs a restart although only functions changed:**

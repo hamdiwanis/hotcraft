@@ -1,0 +1,127 @@
+package session
+
+import (
+	"context"
+	"debug/elf"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/hamdiwanis/hotcraft/internal/agent"
+	"github.com/hamdiwanis/hotcraft/internal/image"
+	"github.com/hamdiwanis/hotcraft/internal/link"
+	"github.com/hamdiwanis/hotcraft/internal/obj"
+	"github.com/hamdiwanis/hotcraft/internal/pause"
+)
+
+// differs says why the program doesn't have the code that a compile of an
+// optimised unit gives, or "". Then nothing is known about what the compiler
+// made of its functions.
+func (s *Session) differs(u *unit, im *image.Image, p *link.Program) string {
+	name := filepath.Base(u.Source)
+	if i := slices.IndexFunc(u.Args, func(a string) bool { return a == "-flto" || strings.HasPrefix(a, "-flto=") }); i >= 0 {
+		if j := slices.Index(u.Args, "-fno-lto"); j < i {
+			return name + " is built with -flto, which mixes the functions of different files"
+		}
+	}
+	differs := func(f *obj.File) string {
+		for _, a := range f.Atoms {
+			if a.Kind != obj.Text || a.Name() == "" || a.Names[0].Weak {
+				continue // the program may have another file's copy of a weak one
+			}
+			n := a.Names[0]
+			k := p.Locals[u.Source][n.Name]
+			if n.Global {
+				k = p.Globals[n.Name]
+			}
+			if k == nil || k.Size == 0 {
+				continue
+			}
+			if !a.Matches(im.Code(k.Addr, k.Size), im.Machine == elf.EM_AARCH64 || runtime.GOOS == "darwin") {
+				return a.Name()
+			}
+		}
+		return ""
+	}
+	n := differs(u.last.file)
+	if n != "" && u.last.fast {
+		if c, err := s.compileWith(context.Background(), u, nil, "", ""); err == nil {
+			u.last = c
+			p.Baseline(u.Source, c.file)
+			n = differs(c.file)
+		}
+	}
+	if n == "" {
+		return ""
+	}
+	return fmt.Sprintf("the program's code of %s isn't what the command for %s in compile_commands.json gives", n, name)
+}
+
+// elsewhere says why a change to these headers can't get into the whole
+// program, or "".
+func (s *Session) elsewhere(files map[string]bool) string {
+	known := map[string]bool{}
+	for _, u := range s.units {
+		known[u.Source] = true
+	}
+	for f := range files {
+		if known[f] {
+			continue
+		}
+		if n := s.im.Copies(f, known); n != "" {
+			return fmt.Sprintf("%s has its own copy of code from %s, and isn't in compile_commands.json", filepath.Base(n), filepath.Base(f))
+		}
+	}
+	return ""
+}
+
+func codes(spans []link.Span) []pause.Code {
+	var out []pause.Code
+	for _, s := range spans {
+		out = append(out, pause.Code{From: s.From, To: s.To, Name: s.Name})
+	}
+	return out
+}
+
+// inUse turns the reason why a patch had to wait too long into a refusal.
+func inUse(p *link.Patch, err error) error {
+	var u *pause.InUse
+	switch {
+	case errors.As(err, &u):
+		if i := slices.IndexFunc(p.Avoid, func(a link.Span) bool { return a.From == u.From && a.To == u.To }); i >= 0 && p.Avoid[i].Result != "" {
+			return &link.Restart{Reasons: demangle([]string{u.Name + " is running and may go on with an earlier result of " + p.Avoid[i].Result})}
+		}
+		return &link.Restart{Reasons: demangle([]string{u.Name + " is running, and its old code doesn't go with the new"})}
+	case errors.Is(err, agent.ErrBlind):
+		return &link.Restart{Reasons: []string{"the change needs a moment when none of the changed functions run, and " + err.Error()}}
+	}
+	return err
+}
+
+// settle finds out which old code no thread is in any more. Later saves need not
+// look for it then, which they can't do while a debugger is attached.
+func (s *Session) settle() {
+	if s.pauser == nil {
+		return
+	}
+	var busy []link.Span
+	for old := s.prog.Old(); len(old) > 0; {
+		_, err := s.pauser.Do(func(uint64) bool { return false }, func() error { return s.pauser.Outside(codes(old), time.Time{}) })
+		var u *pause.InUse
+		if err == nil {
+			s.prog.Left(busy)
+			return
+		} else if !errors.As(err, &u) {
+			return
+		}
+		i := slices.IndexFunc(old, func(o link.Span) bool { return o.From == u.From && o.To == u.To })
+		if i < 0 {
+			return
+		}
+		busy, old = append(busy, old[i]), slices.Delete(old, i, i+1)
+	}
+}

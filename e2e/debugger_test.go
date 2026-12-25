@@ -170,7 +170,7 @@ func (d *debugger) want(said string, texts ...string) {
 func (d *debugger) print(what string) int {
 	d.t.Helper()
 	said := d.do("print " + what)
-	m := regexp.MustCompile(`(?m)(?:^\$\d+ = |^\(int\) (?:\$\d+ = )?)(-?\d+)$`).FindStringSubmatch(said)
+	m := regexp.MustCompile(`(?m)(?:^\$\d+ = |^\((?:const )?int\) (?:\$\d+ = )?)(-?\d+)$`).FindStringSubmatch(said)
 	if m == nil {
 		d.t.Fatalf("%s: %s", what, said)
 	}

@@ -98,6 +98,11 @@ func TestExceptions(t *testing.T) {
 	a.want(a.next(), "guarded", "2/-501")
 	a.patched(a.edit("other.cpp", "} catch (const std::exception &e) {", "} catch (const std::logic_error &e) {\n\t\treturn -77;\n\t} catch (const std::exception &e) {"), "guarded(int)")
 	a.want(a.next(), "guarded", "2/-77")
+
+	a.patched(a.edit("other.cpp", "const std::logic_error &e", "const std::range_error &e"), "guarded(int)")
+	if now := a.next(); now["guarded"] == "2/-77" {
+		t.Errorf("the old type is still caught: %v", now)
+	}
 }
 
 func TestNewThings(t *testing.T) {

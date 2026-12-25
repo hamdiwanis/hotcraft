@@ -1,6 +1,10 @@
 package entry
 
-import "bytes"
+import (
+	"bytes"
+
+	"github.com/hamdiwanis/hotcraft/internal/x86"
+)
 
 // Push returns where "push rbp; mov rbp, rsp" is at the start of an x86-64 function, or -1.
 func Push(code []byte) int {
@@ -14,20 +18,29 @@ func Push(code []byte) int {
 	return -1
 }
 
+// Place returns where a jump over the start of an x86-64 function goes: behind
+// "push rbp", or at the very start if it begins in another way.
+func Place(code []byte) int {
+	if at := Push(code); at >= 0 && !Into(code, at+1, at+1+x86Jump) {
+		return at + 1
+	}
+	return 0
+}
+
 // Into reports whether an x86-64 function has a branch to the bytes in [from, to).
 func Into(code []byte, from, to int) bool {
 	for i := 0; i < len(code); {
-		in, ok := decode(code[i:])
+		in, ok := x86.Decode(code[i:])
 		if !ok {
-			i++
+			i++ // the next instructions come into step again
 			continue
 		}
-		if in.rel != 0 {
-			if t := int64(in.target(code[i:], uint64(i))); t >= int64(from) && t < int64(to) {
+		i += in.Len
+		if in.Kind == x86.Jump || in.Kind == x86.JumpIf || in.Kind == x86.Call {
+			if t := i + int(in.Rel); t >= from && t < to {
 				return true
 			}
 		}
-		i += in.n
 	}
 	return false
 }
@@ -41,8 +54,8 @@ func Heal(code, old []byte) {
 		if code[i] == Breakpoint {
 			code[i] = old[i]
 		}
-		if in, ok := decode(code[i:]); ok {
-			i += in.n
+		if in, ok := x86.Decode(code[i:]); ok {
+			i += in.Len
 		} else {
 			i++
 		}

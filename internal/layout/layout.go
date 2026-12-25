@@ -192,7 +192,7 @@ func walk(d *data, r *dwarf.Reader, scope string, out Types, calls *operators) e
 						break
 					}
 					calls.member(e.Offset, c)
-					if n, _ := c.Val(dwarf.AttrName).(string); n == "operator()" && c.Val(dwarf.AttrLowpc) != nil && c.Val(dwarf.AttrLinkageName) == nil {
+					if n, _ := c.Val(dwarf.AttrName).(string); n == "operator()" && (c.Val(dwarf.AttrLowpc) != nil || c.Val(dwarf.AttrInline) != nil) && c.Val(dwarf.AttrLinkageName) == nil {
 						fn := strings.TrimSuffix(scope, "::")
 						calls.count[fn]++
 						calls.describe(d, e, calls.unnamed, fmt.Sprintf("in %s, number %d", fn, calls.count[fn]))

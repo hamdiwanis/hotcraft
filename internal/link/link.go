@@ -26,6 +26,11 @@ type Known struct {
 	TLS  bool   // an ELF thread-local
 
 	Picks bool // an ifunc: the code there picks the function to use
+
+	Shared []string // functions with the same address
+
+	jumps bool   // the function has been redirected
+	spans []Span // where its latest code is then
 }
 
 // Program is what is known about the running program.
@@ -36,7 +41,14 @@ type Program struct {
 	Lookup  func(name string) (uint64, error)
 	Partial map[string]bool // source files of which the program may use functions that aren't found in it
 
-	Unsure map[string]*Unsure // source files that may not be what the program has
+	Unsure    map[string]*Unsure          // source files that may not be what the program has
+	Optimised map[string]bool             // source files that were compiled with optimisation
+	Foreign   map[string]string           // and those that weren't compiled as expected, with a function that shows it
+	Read      func(addr, n uint64) []byte // the program's own code
+	names     map[string]bool             // of all functions in Objects
+	taken     map[string]map[string]bool  // by source file: functions that the program may have pointers to
+	old       []retired                   // code that may still run
+	written   []written                   // code of patches
 
 	ExecStack bool // the program may run code on its stack
 
@@ -47,6 +59,11 @@ type Program struct {
 	Code, CodeEnd   uint64 // free part of the code pool
 	DataAt, DataEnd uint64 // free part of the data pool
 	JumpSize        uint64 // of the jump written over an old function
+}
+
+type written struct {
+	at   uint64
+	code []byte
 }
 
 // Unsure is a source file whose code can't be matched with the program's.
@@ -91,6 +108,8 @@ type Patch struct {
 	Redirects          []Redirect
 	Added              []string // new functions
 	Kept               []string // variables whose new initial value was not applied
+	Avoid              []Span   // old code that no thread may be in, or return to, meanwhile
+	Frames             []Frame
 	Loaded             []*Loaded
 
 	spend  func()
@@ -104,6 +123,9 @@ func (p *Patch) Spend() {
 		p.spend()
 	}
 }
+
+// Frame says which unwind record describes a piece of code.
+type Frame struct{ From, To, Record uint64 }
 
 // Commit records that the patch is live.
 func (p *Patch) Commit() {
@@ -191,7 +213,16 @@ func (p *Program) Baseline(source string, f *obj.File) {
 		p.absent = map[string]map[string]bool{}
 	}
 	p.absent[source] = map[string]bool{}
+	if p.names == nil {
+		p.names = map[string]bool{}
+	}
+	p.point(source, f.Pointed())
 	for _, a := range f.Atoms {
+		if a.Kind == obj.Text {
+			for _, n := range a.Names {
+				p.names[n.Name] = true
+			}
+		}
 		for _, n := range a.Names {
 			t := p.table(source, n.Global)
 			if n.Raw != "" {
@@ -229,17 +260,18 @@ func (p *Program) Clone() *Program {
 	for s, t := range p.Locals {
 		q.Locals[s] = table(t)
 	}
+	q.Optimised, q.names, q.old = maps.Clone(p.Optimised), maps.Clone(p.names), slices.Clone(p.old)
+	q.written = slices.Clone(p.written)
+	q.taken = make(map[string]map[string]bool, len(p.taken))
+	for s, t := range p.taken {
+		q.taken[s] = maps.Clone(t)
+	}
 	return &q
 }
 
 // Link prepares one save. It returns a nil patch if nothing changed.
 func (p *Program) Link(changes []Change) (*Patch, error) {
-	l := &linker{Program: p, objects: map[string]*obj.File{}, patch: &Patch{},
-		placed: map[*obj.Atom]*place{}, slots: map[uint64]uint64{}, stubs: map[uint64]uint64{}, externs: map[string]uint64{},
-		moved: map[*Known]string{}, leave: map[uint64][][2]uint64{}}
-	for s, f := range p.Objects {
-		l.objects[s] = f
-	}
+	l := p.linker()
 	changes = slices.DeleteFunc(slices.Clone(changes), func(c Change) bool {
 		u := p.Unsure[c.Source]
 		if u == nil {
@@ -253,17 +285,16 @@ func (p *Program) Link(changes []Change) (*Patch, error) {
 	for _, c := range changes {
 		l.objects[c.Source] = c.New
 	}
-	type changed struct {
-		k   *Known
-		pl  *place
-		old []byte
-	}
-	var funcs []changed
+	var funcs []swap
 	seen := map[*Known]bool{}
 	carry := l.move(changes)
 	for _, c := range changes {
 		if old := p.Objects[c.Source]; old != nil {
-			l.checkLambdas(old, c.New)
+			if l.Optimised[c.Source] {
+				l.renumbered(old, c.New)
+			} else {
+				l.checkLambdas(old, c.New)
+			}
 			l.checkOdd(c.Source, old, c.New)
 			if c.New.ExecStack && !old.ExecStack && !p.ExecStack {
 				l.reason("the address of a nested function is used, and the program can't run code on its stack")
@@ -276,7 +307,7 @@ func (p *Program) Link(changes []Change) (*Patch, error) {
 			if a.Name() == "" {
 				continue
 			}
-			if a.Kind == obj.Text && obj.IsStartup(a.Name()) {
+			if a.Kind == obj.Text && (obj.IsStartup(a.Name()) || obj.IsPart(a.Name())) {
 				continue
 			}
 			fp := c.New.Fingerprint(a)
@@ -295,12 +326,12 @@ func (p *Program) Link(changes []Change) (*Patch, error) {
 			}
 			switch {
 			case a.Kind == obj.Text:
-				if !l.replaceable(k, c.New, a) {
+				if !l.replaceable(c.Source, k, c.New, a) {
 					continue
 				}
 				l.checkOnce(c.Source, c.New, a)
 				seen[k] = true
-				funcs = append(funcs, changed{k, l.load(c.New, c.Source, a), l.old(c.Source, a.Name())})
+				funcs = append(funcs, swap{k, l.load(c.New, c.Source, a), c.Source})
 				l.patch.commit = append(l.patch.commit, func() { k.FP = fp })
 			case obj.IsVTable(a.Name()):
 				l.reason("the virtual functions of a class changed: %s", a.Name())
@@ -322,11 +353,11 @@ func (p *Program) Link(changes []Change) (*Patch, error) {
 		if seen[k] {
 			continue
 		}
-		if !l.replaceable(k, u.file, u.atom) {
+		if !l.replaceable(u.source, k, u.file, u.atom) {
 			continue
 		}
 		seen[k] = true
-		funcs = append(funcs, changed{k, l.load(u.file, u.source, u.atom), l.old(u.source, u.atom.Name())})
+		funcs = append(funcs, swap{k, l.load(u.file, u.source, u.atom), u.source})
 		fp := u.file.Fingerprint(u.atom)
 		l.patch.commit = append(l.patch.commit, func() { k.FP = fp })
 	}
@@ -342,6 +373,23 @@ func (p *Program) Link(changes []Change) (*Patch, error) {
 		return l.patch, nil
 	}
 
+	l.check(changes, funcs)
+	return l.finish(changes, funcs)
+}
+
+func (p *Program) linker() *linker {
+	l := &linker{Program: p, objects: map[string]*obj.File{}, patch: &Patch{},
+		placed: map[*obj.Atom]*place{}, slots: map[uint64]uint64{}, stubs: map[uint64]uint64{}, externs: map[string]uint64{},
+		moved: map[*Known]string{}, leave: map[uint64][][2]uint64{}}
+	for s, f := range p.Objects {
+		l.objects[s] = f
+	}
+	return l
+}
+
+// finish makes a patch that replaces functions, unless there is a reason not to.
+func (l *linker) finish(changes []Change, funcs []swap) (*Patch, error) {
+	p := l.Program
 	// Load what the changed functions need and the program doesn't have.
 	for i := 0; i < len(l.order); i++ {
 		pl := l.order[i]
@@ -376,11 +424,12 @@ func (p *Program) Link(changes []Change) (*Patch, error) {
 	for _, pl := range l.order {
 		a := pl.atom
 		buf, base := &l.patch.Data, l.patch.DataAddr
-		al := a.Align
 		if a.Kind == obj.Text {
-			buf, base, al = &l.patch.Code, l.patch.CodeAddr, max(al, 16)
+			buf, base = &l.patch.Code, l.patch.CodeAddr
+			l.patch.Code = padCode(l.patch.Code, max(a.Align, 16))
+		} else {
+			l.patch.Data = pad(l.patch.Data, a.Align)
 		}
-		*buf = pad(*buf, al)
 		pl.addr = base + uint64(len(*buf))
 		b := make([]byte, a.Size)
 		copy(b, a.Data)
@@ -396,9 +445,22 @@ func (p *Program) Link(changes []Change) (*Patch, error) {
 	if err := l.unwind(); err != nil {
 		return nil, err
 	}
+	done := map[uint64]bool{}
 	for _, c := range funcs {
-		l.patch.Redirects = append(l.patch.Redirects, Redirect{At: c.k.Addr, To: l.guard(c.k, c.pl.addr), Size: c.k.Size, Body: c.pl.addr, ToSize: c.pl.atom.Size, Name: c.pl.atom.Name(), Old: c.old})
+		name := c.pl.atom.Name()
+		if !done[c.k.Addr] {
+			done[c.k.Addr] = true
+			l.patch.Redirects = append(l.patch.Redirects, Redirect{At: c.k.Addr, To: l.guard(c.k, c.pl.addr), Size: c.k.Size, Body: c.pl.addr, ToSize: c.pl.atom.Size, Name: name, Old: l.compiled(c.source, name)})
+		}
+		spans := []Span{{From: c.pl.addr, To: c.pl.addr + c.pl.atom.Size, Name: name}}
+		for _, r := range c.pl.atom.Relocs {
+			if t := r.Sym.Atom; t != nil && obj.IsPart(t.Name()) && l.placed[t] != nil {
+				spans = append(spans, Span{From: l.placed[t].addr, To: l.placed[t].addr + t.Size, Name: name})
+			}
+		}
+		l.patch.commit = append(l.patch.commit, func() { c.k.jumps, c.k.spans = true, spans })
 	}
+	l.patch.Code = padCode(l.patch.Code, 16)
 	if l.patch.CodeAddr+uint64(len(l.patch.Code)) > p.CodeEnd || l.patch.DataAddr+uint64(len(l.patch.Data)) > p.DataEnd {
 		return nil, &Restart{Reasons: []string{"the memory for patched code is full"}}
 	}
@@ -406,6 +468,7 @@ func (p *Program) Link(changes []Change) (*Patch, error) {
 	for _, pl := range l.order {
 		l.publish(pl)
 	}
+	l.patch.commit = append(l.patch.commit, func() { p.written = append(p.written, written{l.patch.CodeAddr, l.patch.Code}) })
 	end, dend := l.patch.CodeAddr+uint64(len(l.patch.Code)), l.patch.DataAddr+uint64(len(l.patch.Data))
 	l.patch.spend = func() { p.Code, p.DataAt = end, dend }
 	l.record(changes)
@@ -465,7 +528,7 @@ func (l *linker) record(changes []Change) {
 // that later patches use the same copy.
 func (l *linker) publish(pl *place) {
 	a, fp := pl.atom, pl.file.Fingerprint(pl.atom)
-	if a.Name() == "" {
+	if a.Name() == "" || obj.IsPart(a.Name()) {
 		return
 	}
 	k := l.find(pl.source, a)
@@ -524,7 +587,7 @@ func (l *linker) oldFP(source, name string) string {
 	return ""
 }
 
-func (l *linker) old(source, name string) []byte {
+func (l *linker) compiled(source, name string) []byte {
 	if f := l.Objects[source]; f != nil {
 		if s := f.Defs[name]; s != nil {
 			return s.Atom.Data
@@ -554,6 +617,10 @@ func (l *linker) load(f *obj.File, source string, a *obj.Atom) *place {
 }
 
 func (l *linker) visit(pl *place, r obj.Reloc, unwind bool) {
+	if r.Kind == obj.Unknown {
+		l.reason("%s uses something that hotcraft can't link (relocation type %d)", pl.atom.Name(), r.Add)
+		return
+	}
 	for _, s := range []*obj.Sym{r.Sym, r.Sub} {
 		if s == nil {
 			continue
@@ -584,10 +651,11 @@ func (l *linker) resolve(pl *place, s *obj.Sym, r obj.Reloc, unwind bool) (uint6
 	k := l.find(pl.source, t)
 	switch {
 	case labels(t, pl.atom):
+	case obj.IsPart(t.Name()):
 	case t.Kind == obj.Text:
 		off := int64(s.Off) + r.Add
 		if r.Kind == obj.PCRel32 || r.Kind == obj.Call32 {
-			off += 4 // x86: relative to the end of the instruction
+			off += 4 + int64(r.Tail) // x86: relative to the end of the instruction
 		}
 		// A place inside a function, or its unwind information, means this
 		// very copy. The function itself means whichever copy is current:
@@ -690,7 +758,17 @@ func (l *linker) apply(pl *place, r obj.Reloc, base uint64, unwind bool) error {
 		le.PutUint64(l.bytes(at), v-at)
 		return nil
 	case obj.PCRel32, obj.Offset32:
-		return l.put32(at, int64(v-at))
+		if err := l.put32(at, int64(v-at)); err != nil {
+			return fmt.Errorf("%s is out of reach", r.Sym.Name)
+		}
+		return nil
+	case obj.Abs32:
+		if v != uint64(uint32(v)) {
+			return fmt.Errorf("%s is out of reach", r.Sym.Name)
+		}
+		return l.put32(at, int64(int32(v)))
+	case obj.Abs32S, obj.TPOff32:
+		return l.put32(at, int64(v))
 	case obj.Call32:
 		if d := int64(v - at); d != int64(int32(d)) {
 			v = l.stub(s) + uint64(r.Add)
@@ -770,7 +848,7 @@ func (l *linker) stub(v uint64) uint64 {
 	if a, ok := l.stubs[v]; ok {
 		return a
 	}
-	l.patch.Code = pad(l.patch.Code, 16)
+	l.patch.Code = padCode(l.patch.Code, 16)
 	a := l.patch.CodeAddr + uint64(len(l.patch.Code))
 	if l.JumpSize == 4 { // arm64: ldr x16, [pc, #8]; br x16; address
 		l.patch.Code = append(l.patch.Code, 0x50, 0, 0, 0x58, 0, 2, 0x1f, 0xd6)
@@ -807,6 +885,7 @@ func (l *linker) unwind() error {
 				cies[f.CIE] = cie
 			}
 			at := add(pl, f.FDE)
+			l.patch.Frames = append(l.patch.Frames, Frame{pl.addr, pl.addr + pl.atom.Size, at})
 			le.PutUint32(l.bytes(at+4), uint32(at+4-cie))
 		}
 	}
@@ -828,9 +907,14 @@ func (l *linker) unwind() error {
 
 func align(v, a uint64) uint64 { return (v + a - 1) &^ (a - 1) }
 
-func pad(b []byte, a uint64) []byte {
+func pad(b []byte, a uint64) []byte { return fill(b, a, 0) }
+
+// padCode fills up with x86-64's int3. A jump can go over that.
+func padCode(b []byte, a uint64) []byte { return fill(b, a, 0xcc) }
+
+func fill(b []byte, a uint64, with byte) []byte {
 	for uint64(len(b))&(a-1) != 0 {
-		b = append(b, 0)
+		b = append(b, with)
 	}
 	return b
 }

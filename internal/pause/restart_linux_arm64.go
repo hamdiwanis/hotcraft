@@ -142,6 +142,16 @@ func where(r *syscall.PtraceRegs) (pc, sp, fp, link uint64) {
 // unsigned removes the signature that newer CPUs add to a return address.
 func unsigned(v uint64) uint64 { return v & (1<<48 - 1) }
 
+// DWARF's numbers of registers. The program counter has none.
+const frameReg, stackReg, pcReg = 29, 31, 255
+
+func registers(r *syscall.PtraceRegs) frame {
+	f := frame{pc: r.Pc, inner: true}
+	copy(f.reg[:], r.Regs[:])
+	f.reg[stackReg] = r.Sp
+	return f
+}
+
 // isCall reports whether the 8 bytes before an address end in a call.
 func isCall(b []byte) bool {
 	in := binary.LittleEndian.Uint32(b[4:])

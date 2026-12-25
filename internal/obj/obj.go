@@ -5,6 +5,7 @@ package obj
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"io/fs"
 	"os"
@@ -70,6 +71,10 @@ const (
 	Offset32               // S + A - P in arm64 data, where no instruction shifts P
 	TPPage21               // ADRP of S's offset from the thread pointer
 	TPPageOff12            // LDR offset of S's offset from the thread pointer
+	Abs32                  // S + A, below 4 GiB
+	Abs32S                 // S + A, sign-extended
+	TPOff32                // S's offset from the thread pointer + A
+	Unknown                // can't be linked; Add is the file's own number for it
 )
 
 type Reloc struct {
@@ -78,6 +83,7 @@ type Reloc struct {
 	Sym  *Sym
 	Sub  *Sym
 	Add  int64
+	Tail uint8 // x86-64: bytes of the instruction after a PC-relative place
 }
 
 // A Frame is the unwind information of one function: a DWARF FDE, and the
@@ -106,9 +112,28 @@ type File struct {
 
 	ExecStack bool // it puts code on the stack
 
+	// Vars and Funcs are what the debug information says about an optimised
+	// file: where each variable is, by its name in the source, which functions
+	// the source has, and which of them have no result.
+	Vars  map[string]string
+	Funcs map[string]bool
+	Void  map[string]bool
+
+	arm64  bool
 	starts map[*Atom][]int64 // where constants begin in shared sections
 	parts  map[*Atom][]*Sym
 	fps    map[*Atom]string
+	places places
+	memory map[string]*Sym // of variables, by their name in Vars
+}
+
+// rank puts the names that other files use first: gcc gives some functions a
+// local one too (f.localalias).
+func rank(n *Sym) int {
+	if n.Global {
+		return 0
+	}
+	return 1
 }
 
 // Name returns the atom's name: that of its first symbol, or "".
@@ -119,7 +144,12 @@ func (a *Atom) Name() string {
 	return a.Names[0].Name
 }
 
-func Open(path string) (*File, error) {
+func Open(path string) (*File, error) { return open(path, false) }
+
+// OpenOptimised is Open for a file that was compiled with optimisation.
+func OpenOptimised(path string) (*File, error) { return open(path, true) }
+
+func open(path string, optimised bool) (*File, error) {
 	was, err := os.Stat(path)
 	if err != nil {
 		return nil, err
@@ -131,7 +161,7 @@ func Open(path string) (*File, error) {
 	f := &File{Path: path, Defs: map[string]*Sym{}, Frames: map[*Atom][]*Frame{}}
 	switch {
 	case bytes.HasPrefix(b, []byte("\x7fELF")):
-		err = f.readELF(b)
+		err = f.readELF(b, optimised)
 	case bytes.HasPrefix(b, []byte("\xcf\xfa\xed\xfe")):
 		err = f.readMachO(b)
 	default:
@@ -142,8 +172,15 @@ func Open(path string) (*File, error) {
 	}
 	for i, a := range f.Atoms {
 		a.Index = i
+		slices.SortStableFunc(a.Names, func(a, b *Sym) int { return cmp.Compare(rank(a), rank(b)) })
 	}
-	f.nameStatics()
+	if optimised {
+		if err := f.readVars(b); err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+	} else {
+		f.nameStatics()
+	}
 	read := f.Debug
 	f.Debug = func() ([]DebugSection, error) {
 		now, err := os.Stat(f.Path)
@@ -193,11 +230,34 @@ func (f *File) nameStatics() {
 			if seen[name]++; seen[name] > 1 { // two of the same name, in different blocks
 				name += fmt.Sprint("#", seen[name])
 			}
-			delete(f.Defs, n.Name)
-			n.Raw, n.Name = n.Name, name
-			f.Defs[name] = n
+			f.rename(n, name)
 		}
 	}
+}
+
+func (f *File) rename(n *Sym, name string) {
+	delete(f.Defs, n.Name)
+	n.Raw, n.Name = n.Name, name
+	f.Defs[name] = n
+}
+
+// IsPart reports whether a function is a piece of another one that the
+// compiler moved away because it rarely runs. Only that function enters it,
+// at any place.
+func IsPart(name string) bool { return part.MatchString(name) }
+
+var part = regexp.MustCompile(`\.cold(\.\d+)?$`)
+
+// Coroutine returns the coroutine that a function goes on with after it was
+// suspended, or "". With clang, an optimised object doesn't say what such a
+// coroutine keeps (hidden).
+func Coroutine(name string) (of string, hidden bool) {
+	for _, suffix := range []string{".resume", ".destroy", ".cleanup", ".actor"} {
+		if of, ok := strings.CutSuffix(name, suffix); ok {
+			return of, suffix != ".actor"
+		}
+	}
+	return "", false
 }
 
 // Lambda splits the symbol of a lambda's body into the function it is in and

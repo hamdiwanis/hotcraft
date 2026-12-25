@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -271,6 +272,9 @@ func (s *Session) precompile(u *unit) (done bool, err error) {
 			continue
 		}
 		pairs, why := obj.Same(normal.file, c.file)
+		if why == "" && u.Optimised() != "" && (len(pairs) > 0 || !maps.Equal(normal.file.Vars, c.file.Vars)) {
+			why = "the optimised code differs"
+		}
 		if why == "" {
 			if d := append(layout.Changed(normal.types, c.types), layout.Changed(c.types, normal.types)...); len(d) > 0 {
 				why = "the layout of " + d[0] + " differs"
@@ -319,19 +323,26 @@ func (s *Session) keep(u *unit, f *fast) {
 }
 
 func (q *faster) isClang(u *unit) (bool, error) {
-	c := u.Compiler()
-	k := strings.Join(c, " ")
+	k := strings.Join(u.Compiler(), " ")
 	if is, ok := q.clang[k]; ok {
 		return is, nil
 	}
-	cmd := exec.CommandContext(q.ctx, c[0], append(slices.Clone(c[1:]), "--version")...)
+	is, err := isClang(q.ctx, u)
+	if err == nil {
+		q.clang[k] = is
+	}
+	return is, err
+}
+
+func isClang(ctx context.Context, u *unit) (bool, error) {
+	c := u.Compiler()
+	cmd := exec.CommandContext(ctx, c[0], append(slices.Clone(c[1:]), "--version")...)
 	cmd.Dir = u.Dir
 	b, err := cmd.Output()
 	if err != nil {
-		return false, fmt.Errorf("%s --version: %w", k, err)
+		return false, fmt.Errorf("%s --version: %w", strings.Join(c, " "), err)
 	}
-	q.clang[k] = strings.Contains(string(b), "clang")
-	return q.clang[k], nil
+	return strings.Contains(string(b), "clang"), nil
 }
 
 // exec runs a compiler. With a ctx other than the background one, it runs at a

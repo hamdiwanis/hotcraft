@@ -42,9 +42,40 @@ func (f *File) Fingerprint(a *Atom) string {
 			f.target(h, a, Reloc{Kind: r.Kind}, r.Sub)
 		}
 	}
+	if a.Kind == Text {
+		for _, fr := range f.Frames[a] {
+			f.handlers(h, fr)
+		}
+	}
 	s := hex.EncodeToString(h.Sum(nil)[:16])
 	f.fps[a] = s
 	return s
+}
+
+// handlers adds which exceptions a function catches. Its code only has numbers
+// for their types.
+func (f *File) handlers(w io.Writer, fr *Frame) {
+	for _, r := range fr.FDE.Relocs {
+		t := r.Sym.Atom
+		if r.Off == 8 || t == nil { // where the function is
+			continue
+		}
+		fmt.Fprintf(w, "\nhandlers %d ", int64(r.Sym.Off)+r.Add)
+		w.Write(t.Data)
+		for _, r := range t.Relocs {
+			s := r.Sym
+			if s.Atom != nil && s.Atom.Name() == "" { // a pointer to the type, one of many in a section
+				for _, p := range s.Atom.Relocs {
+					if int64(p.Off) == int64(s.Off)+r.Add {
+						s, r.Add = p.Sym, p.Add
+						break
+					}
+				}
+			}
+			fmt.Fprintf(w, "\n%d ", r.Off)
+			f.target(w, t, r, s)
+		}
+	}
 }
 
 func (f *File) target(w io.Writer, from *Atom, r Reloc, s *Sym) {
@@ -58,6 +89,8 @@ func (f *File) target(w io.Writer, from *Atom, r Reloc, s *Sym) {
 	switch {
 	case t == from:
 		fmt.Fprintf(w, "self %d", off)
+	case IsPart(name):
+		fmt.Fprintf(w, "part %d %s", off, f.Fingerprint(t))
 	case IsStartup(name):
 		// Their names are numbered, and any new string shifts the numbers.
 		fmt.Fprintf(w, "startup %d %s", off, f.Fingerprint(t))
@@ -117,11 +150,11 @@ func (f *File) piece(a *Atom, off int64) []byte {
 }
 
 // constant returns where in its section a reference points. An x86 addend is
-// relative to the end of the instruction, 4 bytes on.
+// relative to the end of the instruction, at least 4 bytes on.
 func constant(r Reloc, s *Sym) int64 {
 	at := int64(s.Off) + r.Add
 	if r.Kind == PCRel32 {
-		at += 4
+		at += 4 + int64(r.Tail)
 	}
 	return at
 }

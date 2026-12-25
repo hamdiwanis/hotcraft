@@ -247,7 +247,7 @@ func (s *Session) oldCode(p *link.Patch, c carry) (*oldCode, error) {
 		} else if r.Size == 0 {
 			return nil, &link.Restart{Reasons: []string{"a layout changed, and the program doesn't say where " + r.Name + " ends"}}
 		} else {
-			add(r.Name, span{r.At, r.At + r.Size})
+			add(r.Name, span{r.At + 1, r.At + r.Size}) // the jump will be at its start
 		}
 	}
 	for _, u := range s.units {
@@ -264,14 +264,16 @@ func (s *Session) oldCode(p *link.Patch, c carry) (*oldCode, error) {
 		}
 	}
 	slices.SortFunc(a.Frames, func(x, y [2]uint64) int { return int(int64(x[0] - y[0])) })
-	_, err := s.redirectWithout(nil, a)
+	_, err := without(a, func(old *agent.Avoid) (time.Duration, error) {
+		return s.Conn.Redirect(agent.Code{}, s.prog.JumpSize, s.pauser, &s.fallback, old)
+	})
 	return a, err
 }
 
-// redirectWithout is Redirect for a moment when no thread uses old code.
-func (s *Session) redirectWithout(pairs [][2]uint64, old *oldCode) (time.Duration, error) {
+// without calls redirect until no thread uses old code.
+func without(old *oldCode, redirect func(*agent.Avoid) (time.Duration, error)) (time.Duration, error) {
 	for end := time.Now().Add(stillTime); ; time.Sleep(2 * time.Millisecond) {
-		d, err := s.jump(pairs, &old.Avoid)
+		d, err := redirect(&old.Avoid)
 		var b *agent.Busy
 		if errors.Is(err, agent.ErrStacks) {
 			return 0, &link.Restart{Reasons: []string{"a layout changed, and " + err.Error()}}

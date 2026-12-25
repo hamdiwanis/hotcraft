@@ -187,9 +187,6 @@ func (h *runner) report(r *session.Result, err error, changed map[string]bool, w
 	default:
 		h.tell(e, "·", "no function changed")
 	}
-	if text := unsure(r); text != "" {
-		say("!", "%s", text)
-	}
 	for _, n := range notes {
 		say("·", "%s", n)
 	}
@@ -203,14 +200,6 @@ func (h *runner) report(r *session.Result, err error, changed map[string]bool, w
 		}
 		say("·", "waited %v for the save, compile %v%s, link %v, load %v, program stopped for %v", waited.Round(time.Millisecond), r.Compile.Round(time.Millisecond), how, r.Link.Round(10*time.Microsecond), r.Load.Round(10*time.Microsecond), r.Stopped.Round(time.Microsecond))
 	}
-}
-
-// unsure says why a patch may have no effect, if it may.
-func unsure(r *session.Result) string {
-	if r.Unfit == nil || len(r.Unfit.Optimised) == 0 {
-		return ""
-	}
-	return built(r.Unfit, false) + ", so the program may still use old code"
 }
 
 // list names functions. Without -v it leaves out their parameters, and all

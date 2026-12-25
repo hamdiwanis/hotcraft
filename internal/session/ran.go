@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"slices"
 
+	"github.com/hamdiwanis/hotcraft/internal/agent"
 	"github.com/hamdiwanis/hotcraft/internal/entry"
 	"github.com/hamdiwanis/hotcraft/internal/obj"
 )
@@ -90,7 +91,7 @@ func (s *Session) Watch() (int, error) {
 		for _, f := range part {
 			pairs = append(pairs, [2]uint64{f.addr, f.at})
 		}
-		if _, err := s.Conn.Redirect(pairs, nil, s.prog.JumpSize, s.pauser, &s.fallback, nil); err != nil {
+		if _, err := s.Conn.Redirect(agent.Code{Jumps: pairs}, s.prog.JumpSize, s.pauser, &s.fallback, nil); err != nil {
 			err = errors.Join(err, s.unwatch())
 			c.now = nil
 			return 0, err

@@ -71,6 +71,14 @@ func where(r *syscall.PtraceRegs) (pc, sp, fp, link uint64) { return r.Rip, r.Rs
 
 func unsigned(v uint64) uint64 { return v }
 
+// DWARF's numbers of registers.
+const frameReg, stackReg, pcReg = 6, 7, 16
+
+func registers(r *syscall.PtraceRegs) frame {
+	return frame{pc: r.Rip, inner: true, reg: [33]uint64{r.Rax, r.Rdx, r.Rcx, r.Rbx, r.Rsi, r.Rdi, r.Rbp, r.Rsp,
+		r.R8, r.R9, r.R10, r.R11, r.R12, r.R13, r.R14, r.R15, r.Rip}}
+}
+
 // isCall reports whether the 8 bytes before an address end in a call.
 func isCall(b []byte) bool {
 	if b[3] == 0xe8 {

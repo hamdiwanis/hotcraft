@@ -58,6 +58,7 @@ func (f *File) readMachO(b []byte) error {
 	if m.Cpu != macho.CpuArm64 {
 		return fmt.Errorf("unsupported CPU %v", m.Cpu)
 	}
+	f.arm64 = true
 	if m.Symtab == nil {
 		return fmt.Errorf("no symbol table")
 	}
@@ -163,6 +164,17 @@ func (f *File) readMachO(b []byte) error {
 		}
 	}
 
+	f.places.find = func(addr uint64) (*Atom, uint64) {
+		for _, s := range secs {
+			if s != nil && addr >= s.Addr && addr < s.Addr+s.Size {
+				return s.at(addr)
+			}
+		}
+		return nil, addr
+	}
+	if s := m.Section("__debug_addr"); s != nil {
+		f.places.table, _ = s.Data()
+	}
 	f.Debug = func() ([]DebugSection, error) {
 		m, err := macho.Open(f.Path)
 		if err != nil {

@@ -11,6 +11,7 @@ import (
 	"github.com/hamdiwanis/hotcraft/internal/agent"
 	"github.com/hamdiwanis/hotcraft/internal/entry"
 	"github.com/hamdiwanis/hotcraft/internal/link"
+	"github.com/hamdiwanis/hotcraft/internal/pause"
 )
 
 // gate is where the jump of a function is, and what it leads to.
@@ -64,12 +65,12 @@ func (s *Session) gate(rs []link.Redirect) error {
 			}
 		} else {
 			entry.Heal(code, r.Old)
-			push := entry.Push(code)
+			place := entry.Place(code)
 			switch {
-			case push >= 0 && s.gates.near(r.At) && !entry.Into(code, push+2, push+6):
-				h.at += uint64(push) + 1
+			case place > 0 && s.gates.near(r.At):
+				h.at += uint64(place)
 				h.pop = 1
-				if h.to, err = s.slots(h.at+5, code[push+4]); err != nil {
+				if h.to, err = s.slots(h.at+5, code[place+3]); err != nil {
 					return err
 				}
 			case entry.Into(code, 1, 5):
@@ -153,18 +154,18 @@ func (s *Session) steps(p *link.Patch, to uint64) []uint64 {
 	return nil
 }
 
-func (s *Session) jump(pairs [][2]uint64, avoid *agent.Avoid) (time.Duration, error) {
+func (s *Session) jump(pairs [][2]uint64, old *agent.Avoid, empty ...pause.Code) (time.Duration, error) {
 	for n := 1; ; n++ {
 		debugged := s.Debugged()
 		s.quiet(debugged)
-		to, was, err := s.jumps(pairs, debugged)
+		c, err := s.jumps(pairs, debugged)
 		if err != nil {
 			return 0, err
 		}
 		if s.pauser != nil {
 			s.fallback = ""
 		}
-		d, err := s.Conn.Redirect(to, was, s.prog.JumpSize, s.pauser, &s.fallback, avoid)
+		d, err := s.Conn.Redirect(c, s.prog.JumpSize, s.pauser, &s.fallback, old, empty...)
 		if err == nil {
 			for _, p := range pairs {
 				if h := s.gates.at[p[0]]; h != nil {
@@ -175,6 +176,9 @@ func (s *Session) jump(pairs [][2]uint64, avoid *agent.Avoid) (time.Duration, er
 				s.fallback = "a debugger is attached"
 			}
 			return d, nil
+		}
+		if errors.Is(err, agent.ErrBlind) && (debugged || s.Debugged()) {
+			return 0, &Debugger{"the change needs a moment when none of the changed functions run, and hcc can't see which ones do while a debugger is attached; detach it and save again"}
 		}
 		// The program may have been stopped meanwhile, or some of its threads.
 		if !errors.Is(err, agent.ErrRefused) || !debugged && !s.Debugged() {
@@ -188,36 +192,37 @@ func (s *Session) jump(pairs [][2]uint64, avoid *agent.Avoid) (time.Duration, er
 }
 
 // jumps returns the jumps to write, and what must still be there when they are.
-func (s *Session) jumps(pairs [][2]uint64, debugged bool) (to, was [][2]uint64, err error) {
+func (s *Session) jumps(pairs [][2]uint64, debugged bool) (c agent.Code, err error) {
+	word := func(b []byte) uint64 { return binary.LittleEndian.Uint64(append(bytes.Clone(b), 0, 0, 0, 0)) }
 	for _, p := range pairs {
 		h := s.gates.at[p[0]]
 		if h == nil {
-			to = append(to, p)
+			c.Jumps = append(c.Jumps, p)
 			continue
 		}
 		slotted := h.to[0] != 0
 		if !slotted {
-			to = append(to, [2]uint64{h.at, p[1]})
-		} else if to = append(to, [2]uint64{h.to[0] + h.pop, p[1]}); h.to[1] != h.to[0] {
-			to = append(to, [2]uint64{h.to[1] + h.pop, p[1]})
+			c.Jumps = append(c.Jumps, [2]uint64{h.at, p[1]})
+		} else if c.Jumps = append(c.Jumps, [2]uint64{h.to[0] + h.pop, p[1]}); h.to[1] != h.to[0] {
+			c.Jumps = append(c.Jumps, [2]uint64{h.to[1] + h.pop, p[1]})
 		}
 		if h.set && (slotted || !debugged) {
 			continue
 		}
 		now, err := s.Conn.Read(h.at, s.prog.JumpSize)
 		if err != nil {
-			return nil, nil, err
+			return c, err
 		}
 		slot, ok := h.look(now)
 		if !ok {
-			return nil, nil, &Debugger{fmt.Sprintf("a debugger has a breakpoint at the start of %s; delete it and save again", demangle([]string{h.name})[0])}
+			return c, &Debugger{fmt.Sprintf("a debugger has a breakpoint at the start of %s; delete it and save again", demangle([]string{h.name})[0])}
 		}
 		if slotted {
-			to = append(to, [2]uint64{h.at, h.to[slot]})
+			c.Jumps = append(c.Jumps, [2]uint64{h.at, h.to[slot]})
 		}
-		was = append(was, [2]uint64{h.at, binary.LittleEndian.Uint64(append(now, 0, 0, 0, 0))})
+		c.Was = append(c.Was, [2]uint64{h.at, word(now)})
 	}
-	return to, was, nil
+	return c, nil
 }
 
 // look returns which slot the jump must lead to, if it can replace what is there now.

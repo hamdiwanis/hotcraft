@@ -1,0 +1,494 @@
+package pause
+
+import (
+	"encoding/binary"
+	"errors"
+	"io"
+	"slices"
+)
+
+// Libraries don't keep frame pointers, but the tables for C++ exceptions say
+// where each function's caller is (DWARF's call frame information).
+
+var errNoTable = errors.New("no unwind table")
+
+// frame is what is known about one call: registers by their DWARF number.
+type frame struct {
+	pc    uint64
+	reg   [33]uint64
+	inner bool // pc is where the thread is, not a return address
+}
+
+type region struct {
+	span
+	off  uint64
+	path string
+}
+
+type unwinder struct {
+	mem     io.ReaderAt // the process, with the stack as it was
+	regions []region
+	tables  map[uint64]span // by the start of a program or library: its search table
+	loaded  []Frame
+}
+
+func (u *unwinder) u64(at uint64) (uint64, error) {
+	var b [8]byte
+	_, err := u.mem.ReadAt(b[:], int64(at))
+	return binary.LittleEndian.Uint64(b[:]), err
+}
+
+// table finds the search table of the program or library that has pc.
+func (u *unwinder) table(pc uint64) (span, error) {
+	i := slices.IndexFunc(u.regions, func(r region) bool { return pc >= r.from && pc < r.to })
+	if i < 0 || u.regions[i].path == "" {
+		return span{}, errNoTable
+	}
+	start := i
+	for u.regions[start].off != 0 {
+		if start--; start < 0 {
+			return span{}, errNoTable
+		}
+	}
+	if u.regions[start].path != u.regions[i].path {
+		return span{}, errNoTable
+	}
+	base := u.regions[start].from
+	if t, ok := u.tables[base]; ok {
+		if t.from == 0 {
+			return t, errNoTable
+		}
+		return t, nil
+	}
+	u.tables[base] = span{}
+	head := make([]byte, 64)
+	if _, err := u.mem.ReadAt(head, int64(base)); err != nil || string(head[:4]) != "\x7fELF" {
+		return span{}, errNoTable
+	}
+	le := binary.LittleEndian
+	segments := make([]byte, 56*int(le.Uint16(head[56:])))
+	if _, err := u.mem.ReadAt(segments, int64(base+le.Uint64(head[32:]))); err != nil {
+		return span{}, errNoTable
+	}
+	const load, ehFrame = 1, 0x6474e550
+	var bias uint64
+	var t span
+	for s := segments; len(s) > 0; s = s[56:] {
+		kind, off, addr, size := le.Uint32(s), le.Uint64(s[8:]), le.Uint64(s[16:]), le.Uint64(s[40:])
+		if kind == load && off == 0 {
+			bias = base - addr
+		} else if kind == ehFrame {
+			t = span{addr, addr + size}
+		}
+	}
+	if t.from == 0 {
+		return span{}, errNoTable
+	}
+	t = span{t.from + bias, t.to + bias}
+	u.tables[base] = t
+	return t, nil
+}
+
+// record finds the unwind record of the function at pc.
+func (u *unwinder) record(pc uint64) (uint64, error) {
+	for _, f := range u.loaded {
+		if pc >= f.From && pc < f.To {
+			return f.Record, nil
+		}
+	}
+	t, err := u.table(pc)
+	if err != nil {
+		return 0, err
+	}
+	c := cursor{u: u, at: t.from}
+	c.byte()
+	encoded := [3]byte{c.byte(), c.byte(), c.byte()}
+	c.pointer(encoded[0])
+	n := c.pointer(encoded[1])
+	if c.err != nil || encoded[2] != 0x3b { // 4 bytes, relative to the table
+		return 0, errNoTable
+	}
+	entry := func(i uint64) (from, record uint64) {
+		v, err := u.u64(c.at + i*8)
+		c.err = errors.Join(c.err, err)
+		return t.from + uint64(int64(int32(v))), t.from + uint64(int64(v)>>32)
+	}
+	lo, hi := uint64(0), n
+	for lo < hi && c.err == nil {
+		if mid := (lo + hi) / 2; mid < n {
+			if from, _ := entry(mid); from <= pc {
+				lo = mid + 1
+			} else {
+				hi = mid
+			}
+		}
+	}
+	if lo == 0 || c.err != nil {
+		return 0, errNoTable
+	}
+	_, r := entry(lo - 1)
+	return r, c.err
+}
+
+// cursor reads the values that the tables are made of.
+type cursor struct {
+	u       *unwinder
+	at, end uint64
+	err     error
+}
+
+func (c *cursor) int(n int) uint64 {
+	var b [8]byte
+	if _, err := c.u.mem.ReadAt(b[:n], int64(c.at)); err != nil && c.err == nil {
+		c.err = err
+	}
+	c.at += uint64(n)
+	return binary.LittleEndian.Uint64(b[:])
+}
+
+func (c *cursor) byte() byte { return byte(c.int(1)) }
+
+func (c *cursor) leb() (v uint64, bits uint) {
+	for {
+		b := c.byte()
+		v |= uint64(b&0x7f) << bits
+		if bits += 7; b < 0x80 || bits > 63 {
+			if b&0x40 == 0 {
+				bits = 64 // not negative
+			}
+			return v, bits
+		}
+	}
+}
+
+func (c *cursor) uleb() uint64 {
+	v, _ := c.leb()
+	return v
+}
+
+func (c *cursor) sleb() int64 {
+	v, bits := c.leb()
+	if bits < 64 {
+		v |= ^uint64(0) << bits
+	}
+	return int64(v)
+}
+
+// pointer reads an address in one of the ways of DW_EH_PE.
+func (c *cursor) pointer(encoding byte) uint64 {
+	at := c.at
+	var v uint64
+	switch encoding & 0x0f {
+	case 0, 4, 0xc:
+		v = c.int(8)
+	case 1:
+		v = c.uleb()
+	case 9:
+		v = uint64(c.sleb())
+	case 2:
+		v = c.int(2)
+	case 3:
+		v = c.int(4)
+	case 0xa:
+		v = uint64(int16(c.int(2)))
+	case 0xb:
+		v = uint64(int32(c.int(4)))
+	default:
+		c.err = errNoTable
+	}
+	switch encoding & 0x70 {
+	case 0:
+	case 0x10:
+		v += at
+	default:
+		c.err = errNoTable
+	}
+	return v
+}
+
+func (c *cursor) block() cursor {
+	n := c.uleb()
+	b := cursor{u: c.u, at: c.at, end: c.at + n}
+	c.at += n
+	return b
+}
+
+type rule struct {
+	kind byte
+	reg  uint64
+	off  int64
+	expr cursor
+}
+
+const (
+	same = iota
+	undefined
+	saved      // at the frame's address + off
+	isOffset   // the frame's address + off
+	inRegister // in reg
+	savedAt    // at the address that expr gives
+	isValue    // what expr gives
+)
+
+type row struct {
+	frame rule // where the caller's stack begins: reg + off, or expr
+	regs  [33]rule
+}
+
+// caller returns the call that f is in. ok is false if there is none.
+func (u *unwinder) caller(f *frame) (up frame, ok bool, err error) {
+	pc := f.pc
+	if !f.inner {
+		pc-- // the call, which may be the last thing in its function
+	}
+	record, err := u.record(pc)
+	if err != nil {
+		return up, false, err
+	}
+	d := cursor{u: u, at: record}
+	d.end = record + 4 + d.int(4)
+	general := d.at
+	general -= d.int(4)
+	c := cursor{u: u, at: general}
+	c.end = general + 4 + c.int(4)
+	c.int(4)
+	version := c.byte()
+	var augmentation []byte
+	for b := c.byte(); b != 0 && c.err == nil; b = c.byte() {
+		augmentation = append(augmentation, b)
+	}
+	if version == 4 {
+		c.int(2)
+	}
+	code, data := c.uleb(), c.sleb()
+	ra := uint64(0)
+	if version == 1 {
+		ra = uint64(c.byte())
+	} else {
+		ra = c.uleb()
+	}
+	encoding, signal := byte(0), false
+	if len(augmentation) > 0 && augmentation[0] == 'z' {
+		extra := c.block()
+		for _, a := range augmentation[1:] {
+			switch a {
+			case 'R':
+				encoding = extra.byte()
+			case 'L':
+				extra.byte()
+			case 'P':
+				e := extra.byte()
+				extra.pointer(e & 0x0f)
+			case 'S':
+				signal = true
+			}
+		}
+		if extra.err != nil {
+			return up, false, extra.err
+		}
+	} else if len(augmentation) > 0 {
+		return up, false, errNoTable
+	}
+	from := d.pointer(encoding)
+	size := d.pointer(encoding & 0x0f)
+	if len(augmentation) > 0 {
+		d.block()
+	}
+	if c.err != nil || d.err != nil || pc < from || pc >= from+size || ra >= 33 {
+		return up, false, errNoTable
+	}
+
+	var now, first row
+	if err := now.run(&c, nil, from, ^uint64(0), code, data, encoding); err != nil {
+		return up, false, err
+	}
+	first = now
+	if err := now.run(&d, &first, from, pc, code, data, encoding); err != nil {
+		return up, false, err
+	}
+
+	var stack uint64
+	if r := now.frame; r.kind == isValue {
+		stack, err = r.expr.eval(f, nil)
+	} else {
+		stack = f.reg[r.reg] + uint64(r.off)
+	}
+	if err != nil {
+		return up, false, err
+	}
+	up = frame{reg: f.reg, inner: signal}
+	up.reg[stackReg] = stack
+	for i, r := range now.regs {
+		var v uint64
+		var err error
+		switch r.kind {
+		case same, undefined:
+			continue
+		case saved:
+			v, err = u.u64(stack + uint64(r.off))
+		case isOffset:
+			v = stack + uint64(r.off)
+		case inRegister:
+			v = f.reg[r.reg]
+		case savedAt:
+			if v, err = r.expr.eval(f, &stack); err == nil {
+				v, err = u.u64(v)
+			}
+		case isValue:
+			v, err = r.expr.eval(f, &stack)
+		}
+		if err != nil {
+			return up, false, err
+		}
+		up.reg[i] = v
+	}
+	up.pc = unsigned(up.reg[ra])
+	return up, now.regs[ra].kind != undefined && up.pc != 0, nil
+}
+
+// run follows the instructions that describe a function's frame, up to pc.
+func (w *row) run(c *cursor, first *row, at, pc, code uint64, data int64, encoding byte) error {
+	var kept []row
+	set := func(reg uint64, r rule) {
+		if reg < uint64(len(w.regs)) {
+			w.regs[reg] = r
+		}
+	}
+	restore := func(reg uint64) {
+		if first != nil && reg < uint64(len(w.regs)) {
+			w.regs[reg] = first.regs[reg]
+		}
+	}
+	for c.at < c.end && at <= pc && c.err == nil {
+		op := c.byte()
+		low := uint64(op & 0x3f)
+		switch {
+		case op>>6 == 1:
+			at += low * code
+			continue
+		case op>>6 == 2:
+			set(low, rule{kind: saved, off: int64(c.uleb()) * data})
+			continue
+		case op>>6 == 3:
+			restore(low)
+			continue
+		}
+		switch op {
+		case 0:
+		case 1:
+			at = c.pointer(encoding)
+		case 2:
+			at += c.int(1) * code
+		case 3:
+			at += c.int(2) * code
+		case 4:
+			at += c.int(4) * code
+		case 5:
+			set(c.uleb(), rule{kind: saved, off: int64(c.uleb()) * data})
+		case 6:
+			restore(c.uleb())
+		case 7:
+			set(c.uleb(), rule{kind: undefined})
+		case 8:
+			set(c.uleb(), rule{})
+		case 9:
+			set(c.uleb(), rule{kind: inRegister, reg: c.uleb() % 33})
+		case 0xa:
+			kept = append(kept, *w)
+		case 0xb:
+			if len(kept) == 0 {
+				return errNoTable
+			}
+			*w, kept = kept[len(kept)-1], kept[:len(kept)-1]
+		case 0xc:
+			w.frame = rule{reg: c.uleb() % 33, off: int64(c.uleb())}
+		case 0xd:
+			w.frame.kind, w.frame.reg = same, c.uleb()%33
+		case 0xe:
+			w.frame.off = int64(c.uleb())
+		case 0xf:
+			w.frame = rule{kind: isValue, expr: c.block()}
+		case 0x10:
+			set(c.uleb(), rule{kind: savedAt, expr: c.block()})
+		case 0x11:
+			set(c.uleb(), rule{kind: saved, off: c.sleb() * data})
+		case 0x12:
+			w.frame = rule{reg: c.uleb() % 33, off: c.sleb() * data}
+		case 0x13:
+			w.frame.off = c.sleb() * data
+		case 0x14:
+			set(c.uleb(), rule{kind: isOffset, off: int64(c.uleb()) * data})
+		case 0x15:
+			set(c.uleb(), rule{kind: isOffset, off: c.sleb() * data})
+		case 0x16:
+			set(c.uleb(), rule{kind: isValue, expr: c.block()})
+		case 0x2d: // arm64: the return address is signed from here on
+		case 0x2e:
+			c.uleb()
+		default:
+			return errNoTable
+		}
+	}
+	return c.err
+}
+
+// eval works out an expression. start is on its stack at the beginning.
+func (c cursor) eval(f *frame, start *uint64) (uint64, error) {
+	var s []uint64
+	if start != nil {
+		s = append(s, *start)
+	}
+	for c.at < c.end && c.err == nil {
+		op := c.byte()
+		pair := func(f func(a, b uint64) uint64) {
+			if n := len(s); n < 2 {
+				c.err = errNoTable
+			} else {
+				s = append(s[:n-2], f(s[n-2], s[n-1]))
+			}
+		}
+		switch {
+		case op >= 0x30 && op <= 0x4f:
+			s = append(s, uint64(op-0x30))
+		case op >= 0x70 && op <= 0x8f:
+			v := f.reg[op-0x70]
+			if op-0x70 == pcReg {
+				v = f.pc
+			}
+			s = append(s, v+uint64(c.sleb()))
+		case op == 0x06 && len(s) > 0:
+			s[len(s)-1], c.err = c.u.u64(s[len(s)-1])
+		case op == 0x08:
+			s = append(s, c.int(1))
+		case op == 0x09:
+			s = append(s, uint64(int8(c.int(1))))
+		case op == 0x0a:
+			s = append(s, c.int(2))
+		case op == 0x0b:
+			s = append(s, uint64(int16(c.int(2))))
+		case op == 0x1a:
+			pair(func(a, b uint64) uint64 { return a & b })
+		case op == 0x1c:
+			pair(func(a, b uint64) uint64 { return a - b })
+		case op == 0x22:
+			pair(func(a, b uint64) uint64 { return a + b })
+		case op == 0x23 && len(s) > 0:
+			s[len(s)-1] += c.uleb()
+		case op == 0x24:
+			pair(func(a, b uint64) uint64 { return a << b })
+		case op == 0x2a:
+			pair(func(a, b uint64) uint64 {
+				if int64(a) >= int64(b) {
+					return 1
+				}
+				return 0
+			})
+		default:
+			return 0, errNoTable
+		}
+	}
+	if c.err != nil || len(s) == 0 {
+		return 0, errors.Join(errNoTable, c.err)
+	}
+	return s[len(s)-1], nil
+}

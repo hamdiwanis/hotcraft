@@ -1,0 +1,265 @@
+package obj
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func compile(t *testing.T, ext, text string, flags ...string) *File {
+	t.Helper()
+	name, def := "CC", "cc"
+	if ext == ".cpp" {
+		name, def = "CXX", "c++"
+	}
+	cc := os.Getenv(name)
+	if cc == "" {
+		cc = def
+	}
+	dir := t.TempDir()
+	src, out := filepath.Join(dir, "a"+ext), filepath.Join(dir, "a.o")
+	if err := os.WriteFile(src, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := exec.Command(cc, append(flags, "-g", "-ffunction-sections", "-fdata-sections", "-c", src, "-o", out)...).CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, b)
+	}
+	f, err := OpenOptimised(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func TestNothing(t *testing.T) {
+	for _, ext := range []string{".c", ".cpp"} {
+		if f := compile(t, ext, "extern int n;\n", "-O2"); len(f.Defs) > 0 {
+			t.Error(f.Defs)
+		}
+	}
+}
+
+func TestLocalAlias(t *testing.T) {
+	f := compile(t, ".cpp", "int count(int n) { return n ? count(n - 1) : 0; }\n", "-O0", "-fPIC")
+	for _, a := range f.Atoms {
+		if a.Kind == Text && a.Size > 0 && strings.TrimLeft(a.Name(), "_") != "Z5counti" {
+			t.Error(a.Name())
+		}
+	}
+}
+
+const variables = `
+int out(int);
+static int used, unread, unwritten = 7;
+static _Thread_local int each;
+struct pair { int a, b; };
+static struct pair p;
+int count(int x) {
+	static int n;
+	n += x;
+	return n;
+}
+int other(int x) {
+	static int n;
+	n -= out(x);
+	return n;
+}
+int f(int x) {
+	used += out(x);
+	each += out(used);
+	unread = x;
+	p.b += out(each);
+	return used * out(2) + unwritten + p.b;
+}
+int *g(int x) { return x ? &p.a : &p.b; }
+typedef _Bool flag;
+static flag ready;
+static int set;
+void h(void) {
+	if (!ready) out(1);
+	if (!set) out(2);
+	ready = set = 1;
+}
+`
+
+func TestVars(t *testing.T) {
+	f := compile(t, ".c", variables, "-O2")
+	for n, stored := range map[string]bool{"used": true, "each": true, "unread": false, "unwritten": false, "p": true, "ready": true, "count::n": true, "other::n": true} {
+		place, ok := f.Vars[n]
+		if !ok || Stored(place) != stored {
+			t.Errorf("%s is %q (%v), want stored %v", n, place, ok, stored)
+		}
+	}
+	for v, names := range map[string][]string{"count::n": {"n@count", "count.n"}, "other::n": {"n@other", "other.n"}} { // of gcc, of clang
+		if s := f.Memory(v); s == nil || !slices.Contains(names, strings.TrimPrefix(s.Name, "_")) || f.Defs[s.Name] != s {
+			t.Errorf("%s has the symbol %v", v, s)
+		}
+	}
+	if s := f.Memory("ready"); s == nil {
+		t.Errorf("no memory for the bool, only %s", f.Vars["ready"])
+	}
+	if s := f.Memory("set"); s != nil && s.Atom.Size != 4 {
+		t.Errorf("an int is in %d bytes, and just as %s", s.Atom.Size, f.Vars["set"])
+	}
+	if !f.Funcs["f"] || f.Funcs["out"] {
+		t.Errorf("functions: %v", f.Funcs)
+	}
+}
+
+// The other system's object format says the same.
+func TestOtherFormat(t *testing.T) {
+	clang, err := exec.LookPath("clang")
+	if err != nil {
+		t.Skip("only clang compiles for other systems")
+	}
+	t.Setenv("CC", clang)
+	const source = variables + `
+static int stored(int x) { return x + 5; }
+int (*table[])(int) = {stored};
+static int __attribute__((noinline)) called(int x) { return x * out(x); }
+int i(int x) { return called(x) + 1; }
+`
+	for _, level := range []string{"-O0", "-O2"} {
+		var said []string
+		for _, target := range []string{"x86_64-linux-gnu", "arm64-apple-macos13"} {
+			f := compile(t, ".c", source, level, "-target", target)
+			same := strings.NewReplacer(" _", " ", "[_", "[", "each+0 9b", "each+0 e0") // two codes for a thread-local
+			said = append(said, same.Replace(fmt.Sprint(f.Vars, f.Pointed(), f.Funcs)))
+		}
+		if said[0] != said[1] {
+			t.Errorf("%s:\nELF    %s\nMach-O %s", level, said[0], said[1])
+		}
+	}
+}
+
+func TestPointed(t *testing.T) {
+	f := compile(t, ".c", `
+#define FN __attribute__((noinline))
+void keep(int (*)(int));
+extern volatile int v;
+FN static int called(int x) { return x + v; }
+FN static int taken(int x) { return x - v; }
+FN static int stored(int x) { return x ^ v; }
+FN static int both(int x) { return called(x) * v; }
+static int (*const volatile table[1])(int) = {stored};
+int f(int x) {
+	switch (x) {
+	case 0: return v;
+	case 1: return called(v);
+	case 2: return both(v) + 2;
+	case 3: keep(taken); return 1;
+	case 4: return v * 9;
+	case 5: return v / 3;
+	}
+	return called(x) + table[0](x);
+}
+`, "-O2")
+	got := f.Pointed()
+	for n, want := range map[string]bool{"called": false, "taken": true, "stored": true, "both": false, "f": false} {
+		if got[n] != want {
+			t.Errorf("a pointer to %s: %v, want %v", n, got[n], want)
+		}
+	}
+	var calls []string
+	for _, a := range Calls(f.Defs["f"].Atom) {
+		calls = append(calls, a.Name())
+	}
+	for _, n := range []string{"called", "both"} {
+		if !slices.Contains(calls, n) {
+			t.Errorf("f calls %v, but not %s", calls, n)
+		}
+	}
+	if slices.Contains(calls, "taken") || slices.Contains(calls, "stored") {
+		t.Errorf("f calls %v directly", calls)
+	}
+}
+
+// The start of a function that a jump goes over must not be a case of its
+// switch.
+func TestCases(t *testing.T) {
+	if runtime.GOARCH != "amd64" {
+		t.Skip("only x86-64 needs this")
+	}
+	f := compile(t, ".c", `
+extern volatile int v, w;
+int f(int x) {
+	switch (x) {
+	case 0: return v;
+	case 1: v = 5; return 3;
+	case 2: w = 2; return v + 2;
+	case 3: v++; return 1;
+	case 4: return v * 9;
+	case 5: return v / 3;
+	case 6: w--; v = w; return 0;
+	}
+	return 0;
+}
+`, "-O2")
+	a := f.Defs["f"].Atom
+	cases := f.Cases(a)
+	if len(cases) < 7 {
+		t.Skipf("no jump table, only %v", cases)
+	}
+	for _, c := range cases {
+		if c <= 0 || c >= int64(a.Size) {
+			t.Errorf("a case at %d of %d", c, a.Size)
+		}
+	}
+}
+
+func TestOnlyTheCaughtTypeChanged(t *testing.T) {
+	const text = `
+struct A {};
+struct B {};
+void g();
+int f() {
+	try { g(); } catch (const TYPE &) { return 1; }
+	return 0;
+}
+`
+	a, b := compile(t, ".cpp", text, "-O0", "-DTYPE=A"), compile(t, ".cpp", text, "-O0", "-DTYPE=B")
+	n := a.Defs["_Z1fv"]
+	if n == nil {
+		n = a.Defs["__Z1fv"]
+	}
+	if a.Fingerprint(n.Atom) == b.Fingerprint(b.Defs[n.Name].Atom) {
+		t.Error("they look the same")
+	}
+}
+
+func TestUses(t *testing.T) {
+	f := compile(t, ".c", `
+int out(int);
+static int read = 1, written, both, taken, more;
+static double real, unreal;
+static unsigned char small, set;
+int f(int x) {
+	written = x;
+	both += x;
+	unreal = x;
+	set = x > 3;
+	if (read == x || small < x || real < x) return 1;
+	return more + out(read + small) + (int)real;
+}
+int *g(void) { more = 1; return &taken; }
+`, "-O0", "-fPIC")
+	for n, want := range map[string][2]bool{"read": {true, false}, "written": {false, true}, "both": {true, true}, "taken": {true, true},
+		"more": {true, true}, "real": {true, false}, "unreal": {false, true}, "small": {true, false}, "set": {false, true}} {
+		s := f.Memory(n)
+		if s == nil {
+			t.Fatalf("no %s", n)
+		}
+		r, w := f.Uses(s.Atom)
+		if runtime.GOARCH != "amd64" {
+			want = [2]bool{true, true}
+		}
+		if r != want[0] || w != want[1] {
+			t.Errorf("%s: read %v, written %v, want %v", n, r, w, want)
+		}
+	}
+}

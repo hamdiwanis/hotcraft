@@ -46,8 +46,10 @@ A build only runs what is out of date. If the program was built before, run
 `make clean` once, so that hotcraft sees every file. It remembers the commands
 after that, and names the files that it doesn't know.
 
-The program must be a debug build (`-g -O0`), and nothing else about it
-changes. If it isn't one, hotcraft says so at the start.
+Build with `-g`; nothing else about the program changes. More saves work in a
+debug build (`-O0`). In an optimised one, a change gets into every function that
+the compiler copied the code to. hotcraft patches all of them, or refuses the
+save and says why.
 
 A program can choose the moment when it is patched, run code before and after,
 and keep its objects when a struct changes, with one

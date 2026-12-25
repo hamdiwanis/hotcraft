@@ -1,0 +1,453 @@
+package link
+
+import (
+	"fmt"
+	"maps"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/hamdiwanis/hotcraft/internal/entry"
+	"github.com/hamdiwanis/hotcraft/internal/obj"
+	"github.com/hamdiwanis/hotcraft/internal/x86"
+)
+
+// An optimising compiler copies functions into their callers and fits the rest
+// to each other: a caller may know which registers a function leaves alone, or
+// that it never returns. A save is safe if every function of the file whose
+// code differs is replaced, all at once: then the program has the same code as
+// a new build. What is left is old code that still runs, and what the compiler
+// did to variables.
+
+// retired is code of a function that was replaced. A thread may still be in it.
+type retired struct {
+	source string
+	name   string
+	calls  map[string]bool // functions of its file, also through others
+	spans  []Span
+	gone   bool // the new code doesn't have the function, but it may still be called
+}
+
+// Span is a piece of code in the program. The first instruction of the program's
+// own functions isn't in it: there the jump will be.
+type Span struct {
+	From, To uint64
+	Name     string // of its function
+	Result   string // the function whose old result it may go on with, or ""
+}
+
+// swap is a function that a save replaces.
+type swap struct {
+	k      *Known
+	pl     *place
+	source string
+}
+
+// entry says why a jump can't be written at the start of a function, or "".
+func (p *Program) entry(source string, k *Known, name string) string {
+	const small = "%s is too small to redirect"
+	if p.JumpSize == 4 || k.jumps || k.Size == 0 {
+		return ""
+	}
+	if p.Read == nil {
+		if k.Size < p.JumpSize {
+			return fmt.Sprintf(small, name)
+		}
+		return ""
+	}
+	code := p.Bytes(k.Addr, k.Size+p.JumpSize+15)
+	size := int64(min(k.Size, uint64(len(code))))
+	jump := int64(entry.Place(code[:size]))
+	end := jump + int64(p.JumpSize)
+	inside := func(at int64) bool { return at > jump && at < end }
+	for at := int64(0); at < size; {
+		in, ok := x86.Decode(code[at:])
+		if !ok {
+			return fmt.Sprintf("the program's code of %s can't be read", name)
+		}
+		at += int64(in.Len)
+		switch in.Kind {
+		case x86.Jump, x86.JumpIf:
+			if inside(at + in.Rel) {
+				return fmt.Sprintf("%s starts with a loop, so it can't be redirected", name)
+			}
+		case x86.Call, x86.CallAny:
+			if inside(at) {
+				return fmt.Sprintf("%s starts with a call, so it can't be redirected", name)
+			}
+		}
+	}
+	for at := size; at < end; {
+		in, ok := x86.Decode(code[at:])
+		if !ok || in.Kind != x86.Nop && code[at] != 0xcc {
+			return fmt.Sprintf(small, name)
+		}
+		at += int64(in.Len)
+	}
+	// Its parts and its jump tables may lead back there too.
+	for _, part := range p.parts(source, name) {
+		code := p.Bytes(part.Addr, part.Size)
+		for at := int64(0); at < int64(len(code)); {
+			in, ok := x86.Decode(code[at:])
+			if !ok {
+				return fmt.Sprintf("the program's code of %s can't be read", name)
+			}
+			at += int64(in.Len)
+			if (in.Kind == x86.Jump || in.Kind == x86.JumpIf) && inside(int64(part.Addr-k.Addr)+at+in.Rel) {
+				return fmt.Sprintf("%s starts with a loop, so it can't be redirected", name)
+			}
+		}
+	}
+	if f := p.Objects[source]; f != nil {
+		if s := f.Defs[name]; s != nil && s.Atom != nil && slices.ContainsFunc(f.Cases(s.Atom), inside) {
+			return fmt.Sprintf("%s starts with a loop, so it can't be redirected", name)
+		}
+	}
+	return ""
+}
+
+// Bytes returns the code at an address: the program's own, or what a patch
+// loaded.
+func (p *Program) Bytes(addr, n uint64) []byte {
+	for _, c := range p.written {
+		if off := addr - c.at; off < uint64(len(c.code)) {
+			return c.code[off:min(off+n, uint64(len(c.code)))]
+		}
+	}
+	return p.Read(addr, n)
+}
+
+// parts returns the program's copies of what the compiler moved out of a
+// function.
+func (p *Program) parts(source, name string) []*Known {
+	var out []*Known
+	in := func(t map[string]*Known) {
+		for n, k := range t {
+			if strings.HasPrefix(n, name) && obj.IsPart(n) && strings.TrimRight(n, ".0123456789") == name+".cold" {
+				out = append(out, k)
+			}
+		}
+	}
+	if in(p.Locals[source]); len(out) == 0 {
+		for _, t := range p.Locals {
+			in(t)
+		}
+	}
+	return out
+}
+
+// check adds the reasons why these functions can't be replaced, and the old
+// code that must not be running meanwhile.
+func (l *linker) check(changes []Change, funcs []swap) {
+	replaced := map[*Known]bool{}
+	for _, c := range funcs {
+		replaced[c.k] = true
+		l.shared(c)
+	}
+	for _, c := range changes {
+		old := l.Objects[c.Source]
+		if old == nil || !slices.ContainsFunc(funcs, func(f swap) bool { return f.source == c.Source }) {
+			continue
+		}
+		l.writable(c.Source, old, c.New)
+		if !l.Optimised[c.Source] {
+			continue
+		}
+		if why := l.Foreign[c.Source]; why != "" {
+			l.reason("%s", why)
+			continue
+		}
+		l.variables(old, c.New)
+		l.pointers(c.Source, old, c.New, funcs)
+		l.stale(c.Source, replaced)
+	}
+	var olds []retired
+	for _, c := range funcs {
+		if !l.Optimised[c.source] {
+			continue
+		}
+		n := c.pl.atom.Name()
+		if strings.TrimLeft(n, "_") == "main" {
+			l.reason("the change is also in main(), which is running and would go on with its old code")
+		}
+		if of, hidden := obj.Coroutine(n); hidden && l.objects[c.source].Defs[of+".resume"] != nil {
+			l.reason("%s is a coroutine, and its optimised code doesn't show what a suspended one keeps", of)
+		}
+		o := l.retire(c)
+		olds = append(olds, o)
+		if l.again(c) {
+			l.patch.Avoid = append(l.patch.Avoid, o.spans...)
+		}
+	}
+	for _, c := range changes {
+		if old := l.Objects[c.Source]; old != nil && l.Optimised[c.Source] {
+			olds = append(olds, l.gone(c, old)...)
+		}
+	}
+	l.patch.commit = append(l.patch.commit, func() { l.old = append(l.old, olds...) })
+	for _, o := range slices.Concat(l.old, olds) {
+		// The compiler may have relied on what the functions it calls did.
+		for n := range calls(l.Objects[o.source], o.calls) {
+			if k := l.known(o.source, n); k == nil || !replaced[k] {
+				continue
+			} else if o.gone {
+				l.reason("the program may still call %s, which the new code doesn't have, and which was compiled to fit what changed", o.name)
+				break
+			} else {
+				l.patch.Avoid = append(l.patch.Avoid, o.spans...)
+				break
+			}
+		}
+	}
+}
+
+// again reports whether old code that runs would get to the jump.
+func (l *linker) again(c swap) bool {
+	f := l.Objects[c.source]
+	if f == nil || c.k.jumps {
+		return false
+	}
+	s := f.Defs[c.pl.atom.Name()]
+	return s != nil && s.Atom != nil && f.Again(s.Atom)
+}
+
+// Old lists the replaced code that a thread may still be in.
+func (p *Program) Old() []Span {
+	var out []Span
+	for _, o := range p.old {
+		out = append(out, o.spans...)
+	}
+	return out
+}
+
+// Left forgets the replaced code, since no thread is in it any more except for
+// what busy lists. Only a thread that is in it already could get there: the
+// jumps lead elsewhere.
+func (p *Program) Left(busy []Span) {
+	p.old = slices.DeleteFunc(slices.Clone(p.old), func(o retired) bool {
+		return !o.gone && !slices.ContainsFunc(o.spans, func(s Span) bool { return slices.Contains(busy, s) })
+	})
+}
+
+// retire describes the copy of a function that the program uses now.
+func (l *linker) retire(c swap) retired {
+	name := c.pl.atom.Name()
+	o := retired{source: c.source, name: name, spans: c.k.spans}
+	if f := l.Objects[c.source]; f != nil && f.Defs[name] != nil && f.Defs[name].Atom != nil {
+		o.calls = calledBy(f, f.Defs[name].Atom)
+	}
+	if !c.k.jumps {
+		o.spans = []Span{{From: c.k.Addr + 1, To: c.k.Addr + c.k.Size, Name: name}}
+		for _, p := range l.parts(c.source, name) {
+			o.spans = append(o.spans, Span{From: p.Addr, To: p.Addr + p.Size, Name: name})
+		}
+	}
+	return o
+}
+
+// gone describes the functions that a file doesn't have any more, and that the
+// program can still call: other files can, or it may have a pointer to them.
+func (l *linker) gone(c Change, old *obj.File) []retired {
+	var out []retired
+	for _, a := range old.Atoms {
+		if a.Kind != obj.Text || a.Name() == "" || obj.IsPart(a.Name()) || obj.IsStartup(a.Name()) {
+			continue
+		}
+		n := a.Names[0]
+		if s := c.New.Defs[n.Name]; s != nil && s.Atom != nil || !n.Global && !l.taken[c.Source][n.Name] || l.known(c.Source, n.Name) == nil {
+			continue
+		}
+		out = append(out, retired{source: c.Source, name: n.Name, calls: calledBy(old, a), gone: true})
+	}
+	return out
+}
+
+func (p *Program) known(source, name string) *Known {
+	if k := p.Locals[source][name]; k != nil {
+		return k
+	}
+	return p.Globals[name]
+}
+
+func calledBy(f *obj.File, a *obj.Atom) map[string]bool {
+	first := map[string]bool{}
+	for _, t := range obj.Calls(a) {
+		first[t.Name()] = true
+	}
+	return calls(f, first)
+}
+
+// calls adds the functions of a file that some of its functions call, directly
+// or through others.
+func calls(f *obj.File, from map[string]bool) map[string]bool {
+	out := maps.Clone(from)
+	todo := slices.Collect(maps.Keys(from))
+	for len(todo) > 0 && f != nil {
+		s := f.Defs[todo[0]]
+		todo = todo[1:]
+		if s == nil || s.Atom == nil {
+			continue
+		}
+		for _, t := range obj.Calls(s.Atom) {
+			for _, n := range t.Names {
+				if !out[n.Name] {
+					out[n.Name] = true
+					todo = append(todo, n.Name)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// variables refuses a save that would use a variable of the program in another
+// way, or lose its value.
+func (l *linker) variables(old, new *obj.File) {
+	for _, n := range slices.Sorted(maps.Keys(new.Vars)) {
+		is := new.Vars[n]
+		was, known := old.Vars[n]
+		if !known || was == is || !obj.Stored(was) && !obj.Stored(is) || was == obj.Constant {
+			continue
+		}
+		name := n[strings.LastIndex(n, ":")+1:]
+		if !obj.Stored(was) {
+			l.reason("the optimised program has no copy of the variable %s, so its value is lost", name)
+		} else {
+			l.reason("the compiler now stores the variable %s in another way, so its value would be lost", name)
+		}
+	}
+}
+
+// renumbered refuses changes that give a lambda another number. The program may
+// hold closures of the old ones, and those find their code by a symbol with the
+// number in it. The body itself is often only inside of other functions.
+func (l *linker) renumbered(old, new *obj.File) {
+	groups := func(f *obj.File) map[string]map[string]string { // symbol without numbers, numbers, fingerprint
+		out := map[string]map[string]string{}
+		for _, a := range f.Atoms {
+			if a.Kind != obj.Text || !closure.MatchString(a.Name()) || obj.IsPart(a.Name()) {
+				continue
+			}
+			kind := number.ReplaceAllString(a.Name(), "#")
+			if out[kind] == nil {
+				out[kind] = map[string]string{}
+			}
+			out[kind][strings.Join(number.FindAllString(a.Name(), -1), " ")] = f.Fingerprint(a)
+		}
+		return out
+	}
+	now := groups(new)
+	for kind, was := range groups(old) {
+		is := now[kind]
+		if len(is) == 0 {
+			continue
+		}
+		same := len(is) == len(was)
+		for id, fp := range was {
+			nfp, ok := is[id]
+			same = same && ok
+			for other, ofp := range was {
+				if ok && nfp != fp && other != id && ofp == nfp {
+					same = false // they changed places
+				}
+			}
+		}
+		if !same {
+			fn, _, _ := strings.Cut(kind, "#")
+			fn = fn[strings.LastIndex(fn, "Z")+1:]
+			if i := strings.LastIndex(fn, "EUl"); i > 0 {
+				fn = fn[:i]
+			}
+			l.reason("a lambda was added, removed or moved in _Z%s", strings.TrimSuffix(strings.TrimSuffix(fn, "NK"), "E"))
+		}
+	}
+}
+
+// Symbols have _ZZ4mainENKUliE0_clEi for the second lambda in main, or with
+// clang 3$_1 for the second in the file.
+var (
+	closure = regexp.MustCompile(`EN?K?Ul.*E\d*_|\d\$_\d`)
+	number  = regexp.MustCompile(`E\d*_|\d+\$_\d+`)
+)
+
+// pointers refuses to replace a local function that the program may have a
+// pointer to, if the new code has none. The compiler may then have changed how
+// it is called, or left it out.
+func (l *linker) pointers(source string, old, new *obj.File, funcs []swap) {
+	taken := l.taken[source]
+	now := new.Pointed()
+	for _, c := range funcs {
+		if n := c.pl.atom.Names[0]; c.source == source && !n.Global && taken[n.Name] && !now[n.Name] {
+			l.reason("the program may still have a pointer to %s, but the new code calls it in another way", n.Name)
+		}
+	}
+	for n := range taken {
+		if s := new.Defs[n]; s != nil && s.Atom != nil {
+			continue
+		}
+		if s := old.Defs[n]; s == nil || s.Global {
+			continue
+		}
+		for fn := range new.Funcs {
+			if fn == n || strings.Contains(n, strconv.Itoa(len(fn))+fn) {
+				l.reason("the program may still have a pointer to %s, but the new code has it only as a part of others", n)
+				break
+			}
+		}
+	}
+	l.patch.commit = append(l.patch.commit, func() { l.point(source, now) })
+}
+
+func (p *Program) point(source string, names map[string]bool) {
+	if p.taken == nil {
+		p.taken = map[string]map[string]bool{}
+	}
+	if p.taken[source] == nil {
+		p.taken[source] = map[string]bool{}
+	}
+	maps.Copy(p.taken[source], names)
+}
+
+// shared refuses to redirect code that several functions use, if one of the
+// others didn't change in the same way. Compilers and linkers merge functions
+// with equal code.
+func (l *linker) shared(c swap) {
+	a := c.pl.atom
+	for _, n := range c.k.Shared {
+		if slices.ContainsFunc(a.Names, func(s *obj.Sym) bool { return s.Name == n }) {
+			continue
+		}
+		same, other := l.names[n], false
+		for src, f := range l.objects {
+			if s := f.Defs[n]; s != nil && s.Atom != nil && s.Atom.Kind == obj.Text {
+				if k := l.find(src, s.Atom); k != nil && k.Addr == c.k.Addr && f.Fingerprint(s.Atom) != c.pl.file.Fingerprint(a) {
+					other = true
+				}
+			}
+		}
+		if !same || other {
+			l.reason("%s and %s have the same code in the program, and only one of them changed", a.Name(), n)
+		}
+	}
+}
+
+// writable refuses a variable that moved between writable memory and constants.
+func (l *linker) writable(source string, old, new *obj.File) {
+	for n, s := range new.Defs {
+		if s.Atom == nil || s.Off != 0 || obj.IsVTable(n) || obj.IsTypeInfo(n) {
+			continue
+		}
+		was := old.Defs[n]
+		if was == nil || was.Atom == nil {
+			continue
+		}
+		data := func(k obj.Kind) bool { return k == obj.Data || k == obj.BSS }
+		switch {
+		case was.Atom.Kind == obj.ROData && data(s.Atom.Kind):
+			l.reason("the variable %s is a constant in the program, and the new code changes it", n)
+		case data(was.Atom.Kind) && s.Atom.Kind == obj.ROData && l.Optimised[source]:
+			l.reason("the variable %s is a constant in the new code, so its value would be lost", n)
+		}
+	}
+}

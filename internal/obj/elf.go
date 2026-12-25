@@ -2,9 +2,11 @@ package obj
 
 import (
 	"bytes"
+	"cmp"
 	"debug/elf"
 	"encoding/binary"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -12,7 +14,7 @@ var le = binary.LittleEndian
 
 // readELF makes one atom of each section: hotcraft compiles with
 // -ffunction-sections -fdata-sections, so each holds one function or variable.
-func (f *File) readELF(b []byte) error {
+func (f *File) readELF(b []byte, optimised bool) error {
 	e, err := elf.NewFile(bytes.NewReader(b))
 	if err != nil {
 		return err
@@ -107,6 +109,18 @@ func (f *File) readELF(b []byte) error {
 		if s.Type != elf.SHT_RELA || int(s.Info) >= len(atoms) {
 			continue
 		}
+		switch e.Sections[s.Info].Name {
+		case ".debug_info":
+			if f.places.info, err = allRelocs(s, refs); err != nil {
+				return err
+			}
+			continue
+		case ".debug_addr":
+			if f.places.addr, err = allRelocs(s, refs); err != nil {
+				return err
+			}
+			continue
+		}
 		eh := e.Sections[s.Info].Name == ".eh_frame"
 		if atoms[s.Info] == nil && !eh {
 			continue
@@ -149,8 +163,17 @@ func (f *File) readELF(b []byte) error {
 				r.Kind = GOTPCRel32
 			case elf.R_X86_64_GOTTPOFF:
 				r.Kind = TPOffGOT32
+			case elf.R_X86_64_32:
+				r.Kind = Abs32
+			case elf.R_X86_64_32S:
+				r.Kind = Abs32S
+			case elf.R_X86_64_TPOFF32, elf.R_X86_64_DTPOFF32:
+				r.Kind = TPOff32
 			default:
-				return fmt.Errorf("unsupported relocation %v in %s", t, e.Sections[s.Info].Name)
+				if !optimised {
+					return fmt.Errorf("unsupported relocation %v in %s", t, e.Sections[s.Info].Name)
+				}
+				r.Kind, r.Add = Unknown, int64(t)
 			}
 			rs = append(rs, r)
 		}
@@ -165,6 +188,13 @@ func (f *File) readELF(b []byte) error {
 			continue
 		}
 		atoms[s.Info].Relocs = append(atoms[s.Info].Relocs, rs...)
+	}
+	for _, a := range f.Atoms {
+		slices.SortStableFunc(a.Relocs, func(a, b Reloc) int { return cmp.Compare(a.Off, b.Off) })
+		if a.Kind == Text {
+			a.localTLS()
+			a.tails()
+		}
 	}
 	return nil
 }

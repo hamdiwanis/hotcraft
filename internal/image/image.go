@@ -6,6 +6,7 @@ import (
 	"debug/elf"
 	"debug/macho"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -26,15 +27,37 @@ type Sym struct {
 
 type Image struct {
 	Path    string
+	Machine elf.Machine // 0 on macOS
 	Globals map[string]Sym
 	units   []unit
 	sources []*source // of an ELF program with debug information
 	sized   bool      // the symbols' sizes are exact
 	// TPOff turns the address of a thread-local into its offset from the
 	// thread pointer (Linux).
-	TPOff int64
-
+	TPOff     int64
 	ExecStack bool // the program may run code on its stack
+
+	// Folded are functions with the same address: the linker merged those with
+	// equal code, or they are names for one.
+	Folded map[uint64][]string
+
+	code   []segment
+	stacks string
+}
+
+type segment struct {
+	addr uint64
+	data []byte
+}
+
+// Code returns the program's bytes at an address, or fewer if it has none.
+func (im *Image) Code(addr, n uint64) []byte {
+	for _, s := range im.code {
+		if off := addr - s.addr; addr >= s.addr && off < uint64(len(s.data)) {
+			return s.data[off:min(off+n, uint64(len(s.data)))]
+		}
+	}
+	return nil
 }
 
 type unit struct {
@@ -63,6 +86,19 @@ func Open(path string) (*Image, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
+	im.Folded = map[uint64][]string{}
+	add := func(syms map[string]Sym) {
+		for n, y := range syms {
+			if y.Func && !slices.Contains(im.Folded[y.Addr], n) {
+				im.Folded[y.Addr] = append(im.Folded[y.Addr], n)
+			}
+		}
+	}
+	add(im.Globals)
+	for _, u := range im.units {
+		add(u.syms)
+	}
+	maps.DeleteFunc(im.Folded, func(_ uint64, names []string) bool { return len(names) < 2 })
 	return im, nil
 }
 
@@ -83,6 +119,7 @@ func (im *Image) readELF() error {
 		return err
 	}
 	defer e.Close()
+	im.Machine = e.Machine
 	syms, err := e.Symbols()
 	if err != nil {
 		return fmt.Errorf("no symbol table (is the program stripped?): %w", err)
@@ -100,8 +137,18 @@ func (im *Image) readELF() error {
 		}
 	}
 	im.sized = true
+	for _, s := range e.Sections {
+		if s.Flags&elf.SHF_EXECINSTR != 0 && s.Type == elf.SHT_PROGBITS {
+			b, err := s.Data()
+			if err != nil {
+				return err
+			}
+			im.code = append(im.code, segment{s.Addr, b})
+		}
+	}
 	var cur *unit
 	for _, s := range syms {
+		im.named(s.Name)
 		t := elf.ST_TYPE(s.Info)
 		if t == elf.STT_FILE {
 			if s.Name == "" {
@@ -163,6 +210,13 @@ func (im *Image) readMachO() error {
 	}
 	for _, s := range m.Sections {
 		addrs = append(addrs, s.Addr+s.Size)
+		if s.Seg == "__TEXT" && s.Name == "__text" {
+			b, err := s.Data()
+			if err != nil {
+				return err
+			}
+			im.code = append(im.code, segment{s.Addr, b})
+		}
 	}
 	sort.Slice(addrs, func(i, j int) bool { return addrs[i] < addrs[j] })
 	size := func(a uint64) uint64 {
@@ -175,6 +229,7 @@ func (im *Image) readMachO() error {
 	var cur *unit
 	dir := ""
 	for _, s := range m.Symtab.Syms {
+		im.named(s.Name)
 		switch {
 		case s.Type == nSO && s.Name == "":
 			cur, dir = nil, ""
@@ -188,7 +243,7 @@ func (im *Image) readMachO() error {
 			im.units = append(im.units, unit{path: filepath.Clean(p), syms: map[string]Sym{}})
 			cur = &im.units[len(im.units)-1]
 		case cur != nil && s.Name != "" && (s.Type == nFUN || s.Type == nSTSYM || s.Type == nLCSYM):
-			cur.syms[s.Name] = Sym{Addr: s.Value, Size: size(s.Value)}
+			cur.syms[s.Name] = Sym{Addr: s.Value, Size: size(s.Value), Func: s.Type == nFUN}
 		case s.Type&0xe0 == 0 && s.Type&0x0e == 0x0e:
 			v := Sym{Addr: s.Value, Size: size(s.Value), Weak: s.Desc&0x80 != 0, Func: s.Sect > 0 && int(s.Sect) <= len(m.Sections) && m.Sections[s.Sect-1].Name == "__text"}
 			if s.Type&1 != 0 || s.Type&0x10 != 0 { // external, or hidden

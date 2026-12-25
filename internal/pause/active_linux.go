@@ -20,7 +20,7 @@ func (t *tracer) Active(code, frames [][2]uint64, pool uint64, held int, stack u
 			continue
 		}
 		pc, sp, fp, link := where(&r)
-		if n := slices.IndexFunc(code, func(s [2]uint64) bool { return pc > s[0] && pc < s[1] }); n >= 0 {
+		if n := slices.IndexFunc(code, func(s [2]uint64) bool { return pc >= s[0] && pc < s[1] }); n >= 0 {
 			return n, th.tid == held
 		}
 		if th.tid == held {

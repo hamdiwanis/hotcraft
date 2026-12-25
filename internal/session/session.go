@@ -62,6 +62,7 @@ type Session struct {
 	others []string // sources that aren't part of the program
 	unread unread   // sources that hotcraft can't compile
 	prog   *link.Program
+	im     *image.Image
 	next   *build
 	tmp    string
 	sock   net.Listener
@@ -93,6 +94,11 @@ type replaced struct {
 
 type span struct{ from, to uint64 }
 
+func (f *replaced) use(now span) {
+	f.old = append(slices.DeleteFunc(f.old, func(o span) bool { return o == now }), f.live)
+	f.live = now
+}
+
 // Result says what a save did.
 type Result struct {
 	Patched []string // demangled
@@ -107,7 +113,6 @@ type Result struct {
 	Jumps   [][2]uint64   // old function and new code
 	Signals string        // why threads were paused with signals, if they were
 	Notes   []string      // about hooks and changed types
-	Unfit   *Unfit        // where the old code may still be in use, or nil
 	funcs   []uint64
 }
 
@@ -133,8 +138,6 @@ func (e *Outdated) Error() string {
 type Unfit struct {
 	Of int // how many files were looked at
 
-	// The compiler may have copied a function of these into its callers, or
-	// worked out its result. A new version doesn't reach those places.
 	Optimised []string
 	Options   []string // such as -O2
 
@@ -143,10 +146,11 @@ type Unfit struct {
 	Lost []string
 }
 
-// unfit returns nil if there is no such file.
-func unfit(units []*unit) *Unfit {
+// Unfit looks at the build that was started last. It returns nil if all of it
+// is fit.
+func (s *Session) Unfit() *Unfit {
 	o := &Unfit{}
-	for _, u := range units {
+	for _, u := range s.units {
 		if !u.used {
 			continue
 		}
@@ -166,9 +170,6 @@ func unfit(units []*unit) *Unfit {
 	return o
 }
 
-// Unfit looks at the build that was started last.
-func (s *Session) Unfit() *Unfit { return unfit(s.units) }
-
 // build is a build of the program that hasn't been started.
 type build struct {
 	units  []*unit
@@ -176,6 +177,7 @@ type build struct {
 	unread unread
 	prog   *link.Program
 	exe    version
+	im     *image.Image
 
 	foreign map[string]string
 }
@@ -210,8 +212,8 @@ func (s *Session) Read(db string, exe string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	b := &build{unread: unread{files: missing}}
-	b.prog = &link.Program{Globals: map[string]*link.Known{}, Locals: map[string]map[string]*link.Known{}, Objects: map[string]*obj.File{}, Partial: map[string]bool{}, Unsure: map[string]*link.Unsure{}, ExecStack: im.ExecStack, JumpSize: 4}
+	b := &build{im: im, unread: unread{files: missing}}
+	b.prog = &link.Program{Optimised: map[string]bool{}, Foreign: map[string]string{}, Globals: map[string]*link.Known{}, Locals: map[string]map[string]*link.Known{}, Objects: map[string]*obj.File{}, Partial: map[string]bool{}, Unsure: map[string]*link.Unsure{}, ExecStack: im.ExecStack, JumpSize: 4}
 	if runtime.GOARCH == "amd64" {
 		b.prog.JumpSize = 5
 	}
@@ -219,7 +221,7 @@ func (s *Session) Read(db string, exe string) (int, error) {
 		if y.TLS {
 			return &link.Known{Addr: y.Addr + uint64(im.TPOff), TLS: true}
 		}
-		return &link.Known{Addr: y.Addr, Size: y.Size, Picks: y.Picks}
+		return &link.Known{Addr: y.Addr, Size: y.Size, Picks: y.Picks, Shared: im.Folded[y.Addr]}
 	}
 	for n, y := range im.Globals {
 		b.prog.Globals[n] = known(y)
@@ -304,7 +306,11 @@ func (s *Session) Read(db string, exe string) (int, error) {
 		u.lost = u.used && !found[u] && slices.ContainsFunc(u.last.file.Atoms, func(a *obj.Atom) bool {
 			return a.Name() != "" && !a.Names[0].Global && (a.Kind == obj.Data || a.Kind == obj.BSS || a.Kind == obj.Text && !obj.IsStartup(a.Name()))
 		})
-		b.prog.Partial[u.Source] = u.lost || u.Optimised() != ""
+		b.prog.Optimised[u.Source] = u.Optimised() != ""
+		b.prog.Partial[u.Source] = u.lost || b.prog.Optimised[u.Source]
+		if u.used && b.prog.Optimised[u.Source] {
+			b.prog.Foreign[u.Source] = s.differs(u, im, b.prog)
+		}
 	}
 	if len(late) > 0 {
 		return 0, &Outdated{late, exe}
@@ -371,7 +377,7 @@ func (s *Session) Discard(files []string) {
 // use makes the build that was read the current one.
 func (s *Session) use() {
 	gone := s.units
-	s.units, s.others, s.unread, s.foreign, s.prog, s.built, s.exe, s.next = s.next.units, s.next.others, s.next.unread, s.next.foreign, s.next.prog, s.next.prog, s.next.exe, nil
+	s.units, s.others, s.unread, s.foreign, s.prog, s.built, s.im, s.exe, s.next = s.next.units, s.next.others, s.next.unread, s.next.foreign, s.next.prog, s.next.prog, s.next.im, s.next.exe, nil
 	for _, u := range s.units {
 		u.first, u.pending, u.with = u.last.types, false, nil
 	}
@@ -441,6 +447,7 @@ func (s *Session) Running(r *Result) []string {
 	}
 	if at != nil {
 		s.undescribe(at)
+		s.settle()
 	}
 	var out []string
 	for _, f := range r.funcs {
@@ -596,6 +603,7 @@ func (s *Session) connected(c *agent.Conn) error {
 	}
 	p.Lookup = c.Dlsym
 	p.Page = c.Page
+	p.Read = func(addr, n uint64) []byte { return s.im.Code(addr-c.Slide, n) }
 	p.Code, p.CodeEnd = c.Pool, c.Pool+c.PoolSize/2
 	p.DataAt, p.DataEnd = c.Pool+c.PoolSize/2, c.Pool+c.PoolSize
 	slide := func(t map[string]*link.Known) {
@@ -707,7 +715,11 @@ func (s *Session) compileWith(ctx context.Context, u *unit, f *fast, src, keep s
 		defer wg.Done()
 		c.places, _ = layout.Places(o) // without them, only "what ran?" has less to say
 	}()
-	c.file, err = obj.Open(o)
+	if u.Optimised() != "" {
+		c.file, err = obj.OpenOptimised(o)
+	} else {
+		c.file, err = obj.Open(o)
+	}
 	wg.Wait()
 	if err == nil && keep != "" && os.Rename(o, keep) == nil {
 		c.file.Path = keep
@@ -892,57 +904,74 @@ func (s *Session) Patch(files map[string]bool, current func() bool) (res *Result
 		}
 	}
 	res.Link = time.Since(t0)
-	if err := s.gate(p.Redirects); err != nil {
-		return nil, err
-	}
-	about := about{functions: demangle(p.Names()), types: carried.names}
-	hooked := len(p.Redirects) > 0 || len(carried.names) > 0
-	was, err := s.live()
-	if err != nil {
-		return nil, err
-	}
-	if hooked {
-		if err := s.wait(); err != nil {
-			return nil, err
-		}
-		if about.old, err = s.oldCode(p, carried); err != nil {
-			return nil, err
-		}
-		if err := s.runHooks(before, was, about, false); err != nil {
-			return nil, err
+	if len(p.Redirects) > 0 {
+		if why := s.elsewhere(files); why != "" {
+			return nil, &link.Restart{Reasons: []string{why}}
 		}
 	}
-	if err := s.load(p, res, about.old); err != nil {
-		if hooked {
-			err = errors.Join(err, s.runHooks(after, was, about, true))
-		}
+	if err := s.change(p, res, carried); err != nil {
 		return nil, err
-	}
-	p.Commit()
-	if err := s.arm(); err != nil {
-		return nil, err
-	}
-	is, err := s.live()
-	if err != nil {
-		return nil, err
-	}
-	res.Notes = append(changedHooks(was, is), carried.notes...)
-	if hooked {
-		err := s.runHooks(after, is, about, false)
-		if errors.As(err, new(*HookEnded)) {
-			return nil, err
-		} else if err != nil {
-			res.Notes = append(res.Notes, err.Error())
-		}
 	}
 	for i, u := range units {
 		was := maps.Clone(u.types)
 		maps.DeleteFunc(was, func(n, _ string) bool { return carried.types[n] })
 		u.types = layout.After(was, objs[i].types)
 	}
-	res.Patched, res.Added, res.Kept = about.functions, demangle(p.Added), demangle(p.Kept)
-	res.Unfit = unfit(units)
 	return res, nil
+}
+
+// change makes a patch live, with the program's hooks around it.
+func (s *Session) change(p *link.Patch, res *Result, carried carry) error {
+	if len(p.Avoid) > 0 {
+		if f := s.im.OwnStacks(); f != "" {
+			return &link.Restart{Reasons: []string{"the program has stacks of its own (" + f + "), so hcc can't see which functions are running"}}
+		}
+	}
+	if err := s.gate(p.Redirects); err != nil {
+		return err
+	}
+	about := about{functions: demangle(p.Names()), types: carried.names}
+	hooked := len(p.Redirects) > 0 || len(carried.names) > 0
+	was, err := s.live()
+	if err != nil {
+		return err
+	}
+	if hooked {
+		if err := s.wait(); err != nil {
+			return err
+		}
+		if about.old, err = s.oldCode(p, carried); err != nil {
+			return err
+		}
+		if err := s.runHooks(before, was, about, false); err != nil {
+			return err
+		}
+	}
+	if err := s.load(p, res, about.old); err != nil {
+		if hooked {
+			err = errors.Join(err, s.runHooks(after, was, about, true))
+		}
+		return err
+	}
+	p.Commit()
+	if err := s.arm(); err != nil {
+		return err
+	}
+	is, err := s.live()
+	if err != nil {
+		return err
+	}
+	res.Notes = append(changedHooks(was, is), carried.notes...)
+	if hooked {
+		err := s.runHooks(after, is, about, false)
+		if errors.As(err, new(*HookEnded)) {
+			return err
+		} else if err != nil {
+			res.Notes = append(res.Notes, err.Error())
+		}
+	}
+	res.Patched, res.Added, res.Kept = about.functions, demangle(p.Added), demangle(p.Kept)
+	return nil
 }
 
 // load writes a patch into the program and lets the old functions jump to it.
@@ -965,6 +994,13 @@ func (s *Session) load(p *link.Patch, res *Result, old *oldCode) (err error) {
 			return err
 		}
 	}
+	if s.pauser != nil {
+		var frames []pause.Frame
+		for _, f := range p.Frames {
+			frames = append(frames, pause.Frame{From: f.From, To: f.To, Record: f.Record})
+		}
+		s.pauser.Learn(frames)
+	}
 	known := len(s.objects)
 	s.news = p
 	if len(p.Redirects) == 0 {
@@ -978,14 +1014,17 @@ func (s *Session) load(p *link.Patch, res *Result, old *oldCode) (err error) {
 		pairs[i] = [2]uint64{r.At, r.To}
 	}
 	res.Jumps = pairs
+	replace := func(old *agent.Avoid) (time.Duration, error) {
+		return s.jump(pairs, old, codes(p.Avoid)...)
+	}
 	if old != nil {
-		res.Stopped, err = s.redirectWithout(pairs, old)
+		res.Stopped, err = without(old, replace)
 	} else {
-		res.Stopped, err = s.Redirect(pairs)
+		res.Stopped, err = replace(nil)
 	}
 	if err != nil {
 		s.retract(known)
-		return err
+		return inUse(p, err)
 	}
 	res.Signals = s.fallback
 	if s.replaced == nil {
@@ -997,8 +1036,8 @@ func (s *Session) load(p *link.Patch, res *Result, old *oldCode) (err error) {
 			f = &replaced{name: r.Name, live: span{r.At + s.prog.JumpSize, r.At + r.Size}}
 			s.replaced[r.At] = f
 		}
-		f.old = append(f.old, f.live)
-		f.live, f.to = span{r.Body, r.Body + r.ToSize}, r.To
+		f.use(span{r.Body, r.Body + r.ToSize})
+		f.to = r.To
 		res.funcs = append(res.funcs, r.At)
 	}
 	return nil

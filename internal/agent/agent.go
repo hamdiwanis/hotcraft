@@ -15,7 +15,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"sync/atomic"
 	"time"
 
@@ -238,32 +237,43 @@ type Busy struct {
 
 func (b *Busy) Error() string { return "a thread is still in old code" }
 
-// Redirect makes each function at pair[0] jump to pair[1], all at once, if the
-// code at the addresses in was still starts with those bytes. It returns how
-// long the program was stopped. If p is nil or isn't allowed to stop the
-// program's threads, the agent stops them; then *fallback says why.
+// ErrBlind means that the program's stacks can't be read.
+var ErrBlind = errors.New("hcc can't see which functions are running (ptrace is not available)")
+
+// Code is what a patch does to code that the program has. Each pair is an
+// address and something about it.
+type Code struct {
+	Jumps [][2]uint64 // where to
+	Was   [][2]uint64 // the bytes that must still be there, or else nothing changes
+}
+
+// Redirect makes all these changes at once. It returns how long the program
+// was stopped. If p is nil or isn't allowed to stop the program's threads, the
+// agent stops them; then *fallback says why.
 //
 // With avoid, it does nothing and returns a *Busy if a thread is in that code.
-func (a *Conn) Redirect(pairs, was [][2]uint64, jump uint64, p pause.Pauser, fallback *string, avoid *Avoid) (time.Duration, error) {
-	return a.replace(7, pairs, was, jump, p, fallback, avoid)
+// It waits for up to a second until no thread is in what empty lists, or
+// returns to it.
+func (a *Conn) Redirect(c Code, jump uint64, p pause.Pauser, fallback *string, avoid *Avoid, empty ...pause.Code) (time.Duration, error) {
+	return a.replace(7, c, jump, p, fallback, avoid, empty...)
 }
 
 // Restore does the same with the bytes in pair[1] instead of a jump there.
 func (a *Conn) Restore(pairs [][2]uint64, jump uint64, p pause.Pauser, fallback *string) (time.Duration, error) {
-	return a.replace(16, pairs, nil, jump, p, fallback, nil)
+	return a.replace(16, Code{Jumps: pairs}, jump, p, fallback, nil)
 }
 
-func (a *Conn) replace(op uint32, pairs, was [][2]uint64, jump uint64, p pause.Pauser, fallback *string, avoid *Avoid) (time.Duration, error) {
+func (a *Conn) replace(op uint32, c Code, jump uint64, p pause.Pauser, fallback *string, avoid *Avoid, empty ...pause.Code) (time.Duration, error) {
 	var body []byte
-	for _, r := range pairs {
+	for _, r := range c.Jumps {
 		body = le.AppendUint64(le.AppendUint64(body, r[0]), r[1])
 	}
 	if _, err := a.request(op, body); err != nil {
 		return 0, err
 	}
-	if len(was) > 0 {
+	if len(c.Was) > 0 {
 		body = nil
-		for _, r := range was {
+		for _, r := range c.Was {
 			body = le.AppendUint64(le.AppendUint64(body, r[0]), r[1])
 		}
 		if _, err := a.request(72, body); err != nil {
@@ -273,17 +283,23 @@ func (a *Conn) replace(op uint32, pairs, was [][2]uint64, jump uint64, p pause.P
 	if p != nil {
 		// A thread in the middle of a jump's bytes would go on in garbage.
 		busy := func(pc uint64) bool {
-			for _, r := range pairs {
+			for _, r := range c.Jumps {
 				if pc > r[0] && pc < r[0]+jump {
 					return true
 				}
 			}
 			return false
 		}
+		since := time.Now()
 		d, err := p.Do(busy, func() error {
 			if avoid != nil {
 				if n, held := p.Active(avoid.Old, avoid.Frames, a.Pool, avoid.Thread, avoid.Stack); n >= 0 {
 					return &Busy{n, held}
+				}
+			}
+			if len(empty) > 0 {
+				if err := p.Outside(empty, since); err != nil {
+					return err
 				}
 			}
 			_, err := a.request(8, nil)
@@ -294,13 +310,23 @@ func (a *Conn) replace(op uint32, pairs, was [][2]uint64, jump uint64, p pause.P
 		}
 		*fallback = err.Error()
 	}
+	var old [][2]uint64
 	if avoid != nil {
 		if runtime.GOOS != "darwin" {
 			return 0, fmt.Errorf("%w: %s", ErrStacks, *fallback)
 		}
-		body = body[:0]
-		for _, o := range avoid.Old {
+		old = avoid.Old
+	}
+	if len(empty) > 0 && runtime.GOOS != "darwin" {
+		return 0, ErrBlind
+	}
+	if len(old)+len(empty) > 0 {
+		body = nil
+		for _, o := range old {
 			body = le.AppendUint64(le.AppendUint64(body, o[0]), o[1])
+		}
+		for _, e := range empty {
+			body = le.AppendUint64(le.AppendUint64(body, e.From), e.To)
 		}
 		if _, err := a.request(14, body); err != nil {
 			return 0, err
@@ -308,14 +334,17 @@ func (a *Conn) replace(op uint32, pairs, was [][2]uint64, jump uint64, p pause.P
 	}
 	b, err := a.request(5, nil)
 	if err != nil {
-		return 0, err
-	}
-	if le.Uint64(b) == ^uint64(0) {
-		at, err := a.Stacks()
-		n := slices.IndexFunc(avoid.Old, func(o [2]uint64) bool {
-			return slices.ContainsFunc(at, func(pc uint64) bool { return pc > o[0] && pc < o[1] })
-		})
-		return 0, errors.Join(&Busy{n, false}, err)
+		var i int
+		if _, no := fmt.Sscanf(err.Error(), "agent: in use: %d", &i); no != nil {
+			return 0, err
+		} else if i < len(old) {
+			return 0, &Busy{i, false}
+		} else if i -= len(old); i < len(empty) {
+			return 0, &pause.InUse{Code: empty[i]}
+		} else if len(old) > 0 {
+			return 0, &Busy{-1, false}
+		}
+		return 0, &pause.InUse{Code: pause.Code{Name: "an unknown function"}}
 	}
 	return time.Duration(le.Uint64(b)), nil
 }

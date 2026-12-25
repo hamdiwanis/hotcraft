@@ -13,6 +13,7 @@ type object struct {
 	id    uint64
 	image []byte
 	funcs []span
+	parts []span // what an optimising compiler moved out of them
 }
 
 // Describe tells debuggers about the last patch, which works without it.
@@ -33,7 +34,9 @@ func (s *Session) Describe() {
 		o := object{}
 		var steps []uint64
 		for _, a := range f.Pieces {
-			if a.Kind == obj.Text {
+			if a.Kind == obj.Text && obj.IsPart(a.Name()) {
+				o.parts = append(o.parts, span{a.Addr, a.Addr + a.Size})
+			} else if a.Kind == obj.Text {
 				o.funcs = append(o.funcs, span{a.Addr, a.Addr + a.Size})
 				steps = append(steps, s.steps(p, a.Addr)...)
 			}
@@ -66,14 +69,17 @@ func (s *Session) retract(n int) {
 func (s *Session) undescribe(at []uint64) {
 	dead := map[uint64]bool{}
 	for at, f := range s.replaced {
-		dead[at] = true
+		dead[at] = f.live.from != at+s.prog.JumpSize // or it's in use again
 		for _, o := range f.old {
 			dead[o.from] = true
 		}
 	}
 	s.objects = slices.DeleteFunc(s.objects, func(o object) bool {
-		for _, f := range o.funcs {
-			if !dead[f.from] || slices.ContainsFunc(at, func(pc uint64) bool { return pc >= f.from && pc <= f.to }) {
+		if slices.ContainsFunc(o.funcs, func(f span) bool { return !dead[f.from] }) {
+			return false
+		}
+		for _, f := range slices.Concat(o.funcs, o.parts) {
+			if slices.ContainsFunc(at, func(pc uint64) bool { return pc >= f.from && pc <= f.to }) {
 				return false
 			}
 		}
@@ -83,7 +89,7 @@ func (s *Session) undescribe(at []uint64) {
 
 func (s *Session) Where(pc uint64) (file string, line int) {
 	for _, o := range s.objects {
-		if slices.ContainsFunc(o.funcs, func(f span) bool { return pc >= f.from && pc < f.to }) {
+		if slices.ContainsFunc(slices.Concat(o.funcs, o.parts), func(f span) bool { return pc >= f.from && pc < f.to }) {
 			return debug.Line(o.image, pc)
 		}
 	}

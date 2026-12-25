@@ -181,7 +181,7 @@ func (l *linker) guard(k *Known, to uint64) uint64 {
 			l.left[k.Addr] = objects
 		})
 	}
-	l.patch.Code = pad(l.patch.Code, 16)
+	l.patch.Code = padCode(l.patch.Code, 16)
 	at := l.patch.CodeAddr + uint64(len(l.patch.Code))
 	b := &l.patch.Code
 	for _, o := range objects {

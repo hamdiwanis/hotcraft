@@ -270,12 +270,13 @@ static size_t stacks(void) {
 	return n;
 }
 
-// in_old_code runs with the threads stopped.
-static int in_old_code(void) {
+// in_use returns which code to avoid a stopped thread is in, or returns to: -1
+// is none, and navoid means that it can't tell.
+static long in_use(void) {
 	for (size_t n = navoid ? walk() : 0; n--;)
-		for (size_t i = 0; i < navoid; i++)
-			if (frames[n] > avoid[i].from && frames[n] < avoid[i].to) return 1;
-	return navoid && unseen;
+		for (size_t i = 0; i < navoid; i++) // a call can be a function's last instruction
+			if (frames[n] >= avoid[i].from && frames[n] <= avoid[i].to) return (long)i;
+	return navoid && unseen ? (long)navoid : -1;
 }
 
 static void sync_cores(void) {}
@@ -504,7 +505,7 @@ static int stop_threads(const struct redirect *r, size_t n) {
 	return bad;
 }
 
-static int in_old_code(void) { return 0; }
+static long in_use(void) { return -1; }
 
 // x86 requires every core to serialize before it runs code another core wrote.
 static void sync_cores(void) {
@@ -556,7 +557,7 @@ static struct redirect expected[3 * 8192];
 static size_t nexpected;
 
 static int prepare(const struct redirect *r, size_t n) {
-	nplan = nexpected = 0;
+	nplan = nexpected = navoid = 0;
 	if (n > sizeof plan / sizeof *plan) return FAIL("too many functions in one save");
 	for (size_t i = 0; i < n; i++) {
 		plan[i] = r[i];
@@ -590,18 +591,19 @@ static int apply(void) {
 }
 
 // commit redirects all functions in one stop, so no thread sees half a save.
-// *ns is UINT64_MAX if nothing was done because of a thread in code to avoid.
 static int commit(uint64_t *ns) {
 	int busy = 0;
-	uint64_t deaf_since = 0;
-	for (uint64_t give_up = now_ns() + 5000000000u; now_ns() < give_up;) {
+	uint64_t deaf_since = 0, start = now_ns();
+	for (uint64_t give_up = start + 5000000000u; now_ns() < give_up;) {
 		uint64_t t0 = now_ns();
 		int rc = 0;
+		long used = -1;
 		busy = stop_threads(plan, nplan);
-		int old = !busy && in_old_code();
-		if (!busy && !old) rc = apply();
+		if (!busy && (used = in_use()) >= 0) busy = 1;
+		if (!busy) rc = apply();
 		resume_threads();
-		*ns = old ? UINT64_MAX : now_ns() - t0;
+		if (used >= 0 && t0 - start > 1000000000u) return FAIL("in use: %ld", used);
+		*ns = now_ns() - t0;
 		// Signals are also blocked for a moment while a thread leaves a signal
 		// handler or starts another thread. Only one that keeps it up is deaf.
 		if (busy != DEAF) deaf_since = 0;

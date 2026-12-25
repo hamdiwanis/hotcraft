@@ -129,7 +129,11 @@ func (e *Entry) flags() []string {
 		}
 		args = append(args, a)
 	}
-	args = append(args, "-g", "-fno-inline", "-fno-jump-tables", "-ffunction-sections", "-fdata-sections", "-fno-lto")
+	args = append(args, "-g", "-ffunction-sections", "-fdata-sections", "-fno-lto")
+	if e.Optimised() != "" {
+		return args // anything else might change what the compiler inlines
+	}
+	args = append(args, "-fno-inline", "-fno-jump-tables")
 	if runtime.GOOS == "linux" {
 		// Everything outside the file is reached through a pointer, so it
 		// may be anywhere; the program's thread-locals through their offset.

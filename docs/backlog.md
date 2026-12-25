@@ -28,7 +28,7 @@ version 2.11.5, on 25 December 2026.
 | Shared libraries | ✅ | ❌ |
 | Breakpoints in patched code | ✅ | ✅ gdb and lldb |
 | Fix a crash and go on | ✅ | ❌ starts the program again |
-| Optimised builds | ✅ | ❌ warns |
+| Optimised builds | ✅ | 🟡 refuses more saves than in a debug build |
 | Turn optimisation off for one file | ✅ | ❌ |
 | Changed structs | 🟡 with hooks you write | 🟡 with hooks you write |
 | New globals with a constructor | 🟡 not with Clang | ❌ restarts |
@@ -62,7 +62,7 @@ After this, hotcraft is an honest alternative for debug builds.
 | 11 | **Fewer refusals** | – | New globals with a constructor, new thread-locals, safe lambda changes and new source files go live. | L, one at a time | to do |
 | 12 | **Hooks and a safe moment** | Hooks, synchronized agent | A small optional header: run code before and after a patch, and patch only between two frames. | M | done |
 | 13 | **Changed structs** | Structural changes | With hooks from 12, a program can carry its objects over to a new layout. | M | done |
-| 14 | **Optimised builds** | – | The nine test edits work at `-O2`, or are refused. Never silently without effect. | L | to do |
+| 14 | **Optimised builds** | – | The nine test edits work at `-O2`, or are refused. Never silently without effect. | L | done on Linux x86-64; not run on macOS. An edit that gets into `main()` is refused, and so are `-flto` builds |
 | 15 | **Turn off optimisation for one file** | Hot-Deoptimize | One command makes a file easy to debug in the running program, and another puts it back. | M, after 14 | to do |
 | 16 | **Several processes** | Multi-process editing | One save patches client and server together. | M | to do |
 | 17 | **VS Code** | Visual Studio and Rider support | Errors show in the editor, with buttons for restart and "what is patched". | M | partly done: hcc sends events with compile errors to editors, and `hcc status`, `hcc restart` and Ctrl-\ work. The extension is missing |
