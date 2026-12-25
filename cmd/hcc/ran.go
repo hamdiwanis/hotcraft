@@ -36,11 +36,13 @@ func (r *runner) watchCalls(c *control.Call) {
 	if r.building {
 		err = errors.New("a build is under way, and the program restarts after it")
 	} else if r.alive {
-		r.s.Ran() // of one that nobody ended
-		_, err = r.s.Watch()
+		r.wait(func() {
+			r.s.Ran() // of one that nobody ended
+			_, err = r.s.Watch()
+		})
 	}
 	if err != nil {
-		c.Answer(nil, err)
+		c.Answer(nil, retry(err))
 		return
 	}
 	r.turn.ID++
@@ -56,9 +58,9 @@ func (r *runner) calmed(err error) {
 	if err == nil && !r.alive {
 		err = errNotRunning
 	} else if err == nil {
-		err = r.s.Quiet()
+		r.wait(func() { err = r.s.Quiet() })
 	}
-	r.asked.Answer(r.turn, err)
+	r.asked.Answer(r.turn, retry(err))
 	r.asked, r.calm = nil, nil
 }
 
@@ -75,8 +77,8 @@ func (r *runner) ran(q control.Request) (e control.Event, err error) {
 	if !r.alive {
 		return e, errNotRunning
 	}
-	res, err := r.s.Ran()
-	if err != nil {
+	var res *session.Ran
+	if r.wait(func() { res, err = r.s.Ran() }); err != nil {
 		return e, err
 	}
 	e = control.Event{Event: "ran", Idle: res.Idle, Warning: missing(res)}

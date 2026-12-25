@@ -74,7 +74,7 @@ func (p *Program) Deoptimize(source string, f *obj.File, relies func(name string
 		case a.Kind == obj.Text && !n.Global && !p.taken[source][n.Name]:
 			own[n.Name] = k
 			continue
-		case a.Kind == obj.Text && p.entry(source, k, n.Name) != "":
+		case a.Kind == obj.Text && p.Entry(source, k, n.Name) != "":
 			l.patch.Stay = append(l.patch.Stay, n.Name)
 		case a.Kind == obj.Text:
 			replaced[k] = true

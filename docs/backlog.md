@@ -50,7 +50,7 @@ After this, hotcraft is an honest alternative for debug builds.
 | 4 | **Six real programs** | It decides whether hotcraft can be trusted. | 20 ordinary edits each on Doom, Redis, OpenTTD, Dear ImGui, tmux and SQLite, on both systems: never a wrong "patched", and at least 80% of function edits go live. | M | to do |
 | 5 | **A window on Linux** | No program with a window has run there yet. | The demo game takes its three edits on Linux. | S | to do |
 | 6 | **Shared libraries** | Engines and larger programs are split into them. | An edit in a `.so` or `.dylib` goes live, also if it was loaded later. | L | to do |
-| 7 | **Debugger** | Nobody gives up breakpoints. | gdb and lldb stop, step and show variables in patched code. | L | partly done: works on Linux x86-64, but in `TestDebuggerOrders` with lldb and clang the program stood still once after lldb let go of it, and the cause isn't known yet. Written but not run on macOS. `step` from a caller into a patched function only works in gdb with gcc builds |
+| 7 | **Debugger** | Nobody gives up breakpoints. | gdb and lldb stop, step and show variables in patched code. | L | partly done: works on Linux x86-64. Written but not run on macOS. `step` from a caller into a patched function only works in gdb with gcc builds |
 | 8 | **Release** | C and C++ developers may not have Go. | Ready-made downloads, a Homebrew package and install steps in the README. The repository is public. | S | partly done: everything is prepared. What is left is for the owner, see [release.md](release.md): decide who may download it (the repository stays private for now), publish, create the Homebrew tap |
 
 ## Step 2: what Live++ is known for

@@ -476,9 +476,11 @@ and their headers don't count as the program's own.
   the jumps, as for a patch, but only for 256 functions at a time.
 - **Why not breakpoints:** a function with one ends the program if its thread
   blocks the breakpoint's signal, and signal handlers often block all of them.
-  Breakpoints also clash with a debugger. This way needs no signal, and if hcc is
-  killed meanwhile, the program just goes on. It keeps the jumps then, so `hcc
-  attach` refuses it.
+  This way needs no signal, and if hcc is killed meanwhile, the program just goes
+  on. It keeps the jumps then, so `hcc attach` refuses it.
+- **With a debugger:** `hcc ran` doesn't start while one is attached. One that comes
+  later does no harm, but breakpoints at the very start of a function may not stop
+  the program until the count is over.
 - **Quiet first:** functions that run in the first second, while you do nothing,
   aren't watched any longer. They run at full speed again.
 - **Debug builds:** all 6,053 functions of Redis and all 1,685 of Doom could be
@@ -541,6 +543,8 @@ What doesn't work:
   of the jump, where the parameters have no values yet, then in the new code.
 - **Thread-local variables** in patched code show their values in gdb, but not
   those declared inside a function, and none in lldb.
+- **lldb can leave a program stopped** when it detaches, also one that runs without
+  hotcraft. `kill -CONT PID` lets it go on.
 - **Functions that weren't patched** keep the line numbers of the last build, so
   they are off if lines were added above them.
 - **Optimised files on Linux, while a debugger is attached:** only one tracer can

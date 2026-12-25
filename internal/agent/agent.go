@@ -256,20 +256,11 @@ type Code struct {
 // It waits for up to a second until no thread is in what empty lists, or
 // returns to it.
 func (a *Conn) Redirect(c Code, jump uint64, p pause.Pauser, fallback *string, avoid *Avoid, empty ...pause.Code) (time.Duration, error) {
-	return a.replace(7, c, jump, p, fallback, avoid, empty...)
-}
-
-// Restore does the same with the bytes in pair[1] instead of a jump there.
-func (a *Conn) Restore(pairs [][2]uint64, jump uint64, p pause.Pauser, fallback *string) (time.Duration, error) {
-	return a.replace(16, Code{Jumps: pairs}, jump, p, fallback, nil)
-}
-
-func (a *Conn) replace(op uint32, c Code, jump uint64, p pause.Pauser, fallback *string, avoid *Avoid, empty ...pause.Code) (time.Duration, error) {
 	var body []byte
 	for _, r := range c.Jumps {
 		body = le.AppendUint64(le.AppendUint64(body, r[0]), r[1])
 	}
-	if _, err := a.request(op, body); err != nil {
+	if _, err := a.request(7, body); err != nil {
 		return 0, err
 	}
 	for op, code := range map[uint32][][2]uint64{72: c.Was, 40: c.Back} {

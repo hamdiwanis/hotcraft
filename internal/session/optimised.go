@@ -87,6 +87,16 @@ func codes(spans []link.Span) []pause.Code {
 	return out
 }
 
+// counting is the code of the stubs that count calls. A thread in one is about to
+// run the old code of a function.
+func (s *Session) counting() []pause.Code {
+	var out []pause.Code
+	for _, c := range s.calls.code {
+		out = append(out, pause.Code{From: c.from + 1, To: c.to, Name: "a function"})
+	}
+	return out
+}
+
 // inUse turns the reason why a patch had to wait too long into a refusal.
 func inUse(p *link.Patch, err error) error {
 	var u *pause.InUse
@@ -110,7 +120,7 @@ func (s *Session) settle() {
 	}
 	var busy []link.Span
 	for old := s.prog.Old(); len(old) > 0; {
-		_, err := s.pauser.Do(func(uint64) bool { return false }, func() error { return s.pauser.Outside(codes(old), time.Time{}) })
+		_, err := s.pauser.Do(func(uint64) bool { return false }, func() error { return s.pauser.Outside(append(codes(old), s.counting()...), time.Time{}) })
 		var u *pause.InUse
 		if err == nil {
 			s.prog.Left(busy)

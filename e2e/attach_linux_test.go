@@ -233,6 +233,24 @@ func TestAttachRan(t *testing.T) {
 	a.turnedAway("hcc has edited it before")
 }
 
+// TestAttachOptimised edits an optimised program that hotcraft didn't start.
+func TestAttachOptimised(t *testing.T) {
+	t.Parallel()
+	a := buildWith(t, "opt", func(string) []string { return []string{"-g", "-O2", "-DFLAG=bool"} })
+	cmd := a.alone()
+	a.attach(cmd)
+	a.waitLog("watching")
+	a.patched(a.edit("work.h", "clamp(x) * 1", "clamp(x) * 2"), "percent(int)", "other_percent(int)", "*")
+	a.want(a.next(), "percent", "100/100", "how", "fast/fast")
+	a.switched("deoptimize", "work.cpp")
+	a.want(a.next(), "percent", "100/100", "how", "plain/plain")
+	a.switched("optimize", "work.cpp")
+	st := a.next()
+	a.want(st, "percent", "100/100", "how", "fast/fast", "counter", st["tick"], "pid", strconv.Itoa(cmd.Process.Pid))
+	a.detach()
+	a.want(a.next(), "percent", "100/100")
+}
+
 // TestAttachEnd edits a program until it ends. hotcraft must end too, and the
 // program's own parent hears of it.
 func TestAttachEnd(t *testing.T) {

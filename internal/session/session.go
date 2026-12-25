@@ -901,11 +901,6 @@ func (s *Session) Patch(files map[string]bool, current func() bool) (res *Result
 		}
 		return nil, err
 	}
-	if len(p.Redirects) > 0 {
-		if err := s.unwatch(); err != nil {
-			return nil, err
-		}
-	}
 	res.Link = time.Since(t0)
 	if len(p.Redirects) > 0 {
 		if why := s.elsewhere(files); why != "" {
@@ -928,6 +923,11 @@ func (s *Session) change(p *link.Patch, res *Result, carried carry) error {
 	if len(p.Avoid) > 0 {
 		if f := s.im.OwnStacks(); f != "" {
 			return &link.Restart{Reasons: []string{"the program has stacks of its own (" + f + "), so hcc can't see which functions are running"}}
+		}
+	}
+	if len(p.Redirects)+len(p.Originals) > 0 {
+		if err := s.unwatch(); err != nil {
+			return err
 		}
 	}
 	if err := s.gate(p.Redirects); err != nil {
@@ -1017,8 +1017,12 @@ func (s *Session) load(p *link.Patch, res *Result, old *oldCode) (err error) {
 		pairs[i] = [2]uint64{r.At, r.To}
 	}
 	res.Jumps = pairs
+	avoid := codes(p.Avoid)
+	if len(avoid) > 0 {
+		avoid = append(avoid, s.counting()...)
+	}
 	replace := func(old *agent.Avoid) (time.Duration, error) {
-		return s.jump(pairs, p.Originals, old, codes(p.Avoid)...)
+		return s.jump(pairs, p.Originals, old, avoid...)
 	}
 	if old != nil {
 		res.Stopped, err = without(old, replace)
@@ -1046,6 +1050,7 @@ func (s *Session) load(p *link.Patch, res *Result, old *oldCode) (err error) {
 	for _, o := range p.Originals {
 		if f := s.replaced[o.At]; f != nil {
 			f.use(span{o.At + s.prog.JumpSize, o.At + o.Size})
+			f.to = o.At
 		}
 	}
 	return nil

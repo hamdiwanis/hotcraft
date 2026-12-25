@@ -9,12 +9,6 @@ import (
 
 const x86Jump = 5
 
-// loopsX86 reports whether a function has a branch back into its first bytes,
-// other than to the very first.
-func loopsX86(code []byte) bool {
-	return Into(code, 1, x86Jump)
-}
-
 func countX86(stub, counter uint64) ([]byte, error) {
 	b := []byte{0xf0, 0x48, 0xff, 0x05} // lock inc qword ptr [rip + distance]
 	return near(b, stub, counter)
@@ -29,18 +23,17 @@ func near(b []byte, base, to uint64) ([]byte, error) {
 	return le.AppendUint32(b, uint32(d)), nil
 }
 
-// moveX86 appends the instructions at the start of code, which is at address
-// at, that a jump written there overwrites. They do the same in their new
-// place. b will be at address base.
-func moveX86(b, code []byte, at, base uint64) ([]byte, error) {
+// moveX86 appends the instructions of code, which is at address at, that begin
+// before end. They do the same in their new place. b will be at address base.
+func moveX86(b, code []byte, end int, at, base uint64) ([]byte, error) {
 	i := 0
-	for i < x86Jump {
+	for i < end {
 		in, ok := x86.Decode(code[i:])
 		if !ok || code[i] == Breakpoint {
 			return nil, fmt.Errorf("unknown instruction % x", code[i:min(len(code), i+8)])
 		}
 		this := code[i : i+in.Len]
-		end := at + uint64(i+in.Len)
+		next := at + uint64(i+in.Len)
 		var err error
 		switch {
 		case in.Kind == x86.JumpIf:
@@ -49,12 +42,12 @@ func moveX86(b, code []byte, at, base uint64) ([]byte, error) {
 			if in.Kind == x86.Call {
 				// A real call would leave a return address that no unwind table
 				// covers. This one leaves the original's: push it, both halves.
-				b = le.AppendUint32(append(b, 0x68), uint32(end))
-				b = le.AppendUint32(append(b, 0xc7, 0x44, 0x24, 0x04), uint32(end>>32))
+				b = le.AppendUint32(append(b, 0x68), uint32(next))
+				b = le.AppendUint32(append(b, 0xc7, 0x44, 0x24, 0x04), uint32(next>>32))
 			}
-			b, err = near(append(b, 0xe9), base, end+uint64(in.Rel))
+			b, err = near(append(b, 0xe9), base, next+uint64(in.Rel))
 		case in.Disp != 0:
-			to := end + uint64(int64(int32(le.Uint32(this[in.Disp:]))))
+			to := next + uint64(int64(int32(le.Uint32(this[in.Disp:]))))
 			d := int64(to - (base + uint64(len(b)+in.Len)))
 			if d != int64(int32(d)) {
 				err = errors.New("out of reach")

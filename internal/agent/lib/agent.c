@@ -25,7 +25,7 @@
 #define POOL_SIZE (32u << 20) // half code, half data
 #endif
 
-enum { OP_DLSYM = 2, OP_WRITE = 3, OP_EHREG = 4, OP_COMMIT = 5, OP_READ = 6, OP_PREPARE = 7, OP_APPLY = 8, OP_THREAD = 9, OP_STACKS = 10, OP_HOLD = 11, OP_CALL = 12, OP_RELEASE = 13, OP_AVOID = 14, OP_RESTORE = 16, OP_ORIGINAL = 40, OP_DEBUG = 70, OP_FORGET = 71, OP_EXPECT = 72, OP_SIGNAL = 73, OP_MAP = 74 };
+enum { OP_DLSYM = 2, OP_WRITE = 3, OP_EHREG = 4, OP_COMMIT = 5, OP_READ = 6, OP_PREPARE = 7, OP_APPLY = 8, OP_THREAD = 9, OP_STACKS = 10, OP_HOLD = 11, OP_CALL = 12, OP_RELEASE = 13, OP_AVOID = 14, OP_ORIGINAL = 40, OP_DEBUG = 70, OP_FORGET = 71, OP_EXPECT = 72, OP_SIGNAL = 73, OP_MAP = 74 };
 
 struct hello {
 	uint64_t slide, exe, pool, pool_size, page, pid, at_frame;
@@ -325,10 +325,7 @@ static int find_program(struct hello *h) {
 	return 0;
 }
 
-static int make_pool(struct hello *h) {
-	uint64_t reach = JUMP_SIZE == 4 ? 100u << 20 : 1u << 30;
-	uint64_t lo = prog.lo & ~(uint64_t)(PAGE_MAX_SIZE - 1);
-	uint64_t hi = (prog.hi + PAGE_MAX_SIZE - 1) & ~(uint64_t)(PAGE_MAX_SIZE - 1);
+static int make_pool_within(struct hello *h, uint64_t lo, uint64_t hi, uint64_t reach) {
 	for (uint64_t d = 1u << 20; d + POOL_SIZE < reach; d += 4u << 20) {
 		// Below the program first: the heap grows above it.
 		uint64_t try[2] = {lo > d + POOL_SIZE + 65536 ? lo - d - POOL_SIZE : 0, hi + reach - POOL_SIZE - d};
@@ -343,7 +340,17 @@ static int make_pool(struct hello *h) {
 			if (p != MAP_FAILED) munmap(p, POOL_SIZE);
 		}
 	}
-	return FAIL("no free memory near the program");
+	return -1;
+}
+
+static int make_pool(struct hello *h) {
+	uint64_t lo = prog.lo & ~(uint64_t)(PAGE_MAX_SIZE - 1);
+	uint64_t hi = (prog.hi + PAGE_MAX_SIZE - 1) & ~(uint64_t)(PAGE_MAX_SIZE - 1);
+	uint64_t most = 0x7ff00000; // 2 GiB are what x86-64 code reaches, and the highest address in a -no-pie program
+	uint64_t far = JUMP_SIZE == 4 ? 100u << 20 : most - (hi < most ? hi : hi - lo);
+	uint64_t near = far < 1u << 30 ? far : 1u << 30; // some functions can't have a debugger's breakpoints if it is farther
+	if (make_pool_within(h, lo, hi, near) && make_pool_within(h, lo, hi, far)) return FAIL("no free memory near the program");
+	return 0;
 }
 
 static int make_exec(uint64_t addr, uint64_t len) {
@@ -562,18 +569,6 @@ static int prepare(const struct redirect *r, size_t n) {
 	for (size_t i = 0; i < n; i++) {
 		plan[i] = r[i];
 		if (make_jump(r[i].at, r[i].to, jumps[i])) return -1;
-	}
-	nplan = n;
-	return 0;
-}
-
-// restore prepares to write other bytes than a jump to an address.
-static int restore(const struct redirect *r, size_t n) {
-	nplan = nexpected = 0;
-	if (n > sizeof plan / sizeof *plan) return FAIL("too many functions at once");
-	for (size_t i = 0; i < n; i++) {
-		plan[i] = r[i];
-		memcpy(jumps[i], &r[i].to, sizeof jumps[i]);
 	}
 	nplan = n;
 	return 0;
@@ -855,8 +850,6 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 		return reply(fd, 0, 0, 0);
 	case OP_PREPARE:
 		return reply(fd, prepare((struct redirect *)p, n / sizeof(struct redirect)), 0, 0);
-	case OP_RESTORE: // address, 8 bytes, of which those that a jump takes count
-		return reply(fd, restore((struct redirect *)p, n / sizeof(struct redirect)), 0, 0);
 	case OP_ORIGINAL: // after OP_PREPARE
 		return reply(fd, original((struct redirect *)p, n / sizeof(struct redirect)), 0, 0);
 	case OP_EXPECT: // address, 8 bytes, of which those that a jump takes count

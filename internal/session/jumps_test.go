@@ -47,6 +47,16 @@ func TestNear(t *testing.T) {
 	}
 }
 
+func TestMirrorFar(t *testing.T) {
+	const at = 0x555560000000
+	for _, code := range []uint64{at + 0x55000000, at - 0xc0000000} {
+		s := &Session{prog: &link.Program{Code: code, CodeEnd: code + 1<<25}}
+		if to := s.mirror(at); to[0] != 0 {
+			t.Errorf("%#x can't jump to %#x", to[0], code)
+		}
+	}
+}
+
 func TestSteps(t *testing.T) {
 	s := &Session{gates: gates{at: map[uint64]*gate{1: {to: [2]uint64{8, 8}}, 2: {to: [2]uint64{16, 24}}, 3: {}}}}
 	p := &link.Patch{Redirects: []link.Redirect{{At: 1, Body: 100}, {At: 2, Body: 200}, {At: 3, Body: 300}}}

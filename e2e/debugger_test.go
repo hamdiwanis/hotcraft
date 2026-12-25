@@ -211,7 +211,7 @@ const stepBody, stepEdit = "\tcalls++;\n\ttls_calls++;\n", "\tint doubled = x * 
 
 func TestDebugger(t *testing.T) {
 	eachDebugger(t, func(t *testing.T, name string) {
-		a := start(t, "app")
+		a := start(t)
 		call := a.line("main.cpp", "int calls = step(1);") // main keeps the lines of the build
 		a.patched(a.edit("main.cpp", stepBody, stepEdit), "step(int)")
 		d := a.debug(name)
@@ -434,7 +434,7 @@ func TestDebuggerOptimised(t *testing.T) {
 		d.breakAt("more.cpp", at)
 		said := ""
 		for range 2 { // the lines of one() moved, but its code still has the old ones
-			if said = d.do("continue"); strings.Contains(said, "nop") {
+			if said = d.do("continue"); strings.Contains(said, "other_percent") {
 				break
 			}
 		}
@@ -541,5 +541,40 @@ func TestDebuggerPutsBack(t *testing.T) {
 		d.want(d.do("continue"), "other.cpp:")
 		d.detach()
 		goesOn()
+	})
+}
+
+// While hcc ran counts, every function starts with a jump, and it goes away with
+// the debugger's breakpoints in place.
+func TestDebuggerRan(t *testing.T) {
+	eachDebugger(t, func(t *testing.T, name string) {
+		a := startProgram(t, "ran")
+		first := a.next()
+		r := a.ran()
+		d := a.debug(name)
+		d.do(map[string]string{"gdb": "handle SIGUSR1 nostop noprint pass", "lldb": "process handle SIGUSR1 -s false -n false -p true"}[name])
+		for _, f := range []string{"jump", "points", "multiply", "drain"} {
+			d.breakIn(f)
+			d.ignore()
+			d.breakAtAddress(d.address(f) + 4)
+			d.ignore()
+		}
+		list, said := "", ""
+		d.run(func() {
+			a.button()
+			list, said = r.ends("\n")
+			a.button()
+		})
+		if want := a.listed("1"); list != want {
+			t.Errorf("got\n%swant\n%s\n%s", list, want, said)
+		}
+		d.deleteAll()
+		d.run(func() { a.want(a.button(), "pid", first["pid"], "points", "30", "lives", "3") })
+		d.breakIn("points")
+		d.run(func() { syscall.Kill(d.pid, syscall.SIGUSR1) })
+		d.want(d.do("bt"), "points", "button")
+		d.deleteAll()
+		d.detach()
+		a.want(a.button(), "pid", first["pid"], "points", "50", "lives", "3")
 	})
 }

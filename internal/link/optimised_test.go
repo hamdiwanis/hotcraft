@@ -293,12 +293,12 @@ func TestEntry(t *testing.T) {
 		{"small, then breakpoints", ret, "\xcc\xcc\xcc\xcc", "", ""},
 		{"small, then too little padding", ret, "\x90\x90\xc3\x90", "", "too small"},
 		{"a loop to its start", "\xff\xcf\x90\x90\x90\x90\x75\xf8" + ret, "", "", ""},
-		{"a loop to its second instruction", "\x31\xc0\xff\xcf\x90\x90\x90\x75\xf9" + ret, "", "", "starts with a loop"},
+		{"a loop to its second instruction", "\x31\xc0\xff\xcf\x90\x90\x90\x75\xf9" + ret, "", "", "has a loop at its very start"},
 		{"a loop behind the jump", "\x90\x90\x90\x90\x90\xff\xcf\x75\xfc" + ret, "", "", ""},
 		{"a call at once", "\xff\xd0\x90\x90\x90\x90" + ret, "", "", "starts with a call"},
-		{"a part that goes back", "\x31\xc0\x90\x90\x90\x90" + ret, "", "\xe9\xfd\xfe\xff\xff", "starts with a loop"},
+		{"a part that goes back", "\x31\xc0\x90\x90\x90\x90" + ret, "", "\xe9\xfd\xfe\xff\xff", "has a loop at its very start"},
 		{"push first", "\x55\x48\x89\xe5\x5d" + ret, "", "", ""},
-		{"push first, and a part that goes back", "\xf3\x0f\x1e\xfa\x55\x48\x89\xe5\x5d" + ret, "", "\xe9\x04\xff\xff\xff", "starts with a loop"},
+		{"push first, and a part that goes back", "\xf3\x0f\x1e\xfa\x55\x48\x89\xe5\x5d" + ret, "", "\xe9\x04\xff\xff\xff", "has a loop at its very start"},
 		{"push first, and a part that goes to its start", "\xf3\x0f\x1e\xfa\x55\x48\x89\xe5\x5d" + ret, "", "\xe9\xff\xfe\xff\xff", ""},
 		{"not code", "\x06\x06\x06\x06\x06\x06", "", "", "can't be read"},
 	} {
@@ -315,11 +315,11 @@ func TestEntry(t *testing.T) {
 		if c.part != "" {
 			p.Locals[source]["f.cold"] = &Known{Addr: 0x1100, Size: uint64(len(c.part))}
 		}
-		if why := p.entry(source, k, "f"); (c.why == "") != (why == "") || !strings.Contains(why, c.why) {
+		if why := p.Entry(source, k, "f"); (c.why == "") != (why == "") || !strings.Contains(why, c.why) {
 			t.Errorf("%s: %q, want %q", c.name, why, c.why)
 		}
 		p.JumpSize = 4 // arm64
-		if why := p.entry(source, k, "f"); why != "" {
+		if why := p.Entry(source, k, "f"); why != "" {
 			t.Errorf("%s: %q on arm64", c.name, why)
 		}
 	}

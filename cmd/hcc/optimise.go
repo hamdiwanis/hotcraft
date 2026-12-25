@@ -71,7 +71,7 @@ func (r *runner) optimise(q control.Request) (any, error) {
 		err = fmt.Errorf("%s stays as it is:\n%s", name, strings.Join(re.Reasons, "\n"))
 	}
 	if errors.As(err, new(*session.Debugger)) {
-		err = fmt.Errorf("%s stays as it is: %s", name, strings.Replace(err.Error(), "save again", "try again", 1))
+		err = fmt.Errorf("%s stays as it is: %w", name, err)
 	}
 	if err != nil {
 		return nil, err

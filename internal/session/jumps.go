@@ -46,9 +46,6 @@ const (
 )
 
 func (s *Session) gate(rs []link.Redirect) error {
-	if h := &s.gates; h.at == nil {
-		h.at, h.taken, h.ready, h.blocks = map[uint64]*gate{}, map[uint64]bool{}, map[uint64]bool{}, map[uint64]bool{}
-	}
 	var loops []string
 	for _, r := range rs {
 		if s.gates.at[r.At] != nil {
@@ -58,39 +55,57 @@ func (s *Session) gate(rs []link.Redirect) error {
 		if err != nil {
 			return err
 		}
-		h := &gate{name: r.Name, at: r.At}
-		if s.prog.JumpSize == 4 {
-			if bytes.Equal(code[:4], brk) && len(r.Old) >= 4 {
-				copy(code, r.Old[:4])
-			}
-		} else {
-			entry.Heal(code, r.Old)
-			place := entry.Place(code)
-			switch {
-			case place > 0 && s.gates.near(r.At):
-				h.at += uint64(place)
-				h.pop = 1
-				if h.to, err = s.slots(h.at+5, code[place+3]); err != nil {
-					return err
-				}
-			case entry.Into(code, 1, 5):
-				loops = append(loops, r.Name)
-				continue
-			default:
-				h.to = s.mirror(h.at + 5)
-			}
+		if _, err := s.enter(r, code); err == errLoop {
+			loops = append(loops, r.Name)
+		} else if err != nil {
+			return err
 		}
-		h.was = bytes.Clone(code[h.at-r.At:][:s.prog.JumpSize])
-		s.gates.at[r.At] = h
 	}
 	if len(loops) > 0 {
 		loops = demangle(loops)
 		for i := range loops {
-			loops[i] += " has a loop at its very start, and a call that is still in it would crash"
+			loops[i] += " " + errLoop.Error()
 		}
 		return &link.Restart{Reasons: loops}
 	}
 	return nil
+}
+
+var errLoop = errors.New("has a loop at its very start, and a call that is still in it would crash")
+
+// enter returns the gate of a function. code is what is at its address, from which
+// it takes a debugger's breakpoints.
+func (s *Session) enter(r link.Redirect, code []byte) (*gate, error) {
+	if h := &s.gates; h.at == nil {
+		h.at, h.taken, h.ready, h.blocks = map[uint64]*gate{}, map[uint64]bool{}, map[uint64]bool{}, map[uint64]bool{}
+	} else if h := h.at[r.At]; h != nil {
+		return h, nil
+	}
+	h := &gate{name: r.Name, at: r.At}
+	if s.prog.JumpSize == 4 {
+		if bytes.Equal(code[:4], brk) && len(r.Old) >= 4 {
+			copy(code, r.Old[:4])
+		}
+	} else {
+		entry.Heal(code, r.Old)
+		place := entry.Place(code)
+		switch {
+		case place > 0 && s.gates.near(r.At):
+			h.at += uint64(place)
+			h.pop = 1
+			var err error
+			if h.to, err = s.slots(h.at+5, code[place+3]); err != nil {
+				return nil, err
+			}
+		case entry.Into(code, 1, 5):
+			return nil, errLoop
+		default:
+			h.to = s.mirror(h.at + 5)
+		}
+	}
+	h.was = bytes.Clone(code[h.at-r.At:][:s.prog.JumpSize])
+	s.gates.at[r.At] = h
+	return h, nil
 }
 
 // slots returns what a jump that ends at end reaches with was and with a breakpoint in its third byte.
@@ -112,9 +127,15 @@ func (s *Session) slots(end uint64, was byte) ([2]uint64, error) {
 	return out, nil
 }
 
-// mirror returns the slot that a distance of breakpoints leads to, or 0 if that memory is taken.
+// mirror returns the slot that a distance of breakpoints leads to, or 0 if that memory is taken
+// or too far from the new code.
 func (s *Session) mirror(end uint64) [2]uint64 {
 	to := end - backwards
+	for _, code := range []uint64{s.prog.Code, s.prog.CodeEnd} {
+		if far := int64(code - to - 5); far != int64(int32(far)) {
+			return [2]uint64{}
+		}
+	}
 	for at := to &^ (block - 1); at < to+slotSize; at += block {
 		if !s.gates.blocks[at] && s.Conn.Map(at, block) != nil {
 			return [2]uint64{}

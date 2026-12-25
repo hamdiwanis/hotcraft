@@ -8,9 +8,8 @@ import (
 	"runtime"
 	"slices"
 
-	"github.com/hamdiwanis/hotcraft/internal/agent"
 	"github.com/hamdiwanis/hotcraft/internal/entry"
-	"github.com/hamdiwanis/hotcraft/internal/obj"
+	"github.com/hamdiwanis/hotcraft/internal/link"
 )
 
 // Called is one of the program's own functions, and how often it was called.
@@ -33,8 +32,8 @@ type Ran struct {
 
 // calls counts calls. The first bytes of each function become a jump to a stub
 // in the memory for patched code, which adds 1 to a counter, does what those
-// bytes did, and goes on in the function. If hotcraft ends meanwhile, the
-// program can go on like that.
+// bytes did, and goes on in the function. The jump is where that of a patch
+// would be. If hotcraft ends meanwhile, the program can go on like that.
 type calls struct {
 	stubs map[[2]uint64]stub // by the address of a function and that of its live code
 	code  []span             // where they are
@@ -43,18 +42,17 @@ type calls struct {
 	cut   bool
 }
 
-type stub struct {
-	at, counter uint64
-	was         uint64 // what the jump to it replaces
-}
+type stub struct{ at, counter uint64 }
 
 type counted struct {
 	Called
 	stub
-	addr, live, size uint64
-	start            uint64 // the counter then
-	idle             bool
-	on               bool // the jump is there
+	link.Function
+	source string
+	live   uint64
+	start  uint64 // the counter then
+	idle   bool
+	on     bool // the jump is there
 }
 
 // atOnce is how many functions are changed in one stop of the program. It
@@ -89,9 +87,9 @@ func (s *Session) Watch() (int, error) {
 	for part := range slices.Chunk(list, atOnce) {
 		var pairs [][2]uint64
 		for _, f := range part {
-			pairs = append(pairs, [2]uint64{f.addr, f.at})
+			pairs = append(pairs, [2]uint64{f.Addr, f.at})
 		}
-		if _, err := s.Conn.Redirect(agent.Code{Jumps: pairs}, s.prog.JumpSize, s.pauser, &s.fallback, nil); err != nil {
+		if _, err := s.jump(pairs, nil, nil); err != nil {
 			err = errors.Join(err, s.unwatch())
 			c.now = nil
 			return 0, err
@@ -180,10 +178,15 @@ func (s *Session) unhook(list []*counted) error {
 	list = slices.DeleteFunc(slices.Clone(list), func(f *counted) bool { return !f.on })
 	for part := range slices.Chunk(list, atOnce) {
 		var pairs [][2]uint64
+		var back []link.Redirect
 		for _, f := range part {
-			pairs = append(pairs, [2]uint64{f.addr, f.was})
+			if f.live == f.Addr {
+				back = append(back, link.Redirect{At: f.Addr})
+			} else {
+				pairs = append(pairs, [2]uint64{f.Addr, f.live})
+			}
 		}
-		if _, err := s.Conn.Restore(pairs, s.prog.JumpSize, s.pauser, &s.fallback); err != nil {
+		if _, err := s.jump(pairs, back, nil); err != nil {
 			return err
 		}
 		for _, f := range part {
@@ -210,15 +213,12 @@ func (s *Session) own() []*counted {
 				continue
 			}
 			name := f.Names[0].Name
-			if i := slices.IndexFunc(f.Names, func(n *obj.Sym) bool { return n.Global }); i > 0 {
-				name = f.Names[i].Name
-			}
 			p, ok := u.last.places[name]
 			if p.File = filepath.Clean(p.File); !ok || !files[p.File] || seen[f.Addr] {
 				continue
 			}
 			seen[f.Addr] = true
-			c := &counted{Called: Called{Name: name, File: p.File, Line: p.Line}, addr: f.Addr, live: f.Addr, size: f.Size}
+			c := &counted{Called: Called{Name: name, File: p.File, Line: p.Line}, Function: f, source: u.Source, live: f.Addr}
 			if r := s.replaced[f.Addr]; r != nil {
 				c.live = r.to
 			}
@@ -240,7 +240,7 @@ func (s *Session) stubs(list []*counted) ([]*counted, error) {
 	var code []byte
 	var out, fresh []*counted
 	for _, f := range list {
-		if st, ok := c.stubs[[2]uint64{f.addr, f.live}]; ok {
+		if st, ok := c.stubs[[2]uint64{f.Addr, f.live}]; ok {
 			f.stub = st
 			out = append(out, f)
 			continue
@@ -249,12 +249,14 @@ func (s *Session) stubs(list []*counted) ([]*counted, error) {
 			code = append(code, 0)
 		}
 		f.stub = stub{at: base + uint64(len(code)), counter: counter + 8*uint64(len(fresh))}
-		text, err := s.Conn.Read(f.addr, max(f.size, p.JumpSize))
+		text, err := s.Conn.Read(f.Addr, max(f.Size, p.JumpSize))
 		if err != nil {
 			return nil, err
 		}
-		b, err := f.count(text, p.JumpSize)
-		if err != nil {
+		b, err := s.count(f, text)
+		if errors.As(err, new(*link.Restart)) {
+			return nil, err
+		} else if err != nil {
 			c.blind = append(c.blind, f.Name)
 			continue
 		}
@@ -274,25 +276,29 @@ func (s *Session) stubs(list []*counted) ([]*counted, error) {
 	p.Code, p.DataAt = end, dataEnd
 	c.code = append(c.code, span{base - 1, end})
 	for _, f := range fresh {
-		c.stubs[[2]uint64{f.addr, f.live}] = f.stub
+		c.stubs[[2]uint64{f.Addr, f.live}] = f.stub
 	}
 	return append(out, fresh...), nil
 }
 
 // count returns the code of a function's stub. text is what is at its address.
-func (f *counted) count(text []byte, jump uint64) ([]byte, error) {
-	var was [8]byte
-	copy(was[:jump], text)
-	f.was = binary.LittleEndian.Uint64(was[:])
-	switch {
-	case f.live != f.addr:
-		return entry.CountedJump(runtime.GOARCH, f.live, f.at, f.counter)
-	case f.size < jump:
+func (s *Session) count(f *counted, text []byte) ([]byte, error) {
+	first := f.live == f.Addr
+	if first && f.Size < s.prog.JumpSize {
 		return nil, errors.New("it is too small")
-	case entry.Loops(runtime.GOARCH, text):
-		return nil, errors.New("it has a loop at its start")
+	} else if first {
+		if why := s.prog.Entry(f.source, f.Known, f.Name); why != "" {
+			return nil, errors.New(why)
+		}
 	}
-	return entry.Counted(runtime.GOARCH, text, f.addr, f.at, f.counter)
+	h, err := s.enter(link.Redirect{At: f.Addr, Name: f.Name, Old: f.Code}, text)
+	if err != nil {
+		return nil, err
+	}
+	if !first {
+		return entry.CountedJump(runtime.GOARCH, f.live, f.at, f.counter)
+	}
+	return entry.Counted(runtime.GOARCH, text, int(h.at-f.Addr+s.prog.JumpSize), f.Addr, f.at, f.counter)
 }
 
 func (s *Session) counters(list []*counted) ([]uint64, error) {

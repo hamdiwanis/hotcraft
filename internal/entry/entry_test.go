@@ -16,7 +16,7 @@ func code(t *testing.T, text string) []byte {
 	return b
 }
 
-func TestLoops(t *testing.T) {
+func TestLoopAtStart(t *testing.T) {
 	for in, want := range map[string]bool{
 		"55 48 89 e5 e8 00 00 00 00 eb f9":             true,
 		"55 48 89 e5 e8 00 00 00 00 90 eb f9":          false,
@@ -25,12 +25,9 @@ func TestLoops(t *testing.T) {
 		"55 48 89 e5 48 83 ec 10 48 89 7d f8":          false, // 7d f8 alone would be a branch to byte 4
 		"06 55 48 89 e5 eb fd":                         true,  // the first byte isn't known
 	} {
-		if Loops("amd64", code(t, in)) != want {
+		if Into(code(t, in), 1, 5) != want {
 			t.Errorf("%s: want %v", in, want)
 		}
-	}
-	if Loops("arm64", code(t, "fe ff ff 17")) {
-		t.Error("a jump on arm64 is one instruction")
 	}
 }
 
@@ -53,7 +50,7 @@ func TestCounted(t *testing.T) {
 		{"arm64", "40 00 00 58", ""},
 		{"arm64", "00 00 20 d4", ""},
 	} {
-		got, err := Counted(c.arch, code(t, c.in), at, stub, counter)
+		got, err := Counted(c.arch, code(t, c.in), 5, at, stub, counter)
 		if c.out == "" {
 			if err == nil {
 				t.Errorf("%s: want an error, got % x", c.in, got)
@@ -68,8 +65,12 @@ func TestCounted(t *testing.T) {
 			t.Errorf("%s: %v\ngot  % x\nwant % x", c.in, err, got, want)
 		}
 	}
-	if _, err := Counted("amd64", code(t, "f3 0f 1e fa 55"), at, at+1<<32, counter); err == nil {
+	if _, err := Counted("amd64", code(t, "f3 0f 1e fa 55"), 5, at, at+1<<32, counter); err == nil {
 		t.Error("a stub out of reach")
+	}
+	long := code(t, "55 48 89 e5 90 48 83 ec 10 c3")
+	if got, err := Counted("amd64", long, 6, at, stub, counter); err != nil || !bytes.Equal(got[8:], code(t, "55 48 89 e5 90 48 83 ec 10 e9 f3 ff ef ff")) {
+		t.Errorf("a jump behind the first instruction: % x, %v", got, err)
 	}
 	if got, err := CountedJump("amd64", at, stub, counter); err != nil || !bytes.Equal(got[8:], code(t, "e9 f3 ff ef ff")) {
 		t.Errorf("% x, %v", got, err)

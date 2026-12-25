@@ -45,8 +45,8 @@ type swap struct {
 	source string
 }
 
-// entry says why a jump can't be written at the start of a function, or "".
-func (p *Program) entry(source string, k *Known, name string) string {
+// Entry says why a jump can't be written at the start of a function, or "".
+func (p *Program) Entry(source string, k *Known, name string) string {
 	const small = "%s is too small to redirect"
 	if p.JumpSize == 4 || k.jumps || k.Size == 0 {
 		return ""
@@ -71,7 +71,7 @@ func (p *Program) entry(source string, k *Known, name string) string {
 		switch in.Kind {
 		case x86.Jump, x86.JumpIf:
 			if inside(at + in.Rel) {
-				return fmt.Sprintf("%s starts with a loop, so it can't be redirected", name)
+				return fmt.Sprintf("%s has a loop at its very start, and a call that is still in it would crash", name)
 			}
 		case x86.Call, x86.CallAny:
 			if inside(at) {
@@ -96,13 +96,13 @@ func (p *Program) entry(source string, k *Known, name string) string {
 			}
 			at += int64(in.Len)
 			if (in.Kind == x86.Jump || in.Kind == x86.JumpIf) && inside(int64(part.Addr-k.Addr)+at+in.Rel) {
-				return fmt.Sprintf("%s starts with a loop, so it can't be redirected", name)
+				return fmt.Sprintf("%s has a loop at its very start, and a call that is still in it would crash", name)
 			}
 		}
 	}
 	if f := p.Objects[source]; f != nil {
 		if s := f.Defs[name]; s != nil && s.Atom != nil && slices.ContainsFunc(f.Cases(s.Atom), inside) {
-			return fmt.Sprintf("%s starts with a loop, so it can't be redirected", name)
+			return fmt.Sprintf("%s has a loop at its very start, and a call that is still in it would crash", name)
 		}
 	}
 	return ""

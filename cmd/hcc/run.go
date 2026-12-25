@@ -193,7 +193,7 @@ func (r *runner) watch() error {
 
 // leave ends the run without the program, which hotcraft didn't start.
 func (r *runner) leave() error {
-	r.s.Ran() // after a count, hcc can only attach again if the code is as before
+	r.wait(func() { r.s.Ran() }) // after a count, hcc can only attach again if the code is as before
 	say("·", "pid %d goes on with the code it has now", r.pid)
 	return ended{0}
 }
@@ -490,14 +490,17 @@ func (r *runner) wait(f func()) {
 		defer close(done)
 		f()
 	}()
-	told := false
+	told, term := false, r.term
+	if r.pid != 0 {
+		term = nil // it is for hotcraft, not for the program
+	}
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
 	for {
 		select {
 		case <-done:
 			return
-		case sig := <-r.term:
+		case sig := <-term:
 			r.s.Cmd.Process.Signal(sig)
 		case <-tick.C:
 			if !told && r.s.Halted() {

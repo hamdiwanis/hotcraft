@@ -68,8 +68,16 @@ func (r *runner) answer(c *control.Call) error {
 		c.Answer(nil, fmt.Errorf("hcc ended: %w", err))
 		return f.error
 	}
-	c.Answer(reply, err)
+	c.Answer(reply, retry(err))
 	return nil
+}
+
+// retry words what a debugger prevents for a command instead of a save.
+func retry(err error) error {
+	if !errors.As(err, new(*session.Debugger)) {
+		return err
+	}
+	return errors.New(strings.Replace(err.Error(), "save again", "try again", 1))
 }
 
 func (r *runner) status() control.Status {

@@ -129,7 +129,7 @@ func (l *linker) checkNew(source string, old, new *obj.File) {
 
 // replaceable reports whether a function can jump to its new version.
 func (l *linker) replaceable(source string, k *Known, f *obj.File, a *obj.Atom) bool {
-	why := l.entry(source, k, a.Name())
+	why := l.Entry(source, k, a.Name())
 	switch {
 	case why != "":
 		l.reason("%s", why)

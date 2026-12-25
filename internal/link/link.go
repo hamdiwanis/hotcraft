@@ -184,6 +184,7 @@ func (p *Program) find(source string, a *obj.Atom) *Known {
 // Function is one that the program has.
 type Function struct {
 	Names []*obj.Sym
+	Code  []byte // without addresses
 	*Known
 }
 
@@ -192,7 +193,7 @@ func (p *Program) Functions(source string) (out []Function) {
 	for _, a := range p.Objects[source].Atoms {
 		if a.Kind == obj.Text {
 			if k := p.find(source, a); k != nil {
-				out = append(out, Function{a.Names, k})
+				out = append(out, Function{a.Names, a.Data, k})
 			}
 		}
 	}

@@ -300,6 +300,39 @@ func TestRanOptimised(t *testing.T) {
 	}
 }
 
+// TestRanDeoptimized watches functions that have several versions.
+func TestRanDeoptimized(t *testing.T) {
+	a := buildWith(t, "ran", func(string) []string { return []string{"-g", "-O2"} })
+	w := watch(t, a)
+	_, before := w.ran()
+	if _, err := w.Watch(); err != nil {
+		t.Fatal(err)
+	}
+	res, err := w.Deoptimize("rules.cpp")
+	if err != nil && a.blind(err.Error()) {
+		t.Skip(err)
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	w.press()
+	if r, _ := w.stop(); !r.Cut {
+		t.Error("it doesn't say that the new code ended it")
+	}
+	_, got := w.ran()
+	for _, f := range a.pressed("1") {
+		small := slices.ContainsFunc(res.Stay, func(n string) bool { return strings.HasPrefix(f, n+" ") })
+		if strings.Contains(f, "rules.cpp") && !small && !slices.Contains(got, f) {
+			t.Errorf("%s isn't in %q", f, got)
+		}
+	}
+	if _, err := w.Optimize("rules.cpp"); err != nil {
+		t.Fatal(err)
+	}
+	_, got = w.ran()
+	same(t, got, before)
+	a.want(w.press(), "result", "5000"+pressResult, "points", "50", "lives", "3")
+}
+
 // TestLoopAtStart edits a function that waits in a loop which begins in its
 // first 5 bytes, where the jump to the new code goes.
 func TestLoopAtStart(t *testing.T) {
