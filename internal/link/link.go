@@ -597,7 +597,7 @@ func (l *linker) relocate() error {
 		if !done[c.k.Addr] {
 			done[c.k.Addr] = true
 			if old := l.Objects[c.source]; old != nil && old.Defs[a.Name()] != nil {
-				was = version(was, l.Renewed(c.source, old.Defs[a.Name()].Atom))
+				was = Version(was, l.Renewed(c.source, old.Defs[a.Name()].Atom))
 			}
 			renewed := renewed(a, func(s *obj.Sym) int {
 				if k := l.present(c.pl.source, s); l.moved[k] != "" {
@@ -608,7 +608,7 @@ func (l *linker) relocate() error {
 				return 0
 			})
 			l.patch.Redirects = append(l.patch.Redirects, Redirect{At: c.k.Addr, To: l.guard(c.k, c.pl.addr), Size: c.k.Size, Body: c.pl.addr, ToSize: a.Size,
-				Name: a.Name(), Source: c.pl.source, From: c.source, Was: was, Is: version(c.pl.file.Fingerprint(a), renewed), Old: l.compiled(c.source, a.Name()), Renewed: renewed})
+				Name: a.Name(), Source: c.pl.source, From: c.source, Was: was, Is: Version(c.pl.file.Fingerprint(a), renewed), Old: l.compiled(c.source, a.Name()), Renewed: renewed})
 		}
 		spans := l.spans(c.pl)
 		l.patch.commit = append(l.patch.commit, func() { c.k.jumps, c.k.spans = true, spans })

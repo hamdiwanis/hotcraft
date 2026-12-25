@@ -18,11 +18,6 @@ func (p *Program) Renewed(source string, a *obj.Atom) map[uint64]int {
 	})
 }
 
-// Version is the fingerprint of a function, with what Renewed says.
-func (p *Program) Version(source string, f *obj.File, a *obj.Atom) string {
-	return version(f.Fingerprint(a), p.Renewed(source, a))
-}
-
 func renewed(a *obj.Atom, since func(*obj.Sym) int) map[uint64]int {
 	var last func(r obj.Reloc, depth int) int
 	last = func(r obj.Reloc, depth int) (n int) {
@@ -51,7 +46,8 @@ func renewed(a *obj.Atom, since func(*obj.Sym) int) map[uint64]int {
 	return out
 }
 
-func version(fp string, renewed map[uint64]int) string {
+// Version is the fingerprint of a function, with what Renewed says.
+func Version(fp string, renewed map[uint64]int) string {
 	if len(renewed) == 0 {
 		return fp
 	}

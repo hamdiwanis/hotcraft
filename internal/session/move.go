@@ -28,6 +28,7 @@ type body struct {
 	at        uint64 // its start
 	code      string // the fingerprint of the version it is from
 	of        *part
+	since     map[uint64]int // what link.Program.Renewed says
 	optimised bool
 	run       func() (*move.Func, error)
 	like      func() (*move.Func, error) // the same version, compiled as a save is
@@ -65,7 +66,7 @@ func (s *Session) newBody(p *part, f *obj.File, name, code string, renewed map[u
 		}
 		return nil, errors.New("its code is unknown")
 	})
-	v := &body{span: span{at, at + size}, at: at, code: code, of: p, run: get, like: get}
+	v := &body{span: span{at, at + size}, at: at, code: code, of: p, since: renewed, run: get, like: get}
 	v.loose = sync.OnceValues(func() (loose, error) { return s.compileLoose(v, name) })
 	return v
 }
@@ -179,7 +180,7 @@ func (s *Session) prepare(m *module, p *link.Patch, units map[*part]*unit) {
 		f := s.replaced[r.At]
 		if f == nil {
 			source := cmp.Or(r.From, r.Source)
-			from := s.partOf(m, source, nil)
+			from := cmp.Or(s.partOf(m, source, nil), of)
 			f = &replaced{in: m, at: r.At, name: r.Name, source: r.Source, to: r.At}
 			if s.pooled(r.At) { // an earlier save added it
 				was := m.prog.Objects[source]
@@ -559,7 +560,7 @@ func (s *Session) compileLoose(v *body, name string) (l loose, err error) {
 	stale, failed := errors.New("its source changed again"), errors.New("its file didn't compile in the way that this needs")
 	live := v.of.in.prog.Objects[u.Source] // with the module's numbers for lambdas
 	last := find(live, name)
-	if !u.current() || last == nil || live.Compiled() != u.last.file || v.of.in.prog.Version(u.Source, live, last) != v.code {
+	if !u.current() || last == nil || live.Compiled() != u.last.file || link.Version(live.Fingerprint(last), v.since) != v.code {
 		return l, stale
 	}
 	own := name
@@ -600,8 +601,6 @@ func (s *Session) compileLoose(v *body, name string) (l loose, err error) {
 	if l.atom = find(l.file, name); l.atom == nil {
 		return l, errors.New("its code is unknown")
 	}
-	if l.fn, err = move.FromObject(l.file, l.atom); err == nil {
-		l.fn.Renew(v.of.in.prog.Renewed(u.Source, l.atom))
-	}
+	l.fn, err = move.FromObject(l.file, l.atom)
 	return l, err
 }
