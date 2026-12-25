@@ -24,6 +24,7 @@ type variable struct {
 	lost      bool   // hotcraft can't tell where it is
 	file      int    // in the line table
 	elsewhere bool   // declared in another file than the function
+	loc       []byte // where the debug information says so
 }
 
 type span struct{ from, to int }
@@ -334,6 +335,7 @@ func (f *Func) variable(d *dwarf.Data, e *dwarf.Entry, base int64) (*variable, e
 		return nil, nil // declared elsewhere, or a constant
 	}
 	loc, _ := at.([]byte)
+	v.loc = loc
 	if n := len(loc); n > 0 && (loc[0] == addrOp || loc[0] == addrx || loc[n-1] == tls || loc[n-1] == gnuTLS) {
 		return nil, nil
 	}
@@ -361,6 +363,39 @@ func (f *Func) variable(d *dwarf.Data, e *dwarf.Entry, base int64) (*variable, e
 	}
 	v.off = base + off
 	return v, nil
+}
+
+// Correct is for a debugger. It writes the variables' places in a function that
+// Arrange made into d, the debug information of the compile it was made from.
+// d has the function at addr. A place that needs more bytes than there are is
+// replaced with an expression that debuggers call an error.
+func (f *Func) Correct(d *dwarf.Data, addr uint64) error {
+	g := &Func{Name: f.Name, Code: f.Code, refs: f.refs, pads: f.pads, arm: f.arm}
+	if err := g.describe(d, addr); err != nil {
+		return err
+	}
+	if !slices.EqualFunc(f.vars, g.vars, func(a, b *variable) bool { return a.name == b.name && a.line == b.line }) {
+		return errCompiled
+	}
+	if len(g.inlined) > 0 || slices.ContainsFunc(g.vars, func(v *variable) bool { return len(v.loc) == 0 }) {
+		return errPlace // that of other variables
+	}
+	for i, v := range g.vars {
+		by := f.vars[i].off - v.off
+		if by == 0 && !v.lost {
+			continue
+		}
+		off, n := sleb(v.loc[1:])
+		if limit := int64(1) << max(7*n-1, 0); v.lost || off+by < -limit || off+by >= limit {
+			copy(v.loc, bytes.Repeat([]byte{0x96}, len(v.loc))) // DW_OP_nop
+			continue
+		}
+		for k := range n {
+			v.loc[1+k] = byte((off+by)>>(7*k))&0x7f | 0x80
+		}
+		v.loc[n] &^= 0x80
+	}
+	return nil
 }
 
 func sleb(b []byte) (v int64, n int) {

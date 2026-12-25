@@ -94,6 +94,11 @@ func compilers(t *testing.T) map[string]compiler {
 
 func (c compiler) object(args ...string) (*Func, error) {
 	c.t.Helper()
+	return FromObject(c.file(args...))
+}
+
+func (c compiler) file(args ...string) (*obj.File, *obj.Atom) {
+	c.t.Helper()
 	o := filepath.Join(c.t.TempDir(), "x.o")
 	cmd := exec.Command(c.args[0], slices.Concat(c.args[1:], []string{"-w", "-g", "-O0", "-o", o}, args)...)
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -103,7 +108,7 @@ func (c compiler) object(args ...string) (*Func, error) {
 	if err != nil {
 		c.t.Fatal(err)
 	}
-	return FromObject(f, f.Defs[c.name].Atom)
+	return f, f.Defs[c.name].Atom
 }
 
 func (c compiler) compile(text string, args ...string) (*Func, error) {
@@ -133,6 +138,11 @@ func (c compiler) program(text string) (*Func, error) {
 // loose compiles for Arrange.
 func (c compiler) loose(text string, gcc bool) (*Func, error) {
 	c.t.Helper()
+	return FromObject(c.looseFile(text, gcc))
+}
+
+func (c compiler) looseFile(text string, gcc bool) (*obj.File, *obj.Atom) {
+	c.t.Helper()
 	s := c.write("x.s", "")
 	args := []string{"-S", "-w", "-g", "-O0", "-fno-stack-protector", "-fno-stack-clash-protection", "-o", s, c.source(text)}
 	if gcc {
@@ -145,7 +155,7 @@ func (c compiler) loose(text string, gcc bool) (*Func, error) {
 	if err != nil {
 		c.t.Fatal(err)
 	}
-	return c.object("-c", c.write("y.s", Loosen(string(b), c.name)))
+	return c.file("-c", c.write("y.s", Loosen(string(b), c.name)))
 }
 
 func (c compiler) source(text string) string {
@@ -465,5 +475,80 @@ int run(int seed) {
 	}
 	if _, to := p.lines(old); !slices.Contains(to, 8) {
 		t.Errorf("goes on at lines %v, want 8", to)
+	}
+}
+
+// Debuggers have to find the variables in the arranged frame, or say that they
+// can't.
+func TestCorrect(t *testing.T) {
+	cc := compilers(t)["host"]
+	must := func(f *Func, err error) *Func {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	old := must(cc.compile(source))
+	if !old.Loose() {
+		t.Skip("only for x86-64")
+	}
+	text := change(t, source, []string{"\t\tcalls++;\n", "\t\tint extra[30] = {total, 2, 3};\n\t\twide(extra, extra[total & 1]);\n"})
+	new := must(cc.compile(text))
+	e, err := NewEdit(old, old, new)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, atom := cc.looseFile(text, new.GCC())
+	base := must(FromObject(file, atom))
+	p, err := e.Arrange(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := file.Debug()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Target.Correct(d, atom.Addr); err != nil {
+		t.Fatal(err)
+	}
+	says := &Func{Name: base.Name, Code: p.Target.Code, refs: base.refs, pads: base.pads}
+	if err := says.describe(d, atom.Addr); err != nil {
+		t.Fatal(err)
+	}
+	moved, lost := 0, 0
+	for i, v := range says.vars {
+		is := p.Target.vars[i]
+		switch {
+		case v.name != is.name:
+			t.Fatalf("%s instead of %s", v.name, is.name)
+		case v.lost:
+			lost++
+		case v.off != is.off:
+			t.Errorf("%s is at %d, and debuggers look at %d", v.name, is.off, v.off)
+		case v.off != base.vars[i].off:
+			moved++
+		}
+	}
+	t.Logf("%d of %d moved, %d can't be shown", moved, len(says.vars), lost)
+	if moved == 0 || len(says.vars) != len(base.vars) {
+		t.Error("nothing was corrected")
+	}
+}
+
+func TestCorrectInlined(t *testing.T) {
+	cc := compilers(t)["host"]
+	text := "static inline __attribute__((always_inline)) int twice(int n) { int two = n * 2; return two; }\n" + strings.Replace(source, "total += 2;", "total += twice(1);", 1)
+	file, atom := cc.file("-c", cc.source(text))
+	f, err := FromObject(file, atom)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := file.Debug()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Correct(d, atom.Addr); !errors.Is(err, errPlace) {
+		t.Errorf("error %v", err)
 	}
 }
