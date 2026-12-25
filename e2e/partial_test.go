@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 )
 
 // tests has 40 files. shapes_test.cpp needs 5: nobody calls plugin.cpp, but it counts itself at startup.
@@ -130,6 +129,12 @@ func (a *app) compiled() string {
 	return strings.Join(f, " ")
 }
 
+// held waits until area.cpp is compiled, in a compile that goes on as long as the file "hold" is there.
+func (a *app) held() {
+	a.t.Helper()
+	a.poll("a compile of area.cpp", func() bool { _, err := os.Stat(a.dir + "/held"); return err == nil })
+}
+
 func (a *app) once(name string, args ...string) (stdout, stderr string, code int) {
 	a.t.Helper()
 	var out, err strings.Builder
@@ -211,6 +216,7 @@ func TestPartialDuringBuild(t *testing.T) {
 	a.sh("cmake", "--build", "build", "-j8")
 	replace(t, a.dir+"/central.h", "int extra();", "int extra(); // changed")
 	a.touch("slow")
+	a.touch("hold")
 	a.compiled()
 	build := exec.Command("ninja", "-C", a.dir+"/build", "-j50")
 	if err := build.Start(); err != nil {
@@ -222,13 +228,17 @@ func TestPartialDuringBuild(t *testing.T) {
 		build.Process.Signal(sigterm)
 		<-ended
 	}()
-	time.Sleep(200 * time.Millisecond)
-	out, said, code := a.once(bin, "test", "tests/shapes_test.cpp", "--", "shapes")
+	a.held()
+	a.begin(os.Getenv("HOTCRAFT_FAST"), "test", a.dir+"/tests/shapes_test.cpp", "--", "shapes")
+	a.waitLog("a build is running in " + a.dir + "/build")
+	os.Remove(a.dir + "/hold")
+	err := <-a.done
+	a.done <- err
 	if len(ended) > 0 {
 		t.Error("the build ended before the test")
 	}
-	if code != 0 || !strings.Contains(out, "area=120") || !strings.Contains(said, "a build is running in "+a.dir+"/build") {
-		t.Errorf("status %d: %s\n%s", code, out, said)
+	if out := strings.Join(a.snapshot(&a.out), "\n"); err != nil || !strings.Contains(out, "area=120") {
+		t.Errorf("%v: %s", err, out)
 	}
 	if n := strings.Count(a.compiled(), "area.cpp"); n != 1 {
 		t.Errorf("area.cpp was compiled %d times", n)
@@ -243,12 +253,7 @@ func TestPartialSave(t *testing.T) {
 	a.touch("hold")
 	replace(t, a.dir+"/lib/area.cpp", "scale(w * h)", "scale(w * h) + 1")
 	a.begin(os.Getenv("HOTCRAFT_FAST"), "test", "-v", a.dir+"/tests/shapes_test.cpp", "--", "shapes", "loop")
-	held := func() bool { _, err := os.Stat(a.dir + "/held"); return err == nil }
-	for end := time.Now().Add(time.Minute); !held(); time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(end) {
-			t.Fatal("no compile of area.cpp")
-		}
-	}
+	a.held()
 	replace(t, a.dir+"/lib/area.cpp", "+ 1", "+ 2")
 	os.Remove(a.dir + "/hold")
 	a.waitLog("a file was saved during the build")

@@ -180,7 +180,9 @@ func TestEveryThread(t *testing.T) {
 					return 0, 0, pause.ErrBusy // hcc attach tries for as long as this too
 				}
 				calls, _ := p.calls(&threads[i].Regs)
-				fn = strings.Join(calls[0].mod.names(calls[0].pc), "/")
+				for n := 0; n < len(calls) && fn == ""; n++ {
+					fn = strings.Join(calls[n].mod.names(calls[n].pc), "/") // glibc 2.43 enters the kernel from a function without a name
+				}
 				return i, p.unused(), nil
 			}, func(b *pause.Borrowed) error {
 				defer b.Syscall(syscall.SYS_MUNMAP, b.Region[0], b.Region[1])
