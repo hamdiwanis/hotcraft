@@ -932,9 +932,9 @@ HOTCRAFT_LARGE=5000 HOTCRAFT_WAIT=30m go test ./e2e -run TestLarge -v -timeout 6
 - A library that was changed after its build, replaced on disk after it was
   loaded, or stripped isn't patched. hotcraft says why.
 - Libraries loaded with `dlmopen` aren't seen, nor is anything in system folders.
-- If a file runs without optimisation after `hcc deoptimize` and a library that
-  was built from it is loaded then, that library isn't patched until
-  `hcc optimize`. hotcraft says so.
+- A library that is loaded while one of its files runs without optimisation, after
+  `hcc deoptimize`, keeps its own code of that file, and later edits of the file
+  are refused as long as it is loaded. hotcraft says so.
 - **Optimised builds:** hotcraft can't see copies of a function in a file that
   isn't in `compile_commands.json` and has no debug information. If the program
   switches stacks itself, many saves are refused; a library that does so without

@@ -28,9 +28,11 @@ func library(name string) string {
 	return "lib" + name + ".so"
 }
 
-func buildLibs(t *testing.T) *app {
+func buildLibs(t *testing.T) *app { return buildLibsWith(t) }
+
+func buildLibsWith(t *testing.T, options ...string) *app {
 	t.Helper()
-	return buildTargets(t, "libs", nil,
+	return buildTargets(t, "libs", options,
 		target{library("other"), []string{"unrelated.cpp"}, []string{"-fPIC"}, nil},
 		target{library("engine"), []string{"common.cpp", "engine.cpp"}, []string{"-fPIC", `-DWHERE="engine"`}, nil},
 		target{library("plugin"), []string{"common.cpp", "plugin.cpp"}, []string{"-fPIC", `-DWHERE="plugin"`}, []string{"-lengine"}},
@@ -622,4 +624,102 @@ PLUGIN: plugin.o plugin-common.o ENGINE
 	a.patched(a.edit("engine.cpp", "side * side + 1", "side * side + 2"), "Square::area() const")
 	a.want(a.next(), "area", "27", "pid", second["pid"])
 	a.silent()
+}
+
+func optimisedLibs(t *testing.T) *app {
+	t.Helper()
+	a := buildLibsWith(t, "-O2")
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil, a.dir)
+	return a
+}
+
+// TestLibraryOptimised has a program at -O2 with libraries at -O2.
+func TestLibraryOptimised(t *testing.T) {
+	t.Parallel()
+	a := optimisedLibs(t)
+	a.loads(true)
+	a.patched(a.edit("engine.cpp", "counter * 1", "counter * 1 + 100000"), "engine_tick()")
+	st := a.next()
+	a.want(st, "engine", itoa(100500+st.num("tick")))
+	a.patched(a.edit("engine.cpp", `runtime_error("odd")`, `out_of_range("oddly")`), "engine_risky(int)")
+	a.want(a.next(), "risky", "-2/2", "guarded", "-50")
+	a.patched(a.edit("common.cpp", `WHERE "-v1"`, `WHERE "-v2"`), "common_name()")
+	a.want(a.next(), "common", "app-v2/engine-v2", "pcommon", "plugin-v2")
+	if said := a.edit("shared.h", "x * 1", "x * 3"); !strings.Contains(said, "↻") {
+		t.Errorf("main() has a copy of scale(): %s", said)
+	}
+	a.want(a.next(), "scaled", "7/7", "prisky", "-2/7")
+	a.edit("shared.h", "x * 3", "x * 1")
+
+	a.edit("plugin.cpp", "counter * 10 + 1", "counter * 10 + 2")
+	a.loads(false)
+	a.want(a.loadsPatched("common_name()", "plugin_tick"), "plugin", "9012", "pcommon", "plugin-v2")
+}
+
+// TestLibraryDeoptimize switches files of a program and its libraries.
+func TestLibraryDeoptimize(t *testing.T) {
+	t.Parallel()
+	a := optimisedLibs(t)
+	a.notSwitched("deoptimize", "plugin.cpp", "hasn't loaded the library")
+	a.loads(true)
+	a.switched("deoptimize", "engine.cpp")
+	a.patched(a.edit("engine.cpp", "counter * 1", "counter * 1 + 100000"), "engine_tick()")
+	st := a.next()
+	a.want(st, "engine", itoa(100500+st.num("tick")), "risky", "-1/2", "guarded", "-30")
+	a.switched("optimize", "engine.cpp")
+	st = a.next()
+	a.want(st, "engine", itoa(100500+st.num("tick")), "risky", "-1/2", "guarded", "-30")
+
+	a.switched("deoptimize", "common.cpp")
+	a.patched(a.edit("common.cpp", `WHERE "-v1"`, `WHERE "-v2"`), "common_name()")
+	a.want(a.next(), "common", "app-v2/engine-v2", "pcommon", "plugin-v2")
+
+	a.loads(false)
+	from := len(a.snapshot(&a.log))
+	a.loads(true)
+	a.waitLogFrom(from, "common.cpp ran without optimisation already when "+library("plugin")+" was loaded")
+	if said := a.edit("common.cpp", `WHERE "-v2"`, `WHERE "-v3"`); !strings.Contains(said, "↻") {
+		t.Errorf("the plugin can't have the new code: %s", said)
+	}
+	a.want(a.next(), "common", "app-v2/engine-v2", "pcommon", "plugin-v1")
+	a.edit("common.cpp", `WHERE "-v3"`, `WHERE "-v2"`)
+	a.switched("optimize", "common.cpp")
+	a.want(a.next(), "common", "app-v2/engine-v2", "pcommon", "plugin-v1")
+	a.loads(false)
+	a.patched(a.edit("common.cpp", `WHERE "-v2"`, `WHERE "-v4"`), "common_name()")
+	a.want(a.next(), "common", "app-v4/engine-v4")
+}
+
+// TestLibraryDebugger has breakpoints in two libraries, before and after a patch.
+func TestLibraryDebugger(t *testing.T) {
+	eachDebugger(t, func(t *testing.T, name string) {
+		a := startLibs(t)
+		a.loads(true)
+		d := a.debug(name)
+		for _, f := range []string{"engine_tick", "plugin_tick"} {
+			d.breakIn(f)
+			d.want(d.do("continue"), f)
+			d.deleteAll()
+		}
+		var said string
+		d.run(func() {
+			a.editBeside("engine.cpp", "counter * 1", "counter * 1 + 100000")
+			said = a.editBeside("plugin.cpp", "counter * 10 + 1", "own_tls * 0 + counter * 10 + 2")
+			a.poll("both edits", func() bool { st := a.next(); return st.num("engine") > 100000 && st.num("plugin")%10 == 2 })
+		})
+		a.patched(said, "plugin_tick")
+		for file, text := range map[string]string{"engine.cpp": "counter * 1 + 100000", "plugin.cpp": "counter * 10 + 2"} {
+			at := a.line(file, text)
+			d.breakAt(file, at)
+			d.want(d.do("continue"), fmt.Sprintf("%s:%d", file, at))
+			d.want(d.do("bt"), strings.TrimSuffix(file, ".cpp")+"_tick", "main.cpp")
+			if n := d.print("counter"); n < 500 {
+				t.Errorf("counter is %d", n)
+			}
+			d.want(d.do("finish"), "main")
+			d.deleteAll()
+		}
+		d.detach()
+		a.next()
+	})
 }

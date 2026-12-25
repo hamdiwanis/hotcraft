@@ -159,8 +159,8 @@ func (s *Session) switchTo(to map[*unit]*unit, relies map[*unit]func(string) boo
 			for src, p := range m.parts {
 				u := p.unit
 				v := to[u]
-				if v == nil {
-					continue
+				if v == nil || v.optimised == nil && m.prog.Unsure[src] != nil {
+					continue // the library was loaded later, so it's optimised
 				} else if why := m.prog.Unsure[src]; why != nil {
 					return errors.New(why.Why)
 				} else if err := s.asBefore(p); err != nil {
@@ -178,7 +178,7 @@ func (s *Session) switchTo(to map[*unit]*unit, relies map[*unit]func(string) boo
 				switched = append(switched, p)
 			}
 		}
-		if len(switched) == 0 {
+		if len(switched) == 0 && relies != nil {
 			return errors.New("the program hasn't loaded the library that has this file")
 		}
 		res.Compile = time.Since(t0)
@@ -195,8 +195,12 @@ func (s *Session) switchTo(to map[*unit]*unit, relies map[*unit]func(string) boo
 		if err := s.change(mods, patches, units, res, carry{}, true); err != nil {
 			return err
 		}
+		for u, v := range to {
+			if v.optimised == nil || slices.ContainsFunc(switched, func(p *part) bool { return p.unit == u }) {
+				s.exchange(u, v)
+			}
+		}
 		for _, p := range switched {
-			s.exchange(p.unit, units[p])
 			p.types, p.debug = p.unit.last.types, p.unit.last.debug
 		}
 		for _, p := range patches {
@@ -209,9 +213,9 @@ func (s *Session) switchTo(to map[*unit]*unit, relies map[*unit]func(string) boo
 	if err != nil {
 		return nil, err
 	}
-	for _, p := range switched {
-		if p.unit.edited {
-			s.speedUp(p.unit)
+	for _, v := range to {
+		if v.edited && slices.Contains(s.units, v) {
+			s.speedUp(v)
 		}
 	}
 	return res, nil

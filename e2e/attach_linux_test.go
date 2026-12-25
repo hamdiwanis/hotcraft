@@ -261,7 +261,7 @@ func TestAttachLibrary(t *testing.T) {
 		t.Errorf("a new field in the first save: %s", said)
 	}
 	a.edit("engine.cpp", "struct Square : Shape {\n\tint more = 1;", "struct Square : Shape {")
-	a.patched(a.edit("engine.cpp", "side * side", "side * side + 1", "counter * 1", "counter * 1 + 100000"), "Square::area() const", "engine_tick()")
+	a.patched(a.edit("engine.cpp", "side * side", "side * side + 1", "counter * 1", "counter * 1 + 100000"), "engine_tick()", "Square::area() const")
 	now := a.next()
 	a.want(now, "area", "10", "engine", itoa(100500+now.num("tick")), "pid", first["pid"])
 
