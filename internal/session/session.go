@@ -792,7 +792,7 @@ func (s *Session) compileWith(ctx context.Context, u *unit, f *fast, src, keep s
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		c.types, lambdas, terr = layout.Read(o)
+		c.types, lambdas, terr = layout.Read(o, u.text)
 	}()
 	go func() {
 		defer wg.Done()

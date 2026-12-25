@@ -37,7 +37,7 @@ func project(t *testing.T) (dir string, s *Session, write func(name, text string
 	write("inc/abs.h", "#pragma once\nstatic const double half = 0.5;\n")
 	write("inc/named.h", "inline int named() { return 3; }\n")
 	write("src/a.cpp", "#include <cstdio>\n#include \"deep/own.h\"\n#include <lib/lib.h>\n#include \""+dir+"/inc/abs.h\"\n#define NAMED \"named.h\"\n#include NAMED\n"+
-		"Own own{1, 2};\nint f(int x) { return next(x) + own.b + (int)half; }\nvoid g() { std::printf(\"%s %s %d\", where(), __FILE__, named()); }\n")
+		"Own own{1, 2};\nint f(int x) { return next(x) + own.b + (int)half; }\nvoid g() { std::printf(\"%s %s %d\", where(), __FILE__, named()); }\nint h(int x) { return [x](int y) { return x + y; }(2); }\n")
 	cxx := os.Getenv("CXX")
 	if cxx == "" {
 		cxx = "c++"
@@ -60,7 +60,7 @@ func (s *Session) learn(t *testing.T, change func()) (compiled, error) {
 // What is compiled in a replica is what the project had.
 func TestReplica(t *testing.T) {
 	for file, change := range map[string][2]string{
-		"src/a.cpp":     {"next(x)", "next(x + 5)"},
+		"src/a.cpp":     {"next(x)", "next(x +\n\n5)"},
 		"src/next.h":    {"x + 1", "x + 2"},
 		"inc/abs.h":     {"0.5", "1.5"},
 		"inc/lib/lib.h": {"__FILE__", "\"here\""},
@@ -83,6 +83,9 @@ func TestReplica(t *testing.T) {
 		}
 		if !maps.Equal(want.file.Places, got.file.Places) {
 			t.Errorf("%s: functions at %v, want %v", file, got.file.Places, want.file.Places)
+		}
+		if len(want.file.Lambdas) == 0 || !maps.Equal(want.file.Lambdas, got.file.Lambdas) {
+			t.Errorf("%s: lambdas %v, want %v", file, got.file.Lambdas, want.file.Lambdas)
 		}
 		slices.Sort(want.deps)
 		slices.Sort(got.deps)

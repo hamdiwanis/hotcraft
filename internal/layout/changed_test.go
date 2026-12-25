@@ -22,7 +22,7 @@ func read(t *testing.T, name, src string) Types {
 	if out, err := exec.Command(cc, "-g", "-c", c, "-o", o).CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	types, _, err := Read(o)
+	types, _, err := Read(o, os.ReadFile)
 	if err != nil {
 		t.Fatal(err)
 	}

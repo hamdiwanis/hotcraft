@@ -8,7 +8,6 @@ import (
 	"debug/dwarf"
 	"fmt"
 	"maps"
-	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -34,7 +33,9 @@ type Types map[string]string
 // of its body.
 type Lambdas map[string]obj.Lambda
 
-func Read(path string) (Types, Lambdas, error) {
+// Read reads an object file. source returns the text of a file that it was
+// compiled from.
+func Read(path string, source func(string) ([]byte, error)) (Types, Lambdas, error) {
 	file, syms, err := open(path)
 	if err != nil {
 		return nil, nil, err
@@ -44,7 +45,7 @@ func Read(path string) (Types, Lambdas, error) {
 	}
 	d := &data{Data: file, named: map[dwarf.Offset]string{}, enums: map[dwarf.Offset]string{}, stored: map[string]string{}}
 	out, lambdas := Types{}, Lambdas{}
-	calls := &operators{declared: map[dwarf.Offset]declaration{}, class: map[dwarf.Offset]*dwarf.Entry{}, body: map[dwarf.Offset][]string{}, passed: map[dwarf.Offset]bool{}, lines: map[string][]string{}, inlined: map[string]int{},
+	calls := &operators{declared: map[dwarf.Offset]declaration{}, class: map[dwarf.Offset]*dwarf.Entry{}, body: map[dwarf.Offset][]string{}, passed: map[dwarf.Offset]bool{}, source: source, lines: map[string][]string{}, inlined: map[string]int{},
 		objects: objects{symbols: syms}}
 	if err := walk(d, d.Reader(), "", out, calls); err != nil {
 		return nil, nil, err
@@ -95,7 +96,9 @@ type operators struct {
 	body  map[dwarf.Offset][]string
 	files []*dwarf.LineFile
 	dir   string
-	lines map[string][]string // the source files that have lambdas
+
+	source func(string) ([]byte, error)
+	lines  map[string][]string // the source files that have lambdas
 
 	inlined map[string]int // by function: lambdas whose bodies have no symbol
 
@@ -150,7 +153,7 @@ func (o *operators) text(l obj.Lambda) string {
 	}
 	lines, ok := o.lines[name]
 	if !ok {
-		b, _ := os.ReadFile(name)
+		b, _ := o.source(name)
 		lines = strings.Split(string(b), "\n")
 		o.lines[name] = lines
 	}

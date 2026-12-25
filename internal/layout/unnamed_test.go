@@ -27,7 +27,7 @@ func compilers(t *testing.T, test func(t *testing.T, read func(src string) (Type
 				if b, err := exec.Command(cxx, append([]string{"-std=c++20", "-g", "-O0", "-ffunction-sections", "-c", in, "-o", out}, options...)...).CombinedOutput(); err != nil {
 					t.Fatalf("%v\n%s", err, b)
 				}
-				types, lambdas, err := Read(out)
+				types, lambdas, err := Read(out, os.ReadFile)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -225,7 +225,7 @@ func TestBuildElsewhere(t *testing.T) {
 				t.Logf("%s: %v\n%s", cxx, err, b)
 				continue
 			}
-			_, lambdas, err := Read(out)
+			_, lambdas, err := Read(out, os.ReadFile)
 			if err != nil {
 				t.Fatal(err)
 			}

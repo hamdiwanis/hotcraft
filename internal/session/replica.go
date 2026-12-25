@@ -104,6 +104,14 @@ func (r *reflected) names(files []string) []string {
 	return out
 }
 
+// text returns a file as the unit's compiler sees it.
+func (u *unit) text(name string) ([]byte, error) {
+	if u.in != nil {
+		name = u.in.path(name)
+	}
+	return os.ReadFile(name)
+}
+
 // real returns which of these files the compiler saw as they are now.
 func (r *reflected) real(files []string) []string {
 	return append(slices.DeleteFunc(slices.Clone(files), func(f string) bool { return r.copies[f] }), r.beyond...)

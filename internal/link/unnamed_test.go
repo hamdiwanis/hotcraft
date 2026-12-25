@@ -30,7 +30,7 @@ func compileWith(t *testing.T, cxx, src string) *obj.File {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, f.Lambdas, err = layout.Read(out); err != nil {
+	if _, f.Lambdas, err = layout.Read(out, os.ReadFile); err != nil {
 		t.Fatal(err)
 	}
 	return f
