@@ -19,10 +19,7 @@ func tests(t *testing.T, generator string) *app {
 			t.Skipf("%s is not installed", tool)
 		}
 	}
-	dir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	dir := tempDir(t)
 	a := &app{t: t, dir: dir, done: make(chan error, 1), env: []string{"HOME=" + dir, "XDG_CACHE_HOME=" + dir + "/cache"}}
 	lib, tests := []string{"lib/area.cpp", "lib/scale.cpp", "lib/extra.cpp"}, []string{"tests/main.cpp", "tests/shapes_test.cpp", "tests/plugin.cpp"}
 	files := map[string]string{
@@ -357,10 +354,7 @@ func TestPartialEvents(t *testing.T) {
 	if _, err := exec.LookPath("ninja"); err != nil && os.Getenv("CI") == "" {
 		t.Skip("ninja is not installed")
 	}
-	dir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	dir := tempDir(t)
 	a := &app{t: t, dir: dir, done: make(chan error, 1), env: []string{"HOME=" + dir, "XDG_CACHE_HOME=" + dir + "/cache", "TMPDIR=" + temporary(t)}}
 	cxx := env("CXX", "c++")
 	command := func(name string) string { return cxx + " -g -O0 -c ../" + name + ".cpp -o " + name + ".o" }

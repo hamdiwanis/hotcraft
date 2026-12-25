@@ -13,10 +13,7 @@ import (
 
 func project(t *testing.T, program string) *app {
 	t.Helper()
-	tmp, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	tmp := tempDir(t)
 	a := &app{t: t, dir: filepath.Join(tmp, "a project")}
 	if err := os.CopyFS(a.dir, os.DirFS(filepath.Join("testdata", program))); err != nil {
 		t.Fatal(err)

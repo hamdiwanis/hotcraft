@@ -42,10 +42,7 @@ func buildLibsWith(t *testing.T, options ...string) *app {
 
 func buildTargets(t *testing.T, from string, options []string, targets ...target) *app {
 	t.Helper()
-	dir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	dir := tempDir(t)
 	a := &app{t: t, dir: dir, done: make(chan error, 1)}
 	files, _ := filepath.Glob("testdata/" + from + "/*")
 	for _, f := range files {

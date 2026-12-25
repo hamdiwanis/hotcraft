@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -21,10 +20,7 @@ func TestLarge(t *testing.T) {
 	if n, err := strconv.Atoi(os.Getenv("HOTCRAFT_LARGE")); err == nil {
 		sources, each = n, 1
 	}
-	dir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	dir := tempDir(t)
 	a := &app{t: t, dir: dir, done: make(chan error, 1)}
 	t0 := time.Now()
 	generate(a, sources, each)

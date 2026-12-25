@@ -16,10 +16,7 @@ import (
 // down when they are called.
 func buildPair(t *testing.T) *app {
 	t.Helper()
-	dir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	dir := tempDir(t)
 	a := &app{t: t, dir: dir, done: make(chan error, 1)}
 	write := func(name, text string, mode os.FileMode) {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), mode); err != nil {

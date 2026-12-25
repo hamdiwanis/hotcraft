@@ -47,10 +47,7 @@ int main(void) {
 // buildNames builds a project with two programs. The one that runs has the first sources.
 func buildNames(t *testing.T, debug string, first ...string) *app {
 	t.Helper()
-	dir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	dir := tempDir(t)
 	a := &app{t: t, dir: dir, done: make(chan error, 1)}
 	var db []map[string]any
 	var objs []string

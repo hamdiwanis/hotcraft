@@ -99,7 +99,7 @@ func sources(t *testing.T, program string) map[string]string {
 // buildFiles builds with the options for each file, and links with those for "".
 func buildFiles(t *testing.T, files map[string]string, options func(name string) []string) *app {
 	t.Helper()
-	return buildIn(t, t.TempDir(), files, options)
+	return buildIn(t, tempDir(t), files, options)
 }
 
 func buildIn(t *testing.T, dir string, files map[string]string, options func(name string) []string) *app {

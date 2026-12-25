@@ -70,10 +70,7 @@ func (a *app) early(file string, pairs ...string) string {
 
 func TestFastStart(t *testing.T) {
 	const n = 200
-	dir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	dir := tempDir(t)
 	a := &app{t: t, dir: dir}
 	write := func(name, text string) {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {

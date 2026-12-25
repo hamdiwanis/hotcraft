@@ -28,10 +28,7 @@ func startGame(t *testing.T) *app {
 	if _, err := exec.LookPath("cmake"); err != nil {
 		missing(t, "CMake")
 	}
-	dir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	dir := tempDir(t)
 	a := &app{t: t, dir: dir, done: make(chan error, 1)}
 	files, _ := filepath.Glob("../examples/game/*.*")
 	for _, f := range files {
