@@ -310,6 +310,21 @@ func TestAttachCarry(t *testing.T) {
 	a.want(a.next(), "hooks", "1", "failed", "0")
 }
 
+// Ctrl-C ends hotcraft while the program is stopped, which then goes on.
+func TestAttachStopped(t *testing.T) {
+	t.Parallel()
+	a, cmd := alone(t, "app", "4")
+	a.attach(cmd)
+	a.waitLog("watching")
+	cmd.Process.Signal(syscall.SIGSTOP)
+	defer cmd.Process.Signal(syscall.SIGCONT)
+	a.change("main.cpp", `"v1"`, `"v2"`)
+	a.waitLog("a signal has stopped the program")
+	a.detach()
+	cmd.Process.Signal(syscall.SIGCONT)
+	a.want(a.next(), "label", "v1", "pid", strconv.Itoa(cmd.Process.Pid))
+}
+
 // TestAttachLibrary edits the shared libraries of a program that hotcraft didn't
 // start.
 func TestAttachLibrary(t *testing.T) {
