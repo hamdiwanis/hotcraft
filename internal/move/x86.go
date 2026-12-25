@@ -8,7 +8,7 @@ import (
 var le = binary.LittleEndian
 
 const (
-	rax, rcx, rdx, rbx, rsp, rbp, rsi, rdi = 0, 1, 2, 3, 4, 5, 6, 7
+	rax, rcx, rdx, rbx, rsp, rbp, rsi, rdi, r10 = 0, 1, 2, 3, 4, 5, 6, 7, 10
 )
 
 func gpr(r int) regs { return regs{g: 1 << r} }
@@ -98,8 +98,8 @@ type decoded struct {
 	rex, pre  byte // pre: the last of 66, f2, f3; 0 if none
 	wide16    bool
 	rep, lock bool
-	space     int // the opcode map: 0, 1 (0f), 2 (0f 38), 3 (0f 3a)
-	vex       bool
+	space     int  // the opcode map: 0, 1 (0f), 2 (0f 38), 3 (0f 3a)
+	vex, wide bool // wide: 32 bytes
 	vvvv      int
 	op        byte
 	mod, reg  int
@@ -199,7 +199,7 @@ func (d *decoded) decode(b []byte) error {
 			d.space = int(c[0] & 7)
 		}
 		d.vvvv = int(^last >> 3 & 15)
-		d.pre = [4]byte{0, 0x66, 0xf3, 0xf2}[last&3]
+		d.pre, d.wide = [4]byte{0, 0x66, 0xf3, 0xf2}[last&3], last&4 != 0
 		if c = get(1); c == nil {
 			return errDecode
 		}
@@ -349,6 +349,12 @@ func (d *decoded) decode(b []byte) error {
 	case s != nil:
 		k = append(k[:at:at], b[at+width:p]...)
 		k[at-1-sib] |= 0xc0 // how many bytes the offset takes
+		if s.index {
+			k[at-1] = k[at-1]&^7 | rbp
+		} else if s.sp {
+			k = append(k[:at-1], k[at:]...)
+			k[at-2] = k[at-2]&^7 | rbp
+		}
 	case rip:
 		clear(k[at : at+4])
 	}
@@ -397,6 +403,7 @@ func (d *decoded) effects(seg byte) {
 		}
 		if a&read != 0 {
 			d.use = d.use.or(gpr(r))
+			d.spGet = d.spGet || r == rsp
 		}
 		if a&write != 0 {
 			d.def = d.def.or(gpr(r))
@@ -412,6 +419,7 @@ func (d *decoded) effects(seg byte) {
 		}
 		if a&read != 0 {
 			d.use = d.use.or(gpr(r))
+			d.spGet = d.spGet || r == rsp
 		}
 		if a&write != 0 {
 			d.def = d.def.or(gpr(r))
@@ -475,7 +483,7 @@ func (d *decoded) effects(seg byte) {
 		case op >= 0x50 && op < 0x58:
 			r := int(op&7) | int(d.rex&1)<<3
 			uses(r)
-			d.push, d.sp = r+1, -8
+			d.push, d.sp, d.spGet = r+1, -8, r == rsp
 		case op >= 0x58 && op < 0x60:
 			r := int(op&7) | int(d.rex&1)<<3
 			defs(r)
@@ -501,7 +509,7 @@ func (d *decoded) effects(seg byte) {
 				if d.sp = d.imm; d.reg&7 == 5 {
 					d.sp = -d.imm
 				}
-				d.key = "frame"
+				d.key, d.spGet = "frame", false
 			}
 		case op == 0x84 || op == 0x85:
 			reg(read, small)
@@ -697,6 +705,12 @@ func (d *decoded) effects(seg byte) {
 		d.vector()
 		return
 	}
+	if d.space == 0 && !mem && d.rex&8 != 0 && (op == 0x89 && d.reg == rsp || op == 0x8b && d.rm == rsp) {
+		// mov reg, rsp is lea reg, [rsp+0].
+		r := d.reg + d.rm - rsp
+		d.key, d.spGet = string([]byte{0x48 | byte(r>>3<<2), 0x8d, 0xc5 | byte(r&7<<3)}), false
+		d.frame, acc, size = &slot{sp: true}, addr, 0
+	}
 	d.finish(acc, size)
 }
 
@@ -754,151 +768,278 @@ func (d *decoded) float(acc *access, size *int64) {
 	}
 }
 
-// vector is an SSE or AVX instruction.
+// vector is an SSE or AVX instruction, or one of the newer ones for general
+// registers.
 func (d *decoded) vector() {
 	mem := d.mod != 3
 	op := d.op
-	size := int64(16)
+	whole, word := int64(16), int64(4)
+	if d.wide {
+		whole = 32
+	}
+	if d.rex&8 != 0 {
+		word = 8
+	}
+	size := whole
 	switch d.pre {
 	case 0xf2:
 		size = 8
 	case 0xf3:
 		size = 4
 	}
-	if d.vex && d.pre != 0xf2 && d.pre != 0xf3 {
-		size = 0
-	}
 	acc := read
+	uses := func(r regs) { d.use = d.use.or(r) }
 	src := func() {
 		if !mem {
-			d.use = d.use.or(xmm(d.rm))
+			uses(xmm(d.rm))
 		}
 	}
+	sets := func() { d.def = d.def.or(xmm(d.reg)) }
+	general := func(a access) {
+		if acc = a; mem {
+		} else if a == write {
+			d.def = d.def.or(gpr(d.rm))
+		} else {
+			uses(gpr(d.rm))
+		}
+	}
+	// AVX has the first operand apart from the result.
+	first, left := d.reg, d.vvvv != 0
 	if d.vex {
-		if op == 0x77 && d.space == 1 {
-			d.def = regs{v: 0xffffffff}
-			return
-		}
-		d.use = d.use.or(xmm(d.vvvv))
+		first = d.vvvv
 	}
-	if d.space != 1 {
-		src()
-		switch {
-		case d.space == 3 && (op == 0x20 || op == 0x22): // from a general register
-			d.odd = true
-		case d.space == 2 && !d.vex && (op == 0x10 || op == 0x14 || op == 0x15 || op == 0xcb): // xmm0 counts too
-			d.odd = true
-		}
-		d.use, d.def = d.use.or(xmm(d.reg)), d.def.or(xmm(d.reg))
-		d.odd = d.odd || !d.vex && (d.op >= 0xf0 || d.space == 3 && d.op >= 0x14 && d.op < 0x18)
-		if d.vex && (d.space == 2 && op >= 0xf0 || d.space == 3 && (op >= 0x14 && op < 0x1a || op == 0x39 || op == 0xf0) || d.space == 2 && (op >= 0x2c && op < 0x30 || op >= 0x8c && op < 0x94)) {
-			d.odd = true
-		}
-		d.finish(acc, 0)
-		return
+	old := func() {
+		uses(xmm(first))
+		left = false
 	}
-	switch op {
-	case 0x10, 0x28, 0x6f, 0x12, 0x16: // loads
+	fills := func() { left = false } // only gives the part of the result that nobody asked for
+
+	switch {
+	case d.space == 2 && op >= 0xf0:
+		d.bits(general)
+		size, left = d.size(), false
+	case d.space == 2:
+		d.odd = d.odd || d.pre != 0x66
+		small := map[byte]int64{0x13: whole / 2, 0x18: 4, 0x19: 8, 0x1a: 16, 0x1c: whole, 0x1d: whole, 0x1e: whole,
+			0x20: whole / 2, 0x21: whole / 4, 0x22: whole / 8, 0x23: whole / 2, 0x24: whole / 4, 0x25: whole / 2, 0x2a: whole,
+			0x30: whole / 2, 0x31: whole / 4, 0x32: whole / 8, 0x33: whole / 2, 0x34: whole / 4, 0x35: whole / 2,
+			0x41: 16, 0x58: 4, 0x59: 8, 0x5a: 16, 0x78: 1, 0x79: 2, 0xdb: 16}
 		src()
-		if !mem && (d.pre == 0xf2 || d.pre == 0xf3) && op == 0x10 || op == 0x12 || op == 0x16 {
-			d.use = d.use.or(xmm(d.reg)) // the rest of it stays
-		}
-		d.def = d.def.or(xmm(d.reg))
-		if op == 0x12 || op == 0x16 {
-			size = 8
-		} else if op == 0x6f && !d.vex {
-			size = 16
-			if d.pre == 0 {
-				d.odd = true // MMX
+		switch n := small[op]; {
+		case n > 0:
+			size = n
+			sets()
+		case op == 0x17 || d.vex && (op == 0x0e || op == 0x0f):
+			uses(xmm(d.reg))
+			d.def = flagReg
+		case !d.vex && (op == 0x10 || op == 0x14 || op == 0x15):
+			uses(xmm(0))
+			old()
+			sets()
+		case d.vex && (op&0xf >= 6 && op >= 0x96 && op < 0xc0): // a*b+c
+			uses(xmm(d.reg))
+			old()
+			sets()
+			if op&0xf >= 9 && op&1 == 1 {
+				size = word
 			}
+		case op < 0x0d || op == 0x16 || op == 0x28 || op == 0x29 || op == 0x2b || op >= 0x36 && op < 0x41 || op >= 0x45 && op < 0x48 || op >= 0xdc && op < 0xe0:
+			old()
+			sets()
+		default:
+			d.odd = true
 		}
-	case 0x11, 0x29, 0x7f, 0x13, 0x17, 0xe7, 0x2b, 0xd6: // stores
-		acc = write
-		d.use = d.use.or(xmm(d.reg))
-		if !mem {
-			d.def = d.def.or(xmm(d.rm))
-		}
+	case d.space == 3 && op == 0xf0: // rorx
+		general(read)
+		d.def, size = gpr(d.reg), word
+		d.odd = d.odd || !d.vex
+	case d.space == 3:
+		d.odd = d.odd || d.pre != 0x66
 		switch op {
-		case 0x13, 0x17, 0xd6:
-			size = 8
-		case 0x7f:
-			if size = 16; d.vex {
-				size = 0
-			} else if d.pre == 0 {
+		case 0x00, 0x01, 0x04, 0x05, 0x08, 0x09, 0xdf:
+			src()
+			sets()
+		case 0x0a, 0x0b:
+			src()
+			sets()
+			fills()
+			size = 4 << (op & 1)
+		case 0x14, 0x15, 0x16, 0x17:
+			general(write)
+			uses(xmm(d.reg))
+			size = [4]int64{1, 2, word, 4}[op&3]
+		case 0x19, 0x39:
+			acc, size = write, 16
+			if uses(xmm(d.reg)); !mem {
+				d.def = xmm(d.rm)
+			}
+		case 0x20, 0x22:
+			general(read)
+			old()
+			sets()
+			if size = 1; op == 0x22 {
+				size = word
+			}
+		case 0x4a, 0x4b, 0x4c:
+			uses(xmm(int(d.imm >> 4 & 15)))
+			d.odd = d.odd || !d.vex
+			fallthrough
+		case 0x02, 0x06, 0x0c, 0x0d, 0x0e, 0x0f, 0x18, 0x21, 0x38, 0x40, 0x41, 0x42, 0x44, 0x46:
+			src()
+			old()
+			sets()
+			if op == 0x18 || op == 0x38 {
+				size = 16
+			} else if op == 0x21 {
+				size = 4
+			}
+		default:
+			d.odd = true
+		}
+	default:
+		switch op {
+		case 0x77: // vzeroupper, vzeroall
+			if d.odd = !d.vex; d.wide {
+				d.def = regs{v: 0xffffffff}
+			}
+		case 0x10, 0x28, 0x6f: // loads
+			src()
+			sets()
+			if op == 0x10 && !mem && size < 16 {
+				old() // the rest of it stays
+			}
+			if op == 0x6f {
+				size = whole
+				d.odd = d.odd || d.pre == 0 // MMX
+			}
+		case 0x12, 0x16:
+			src()
+			sets()
+			switch {
+			case d.pre == 0xf3 || d.pre == 0xf2 && d.wide:
+				size = whole
+			case d.pre == 0xf2:
+			default:
+				old()
+				size = 8
+			}
+		case 0x11, 0x29, 0x7f, 0x13, 0x17, 0xe7, 0x2b, 0xd6: // stores
+			acc = write
+			uses(xmm(d.reg))
+			if !mem {
+				d.def = xmm(d.rm)
+				if d.vex && op == 0x11 && size < 16 {
+					old()
+				}
+			}
+			switch op {
+			case 0x13, 0x17, 0xd6:
+				size = 8
+			case 0x7f:
+				size = whole
+				d.odd = d.odd || d.pre == 0
+			}
+		case 0x6e: // from a general register or memory
+			general(read)
+			sets()
+			size = word
+		case 0x7e:
+			if d.pre == 0xf3 {
+				src()
+				sets()
+				size = 8
+				break
+			}
+			general(write)
+			uses(xmm(d.reg))
+			size = word
+		case 0x2a: // from an integer
+			general(read)
+			sets()
+			fills()
+			size = word
+			d.odd = d.odd || d.pre&0xf0 != 0xf0
+		case 0x2c, 0x2d, 0x50, 0xd7, 0xc5: // to an integer
+			src()
+			d.def = gpr(d.reg)
+		case 0x2e, 0x2f:
+			src()
+			uses(xmm(d.reg))
+			d.def = flagReg
+			if size = 4; d.pre == 0x66 {
+				size = 8
+			}
+		case 0x51, 0x52, 0x53, 0x5a, 0x5b, 0xe6, 0x70: // the old value doesn't count
+			src()
+			sets()
+			switch {
+			case op == 0xe6 && d.pre == 0xf3:
+				size = whole / 2
+			case op > 0x5a:
+				size = whole
+			case size < 16:
+				fills()
+			}
+		case 0xc4:
+			general(read)
+			old()
+			sets()
+			size = 2
+		case 0x71, 0x72, 0x73: // shifts by a constant
+			uses(xmm(d.rm))
+			if d.def = xmm(d.rm); d.vex {
+				d.def, left = xmm(d.vvvv), false
+			}
+		default:
+			src()
+			old()
+			sets()
+			if (op == 0x57 || op == 0xef) && !mem && first == d.rm { // x ^ x
+				d.use = regs{}
+			}
+			if op >= 0x60 && op != 0xc2 && op != 0xc6 {
+				size = whole
+				d.odd = d.odd || d.pre == 0
+			}
+			switch {
+			case op == 0x14, op == 0x15, op >= 0x54 && op < 0x60, op >= 0x60 && op < 0x77, op == 0x7c, op == 0x7d, op == 0xc2, op == 0xc6,
+				op >= 0xd0 && op != 0xf0 && op != 0xf7:
+			default:
 				d.odd = true
 			}
 		}
-	case 0x6e: // from a general register or memory
-		if !mem {
-			d.use = d.use.or(gpr(d.rm))
-		}
-		d.def = d.def.or(xmm(d.reg))
-		if size = 4; d.rex&8 != 0 {
-			size = 8
-		}
-	case 0x7e:
-		if d.pre == 0xf3 {
-			src()
-			d.def = d.def.or(xmm(d.reg))
-			size = 8
-			break
-		}
-		acc = write
-		d.use = d.use.or(xmm(d.reg))
-		if !mem {
-			d.def = d.def.or(gpr(d.rm))
-		}
-		if size = 4; d.rex&8 != 0 {
-			size = 8
-		}
-	case 0x2a: // from an integer
-		if !mem {
-			d.use = d.use.or(gpr(d.rm))
-		}
-		d.def = d.def.or(xmm(d.reg))
-		if size = 4; d.rex&8 != 0 {
-			size = 8
-		}
-	case 0x2c, 0x2d, 0x50, 0xd7, 0xc5: // to an integer
-		src()
-		d.def = d.def.or(gpr(d.reg))
-	case 0x2e, 0x2f:
-		src()
-		d.use, d.def = d.use.or(xmm(d.reg)), d.def.or(flagReg)
-		if size = 4; d.pre == 0x66 {
-			size = 8
-		}
-	case 0x51, 0x52, 0x53, 0x5a, 0x5b, 0xe6, 0x70: // the old value doesn't count
-		src()
-		d.def = d.def.or(xmm(d.reg))
-	case 0xc4:
-		if !mem {
-			d.use = d.use.or(gpr(d.rm))
-		}
-		d.use, d.def = d.use.or(xmm(d.reg)), d.def.or(xmm(d.reg))
-		size = 2
-	case 0x71, 0x72, 0x73: // shifts by a constant
-		d.use = d.use.or(xmm(d.rm))
-		if d.def = xmm(d.rm); d.vex {
-			d.use, d.def = xmm(d.rm), xmm(d.vvvv)
-		}
-	case 0x57, 0xef, 0x55, 0xdf: // xor
-		d.def = d.def.or(xmm(d.reg))
-		if (op == 0x57 || op == 0xef) && !mem && d.rm == d.reg && (!d.vex || d.vvvv == d.rm) {
-			d.use = regs{}
-			break
-		}
-		src()
-		d.use = d.use.or(xmm(d.reg))
-	case 0x14, 0x15, 0x54, 0x56, 0x58, 0x59, 0x5c, 0x5d, 0x5e, 0x5f, 0xc2, 0xc6:
-		src()
-		d.use, d.def = d.use.or(xmm(d.reg)), d.def.or(xmm(d.reg))
-	default:
-		src()
-		d.use, d.def = d.use.or(xmm(d.reg)), d.def.or(xmm(d.reg))
-		if op < 0x60 || op == 0x77 || op == 0xae || op == 0xc3 || op == 0xc7 || op == 0xf0 || op == 0xf7 || op == 0x78 || op == 0x79 || op < 0x80 && op >= 0x7a && op < 0x7c || d.vex && op >= 0x90 && op < 0xa0 {
-			d.odd = true
-		}
+	}
+	if d.odd = d.odd || left; d.odd { // left: it has an operand that isn't known here
+		size = 0
 	}
 	d.finish(acc, size)
+}
+
+// bits is an instruction for general registers.
+func (d *decoded) bits(general func(access)) {
+	reg, other := gpr(d.reg), gpr(d.vvvv)
+	switch {
+	case !d.vex && d.op < 0xf2 && !d.rep: // movbe
+		if d.op == 0xf1 {
+			general(write)
+			d.use = d.use.or(reg)
+		} else {
+			general(read)
+			d.def = d.def.or(reg)
+		}
+		return
+	case !d.vex:
+		d.odd = true
+	case d.op == 0xf3 && d.reg&7 >= 1 && d.reg&7 <= 3: // blsr, blsmsk, blsi
+		d.def = other.or(flagReg)
+	case d.op == 0xf6 && d.pre == 0xf2: // mulx
+		d.use, d.def = d.use.or(gpr(rdx)), reg.or(other)
+	case d.op == 0xf2 || d.op == 0xf5 && d.pre == 0 || d.op == 0xf7 && d.pre == 0: // andn, bzhi, bextr
+		d.use, d.def = d.use.or(other), reg.or(flagReg)
+	case d.op == 0xf5 || d.op == 0xf7: // pdep, pext, shlx, sarx, shrx
+		d.use, d.def = d.use.or(other), reg
+	default:
+		d.odd = true
+	}
+	general(read)
 }

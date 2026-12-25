@@ -470,7 +470,7 @@ func (e *Edit) Direct(t *Func) (*Plan, error) {
 				return ErrMoved
 			}
 		}
-		if !slices.Equal(e.run.saved, t.saved) || (e.run.guard == nil) != (t.guard == nil) || t.guard != nil && *t.guard != *e.run.guard {
+		if !slices.Equal(e.run.saved, t.saved) || (e.run.guard == nil) != (t.guard == nil) || t.guard != nil && t.guarded() != e.run.guarded() {
 			return ErrMoved
 		}
 		// What ran before the point put everything where the new version
@@ -482,7 +482,7 @@ func (e *Edit) Direct(t *Func) (*Plan, error) {
 			}
 			n := e.new.rowAt(e.new.ins[e.to[i]].off)
 			if !slices.EqualFunc(e.run.slots(e.rows[r]), t.slots(rows[n]), func(a, b place) bool {
-				return a.off == b.off && a.access == b.access || a.sp && b.sp && a.raw == b.raw && a.access == write && b.access == write
+				return a.off == b.off && a.access == b.access || t.arm && a.sp && b.sp && a.raw == b.raw && a.access == write && b.access == write
 			}) {
 				return ErrMoved
 			}

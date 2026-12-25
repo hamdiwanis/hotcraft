@@ -89,7 +89,21 @@ func compilers(t *testing.T) map[string]compiler {
 	} else if clang, err := exec.LookPath("clang"); err == nil {
 		out["macOS"] = compiler{t, "_run", []string{clang, "-target", "arm64-apple-macos11"}}
 	}
+	if runtime.GOOS == "linux" && runtime.GOARCH == "amd64" {
+		out["AVX"] = compiler{t, "run", []string{cc, "-ffunction-sections", "-march=x86-64-v3"}}
+	}
 	return out
+}
+
+func onHost(t *testing.T, test func(*testing.T, compiler)) {
+	for format, cc := range compilers(t) {
+		if format != "macOS" {
+			t.Run(format, func(t *testing.T) {
+				cc.t = t
+				test(t, cc)
+			})
+		}
+	}
 }
 
 func (c compiler) object(args ...string) (*Func, error) {
@@ -119,7 +133,7 @@ func (c compiler) compile(text string, args ...string) (*Func, error) {
 func (c compiler) program(text string) (*Func, error) {
 	c.t.Helper()
 	p := filepath.Join(c.t.TempDir(), "x")
-	if out, err := exec.Command(c.args[0], "-w", "-g", "-O0", "-o", p, c.source(text)).CombinedOutput(); err != nil {
+	if out, err := exec.Command(c.args[0], append(c.args[1:], "-w", "-g", "-O0", "-o", p, c.source(text))...).CombinedOutput(); err != nil {
 		c.t.Fatalf("%v\n%s", err, out)
 	}
 	e, err := elf.Open(p)
@@ -136,18 +150,15 @@ func (c compiler) program(text string) (*Func, error) {
 }
 
 // loose compiles for Arrange.
-func (c compiler) loose(text string, gcc bool) (*Func, error) {
+func (c compiler) loose(text string, like *Func) (*Func, error) {
 	c.t.Helper()
-	return FromObject(c.looseFile(text, gcc))
+	return FromObject(c.looseFile(text, like))
 }
 
-func (c compiler) looseFile(text string, gcc bool) (*obj.File, *obj.Atom) {
+func (c compiler) looseFile(text string, like *Func) (*obj.File, *obj.Atom) {
 	c.t.Helper()
 	s := c.write("x.s", "")
-	args := []string{"-S", "-w", "-g", "-O0", "-fno-stack-protector", "-fno-stack-clash-protection", "-o", s, c.source(text)}
-	if gcc {
-		args = append(args, "-fstack-reuse=none", "-ffixed-rbx", "-ffixed-r12", "-ffixed-r13", "-ffixed-r14", "-ffixed-r15")
-	}
+	args := append(like.LooseOptions(), "-S", "-w", "-g", "-O0", "-o", s, c.source(text))
 	if out, err := exec.Command(c.args[0], slices.Concat(c.args[1:], args)...).CombinedOutput(); err != nil {
 		c.t.Fatalf("%v\n%s", err, out)
 	}
@@ -215,6 +226,7 @@ func TestPlan(t *testing.T) {
 		{name: "enum grown", first: mode, edit: []string{"IDLE, BUSY", "IDLE, BUSY, DONE", "total += 2", "total += DONE"}, line: 16},
 		{name: "swapped", edit: []string{"struct pair p = {1, 2};\n\tchar text[24] = \"text\";", "char text[24] = \"text\";\n\tstruct pair p = {1, 2};"}, why: "changed"},
 		{name: "alloca", first: []string{"\t\tcalls++;\n", "\t\tchar room[total];\n\t\trest(room[0]);\n"}, edit: []string{"total += 2", "total += 3"}, why: "alloca"},
+		{name: "large alignment", first: []string{"\t\tcalls++;\n", "\t\tint wide[8] __attribute__((aligned(32))) = {total};\n\t\trest(wide[1]);\n"}, edit: []string{"total += 2", "total += 3"}, why: "a large alignment"},
 		{name: "setjmp", first: []string{"\t\tcalls++;\n", setjmp}, edit: []string{"total += 2", "total += 3"}, why: "setjmp"},
 		{name: "setjmp removed", first: []string{"\t\tcalls++;\n", setjmp}, edit: []string{setjmp, ""}, why: "setjmp"},
 		{name: "goto", edit: []string{"\t\tcalls++;\n", "\t\tstatic void *to[] = {&&one, &&two};\n\t\tgoto *to[total & 1];\n\tone:\n\t\tcalls++;\n\ttwo:\n"}, why: "goto"},
@@ -259,9 +271,10 @@ func TestPlan(t *testing.T) {
 
 // A call may stay in a loop that has no jump, or be past the last one that has.
 // The step of the loop is shorter than a jump, and the function ends after it.
-func TestPlanAtTheEnd(t *testing.T) {
+func TestPlanAtTheEnd(t *testing.T) { onHost(t, testPlanAtTheEnd) }
+
+func testPlanAtTheEnd(t *testing.T, cc compiler) {
 	const text = "extern \"C\" int rest(int);\nextern \"C\" int wide(void *, long);\nextern \"C\" int run() {\n\tstruct { int x, y; } p = {3, 4};\n\tfor (int n = 1;; n++) {\n\t\twide(&p, n);\n\t\trest(20000);\n\t}\n}\n"
-	cc := compilers(t)["host"]
 	old, err := cc.compile(text)
 	if err != nil {
 		t.Fatal(err)
@@ -394,7 +407,7 @@ func (c compiler) plan(was, is string) (p *Plan, old *Func, err error) {
 		return nil, nil, err
 	}
 	if p, err = e.Direct(new); errors.Is(err, ErrMoved) && new.Loose() {
-		base, err := c.loose(is, new.GCC())
+		base, err := c.loose(is, new)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -418,15 +431,20 @@ func change(t *testing.T, text string, pairs []string) string {
 // The program may have a table for a switch, which its patches don't have.
 // Only the program's debug information is there.
 func TestSwitch(t *testing.T) {
-	var cases strings.Builder
-	for i := range 6 {
-		fmt.Fprintf(&cases, "\t\tcase %d: total += rest(%d); break;\n", i, i)
-	}
-	was := change(t, source, []string{"\t\tcalls++;\n", "\t\tswitch (calls++) {\n" + cases.String() + "\t\t}\n"})
-	is := change(t, was, []string{"total += 2", "total += 3"})
 	for format, cc := range compilers(t) {
 		t.Run(format, func(t *testing.T) {
 			cc.t = t
+			program := format != "macOS" && runtime.GOOS == "linux"
+			n := 6
+			if program {
+				n = 20 // gcc 15 makes no table for a few
+			}
+			var cases strings.Builder
+			for i := range n {
+				fmt.Fprintf(&cases, "\t\tcase %d: total += rest(%d); break;\n", i, i)
+			}
+			was := change(t, source, []string{"\t\tcalls++;\n", "\t\tswitch (calls++) {\n" + cases.String() + "\t\t}\n"})
+			is := change(t, was, []string{"total += 2", "total += 3"})
 			must := func(f *Func, err error) *Func {
 				t.Helper()
 				if err != nil {
@@ -435,7 +453,7 @@ func TestSwitch(t *testing.T) {
 				return f
 			}
 			run := must(cc.compile(was))
-			if format == "host" && runtime.GOOS == "linux" {
+			if program {
 				run = must(cc.program(was + "int rest(int n) { return n; }\nint wide(int *p, long n) { return *p; }\nint main() { return run(1); }\n"))
 				if !slices.ContainsFunc(run.ins, func(n ins) bool { return n.flow == computed }) || run.wild {
 					t.Error("no table was found")
@@ -462,8 +480,9 @@ func TestSwitch(t *testing.T) {
 
 // With gcc, a new variable takes the place of others. The running call keeps
 // its places, and the new version is arranged around them.
-func TestArrange(t *testing.T) {
-	cc := compilers(t)["host"]
+func TestArrange(t *testing.T) { onHost(t, testArrange) }
+
+func testArrange(t *testing.T, cc compiler) {
 	must := func(f *Func, err error) *Func {
 		t.Helper()
 		if err != nil {
@@ -484,10 +503,10 @@ func TestArrange(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := e.Direct(new); n == 2 && old.GCC() && !errors.Is(err, ErrMoved) {
+		if _, err := e.Direct(new); n == 2 && old.gcc && !errors.Is(err, ErrMoved) {
 			t.Fatalf("error %v", err)
 		}
-		p, err := e.Arrange(must(cc.loose(text, new.GCC())))
+		p, err := e.Arrange(must(cc.loose(text, new)))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -512,8 +531,9 @@ func TestArrange(t *testing.T) {
 }
 
 // The new variable ends where one starts that is only used before the loop.
-func TestArrangeStart(t *testing.T) {
-	cc := compilers(t)["host"]
+func TestArrangeStart(t *testing.T) { onHost(t, testArrangeStart) }
+
+func testArrangeStart(t *testing.T, cc compiler) {
 	was := `
 extern int rest(int);
 extern void fill(long *);
@@ -539,8 +559,9 @@ int run(int seed) {
 
 // Debuggers have to find the variables in the arranged frame, or say that they
 // can't.
-func TestCorrect(t *testing.T) {
-	cc := compilers(t)["host"]
+func TestCorrect(t *testing.T) { onHost(t, testCorrect) }
+
+func testCorrect(t *testing.T, cc compiler) {
 	must := func(f *Func, err error) *Func {
 		t.Helper()
 		if err != nil {
@@ -558,7 +579,7 @@ func TestCorrect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	file, atom := cc.looseFile(text, new.GCC())
+	file, atom := cc.looseFile(text, new)
 	base := must(FromObject(file, atom))
 	p, err := e.Arrange(base)
 	if err != nil {
@@ -578,6 +599,9 @@ func TestCorrect(t *testing.T) {
 	moved, lost := 0, 0
 	for i, v := range says.vars {
 		is := p.Target.vars[i]
+		if v.loc[0] == breg7 {
+			v.off += p.Target.body - says.body
+		}
 		switch {
 		case v.name != is.name:
 			t.Fatalf("%s instead of %s", v.name, is.name)
@@ -595,8 +619,9 @@ func TestCorrect(t *testing.T) {
 	}
 }
 
-func TestCorrectInlined(t *testing.T) {
-	cc := compilers(t)["host"]
+func TestCorrectInlined(t *testing.T) { onHost(t, testCorrectInlined) }
+
+func testCorrectInlined(t *testing.T, cc compiler) {
 	text := "static inline __attribute__((always_inline)) int twice(int n) { int two = n * 2; return two; }\n" + strings.Replace(source, "total += 2;", "total += twice(1);", 1)
 	file, atom := cc.file("-c", cc.source(text))
 	f, err := FromObject(file, atom)
@@ -614,7 +639,9 @@ func TestCorrectInlined(t *testing.T) {
 
 // The next edit begins with what was borrowed: a variable that seems to have
 // no value at the loop's condition would lose it.
-func TestBorrow(t *testing.T) {
+func TestBorrow(t *testing.T) { onHost(t, testBorrow) }
+
+func testBorrow(t *testing.T, cc compiler) {
 	const text = `
 extern int rest(int);
 extern int wide(int *, long);
@@ -627,7 +654,6 @@ int main(void) {
 	}
 }
 `
-	cc := compilers(t)["host"]
 	cc.name = strings.Replace(cc.name, "run", "main", 1)
 	must := func(f *Func, err error) *Func {
 		t.Helper()
@@ -658,7 +684,7 @@ int main(void) {
 	}
 	p, err := e.Direct(next)
 	if errors.Is(err, ErrMoved) && old.Loose() {
-		p, err = e.Arrange(must(cc.loose(new, next.GCC())))
+		p, err = e.Arrange(must(cc.loose(new, next)))
 	}
 	if errors.Is(err, ErrMoved) {
 		return
@@ -676,9 +702,61 @@ int main(void) {
 	}
 }
 
+// With AVX, gcc saves r10 in a function like this one, and has its variables in
+// other places.
+func TestManyArguments(t *testing.T) { onHost(t, testManyArguments) }
+
+func testManyArguments(t *testing.T, cc compiler) {
+	const text = `
+extern int rest(int, int, int, int, int, int, long, double);
+extern int wide(int *, long);
+int run(void) {
+	int total = 0;
+	long last[4] = {0};
+	float at = 1;
+	while (rest(1, 2, 3, 4, 5, total, last[0] + last[1], at)) {
+		total += 2;
+		at += 1.5f;
+		last[total & 3] = total;
+	}
+	return total;
+}
+`
+	must := func(f *Func, err error) *Func {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	new := change(t, text, []string{"\t\ttotal += 2;\n", "\t\tint more[40] = {total};\n\t\ttotal += wide(more, 3);\n"})
+	old, next := must(cc.compile(text)), must(cc.compile(new))
+	if !old.gcc {
+		t.Skip("only for gcc")
+	}
+	e, err := NewEdit(old, old, next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := e.Arrange(must(cc.loose(new, next)))
+	if err != nil || len(p.Jumps) == 0 {
+		t.Fatalf("plan %v, error %v", p, err)
+	}
+	if slices.ContainsFunc(p.Back, func(r Register) bool { return r.Reg == r10 }) {
+		t.Error("gets r10 back, which belongs to nobody")
+	}
+	for i, v := range old.vars {
+		if w := p.Target.vars[i]; w.name != v.name || w.off != v.off {
+			t.Errorf("%s is at %d, but the new code looks for %s at %d", v.name, v.off, w.name, w.off)
+		}
+	}
+}
+
 // With its first array, gcc has a function check its frame before it returns.
 // (An int would end where the array begins, and &seed+1 looks like the array.)
-func TestFirstArray(t *testing.T) {
+func TestFirstArray(t *testing.T) { onHost(t, testFirstArray) }
+
+func testFirstArray(t *testing.T, cc compiler) {
 	const text = `
 extern int rest(int);
 extern int wide(int *, long);
@@ -691,7 +769,6 @@ int run(short seed) {
 	}
 }
 `
-	cc := compilers(t)["host"]
 	must := func(f *Func, err error) *Func {
 		t.Helper()
 		if err != nil {
@@ -701,7 +778,7 @@ int run(short seed) {
 	}
 	old := must(cc.compile(text))
 	var args []string
-	if old.GCC() {
+	if old.gcc {
 		args = append(args, "-fstack-protector-strong")
 	}
 	new := change(t, text, []string{"\t\trest(seed);\n", "\t\tint more[40] = {seed};\n\t\twide(more, seed);\n"})
@@ -716,14 +793,16 @@ int run(short seed) {
 	if !old.Loose() {
 		return
 	}
-	if p, err := e.Arrange(must(cc.loose(new, next.GCC()))); err != nil || len(p.Jumps) == 0 {
+	if p, err := e.Arrange(must(cc.loose(new, next))); err != nil || len(p.Jumps) == 0 {
 		t.Errorf("plan %v, error %v", p, err)
 	}
 }
 
 // gcc has a lambda's function inside of the one that it is in, and what it
 // captured behind a pointer.
-func TestLambda(t *testing.T) {
+func TestLambda(t *testing.T) { onHost(t, testLambda) }
+
+func testLambda(t *testing.T, cc compiler) {
 	const text = `
 extern "C" int rest(int);
 extern "C" int wide(int *, long);
@@ -738,7 +817,6 @@ extern "C" int begin(int from) {
 	}();
 }
 `
-	cc := compilers(t)["host"]
 	cc.name = strings.Replace(cc.name, "run", "begin", 1)
 	f, _ := cc.file("-c", cc.source(text))
 	for n := range f.Defs {
@@ -768,13 +846,13 @@ extern "C" int begin(int from) {
 	}
 	p, err := e.Direct(next)
 	if errors.Is(err, ErrMoved) && old.Loose() {
-		loose, lerr := cc.loose(new, next.GCC())
+		loose, lerr := cc.loose(new, next)
 		if lerr != nil {
 			t.Fatal(lerr)
 		}
 		p, err = e.Arrange(loose)
 	}
-	if next.GCC() && (err != nil || len(p.Jumps) == 0) {
+	if next.gcc && (err != nil || len(p.Jumps) == 0) {
 		t.Errorf("plan %v, error %v", p, err)
 	}
 

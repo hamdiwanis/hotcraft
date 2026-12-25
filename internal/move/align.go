@@ -49,6 +49,9 @@ func (f *Func) setsUp(i int) bool {
 	if f.is(i, 0xf3, 0x0f, 0x1e, 0xfa) { // endbr64, wherever a handler starts
 		return true
 	}
+	if s := f.ins[i].frame; i == f.setup && s != nil && !s.sp && s.off == 16 && s.access == addr && f.ins[i].def == gpr(r10) {
+		return true // gcc once thought of aligning the frame
+	}
 	for _, s := range f.saved {
 		if off, _, ok := f.slot(i); ok && off == s.off || f.known[i] && f.sp[i] == s.off && f.ins[i].sp == 8 {
 			return true // gets the register back
@@ -59,10 +62,18 @@ func (f *Func) setsUp(i int) bool {
 	}
 	// mov rax, fs:0x28; mov [guard], rax; xor eax, eax
 	in := &f.ins[i]
-	if in.guard || in.frame != nil && in.frame.off == f.guard.off && in.frame.sp == f.guard.sp {
+	if off, _, ok := f.slot(i); in.guard || ok && off == f.guarded() {
 		return true
 	}
 	return i > 0 && f.ins[i-1].frame == f.guard && f.is(i, 0x31, 0xc0) || f.checks[i]
+}
+
+// guarded returns the place of the stack protector's value.
+func (f *Func) guarded() int64 {
+	if f.guard.sp {
+		return f.body + f.guard.off
+	}
+	return f.fp + f.guard.off
 }
 
 // maxEdits is how different two versions may be.

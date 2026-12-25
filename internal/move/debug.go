@@ -100,8 +100,15 @@ func FromProgram(path, name string, addr, size uint64) (*Func, error) {
 // variables can be moved.
 func (f *Func) Loose() bool { return !f.arm }
 
-// GCC reports whether gcc compiled it.
-func (f *Func) GCC() bool { return f.gcc }
+// LooseOptions returns the compiler's options for that. gcc's functions save no
+// registers then, and nothing but their variables decides where these are.
+func (f *Func) LooseOptions() []string {
+	out := []string{"-fno-stack-protector", "-fno-stack-clash-protection"}
+	if f.gcc {
+		out = append(out, "-fstack-reuse=none", "-ffixed-rbx", "-ffixed-r12", "-ffixed-r13", "-ffixed-r14", "-ffixed-r15")
+	}
+	return out
+}
 
 // Breakpoint reports whether a debugger has one in code, which is at an offset
 // in the running function.
@@ -213,6 +220,8 @@ func (f *Func) readLines(d *dwarf.Data, cu *dwarf.Entry, addr uint64) error {
 	}
 	return nil
 }
+
+const breg7 = 0x77 // counts from the stack pointer
 
 var errPlace = errors.New("hotcraft can't tell where its variables are")
 
@@ -379,6 +388,9 @@ func (f *Func) variable(d *dwarf.Data, e *dwarf.Entry, base int64) (*variable, e
 		}
 	}
 	v.off = base + off
+	if !f.arm && !f.bySP && n > 0 && loc[0] == breg7 {
+		n = 0
+	}
 	pointer := func(o *variable) bool { return !o.lost && o.off == v.off && o.typ.Size == 8 }
 	switch rest := loc[min(1+n, len(loc)):]; {
 	case n == 0:
@@ -409,6 +421,9 @@ func (f *Func) Correct(d *dwarf.Data, addr uint64) error {
 	}
 	for i, v := range g.vars {
 		by := f.vars[i].off - v.off
+		if v.loc[0] == breg7 {
+			by -= f.body - g.body
+		}
 		if by == 0 && !v.lost {
 			continue
 		}

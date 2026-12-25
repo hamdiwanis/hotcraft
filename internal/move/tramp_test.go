@@ -38,8 +38,10 @@ func TestTrampoline(t *testing.T) {
 
 func TestLoosen(t *testing.T) {
 	const asm = "run:  # @run\n.LFB0:\n\tpushq\t%rbp\n\tsubq\t$32, %rsp\n\tmovl\t$1, -4(%rbp)\n\taddq\t$8, %rsp\n\tcall\trest\n" +
+		"\tmovq\t%rsp, %rax\n\tvmovups\t%ymm0, 32(%rsp)\n" +
 		"\taddq\t$352, %rsp  # imm = 0x160\n\tpopq\t%rbp\n\tret\n\t.size\trun, .-run\nother:\n\tmovl\t$1, -4(%rbp)\n"
 	const want = "run:  # @run\n.LFB0:\n\tpushq\t%rbp\n\tsubq\t$32, %rsp\n\t{disp32} movl\t$1, -4(%rbp)\n\taddq\t$8, %rsp\n\tcall\trest\n" +
+		"\t{disp32} leaq\t0(%rsp), %rax\n\t{disp32} vmovups\t%ymm0, 32(%rsp)\n" +
 		"\tleave\n\tret\n\t.size\trun, .-run\nother:\n\tmovl\t$1, -4(%rbp)\n"
 	for _, n := range [][2]string{{"run", "run"}, {"_ZN12_GLOBAL__N_1L3runEv", "_ZN12_GLOBAL__N_13runEv"}} {
 		got := Loosen(strings.ReplaceAll(asm, "run", n[0]), n[1])

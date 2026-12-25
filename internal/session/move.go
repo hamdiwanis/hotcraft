@@ -660,7 +660,7 @@ func (s *Session) compileLoose(v *body, live *obj.File, name string) (l loose, e
 	}
 	defer os.RemoveAll(dir)
 	asm, o := filepath.Join(dir, "a.s"), filepath.Join(dir, "a.o")
-	args, p, err := s.withHeader(s.ctx, u, u.Assembly(asm, fn.GCC()))
+	args, p, err := s.withHeader(s.ctx, u, u.Assembly(asm, fn.LooseOptions()))
 	if err != nil {
 		return l, failed
 	}

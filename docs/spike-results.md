@@ -416,6 +416,9 @@ numbers and their variables:
   variables the places they have in the running call. This works on x86-64
   only. clang mostly needs no second compile: it puts new variables after the
   others.
+- gcc 13 and 15 lay out the stack frame in another way if they may use AVX
+  (`-march=x86-64-v3`, which is what Ubuntu's amd64v3 packages do by default).
+  hotcraft knows these frames, and those of a version with AVX next to one without.
 
 This is what can't move:
 
@@ -427,6 +430,10 @@ This is what can't move:
   (`-fstack-protector`), and lambdas that capture something else
 - functions with `setjmp`, `vfork`, a computed `goto`, `alloca` or arrays of
   variable length, and those built with the address or thread sanitizer
+- functions with a variable that has to be aligned to 32 bytes or more, such as an
+  `__m256`
+- with gcc and AVX, some functions with so many parameters that a part of them is on
+  the stack
 - a new variable, if the frame of the call would grow beyond 128 KB, or if
   hotcraft can't tell a temporary C++ object from the end of the variable
   before it

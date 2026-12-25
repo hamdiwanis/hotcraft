@@ -62,6 +62,7 @@ type ins struct {
 	push  int // register that is pushed, plus 1
 	sp    int64
 	spSet bool // the stack pointer gets a value that isn't known here
+	spGet bool // it needs the stack pointer in another way than for an address
 }
 
 func (in ins) calls() bool { return in.flow == call || in.throws }

@@ -34,6 +34,7 @@ type Func struct {
 
 	setup  int     // how many instructions set up the frame
 	guard  *slot   // the stack protector's place, or nil
+	bySP   bool    // on x86-64: its variables are found from the stack pointer
 	checks []bool  // instructions that end the program if it changed
 	saved  []saved // registers that it gives back at its end
 	fp     int64   // where the frame pointer points
@@ -124,7 +125,10 @@ func (f *Func) analyse() error {
 	if err := f.graph(); err != nil {
 		return err
 	}
-	return f.stack()
+	if err := f.stack(); err != nil {
+		return err
+	}
+	return f.usesSP()
 }
 
 func (f *Func) is(i int, code ...byte) bool {
@@ -147,7 +151,7 @@ func (f *Func) prologueX86() error {
 	f.fp, f.hasFP, f.body = -16, true, -16
 	for i += 2; i < len(f.ins) && f.ins[i].push > 0; i++ {
 		r := f.ins[i].push - 1
-		if r != rbx && r < 12 {
+		if r != rbx && r != r10 && r < 12 {
 			break
 		}
 		f.body -= 8
@@ -565,6 +569,30 @@ func (f *Func) stack() error {
 	return nil
 }
 
+// usesSP finds out whether the variables are found from the stack pointer. gcc
+// does that if it once thought of aligning the frame for AVX registers.
+func (f *Func) usesSP() error {
+	if f.arm {
+		return nil
+	}
+	other := false
+	for i := f.setup; i < len(f.ins); i++ {
+		other = other || f.ins[i].spGet
+		switch s := f.ins[i].frame; {
+		case s == nil:
+		case !s.sp && s.off < 0 && !f.ins[i].spSet:
+			f.bySP = false
+			return nil
+		case s.sp && (s.access&(read|addr) != 0 || s == f.guard):
+			f.bySP = true
+		}
+	}
+	if f.bySP && other {
+		return errFrame
+	}
+	return nil
+}
+
 // leaves reports whether an instruction that sets the stack pointer belongs
 // to the function's end.
 func (f *Func) leaves(i int) bool {
@@ -592,7 +620,7 @@ func (f *Func) slot(i int) (off int64, s *slot, ok bool) {
 	switch {
 	case !s.sp && f.hasFP:
 		return f.fp + s.off, s, true
-	case s.sp && f.arm && f.known[i]:
+	case s.sp && (f.arm || f.bySP) && f.known[i]:
 		return f.sp[i] + s.off, s, true
 	}
 	return 0, nil, false

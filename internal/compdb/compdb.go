@@ -167,14 +167,9 @@ func (e *Entry) List(deps string) []string {
 func (e *Entry) Options() string { return "cd " + Quote(e.Dir) + " && " + Quote(e.flags()...) }
 
 // Assembly returns the command that compiles the entry's file to x86-64
-// assembly for package move. gcc's functions save no registers then, and
-// nothing but their variables decides where these are.
-func (e *Entry) Assembly(out string, gcc bool) []string {
-	args := append(e.flags(), "-w", "-fno-stack-protector", "-fno-stack-clash-protection", "-S", e.source(), "-o", out)
-	if gcc {
-		args = append(args, "-fstack-reuse=none", "-ffixed-rbx", "-ffixed-r12", "-ffixed-r13", "-ffixed-r14", "-ffixed-r15")
-	}
-	return args
+// assembly, with more options.
+func (e *Entry) Assembly(out string, options []string) []string {
+	return append(append(e.flags(), options...), "-w", "-S", e.source(), "-o", out)
 }
 
 // Preprocess returns the command that only preprocesses the file.

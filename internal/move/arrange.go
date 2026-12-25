@@ -22,11 +22,11 @@ func (e *Edit) Arrange(base *Func) (*Plan, error) {
 	if err != nil || base.arm || base.guard != nil {
 		return nil, errCompiled
 	}
-	if len(base.saved) > 0 { // clang does so for a call with many arguments
+	if slices.ContainsFunc(base.saved, func(s saved) bool { return s.reg != r10 }) { // clang does so for a call with many arguments
 		return nil, ErrMoved
 	}
 	for i := range base.ins {
-		if s := base.ins[i].frame; s != nil && !s.sp && i >= base.setup && s.width != 4 || base.ins[i].flow == ret && !(i > 0 && base.is(i-1, 0xc9)) {
+		if s := base.ins[i].frame; s != nil && (!s.sp || base.bySP) && i >= base.setup && s.width != 4 || base.ins[i].flow == ret && !(i > 0 && base.is(i-1, 0xc9)) {
 			return nil, errFrame
 		}
 	}
@@ -84,6 +84,9 @@ func (e *Edit) Arrange(base *Func) (*Plan, error) {
 		return nil, err
 	}
 	for _, s := range e.run.saved {
+		if s.reg == r10 {
+			continue
+		}
 		plan.Back = append(plan.Back, Register(struct {
 			Reg int
 			Off int64
@@ -207,10 +210,11 @@ func (f *Func) arrange(shifts []shift, owners map[int][]*variable, runs []bool) 
 			}
 		}
 	}
+	below, _ := by(math.MinInt64) // where the stack pointer goes
 	t := &Func{Name: f.Name, Code: slices.Clone(f.Code), rows: f.rows, lines: f.lines, refs: f.refs, pads: f.pads, inlined: f.inlined, moved: shifts}
 	for i := range f.ins {
 		off, s, ok := f.slot(i)
-		if !ok {
+		if !ok || f.setsUp(i) {
 			continue
 		}
 		d, pinned := by(off)
@@ -223,6 +227,9 @@ func (f *Func) arrange(shifts []shift, owners map[int][]*variable, runs []bool) 
 		if len(owners[i]) == 0 && pinned && runs[i] {
 			return nil, errOwner
 		}
+		if s.sp {
+			d -= below
+		}
 		le.PutUint32(t.Code[f.ins[i].off+s.at:], uint32(int32(s.off+d)))
 	}
 	if err := t.analyse(); err != nil {
@@ -234,7 +241,6 @@ func (f *Func) arrange(shifts []shift, owners map[int][]*variable, runs []bool) 
 		w.off += d
 		t.vars = append(t.vars, &w)
 	}
-	below, _ := by(math.MinInt64)
 	t.body += below
 	for i := range t.sp {
 		t.sp[i] += below
@@ -260,7 +266,7 @@ func (f *Func) carries(at int, owners map[int][]*variable) bool {
 		starts = append(starts, v.off)
 	}
 	for i := range f.ins {
-		if off, _, ok := f.slot(i); ok && off < 0 && len(owners[i]) == 0 {
+		if off, _, ok := f.slot(i); ok && off < 0 && len(owners[i]) == 0 && !f.setsUp(i) {
 			cells[i] = &cell{from: off}
 		}
 	}
@@ -438,8 +444,10 @@ func Loosen(asm, name string) string {
 			held = l
 			continue
 		}
-		if inside && strings.Contains(s, "(%rbp") && !strings.HasPrefix(s, ".") {
+		if inside && (strings.Contains(s, "(%rbp") || strings.Contains(s, "(%rsp")) && !strings.HasPrefix(s, ".") {
 			l = "\t{disp32} " + s + "\n"
+		} else if r, ok := strings.CutPrefix(s, "movq\t%rsp, "); ok && inside && r != "%rbp" {
+			l = "\t{disp32} leaq\t0(%rsp), " + r + "\n"
 		}
 		out.WriteString(l)
 	}

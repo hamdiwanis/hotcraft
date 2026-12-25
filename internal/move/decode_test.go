@@ -76,7 +76,7 @@ func testDecode(t *testing.T, table string, arm bool, decode func([]byte, int) (
 func TestDecodeX86(t *testing.T) {
 	testDecode(t, `
 55 | push %rbp | 1 rbp
-4889e5 | mov %rsp,%rbp | 3 rbp= rsp
+4889e5 | mov %rsp,%rbp | 3 rbp= rsp sp[0]0 address
 4883ec20 | sub $0x20,%rsp | 4 rsp,flags= rsp
 897dec | mov %edi,-0x14(%rbp) | 3 rbp,rdi fp[-20]4 write
 c745fc05000000 | movl $0x5,-0x4(%rbp) | 7 rbp fp[-4]4 write
@@ -110,7 +110,59 @@ f00fb155fc | lock cmpxchg %edx,-0x4(%rbp) | 5 rax,flags= rax,rdx,rbp fp[-4]4 bot
 660f73dd08 | psrldq $0x8,%xmm5 | 5 v5= v5
 6a00 | push $0x0 | 2
 5b | pop %rbx | 1 rbx=
-c5fd7f45c0 | vmovdqa %ymm0,-0x40(%rbp) | 5 rbp,v0 fp[-64]0 write
+c5fd7f45c0 | vmovdqa %ymm0,-0x40(%rbp) | 5 rbp,v0 fp[-64]32 write
+c5fa104508 | vmovss 0x8(%rbp),%xmm0 | 5 v0= rbp fp[8]4 read
+c5fa114598 | vmovss %xmm0,-0x68(%rbp) | 5 rbp,v0 fp[-104]4 write
+c5ea10d9 | vmovss %xmm1,%xmm2,%xmm3 | 4 v3= v1,v2
+c57b118d78ffffff | vmovsd %xmm9,-0x88(%rbp) | 8 rbp,v9 fp[-136]8 write
+c5f811442410 | vmovups %xmm0,0x10(%rsp) | 6 rsp,v0 sp[16]16 write
+c5fe7f442420 | vmovdqu %ymm0,0x20(%rsp) | 6 rsp,v0 sp[32]32 write
+c5fd284c2440 | vmovapd 0x40(%rsp),%ymm1 | 6 v1= rsp sp[64]32 read
+c5f258d0 | vaddss %xmm0,%xmm1,%xmm2 | 4 v2= v0,v1
+c5fd585c2420 | vaddpd 0x20(%rsp),%ymm0,%ymm3 | 6 v3= rsp,v0 sp[32]32 read
+c5f22a4d90 | vcvtsi2ssl -0x70(%rbp),%xmm1,%xmm1 | 5 v1= rbp fp[-112]4 read
+c5fa2cc2 | vcvttss2si %xmm2,%eax | 4 rax= v2
+c5fa5ad8 | vcvtss2sd %xmm0,%xmm0,%xmm3 | 4 v3= v0
+c5fee655f0 | vcvtdq2pd -0x10(%rbp),%ymm2 | 5 v2= rbp fp[-16]16 read
+c5f82fc1 | vcomiss %xmm1,%xmm0 | 4 flags= v0,v1
+c5f9efc0 | vpxor %xmm0,%xmm0,%xmm0 | 4 v0=
+c5e9efc1 | vpxor %xmm1,%xmm2,%xmm0 | 4 v0= v1,v2
+c4e1f97edb | vmovq %xmm3,%rbx | 5 rbx= v3
+c4e1f96ee3 | vmovq %rbx,%xmm4 | 5 v4= rbx
+c5f96ee0 | vmovd %eax,%xmm4 | 4 v4= rax
+c4e3f122c201 | vpinsrq $0x1,%rdx,%xmm1,%xmm0 | 6 v0= rdx,v1
+c4e3f916ca01 | vpextrq $0x1,%xmm1,%rdx | 6 rdx= v1
+c5f01655e8 | vmovhps -0x18(%rbp),%xmm1,%xmm2 | 5 v2= rbp,v1 fp[-24]8 read
+c5fb12d1 | vmovddup %xmm1,%xmm2 | 4 v2= v1
+c4e37d194de001 | vextractf128 $0x1,%ymm1,-0x20(%rbp) | 7 rbp,v1 fp[-32]16 write
+c4e3751855e001 | vinsertf128 $0x1,-0x20(%rbp),%ymm1,%ymm2 | 7 v2= rbp,v1 fp[-32]16 read
+c4e27d186dfc | vbroadcastss -0x4(%rbp),%ymm5 | 6 v5= rbp fp[-4]4 read
+c4e27d2055e8 | vpmovsxbw -0x18(%rbp),%ymm2 | 6 v2= rbp fp[-24]16 read
+c4e2f1b955f8 | vfmadd231sd -0x8(%rbp),%xmm1,%xmm2 | 6 v2= rbp,v1,v2 fp[-8]8 read
+c4e26da8cb | vfmadd213ps %ymm3,%ymm2,%ymm1 | 5 v1= v1,v2,v3
+c4e3710bd103 | vroundsd $0x3,%xmm1,%xmm1,%xmm2 | 6 v2= v1
+c4e3714ac230 | vblendvps %xmm3,%xmm2,%xmm1,%xmm0 | 6 v0= v1,v2,v3
+c5e972f103 | vpslld $0x3,%xmm1,%xmm2 | 5 v2= v1
+c5fb51c8 | vsqrtsd %xmm0,%xmm0,%xmm1 | 4 v1= v0
+c4e27917d1 | vptest %xmm1,%xmm2 | 5 flags= v1,v2
+c5f970d101 | vpshufd $0x1,%xmm1,%xmm2 | 5 v2= v1
+c4e26d8e4dc0 | vpmaskmovd %ymm1,%ymm2,-0x40(%rbp) | 6 rbp fp[-64]0 read odd
+c5f877 | vzeroupper | 3
+c4e271f745fc | shlx %ecx,-0x4(%rbp),%eax | 6 rax= rcx,rbp fp[-4]4 read
+c4e2f2f7c2 | sarx %rcx,%rdx,%rax | 5 rax= rcx,rdx
+c4e2e8f2c1 | andn %rcx,%rdx,%rax | 5 rax,flags= rcx,rdx
+c4e270f5c2 | bzhi %ecx,%edx,%eax | 5 rax,flags= rcx,rdx
+c4e2fbf6d9 | mulx %rcx,%rax,%rbx | 5 rax,rbx= rcx,rdx
+c4e37bf0d103 | rorx $0x3,%ecx,%edx | 6 rdx= rcx
+c4e278f3c9 | blsr %ecx,%eax | 5 rax,flags= rcx
+660f3a164df801 | pextrd $0x1,%xmm1,-0x8(%rbp) | 7 rbp,v1 fp[-8]4 write
+660f3a22c801 | pinsrd $0x1,%eax,%xmm1 | 6 v1= rax,v1
+660f3814d1 | blendvps %xmm0,%xmm1,%xmm2 | 5 v2= v0,v1,v2
+660f3800d1 | pshufb %xmm1,%xmm2 | 5 v2= v1,v2
+f30f10d1 | movss %xmm1,%xmm2 | 4 v2= v1,v2
+4889e7 | mov %rsp,%rdi | 3 rdi= rsp sp[0]0 address
+4989e0 | mov %rsp,%r8 | 3 r8= rsp sp[0]0 address
+8b448430 | mov 0x30(%rsp,%rax,4),%eax | 4 rax= rax,rsp sp[48+]4 read
 ffd2 | call *%rdx | 2 call rdx
 ffe0 | jmp *%rax | 2 rax computed
 c9 | leave | 1
