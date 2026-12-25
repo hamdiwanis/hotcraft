@@ -56,5 +56,9 @@ after the build, can check that a project still works with hcc:
 hcc doctor -p build -build "cmake --build build" -- build/app
 ```
 
-It doesn't start your program. hotcraft's own tests run on GitHub's Linux
-runners, and patch programs there with gcc and with clang.
+It doesn't start your program. If a source is newer than the program, the doctor
+can't check how the files compile. With a build command that is only a note, because
+`hcc run` builds first, so let the step come after the build.
+
+hotcraft's own tests run on GitHub's Linux runners, and patch programs there with
+gcc and with clang.

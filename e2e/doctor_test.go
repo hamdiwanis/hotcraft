@@ -66,14 +66,25 @@ func TestDoctor(t *testing.T) {
 	a.env = nil
 	a.write("compile_commands.json", old)
 
-	a.write("util.c", a.text("util.c")+"\n")
-	a.outdate("util.c")
-	a.doctor(1, "was changed after", "Build it again: sh build.sh")
-
 	a.write("app", "#!/bin/sh\n")
 	a.doctor(1, "✗ ./app is a script", "Name the program that it starts with -exe")
 	os.Remove(filepath.Join(a.dir, "app"))
 	a.doctor(1, "✗ ", "Build it first: sh build.sh")
+}
+
+func TestDoctorOld(t *testing.T) {
+	t.Parallel()
+	a := build(t, "app")
+	a.rewrite("main.cpp", `"v1"`, `"v2"`)
+	a.outdate("main.cpp")
+	old := " " + filepath.Join(a.dir, "main.cpp") + " was changed after ./app was built"
+	if said, code := a.in("doctor", "--", "./app"); code != 1 || !strings.Contains(said, "✗"+old) || !strings.Contains(said, "Build it again") {
+		t.Errorf("without a build command: %d %s", code, said)
+	}
+	a.doctor(0, "!"+old, "hcc run builds it first, with sh build.sh")
+	a.startBuild()
+	a.want(a.next(), "label", "v2")
+	a.doctor(0, "✓ the program's files compile")
 }
 
 func TestDoctorNoexec(t *testing.T) {
