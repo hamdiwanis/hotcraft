@@ -256,7 +256,7 @@ func (s *Session) Look() (o Old) {
 		}
 		s.looks.blind, s.looks.woken = 0, runtime.GOOS == "linux"
 		if err == nil {
-			s.undescribe(stacks)
+			s.finish(stacks)
 			s.settle()
 		}
 		for _, t := range stacks {
@@ -304,6 +304,29 @@ func (s *Session) Look() (o Old) {
 		}
 	}
 	return o
+}
+
+// finish frees what is kept for old code, if no thread is in it any more.
+func (s *Session) finish(stacks []pause.Stack) {
+	s.undescribe(stacks)
+	cut := slices.ContainsFunc(stacks, func(t pause.Stack) bool { return t.Cut })
+	for _, f := range s.replaced {
+		reached := map[*body]bool{}
+		for _, c := range f.old { // a way leads to a later one
+			w := c.way
+			runs := reached[c.body] || slices.ContainsFunc(stacks, func(t pause.Stack) bool {
+				return c.in(t.At) || c.in(t.Maybe) || w != nil && (w.jumps.in(t.At) || w.jumps.in(t.Maybe))
+			})
+			switch {
+			case c.gone:
+			case !runs && c.at != f.at && time.Since(c.since) > soon && (!cut || c.missed >= enough) && (w == nil || w.taken || w.over):
+				c.done = true
+				c.drop()
+			case w != nil:
+				reached[w.to] = true
+			}
+		}
+	}
 }
 
 // Returned reports whether the calls that made a restart necessary have ended

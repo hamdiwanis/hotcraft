@@ -1,8 +1,11 @@
 package session
 
 import (
+	"slices"
 	"testing"
+	"time"
 
+	"github.com/hamdiwanis/hotcraft/internal/move"
 	"github.com/hamdiwanis/hotcraft/internal/pause"
 )
 
@@ -28,6 +31,64 @@ func TestFind(t *testing.T) {
 		o.find([]pause.Stack{c.stack}, standard)
 		if len(o.threads) != c.in || o.first != c.first || o.done != c.done {
 			t.Errorf("%s: %d threads, first %v, done %v", c.name, len(o.threads), o.first, o.done)
+		}
+	}
+}
+
+// hcc would keep an object file for each save.
+func TestFinish(t *testing.T) {
+	at := func(n uint64) *body {
+		v := &body{span: span{n << 8, n<<8 + 0x80}, at: n << 8, code: "old"}
+		v.run = func() (*move.Func, error) { return &move.Func{}, nil }
+		v.like, v.loose = v.run, func() (loose, error) { return loose{}, nil }
+		return v
+	}
+	for _, c := range []struct {
+		name   string
+		stacks []pause.Stack
+		change func(f *replaced)
+		gone   []uint64
+	}{
+		{"all calls have ended", []pause.Stack{{At: []uint64{0x910}}}, nil, []uint64{2, 3, 4}},
+		{"one runs", []pause.Stack{{At: []uint64{0x910, 0x310}}}, nil, []uint64{2, 4}},
+		{"one may run", []pause.Stack{{At: []uint64{0x910}, Cut: true, Maybe: []uint64{0x310}}}, nil, nil},
+		{"the callers aren't known", []pause.Stack{{Cut: true}}, nil, nil},
+		{"they weren't found three times", []pause.Stack{{Cut: true}}, func(f *replaced) { f.old[2].missed = enough }, []uint64{3}},
+		{"a call goes from one to the other", []pause.Stack{{At: []uint64{0x210}}}, func(f *replaced) {
+			f.old[1].way = &way{to: f.old[3].body}
+		}, []uint64{3}},
+		{"it is between them", []pause.Stack{{At: []uint64{0x710}}}, func(f *replaced) {
+			f.old[1].way = &way{to: f.old[3].body, jumps: span{0x700, 0x780}, taken: true}
+		}, []uint64{3}},
+		{"it has gone there", []pause.Stack{{At: []uint64{0x910}}}, func(f *replaced) {
+			f.old[1].way = &way{to: f.old[3].body, taken: true}
+		}, []uint64{2, 3, 4}},
+		{"replaced just now", nil, func(f *replaced) { f.old[1].since = time.Now() }, []uint64{3, 4}},
+	} {
+		f := &replaced{at: 0x100, live: at(5)}
+		f.live.code = "new"
+		for n := range uint64(4) {
+			f.old = append(f.old, &old{body: at(n + 1), since: time.Now().Add(-2 * soon)})
+		}
+		if c.change != nil {
+			c.change(f)
+		}
+		s := &Session{replaced: map[uint64]*replaced{f.at: f}}
+		s.finish(c.stacks)
+		var gone []uint64
+		for i, o := range f.old {
+			if _, err := o.run(); (err != nil) != o.gone || o.gone && !o.done {
+				t.Errorf("%s: copy %d is gone: %v, done: %v, and %v", c.name, i+1, o.gone, o.done, err)
+			}
+			if o.gone {
+				gone = append(gone, uint64(i)+1)
+			}
+		}
+		if !slices.Equal(gone, c.gone) {
+			t.Errorf("%s: %v are gone, want %v", c.name, gone, c.gone)
+		}
+		if slices.ContainsFunc(f.stuck(nil, false), func(o *old) bool { return o.gone }) {
+			t.Errorf("%s: one that is gone may still run", c.name)
 		}
 	}
 }

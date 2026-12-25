@@ -34,6 +34,7 @@ type body struct {
 	like      func() (*move.Func, error) // the same version, compiled as a save is
 	loose     func() (loose, error)      // and for move.Arrange
 	way       *way
+	gone      bool // no call is in it, and none can get there
 }
 
 type loose struct {
@@ -192,7 +193,8 @@ func (s *Session) prepare(m *module, p *link.Patch, units map[*part]*unit) {
 			s.replaced[r.At] = f
 		}
 		at := cmp.Or(r.Body, r.At)
-		if f.next = f.copy(at); f.next != nil {
+		was := f.copy(at)
+		if f.next = was; was != nil && !was.gone {
 			continue
 		}
 		if at == r.At {
@@ -206,6 +208,22 @@ func (s *Session) prepare(m *module, p *link.Patch, units map[*part]*unit) {
 		}
 		f.next = s.newBody(of, now, r.Name, r.Is, r.Renewed, r.Body, r.ToSize)
 		f.next.optimised = units[of] != nil && units[of].Optimised() != ""
+		if was != nil {
+			f.next.way = was.way
+			*was = *f.next
+			f.next = was
+		}
+	}
+}
+
+// drop frees the object file that a copy was made from.
+func (v *body) drop() {
+	gone := errors.New("no call was left in it")
+	v.gone = true
+	v.run = func() (*move.Func, error) { return nil, gone }
+	v.like, v.loose = v.run, func() (loose, error) { return loose{}, gone }
+	if v.way != nil {
+		v.way.edit, v.way.plan = nil, nil
 	}
 }
 
@@ -325,6 +343,9 @@ func (s *Session) moveLoops(r *Result, redirects []link.Redirect) {
 	}
 	stacks, err := s.stacks()
 	known := err == nil
+	if known {
+		s.finish(stacks)
+	}
 	main := s.replaced[s.main()]
 	var busy []*replaced
 	brief := false // most calls end soon, and need nothing
@@ -372,7 +393,7 @@ func (f *replaced) stuck(stacks []pause.Stack, known bool) (out []*old) {
 	reached := map[*body]bool{}
 	for _, c := range f.old { // a way leads to a later one
 		there := func(t pause.Stack) bool { return c.in(t.At) || c.in(t.Maybe) }
-		if known && !slices.ContainsFunc(stacks, there) && !reached[c.body] {
+		if c.gone || known && !slices.ContainsFunc(stacks, there) && !reached[c.body] {
 			continue
 		}
 		if c.way != nil {
