@@ -29,6 +29,8 @@ type Image struct {
 	Path    string
 	Machine elf.Machine // 0 on macOS
 	Globals map[string]Sym
+	Library Library
+	Bare    bool // it has no symbol table
 	units   []unit
 	sources []*source // of an ELF program with debug information
 	sized   bool      // the symbols' sizes are exact
@@ -61,13 +63,14 @@ func (im *Image) Code(addr, n uint64) []byte {
 }
 
 type unit struct {
-	path string // a base name if the folder isn't known
-	syms map[string]Sym
-	code [][2]uint64 // where its functions are (Linux, with debug information)
+	path   string // a base name if the folder isn't known
+	object string // macOS: the file it was linked from
+	syms   map[string]Sym
+	code   [][2]uint64 // where its functions are (Linux, with debug information)
 }
 
 func Open(path string) (*Image, error) {
-	im := &Image{Path: path, Globals: map[string]Sym{}}
+	im := empty(path)
 	magic := make([]byte, 4)
 	f, err := os.Open(path)
 	if err != nil {
@@ -101,6 +104,10 @@ func Open(path string) (*Image, error) {
 	maps.DeleteFunc(im.Folded, func(_ uint64, names []string) bool { return len(names) < 2 })
 	return im, nil
 }
+
+func (im *Image) Listed() bool { return len(im.units) > 0 }
+
+func (im *Image) Named() bool { return len(im.sources) > 0 }
 
 // Locals returns the unexported symbols of a unit that Find returned.
 func (im *Image) Locals(unit int) map[string]Sym { return im.units[unit].syms }
@@ -146,6 +153,9 @@ func (im *Image) readELF() error {
 			im.code = append(im.code, segment{s.Addr, b})
 		}
 	}
+	if err := im.readDynamic(e); err != nil {
+		return err
+	}
 	var cur *unit
 	for _, s := range syms {
 		im.named(s.Name)
@@ -190,6 +200,7 @@ const (
 	nSTSYM = 0x26
 	nLCSYM = 0x28
 	nSO    = 0x64
+	nOSO   = 0x66
 )
 
 func (im *Image) readMachO() error {
@@ -203,6 +214,10 @@ func (im *Image) readMachO() error {
 	}
 	// Mach-O symbols have no size: each one reaches to the next.
 	var addrs []uint64
+	threads := map[uint8]bool{}
+	for i, s := range m.Sections {
+		threads[uint8(i+1)] = s.Flags&0xff == 0x13 // S_THREAD_LOCAL_VARIABLES
+	}
 	for _, s := range m.Symtab.Syms {
 		if s.Type&0xe0 == 0 && s.Type&0x0e == 0x0e {
 			addrs = append(addrs, s.Value)
@@ -242,12 +257,20 @@ func (im *Image) readMachO() error {
 			}
 			im.units = append(im.units, unit{path: filepath.Clean(p), syms: map[string]Sym{}})
 			cur = &im.units[len(im.units)-1]
+		case s.Type == nOSO && cur != nil:
+			cur.object = s.Name
 		case cur != nil && s.Name != "" && (s.Type == nFUN || s.Type == nSTSYM || s.Type == nLCSYM):
 			cur.syms[s.Name] = Sym{Addr: s.Value, Size: size(s.Value), Func: s.Type == nFUN}
 		case s.Type&0xe0 == 0 && s.Type&0x0e == 0x0e:
-			v := Sym{Addr: s.Value, Size: size(s.Value), Weak: s.Desc&0x80 != 0, Func: s.Sect > 0 && int(s.Sect) <= len(m.Sections) && m.Sections[s.Sect-1].Name == "__text"}
+			v := Sym{Addr: s.Value, Size: size(s.Value), TLS: threads[s.Sect], Weak: s.Desc&0x80 != 0, Func: s.Sect > 0 && int(s.Sect) <= len(m.Sections) && m.Sections[s.Sect-1].Name == "__text"}
 			if s.Type&1 != 0 || s.Type&0x10 != 0 { // external, or hidden
 				im.Globals[s.Name] = v
+			}
+			if s.Type&0x11 == 1 {
+				im.Library.Names[s.Name] = true
+			}
+			if s.Type&0x11 == 1 && v.Weak { // a weak definition: one image's copy serves all
+				im.Library.Exports[s.Name] = true
 			}
 		}
 	}

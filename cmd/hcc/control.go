@@ -121,6 +121,8 @@ func (r *runner) outcome(res *session.Result, err error, changed map[string]bool
 		}
 	case err != nil:
 		e.Event, e.Reasons = "refused", reasons(err)
+	case len(res.Patched) == 0 && len(res.Away) > 0:
+		e.Event, e.Files = "away", res.Away
 	case len(res.Patched) == 0:
 		e.Event, e.Kept = "unchanged", res.Kept
 	default:

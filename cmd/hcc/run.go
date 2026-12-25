@@ -63,6 +63,7 @@ type runner struct {
 	waiting bool            // for the program to call hotcraft_frame()
 	warned  string          // about the kind of build
 	missed  string          // the last warning about files without a command
+	brought string          // what was said about loaded libraries since the last save
 }
 
 // ended ends the run with an exit status.
@@ -141,6 +142,7 @@ func (r *runner) watch() error {
 	if err := r.start(); err != nil {
 		return err
 	}
+	r.addNew()
 	if r.alive {
 		say("●", "watching %d files · pid %d", len(r.seen), r.s.Conn.PID)
 		r.warn()
@@ -175,6 +177,10 @@ func (r *runner) watch() error {
 		case <-r.quit:
 			r.quitAt = time.Now()
 			if err := r.restart(); err != nil {
+				return err
+			}
+		case n := <-r.loads():
+			if err := r.loaded(n); err != nil {
 				return err
 			}
 		case c := <-r.control.Calls():
@@ -241,6 +247,9 @@ func (r *runner) warn() {
 		}
 		text = strings.Join(append(lines, debugBuild(r.folder(), o)), "\n")
 	}
+	if b := r.s.Blocked(); len(b) > 0 {
+		text = strings.TrimSpace(text + "\n" + strings.Join(b, "\n"))
+	}
 	if text != "" && text != r.warned {
 		say("!", "%s", text)
 	}
@@ -300,6 +309,13 @@ func (r *runner) done() chan error {
 		return nil
 	}
 	return r.s.Done
+}
+
+func (r *runner) loads() <-chan uint32 {
+	if !r.alive {
+		return nil
+	}
+	return r.s.Loads()
 }
 
 // start starts the program. If it ends at once, that isn't an error, unless
@@ -420,22 +436,14 @@ func (r *runner) look() error {
 	if errors.Is(err, session.ErrStale) {
 		return nil // it still differs from what was seen, so the next look starts over
 	}
-	r.seen, r.noticed = now, time.Time{}
+	r.seen, r.noticed, r.brought = now, time.Time{}, ""
 	took := time.Since(t0)
 	defer r.addNew()
 	if r.waiting = errors.Is(err, session.ErrWaiting); r.waiting {
 		say("·", "%v", err)
 		return nil
 	}
-	if err != nil && len(r.s.Done) == 0 && !expected(err) {
-		// If the program just ended, that is why.
-		select {
-		case e := <-r.s.Done:
-			r.s.Done <- e
-		case <-time.After(300 * time.Millisecond):
-		}
-	}
-	if len(r.s.Done) > 0 {
+	if r.gone(err) {
 		if errors.As(err, new(*session.HookEnded)) {
 			say("✗", "%v", err)
 		}
@@ -457,11 +465,7 @@ func (r *runner) look() error {
 	}
 	if res != nil && len(res.Patched) > 0 {
 		r.last, r.check = res, time.Now().Add(time.Second)
-		for _, n := range res.Patched {
-			if !slices.Contains(r.patched, n) {
-				r.patched = append(r.patched, n)
-			}
-		}
+		r.count(res)
 	}
 	if res != nil && res.Signals != "" && !r.told {
 		r.told = true
@@ -507,6 +511,62 @@ func (r *runner) wait(f func()) {
 				told = true
 				say("·", "a debugger has stopped the program. hcc goes on when the program does")
 			}
+		}
+	}
+}
+
+// gone reports whether the program ended. If it did just now, that is why there
+// is an error.
+func (r *runner) gone(err error) bool {
+	if err != nil && len(r.s.Done) == 0 && !expected(err) {
+		select {
+		case e := <-r.s.Done:
+			r.s.Done <- e
+		case <-time.After(300 * time.Millisecond):
+		}
+	}
+	return len(r.s.Done) > 0
+}
+
+func (r *runner) loaded(n uint32) error {
+	t0 := time.Now()
+	var res *session.Result
+	var err error
+	r.wait(func() { res, err = r.s.Loaded(n) })
+	if r.gone(err) {
+		return nil
+	}
+	defer r.addNew()
+	if errors.Is(err, session.ErrWaiting) {
+		r.waiting = true
+		return nil
+	}
+	e := r.outcome(res, err, nil, time.Since(t0))
+	text := fmt.Sprint(res.Libraries, res.Patched, err)
+	again := text == r.brought // some programs load a library over and over
+	r.brought = text
+	switch {
+	case again:
+	case err != nil && (r.pid != 0 || errors.As(err, new(*session.Debugger))):
+		r.tell(e, "✗", "a library was loaded without the latest changes\n%s", strings.Join(e.Reasons, "\n"))
+	case err != nil && r.command != "":
+		r.tell(e, "↻", "a library was loaded without the latest changes, and a restart is needed\n%s", strings.Join(e.Reasons, "\n"))
+		return r.rebuild(t0)
+	case err != nil:
+		r.tell(e, "↻", "a library was loaded without the latest changes: build it, and start the program again\n%s", strings.Join(e.Reasons, "\n"))
+	case len(res.Patched) > 0:
+		r.tell(e, "✓", "patched %s · %dms · in %s, loaded just now", list(res.Patched, r.verbose), e.Milliseconds, strings.Join(res.Libraries, ", "))
+		r.count(res)
+	}
+	r.wait(r.s.Describe)
+	r.warn()
+	return nil
+}
+
+func (r *runner) count(res *session.Result) {
+	for _, n := range res.Patched {
+		if !slices.Contains(r.patched, n) {
+			r.patched = append(r.patched, n)
 		}
 	}
 }
@@ -720,6 +780,8 @@ func (r *runner) build(live bool) (string, error) {
 				cancel()
 				return "", err
 			}
+		case n := <-r.loads():
+			r.wait(func() { r.s.Skip(n) })
 		case sig := <-r.term:
 			cancel()
 			if !r.alive {

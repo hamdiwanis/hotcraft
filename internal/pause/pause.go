@@ -18,13 +18,13 @@ type Pauser interface {
 	// process stood still.
 	Do(busy func(pc uint64) bool, f func() error) (time.Duration, error)
 	// Stacks returns where the threads are: program counters and return
-	// addresses in the program itself or in the memory that holds pool.
-	Stacks(pool uint64) ([]uint64, error)
+	// addresses in the program itself or in one of the given ranges.
+	Stacks(own [][2]uint64) ([]uint64, error)
 	// Active returns which piece of code a thread may be in, or return to:
 	// -1 is none, and len(code) means that it can't tell. Do must be running it. The functions in frames, which are sorted,
 	// keep frame pointers. The thread held waits below the frame at stack, in
 	// code that doesn't matter; for it, the second result is true.
-	Active(code, frames [][2]uint64, pool uint64, held int, stack uint64) (int, bool)
+	Active(code, frames, own [][2]uint64, held int, stack uint64) (int, bool)
 	// Learn tells where the unwind records of code are that was loaded later.
 	Learn([]Frame)
 	// Outside is for f: it fails if a thread is in one of these pieces of code,

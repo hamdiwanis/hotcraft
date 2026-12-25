@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -72,7 +73,9 @@ type Hello struct {
 type Conn struct {
 	c net.Conn
 	Hello
-	since atomic.Int64 // when the unanswered request was made
+	since   atomic.Int64 // when the unanswered request was made
+	replies chan answer
+	loads   chan uint32
 }
 
 var ErrRefused = errors.New("agent")
@@ -88,7 +91,8 @@ func Accept(l net.Listener) (*Conn, error) {
 
 // Greet waits for the first message of an agent.
 func Greet(c net.Conn) (*Conn, error) {
-	a := &Conn{c: c}
+	a := &Conn{c: c, replies: make(chan answer, 1), loads: make(chan uint32, 1)}
+	go a.read()
 	b, err := a.reply()
 	if err != nil {
 		c.Close()
@@ -104,23 +108,55 @@ func Greet(c net.Conn) (*Conn, error) {
 
 func (a *Conn) Close() error { return a.c.Close() }
 
-func (a *Conn) reply() ([]byte, error) {
+type answer struct {
+	b   []byte
+	err error
+}
+
+func (a *Conn) read() {
+	for {
+		kind, b, err := a.message()
+		if kind == 2 {
+			select { // only the latest counts
+			case <-a.loads:
+			default:
+			}
+			a.loads <- le.Uint32(b)
+			continue
+		}
+		if kind == 1 {
+			err = fmt.Errorf("%w: %s", ErrRefused, b)
+		}
+		a.replies <- answer{b, err}
+		if kind < 0 {
+			close(a.replies)
+			return
+		}
+	}
+}
+
+func (a *Conn) message() (kind int, b []byte, err error) {
 	var head [8]byte
 	if _, err := io.ReadFull(a.c, head[:]); err != nil {
-		return nil, err
+		return -1, nil, err
 	}
-	if le.Uint32(head[:]) > 1 { // instead of the agent, the reason why it couldn't be loaded
+	if le.Uint32(head[:]) > 2 { // instead of the agent, the reason why it couldn't be loaded
 		text, _ := io.ReadAll(a.c)
-		return nil, fmt.Errorf("the program can't load the agent: %s%s", head, text)
+		return -1, nil, fmt.Errorf("the program can't load the agent: %s%s", head, text)
 	}
-	b := make([]byte, le.Uint32(head[4:]))
+	b = make([]byte, le.Uint32(head[4:]))
 	if _, err := io.ReadFull(a.c, b); err != nil {
-		return nil, err
+		return -1, nil, err
 	}
-	if le.Uint32(head[:]) != 0 {
-		return nil, fmt.Errorf("%w: %s", ErrRefused, b)
+	return int(le.Uint32(head[:])), b, nil
+}
+
+func (a *Conn) reply() ([]byte, error) {
+	r, ok := <-a.replies
+	if !ok {
+		return nil, io.EOF
 	}
-	return b, nil
+	return r.b, r.err
 }
 
 func (a *Conn) request(op uint32, body []byte) ([]byte, error) {
@@ -142,12 +178,16 @@ func (a *Conn) Waiting() time.Duration {
 	return 0
 }
 
+func exported(name string) string {
+	if runtime.GOOS == "darwin" {
+		return strings.TrimPrefix(name, "_")
+	}
+	return name
+}
+
 // Dlsym returns the address of an exported symbol, or 0.
 func (a *Conn) Dlsym(name string) (uint64, error) {
-	if runtime.GOOS == "darwin" && len(name) > 0 && name[0] == '_' {
-		name = name[1:]
-	}
-	b, err := a.request(2, []byte(name))
+	b, err := a.request(2, []byte(exported(name)))
 	if err != nil {
 		return 0, err
 	}
@@ -223,6 +263,7 @@ func (a *Conn) Stacks() ([]uint64, error) {
 type Avoid struct {
 	Old    [][2]uint64
 	Frames [][2]uint64 // sorted: functions that keep frame pointers (Linux)
+	Own    [][2]uint64 // where the program and its libraries have code (Linux)
 	Moment
 }
 
@@ -288,7 +329,7 @@ func (a *Conn) Redirect(c Code, jump uint64, p pause.Pauser, fallback *string, a
 		since := time.Now()
 		d, err := p.Do(busy, func() error {
 			if avoid != nil {
-				if n, held := p.Active(avoid.Old, avoid.Frames, a.Pool, avoid.Thread, avoid.Stack); n >= 0 {
+				if n, held := p.Active(avoid.Old, avoid.Frames, avoid.Own, avoid.Thread, avoid.Stack); n >= 0 {
 					return &Busy{n, held}
 				}
 			}
@@ -298,7 +339,7 @@ func (a *Conn) Redirect(c Code, jump uint64, p pause.Pauser, fallback *string, a
 				}
 			}
 			_, err := a.request(8, nil)
-			return err
+			return closed(err)
 		})
 		if !errors.Is(err, pause.ErrUnavailable) {
 			return d, err
@@ -331,7 +372,7 @@ func (a *Conn) Redirect(c Code, jump uint64, p pause.Pauser, fallback *string, a
 	if err != nil {
 		var i int
 		if _, no := fmt.Sscanf(err.Error(), "agent: in use: %d", &i); no != nil {
-			return 0, err
+			return 0, closed(err)
 		} else if i < len(old) {
 			return 0, &Busy{i, false}
 		} else if i -= len(old); i < len(empty) {
@@ -368,12 +409,12 @@ func (a *Conn) Hold(want bool, timeout time.Duration) (Moment, error) {
 	return Moment{at(0) == 1, at(1) == 1, int(at(2)), at(3)}, nil
 }
 
-// Call runs a hook of the program. It reports false if the hook hasn't
-// returned after the timeout.
-func (a *Conn) Call(hook, arg uint64, timeout time.Duration) (bool, error) {
-	b, err := a.request(12, le.AppendUint64(le.AppendUint64(le.AppendUint64(nil, hook), arg), uint64(timeout.Milliseconds())))
+// Call runs a hook of the program, or of the library at an address. It reports
+// false if the hook hasn't returned after the timeout.
+func (a *Conn) Call(hook, arg uint64, timeout time.Duration, library uint64) (bool, error) {
+	b, err := a.request(12, le.AppendUint64(le.AppendUint64(le.AppendUint64(le.AppendUint64(nil, hook), arg), uint64(timeout.Milliseconds())), library))
 	if err != nil {
-		return false, err
+		return false, closed(err)
 	}
 	return le.Uint64(b) == 1, nil
 }
@@ -385,5 +426,6 @@ func (a *Conn) Release() error {
 }
 
 func (a *Conn) Read(addr, n uint64) ([]byte, error) {
-	return a.request(6, le.AppendUint64(le.AppendUint64(nil, addr), n))
+	b, err := a.request(6, le.AppendUint64(le.AppendUint64(nil, addr), n))
+	return b, closed(err)
 }

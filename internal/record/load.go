@@ -139,6 +139,18 @@ func (m made) parts(exe string) (own, shared map[string]bool) {
 	return own, shared
 }
 
+// Libraries returns the shared libraries that the build made.
+func Libraries(path string) (out []string) {
+	all, _ := read(path)
+	for file, p := range all {
+		if p.Shared && exists(file) {
+			out = append(out, file)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
 func (m made) ways(of map[string]bool, exe string) map[string][]*way {
 	whole := m[exe] != nil && m[exe].unchanged(exe)
 	out := map[string][]*way{}

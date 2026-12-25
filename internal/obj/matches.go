@@ -2,6 +2,7 @@ package obj
 
 import (
 	"bytes"
+	"slices"
 
 	"github.com/hamdiwanis/hotcraft/internal/x86"
 )
@@ -14,6 +15,10 @@ func (a *Atom) Matches(code []byte, arm64 bool) bool {
 	if arm64 {
 		return a.matchesARM(code)
 	}
+	return a.matches(code) || slices.ContainsFunc(a.Relocs, func(r Reloc) bool { return r.Kind == TLSPair32 || r.Kind == TLSModule32 }) && a.localTLS().matches(code)
+}
+
+func (a *Atom) matches(code []byte) bool {
 	type branch struct{ from, to int64 }
 	var branches []branch
 	at := map[int64]int64{} // where an instruction is in the program

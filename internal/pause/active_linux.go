@@ -7,13 +7,13 @@ import (
 	"syscall"
 )
 
-func (t *tracer) Active(code, frames [][2]uint64, pool uint64, held int, stack uint64) (int, bool) {
+func (t *tracer) Active(code, frames, own [][2]uint64, held int, stack uint64) (int, bool) {
 	mem, err := os.Open(fmt.Sprintf("/proc/%d/mem", t.pid))
 	if err != nil {
 		return len(code), true
 	}
 	defer mem.Close()
-	text, all, stacks := t.maps(pool)
+	text, all, stacks := t.maps(own)
 	for _, th := range t.now {
 		var r syscall.PtraceRegs
 		if th.gone || syscall.PtraceGetRegs(th.tid, &r) != nil {

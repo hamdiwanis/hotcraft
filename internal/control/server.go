@@ -31,8 +31,9 @@ type Request struct {
 func (q Request) Args(v any) error { return json.Unmarshal(q.line, v) }
 
 // Event tells watchers what happened. Its kinds are building, patched,
-// unchanged, refused, error, restarted, crashed, still-running, deoptimized,
-// optimized, ran, ended, and message for everything else that hcc says.
+// unchanged, away (the program hasn't loaded the library), refused, error,
+// restarted, crashed, still-running, deoptimized, optimized, ran, ended, and
+// message for everything else that hcc says.
 type Event struct {
 	Event        string       `json:"event"`
 	Mark         string       `json:"mark,omitempty"`

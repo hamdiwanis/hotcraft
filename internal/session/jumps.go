@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -31,11 +32,11 @@ type gate struct {
 }
 
 type gates struct {
-	at     map[uint64]*gate
-	region uint64 // memory for slots
-	taken  map[uint64]bool
-	ready  map[uint64]bool // pages of slots
-	blocks map[uint64]bool // of memory at the distance of breakpoints
+	at      map[uint64]*gate
+	regions []uint64 // memory for slots
+	taken   map[uint64]bool
+	ready   map[uint64]bool // pages of slots
+	blocks  map[uint64]bool // of memory at the distance of breakpoints
 }
 
 const (
@@ -45,20 +46,22 @@ const (
 	block     = 1 << 16
 )
 
-func (s *Session) gate(rs []link.Redirect) error {
+func (s *Session) gate(mods []*module, patches []*link.Patch) error {
 	var loops []string
-	for _, r := range rs {
-		if s.gates.at[r.At] != nil {
-			continue
-		}
-		code, err := s.Conn.Read(r.At, max(r.Size, s.prog.JumpSize))
-		if err != nil {
-			return err
-		}
-		if _, err := s.enter(r, code); err == errLoop {
-			loops = append(loops, r.Name)
-		} else if err != nil {
-			return err
+	for i, p := range patches {
+		for _, r := range p.Redirects {
+			if s.gates.at[r.At] != nil {
+				continue
+			}
+			code, err := s.Conn.Read(r.At, max(r.Size, s.exe.prog.JumpSize))
+			if err != nil {
+				return err
+			}
+			if _, err := s.enter(mods[i], r, code); err == errLoop {
+				loops = append(loops, r.Name)
+			} else if err != nil {
+				return err
+			}
 		}
 	}
 	if len(loops) > 0 {
@@ -75,14 +78,14 @@ var errLoop = errors.New("has a loop at its very start, and a call that is still
 
 // enter returns the gate of a function. code is what is at its address, from which
 // it takes a debugger's breakpoints.
-func (s *Session) enter(r link.Redirect, code []byte) (*gate, error) {
+func (s *Session) enter(m *module, r link.Redirect, code []byte) (*gate, error) {
 	if h := &s.gates; h.at == nil {
 		h.at, h.taken, h.ready, h.blocks = map[uint64]*gate{}, map[uint64]bool{}, map[uint64]bool{}, map[uint64]bool{}
 	} else if h := h.at[r.At]; h != nil {
 		return h, nil
 	}
 	h := &gate{name: r.Name, at: r.At}
-	if s.prog.JumpSize == 4 {
+	if m.prog.JumpSize == 4 {
 		if bytes.Equal(code[:4], brk) && len(r.Old) >= 4 {
 			copy(code, r.Old[:4])
 		}
@@ -90,7 +93,7 @@ func (s *Session) enter(r link.Redirect, code []byte) (*gate, error) {
 		entry.Heal(code, r.Old)
 		place := entry.Place(code)
 		switch {
-		case place > 0 && s.gates.near(r.At):
+		case place > 0 && s.gates.near(r.At) != 0:
 			h.at += uint64(place)
 			h.pop = 1
 			var err error
@@ -100,10 +103,10 @@ func (s *Session) enter(r link.Redirect, code []byte) (*gate, error) {
 		case entry.Into(code, 1, 5):
 			return nil, errLoop
 		default:
-			h.to = s.mirror(h.at + 5)
+			h.to = s.mirror(m, h.at+5)
 		}
 	}
-	h.was = bytes.Clone(code[h.at-r.At:][:s.prog.JumpSize])
+	h.was = bytes.Clone(code[h.at-r.At:][:m.prog.JumpSize])
 	s.gates.at[r.At] = h
 	return h, nil
 }
@@ -117,8 +120,8 @@ func (s *Session) slots(end uint64, was byte) ([2]uint64, error) {
 	}
 	for _, a := range out {
 		h.taken[a] = true
-		if page := a &^ (s.prog.Page - 1); !h.ready[page] {
-			if err := s.Conn.Write(page, bytes.Repeat(slot, int(s.prog.Page)/slotSize), true); err != nil {
+		if page := a &^ (s.exe.prog.Page - 1); !h.ready[page] {
+			if err := s.Conn.Write(page, bytes.Repeat(slot, int(s.exe.prog.Page)/slotSize), true); err != nil {
 				return out, err
 			}
 			h.ready[page] = true
@@ -129,9 +132,9 @@ func (s *Session) slots(end uint64, was byte) ([2]uint64, error) {
 
 // mirror returns the slot that a distance of breakpoints leads to, or 0 if that memory is taken
 // or too far from the new code.
-func (s *Session) mirror(end uint64) [2]uint64 {
+func (s *Session) mirror(m *module, end uint64) [2]uint64 {
 	to := end - backwards
-	for _, code := range []uint64{s.prog.Code, s.prog.CodeEnd} {
+	for _, code := range []uint64{m.prog.Code, m.prog.CodeEnd} {
 		if far := int64(code - to - 5); far != int64(int32(far)) {
 			return [2]uint64{}
 		}
@@ -145,13 +148,29 @@ func (s *Session) mirror(end uint64) [2]uint64 {
 	return [2]uint64{to, to}
 }
 
-func (h *gates) near(at uint64) bool {
-	far := int64(h.region - at)
-	return far > -1<<31+2*window && far < 1<<31-3*window
+// near returns a region that a jump at an address reaches, or 0.
+func (h *gates) near(at uint64) uint64 {
+	for _, r := range h.regions {
+		if far := int64(r - at); far > -1<<31+2*window && far < 1<<31-3*window {
+			return r
+		}
+	}
+	return 0
+}
+
+// forget is for functions that a closed library had.
+func (h *gates) forget(inside func(at uint64) bool) {
+	maps.DeleteFunc(h.at, func(at uint64, g *gate) bool {
+		if inside(at) && g.pop != 0 {
+			delete(h.taken, g.to[0])
+			delete(h.taken, g.to[1])
+		}
+		return inside(at)
+	})
 }
 
 func (h *gates) free(end uint64, was byte) ([2]uint64, bool) {
-	base := end + (h.region-end+window-1)&^(window-1)
+	base := end + (h.near(end)-end+window-1)&^(window-1)
 	for low := -base % slotSize; low < 1<<16; low += slotSize {
 		out := [2]uint64{base + uint64(was)<<16 + low, base + entry.Breakpoint<<16 + low}
 		if !h.taken[out[0]] && !h.taken[out[1]] {
@@ -187,7 +206,7 @@ func (s *Session) jump(pairs [][2]uint64, back []link.Redirect, old *agent.Avoid
 		if s.pauser != nil {
 			s.fallback = ""
 		}
-		d, err := s.Conn.Redirect(c, s.prog.JumpSize, s.pauser, &s.fallback, old, empty...)
+		d, err := s.Conn.Redirect(c, s.exe.prog.JumpSize, s.pauser, &s.fallback, old, empty...)
 		if err == nil {
 			for _, p := range pairs {
 				if h := s.gates.at[p[0]]; h != nil {
@@ -221,7 +240,7 @@ func (s *Session) jumps(pairs [][2]uint64, back []link.Redirect, debugged bool) 
 	word := func(b []byte) uint64 { return binary.LittleEndian.Uint64(append(bytes.Clone(b), 0, 0, 0, 0)) }
 	for _, r := range back {
 		h := s.gates.at[r.At]
-		now, err := s.Conn.Read(h.at, s.prog.JumpSize)
+		now, err := s.Conn.Read(h.at, s.exe.prog.JumpSize)
 		if err != nil {
 			return c, err
 		}
@@ -247,7 +266,7 @@ func (s *Session) jumps(pairs [][2]uint64, back []link.Redirect, debugged bool) 
 		if h.set && (slotted || !debugged) {
 			continue
 		}
-		now, err := s.Conn.Read(h.at, s.prog.JumpSize)
+		now, err := s.Conn.Read(h.at, s.exe.prog.JumpSize)
 		if err != nil {
 			return c, err
 		}

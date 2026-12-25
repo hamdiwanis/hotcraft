@@ -12,16 +12,16 @@ import (
 	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/agent"
-	"github.com/hamdiwanis/hotcraft/internal/image"
 	"github.com/hamdiwanis/hotcraft/internal/link"
 	"github.com/hamdiwanis/hotcraft/internal/obj"
 	"github.com/hamdiwanis/hotcraft/internal/pause"
 )
 
-// differs says why the program doesn't have the code that a compile of an
-// optimised unit gives, or "". Then nothing is known about what the compiler
+// differs says why the module doesn't have the code that this result of an
+// optimised file gives, or "". Then nothing is known about what the compiler
 // made of its functions.
-func (s *Session) differs(u *unit, im *image.Image, p *link.Program) string {
+func (s *Session) differs(p *part, c compiled) string {
+	u, m := p.unit, p.in
 	name := filepath.Base(u.Source)
 	if i := slices.IndexFunc(u.Args, func(a string) bool { return a == "-flto" || strings.HasPrefix(a, "-flto=") }); i >= 0 {
 		if j := slices.Index(u.Args, "-fno-lto"); j < i {
@@ -34,24 +34,25 @@ func (s *Session) differs(u *unit, im *image.Image, p *link.Program) string {
 				continue // the program may have another file's copy of a weak one
 			}
 			n := a.Names[0]
-			k := p.Locals[u.Source][n.Name]
+			k := m.prog.Locals[u.Source][n.Name]
 			if n.Global {
-				k = p.Globals[n.Name]
+				k = m.prog.Globals[n.Name]
 			}
 			if k == nil || k.Size == 0 {
 				continue
 			}
-			if !a.Matches(im.Code(k.Addr, k.Size), im.Machine == elf.EM_AARCH64 || runtime.GOOS == "darwin") {
+			if !a.Matches(m.im.Code(k.Addr, k.Size), m.im.Machine == elf.EM_AARCH64 || runtime.GOOS == "darwin") {
 				return a.Name()
 			}
 		}
 		return ""
 	}
-	n := differs(u.last.file)
-	if n != "" && u.last.fast {
+	n := differs(c.file)
+	if n != "" && c.fast && c.file == u.last.file && u.current() {
 		if c, err := s.compileWith(context.Background(), u, nil, "", ""); err == nil {
-			u.last = c
-			p.Baseline(u.Source, c.file)
+			c.made = u.made
+			u.last, u.past[len(u.past)-1] = c, c
+			m.prog.Baseline(u.Source, c.file)
 			n = differs(c.file)
 		}
 	}
@@ -72,8 +73,10 @@ func (s *Session) elsewhere(files map[string]bool) string {
 		if known[f] {
 			continue
 		}
-		if n := s.im.Copies(f, known); n != "" {
-			return fmt.Sprintf("%s has its own copy of code from %s, and isn't in compile_commands.json", filepath.Base(n), filepath.Base(f))
+		for _, m := range s.modules() {
+			if n := m.im.Copies(f, known); n != "" {
+				return fmt.Sprintf("%s has its own copy of code from %s, and isn't in compile_commands.json", filepath.Base(n), filepath.Base(f))
+			}
 		}
 	}
 	return ""
@@ -98,12 +101,12 @@ func (s *Session) counting() []pause.Code {
 }
 
 // inUse turns the reason why a patch had to wait too long into a refusal.
-func inUse(p *link.Patch, err error) error {
+func inUse(avoid []link.Span, err error) error {
 	var u *pause.InUse
 	switch {
 	case errors.As(err, &u):
-		if i := slices.IndexFunc(p.Avoid, func(a link.Span) bool { return a.From == u.From && a.To == u.To }); i >= 0 && p.Avoid[i].Result != "" {
-			return &link.Restart{Reasons: demangle([]string{u.Name + " is running and may go on with an earlier result of " + p.Avoid[i].Result})}
+		if i := slices.IndexFunc(avoid, func(a link.Span) bool { return a.From == u.From && a.To == u.To }); i >= 0 && avoid[i].Result != "" {
+			return &link.Restart{Reasons: demangle([]string{u.Name + " is running and may go on with an earlier result of " + avoid[i].Result})}
 		}
 		return &link.Restart{Reasons: demangle([]string{u.Name + " is running, and its old code doesn't go with the new"})}
 	case errors.Is(err, agent.ErrBlind):
@@ -118,12 +121,17 @@ func (s *Session) settle() {
 	if s.pauser == nil {
 		return
 	}
-	var busy []link.Span
-	for old := s.prog.Old(); len(old) > 0; {
+	var busy, old []link.Span
+	for _, m := range s.modules() {
+		old = append(old, m.prog.Old()...)
+	}
+	for len(old) > 0 {
 		_, err := s.pauser.Do(func(uint64) bool { return false }, func() error { return s.pauser.Outside(append(codes(old), s.counting()...), time.Time{}) })
 		var u *pause.InUse
 		if err == nil {
-			s.prog.Left(busy)
+			for _, m := range s.modules() {
+				m.prog.Left(busy)
+			}
 			return
 		} else if !errors.As(err, &u) {
 			return

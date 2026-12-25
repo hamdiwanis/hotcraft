@@ -1,0 +1,297 @@
+package link
+
+import (
+	"fmt"
+	"maps"
+	"slices"
+
+	"github.com/hamdiwanis/hotcraft/internal/obj"
+)
+
+type Module struct {
+	Header uint64 // macOS: where it starts, for a library
+
+	Bound func(name string, own uint64) (uint64, error)
+
+	TLSModule uint64 // its number for __tls_get_addr
+	TLSBase   uint64 // what is added to the offsets of its thread-locals in Known.Addr
+	Late      bool   // the thread pointer says nothing about its thread-locals
+	Thread    func(name string) (module, offset uint64, err error)
+
+	NewPool func(*Program) error
+	Lasting bool // it is never unloaded, so others may use what is new in it
+
+	// Another returns who else has a new function or variable of this module,
+	// or one that is gone from it, if the loader could take the other one.
+	Another func(name string, gone bool) (string, error)
+	First   bool // Linux: the loader takes the first module that has a name
+}
+
+type Part struct {
+	*Program
+	Changes []Change
+}
+
+func (p *Program) Link(changes []Change) (*Patch, error) {
+	ps, err := Link([]Part{{p, changes}})
+	if err != nil {
+		return nil, err
+	}
+	return ps[0], nil
+}
+
+// Link prepares one save, in all modules or in none.
+func Link(parts []Part) ([]*Patch, error) {
+	ls := linkers(parts)
+	for _, l := range ls {
+		l.lostHalf(l.changes)
+		l.carry = l.move()
+	}
+	for _, l := range ls {
+		l.compare()
+	}
+	return finish(ls)
+}
+
+func linkers(parts []Part) []*linker {
+	var ls []*linker
+	for i, p := range parts {
+		l := &linker{Program: p.Program, index: i, changes: p.Changes, objects: map[string]*obj.File{}, patch: &Patch{},
+			placed: map[*obj.Atom]*place{}, slots: map[uint64]uint64{}, stubs: map[uint64]uint64{}, externs: map[string]uint64{}, pairs: map[[2]uint64]uint64{}, bound: map[*Known]uint64{},
+			moved: map[*Known]string{}, leave: map[uint64][][2]uint64{}}
+		for s, f := range p.Objects {
+			l.objects[s] = f
+		}
+		l.refuseUnsure()
+		for _, c := range l.changes {
+			l.objects[c.Source] = c.New
+		}
+		ls = append(ls, l)
+	}
+	for _, l := range ls {
+		l.peers = slices.DeleteFunc(slices.Clone(ls), func(p *linker) bool { return p == l })
+	}
+	return ls
+}
+
+// finish makes patches that replace functions, unless there is a reason not to.
+func finish(ls []*linker) ([]*Patch, error) {
+	// Load what the changed functions need and the program doesn't have.
+	for slices.ContainsFunc(ls, func(l *linker) bool { return l.seen < len(l.order) }) {
+		for _, l := range ls {
+			l.follow()
+		}
+	}
+	re := &Restart{}
+	for _, l := range ls {
+		l.refuseLost()
+		l.refuseMoved()
+		for _, r := range l.reasons {
+			if !slices.Contains(re.Reasons, r) {
+				re.Reasons = append(re.Reasons, r)
+			}
+		}
+		re.Also = append(re.Also, l.also...)
+	}
+	if len(re.Reasons) > 0 {
+		return nil, re
+	}
+	for _, step := range []func(*linker) error{(*linker).layout, (*linker).relocate} {
+		for _, l := range ls {
+			if len(l.order) == 0 {
+				continue
+			}
+			if err := step(l); err != nil {
+				return nil, err
+			}
+		}
+	}
+	var out []*Patch
+	for _, l := range ls {
+		l.finish()
+		out = append(out, l.patch)
+	}
+	return out, nil
+}
+
+// at is where references go: the loader may have taken another module's copy.
+func (l *linker) at(k *Known, off uint64) (uint64, error) {
+	if k.Bind == "" {
+		return k.Addr + off, nil
+	}
+	v, ok := l.bound[k]
+	if !ok {
+		var err error
+		if v, err = l.Bound(k.Bind, k.Addr); err != nil {
+			return 0, err
+		}
+		l.bound[k] = v
+	}
+	return v + off, nil
+}
+
+// refuseMoved finds what would go on using another module's variable, or table
+// of virtual functions, where it was before it moved.
+func (l *linker) refuseMoved() {
+	names := map[string]bool{}
+	for _, p := range l.peers {
+		maps.Copy(names, p.anew)
+		for k, n := range p.moved {
+			names[n] = names[n] || p.Globals[n] == k
+		}
+	}
+	maps.DeleteFunc(names, func(n string, shared bool) bool {
+		k := l.Globals[n]
+		return !shared || k != nil && (l.moved[k] != "" || l.own(k))
+	})
+	if len(names) == 0 {
+		return
+	}
+	for _, f := range l.objects {
+		for _, a := range f.Atoms {
+			for _, r := range a.Relocs {
+				if s := r.Sym; s != nil && names[s.Name] && (s.Atom == nil || s.Global) {
+					l.reason("%s has moved, and another part of the program uses it too", s.Name)
+				}
+			}
+		}
+	}
+}
+
+// own reports whether the module uses its own copy of something.
+func (l *linker) own(k *Known) bool {
+	at, err := l.at(k, 0)
+	return err == nil && at == k.Addr
+}
+
+// theirs returns the other module's copy that the loader has taken instead.
+func (l *linker) theirs(k *Known, name string) (*linker, *Known) {
+	at, err := l.at(k, 0)
+	for _, p := range l.peers {
+		if o := p.Globals[name]; err == nil && o != nil && o.Addr == at {
+			return p, o
+		}
+	}
+	return nil, nil
+}
+
+// Promote finds shared symbols that some linkers list as statics, because the
+// library doesn't export them.
+func (p *Program) Promote(source string, f *obj.File) {
+	for n, s := range f.Defs {
+		if k := p.Locals[source][n]; k != nil && s.Global && p.Globals[n] == nil {
+			p.Globals[n] = k
+			delete(p.Locals[source], n)
+		}
+	}
+}
+
+// common returns where a new variable is, if other modules have it too.
+func (l *linker) common(s *obj.Sym) (at uint64, ok bool, err error) {
+	if !s.Global || s.Hidden || !s.Weak && !l.First {
+		return 0, false, nil
+	}
+	if s.Weak {
+		if at, err = l.lookup(s.Name); at != 0 || err != nil {
+			return at, true, err
+		}
+	}
+	return l.beyond(s.Name, true)
+}
+
+// beyond looks for something new in other modules, or only in those that the
+// loader looks into before this one.
+func (l *linker) beyond(name string, before bool) (uint64, bool, error) {
+	for _, p := range l.peers {
+		if !p.Lasting || before && p.index > l.index {
+			continue
+		}
+		if k := p.Globals[name]; k != nil {
+			if !k.TLS && (k.Added || before && l.Lasting && !p.hides(name)) {
+				return k.Addr, true, nil
+			}
+			continue // it isn't exported
+		}
+		for src, f := range p.objects {
+			d := f.Defs[name]
+			if d == nil || !d.Global || d.Hidden || d.Atom == nil || d.Atom.Kind == obj.TLS {
+				continue
+			}
+			if d.Picks {
+				return 0, false, picked(name)
+			}
+			if (d.Atom.Kind == obj.Data || d.Atom.Kind == obj.BSS) && p.absent[src][d.Atom.Name()] {
+				return 0, false, lostError(name)
+			}
+			return p.load(f, src, d.Atom).addr + d.Off, true, nil
+		}
+	}
+	return 0, false, nil
+}
+
+func (l *linker) hides(name string) bool {
+	for _, f := range l.objects {
+		if d := f.Defs[name]; d != nil && d.Global && d.Hidden {
+			return true
+		}
+	}
+	return false
+}
+
+// target is resolve for all references but those that pair is about.
+func (l *linker) target(pl *place, s *obj.Sym, r obj.Reloc, unwind bool) (uint64, error) {
+	if r.Kind != obj.TPOffGOT32 && r.Kind != obj.TPOff32 && r.Kind != obj.TPPage21 && r.Kind != obj.TPPageOff12 {
+		return l.resolve(pl, s, r, unwind)
+	}
+	module, off, err := l.thread(pl, s)
+	if err == nil && (module != l.TLSModule || l.Late) {
+		err = fmt.Errorf("hcc doesn't know where the thread-local variable %s of a library is", s.Name)
+	}
+	return l.TLSBase + off, err
+}
+
+// pair reports whether a reference is to a thread-local's module and offset.
+func pair(k obj.RelocKind) bool {
+	return k == obj.TLSPair32 || k == obj.TLSModule32 || k == obj.TLSOff32
+}
+
+func (l *linker) thread(pl *place, s *obj.Sym) (module, offset uint64, err error) {
+	name, k := s.Name, l.Globals[s.Name]
+	if s.Atom != nil {
+		name = s.Atom.Name()
+		if k = l.find(pl.source, s.Atom); k == nil {
+			return 0, 0, fmt.Errorf("new thread-local variable: %s", name)
+		}
+	}
+	if k == nil || k.Bind != "" {
+		module, offset, err = l.Thread(name)
+		return module, offset + s.Off, err
+	}
+	return l.TLSModule, k.Addr - l.TLSBase + s.Off, nil
+}
+
+func (l *linker) applyPair(pl *place, r obj.Reloc, at uint64) error {
+	module, off, err := l.thread(pl, r.Sym)
+	if err != nil {
+		return err
+	}
+	switch r.Kind {
+	case obj.TLSOff32:
+		return l.put32(at, int64(off)+r.Add)
+	case obj.TLSModule32:
+		off = 0
+	}
+	return l.put32(at, int64(l.pair(module, off)+uint64(r.Add)-at))
+}
+
+func (l *linker) pair(module, off uint64) uint64 {
+	key := [2]uint64{module, off}
+	if a, ok := l.pairs[key]; ok {
+		return a
+	}
+	l.patch.Data = pad(l.patch.Data, 16)
+	a := l.patch.DataAddr + uint64(len(l.patch.Data))
+	l.patch.Data = le.AppendUint64(le.AppendUint64(l.patch.Data, module), off)
+	l.pairs[key] = a
+	return a
+}

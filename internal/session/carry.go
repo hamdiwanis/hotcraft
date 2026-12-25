@@ -23,22 +23,20 @@ const stillTime = time.Second
 type carry struct {
 	types map[string]bool // with a new layout, or new virtual functions
 	names []string        // of those that the program declares
-	fresh map[*unit][]*obj.Atom
+	fresh map[*part][]*obj.Atom
 	notes []string
 }
 
 // carry finds these types, and the reasons why that can't be done.
-func (s *Session) carry(units []*unit, objs []compiled) (c carry, reasons []string) {
-	c = carry{types: map[string]bool{}, fresh: map[*unit][]*obj.Atom{}}
-	old, new := map[*unit]layout.Types{}, map[*unit]layout.Types{}
-	for _, u := range s.units {
-		if u.used {
-			old[u], new[u] = u.types, u.types
-		}
+func (s *Session) carry(todo []*part) (c carry, reasons []string) {
+	c = carry{types: map[string]bool{}, fresh: map[*part][]*obj.Atom{}}
+	old, new := map[*part]layout.Types{}, map[*part]layout.Types{}
+	for _, p := range s.parts() {
+		old[p], new[p] = p.types, p.types
 	}
-	for i, u := range units {
-		if u.used {
-			new[u] = objs[i].types
+	for _, p := range todo {
+		if p.used {
+			new[p] = p.unit.last.types
 		}
 	}
 	was, now := carries(old), carries(new)
@@ -47,12 +45,12 @@ func (s *Session) carry(units []*unit, objs []compiled) (c carry, reasons []stri
 	}
 
 	changed := map[string]bool{}
-	for i, u := range units {
-		for _, n := range layout.Changed(u.types, objs[i].types) {
+	for _, p := range todo {
+		for _, n := range layout.Changed(p.types, p.unit.last.types) {
 			changed[n] = true
 		}
 	}
-	class := s.changedClasses(units, objs)
+	class := changedClasses(todo)
 	for _, n := range class {
 		changed[n] = true
 	}
@@ -83,14 +81,14 @@ func (s *Session) carry(units []*unit, objs []compiled) (c carry, reasons []stri
 	}
 
 	var moved []string
-	for i, u := range units {
-		f := objs[i].file
+	for _, p := range todo {
+		u, f := p.unit, p.unit.last.file
 		for a, n := range class {
 			if a := f.Defs[a]; a != nil && a.Atom != nil && c.types[n] {
-				c.fresh[u] = append(c.fresh[u], a.Atom)
+				c.fresh[p] = append(c.fresh[p], a.Atom)
 			}
 		}
-		for n, t := range objs[i].types {
+		for n, t := range u.last.types {
 			symbol, ok := strings.CutPrefix(n, "object ")
 			if !ok || !c.types[t] {
 				continue
@@ -100,9 +98,9 @@ func (s *Session) carry(units []*unit, objs []compiled) (c carry, reasons []stri
 				reasons = append(reasons, fmt.Sprintf("%s changed, and %s can't be moved", t, strings.TrimPrefix(symbol, "?")))
 				continue
 			}
-			c.fresh[u] = append(c.fresh[u], a)
+			c.fresh[p] = append(c.fresh[p], a)
 			if g := f.Defs[strings.Replace(symbol, "_Z", "_ZGV", 1)]; g != nil && g.Atom != nil && g.Name != symbol {
-				c.fresh[u] = append(c.fresh[u], g.Atom) // it says whether the variable was constructed
+				c.fresh[p] = append(c.fresh[p], g.Atom) // it says whether the variable was constructed
 			}
 			if !slices.Contains(moved, symbol) {
 				moved = append(moved, symbol)
@@ -121,7 +119,7 @@ func (s *Session) carry(units []*unit, objs []compiled) (c carry, reasons []stri
 		what    string
 	}{
 		{!s.framed(), "a call of hotcraft_frame()"},
-		{!s.rebuilds(units, objs), "a HOTCRAFT_AFTER_PATCH"},
+		{!s.rebuilds(todo), "a HOTCRAFT_AFTER_PATCH"},
 	} {
 		if a.missing {
 			reasons = append(reasons, c.names[0]+" changed, and to carry it over the program needs "+a.what)
@@ -135,7 +133,7 @@ func (s *Session) carry(units []*unit, objs []compiled) (c carry, reasons []stri
 	return c, reasons
 }
 
-func carries(program map[*unit]layout.Types) map[string]bool {
+func carries(program map[*part]layout.Types) map[string]bool {
 	out := map[string]bool{}
 	for _, t := range program {
 		for n := range t {
@@ -149,15 +147,19 @@ func carries(program map[*unit]layout.Types) map[string]bool {
 
 // unlike names two files in which a type has different layouts, if there are
 // any. The hooks of one can't know about the other's objects.
-func (s *Session) unlike(name string, program map[*unit]layout.Types) (string, string) {
-	var first *unit
-	for _, u := range s.units {
-		if l := program[u][name]; l == "" {
+func (s *Session) unlike(name string, program map[*part]layout.Types) (string, string) {
+	var first *part
+	for _, p := range s.parts() {
+		if l := program[p][name]; l == "" {
 			continue
 		} else if first == nil {
-			first = u
+			first = p
 		} else if program[first][name] != l {
-			return filepath.Base(first.Source), filepath.Base(u.Source)
+			a, b := filepath.Base(first.unit.Source), filepath.Base(p.unit.Source)
+			if a == b {
+				a, b = a+" ("+first.in.name()+")", b+" ("+p.in.name()+")"
+			}
+			return a, b
 		}
 	}
 	return "", ""
@@ -176,10 +178,10 @@ func holds(name, t string) bool {
 
 // changedClasses returns the classes with other virtual functions than before,
 // by the symbols of their tables.
-func (s *Session) changedClasses(units []*unit, objs []compiled) map[string]string {
+func changedClasses(todo []*part) map[string]string {
 	var tables []string
-	for i, u := range units {
-		f, old := objs[i].file, s.prog.Objects[u.Source]
+	for _, p := range todo {
+		f, old := p.unit.last.file, p.in.prog.Objects[p.unit.Source]
 		for _, a := range f.Atoms {
 			if n := a.Name(); obj.IsVTable(n) && old != nil && old.Defs[n] != nil && old.Defs[n].Atom != nil && !slices.Contains(tables, n) &&
 				old.Fingerprint(old.Defs[n].Atom) != f.Fingerprint(a) {
@@ -210,13 +212,13 @@ func variable(f *obj.File, symbol string) *obj.Atom {
 }
 
 // rebuilds reports whether the program has a hook that can make objects again.
-func (s *Session) rebuilds(units []*unit, objs []compiled) bool {
-	return slices.ContainsFunc(s.units, func(u *unit) bool {
-		f := s.prog.Objects[u.Source]
-		if i := slices.Index(units, u); i >= 0 {
-			f = objs[i].file
+func (s *Session) rebuilds(todo []*part) bool {
+	return slices.ContainsFunc(s.parts(), func(p *part) bool {
+		f := p.in.prog.Objects[p.unit.Source]
+		if slices.Contains(todo, p) {
+			f = p.unit.last.file
 		}
-		return u.used && len(hooksIn(f, after)) > 0
+		return len(hooksIn(f, after)) > 0
 	})
 }
 
@@ -228,11 +230,11 @@ type oldCode struct {
 }
 
 // oldCode fails if a thread is in it.
-func (s *Session) oldCode(p *link.Patch, c carry) (*oldCode, error) {
+func (s *Session) oldCode(patches []*link.Patch, c carry) (*oldCode, error) {
 	if len(c.types) == 0 {
 		return nil, nil
 	}
-	a := &oldCode{Avoid: agent.Avoid{Moment: s.hooks.moment}}
+	a := &oldCode{Avoid: agent.Avoid{Moment: s.hooks.moment, Own: s.text()}}
 	add := func(name string, o span) {
 		a.Old = append(a.Old, [2]uint64{o.from, o.to})
 		a.names = append(a.names, name)
@@ -245,20 +247,22 @@ func (s *Session) oldCode(p *link.Patch, c carry) (*oldCode, error) {
 	for _, o := range s.calls.code {
 		add("a function that was watched", o) // about to go on in it
 	}
-	for _, r := range p.Redirects {
-		if f := s.replaced[r.At]; f != nil {
-			add(r.Name, f.live)
-		} else if r.Size == 0 {
-			return nil, &link.Restart{Reasons: []string{"a layout changed, and the program doesn't say where " + r.Name + " ends"}}
-		} else {
-			add(r.Name, span{r.At + 1, r.At + r.Size}) // the jump will be at its start
+	for _, p := range patches {
+		for _, r := range p.Redirects {
+			if f := s.replaced[r.At]; f != nil {
+				add(r.Name, f.live)
+			} else if r.Size == 0 {
+				return nil, &link.Restart{Reasons: []string{"a layout changed, and the program doesn't say where " + r.Name + " ends"}}
+			} else {
+				add(r.Name, span{r.At + 1, r.At + r.Size}) // the jump will be at its start
+			}
 		}
 	}
-	for _, u := range s.units {
-		if !u.used || u.Optimised() != "" || u.optimised != nil || slices.Contains(u.Args, "-fomit-frame-pointer") {
+	for _, p := range s.parts() {
+		if u := p.unit; u.Optimised() != "" || u.optimised != nil || slices.Contains(u.Args, "-fomit-frame-pointer") {
 			continue
 		}
-		for _, k := range s.prog.Functions(u.Source) {
+		for _, k := range p.in.prog.Functions(p.unit.Source) {
 			a.Frames = append(a.Frames, [2]uint64{k.Addr, k.Addr + k.Size})
 			if f := s.replaced[k.Addr]; f != nil {
 				for _, o := range append(slices.Clone(f.old), f.live) {
@@ -269,7 +273,7 @@ func (s *Session) oldCode(p *link.Patch, c carry) (*oldCode, error) {
 	}
 	slices.SortFunc(a.Frames, func(x, y [2]uint64) int { return int(int64(x[0] - y[0])) })
 	_, err := without(a, func(old *agent.Avoid) (time.Duration, error) {
-		return s.Conn.Redirect(agent.Code{}, s.prog.JumpSize, s.pauser, &s.fallback, old)
+		return s.Conn.Redirect(agent.Code{}, s.exe.prog.JumpSize, s.pauser, &s.fallback, old)
 	})
 	return a, err
 }

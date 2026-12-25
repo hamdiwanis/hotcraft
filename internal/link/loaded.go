@@ -40,7 +40,8 @@ func (f *Loaded) Address(s *obj.Sym) (uint64, bool) {
 		if k == nil {
 			return 0, false
 		}
-		return k.Addr, true
+		at, err := f.l.at(k, 0)
+		return at, err == nil
 	}
 	if pl := f.l.placed[s.Atom]; pl != nil {
 		return pl.addr + s.Off, true
@@ -49,7 +50,8 @@ func (f *Loaded) Address(s *obj.Sym) (uint64, bool) {
 		return 0, false
 	}
 	if k := f.l.find(f.Source, s.Atom); k != nil {
-		return k.Addr + s.Off, true
+		at, err := f.l.at(k, s.Off)
+		return at, err == nil
 	}
 	return 0, false
 }

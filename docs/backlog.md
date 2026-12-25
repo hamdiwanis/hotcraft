@@ -25,7 +25,7 @@ version 2.11.5, on 25 December 2026.
 | Program needs no change | ❌ a few lines of code and build options | ✅ |
 | Unsafe changes are refused before anything is patched | not in its documentation | ✅ |
 | Restart with the changes | ✅ when you ask, without linking | 🟡 by itself, but after your whole build |
-| Shared libraries | ✅ | ❌ |
+| Shared libraries | ✅ | ✅ also those loaded later |
 | Breakpoints in patched code | ✅ | ✅ gdb and lldb |
 | Fix a crash and go on | ✅ | ❌ starts the program again |
 | Optimised builds | ✅ | 🟡 refuses more saves than in a debug build |
@@ -49,7 +49,7 @@ After this, hotcraft is an honest alternative for debug builds.
 | 3 | **No `compile_commands.json` needed** | Projects with a plain Makefile, such as Redis, don't have one. | hotcraft records the commands while `-build` runs. | M | done on Linux, not run on a Mac yet |
 | 4 | **Six real programs** | It decides whether hotcraft can be trusted. | 20 ordinary edits each on Doom, Redis, OpenTTD, Dear ImGui, tmux and SQLite, on both systems: never a wrong "patched", and at least 80% of function edits go live. | M | to do |
 | 5 | **A window on Linux** | No program with a window has run there yet. | The demo game takes its three edits on Linux. | S | to do |
-| 6 | **Shared libraries** | Engines and larger programs are split into them. | An edit in a `.so` or `.dylib` goes live, also if it was loaded later. | L | to do |
+| 6 | **Shared libraries** | Engines and larger programs are split into them. | An edit in a `.so` or `.dylib` goes live, also if it was loaded later. | L | done on Linux; not run on macOS yet |
 | 7 | **Debugger** | Nobody gives up breakpoints. | gdb and lldb stop, step and show variables in patched code. | L | partly done: works on Linux x86-64. Written but not run on macOS. `step` from a caller into a patched function only works in gdb with gcc builds |
 | 8 | **Release** | C and C++ developers may not have Go. | Ready-made downloads, a Homebrew package and install steps in the README. The repository is public. | S | partly done: everything is prepared. What is left is for the owner, see [release.md](release.md): decide who may download it (the repository stays private for now), publish, create the Homebrew tap |
 
@@ -77,8 +77,7 @@ After this, hotcraft is an honest alternative for debug builds.
   interrupted call goes on, a thread can only restore itself through a signal frame, and
   return addresses may be signed. To test together once they are there: attached programs
   with 9 (a crash, and hcc ending while the program waits for the fix), 10 and 16 (hcc must
-  not restart a program that it didn't start) and 6 (attaching again only compares the
-  program's own code, so it doesn't notice a patched library).*
+  not restart a program that it didn't start).*
   **`hcc attach PID`** for programs that are already running. Live++ needs its
   agent in the program, so this isn't needed to match it.
 - *Done on Linux x86-64, not run on macOS.* **"What ran?"** Press a button in your

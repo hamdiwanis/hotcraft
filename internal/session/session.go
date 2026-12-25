@@ -3,6 +3,7 @@
 package session
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -30,8 +31,8 @@ import (
 
 type unit struct {
 	compdb.Entry
+	key    string // tells entries apart
 	deps   []string
-	types  layout.Types
 	used   bool // the program has functions of it
 	lost   bool // but its unexported ones and its static variables can't be found
 	edited bool // worth a faster compile: saved before, or likely to be
@@ -42,9 +43,10 @@ type unit struct {
 	made    map[string]version // the files it was made from, or nil if they were changing
 	pending bool               // the program lacks a change in it
 	with    []*unit            // what was refused together with it last
-	first   layout.Types       // the types in the build, without patches
-	keep    string             // where the latest object file is, for debuggers, or ""
+	past    []compiled         // results, the latest last
+	gap     map[string]version // of the first one that was thrown away
 
+	keep      string        // where the latest object file is, for debuggers, or ""
 	optimised *compdb.Entry // how the program was built, while the unit runs without optimisation
 }
 
@@ -60,27 +62,34 @@ type Session struct {
 	pauser   pause.Pauser // nil if the agent stops the threads
 	fallback string       // why it isn't used, once known
 
-	units  []*unit
-	others []string // sources that aren't part of the program
-	unread unread   // sources that hotcraft can't compile
-	prog   *link.Program
-	im     *image.Image
-	next   *build
-	tmp    string
-	sock   net.Listener
+	units   []*unit
+	entries []compdb.Entry
+	others  []string // sources that aren't part of the program
+	unread  unread   // sources that hotcraft can't compile
+	exe     *module
+	libs    []*module // those that have a part of the units
+	next    *build
+	tmp     string
+	sock    net.Listener
 
-	built *link.Program // prog before the program started
-	exe   version
+	built *link.Program // exe's before the program started
+	file  version       // the program's
 
 	foreign  map[string]string    // the program's files that can't be patched, and why
 	replaced map[uint64]*replaced // by the address of the program's own copy
 	calls    calls
-	objects  []object    // what debuggers know
-	news     *link.Patch // what they don't know yet, or nil
+	objects  []object      // what debuggers know
+	news     []*link.Patch // what they don't know yet
 	gates    gates
 	quieted  bool // threads are stopped with a signal that debuggers ignore
 
 	hooks hooks
+
+	loaded []agent.Loaded     // all that the program has loaded, in that order
+	images map[uint64]*module // the same by number; nil if hotcraft leaves it alone
+	pools  []pool             // of libraries that were closed
+	held   bool               // the program waits when it loads a library
+	joined bool               // the program was running before
 
 	faster faster
 	Notice func(string) // told about faster compiles; may be called at any time
@@ -117,6 +126,13 @@ type Result struct {
 	Signals string        // why threads were paused with signals, if they were
 	Notes   []string      // about hooks and changed types
 	funcs   []uint64
+
+	Libraries []string // that something was patched in
+	Away      []string // saved sources that the program doesn't have now
+
+	broken  error    // mistakes in other files than the saved ones
+	reasons []string // why the saved files can't be patched, whatever changed
+	carried bool     // a type changed that the program carries over
 }
 
 // CompileError is a save that doesn't compile. The program keeps running.
@@ -175,12 +191,12 @@ func (s *Session) Unfit() *Unfit {
 
 // build is a build of the program that hasn't been started.
 type build struct {
-	units  []*unit
-	others []string
-	unread unread
-	prog   *link.Program
-	exe    version
-	im     *image.Image
+	units   []*unit
+	entries []compdb.Entry
+	others  []string
+	unread  unread
+	exe     *module
+	file    version
 
 	foreign map[string]string
 }
@@ -207,118 +223,98 @@ func Prepare(db string, exe string) (*Session, error) {
 // affected.
 func (s *Session) Read(db string, exe string) (int, error) {
 	s.next = nil
-	im, err := image.Open(exe)
-	if err != nil {
-		return 0, err
-	}
-	entries, missing, err := commands(db, im)
-	if err != nil {
-		return 0, err
-	}
-	b := &build{im: im, unread: unread{files: missing}}
-	b.prog = &link.Program{Optimised: map[string]bool{}, Foreign: map[string]string{}, Globals: map[string]*link.Known{}, Locals: map[string]map[string]*link.Known{}, Objects: map[string]*obj.File{}, Partial: map[string]bool{}, Unsure: map[string]*link.Unsure{}, ExecStack: im.ExecStack, JumpSize: 4}
-	if runtime.GOARCH == "amd64" {
-		b.prog.JumpSize = 5
-	}
-	known := func(y image.Sym) *link.Known {
-		if y.TLS {
-			return &link.Known{Addr: y.Addr + uint64(im.TPOff), TLS: true}
+	im, bare := image.Open(exe)
+	if bare != nil {
+		if im = image.Stripped(exe); im == nil {
+			return 0, bare
 		}
-		return &link.Known{Addr: y.Addr, Size: y.Size, Picks: y.Picks, Shared: im.Folded[y.Addr]}
 	}
-	for n, y := range im.Globals {
-		b.prog.Globals[n] = known(y)
+	var libs []*image.Image
+	for _, path := range libraries(db, exe) {
+		if lib := openLibrary(path); lib != nil {
+			libs = append(libs, lib)
+		}
 	}
+	entries, missing, err := commands(db, im, libs)
+	if err != nil {
+		return 0, err
+	}
+	b := &build{exe: newModule(exe, im), entries: entries}
+	b.exe.prog.TLSBase, b.exe.prog.Lasting = uint64(im.TPOff), true
+	b.exe.prog.Globals = b.exe.known(im.Globals)
 	built, err := os.Stat(exe)
 	if err != nil {
 		return 0, err
 	}
-	key := func(e compdb.Entry) string { return fmt.Sprintf("%q", e) }
+	b.exe.built = built.ModTime()
+	in, others := members(entries, im)
+	if bare != nil {
+		in, others = inLibrary(entries, im), nil
+	}
 	have := map[string]*unit{}
 	for _, u := range s.units {
-		have[key(u.Entry)] = u
+		have[u.key] = u
 	}
-	var stale []*unit
-	found := map[*unit]bool{} // in the program's symbol table
-	in, others := members(entries, im)
-	if len(in) == 0 {
+	take := func(in []*member) {
+		for _, m := range in {
+			if m.take(have); !slices.Contains(b.units, m.of) {
+				b.units = append(b.units, m.of)
+			}
+		}
+	}
+	take(in)
+	own := len(b.units)
+	for _, lib := range libs {
+		take(inLibrary(entries, lib))
+	}
+	if len(b.units) == 0 && bare != nil {
+		return 0, bare
+	} else if len(b.units) == 0 {
 		return 0, fmt.Errorf("%s wasn't built from any of the files in compile_commands.json", exe)
 	}
-	b.others = others
-	b.foreign, others, err = foreign(db, im)
-	if err != nil {
+	stale := slices.DeleteFunc(slices.Clone(b.units), (*unit).current)
+	_, errs := s.compile(stale)
+	for i, u := range stale {
+		if errs[i] == nil {
+			continue
+		}
+		if at := slices.Index(b.units, u); at < own {
+			return 0, errors.Join(errs...)
+		} else {
+			b.units = slices.Delete(b.units, at, at+1)
+		}
+	}
+	var more []string
+	if b.foreign, more, err = foreign(db, append(libs, im)); err != nil {
 		return 0, err
 	}
-	b.others = append(b.others, others...)
-	unsure := map[*unit]string{}
-	for _, m := range in {
-		u := have[key(m.Entry)]
-		delete(have, key(m.Entry))
-		if u == nil {
-			u = &unit{Entry: m.Entry}
+	b.others = append(slices.DeleteFunc(others, func(f string) bool {
+		return slices.ContainsFunc(b.units, func(u *unit) bool { return u.Source == f })
+	}), more...)
+	s.fill(b.exe, in, func(u *unit) (compiled, string) { return u.last, "" })
+	mark(b.units, []*module{b.exe})
+	for _, m := range s.libs {
+		if fi, err := os.Stat(m.path); err == nil {
+			m.built = fi.ModTime()
 		}
-		u.objects = m.objects
-		b.units = append(b.units, u)
-		if !u.current() {
-			stale = append(stale, u)
-		}
-		if m.unsure != "" {
-			unsure[u] = m.unsure
-			continue
-		}
-		found[u] = m.locals != nil
-		t := map[string]*link.Known{}
-		for n, y := range m.locals {
-			if im.Globals[n].Addr != y.Addr {
-				t[n] = known(y)
-			}
-		}
-		b.prog.Locals[u.Source] = t
 	}
-	if _, errs := s.compile(stale); errors.Join(errs...) != nil {
-		return 0, errors.Join(errs...)
-	}
-	late := s.leftOut(db, missing)
-	check := func(files []string, than time.Time) {
-		for _, d := range files {
-			if fi, err := os.Stat(d); err == nil && fi.ModTime().After(than) && !slices.Contains(late, d) {
-				late = append(late, d)
+	old := &Outdated{}
+	add := func(program string, files []string) {
+		for _, f := range files {
+			if old.Program = cmp.Or(old.Program, program); !slices.Contains(old.Files, f) {
+				old.Files = append(old.Files, f)
 			}
 		}
 	}
-	check(missing, built.ModTime())
-	for _, u := range b.units {
-		check(u.files(), built.ModTime())
-		if fi, err := os.Stat(u.Product); err == nil {
-			check(u.files(), fi.ModTime())
-		}
-		if why := unsure[u]; why != "" {
-			b.prog.Unsure[u.Source] = &link.Unsure{Why: why, File: u.last.file}
-			u.used, u.lost = false, false
-			continue
-		}
-		b.prog.Baseline(u.Source, u.last.file)
-		u.used = slices.ContainsFunc(u.last.file.Atoms, func(a *obj.Atom) bool {
-			return a.Kind == obj.Text && slices.ContainsFunc(a.Names, func(n *obj.Sym) bool {
-				if n.Global {
-					return !n.Weak && b.prog.Globals[n.Name] != nil // any file can have the weak ones
-				}
-				return b.prog.Locals[u.Source][n.Name] != nil
-			})
-		})
-		u.lost = u.used && !found[u] && slices.ContainsFunc(u.last.file.Atoms, func(a *obj.Atom) bool {
-			return a.Name() != "" && !a.Names[0].Global && (a.Kind == obj.Data || a.Kind == obj.BSS || a.Kind == obj.Text && !obj.IsStartup(a.Name()))
-		})
-		b.prog.Optimised[u.Source] = u.Optimised() != ""
-		b.prog.Partial[u.Source] = u.lost || b.prog.Optimised[u.Source]
-		if u.used && b.prog.Optimised[u.Source] {
-			b.prog.Foreign[u.Source] = s.differs(u, im, b.prog)
-		}
+	add(exe, s.leftOut(db, missing))
+	add(exe, newer(missing, built.ModTime()))
+	for _, m := range append([]*module{b.exe}, s.libs...) {
+		add(m.path, m.late())
 	}
-	if len(late) > 0 {
-		return 0, &Outdated{late, exe}
+	if len(old.Files) > 0 {
+		return 0, old
 	}
-	b.exe = version{built.Size(), built.ModTime().UnixNano()}
+	b.file = version{built.Size(), built.ModTime().UnixNano()}
 	s.next = b
 	return len(stale), nil
 }
@@ -380,9 +376,10 @@ func (s *Session) Discard(files []string) {
 // use makes the build that was read the current one.
 func (s *Session) use() {
 	gone := s.units
-	s.units, s.others, s.unread, s.foreign, s.prog, s.built, s.im, s.exe, s.next = s.next.units, s.next.others, s.next.unread, s.next.foreign, s.next.prog, s.next.prog, s.next.im, s.next.exe, nil
+	s.units, s.entries, s.others, s.unread, s.foreign, s.exe = s.next.units, s.next.entries, s.next.others, s.next.unread, s.next.foreign, s.next.exe
+	s.built, s.file, s.next = s.exe.prog, s.next.file, nil
 	for _, u := range s.units {
-		u.first, u.pending, u.with = u.last.types, false, nil
+		u.pending, u.with = false, nil
 	}
 	for _, u := range gone {
 		if !slices.Contains(s.units, u) {
@@ -443,7 +440,7 @@ func (s *Session) Running(r *Result) []string {
 	case runtime.GOOS == "darwin":
 		at, err = s.Conn.Stacks()
 	case s.pauser != nil && s.fallback == "":
-		at, err = s.pauser.Stacks(s.Conn.Pool)
+		at, err = s.pauser.Stacks(s.text())
 	}
 	if err != nil {
 		return nil // it only costs a hint
@@ -454,7 +451,7 @@ func (s *Session) Running(r *Result) []string {
 	}
 	var out []string
 	for _, f := range r.funcs {
-		if f := s.replaced[f]; slices.ContainsFunc(at, func(pc uint64) bool {
+		if f := s.replaced[f]; f != nil && slices.ContainsFunc(at, func(pc uint64) bool {
 			return slices.ContainsFunc(f.old, func(o span) bool { return pc > o.from && pc <= o.to })
 		}) {
 			out = append(out, f.name)
@@ -483,6 +480,7 @@ func (s *Session) disconnect() {
 		s.sock.Close()
 	}
 	s.pauser, s.Conn, s.sock, s.fallback, s.hooks, s.calls = nil, nil, nil, "", hooks{}, calls{}
+	s.libs, s.loaded, s.images, s.pools, s.held, s.joined = nil, nil, nil, nil, false, false
 }
 
 // ErrEnded means that the program ended before hotcraft could connect to it.
@@ -566,6 +564,7 @@ func (s *Session) Attach(t *attach.Target) error {
 	if err != nil {
 		return err
 	}
+	s.joined = true
 	if err := s.connected(c); err != nil {
 		return err
 	}
@@ -599,29 +598,34 @@ func (s *Session) connected(c *agent.Conn) error {
 			s.fallback = "this kernel has no pidfd_open"
 		}
 	}
-	p := s.prog
+	p := s.exe.prog
+	p.Lookup = func(name string) (uint64, error) {
+		if at := s.descriptor(name); at != 0 {
+			return at, nil
+		}
+		return c.Dlsym(name)
+	}
+	p.Thread = func(name string) (uint64, uint64, error) { return s.thread(s.exe, name) }
+	p.Another = func(name string, gone bool) (string, error) { return s.another(s.exe, name, gone) }
 	if p.JumpSize == 5 {
 		c.PoolSize /= 2
-		s.gates.region = c.Pool + c.PoolSize
+		s.gates.regions = []uint64{c.Pool + c.PoolSize}
 	}
-	p.Lookup = c.Dlsym
 	p.Page = c.Page
-	p.Read = func(addr, n uint64) []byte { return s.im.Code(addr-c.Slide, n) }
 	p.Code, p.CodeEnd = c.Pool, c.Pool+c.PoolSize/2
 	p.DataAt, p.DataEnd = c.Pool+c.PoolSize/2, c.Pool+c.PoolSize
-	slide := func(t map[string]*link.Known) {
-		for _, k := range t {
-			if !k.TLS {
-				k.Addr += c.Slide
-			}
-		}
+	s.exe.slide(c.Slide)
+	if err := s.steady(func() error { return nil }); err != nil {
+		return err
 	}
-	slide(p.Globals)
-	for _, t := range p.Locals {
-		slide(t)
+	for _, m := range s.libs {
+		m.prog.Lasting = true
 	}
 	p.DataEnd -= hookRoom
-	return s.arm()
+	if err := s.arm(); err != nil && !errors.Is(err, agent.ErrClosed) {
+		return err
+	}
+	return s.hold()
 }
 
 type compiled struct {
@@ -630,6 +634,7 @@ type compiled struct {
 	places map[string]layout.Place // of its functions, by symbol
 	deps   []string
 	fast   bool
+	made   map[string]version // the files it was made from
 }
 
 // compile returns the results and errors of the units.
@@ -661,7 +666,8 @@ func (s *Session) compileOne(u *unit) (c compiled, err error) {
 		if err != nil {
 			return
 		}
-		u.deps, u.last = c.deps, c
+		u.deps = c.deps
+		defer func() { u.last = c }()
 		made := versions(u.files())
 		for f, v := range made {
 			// A header that is new here must be older than the compile.
@@ -670,6 +676,8 @@ func (s *Session) compileOne(u *unit) (c compiled, err error) {
 			}
 		}
 		u.made = made
+		c.made = made
+		u.remember(c)
 	}()
 	if f, src := s.usable(u); f != nil {
 		if c, err = s.compileWith(context.Background(), u, f, src, u.keep); err == nil {
@@ -792,9 +800,13 @@ func (s *Session) Patch(files map[string]bool, current func() bool) (res *Result
 	s.regroup(hit)
 	for _, u := range s.units {
 		if hit[u] || u.pending {
-			u.keep = filepath.Join(s.tmp, fmt.Sprintf("debug-%p.o", u))
+			u.keep = s.object(u)
 			units = append(units, u)
 		}
+	}
+	was := make([]compiled, len(units))
+	for i, u := range units {
+		was[i] = u.last
 	}
 	defer func() {
 		if !errors.Is(err, ErrWaiting) {
@@ -825,235 +837,35 @@ func (s *Session) Patch(files map[string]bool, current func() bool) (res *Result
 			if units[i].used {
 				broken = append(broken, errs[i])
 			}
-			units, objs = slices.Delete(units, i, i+1), slices.Delete(objs, i, i+1)
+			units, objs, was = slices.Delete(units, i, i+1), slices.Delete(objs, i, i+1), slices.Delete(was, i, i+1)
 		}
 	}
-	var carried carry
-	var first []string
+	did := &Result{Compile: time.Since(t0), broken: errors.Join(broken...), reasons: append(slices.Clone(s.unread.changes), s.refused(files)...)}
 	defer func() {
 		// A carried layout must reach every file that uses it, or none.
-		keep := s.Rebuilds || len(carried.names) > 0 || errors.Is(err, ErrWaiting)
+		keep := s.Rebuilds || did.carried || errors.Is(err, ErrWaiting)
 		for _, u := range units {
 			u.pending = err != nil && keep
 		}
 		s.together(units, err)
 	}()
-	res = &Result{Compile: time.Since(t0)}
 	for i, u := range units {
 		u.edited = u.edited || files[u.Source]
 		if objs[i].fast {
-			res.Fast++
+			did.Fast++
 		} else if u.edited {
 			defer s.speedUp(u)
 		}
 	}
-	res.Sources = len(units)
-	t0 = time.Now()
-	carried, first = s.carry(units, objs)
-	if len(carried.names) > 0 && len(broken) > 0 {
-		return nil, errors.Join(broken...)
-	}
-	reasons := append(slices.Clone(s.unread.changes), s.refused(files)...)
-	var changes []link.Change
-	for i, u := range units {
-		for _, n := range layout.Changed(u.types, objs[i].types) {
-			if carried.types[n] {
-				continue
-			}
-			r := "the layout of " + n + " changed"
-			if v, ok := strings.CutPrefix(n, "variable "); ok {
-				r = "the type of " + v + " changed"
-			} else if v, ok := strings.CutPrefix(n, "kind of "); ok {
-				r = v + " got or lost a destructor or copy constructor, which changes how functions pass its objects"
-			} else if v, ok := strings.CutPrefix(n, "enum of "); ok {
-				r = "the values of the enum of " + v + " changed"
-			} else if v, ok := strings.CutPrefix(n, "enum "); ok {
-				r = "the values of enum " + v + " changed, and the program has variables of it"
-			} else if v, ok := strings.CutPrefix(n, "lambda "); ok {
-				if runtime.GOOS == "darwin" && strings.HasPrefix(v, "_Z") {
-					v = "_" + v // c++filt expects the symbol, not the C++ name
-				}
-				r = "the captures of a lambda changed: " + v
-			}
-			reasons = append(reasons, r)
-		}
-		c := link.Change{Source: u.Source, New: objs[i].file, Carry: len(carried.types) > 0, Fresh: carried.fresh[u]}
-		if u.used {
-			c.Keep = append(hooksIn(c.New, before), hooksIn(c.New, after)...)
-		}
-		changes = append(changes, c)
-	}
-	if len(reasons)+len(first) > 0 {
-		// A changed type also changes the variables and lambdas that hold it.
-		slices.Sort(reasons)
-		reasons = slices.Compact(reasons)
-		isLayout := func(r string) bool { return strings.HasPrefix(r, "the layout of ") }
-		if slices.ContainsFunc(reasons, isLayout) {
-			reasons = slices.DeleteFunc(reasons, func(r string) bool { return !isLayout(r) })
-		}
-		return nil, &link.Restart{Reasons: demangle(append(first, reasons...))}
-	}
-	p, err := s.prog.Link(changes)
-	if err != nil {
-		var re *link.Restart
-		if errors.As(err, &re) {
-			re.Reasons = demangle(re.Reasons)
-		}
+	did.Sources = len(units)
+	if err := s.hold(); err != nil {
 		return nil, err
 	}
-	res.Link = time.Since(t0)
-	if len(p.Redirects) > 0 {
-		if why := s.elsewhere(files); why != "" {
-			return nil, &link.Restart{Reasons: []string{why}}
-		}
-	}
-	if err := s.change(p, res, carried); err != nil {
+	if err := s.update(units, files, did); err != nil {
 		return nil, err
 	}
-	for i, u := range units {
-		was := maps.Clone(u.types)
-		maps.DeleteFunc(was, func(n, _ string) bool { return carried.types[n] })
-		u.types = layout.After(was, objs[i].types)
-	}
-	return res, nil
-}
-
-// change makes a patch live, with the program's hooks around it.
-func (s *Session) change(p *link.Patch, res *Result, carried carry) error {
-	if len(p.Avoid) > 0 {
-		if f := s.im.OwnStacks(); f != "" {
-			return &link.Restart{Reasons: []string{"the program has stacks of its own (" + f + "), so hcc can't see which functions are running"}}
-		}
-	}
-	if len(p.Redirects)+len(p.Originals) > 0 {
-		if err := s.unwatch(); err != nil {
-			return err
-		}
-	}
-	if err := s.gate(p.Redirects); err != nil {
-		return err
-	}
-	about := about{functions: demangle(p.Names()), types: carried.names}
-	hooked := len(p.Redirects)+len(p.Originals) > 0 || len(carried.names) > 0
-	was, err := s.live()
-	if err != nil {
-		return err
-	}
-	if hooked {
-		if err := s.wait(); err != nil {
-			return err
-		}
-		if about.old, err = s.oldCode(p, carried); err != nil {
-			return err
-		}
-		if err := s.runHooks(before, was, about, false); err != nil {
-			return err
-		}
-	}
-	if err := s.load(p, res, about.old); err != nil {
-		if hooked {
-			err = errors.Join(err, s.runHooks(after, was, about, true))
-		}
-		return err
-	}
-	p.Commit()
-	if err := s.arm(); err != nil {
-		return err
-	}
-	is, err := s.live()
-	if err != nil {
-		return err
-	}
-	res.Notes = append(changedHooks(was, is), carried.notes...)
-	if hooked {
-		err := s.runHooks(after, is, about, false)
-		if errors.As(err, new(*HookEnded)) {
-			return err
-		} else if err != nil {
-			res.Notes = append(res.Notes, err.Error())
-		}
-	}
-	res.Patched, res.Added, res.Kept = about.functions, demangle(p.Added), demangle(p.Kept)
-	return nil
-}
-
-// load writes a patch into the program and lets the old functions jump to it.
-func (s *Session) load(p *link.Patch, res *Result, old *oldCode) (err error) {
-	t0 := time.Now()
-	defer func() { res.Load = time.Since(t0) }()
-	if len(p.Data) > 0 {
-		if err := s.Conn.Write(p.DataAddr, p.Data, false); err != nil {
-			return err
-		}
-	}
-	if len(p.Code) > 0 {
-		if err := s.Conn.Write(p.CodeAddr, p.Code, true); err != nil {
-			return err
-		}
-	}
-	p.Spend()
-	if p.Unwind != 0 {
-		if err := s.Conn.RegisterUnwind(p.Unwind, p.UnwindLen); err != nil {
-			return err
-		}
-	}
-	if s.pauser != nil {
-		var frames []pause.Frame
-		for _, f := range p.Frames {
-			frames = append(frames, pause.Frame{From: f.From, To: f.To, Record: f.Record})
-		}
-		s.pauser.Learn(frames)
-	}
-	known := len(s.objects)
-	s.news = p
-	if len(p.Redirects)+len(p.Originals) == 0 {
-		return nil
-	}
-	if s.Debugged() {
-		s.Describe() // before a call of the new code can miss a breakpoint
-	}
-	pairs := make([][2]uint64, len(p.Redirects))
-	for i, r := range p.Redirects {
-		pairs[i] = [2]uint64{r.At, r.To}
-	}
-	res.Jumps = pairs
-	avoid := codes(p.Avoid)
-	if len(avoid) > 0 {
-		avoid = append(avoid, s.counting()...)
-	}
-	replace := func(old *agent.Avoid) (time.Duration, error) {
-		return s.jump(pairs, p.Originals, old, avoid...)
-	}
-	if old != nil {
-		res.Stopped, err = without(old, replace)
-	} else {
-		res.Stopped, err = replace(nil)
-	}
-	if err != nil {
-		s.retract(known)
-		return inUse(p, err)
-	}
-	res.Signals = s.fallback
-	if s.replaced == nil {
-		s.replaced = map[uint64]*replaced{}
-	}
-	for _, r := range p.Redirects {
-		f := s.replaced[r.At]
-		if f == nil {
-			f = &replaced{name: r.Name, live: span{r.At + s.prog.JumpSize, r.At + r.Size}}
-			s.replaced[r.At] = f
-		}
-		f.use(span{r.Body, r.Body + r.ToSize})
-		f.to = r.To
-		res.funcs = append(res.funcs, r.At)
-	}
-	for _, o := range p.Originals {
-		if f := s.replaced[o.At]; f != nil {
-			f.use(span{o.At + s.prog.JumpSize, o.At + o.Size})
-			f.to = o.At
-		}
-	}
-	return nil
+	did.Away = s.away(units, was, files, len(did.Patched) == 0)
+	return did, nil
 }
 
 // demangle makes C++ names readable. It leaves them alone if c++filt is

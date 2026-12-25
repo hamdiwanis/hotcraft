@@ -55,8 +55,8 @@ func TestTyped(t *testing.T) {
 }
 
 func TestMissing(t *testing.T) {
-	got := missing(&session.Ran{Cut: true, Blind: []string{"spin()"}, Unknown: []string{"/b.c"}, Unfit: &session.Unfit{Of: 1, Optimised: []string{"/a.c"}, Options: []string{"-O2"}}})
-	for _, s := range []string{"a save ended it early", "spin()", "isn't listed: /b.c", "a.c is built with -O2. Functions"} {
+	got := missing(&session.Ran{Cut: true, Blind: []string{"spin()"}, Unknown: []string{"/b.c"}, Late: []string{"libx.so"}, Unfit: &session.Unfit{Of: 1, Optimised: []string{"/a.c"}, Options: []string{"-O2"}}})
+	for _, s := range []string{"a save ended it early", "spin()", "isn't listed: /b.c", "isn't listed: libx.so", "a.c is built with -O2. Functions"} {
 		if !strings.Contains(got, s) {
 			t.Errorf("no %q in %s", s, got)
 		}

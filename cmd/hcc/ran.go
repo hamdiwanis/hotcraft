@@ -105,6 +105,9 @@ func missing(r *session.Ran) string {
 		}
 		lines = append(lines, "hcc doesn't know how these are compiled, so what ran in them isn't listed: "+list(names, false))
 	}
+	if len(r.Late) > 0 {
+		lines = append(lines, "loaded meanwhile, so what ran in them isn't listed: "+list(r.Late, false))
+	}
 	if r.Unfit != nil {
 		lines = append(lines, built(r.Unfit)+". Functions that the compiler copied into their callers aren't listed")
 	}

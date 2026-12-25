@@ -55,6 +55,10 @@ A debugger shows little of optimised code. `hcc deoptimize FILE` gives one sourc
 file of the running program unoptimised code, and `hcc optimize FILE` puts it
 back, with your edits. Use both while no debugger is attached.
 
+Shared libraries of your project are patched like the program itself, also
+plug-ins that it loads later with `dlopen`. An edit to one that isn't loaded
+goes live when it is.
+
 A program can choose the moment when it is patched, run code before and after,
 and keep its objects when a struct changes, with one
 [optional header](docs/hooks.md).

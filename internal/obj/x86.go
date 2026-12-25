@@ -30,11 +30,11 @@ func (a *Atom) tails() {
 	}
 }
 
-// localTLS replaces the calls that position-independent code makes to find
-// its thread-locals, as the linker does for a program.
-func (a *Atom) localTLS() {
+// localTLS returns the function as the linker changes it for a program: without
+// the calls that position-independent code makes to find its thread-locals.
+func (a *Atom) localTLS() *Atom {
 	self := []byte{0x64, 0x48, 0x8b, 0x04, 0x25, 0, 0, 0, 0} // mov %fs:0, %rax
-	out := a.Relocs[:0:0]
+	out := &Atom{Data: bytes.Clone(a.Data)}
 	for i := 0; i < len(a.Relocs); i++ {
 		r := a.Relocs[i]
 		call := func(at, end uint64) bool {
@@ -44,19 +44,17 @@ func (a *Atom) localTLS() {
 			i++
 			return true
 		}
-		if r.Kind == Unknown {
-			switch t := elf.R_X86_64(r.Add); {
-			case t == elf.R_X86_64_TLSGD && r.Off >= 4 && call(r.Off+8, r.Off+12):
-				copy(a.Data[r.Off-4:], append(self, 0x48, 0x03, 0x05)) // add offset(%rip), %rax
-				r = Reloc{Off: r.Off + 8, Kind: TPOffGOT32, Sym: r.Sym, Add: -4}
-			case t == elf.R_X86_64_TLSLD && r.Off >= 3 && call(r.Off+5, r.Off+9):
-				copy(a.Data[r.Off-3:], append(bytes.Repeat([]byte{0x66}, 3), self...))
-				continue
-			}
+		switch {
+		case r.Kind == TLSPair32 && r.Off >= 4 && call(r.Off+8, r.Off+12):
+			copy(out.Data[r.Off-4:], append(self, 0x48, 0x03, 0x05)) // add offset(%rip), %rax
+			r = Reloc{Off: r.Off + 8, Kind: TPOffGOT32, Sym: r.Sym, Add: -4}
+		case r.Kind == TLSModule32 && r.Off >= 3 && call(r.Off+5, r.Off+9):
+			copy(out.Data[r.Off-3:], append(bytes.Repeat([]byte{0x66}, 3), self...))
+			continue
 		}
-		out = append(out, r)
+		out.Relocs = append(out.Relocs, r)
 	}
-	a.Relocs = out
+	return out
 }
 
 func allRelocs(rela *elf.Section, refs []*Sym) ([]Reloc, error) {

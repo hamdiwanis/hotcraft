@@ -1,0 +1,598 @@
+package e2e
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+type target struct {
+	name    string
+	sources []string
+	flags   []string // nil for a program
+	with    []string
+}
+
+func library(name string) string {
+	if runtime.GOOS == "darwin" {
+		return "lib" + name + ".dylib"
+	}
+	return "lib" + name + ".so"
+}
+
+func buildLibs(t *testing.T) *app {
+	t.Helper()
+	return buildTargets(t, "libs", nil,
+		target{library("other"), []string{"unrelated.cpp"}, []string{"-fPIC"}, nil},
+		target{library("engine"), []string{"common.cpp", "engine.cpp"}, []string{"-fPIC", `-DWHERE="engine"`}, nil},
+		target{library("plugin"), []string{"common.cpp", "plugin.cpp"}, []string{"-fPIC", `-DWHERE="plugin"`}, []string{"-lengine"}},
+		target{"app", []string{"common.cpp", "main.cpp"}, nil, []string{"-lengine"}})
+}
+
+func buildTargets(t *testing.T, from string, options []string, targets ...target) *app {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &app{t: t, dir: dir, done: make(chan error, 1)}
+	files, _ := filepath.Glob("testdata/" + from + "/*")
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, filepath.Base(f)), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	type entry struct {
+		Directory string   `json:"directory"`
+		File      string   `json:"file"`
+		Arguments []string `json:"arguments"`
+	}
+	cxx := env("CXX", "c++")
+	var db []entry
+	script := "set -e\ncd '" + dir + "'\n[ ! -e slow ] || sleep 2\n"
+	rpath, shared := "-Wl,-rpath,$ORIGIN", func(string) []string { return []string{"-shared"} }
+	if runtime.GOOS == "darwin" {
+		rpath, shared = "-Wl,-rpath,@executable_path", func(name string) []string { return []string{"-dynamiclib", "-install_name", "@rpath/" + name} }
+	}
+	for _, g := range targets {
+		link := append([]string{cxx, "-g", "-o", g.name}, "-pthread")
+		if g.flags != nil {
+			link = append(link, shared(g.name)...)
+		}
+		for _, src := range g.sources {
+			o := filepath.Join(g.name+".dir", src+".o")
+			args := append(slices.Concat([]string{cxx, "-std=c++17", "-g", "-O0"}, options, g.flags), "-c", src, "-o", o)
+			db = append(db, entry{dir, filepath.Join(dir, src), args})
+			link = append(link, o)
+			script += fmt.Sprintf("mkdir -p %[1]s.dir\n[ %[2]s -nt %[3]s ] && [ %[2]s -nt shared.h ] || %[4]s\n", g.name, o, src, quote(args))
+		}
+		link = append(append(link, "-L.", rpath, "-ldl"), g.with...)
+		script += quote(link) + "\n"
+	}
+	b, _ := json.Marshal(db)
+	for name, text := range map[string]string{"build.sh": script, "compile_commands.json": string(b)} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.sh("sh", "build.sh")
+	return a
+}
+
+func quote(args []string) string {
+	var out []string
+	for _, a := range args {
+		out = append(out, "'"+a+"'")
+	}
+	return strings.Join(out, " ")
+}
+
+func startLibs(t *testing.T, flags ...string) *app {
+	t.Helper()
+	a := buildLibs(t)
+	a.start(os.Getenv("HOTCRAFT_FAST"), flags, a.dir)
+	return a
+}
+
+func (a *app) loads(yes bool) state {
+	a.t.Helper()
+	p := filepath.Join(a.dir, "load")
+	from := len(a.snapshot(&a.out))
+	if yes {
+		a.touch("load")
+	} else if err := os.Remove(p); err != nil {
+		a.t.Fatal(err)
+	}
+	var st state
+	a.poll("the plugin", func() bool {
+		out := a.snapshot(&a.out)
+		i := slices.IndexFunc(out[from:], func(l string) bool { return strings.Contains(l, "tick=") && strings.Contains(l, " plugin=") == yes })
+		if i >= 0 {
+			st = parse(out[from+i])
+		}
+		return i >= 0
+	})
+	return st
+}
+
+func (a *app) loadsPatched(funcs ...string) state {
+	a.t.Helper()
+	from := len(a.snapshot(&a.log))
+	st := a.loads(true)
+	if said := a.waitLogFrom(from, "loaded just now"); !strings.Contains(said, "in "+library("plugin")) {
+		a.t.Errorf("hotcraft said %q", said)
+	} else {
+		a.patched(said, funcs...)
+	}
+	return st
+}
+
+func (a *app) rewrite(file, old, new string) {
+	a.t.Helper()
+	p := filepath.Join(a.dir, file)
+	b, err := os.ReadFile(p)
+	if err != nil || strings.Count(string(b), old) != 1 {
+		a.t.Fatalf("%q isn't in %s once (%v)", old, file, err)
+	}
+	if err := os.WriteFile(p, []byte(strings.Replace(string(b), old, new, 1)), 0o644); err != nil {
+		a.t.Fatal(err)
+	}
+}
+
+func TestLibrary(t *testing.T) {
+	t.Parallel()
+	a := startLibs(t)
+	before := a.next()
+	a.want(before, "area", "9", "risky", "-1/2", "guarded", "-30", "scaled", "7/7", "common", "app-v1/engine-v1")
+
+	a.patched(a.edit("engine.cpp", "counter * 1", "counter * 1 + 100000"), "engine_tick()")
+	st := a.next()
+	n := st.num("tick")
+	a.want(st, "pid", before["pid"], "counter", itoa(n), "engine", itoa(100500+n), "total", itoa(1000+n)+"/"+itoa(1000+n), "tls", itoa(n)+"/"+itoa((40+n)*1000+n))
+
+	a.patched(a.edit("engine.cpp", "engine_total * 1", "engine_total * 2", "own_tls * 1000 + engine_tls", "own_tls * 1000 + engine_tls + 500"), "engine_tls_seen()", "engine_total_seen()")
+	st = a.next()
+	n = st.num("tick")
+	a.want(st, "total", itoa(1000+n)+"/"+itoa(2000+2*n), "tls", itoa(n)+"/"+itoa((40+n)*1000+n+500))
+
+	a.patched(a.edit("engine.cpp", "side * side", "side * side + 1"), "Square::area() const")
+	a.patched(a.edit("engine.cpp", `runtime_error("odd")`, `out_of_range("oddly")`), "engine_risky(int)")
+	a.want(a.next(), "area", "10", "risky", "-2/2", "guarded", "-50")
+
+	// The variable of tally is one for the program and the library.
+	a.patched(a.edit("shared.h", "x * 1", "x * 3"), "scale(int)")
+	st = a.next()
+	a.want(st, "scaled", "21/21")
+	before = st
+	a.patched(a.edit("engine.cpp", "return ++tally();", "tally() += 1; return tally();"), "engine_tally()")
+	a.patched(a.edit("main.cpp", "return ++tally();", "tally() += 1; return tally();"), "app_tally()")
+	st = a.next()
+	n = st.num("tick")
+	a.want(st, "tally", itoa(2*n-1)+"/"+itoa(2*n))
+	if said := a.edit("engine.cpp", "static int counter = 500;", "static int counter = 5;"); !strings.Contains(said, "kept the current value of counter") {
+		t.Errorf("a new initial value: %s", said)
+	}
+}
+
+func TestLibraryNewThings(t *testing.T) {
+	t.Parallel()
+	a := startLibs(t)
+	from := len(a.snapshot(&a.log))
+	a.rewrite("engine.cpp", "int engine_scaled()", "static int fresh = 70;\nint engine_fresh() { static std::string s = \"four\"; return ++fresh * 0 + counter * 0 + (int)s.size(); }\nint engine_scaled()")
+	a.rewrite("shared.h", "int engine_scaled();", "int engine_scaled();\nint engine_fresh();")
+	a.rewrite("main.cpp", "int extra() { return 0; }", "int extra() { return engine_fresh() * 10; }")
+	a.poll("the new function", func() bool { return a.next()["extra"] == "40" })
+	for _, l := range a.snapshot(&a.log)[from:] {
+		if strings.Contains(l, "✗") || strings.Contains(l, "↻") {
+			t.Errorf("hotcraft said %q", l)
+		}
+	}
+	a.waitLog("patched extra()")
+	a.patched(a.edit("engine.cpp", "counter * 0 + (int)", "counter * 0 + 1 + (int)"), "engine_fresh()")
+	a.want(a.next(), "extra", "50")
+}
+
+func TestPlugin(t *testing.T) {
+	t.Parallel()
+	a := startLibs(t)
+	before := a.next()
+
+	said := a.edit("plugin.cpp", "counter * 10 + 1", "counter * 10 + 2")
+	if !strings.Contains(said, "not in the running program now: plugin.cpp") || strings.Contains(said, "patched") {
+		t.Errorf("the plugin isn't loaded: %s", said)
+	}
+	first := a.loadsPatched("plugin_tick")
+	a.want(first, "plugin", "9012", "ptls", "71", "pname", "plugin-v1", "part", "4", "prisky", "-2/7", "pcommon", "plugin-v1")
+
+	a.patched(a.edit("plugin.cpp", "counter * 10 + 2", "counter * 10 + 3", "return own_tls;", "return own_tls + 1000;"), "plugin_tick", "plugin_tls")
+	// The library has to destroy the new variable when it is closed.
+	a.patched(a.edit("plugin.cpp", "return n.text.c_str();", "static Named more{\"plugin-v2\"};\n\tn.text = more.text;\n\treturn n.text.c_str();"), "plugin_name")
+	a.patched(a.edit("plugin.cpp", `out_of_range("plugin")`, `runtime_error("plugin")`), "plugin_risky")
+	st := a.next()
+	n := st.num("tick") - first.num("tick")
+	a.want(st, "plugin", itoa((901+n)*10+3), "ptls", itoa(1071+n), "pname", "plugin-v2", "prisky", "-1/7", "pid", before["pid"])
+
+	a.want(a.loads(false), "spoiled", "0")
+	said = a.edit("plugin.cpp", "counter * 10 + 3", "counter * 10 + 4")
+	if !strings.Contains(said, "not in the running program now: plugin.cpp") {
+		t.Errorf("the plugin was closed: %s", said)
+	}
+	a.patched(a.edit("engine.cpp", "side * side", "side * side + 1"), "Square::area() const")
+	a.want(a.next(), "spoiled", "0", "area", "10")
+
+	a.want(a.loadsPatched("plugin_name", "plugin_risky", "plugin_tick", "plugin_tls"), "plugin", "9014", "ptls", "1071", "pname", "plugin-v2", "prisky", "-1/7", "spoiled", "0")
+	a.patched(a.edit("plugin.cpp", "counter * 10 + 4", "counter * 10 + 5"), "plugin_tick")
+	if st = a.next(); st.num("plugin")%10 != 5 || st["spoiled"] != "0" || st["pid"] != before["pid"] {
+		t.Errorf("after the second load: %v", st)
+	}
+	a.touch("stop")
+	a.ends(0)
+	if out := a.snapshot(&a.out); out[len(out)-1] != "bye" {
+		t.Errorf("the program ended with %q", out[len(out)-1])
+	}
+}
+
+func TestPluginChurn(t *testing.T) {
+	t.Parallel()
+	a := startLibs(t)
+	a.touch("churn")
+	a.poll("some loads", func() bool { return a.next().num("loads") > 20 })
+	a.edit("plugin.cpp", "counter * 10 + 1", "counter * 10 + 2")
+	old := a.next()["old"]
+	last := "side * side"
+	for i := 0; i < 5; i++ {
+		next := fmt.Sprintf("side * side + %d", i+1)
+		a.rewrite("engine.cpp", last, next)
+		a.poll("the edit", func() bool { return a.next()["area"] == itoa(10+i) })
+		st := a.next()
+		a.want(st, "old", old)
+		last = next
+		a.poll("more loads", func() bool { return a.next().num("loads") > st.num("loads")+5 })
+	}
+	a.edit("plugin.cpp", "counter * 10 + 2", "counter * 10 + 3")
+	a.poll("more loads", func() bool { return a.next().num("loads") > 100 })
+	a.want(a.next(), "old", old)
+	a.touch("stop")
+	a.ends(0)
+}
+
+func TestLibraryAlone(t *testing.T) {
+	t.Parallel()
+	a := startLibs(t)
+	a.edit("plugin.cpp", "counter * 10 + 1", "counter * 10 + 2")
+	pid := a.next().num("pid")
+	if err := a.cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Kill(pid, syscall.SIGKILL)
+	t0 := time.Now()
+	a.want(a.loads(true), "plugin", "9011")
+	if d := time.Since(t0); d > 3*time.Second {
+		t.Errorf("the program waited %v for hotcraft", d)
+	}
+}
+
+func TestSharedSource(t *testing.T) {
+	t.Parallel()
+	a := startLibs(t)
+	a.loads(true)
+	a.patched(a.edit("common.cpp", `WHERE "-v1"`, `WHERE "-v2"`), "common_name()")
+	a.want(a.next(), "common", "app-v2/engine-v2", "pcommon", "plugin-v2")
+	a.loads(false)
+	a.patched(a.edit("common.cpp", `WHERE "-v2"`, `WHERE "-v3"`), "common_name()")
+	a.want(a.next(), "common", "app-v3/engine-v3")
+	a.want(a.loadsPatched("common_name()"), "pcommon", "plugin-v3")
+}
+
+func TestLibraryRefused(t *testing.T) {
+	t.Parallel()
+	a := startLibs(t)
+	for _, c := range []struct{ file, old, new, why string }{
+		{"shared.h", "int side = 3;", "long side = 3;", "the layout of Shape changed"},
+		{"engine.cpp", "int area() const override {", "virtual int more() { return 1; }\n\tint area() const override {", "the virtual functions of a class changed"},
+		{"engine.cpp", "int engine_total = 1000;", "int engine_total = (int)std::string(\"1000\").size();", "runs at startup"},
+	} {
+		if said := a.edit(c.file, c.old, c.new); !strings.Contains(said, "not patched") || !strings.Contains(said, c.why) {
+			t.Errorf("%s: want %q, got %s", c.new, c.why, said)
+		}
+		a.edit(c.file, c.new, c.old)
+	}
+	if runtime.GOOS == "linux" {
+		if said := a.edit("engine.cpp", "int engine_scaled() {", "int extra() { return 3; }\n\nint engine_scaled() {"); !strings.Contains(said, "not patched") || !strings.Contains(said, "app has one too") {
+			t.Errorf("a new function that the program has too: %s", said)
+		}
+		a.edit("engine.cpp", "int extra() { return 3; }\n\nint engine_scaled() {", "int engine_scaled() {")
+	}
+	if said := a.edit("shared.h", "int size;", "long size;"); strings.Contains(said, "✓") {
+		t.Errorf("only the plugin has a Part: %s", said)
+	}
+	a.want(a.loads(true), "part", "4")
+	if said := strings.Join(a.snapshot(&a.log), "\n"); !strings.Contains(said, "the layout of Part changed") {
+		a.waitLog("the layout of Part changed")
+	}
+	a.edit("shared.h", "long size;", "int size;")
+	a.patched(a.edit("plugin.cpp", "return part.size;", "return part.size + 1;"), "plugin_part")
+	a.want(a.next(), "part", "5")
+
+	said := a.edit("unrelated.cpp", "int engine_tick() { return -1; }", "int engine_tick() { return -2; }", `plugin_tick() { return -1; }`, `plugin_tick() { return -2; }`)
+	if !strings.Contains(said, "not in the running program now: unrelated.cpp") || strings.Contains(said, "patched") {
+		t.Errorf("a file of another library: %s", said)
+	}
+}
+
+func TestLibraryOutdated(t *testing.T) {
+	t.Parallel()
+	a := buildLibs(t)
+	a.rewrite("engine.cpp", "counter * 1", "counter * 2")
+	a.launch(os.Getenv("HOTCRAFT_FAST"), []string{"-p", a.dir}, filepath.Join(a.dir, "app"), a.dir)
+	a.waitLog("engine.cpp was changed after " + library("engine") + " was built")
+	if said := a.edit("engine.cpp", "side * side", "side * side + 1"); !strings.Contains(said, "not patched") || !strings.Contains(said, "engine.cpp was changed after") {
+		t.Errorf("an outdated library: %s", said)
+	}
+	a.patched(a.edit("main.cpp", "int extra() { return 0; }", "int extra() { return 1; }"), "extra()")
+	a.want(a.next(), "extra", "1", "area", "9")
+}
+
+func TestLibraryRestartOnDemand(t *testing.T) {
+	t.Parallel()
+	a := startLibs(t)
+	a.patched(a.edit("engine.cpp", "side * side", "side * side + 1"), "Square::area() const")
+	a.edit("plugin.cpp", "counter * 10 + 1", "counter * 10 + 2")
+	a.restart()
+	a.want(a.next(), "area", "9")
+	a.patched(a.edit("main.cpp", "return 0; }", "return 1; }"), "extra()", "Square::area() const")
+	a.want(a.next(), "area", "10", "extra", "1")
+	a.want(a.loadsPatched("plugin_tick"), "plugin", "9012")
+}
+
+// The program that loads the libraries is somebody else's.
+func TestLibraryOfOtherProgram(t *testing.T) {
+	t.Parallel()
+	a := buildLibs(t)
+	p := filepath.Join(a.dir, "compile_commands.json")
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var all, own []map[string]any
+	if err := json.Unmarshal(b, &all); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range all {
+		if !strings.Contains(fmt.Sprint(e["arguments"]), "app.dir/") {
+			own = append(own, e)
+		}
+	}
+	b, _ = json.Marshal(own)
+	if err := os.WriteFile(p, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS == "linux" {
+		a.sh("strip", "app")
+	}
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil, a.dir)
+	if runtime.GOOS == "linux" {
+		a.waitLog("app doesn't say what it was built from, so only edits of its libraries go live")
+	}
+	a.patched(a.edit("engine.cpp", "side * side", "side * side + 1"), "Square::area() const")
+	a.edit("plugin.cpp", "counter * 10 + 1", "counter * 10 + 2")
+	a.want(a.loadsPatched("plugin_tick"), "plugin", "9012", "area", "10")
+	a.patched(a.edit("common.cpp", `WHERE "-v1"`, `WHERE "-v2"`), "common_name()")
+	a.want(a.next(), "common", "app-v1/engine-v2", "pcommon", "plugin-v2")
+}
+
+func startHeroes(t *testing.T) *app {
+	t.Helper()
+	a := buildHeroes(t)
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil, a.dir)
+	return a
+}
+
+func buildHeroes(t *testing.T) *app {
+	t.Helper()
+	include, err := filepath.Abs("../include")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := buildTargets(t, "heroes", []string{"-I" + include, `-DPLUGIN="` + library("plugin") + `"`},
+		target{library("engine"), []string{"engine.cpp"}, []string{"-fPIC"}, nil},
+		target{library("tools"), []string{"tools.cpp"}, []string{"-fPIC"}, nil},
+		target{library("plugin"), []string{"plugin.cpp"}, []string{"-fPIC", "-fvisibility=hidden", "-fvisibility-inlines-hidden"}, nil},
+		target{"app", []string{"main.cpp"}, nil, []string{"-lengine", "-ltools"}})
+	a.touch("load")
+	return a
+}
+
+// TestLibraryHooks has the call of hotcraft_frame() in a library, and hooks of
+// the same name in the program and in three libraries.
+func TestLibraryHooks(t *testing.T) {
+	t.Parallel()
+	a := startHeroes(t)
+	// heroes checks lives, x, the number of patches, the size and the power.
+	heroes := func(hooks int, more string, in ...string) state {
+		t.Helper()
+		st := a.next()
+		for _, m := range in {
+			if want := fmt.Sprintf("3,%s,%d,%s", st["tick"], hooks, more); st[m] != want {
+				t.Errorf("the hero of %s is %s, want %s", m, st[m], want)
+			}
+		}
+		a.want(st, "torn", "0")
+		return st
+	}
+	first := heroes(0, "16,5", "app", "engine", "tools", "plugin")
+	for i := 1; i < 6; i++ {
+		a.patched(a.edit("shared.h", fmt.Sprintf("pace() { return %d;", i), fmt.Sprintf("pace() { return %d;", i+1)), "pace()")
+	}
+	a.want(heroes(5, "16,5", "app", "engine", "tools", "plugin"), "pace", "6")
+
+	if runtime.GOOS == "linux" && a.signals() {
+		a.refused(a.edit("shared.h", "// NEW", "long hats[2] = {4, 5};"), "the stacks of the threads can't be read")
+		heroes(5, "16,5", "app", "engine", "tools", "plugin")
+		return
+	}
+	said := a.edit("shared.h", "// NEW", "long hats[2] = {4, 5};")
+	a.patched(said, "state()", "*")
+	if !strings.Contains(said, "carries over Hero; new memory for hero") {
+		t.Errorf("nothing about the new memory: %s", said)
+	}
+	heroes(6, "32,5", "app", "engine", "tools", "plugin")
+	a.patched(a.edit("shared.h", "virtual int power()", "virtual int speed() { return 9; }\n\tvirtual int power()"), "*")
+	heroes(7, "32,5", "app", "engine", "tools", "plugin")
+	a.patched(a.edit("shared.h", "h->power()", "h->power() * 10 + h->speed()"), "power(Hero*)")
+	heroes(8, "32,59", "app", "engine", "tools", "plugin")
+
+	a.remove("load")
+	a.poll("the plugin to go", func() bool { return a.next()["plugin"] == "" })
+	a.patched(a.edit("shared.h", "* 10 +", "* 100 +"), "power(Hero*)")
+	from := len(a.snapshot(&a.log))
+	a.touch("load")
+	a.waitLogFrom(from, "the layout of Hero changed")
+	a.want(heroes(9, "32,509", "app", "engine", "tools"), "pid", first["pid"])
+	a.touch("quit")
+	a.ends(0)
+	// The plugin that wasn't patched has the only hero that is still destroyed.
+	if n := strings.Count(strings.Join(a.snapshot(&a.out), "\n"), "destroyed"); n != 1 {
+		t.Errorf("%d heroes were destroyed", n)
+	}
+}
+
+func TestLibraryUnreadable(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("uses the strip of Linux")
+	}
+	t.Parallel()
+	a := buildLibs(t)
+	a.sh("strip", library("plugin"))
+	a.launch(os.Getenv("HOTCRAFT_FAST"), []string{"-p", a.dir}, filepath.Join(a.dir, "app"), a.dir)
+	a.waitLog("watching")
+	a.loads(true)
+	a.patched(a.edit("engine.cpp", "side * side", "side * side + 1"), "Square::area() const")
+	said := a.edit("plugin.cpp", "counter * 10 + 1", "counter * 10 + 2")
+	if !strings.Contains(said, "not patched") || !strings.Contains(said, "libplugin.so has the functions of plugin.cpp but not its name") {
+		t.Errorf("a stripped library: %s", said)
+	}
+
+	b := startLibs(t)
+	b.loads(true)
+	b.sh("cp", "libplugin.so", "new")
+	b.sh("mv", "new", "libplugin.so")
+	said = b.edit("plugin.cpp", "counter * 10 + 1", "counter * 10 + 2")
+	if !strings.Contains(said, "not patched") || !strings.Contains(said, "libplugin.so was replaced after the program had loaded it") {
+		t.Errorf("a replaced library: %s", said)
+	}
+	if st := b.next(); st.num("plugin")%10 != 1 {
+		t.Errorf("the library was patched: %v", st)
+	}
+}
+
+func TestLibraryRestart(t *testing.T) {
+	t.Parallel()
+	a := buildLibs(t)
+	a.start(os.Getenv("HOTCRAFT_FAST"), []string{"-build", "sh '" + a.dir + "/build.sh'"}, a.dir)
+	first := a.next()
+	a.edit("plugin.cpp", "counter * 10 + 1", "counter * 10 + 2")
+	a.patched(a.edit("engine.cpp", "side * side", "side * side + 1"), "Square::area() const")
+	second := a.restarted(first, "shared.h", "int side = 3;", "long side = 5;")
+	a.want(second, "area", "26")
+	a.want(a.loads(true), "plugin", "9012")
+	a.patched(a.edit("engine.cpp", "side * side + 1", "side * side + 2"), "Square::area() const")
+	a.patched(a.edit("plugin.cpp", "counter * 10 + 2", "counter * 10 + 3"), "plugin_tick")
+	third := a.next()
+	a.want(third, "area", "27", "pid", second["pid"])
+	if third.num("plugin")%10 != 3 {
+		t.Errorf("the plugin wasn't patched: %v", third)
+	}
+}
+
+// TestLibraryRan asks what runs, also in libraries.
+func TestLibraryRan(t *testing.T) {
+	t.Parallel()
+	a := startLibs(t)
+	a.loads(true)
+	press := func(want string) {
+		t.Helper()
+		a.touch("press")
+		a.poll("the press", func() bool { return a.next()["pressed"] == want })
+	}
+	r := a.ran()
+	press("11")
+	list, said := r.ends("\n")
+	if want := fmt.Sprintf("engine.cpp:%d: engine_press()\nplugin.cpp:%d: plugin_press\n", a.where("engine.cpp", "int engine_press"), a.where("plugin.cpp", "int plugin_press")); list != want {
+		t.Errorf("got\n%swant\n%s\n%s", list, want, said)
+	}
+
+	r = a.ran()
+	a.patched(a.edit("engine.cpp", "return 1; }", "return 2; }"), "engine_press()")
+	press("23")
+	if list, said = r.ends("\n"); !strings.Contains(said, "a save ended it early") {
+		t.Errorf("a save in the middle: %s\n%s", list, said)
+	}
+	r = a.ran()
+	press("35")
+	if list, said = r.ends("\n"); strings.Count(list, "press") != 2 {
+		t.Errorf("after a patch:\n%s\n%s", list, said)
+	}
+
+	a.loads(false)
+	r = a.ran()
+	a.loads(true)
+	press("47")
+	if list, said = r.ends("\n"); !strings.Contains(list, "engine_press()") || strings.Contains(list, "plugin_press") || !strings.Contains(said, "loaded meanwhile, so what ran in them isn't listed: "+library("plugin")) {
+		t.Errorf("a library that came later: %s\n%s", list, said)
+	}
+	a.touch("stop")
+	a.ends(0)
+}
+
+// TestLibraryMakefile has no compile_commands.json.
+func TestLibraryMakefile(t *testing.T) {
+	t.Parallel()
+	a := project(t, "libs")
+	shared, rpath := "-shared -o $@", "-Wl,-rpath,'$$ORIGIN'"
+	if runtime.GOOS == "darwin" {
+		shared, rpath = "-dynamiclib -install_name @rpath/$@ -o $@", "-Wl,-rpath,@executable_path"
+	}
+	a.write("Makefile", strings.NewReplacer("ENGINE", library("engine"), "PLUGIN", library("plugin"), "SHARED", shared, "RPATH", rpath).Replace(`
+CXXFLAGS = -g -O0 -std=c++17 -fPIC -pthread
+all: app PLUGIN
+app: main.o app-common.o ENGINE
+	$(CXX) $(CXXFLAGS) -o $@ main.o app-common.o -L. -lengine -ldl RPATH
+ENGINE: engine.o engine-common.o
+	$(CXX) $(CXXFLAGS) SHARED engine.o engine-common.o RPATH
+PLUGIN: plugin.o plugin-common.o ENGINE
+	$(CXX) $(CXXFLAGS) SHARED plugin.o plugin-common.o -L. -lengine RPATH
+%-common.o: common.cpp shared.h
+	$(CXX) $(CXXFLAGS) -DWHERE='"$*"' -c common.cpp -o $@
+%.o: %.cpp shared.h
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+`))
+	a.done = make(chan error, 1)
+	a.launch(os.Getenv("HOTCRAFT_FAST"), []string{"-build", "make"}, "./app", a.dir)
+	a.mode = ""
+	a.waitLog("watching")
+	first := a.next()
+	a.patched(a.edit("engine.cpp", "side * side", "side * side + 1"), "Square::area() const")
+	a.patched(a.edit("main.cpp", "int extra() { return 0; }", "int extra() { return 1; }"), "extra()")
+	a.edit("plugin.cpp", "counter * 10 + 1", "counter * 10 + 2")
+	a.want(a.loadsPatched("plugin_tick"), "plugin", "9012", "area", "10", "extra", "1")
+	a.patched(a.edit("common.cpp", `WHERE "-v1"`, `WHERE "-v2"`), "common_name()")
+	a.want(a.next(), "common", "app-v2/engine-v2", "pcommon", "plugin-v2", "pid", first["pid"])
+	a.silent()
+	second := a.restarted(first, "shared.h", "int side = 3;", "long side = 5;")
+	a.want(second, "area", "26", "common", "app-v2/engine-v2")
+	a.patched(a.edit("engine.cpp", "side * side + 1", "side * side + 2"), "Square::area() const")
+	a.want(a.next(), "area", "27", "pid", second["pid"])
+	a.silent()
+}

@@ -35,8 +35,13 @@ func TestSource(t *testing.T) {
 		"z.cpp":                       "no source file z.cpp",
 	} {
 		u, err := s.source(name)
-		if err != nil && !strings.Contains(err.Error(), want) || err == nil && u.Source != filepath.Join(dir, want) {
+		if err != nil && !strings.Contains(err.Error(), want) || err == nil && (len(u) != 1 || u[0].Source != filepath.Join(dir, want)) {
 			t.Errorf("%s: %v, %v, want %s", name, u, err, want)
 		}
+	}
+
+	s.units = append(s.units, &unit{Entry: compdb.Entry{Source: s.units[2].Source, Args: []string{"-DLIBRARY"}}})
+	if u, err := s.source("y.cpp"); err != nil || len(u) != 2 {
+		t.Errorf("a file that is compiled in two ways: %v, %v", u, err)
 	}
 }

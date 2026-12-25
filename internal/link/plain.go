@@ -22,20 +22,34 @@ type plain struct {
 func (p *Program) Plain(source string) bool { return p.plain[source] != nil }
 
 // Deoptimize replaces the functions of an optimised file by those of an
-// unoptimised compile of the same source. relies says which of the old ones
-// were fitted to registers or to a stack that the functions they call leave
-// alone: they must not be running.
+// unoptimised compile of the same source, in all modules that have it.
 //
 // Only functions that others can call from outside are redirected. How the
 // rest is called is up to the compiler, and just old code that still runs
 // calls the old ones.
-func (p *Program) Deoptimize(source string, f *obj.File, relies func(name string) bool) (*Patch, error) {
+func Deoptimize(parts []Part) ([]*Patch, error) {
+	ls := linkers(parts)
+	var show []func()
+	for _, l := range ls {
+		for _, c := range l.changes {
+			show = append(show, l.deoptimize(c))
+		}
+	}
+	out, err := finish(ls)
+	for _, f := range show {
+		f()
+	}
+	return out, err
+}
+
+// deoptimize hides the functions that only the file itself calls, so that the
+// new code gets its own. The result undoes that.
+func (l *linker) deoptimize(c Change) (show func()) {
+	p, source, f := l.Program, c.Source, c.New
 	old := p.Objects[source]
-	changes := []Change{{Source: source, New: f}}
-	l := p.linker()
-	l.objects[source] = f
 	if why := p.Foreign[source]; why != "" {
-		return nil, &Restart{Reasons: []string{why}}
+		l.reason("%s", why)
+		return func() {}
 	}
 	if p.Locals[source] == nil {
 		p.Locals[source] = map[string]*Known{}
@@ -49,8 +63,13 @@ func (p *Program) Deoptimize(source string, f *obj.File, relies func(name string
 	was := &plain{object: old, locals: maps.Clone(p.Locals[source]), globals: map[string]*Known{}, half: map[string]bool{}, fixed: map[string]bool{}}
 	l.exposed(old, f, was)
 
-	var funcs []swap
 	own := map[string]*Known{}
+	hide := func() {
+		for n := range own {
+			delete(p.Locals[source], n)
+		}
+	}
+	l.patch.commit = append(l.patch.commit, hide)
 	replaced := map[*Known]bool{}
 	for _, a := range f.Atoms {
 		if a.Name() == "" || a.Kind == obj.Text && (obj.IsStartup(a.Name()) || obj.IsPart(a.Name())) {
@@ -78,7 +97,7 @@ func (p *Program) Deoptimize(source string, f *obj.File, relies func(name string
 			l.patch.Stay = append(l.patch.Stay, n.Name)
 		case a.Kind == obj.Text:
 			replaced[k] = true
-			funcs = append(funcs, swap{k, l.load(f, source, a), source})
+			l.funcs = append(l.funcs, swap{k, l.load(f, source, a), source})
 		}
 		l.patch.commit = append(l.patch.commit, func() { k.FP = fp })
 	}
@@ -102,7 +121,7 @@ func (p *Program) Deoptimize(source string, f *obj.File, relies func(name string
 		if o.calls == nil {
 			o.calls = map[string]bool{}
 		}
-		relied := relies(n) && slices.ContainsFunc(slices.Collect(maps.Keys(o.calls)), func(c string) bool { return replaced[p.known(source, c)] })
+		relied := c.Relies(n) && slices.ContainsFunc(slices.Collect(maps.Keys(o.calls)), func(c string) bool { return replaced[p.known(source, c)] })
 		if relied || replaced[this.k] && l.again(this) {
 			l.patch.Avoid = append(l.patch.Avoid, o.spans...)
 		}
@@ -112,22 +131,7 @@ func (p *Program) Deoptimize(source string, f *obj.File, relies func(name string
 		}
 		olds = append(olds, o)
 	}
-
-	for n := range own {
-		delete(p.Locals[source], n)
-	}
-	patch, err := l.finish(changes, funcs)
-	maps.Copy(p.Locals[source], own)
-	if err != nil {
-		return nil, err
-	}
-	forget := func() {
-		for n := range own {
-			delete(p.Locals[source], n)
-		}
-	}
-	patch.commit = append([]func(){forget}, patch.commit...)
-	patch.commit = append(patch.commit, func() {
+	l.patch.commit = append(l.patch.commit, func() {
 		p.old = append(p.old, olds...)
 		p.Optimised[source] = false
 		if p.plain == nil {
@@ -135,7 +139,8 @@ func (p *Program) Deoptimize(source string, f *obj.File, relies func(name string
 		}
 		p.plain[source] = was
 	})
-	return patch, nil
+	hide()
+	return func() { maps.Copy(p.Locals[source], own) }
 }
 
 // exposed looks at the variables that the optimised file has no copy of, or
@@ -200,9 +205,41 @@ func (l *linker) lostHalf(changes []Change) {
 	}
 }
 
-// Optimize puts a file back. f is an optimised compile of its source as it is
-// now: what was edited meanwhile gets new code, the rest its old one.
-func (p *Program) Optimize(source string, f *obj.File) (*Patch, error) {
+// Optimize puts a file back, in all modules that have it. New is an optimised
+// compile of its source as it is now: what was edited meanwhile gets new code,
+// the rest its old one.
+func Optimize(parts []Part) ([]*Patch, error) {
+	was := make([]*former, len(parts))
+	for i, p := range parts {
+		for _, c := range p.Changes {
+			was[i] = p.former(c.Source)
+			was[i].set()
+		}
+	}
+	out, err := Link(parts)
+	for _, f := range was {
+		if f != nil {
+			f.unset()
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	for i, f := range was {
+		if f != nil {
+			f.back(out[i])
+		}
+	}
+	return out, nil
+}
+
+// former is what a file was like before Deoptimize.
+type former struct {
+	set, unset func()
+	jumps      map[*Known]string // functions that are redirected now
+}
+
+func (p *Program) former(source string) *former {
 	was, now := p.plain[source], p.Objects[source]
 	locals, globals := maps.Clone(was.locals), map[string]*Known{}
 	object := *was.object
@@ -213,7 +250,7 @@ func (p *Program) Optimize(source string, f *obj.File) (*Patch, error) {
 			locals[n] = k
 		}
 	}
-	back := map[*Known]string{}
+	jumps := map[*Known]string{}
 	for n, k := range was.globals {
 		is, s := p.Globals[n], now.Defs[n]
 		if is == nil || s != nil && s.Atom != nil && is.FP != now.Fingerprint(s.Atom) {
@@ -221,17 +258,17 @@ func (p *Program) Optimize(source string, f *obj.File) (*Patch, error) {
 		}
 		globals[n] = k
 		if is.jumps {
-			back[k] = n
+			jumps[k] = n
 		}
 	}
 	for n, k := range was.locals {
 		if is := p.Locals[source][n]; is != nil && is.jumps && is.Addr == k.Addr {
-			back[k] = n
+			jumps[k] = n
 		}
 	}
 
-	state := func(o *obj.File, l map[string]*Known, optimised bool, pl *plain) {
-		p.Objects[source], p.Locals[source], p.Optimised[source] = o, l, optimised
+	state := func(o *obj.File, l map[string]*Known, optimised bool, pl *plain, old []retired) {
+		p.Objects[source], p.Locals[source], p.Optimised[source], p.old = o, l, optimised, old
 		if p.plain[source] = pl; pl == nil {
 			delete(p.plain, source)
 		}
@@ -240,20 +277,20 @@ func (p *Program) Optimize(source string, f *obj.File) (*Patch, error) {
 		}
 	}
 	before, old := p.Locals[source], p.old
-	state(&object, locals, true, nil)
-	p.old = slices.DeleteFunc(slices.Clone(old), func(o retired) bool { return o.plain && o.source == source })
-	then := p.old
-	patch, err := p.Link([]Change{{Source: source, New: f}})
-	state(now, before, false, was)
-	p.old = old
-	if err != nil {
-		return nil, err
+	then := slices.DeleteFunc(slices.Clone(old), func(o retired) bool { return o.plain && o.source == source })
+	return &former{
+		set:   func() { state(&object, locals, true, nil, then) },
+		unset: func() { state(now, before, false, was, old) },
+		jumps: jumps,
 	}
+}
+
+func (f *former) back(patch *Patch) {
 	again := map[uint64]bool{}
 	for _, r := range patch.Redirects {
 		again[r.At] = true
 	}
-	for k, n := range back {
+	for k, n := range f.jumps {
 		if again[k.Addr] {
 			continue
 		}
@@ -264,9 +301,5 @@ func (p *Program) Optimize(source string, f *obj.File) (*Patch, error) {
 			patch.Originals = append(patch.Originals, Redirect{At: k.Addr, Size: k.Size, Name: n})
 		}
 	}
-	patch.commit = append([]func(){func() {
-		state(&object, locals, true, nil)
-		p.old = then
-	}}, patch.commit...)
-	return patch, nil
+	patch.commit = append([]func(){f.set}, patch.commit...)
 }

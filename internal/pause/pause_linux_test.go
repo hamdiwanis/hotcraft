@@ -140,7 +140,7 @@ func TestStacks(t *testing.T) {
 	time.Sleep(patience() / 250)
 	fn := c[counters].Load()
 	for i := range 50 {
-		at, err := p.Stacks(0)
+		at, err := p.Stacks(nil)
 		if errors.Is(err, ErrUnavailable) {
 			t.Skip(err)
 		}

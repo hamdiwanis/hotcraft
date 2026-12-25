@@ -411,7 +411,8 @@ the build compiles each file:
 hotcraft reads the compiles, the archives and the links out of that. The files
 of the program are those that its link leads to, so the checks of a `configure`
 script and other programs of the same build are left out. If a file is compiled
-twice, the command whose object file went into the program counts.
+twice, the command whose object file went into the program counts. The shared
+libraries that the build links are read in the same way.
 
 **A build that has nothing to do shows nothing.** The commands are kept in the
 user's cache folder, for the folder in which `hcc` was started, and only the
@@ -467,8 +468,9 @@ real machine, and so do pages of 16 and 64 KiB.
 
 ## What ran?
 
-`hcc ran` counts the calls of the program's own functions for a while. Libraries
-and their headers don't count as the program's own.
+`hcc ran` counts the calls of the program's own functions for a while, and those
+of your shared libraries. Other libraries and their headers don't count. A library
+of yours that is loaded meanwhile is named instead.
 
 - **How it counts:** the first bytes of each function become a jump to a small
   piece of code near the program. That adds 1 to a counter, does what those bytes
@@ -557,6 +559,40 @@ What doesn't work:
 - **Optimised functions of a `-no-pie` program:** a breakpoint set within the first
   5 bytes of one after it was patched can crash the program.
 
+## Shared libraries
+
+A source file can be in the program, in libraries, or in several of them. A
+save reaches every copy, or none. The [test program](../e2e/testdata/libs) is
+linked with one library, loads another with `dlopen`, and has one source file
+in all three.
+
+- **Which copy a call reaches** is the loader's choice: the program's `foo`
+  comes before a library's. hotcraft reads that choice from the library's own
+  tables instead of working it out again.
+- **A library that is loaded later** has the code of its last build. hotcraft
+  knows the saves since then. The thread that called `dlopen` waits until they
+  are in, 5 seconds at most, and nothing waits before the first save.
+- **After `dlclose`** the library's variables and patches are gone, as without
+  hotcraft. A patch is dropped and made again if a library was closed while it
+  was prepared, so no jump is written into memory that something else uses now.
+- **Two modules with a function of the same name:** the loader takes one of them.
+  hotcraft says why it doesn't patch when an edit changes only the other one, or
+  when a function is new or gone and the loader would now take another.
+- **Thread-local variables** of a library loaded later have no fixed place. On
+  x86-64, patched code asks `__tls_get_addr` for all of them, which is a little
+  slower than what the compiler makes for a program. On Linux arm64, a function
+  that uses one isn't patched, only those of libraries that the program starts with.
+- **A source compiled in several ways,** with other options for each library,
+  is matched to its library by comparing the project's object files with it.
+- **The program itself can be somebody else's,** also stripped, if the
+  libraries are yours: an editor plug-in, for example.
+- **After `hcc attach`,** calls of `dlopen` and `dlclose` don't pass through
+  hotcraft. It looks for new libraries ten times a second instead, so one that is
+  loaded later runs its old code for a moment. And your libraries stay in memory:
+  after `dlclose`, the next `dlopen` returns the same library, with its variables
+  and patches. One that hcc edited before, or that was built again since it was
+  loaded, isn't patched.
+
 ## Known limits
 
 - **Recording a build** misses compilers that are linked statically (Linux) and
@@ -589,7 +625,8 @@ What doesn't work:
   program linked with `-pthread -ldl` should do too, but that hasn't been tried.
   Linux arm64 is refused.
 - **Attaching leaves a little behind:** one open file and one copy of the agent
-  stay in the program each time.
+  stay in the program each time, and `dlclose` doesn't unload your libraries any
+  more.
 - **If hotcraft is killed while it attaches,** calls such as `epoll_wait` in other
   threads can return early.
 - **Adding a lambda to a function that has one is refused**, even when it
@@ -599,7 +636,14 @@ What doesn't work:
   Moving the loop's body into a function of its own makes it editable. In an
   optimised build, that code can hold a copy of the function you edit. hotcraft
   then names the loop as what still runs its old code.
-- Only the main program is patched, not its shared libraries.
+- **The code that a library runs while it is loaded,** the constructors of its
+  globals, is that of its last build. Later saves of it go live afterwards.
+- A library that was changed after its build, replaced on disk after it was
+  loaded, or stripped isn't patched. hotcraft says why.
+- Libraries loaded with `dlmopen` aren't seen, nor is anything in system folders.
+- If a file runs without optimisation after `hcc deoptimize` and a library that
+  was built from it is loaded then, that library isn't patched until
+  `hcc optimize`. hotcraft says so.
 - **Optimised builds:** hotcraft can't see copies of a function in a file that
   isn't in `compile_commands.json` and has no debug information. If the program
   switches stacks itself, many saves are refused; a library that does so without

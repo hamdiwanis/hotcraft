@@ -1,6 +1,7 @@
 package session
 
 import (
+	"maps"
 	"math/rand/v2"
 	"slices"
 	"testing"
@@ -10,7 +11,7 @@ import (
 
 func TestSlots(t *testing.T) {
 	const region = 0x555540000000
-	h := &gates{region: region, taken: map[uint64]bool{}}
+	h := &gates{regions: []uint64{region}, taken: map[uint64]bool{}}
 	r := rand.New(rand.NewPCG(1, 2))
 	for i := range 20000 {
 		end, was := uint64(region+r.IntN(1<<30)-1<<29), byte(r.IntN(256))
@@ -39,9 +40,9 @@ func TestSlots(t *testing.T) {
 }
 
 func TestNear(t *testing.T) {
-	h := &gates{region: 0x555540000000}
-	for at, want := range map[uint64]bool{0x555560000000: true, 0x555520000000: true, 0x5555c0000000: false, 0x5554c0000000: false, 0x7ffff7000000: false, 0x401000: false} {
-		if h.near(at) != want {
+	h := &gates{regions: []uint64{0x555540000000, 0x7ffff6000000}}
+	for at, want := range map[uint64]bool{0x555560000000: true, 0x555520000000: true, 0x5555c0000000: false, 0x5554c0000000: false, 0x7ffff7000000: true, 0x7ffe00000000: false, 0x401000: false} {
+		if (h.near(at) != 0) != want {
 			t.Errorf("%#x: %v", at, !want)
 		}
 	}
@@ -50,8 +51,8 @@ func TestNear(t *testing.T) {
 func TestMirrorFar(t *testing.T) {
 	const at = 0x555560000000
 	for _, code := range []uint64{at + 0x55000000, at - 0xc0000000} {
-		s := &Session{prog: &link.Program{Code: code, CodeEnd: code + 1<<25}}
-		if to := s.mirror(at); to[0] != 0 {
+		s := &Session{}
+		if to := s.mirror(&module{prog: &link.Program{Code: code, CodeEnd: code + 1<<25}}, at); to[0] != 0 {
 			t.Errorf("%#x can't jump to %#x", to[0], code)
 		}
 	}
@@ -155,5 +156,15 @@ func TestLook(t *testing.T) {
 		if slot, ok := c.h.look(c.now); ok != c.ok || ok && slot != c.slot {
 			t.Errorf("% x, set %v: slot %d, %v", c.now, c.set, slot, ok)
 		}
+	}
+}
+
+// A library that is loaded where a closed one was has none of its jumps.
+func TestForget(t *testing.T) {
+	a, b := &gate{to: [2]uint64{8, 16}, pop: 1}, &gate{to: [2]uint64{24, 24}, pop: 1}
+	h := &gates{at: map[uint64]*gate{0x1000: a, 0x2000: b}, taken: map[uint64]bool{8: true, 16: true, 24: true}}
+	h.forget(func(at uint64) bool { return at < 0x2000 })
+	if len(h.at) != 1 || h.at[0x2000] != b || !maps.Equal(h.taken, map[uint64]bool{24: true}) {
+		t.Errorf("%+v", h)
 	}
 }

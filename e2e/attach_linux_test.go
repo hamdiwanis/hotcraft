@@ -200,6 +200,89 @@ func TestAttachCarry(t *testing.T) {
 	a.want(a.next(), "hooks", "1", "failed", "0")
 }
 
+// TestAttachLibrary edits the shared libraries of a program that hotcraft didn't
+// start.
+func TestAttachLibrary(t *testing.T) {
+	t.Parallel()
+	a := buildLibs(t)
+	source := filepath.Join(a.dir, "engine.cpp")
+	built, err := os.ReadFile(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, _ := os.Stat(source)
+	cmd := a.alone(a.dir)
+	a.attach(cmd)
+	a.waitLog("watching")
+	first := a.next()
+	if said := a.edit("engine.cpp", "struct Square : Shape {", "struct Square : Shape {\n\tint more = 1;"); !strings.Contains(said, "not patched") || !strings.Contains(said, "the layout of Square changed") {
+		t.Errorf("a new field in the first save: %s", said)
+	}
+	a.edit("engine.cpp", "struct Square : Shape {\n\tint more = 1;", "struct Square : Shape {")
+	a.patched(a.edit("engine.cpp", "side * side", "side * side + 1", "counter * 1", "counter * 1 + 100000"), "Square::area() const", "engine_tick()")
+	now := a.next()
+	a.want(now, "area", "10", "engine", itoa(100500+now.num("tick")), "pid", first["pid"])
+
+	if said := a.edit("plugin.cpp", "counter * 10 + 1", "counter * 10 + 2"); !strings.Contains(said, "not in the running program now: plugin.cpp") {
+		t.Errorf("the plugin isn't loaded: %s", said)
+	}
+	from := len(a.snapshot(&a.log))
+	a.loads(true)
+	a.patched(a.waitLogFrom(from, "loaded just now"), "plugin_tick")
+	if now = a.next(); now.num("plugin")%10 != 2 {
+		t.Errorf("the plugin has its old code: %v", now)
+	}
+	a.want(now, "ptls", itoa(now.num("plugin")/10-830))
+
+	// It stays in memory, with its patches.
+	a.loads(false)
+	a.patched(a.edit("plugin.cpp", "return part.size;", "return part.size + 1;"), "plugin_part")
+	again := a.loads(true)
+	a.want(again, "part", "5")
+	if again.num("plugin")%10 != 2 || again.num("plugin") <= now.num("plugin") {
+		t.Errorf("the plugin is another one: %v, before %v", again, now)
+	}
+	a.detach()
+
+	a.save(source, string(built))
+	if err := os.Chtimes(source, st.ModTime(), st.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	a.attach(cmd)
+	const why = "the code of libengine.so isn't what its file has: hcc has edited it before"
+	a.waitLog(why)
+	if said := a.edit("engine.cpp", "side * side", "side * side + 2"); !strings.Contains(said, "not patched") || !strings.Contains(said, why) {
+		t.Errorf("a library that was edited before: %s", said)
+	}
+	a.patched(a.edit("main.cpp", "int extra() { return 0; }", "int extra() { return 1; }"), "extra()")
+	a.want(a.next(), "extra", "1", "area", "10", "pid", first["pid"])
+}
+
+// TestAttachLibraryHooks has hooks in the libraries of a program that hotcraft
+// didn't start, and loads one of them late.
+func TestAttachLibraryHooks(t *testing.T) {
+	t.Parallel()
+	a := buildHeroes(t)
+	a.remove("load")
+	a.attach(a.alone(a.dir))
+	a.waitLog("watching")
+	hero := func(in, hooks string) {
+		t.Helper()
+		st := a.next()
+		if want := fmt.Sprintf("3,%s,%s,16,5", st["tick"], hooks); st[in] != want {
+			t.Errorf("the hero of %s is %s, want %s", in, st[in], want)
+		}
+		a.want(st, "torn", "0")
+	}
+	a.patched(a.edit("shared.h", "pace() { return 1;", "pace() { return 2;"), "pace()")
+	hero("engine", "1")
+	from := len(a.snapshot(&a.log))
+	a.touch("load")
+	a.patched(a.waitLogFrom(from, "loaded just now"), "pace()")
+	hero("engine", "2")
+	hero("app", "2")
+}
+
 // TestAttachRan asks what runs in a program that hotcraft didn't start, and
 // ends hotcraft meanwhile.
 func TestAttachRan(t *testing.T) {

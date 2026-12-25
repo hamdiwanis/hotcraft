@@ -67,6 +67,8 @@ func (f *File) readELF(b []byte, optimised bool) error {
 		bind := elf.ST_BIND(s.Info) // STB_LOOS is gcc's STB_GNU_UNIQUE: a static in an inline function
 		n := &Sym{Name: s.Name, Off: s.Value, Global: bind != elf.STB_LOCAL, Weak: bind == elf.STB_WEAK || bind == elf.STB_LOOS}
 		n.Picks = elf.ST_TYPE(s.Info) == elf.STT_GNU_IFUNC && s.Section != elf.SHN_UNDEF
+		vis := elf.ST_VISIBILITY(s.Other)
+		n.Hidden = vis == elf.STV_HIDDEN || vis == elf.STV_INTERNAL
 		refs[i+1] = n
 		if s.Section == elf.SHN_COMMON {
 			// A C tentative definition: Value is its alignment.
@@ -167,8 +169,14 @@ func (f *File) readELF(b []byte, optimised bool) error {
 				r.Kind = Abs32
 			case elf.R_X86_64_32S:
 				r.Kind = Abs32S
-			case elf.R_X86_64_TPOFF32, elf.R_X86_64_DTPOFF32:
+			case elf.R_X86_64_TPOFF32:
 				r.Kind = TPOff32
+			case elf.R_X86_64_TLSGD:
+				r.Kind = TLSPair32
+			case elf.R_X86_64_TLSLD:
+				r.Kind = TLSModule32
+			case elf.R_X86_64_DTPOFF32:
+				r.Kind = TLSOff32
 			default:
 				if !optimised {
 					return fmt.Errorf("unsupported relocation %v in %s", t, e.Sections[s.Info].Name)
@@ -192,7 +200,6 @@ func (f *File) readELF(b []byte, optimised bool) error {
 	for _, a := range f.Atoms {
 		slices.SortStableFunc(a.Relocs, func(a, b Reloc) int { return cmp.Compare(a.Off, b.Off) })
 		if a.Kind == Text {
-			a.localTLS()
 			a.tails()
 		}
 	}

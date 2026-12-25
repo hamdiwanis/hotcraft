@@ -1,7 +1,6 @@
 package session
 
 import (
-	"cmp"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -19,6 +18,7 @@ type member struct {
 	locals  map[string]image.Sym // nil if none were found
 	objects []string             // what the build makes from it, for any program
 	unsure  string               // why it can't be patched, or ""
+	of      *unit
 }
 
 // members returns the entries that a program was built from, and the sources
@@ -64,7 +64,7 @@ func members(entries []compdb.Entry, im *image.Image) (in []*member, others []st
 func choose(group []*member, im *image.Image) []*member {
 	objects := map[string][]string{}
 	for _, m := range group {
-		if o := cmp.Or(m.Product, m.Object()); o != "" {
+		if o := m.Made(); o != "" {
 			objects[m.Source] = append(objects[m.Source], o)
 		}
 	}
@@ -75,20 +75,26 @@ func choose(group []*member, im *image.Image) []*member {
 	best, most, tie := group[0], -1, false
 	target := "/" + filepath.Base(im.Path) + ".dir/" // CMake's folder for the program's own objects
 	for _, m := range group {
-		n, ok := im.Fits(m.Object(), m.unit)
+		n, ok := im.Fits(m.Made(), m.unit)
 		switch {
 		case !ok || n < most:
 		case n > most:
 			best, most, tie = m, n, false
 		default:
-			tie = tie || !best.Alike(m.Entry) && !sameCode(best.Object(), m.Object())
-			if strings.Contains(m.Object(), target) {
+			tie = tie || !best.Alike(m.Entry) && !sameCode(best.Made(), m.Made())
+			if strings.Contains(m.Made(), target) {
 				best = m
 			}
 		}
 	}
 	if most < 0 {
 		tie = slices.ContainsFunc(group, func(m *member) bool { return !best.Alike(m.Entry) })
+	}
+	if tie {
+		made := slices.DeleteFunc(slices.Clone(group), func(m *member) bool { return !im.MadeFrom(m.Made(), m.unit) })
+		if len(made) > 0 && !slices.ContainsFunc(made, func(m *member) bool { return !made[0].Alike(m.Entry) && !sameCode(made[0].Made(), m.Made()) }) {
+			best, tie = made[0], false
+		}
 	}
 	if !tie {
 		best.objects = objects[best.Source]

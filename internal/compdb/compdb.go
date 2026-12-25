@@ -3,6 +3,7 @@
 package compdb
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -83,6 +84,9 @@ func (e *Entry) Object() string {
 	return ""
 }
 
+// Made is the object file, or the library or program if one command makes that.
+func (e *Entry) Made() string { return cmp.Or(e.Product, e.Object()) }
+
 var level = regexp.MustCompile(`^-O(\d*|[sgz]|fast)$`) // not -ObjC
 
 // Optimised returns the option that has the compiler optimise the source, or
@@ -146,8 +150,13 @@ func (e *Entry) flags() []string {
 	args = append(args, "-fno-inline", "-fno-jump-tables")
 	if runtime.GOOS == "linux" {
 		// Everything outside the file is reached through a pointer, so it
-		// may be anywhere; the program's thread-locals through their offset.
-		args = append(args, "-fPIC", "-ftls-model=initial-exec")
+		// may be anywhere. Only this model of thread-locals also works in a
+		// library that is loaded later.
+		model := "global-dynamic"
+		if runtime.GOARCH != "amd64" {
+			model = "initial-exec"
+		}
+		args = append(args, "-fPIC", "-ftls-model="+model)
 		if runtime.GOARCH == "arm64" {
 			// Atomic operations in place: a program has only those of the
 			// compiler's functions for them that it uses itself.

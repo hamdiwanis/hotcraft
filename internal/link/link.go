@@ -23,9 +23,11 @@ type Known struct {
 	Addr uint64 // in the process; for an ELF thread-local, its thread pointer offset
 	Size uint64 // 0 if unknown
 	FP   string // fingerprint of what is live; "" if no object describes it
-	TLS  bool   // an ELF thread-local
+	TLS  bool
 
-	Picks bool // an ifunc: the code there picks the function to use
+	Picks bool   // an ifunc: the code there picks the function to use
+	Bind  string // the name that references find it by, if the loader may have taken another module's
+	Added bool   // by a patch
 
 	Shared []string // functions with the same address
 
@@ -33,7 +35,8 @@ type Known struct {
 	spans []Span // where its latest code is then
 }
 
-// Program is what is known about the running program.
+// Program is what is known about the running program, or about a library that
+// it has loaded.
 type Program struct {
 	Globals map[string]*Known
 	Locals  map[string]map[string]*Known // by source file
@@ -54,12 +57,15 @@ type Program struct {
 	ExecStack bool // the program may run code on its stack
 
 	left   map[uint64][][2]uint64     // by destructor: abandoned objects, which it must not touch
+	anew   map[string]bool            // shared symbols that moved: the loader still finds the old ones
 	absent map[string]map[string]bool // by source file: what it had when the program was built, but isn't found
 
 	Page            uint64
 	Code, CodeEnd   uint64 // free part of the code pool
 	DataAt, DataEnd uint64 // free part of the data pool
 	JumpSize        uint64 // of the jump written over an old function
+
+	Module // what matters only if there are several
 }
 
 type written struct {
@@ -70,7 +76,7 @@ type written struct {
 // Unsure is a source file whose code can't be matched with the program's.
 type Unsure struct {
 	Why  string
-	File *obj.File
+	File *obj.File // what it was at the build, or nil: then every save is refused
 }
 
 type Change struct {
@@ -82,6 +88,10 @@ type Change struct {
 	// and vtables, which are objects of it or belong to it, start anew.
 	Carry bool
 	Fresh []*obj.Atom
+
+	// Relies says for Deoptimize which old functions were fitted to registers
+	// or to a stack that the ones they call leave alone. They must not be running.
+	Relies func(name string) bool
 }
 
 // Restart is the error for a save that can't be patched in.
@@ -157,7 +167,17 @@ type linker struct {
 	lost    []string               // variables that the program should have
 	moved   map[*Known]string      // what starts anew, by its old copy
 	leave   map[uint64][][2]uint64 // new entries for Program.left
+	carry   bool                   // the program carries objects over
 	externs map[string]uint64
+
+	changes []Change
+
+	index int                  // the loader looks into the first module first
+	peers []*linker            // for the other modules
+	seen  int                  // how many of order had their references looked at
+	pairs map[[2]uint64]uint64 // module and offset of a thread-local to the address of its slot
+	bound map[*Known]uint64    // where references to Known.Bind go
+	funcs []swap
 }
 
 func (p *Program) table(source string, global bool) map[string]*Known {
@@ -273,27 +293,26 @@ func (p *Program) Clone() *Program {
 	return &q
 }
 
-// Link prepares one save. It returns a nil patch if nothing changed.
-func (p *Program) Link(changes []Change) (*Patch, error) {
-	l := p.linker()
-	changes = slices.DeleteFunc(slices.Clone(changes), func(c Change) bool {
-		u := p.Unsure[c.Source]
+func (l *linker) refuseUnsure() {
+	l.changes = slices.DeleteFunc(slices.Clone(l.changes), func(c Change) bool {
+		u := l.Unsure[c.Source]
 		if u == nil {
 			return false
 		}
-		if pairs, why := obj.Same(u.File, c.New); why != "" || len(pairs) > 0 {
-			l.reason("%s", u.Why)
+		if u.File != nil {
+			if pairs, why := obj.Same(u.File, c.New); why == "" && len(pairs) == 0 {
+				return true
+			}
 		}
+		l.reason("%s", u.Why)
 		return true
 	})
-	for _, c := range changes {
-		l.objects[c.Source] = c.New
-	}
-	l.lostHalf(changes)
-	var funcs []swap
+}
+
+func (l *linker) compare() {
+	p := l.Program
 	seen := map[*Known]bool{}
-	carry := l.move(changes)
-	for _, c := range changes {
+	for _, c := range l.changes {
 		if old := p.Objects[c.Source]; old != nil {
 			if l.Optimised[c.Source] {
 				l.renumbered(old, c.New)
@@ -320,7 +339,7 @@ func (p *Program) Link(changes []Change) (*Patch, error) {
 			if k == nil && a.Kind == obj.Text && p.Partial[c.Source] && p.absent[c.Source][a.Name()] && l.oldFP(c.Source, a.Name()) != fp {
 				l.reason("the program has no copy of %s that can be replaced", a.Name())
 			}
-			if carry && k != nil && a.Kind != obj.Text && l.moved[k] == "" {
+			if l.carry && k != nil && a.Kind != obj.Text && l.moved[k] == "" {
 				l.checkSize(c.Source, a)
 			}
 			if k != nil && l.moved[k] == "" {
@@ -336,13 +355,13 @@ func (p *Program) Link(changes []Change) (*Patch, error) {
 				}
 				l.checkOnce(c.Source, c.New, a)
 				seen[k] = true
-				funcs = append(funcs, swap{k, l.load(c.New, c.Source, a), c.Source})
+				l.funcs = append(l.funcs, swap{k, l.load(c.New, c.Source, a), c.Source})
 				l.patch.commit = append(l.patch.commit, func() { k.FP = fp })
 			case obj.IsVTable(a.Name()):
 				l.reason("the virtual functions of a class changed: %s", a.Name())
 			case obj.IsTypeInfo(a.Name()):
 				l.reason("the base classes of a class changed: %s", a.Name())
-			case carry && a.Kind == obj.Data:
+			case l.carry && a.Kind == obj.Data:
 				l.reason("the initial value of %s changed, perhaps because of the new layout", a.Name())
 			case a.Kind == obj.Data && l.labelsMoved(c.Source, a, c.New):
 				l.patch.commit = append(l.patch.commit, func() { k.FP = fp })
@@ -362,42 +381,25 @@ func (p *Program) Link(changes []Change) (*Patch, error) {
 			continue
 		}
 		seen[k] = true
-		funcs = append(funcs, swap{k, l.load(u.file, u.source, u.atom), u.source})
+		l.funcs = append(l.funcs, swap{k, l.load(u.file, u.source, u.atom), u.source})
 		fp := u.file.Fingerprint(u.atom)
 		l.patch.commit = append(l.patch.commit, func() { k.FP = fp })
 	}
-	for _, c := range changes {
+	for _, c := range l.changes {
 		for _, n := range c.Keep {
 			if d := c.New.Defs[n]; p.table(c.Source, d.Global)[n] == nil {
 				l.load(c.New, c.Source, d.Atom)
 			}
 		}
 	}
-	if len(l.order) == 0 && len(l.reasons) == 0 {
-		l.record(changes)
-		return l.patch, nil
+	if len(l.order)+len(l.reasons) > 0 {
+		l.check(l.changes, l.funcs)
 	}
-
-	l.check(changes, funcs)
-	return l.finish(changes, funcs)
 }
 
-func (p *Program) linker() *linker {
-	l := &linker{Program: p, objects: map[string]*obj.File{}, patch: &Patch{},
-		placed: map[*obj.Atom]*place{}, slots: map[uint64]uint64{}, stubs: map[uint64]uint64{}, externs: map[string]uint64{},
-		moved: map[*Known]string{}, leave: map[uint64][][2]uint64{}}
-	for s, f := range p.Objects {
-		l.objects[s] = f
-	}
-	return l
-}
-
-// finish makes a patch that replaces functions, unless there is a reason not to.
-func (l *linker) finish(changes []Change, funcs []swap) (*Patch, error) {
-	p := l.Program
-	// Load what the changed functions need and the program doesn't have.
-	for i := 0; i < len(l.order); i++ {
-		pl := l.order[i]
+func (l *linker) follow() {
+	for ; l.seen < len(l.order); l.seen++ {
+		pl := l.order[l.seen]
 		for _, r := range pl.atom.Relocs {
 			l.visit(pl, r, false)
 		}
@@ -410,6 +412,9 @@ func (l *linker) finish(changes []Change, funcs []swap) (*Patch, error) {
 			}
 		}
 	}
+}
+
+func (l *linker) refuseLost() {
 	if n := len(l.lost); n == 1 {
 		l.reason("the variable %s can't be found in the program, and its value would be lost", l.lost[0])
 	} else if n > 1 {
@@ -420,10 +425,15 @@ func (l *linker) finish(changes []Change, funcs []swap) (*Patch, error) {
 		}
 		l.reason("%d variables can't be found in the program, and their values would be lost: %s%s", n, strings.Join(l.lost, ", "), more)
 	}
-	if len(l.reasons) > 0 {
-		return nil, &Restart{l.reasons, l.also}
-	}
+}
 
+func (l *linker) layout() error {
+	p := l.Program
+	if p.CodeEnd == 0 {
+		if err := p.NewPool(p); err != nil {
+			return err
+		}
+	}
 	l.patch.CodeAddr = align(p.Code, p.Page)
 	l.patch.DataAddr = align(p.DataAt, 64)
 	for _, pl := range l.order {
@@ -440,18 +450,23 @@ func (l *linker) finish(changes []Change, funcs []swap) (*Patch, error) {
 		copy(b, a.Data)
 		*buf = append(*buf, b...)
 	}
+	return nil
+}
+
+func (l *linker) relocate() error {
+	p := l.Program
 	for _, pl := range l.order {
 		for _, r := range pl.atom.Relocs {
 			if err := l.apply(pl, r, pl.addr, false); err != nil {
-				return nil, fmt.Errorf("%s+%#x: %w", pl.atom.Name(), r.Off, err)
+				return fmt.Errorf("%s+%#x: %w", pl.atom.Name(), r.Off, err)
 			}
 		}
 	}
 	if err := l.unwind(); err != nil {
-		return nil, err
+		return err
 	}
 	done := map[uint64]bool{}
-	for _, c := range funcs {
+	for _, c := range l.funcs {
 		name := c.pl.atom.Name()
 		if !done[c.k.Addr] {
 			done[c.k.Addr] = true
@@ -467,8 +482,17 @@ func (l *linker) finish(changes []Change, funcs []swap) (*Patch, error) {
 	}
 	l.patch.Code = padCode(l.patch.Code, 16)
 	if l.patch.CodeAddr+uint64(len(l.patch.Code)) > p.CodeEnd || l.patch.DataAddr+uint64(len(l.patch.Data)) > p.DataEnd {
-		return nil, &Restart{Reasons: []string{"the memory for patched code is full"}}
+		return &Restart{Reasons: []string{"the memory for patched code is full"}}
 	}
+	return nil
+}
+
+func (l *linker) finish() {
+	defer l.record()
+	if len(l.order) == 0 {
+		return
+	}
+	p := l.Program
 	l.patch.Loaded = l.loaded()
 	for _, pl := range l.order {
 		l.publish(pl)
@@ -476,8 +500,6 @@ func (l *linker) finish(changes []Change, funcs []swap) (*Patch, error) {
 	l.patch.commit = append(l.patch.commit, func() { p.written = append(p.written, written{l.patch.CodeAddr, l.patch.Code}) })
 	end, dend := l.patch.CodeAddr+uint64(len(l.patch.Code)), l.patch.DataAddr+uint64(len(l.patch.Data))
 	l.patch.spend = func() { p.Code, p.DataAt = end, dend }
-	l.record(changes)
-	return l.patch, nil
 }
 
 // checkLambdas refuses changes that renumber lambdas. The program may hold
@@ -521,9 +543,9 @@ func (l *linker) checkLambdas(old, new *obj.File) {
 	}
 }
 
-func (l *linker) record(changes []Change) {
+func (l *linker) record() {
 	l.patch.commit = append(l.patch.commit, func() {
-		for _, c := range changes {
+		for _, c := range l.changes {
 			l.Objects[c.Source] = c.New
 		}
 	})
@@ -545,7 +567,13 @@ func (l *linker) publish(pl *place) {
 	}
 	l.patch.commit = append(l.patch.commit, func() {
 		for _, n := range a.Names {
-			l.table(pl.source, n.Global)[n.Name] = &Known{Addr: pl.addr, Size: a.Size, FP: fp}
+			if n.Global && l.moved[l.Globals[n.Name]] != "" {
+				if l.anew == nil {
+					l.anew = map[string]bool{}
+				}
+				l.anew[n.Name] = true
+			}
+			l.table(pl.source, n.Global)[n.Name] = &Known{Addr: pl.addr, Size: a.Size, FP: fp, Added: !n.Hidden}
 		}
 		for _, n := range pl.file.Parts(a) {
 			if n.Off > 0 {
@@ -630,7 +658,12 @@ func (l *linker) visit(pl *place, r obj.Reloc, unwind bool) {
 		if s == nil {
 			continue
 		}
-		_, err := l.resolve(pl, s, r, unwind)
+		var err error
+		if pair(r.Kind) {
+			_, _, err = l.thread(pl, s)
+		} else {
+			_, err = l.target(pl, s, r, unwind)
+		}
 		var lost lostError
 		if errors.As(err, &lost) {
 			if !slices.Contains(l.lost, string(lost)) {
@@ -651,7 +684,7 @@ func (l *linker) resolve(pl *place, s *obj.Sym, r obj.Reloc, unwind bool) (uint6
 		return l.extern(s)
 	}
 	if s.Picks {
-		return 0, fmt.Errorf("%s is one of several functions, picked at startup (ifunc or target_clones)", s.Name)
+		return 0, picked(s.Name)
 	}
 	k := l.find(pl.source, t)
 	switch {
@@ -666,21 +699,28 @@ func (l *linker) resolve(pl *place, s *obj.Sym, r obj.Reloc, unwind bool) (uint6
 		// very copy. The function itself means whichever copy is current:
 		// its first address, which jumps there.
 		if k != nil && !unwind && (off == 0 || t != pl.atom && l.placed[t] == nil) {
-			return k.Addr + s.Off, nil
+			return l.at(k, s.Off)
 		}
 	case t.Kind == obj.TLS:
 		if k == nil {
 			return 0, fmt.Errorf("new thread-local variable: %s", t.Name())
 		}
-		return k.Addr + s.Off, nil
+		return l.at(k, s.Off)
 	case t.Kind == obj.ROData:
 		if n := t.Name(); k != nil && (obj.IsVTable(n) || obj.IsTypeInfo(n) || k.FP == pl.file.Fingerprint(t)) {
-			return k.Addr + s.Off, nil
+			return l.at(k, s.Off)
 		}
 	case k != nil:
-		return k.Addr + s.Off, nil
-	case l.absent[pl.source][t.Name()]:
-		return 0, lostError(t.Name())
+		return l.at(k, s.Off)
+	default:
+		if len(t.Names) > 0 && l.moved[l.Program.find(pl.source, t)] == "" {
+			if v, ok, err := l.common(t.Names[0]); ok || err != nil {
+				return v + s.Off, err
+			}
+		}
+		if l.absent[pl.source][t.Name()] {
+			return 0, lostError(t.Name())
+		}
 	}
 	return l.load(pl.file, pl.source, t).addr + s.Off, nil
 }
@@ -691,15 +731,19 @@ type lostError string
 
 func (e lostError) Error() string { return "no variable " + string(e) + " in the program" }
 
+func picked(name string) error {
+	return fmt.Errorf("%s is one of several functions, picked at startup (ifunc or target_clones)", name)
+}
+
 func (l *linker) extern(s *obj.Sym) (uint64, error) {
 	if err := l.wrapped(s.Name); err != nil {
 		return 0, err
 	}
 	if k := l.Globals[s.Name]; k != nil && l.moved[k] == "" {
 		if k.Picks {
-			return 0, fmt.Errorf("%s is one of several functions, picked at startup (ifunc or target_clones)", s.Name)
+			return 0, picked(s.Name)
 		}
-		return k.Addr, nil
+		return l.at(k, 0)
 	}
 	if strings.TrimLeft(s.Name, "_") == "dso_handle" {
 		return l.dsoHandle()
@@ -708,24 +752,38 @@ func (l *linker) extern(s *obj.Sym) (uint64, error) {
 	// the linker had dropped it.
 	for src, f := range l.objects {
 		if d := f.Defs[s.Name]; d != nil && d.Global && d.Atom != nil {
+			if d.Picks {
+				return 0, picked(s.Name)
+			}
 			if (d.Atom.Kind == obj.Data || d.Atom.Kind == obj.BSS) && l.absent[src][d.Atom.Name()] {
 				return 0, lostError(d.Atom.Name())
 			}
 			return l.load(f, src, d.Atom).addr + d.Off, nil
 		}
 	}
-	if v, ok := l.externs[s.Name]; ok {
-		return v, nil
+	v, err := l.lookup(s.Name)
+	if v != 0 || err != nil {
+		return v, err
 	}
-	v, err := l.Lookup(s.Name)
-	if err != nil {
-		return 0, err
+	if v, ok, err := l.beyond(s.Name, false); ok || err != nil {
+		return v, err
 	}
-	if v == 0 && !s.Weak {
+	if !s.Weak {
 		return 0, fmt.Errorf("the program has no %s, nor do its libraries", s.Name)
 	}
-	l.externs[s.Name] = v
-	return v, nil
+	return 0, nil
+}
+
+func (l *linker) lookup(name string) (uint64, error) {
+	v, ok := l.externs[name]
+	if ok {
+		return v, nil
+	}
+	v, err := l.Lookup(name)
+	if err == nil {
+		l.externs[name] = v
+	}
+	return v, err
 }
 
 // dsoHandle returns the address that says which program or library an object
@@ -735,15 +793,21 @@ func (l *linker) dsoHandle() (uint64, error) {
 	if k := l.Globals["__mh_execute_header"]; k != nil {
 		return k.Addr, nil
 	}
+	if l.Header != 0 {
+		return l.Header, nil
+	}
 	return 0, errors.New("the program has no __dso_handle")
 }
 
 func (l *linker) apply(pl *place, r obj.Reloc, base uint64, unwind bool) error {
-	s, err := l.resolve(pl, r.Sym, r, unwind)
+	at := base + r.Off
+	if pair(r.Kind) {
+		return l.applyPair(pl, r, at)
+	}
+	s, err := l.target(pl, r.Sym, r, unwind)
 	if err != nil {
 		return err
 	}
-	at := base + r.Off
 	v := s + uint64(r.Add)
 	switch r.Kind {
 	case obj.Diff32, obj.Diff64:

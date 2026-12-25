@@ -9,8 +9,8 @@ import (
 
 // move notes what starts anew because the program carries its objects over to
 // a new layout. It reports whether that is so.
-func (l *linker) move(changes []Change) (carry bool) {
-	for _, c := range changes {
+func (l *linker) move() (carry bool) {
+	for _, c := range l.changes {
 		carry = carry || c.Carry
 		for _, a := range c.Fresh {
 			k := l.Program.find(c.Source, a)
@@ -19,6 +19,9 @@ func (l *linker) move(changes []Change) (carry bool) {
 			}
 			if old := l.Objects[c.Source]; old != nil && a.Kind != obj.ROData {
 				l.abandon(c.Source, old, a.Name(), k)
+			}
+			if !l.own(k) && !obj.IsVTable(a.Name()) {
+				l.reason("%s can't be moved: another part of the program has it", a.Name())
 			}
 			l.moved[k] = a.Name()
 			l.load(c.New, c.Source, a)
@@ -86,11 +89,19 @@ func (l *linker) spare(source, name string, args []*obj.Sym, object [2]uint64) {
 		} else if strings.TrimLeft(s.Name, "_") == "dso_handle" {
 			continue
 		}
+		in := l
+		if k != nil && !l.own(k) {
+			if !l.Lasting { // later, another object may be at the same address
+				l.reason("%s would be destroyed by code of another library", name)
+				return
+			}
+			in, k = l.theirs(k, s.Name)
+		}
 		if k == nil {
 			l.reason("the program has no copy of the destructor of %s that can be replaced", name)
 			return
 		}
-		l.leave[k.Addr] = append(l.leave[k.Addr], object)
+		in.leave[k.Addr] = append(in.leave[k.Addr], object)
 	}
 }
 
@@ -103,7 +114,7 @@ type user struct {
 // users returns the functions that need a new version although their code may
 // be the same: they use something that moves, or destroy what stays behind.
 func (l *linker) users() (out []user) {
-	if len(l.moved) == 0 {
+	if len(l.moved)+len(l.leave) == 0 {
 		return nil
 	}
 	known := func(source string, s *obj.Sym) *Known {

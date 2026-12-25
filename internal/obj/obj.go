@@ -50,6 +50,7 @@ type Sym struct {
 	Global bool
 	Weak   bool
 	Picks  bool // an ifunc: a function that picks the one to use, at startup
+	Hidden bool // from other modules
 }
 
 type RelocKind uint8
@@ -75,6 +76,9 @@ const (
 	Abs32S                 // S + A, sign-extended
 	TPOff32                // S's offset from the thread pointer + A
 	Unknown                // can't be linked; Add is the file's own number for it
+	TLSPair32              // PC-relative address of S's module and its offset there
+	TLSModule32            // PC-relative address of the file's module and 0
+	TLSOff32               // S's offset in its module
 )
 
 type Reloc struct {

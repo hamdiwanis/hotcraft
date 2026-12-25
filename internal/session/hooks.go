@@ -1,6 +1,7 @@
 package session
 
 import (
+	"cmp"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -40,7 +41,6 @@ type HookEnded struct{ Hook string }
 func (e *HookEnded) Error() string { return "the program ended in the hook " + e.Hook }
 
 type hooks struct {
-	armed   uint64 // where the program's hotcraft_at_frame was set
 	holding bool   // or trying to
 	stuck   string // the hook that hasn't returned
 	moment  agent.Moment
@@ -74,18 +74,23 @@ func hooksIn(f *obj.File, kind string) (out []string) {
 	return out
 }
 
-// live returns the hooks that the program has now, by name.
-func (s *Session) live() (map[string]uint64, error) {
-	out := map[string]uint64{}
-	for _, u := range s.units {
-		if f := s.prog.Objects[u.Source]; u.used {
-			for _, n := range append(hooksIn(f, before), hooksIn(f, after)...) {
-				k := s.prog.Globals[n]
-				if k == nil {
-					return nil, &link.Restart{Reasons: []string{"the linker left the hook " + hookName(n) + " out of the program"}}
-				}
-				out[n] = k.Addr
+// hook is one of the program or of a library, which can have the same names.
+type hook struct {
+	name string
+	in   *module
+}
+
+// live returns where the hooks are that the program has now.
+func (s *Session) live() (map[hook]uint64, error) {
+	out := map[hook]uint64{}
+	for _, p := range s.parts() {
+		f := p.in.prog.Objects[p.unit.Source]
+		for _, n := range append(hooksIn(f, before), hooksIn(f, after)...) {
+			k := p.in.prog.Globals[n]
+			if k == nil {
+				return nil, &link.Restart{Reasons: []string{"the linker left the hook " + hookName(n) + " out of " + p.in.name()}}
 			}
+			out[hook{n, p.in}] = k.Addr
 		}
 	}
 	return out, nil
@@ -97,37 +102,43 @@ func hookName(symbol string) string {
 }
 
 // changedHooks says what a save did to the hooks, except for their code.
-func changedHooks(was, is map[string]uint64) (out []string) {
-	for n := range is {
-		if was[n] == 0 {
-			out = append(out, "added the hook "+hookName(n))
+func changedHooks(was, is map[hook]uint64) (out []string) {
+	for h := range is {
+		if was[h] == 0 {
+			out = append(out, "added the hook "+hookName(h.name))
 		}
 	}
-	for n := range was {
-		if is[n] == 0 {
-			out = append(out, "removed the hook "+hookName(n))
+	for h := range was {
+		if is[h] == 0 {
+			out = append(out, "removed the hook "+hookName(h.name))
 		}
 	}
 	slices.Sort(out)
 	return out
 }
 
-// arm connects the program's hotcraft_frame() to the agent.
+// arm connects hotcraft_frame() to the agent. The program and each library have
+// their own one.
 func (s *Session) arm() error {
-	k := s.prog.Globals[symbol(atFrame)]
-	if k == nil || k.Addr == s.hooks.armed {
-		return nil
+	for _, m := range s.modules() {
+		k := m.prog.Globals[symbol(atFrame)]
+		if k == nil || k.Addr == m.armed {
+			continue
+		}
+		if err := s.Conn.WriteIn(k.Addr, binary.LittleEndian.AppendUint64(nil, s.Conn.AtFrame)); err != nil {
+			return err
+		}
+		m.armed = k.Addr
 	}
-	s.hooks.armed = k.Addr
-	return s.Conn.Write(k.Addr, binary.LittleEndian.AppendUint64(nil, s.Conn.AtFrame), false)
+	return nil
 }
 
 // framed reports whether some code of the program calls hotcraft_frame().
 func (s *Session) framed() bool {
 	name := symbol(frame)
-	return slices.ContainsFunc(s.units, func(u *unit) bool {
-		f := s.prog.Objects[u.Source]
-		return u.used && f.Defs[name] != nil && slices.ContainsFunc(f.Atoms, func(a *obj.Atom) bool {
+	return slices.ContainsFunc(s.parts(), func(p *part) bool {
+		f := p.in.prog.Objects[p.unit.Source]
+		return f.Defs[name] != nil && slices.ContainsFunc(f.Atoms, func(a *obj.Atom) bool {
 			return a.Kind == obj.Text && slices.ContainsFunc(a.Relocs, func(r obj.Reloc) bool {
 				return r.Sym.Name == name || r.Sym.Atom != nil && r.Sym.Atom != a && r.Sym.Atom.Name() == name
 			})
@@ -139,7 +150,7 @@ func (s *Session) framed() bool {
 // calls hotcraft_frame(), a thread is held there until release.
 func (s *Session) wait() error {
 	s.hooks.moment = agent.Moment{}
-	if s.hooks.armed == 0 {
+	if !slices.ContainsFunc(s.modules(), func(m *module) bool { return m.armed != 0 }) {
 		return nil
 	}
 	m, err := s.Conn.Hold(false, 0)
@@ -174,28 +185,43 @@ func (s *Session) release() {
 }
 
 // runHooks runs the hooks of one kind, in the order of their names.
-func (s *Session) runHooks(kind string, live map[string]uint64, a about, failed bool) error {
-	var names []string
-	for n := range live {
-		if strings.HasPrefix(n, symbol(kind)) {
-			names = append(names, n)
+// If the program closed a library, the error is agent.ErrClosed, and only the
+// hooks of that library didn't run.
+func (s *Session) runHooks(kind string, live map[hook]uint64, a about, failed bool) error {
+	var run []hook
+	for h := range live {
+		if strings.HasPrefix(h.name, symbol(kind)) {
+			run = append(run, h)
 		}
 	}
-	if len(names) == 0 {
+	if len(run) == 0 {
 		return nil
 	}
-	slices.Sort(names)
-	arg := s.prog.DataEnd
+	slices.SortFunc(run, func(a, b hook) int { return cmp.Or(cmp.Compare(a.name, b.name), cmp.Compare(a.in.path, b.in.path)) })
+	arg := s.exe.prog.DataEnd
 	if err := s.Conn.Write(arg, patchInfo(arg, a, failed), false); err != nil {
 		return err
 	}
-	for _, n := range names {
-		done, err := s.Conn.Call(live[n], arg, hookTime)
+	var gone error
+	for _, h := range run {
+		done, err, in := true, error(nil), uint64(0)
+		if h.in != s.exe {
+			in = h.in.at.From
+		}
+		for slices.Contains(s.modules(), h.in) {
+			if done, err = s.Conn.Call(live[h], arg, hookTime, in); !errors.Is(err, agent.ErrClosed) {
+				break
+			}
+			gone, done = err, true
+			if err = s.look(); err != nil {
+				return err
+			}
+		}
 		if err != nil {
-			return &HookEnded{hookName(n)}
+			return &HookEnded{hookName(h.name)}
 		}
 		if !done {
-			s.hooks.stuck = hookName(n)
+			s.hooks.stuck = hookName(h.name)
 			nothing := ""
 			if kind == before {
 				nothing = ", so nothing was patched"
@@ -203,7 +229,7 @@ func (s *Session) runHooks(kind string, live map[string]uint64, a about, failed 
 			return fmt.Errorf("the hook %s hasn't returned after %v%s", s.hooks.stuck, hookTime, nothing)
 		}
 	}
-	return nil
+	return gone
 }
 
 // patchInfo is a struct hotcraft_patch at the address at, with what it points to.

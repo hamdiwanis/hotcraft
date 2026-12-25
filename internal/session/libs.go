@@ -1,0 +1,1078 @@
+package session
+
+import (
+	"cmp"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/hamdiwanis/hotcraft/internal/agent"
+	"github.com/hamdiwanis/hotcraft/internal/compdb"
+	"github.com/hamdiwanis/hotcraft/internal/image"
+	"github.com/hamdiwanis/hotcraft/internal/layout"
+	"github.com/hamdiwanis/hotcraft/internal/link"
+	"github.com/hamdiwanis/hotcraft/internal/obj"
+	"github.com/hamdiwanis/hotcraft/internal/pause"
+	"github.com/hamdiwanis/hotcraft/internal/record"
+)
+
+type module struct {
+	path  string
+	built time.Time
+	im    *image.Image
+	prog  *link.Program
+	parts map[string]*part // by source file
+	at    agent.Image
+	fresh bool            // loaded just now, with the code of its build
+	uses  map[string]bool // nil until refersTo needs it
+	armed uint64          // where its hotcraft_at_frame was set
+}
+
+// part is a source file as a module has it.
+type part struct {
+	in    *module
+	unit  *unit
+	types layout.Types // what is live
+	first layout.Types // the types in the build, without patches
+	used  bool         // the module has functions of it
+	lost  bool         // but its unexported ones and its static variables can't be found
+}
+
+const (
+	libraryPool = 8 << 20
+	history     = 8 // results to keep of each source
+)
+
+func newModule(path string, im *image.Image) *module {
+	p := &link.Program{Globals: map[string]*link.Known{}, Locals: map[string]map[string]*link.Known{}, Objects: map[string]*obj.File{}, Partial: map[string]bool{}, Unsure: map[string]*link.Unsure{}, Optimised: map[string]bool{}, Foreign: map[string]string{}, ExecStack: im.ExecStack, JumpSize: 4}
+	if runtime.GOARCH == "amd64" {
+		p.JumpSize = 5
+	}
+	p.First = runtime.GOOS != "darwin"
+	m := &module{path: path, im: im, prog: p, parts: map[string]*part{}}
+	p.Read = func(addr, n uint64) []byte { return im.Code(addr-m.at.Slide, n) }
+	return m
+}
+
+func (m *module) name() string { return filepath.Base(m.path) }
+
+func (m *module) known(syms map[string]image.Sym) map[string]*link.Known {
+	t := map[string]*link.Known{}
+	for n, y := range syms {
+		t[n] = &link.Known{Addr: y.Addr, Size: y.Size, TLS: y.TLS, Picks: y.Picks, Shared: m.im.Folded[y.Addr]}
+		if y.TLS && runtime.GOOS != "darwin" {
+			t[n].Addr += m.prog.TLSBase
+		}
+	}
+	return t
+}
+
+func (m *module) slide(by uint64) {
+	move := func(t map[string]*link.Known) {
+		for _, k := range t {
+			if !k.TLS || runtime.GOOS == "darwin" {
+				k.Addr += by
+			}
+		}
+	}
+	move(m.prog.Globals)
+	for _, t := range m.prog.Locals {
+		move(t)
+	}
+}
+
+// fill adds files. built returns the result that the module was made from, or
+// why it isn't known.
+func (s *Session) fill(m *module, in []*member, built func(*unit) (compiled, string)) {
+	was := map[string]compiled{}
+	for _, e := range in {
+		c, why := built(e.of)
+		m.parts[e.Source] = &part{in: m, unit: e.of, types: c.types, first: c.types, lost: e.locals == nil}
+		if e.unsure != "" {
+			why = e.unsure
+		}
+		if why != "" {
+			m.prog.Unsure[e.Source] = &link.Unsure{Why: why, File: c.file}
+			continue
+		}
+		was[e.Source] = c
+		t := m.known(e.locals)
+		for n, y := range e.locals {
+			if g, ok := m.im.Globals[n]; ok && g.Addr == y.Addr {
+				delete(t, n)
+			}
+		}
+		m.prog.Locals[e.Source] = t
+	}
+	for src, c := range was {
+		m.prog.Promote(src, c.file)
+	}
+	for src, c := range was {
+		p := m.parts[src]
+		m.prog.Baseline(src, c.file)
+		p.used = m.has(src, c.file)
+		p.lost = p.lost && p.used && slices.ContainsFunc(c.file.Atoms, func(a *obj.Atom) bool {
+			return a.Name() != "" && !a.Names[0].Global && (a.Kind == obj.Data || a.Kind == obj.BSS || a.Kind == obj.Text && !obj.IsStartup(a.Name()))
+		})
+		m.prog.Optimised[src] = p.unit.Optimised() != ""
+		m.prog.Partial[src] = p.lost || m.prog.Optimised[src]
+		if p.used && m.prog.Optimised[src] {
+			m.prog.Foreign[src] = s.differs(p, c)
+		}
+	}
+}
+
+// has leaves out the functions that any file can have.
+func (m *module) has(src string, f *obj.File) bool {
+	return slices.ContainsFunc(f.Atoms, func(a *obj.Atom) bool {
+		return a.Kind == obj.Text && slices.ContainsFunc(a.Names, func(n *obj.Sym) bool {
+			if n.Global {
+				return !n.Weak && m.prog.Globals[n.Name] != nil
+			}
+			return m.prog.Locals[src][n.Name] != nil
+		})
+	})
+}
+
+func (s *Session) modules() []*module { return append([]*module{s.exe}, s.libs...) }
+
+// parts leaves out files without a function in the program.
+func (s *Session) parts() (out []*part) {
+	for _, m := range s.modules() {
+		for _, src := range slices.Sorted(maps.Keys(m.parts)) {
+			if p := m.parts[src]; p.used {
+				out = append(out, p)
+			}
+		}
+	}
+	return out
+}
+
+func mark(units []*unit, mods []*module) {
+	for _, u := range units {
+		u.used, u.lost = false, false
+	}
+	for _, m := range mods {
+		for _, p := range m.parts {
+			p.unit.used, p.unit.lost = p.unit.used || p.used, p.unit.lost || p.lost
+		}
+	}
+}
+
+func (m *module) late() []string {
+	var out []string
+	for src, p := range m.parts {
+		if u := m.prog.Unsure[src]; u != nil && u.File == nil {
+			continue // a new build may not change that
+		}
+		out = append(out, newer(p.unit.files(), m.built)...)
+		if fi, err := os.Stat(p.unit.Product); err == nil {
+			out = append(out, newer(p.unit.files(), fi.ModTime())...)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+func newer(files []string, than time.Time) []string {
+	return slices.DeleteFunc(slices.Clone(files), func(f string) bool {
+		fi, err := os.Stat(f)
+		return err != nil || !fi.ModTime().After(than)
+	})
+}
+
+// asOf returns the latest result from before then.
+func (u *unit) asOf(t time.Time) (compiled, bool) {
+	for i, c := range slices.Backward(u.past) {
+		if !saved(c.made, t) {
+			return c, i > 0 || u.gap == nil || saved(u.gap, t)
+		}
+	}
+	return compiled{}, false
+}
+
+func saved(files map[string]version, t time.Time) bool {
+	for _, v := range files {
+		if time.Unix(0, v.changed).After(t) {
+			return true
+		}
+	}
+	return false
+}
+
+func (u *unit) remember(c compiled) {
+	if u.past = append(u.past, c); len(u.past) > history {
+		if u.gap == nil {
+			u.gap = u.past[1].made
+		}
+		u.past = slices.Delete(u.past, 1, 2) // the first is of the build
+	}
+}
+
+func system(path string) bool {
+	if path == "" || strings.HasPrefix(filepath.Base(path), "agent-") && filepath.Base(filepath.Dir(path)) == "hotcraft" {
+		return true
+	}
+	return slices.ContainsFunc([]string{"/lib/", "/lib64/", "/usr/lib/", "/usr/lib32/", "/usr/lib64/", "/usr/libexec/", "/System/"}, func(d string) bool {
+		return strings.HasPrefix(path, d)
+	})
+}
+
+func (s *Session) look() error {
+	list, err := s.Conn.Images()
+	if err != nil {
+		return err
+	}
+	s.libs, s.loaded = nil, list
+	now := map[uint64]*module{}
+	for _, l := range list {
+		if l.From == s.Conn.Exe {
+			s.exe.at, s.exe.prog.TLSModule = l.Image, l.TLSModule
+			continue
+		}
+		m, ok := s.images[l.ID]
+		if !ok && !system(l.Path) {
+			if m, err = s.open(l); err != nil {
+				return err
+			}
+		}
+		now[l.ID] = m
+		if m != nil {
+			s.libs = append(s.libs, m)
+		}
+	}
+	for id, m := range s.images {
+		if _, ok := now[id]; !ok && m != nil {
+			s.gone(m)
+		}
+	}
+	s.images = now
+	mark(s.units, s.modules())
+	return nil
+}
+
+// gone uses only the free part of the code pool again: something may still
+// point to the rest. Another library can be loaded where this one was.
+func (s *Session) gone(m *module) {
+	inside := func(at uint64) bool { return at >= m.at.From && at < m.at.To }
+	if end := m.prog.CodeEnd; end != 0 {
+		s.pools = append(s.pools, pool{m.prog.Code, end, m.prog.DataAt, m.prog.DataEnd})
+		loaded := func(o span) bool { return o.to > end-libraryPool/2 && o.to <= end }
+		s.objects = slices.DeleteFunc(s.objects, func(o object) bool {
+			return slices.ContainsFunc(o.funcs, loaded) && s.Conn.Forget(o.id) == nil
+		})
+		s.calls.code = slices.DeleteFunc(s.calls.code, loaded)
+	}
+	s.gates.forget(inside)
+	maps.DeleteFunc(s.replaced, func(at uint64, _ *replaced) bool { return inside(at) })
+	maps.DeleteFunc(s.calls.stubs, func(at [2]uint64, _ stub) bool { return inside(at[0]) })
+	for _, f := range s.calls.now {
+		f.on = f.on && f.in != m
+	}
+}
+
+type pool struct{ code, codeEnd, data, dataEnd uint64 }
+
+func (s *Session) newPool(m *module) error {
+	if h := &s.gates; m.prog.JumpSize == 5 && (h.near(m.at.From) == 0 || h.near(m.at.To) == 0) {
+		region, err := s.Conn.NewPool(m.at.From, m.at.To, 2*window)
+		if err != nil {
+			return err
+		}
+		h.regions = append(h.regions, region)
+	}
+	reach := uint64(1 << 30)
+	if m.prog.JumpSize == 4 {
+		reach = 100 << 20
+	}
+	for i, p := range s.pools {
+		if p.code+1<<20 < p.codeEnd && p.data+1<<20 < p.dataEnd && p.dataEnd < m.at.From+reach && m.at.To < p.code+reach {
+			m.prog.Code, m.prog.CodeEnd, m.prog.DataAt, m.prog.DataEnd = p.code, p.codeEnd, p.data, p.dataEnd
+			s.pools = slices.Delete(s.pools, i, i+1)
+			return nil
+		}
+	}
+	at, err := s.Conn.NewPool(m.at.From, m.at.To, libraryPool)
+	if err != nil {
+		return err
+	}
+	m.prog.Code, m.prog.CodeEnd = at, at+libraryPool/2
+	m.prog.DataAt, m.prog.DataEnd = at+libraryPool/2, at+libraryPool
+	return nil
+}
+
+func libraries(db, exe string) (out []string) {
+	add := func(dir string, f os.DirEntry) {
+		n, path := f.Name(), filepath.Join(dir, f.Name())
+		if f.Type().IsRegular() && (strings.HasSuffix(n, ".so") || strings.Contains(n, ".so.") || strings.HasSuffix(n, ".dylib")) && !slices.Contains(out, path) {
+			out = append(out, path)
+		}
+	}
+	if record.Is(db) {
+		out = record.Libraries(db)
+	} else {
+		if fi, err := os.Stat(db); err == nil && !fi.IsDir() {
+			db = filepath.Dir(db)
+		}
+		filepath.WalkDir(db, func(path string, f os.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			if n := f.Name(); f.IsDir() && (n == ".git" || n == "node_modules") {
+				return filepath.SkipDir
+			}
+			add(filepath.Dir(path), f)
+			return nil
+		})
+	}
+	near, _ := os.ReadDir(filepath.Dir(exe))
+	for _, f := range near {
+		add(filepath.Dir(exe), f)
+	}
+	return out
+}
+
+func openLibrary(path string) *image.Image {
+	im, err := image.Open(path)
+	if err != nil {
+		return image.Stripped(path)
+	}
+	return im
+}
+
+func inLibrary(entries []compdb.Entry, im *image.Image) []*member {
+	if im == nil {
+		return nil
+	}
+	if im.Listed() {
+		in, _ := members(entries, im)
+		return slices.DeleteFunc(in, func(m *member) bool { return m.unit < 0 && m.unsure == "" && !im.Named() })
+	}
+	var in []*member
+	for _, e := range entries {
+		o, err := image.Open(e.Made())
+		if err != nil {
+			continue
+		}
+		n, all := 0, true
+		for name, y := range o.Globals {
+			if y.Func && !y.Weak {
+				n, all = n+1, all && im.Library.Names[name]
+			}
+		}
+		if all && n > 0 {
+			in = append(in, &member{Entry: e, unit: -1, unsure: fmt.Sprintf("%s has the functions of %s but not its name: build it with -g, and don't strip it", filepath.Base(im.Path), filepath.Base(e.Source))})
+		}
+	}
+	return in
+}
+
+func keyOf(e compdb.Entry) string { return fmt.Sprintf("%q", e) }
+
+func (m *member) take(have map[string]*unit) {
+	key := keyOf(m.Entry)
+	if have[key] == nil {
+		have[key] = &unit{Entry: m.Entry, key: key}
+	}
+	m.of = have[key]
+	m.of.objects = m.objects
+}
+
+// foreign reports whether another file has the same name as the library's.
+func (m *module) foreign(f *obj.File) bool {
+	found := false
+	for n, s := range f.Defs {
+		if s.Global && !s.Weak && s.Atom != nil && s.Atom.Kind == obj.Text {
+			if _, ok := m.im.Globals[n]; ok || m.im.Library.Names[n] {
+				return false
+			}
+			found = true
+		}
+	}
+	return found
+}
+
+// open returns nil if no source of the project is in the library.
+func (s *Session) open(l agent.Loaded) (*module, error) {
+	fi, err := os.Stat(l.Path)
+	if err != nil {
+		return nil, nil
+	}
+	im := openLibrary(l.Path)
+	in := inLibrary(s.entries, im)
+	if len(in) == 0 {
+		return nil, nil
+	}
+	m := newModule(l.Path, im)
+	m.at, m.built, m.fresh = l.Image, fi.ModTime(), true
+	st, _ := fi.Sys().(*syscall.Stat_t)
+	why := ""
+	if s.joined && !s.loadedFrom(l) || st == nil || uint64(st.Ino) != l.Inode || uint64(fi.Size()) != l.Size || uint64(fi.ModTime().UnixNano()) != l.ModifiedAt {
+		why = m.name() + " was replaced after the program had loaded it"
+	}
+	if s.joined {
+		if ok, err := s.Conn.Keep(l.From); err != nil || !ok {
+			return nil, cmp.Or(err, agent.ErrClosed)
+		}
+		same, err := image.Same(l.Path, func(at, n uint64) ([]byte, error) { return s.Conn.Read(at+l.Slide, n) })
+		if err != nil {
+			return nil, err
+		}
+		if !same && why == "" {
+			why = "the code of " + m.name() + " isn't what its file has: hcc has edited it before, or it was built again"
+		}
+	}
+
+	have := map[string]*unit{}
+	for _, u := range s.units {
+		have[u.key] = u
+		if u.optimised != nil {
+			have[keyOf(*u.optimised)] = u
+		}
+	}
+	var stale []*unit
+	for _, e := range in {
+		if e.take(have); !e.of.current() {
+			e.of.keep = s.object(e.of)
+			stale = append(stale, e.of)
+		}
+	}
+	// The library may be made from a save that hotcraft hasn't seen yet.
+	s.compile(stale)
+	in = slices.DeleteFunc(in, func(e *member) bool {
+		return e.of.last.file != nil && m.foreign(e.of.last.file)
+	})
+	if len(in) == 0 {
+		return nil, nil
+	}
+	for _, e := range in {
+		if !slices.Contains(s.units, e.of) {
+			s.units = append(s.units, e.of)
+			s.others = slices.DeleteFunc(s.others, func(f string) bool { return f == e.Source })
+		}
+	}
+
+	p := m.prog
+	p.ExecStack = p.ExecStack || s.exe.prog.ExecStack
+	p.TLSModule, p.Late = l.TLSModule, !im.Library.StaticTLS && (s.images != nil || s.joined || l.TLSOffset == 0)
+	if runtime.GOOS == "darwin" {
+		p.Header = l.From
+	}
+	if !p.Late {
+		p.TLSBase = l.TLSOffset
+	}
+	p.Globals = m.known(im.Globals)
+	for n, k := range p.Globals {
+		if im.Library.Exports[n] {
+			k.Bind = n
+		}
+	}
+	s.fill(m, in, func(u *unit) (compiled, string) {
+		t := m.builtFrom(u)
+		c, ok := u.asOf(t)
+		switch {
+		case why != "":
+			return compiled{}, why
+		case u.optimised != nil:
+			return compiled{}, fmt.Sprintf("%s ran without optimisation already when %s was loaded", filepath.Base(u.Source), m.name())
+		case u.last.file == nil:
+			return compiled{}, filepath.Base(u.Source) + " doesn't compile"
+		case !ok || u.made == nil && len(newer(u.files(), t)) == 0:
+			return compiled{}, fmt.Sprintf("%s was changed after %s was built", filepath.Base(u.Source), m.name())
+		}
+		return c, ""
+	})
+	m.slide(l.Slide)
+	p.Page = s.Conn.Page
+	p.Lookup = func(name string) (uint64, error) {
+		if at := s.descriptor(name); at != 0 {
+			return at, nil
+		}
+		if v, err := s.slot(m, name); v != 0 || err != nil {
+			return v, err
+		}
+		if v, err := s.Conn.Dlsym(name); v != 0 || err != nil {
+			return v, err
+		}
+		return s.Conn.DlsymIn(m.at.From, name)
+	}
+	p.Another = func(name string, gone bool) (string, error) { return s.another(m, name, gone) }
+	p.Bound = func(name string, own uint64) (uint64, error) { return s.boundTo(m, name, own) }
+	p.Thread = func(name string) (uint64, uint64, error) { return s.thread(m, name) }
+	p.NewPool = func(*link.Program) error { return s.newPool(m) }
+	return m, nil
+}
+
+// loadedFrom reports whether a library's file is still the one it was loaded
+// from. On macOS, each build has a number of its own in the header.
+func (s *Session) loadedFrom(l agent.Loaded) bool {
+	if runtime.GOOS != "linux" {
+		return true
+	}
+	maps, _ := os.ReadFile(fmt.Sprintf("/proc/%d/maps", s.Conn.PID))
+	_, line, _ := strings.Cut("\n"+string(maps), fmt.Sprintf("\n%08x-", l.From))
+	line, _, _ = strings.Cut(line, "\n")
+	return strings.HasSuffix(line, " "+l.Path)
+}
+
+// another returns who else has a name that is new in a module, or gone from it,
+// if the loader could take the other one. macOS remembers the library of each.
+func (s *Session) another(m *module, name string, gone bool) (string, error) {
+	if runtime.GOOS == "darwin" && !gone {
+		return "", nil
+	}
+	all := s.exe.im.Library.Names["main"] // it was linked with -rdynamic
+	for _, o := range s.modules() {
+		k := o.prog.Globals[name]
+		if o == m || k == nil || runtime.GOOS == "darwin" {
+			continue
+		}
+		seen := k.Added || o.im.Library.Names[name]
+		switch {
+		case m.prog.Lasting && o.prog.Lasting:
+			seen = seen || o == s.exe // the linker exports it if a library has it too
+		case m == s.exe:
+			seen = seen && all
+		case o == s.exe:
+			seen = o.im.Library.Names[name] || k.Added && all
+		default:
+			seen = seen && (m.prog.Lasting || o.prog.Lasting)
+		}
+		if seen {
+			return o.name(), nil
+		}
+	}
+	if m == s.exe && !gone {
+		return "", nil // it comes first
+	}
+	at, err := s.Conn.Dlsym(name)
+	for _, l := range s.loaded {
+		if at >= l.From && at < l.To && l.From != m.at.From && (gone || !m.prog.Lasting || l.ID < m.at.ID) {
+			if l.From == s.exe.at.From {
+				return s.exe.name(), err
+			}
+			return filepath.Base(l.Path), err
+		}
+	}
+	return "", err
+}
+
+// builtFrom returns how new a source can be in the module. A copy of a library
+// is newer than what it was linked from.
+func (m *module) builtFrom(u *unit) time.Time {
+	if fi, err := os.Stat(u.Made()); err == nil && fi.ModTime().Before(m.built) {
+		return fi.ModTime()
+	}
+	return m.built
+}
+
+// descriptor is for macOS, where dlsym returns a thread's own variable instead.
+func (s *Session) descriptor(name string) uint64 {
+	if runtime.GOOS != "darwin" {
+		return 0
+	}
+	for _, m := range s.modules() {
+		if y := m.im.Globals[name]; y.TLS {
+			return y.Addr + m.at.Slide
+		}
+	}
+	return 0
+}
+
+// slot returns what the loader has bound a symbol to, or 0.
+func (s *Session) slot(m *module, name string) (uint64, error) {
+	at, ok := m.im.Library.Slots[name]
+	if !ok {
+		return 0, nil
+	}
+	b, err := s.Conn.Read(at+m.at.Slide, 8)
+	if err != nil {
+		return 0, err
+	}
+	v := binary.LittleEndian.Uint64(b)
+	if own, ok := m.im.Globals[name]; v >= m.at.From && v < m.at.To && (!ok || v != own.Addr+m.at.Slide) {
+		return 0, nil // not bound before the first call
+	}
+	return v, nil
+}
+
+// boundTo returns where a library's references to its own symbol go: the loader
+// may have taken another module's.
+func (s *Session) boundTo(m *module, name string, own uint64) (uint64, error) {
+	if v, err := s.slot(m, name); v != 0 || err != nil {
+		return v, err
+	}
+	if _, ok := m.im.Library.Slots[name]; !ok && runtime.GOOS == "linux" && m.refersTo(name) {
+		return own, nil // the linker has bound it
+	}
+	v, err := s.Conn.Dlsym(name)
+	if v != 0 || err != nil {
+		return v, err
+	}
+	if runtime.GOOS == "darwin" && !m.im.Globals[name].Func && slices.ContainsFunc(s.modules(), func(o *module) bool { return o != m && o.im.Library.Exports[name] }) {
+		return 0, fmt.Errorf("several libraries have %s, and hcc can't tell which one %s uses", name, m.name())
+	}
+	return own, nil
+}
+
+func (m *module) refersTo(name string) bool {
+	if m.uses == nil {
+		m.uses = map[string]bool{}
+		for _, f := range m.prog.Objects {
+			for _, a := range f.Atoms {
+				if a.Kind != obj.Text {
+					continue
+				}
+				for _, r := range a.Relocs {
+					if r.Sym != nil && r.Sym.Global {
+						m.uses[r.Sym.Name] = true
+					}
+				}
+			}
+		}
+	}
+	return m.uses[name]
+}
+
+func (s *Session) thread(m *module, name string) (uint64, uint64, error) {
+	if at, ok := m.im.Library.Threads[name]; ok {
+		b, err := s.Conn.Read(at+m.at.Slide, 16)
+		if err != nil {
+			return 0, 0, err
+		}
+		return binary.LittleEndian.Uint64(b), binary.LittleEndian.Uint64(b[8:]), nil
+	}
+	var found []*module
+	for _, o := range s.modules() {
+		if o.im.Globals[name].TLS && o.im.Library.Names[name] {
+			found = append(found, o)
+		}
+	}
+	switch len(found) {
+	case 0:
+		return 0, 0, fmt.Errorf("the program has no thread-local variable %s, nor do its libraries", name)
+	case 1:
+		return found[0].at.TLSModule, found[0].im.Globals[name].Addr, nil
+	}
+	return 0, 0, fmt.Errorf("several libraries have the thread-local variable %s", name)
+}
+
+// Loaded patches libraries that were just loaded, as their files are older than
+// the edits, and lets the program go on. n is what Loads got.
+func (s *Session) Loaded(n uint32) (*Result, error) {
+	defer s.Conn.Resume(n)
+	res := &Result{}
+	err := s.update(nil, nil, res)
+	if errors.Is(err, ErrWaiting) {
+		return res, err
+	}
+	s.release()
+	if !errors.As(err, new(*Debugger)) { // or the next save tries again
+		s.settled()
+	}
+	return res, err
+}
+
+func (s *Session) settled() {
+	for _, m := range s.libs {
+		m.fresh = false
+	}
+}
+
+func (s *Session) Loads() <-chan uint32 {
+	if s.Conn == nil {
+		return nil
+	}
+	return s.Conn.Loads()
+}
+
+func (s *Session) Skip(n uint32) { s.Conn.Resume(n) }
+
+func (s *Session) Blocked() []string {
+	var out []string
+	if s.exe.im.Bare {
+		out = append(out, s.exe.name()+" doesn't say what it was built from, so only edits of its libraries go live")
+	}
+	for _, m := range s.libs {
+		for _, u := range m.prog.Unsure {
+			if why := u.Why + ". Its edits are refused"; !slices.Contains(out, why) {
+				out = append(out, why)
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// hold starts with the first edit that a library's file can't have.
+func (s *Session) hold() error {
+	if s.held || !slices.ContainsFunc(s.units, func(u *unit) bool { return len(u.past) > 1 }) {
+		return nil
+	}
+	s.held = true
+	return s.Conn.HoldLoads()
+}
+
+func (s *Session) away(units []*unit, before []compiled, saved map[string]bool, all bool) []string {
+	var out []string
+	for i, u := range units {
+		in := slices.ContainsFunc(s.modules(), func(m *module) bool { return m.parts[u.Source] != nil && m.parts[u.Source].unit == u })
+		if !in && (all || saved[u.Source]) && unlike(before[i].file, u.last.file) && !slices.Contains(out, u.Source) {
+			out = append(out, u.Source)
+		}
+	}
+	return out
+}
+
+func unlike(a, b *obj.File) bool {
+	if a == nil || b == nil {
+		return a != b
+	}
+	pairs, why := obj.Same(a, b)
+	return why != "" || len(pairs) > 0
+}
+
+// update brings all modules up to date, or none.
+func (s *Session) update(units []*unit, saved map[string]bool, res *Result) error {
+	return s.steady(func() error {
+		err := s.arm()
+		if err == nil {
+			err = s.patch(units, saved, res)
+		}
+		if err == nil {
+			s.settled()
+		}
+		return err
+	})
+}
+
+// steady does something again if the program closed a library meanwhile.
+func (s *Session) steady(do func() error) error {
+	for try := 0; ; try++ {
+		err := s.look()
+		if err == nil {
+			err = do()
+		}
+		if !errors.Is(err, agent.ErrClosed) || errors.As(err, new(*HookEnded)) || try == 5 {
+			return err
+		}
+	}
+}
+
+func (m *module) behind(units []*unit) []*part {
+	var out []*part
+	for src, p := range m.parts {
+		u := m.prog.Unsure[src]
+		if slices.Contains(units, p.unit) || m.fresh && (u == nil || u.File != nil) && m.prog.Objects[src] != p.unit.last.file {
+			out = append(out, p)
+		}
+	}
+	slices.SortFunc(out, func(a, b *part) int { return cmp.Compare(a.unit.Source, b.unit.Source) })
+	return out
+}
+
+// patch leaves the program alone if it returns an error. Without units, it is
+// about libraries that were just loaded.
+func (s *Session) patch(units []*unit, saved map[string]bool, res *Result) error {
+	t0 := time.Now()
+	mods := s.modules()
+	behind := make([][]*part, len(mods))
+	files := map[string]bool{}
+	maps.Copy(files, saved)
+	for i, m := range mods {
+		if behind[i] = m.behind(units); !m.fresh {
+			continue
+		}
+		for _, p := range behind[i] {
+			for _, f := range newer(p.unit.files(), m.built) {
+				files[f] = true
+			}
+		}
+	}
+	var carried carry
+	var first []string
+	reasons := slices.Clone(res.reasons)
+	if units != nil {
+		carried, first = s.carry(slices.Concat(behind...))
+		if res.carried = len(carried.names) > 0; res.carried && res.broken != nil {
+			return res.broken
+		}
+	}
+	var parts []link.Part
+	for i, m := range mods {
+		lp := link.Part{Program: m.prog}
+		for _, p := range behind[i] {
+			now := p.unit.last
+			if m.prog.Unsure[p.unit.Source] == nil {
+				reasons = append(reasons, changedTypes(p.types, now.types, carried.types)...)
+			}
+			c := link.Change{Source: p.unit.Source, New: now.file, Carry: len(carried.types) > 0, Fresh: carried.fresh[p]}
+			if p.used {
+				c.Keep = append(hooksIn(c.New, before), hooksIn(c.New, after)...)
+			}
+			lp.Changes = append(lp.Changes, c)
+		}
+		parts = append(parts, lp)
+	}
+	if len(reasons)+len(first) > 0 {
+		// A changed type also changes the variables and lambdas that hold it.
+		slices.Sort(reasons)
+		reasons = slices.Compact(reasons)
+		isLayout := func(r string) bool { return strings.HasPrefix(r, "the layout of ") }
+		if slices.ContainsFunc(reasons, isLayout) {
+			reasons = slices.DeleteFunc(reasons, func(r string) bool { return !isLayout(r) })
+		}
+		return &link.Restart{Reasons: demangle(append(first, reasons...))}
+	}
+	patches, err := link.Link(parts)
+	if err != nil {
+		return readable(err)
+	}
+	res.Link = time.Since(t0)
+	if slices.ContainsFunc(patches, func(p *link.Patch) bool { return len(p.Redirects) > 0 }) {
+		if why := s.elsewhere(files); why != "" {
+			return &link.Restart{Reasons: []string{why}}
+		}
+	}
+	if err := s.change(mods, patches, res, carried, units != nil || s.joined); err != nil {
+		return err
+	}
+	for _, p := range slices.Concat(behind...) {
+		live := maps.Clone(p.types)
+		maps.DeleteFunc(live, func(n, _ string) bool { return carried.types[n] })
+		p.types = layout.After(live, p.unit.last.types)
+	}
+	return nil
+}
+
+// readable is for an error from the linker.
+func readable(err error) error {
+	var re *link.Restart
+	if errors.As(err, &re) {
+		if slices.Contains(re.Reasons, agent.ErrClosed.Error()) {
+			return agent.ErrClosed
+		}
+		re.Reasons = demangle(re.Reasons)
+	}
+	return err
+}
+
+// change makes the patches of all modules live at once, with the program's
+// hooks around it. Unless hotcraft joined the program, a thread that loads a
+// library is waiting, so no hook may run then, and nothing waits for
+// hotcraft_frame().
+func (s *Session) change(mods []*module, patches []*link.Patch, res *Result, carried carry, run bool) error {
+	var names, added, kept []string
+	avoid := false
+	for _, p := range patches {
+		names, added, kept = append(names, p.Names()...), append(added, p.Added...), append(kept, p.Kept...)
+		avoid = avoid || len(p.Avoid) > 0
+	}
+	if avoid {
+		for _, m := range mods {
+			if f := m.im.OwnStacks(); f != "" {
+				return &link.Restart{Reasons: []string{"the program has stacks of its own (" + f + "), so hcc can't see which functions are running"}}
+			}
+		}
+	}
+	if len(names) > 0 {
+		if err := s.unwatch(); err != nil {
+			return err
+		}
+	}
+	if err := s.gate(mods, patches); err != nil {
+		return err
+	}
+	unique := func(names []string) []string {
+		slices.Sort(names)
+		return demangle(slices.Compact(names))
+	}
+	about := about{functions: unique(names), types: carried.names}
+	hooked := run && len(names)+len(carried.names) > 0
+	was, err := s.live()
+	if err != nil {
+		return err
+	}
+	if hooked {
+		if err := s.wait(); err != nil {
+			return err
+		}
+		if about.old, err = s.oldCode(patches, carried); err != nil {
+			return err
+		}
+		err = s.runHooks(before, was, about, false)
+	}
+	if err == nil {
+		err = s.load(patches, res, about.old)
+	} else if !errors.Is(err, agent.ErrClosed) {
+		return err
+	}
+	if err != nil {
+		if hooked {
+			err = errors.Join(err, s.runHooks(after, was, about, true))
+		}
+		return err
+	}
+	for i, p := range patches {
+		p.Commit()
+		if len(p.Names()) > 0 && mods[i] != s.exe {
+			res.Libraries = append(res.Libraries, mods[i].name())
+		}
+	}
+	res.Patched, res.Added, res.Kept = about.functions, unique(added), unique(kept)
+	// A library that is closed from here on doesn't matter.
+	if err := s.arm(); err != nil && !errors.Is(err, agent.ErrClosed) {
+		return err
+	}
+	is, err := s.live()
+	if err != nil {
+		return err
+	}
+	res.Notes = append(changedHooks(was, is), carried.notes...)
+	if hooked {
+		err := s.runHooks(after, is, about, false)
+		if errors.As(err, new(*HookEnded)) {
+			return err
+		} else if err != nil && !errors.Is(err, agent.ErrClosed) {
+			res.Notes = append(res.Notes, err.Error())
+		}
+	}
+	return nil
+}
+
+// load writes patches into the program and lets the old functions jump to them,
+// all in one stop.
+func (s *Session) load(patches []*link.Patch, res *Result, old *oldCode) (err error) {
+	t0 := time.Now()
+	defer func() { res.Load = time.Since(t0) }()
+	var jumps, back []link.Redirect
+	var pairs [][2]uint64
+	var avoid []link.Span
+	for _, p := range patches {
+		if err := s.write(p); err != nil {
+			return err
+		}
+		for _, r := range p.Redirects {
+			jumps, pairs = append(jumps, r), append(pairs, [2]uint64{r.At, r.To})
+		}
+		back, avoid = append(back, p.Originals...), append(avoid, p.Avoid...)
+	}
+	known := len(s.objects)
+	s.news = patches
+	if len(pairs)+len(back) == 0 {
+		return nil
+	}
+	if s.Debugged() {
+		s.Describe() // before a call of the new code can miss a breakpoint
+	}
+	empty := codes(avoid)
+	if len(empty) > 0 {
+		empty = append(empty, s.counting()...)
+	}
+	replace := func(old *agent.Avoid) (time.Duration, error) {
+		return s.jump(pairs, back, old, empty...)
+	}
+	if old != nil {
+		res.Stopped, err = without(old, replace)
+	} else {
+		res.Stopped, err = replace(nil)
+	}
+	if err != nil {
+		s.retract(known)
+		return inUse(avoid, err)
+	}
+	res.Jumps, res.Signals = pairs, s.fallback
+	if s.replaced == nil {
+		s.replaced = map[uint64]*replaced{}
+	}
+	size := s.exe.prog.JumpSize
+	for _, r := range jumps {
+		f := s.replaced[r.At]
+		if f == nil {
+			f = &replaced{name: r.Name, live: span{r.At + size, r.At + r.Size}}
+			s.replaced[r.At] = f
+		}
+		f.use(span{r.Body, r.Body + r.ToSize})
+		f.to = r.To
+		res.funcs = append(res.funcs, r.At)
+	}
+	for _, o := range back {
+		if f := s.replaced[o.At]; f != nil {
+			f.use(span{o.At + size, o.At + o.Size})
+			f.to = o.At
+		}
+	}
+	return nil
+}
+
+func (s *Session) write(p *link.Patch) error {
+	p.Spend()
+	if len(p.Data) > 0 {
+		if err := s.Conn.Write(p.DataAddr, p.Data, false); err != nil {
+			return err
+		}
+	}
+	if len(p.Code) > 0 {
+		if err := s.Conn.Write(p.CodeAddr, p.Code, true); err != nil {
+			return err
+		}
+	}
+	if p.Unwind != 0 {
+		if err := s.Conn.RegisterUnwind(p.Unwind, p.UnwindLen); err != nil {
+			return err
+		}
+	}
+	if s.pauser != nil {
+		var frames []pause.Frame
+		for _, f := range p.Frames {
+			frames = append(frames, pause.Frame{From: f.From, To: f.To, Record: f.Record})
+		}
+		s.pauser.Learn(frames)
+	}
+	return nil
+}
+
+func changedTypes(old, new layout.Types, carried map[string]bool) []string {
+	var out []string
+	for _, n := range layout.Changed(old, new) {
+		if carried[n] {
+			continue
+		}
+		r := "the layout of " + n + " changed"
+		if v, ok := strings.CutPrefix(n, "variable "); ok {
+			r = "the type of " + v + " changed"
+		} else if v, ok := strings.CutPrefix(n, "kind of "); ok {
+			r = v + " got or lost a destructor or copy constructor, which changes how functions pass its objects"
+		} else if v, ok := strings.CutPrefix(n, "enum of "); ok {
+			r = "the values of the enum of " + v + " changed"
+		} else if v, ok := strings.CutPrefix(n, "enum "); ok {
+			r = "the values of enum " + v + " changed, and the program has variables of it"
+		} else if v, ok := strings.CutPrefix(n, "lambda "); ok {
+			if runtime.GOOS == "darwin" && strings.HasPrefix(v, "_Z") {
+				v = "_" + v // c++filt expects the symbol, not the C++ name
+			}
+			r = "the captures of a lambda changed: " + v
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+func (s *Session) text() [][2]uint64 {
+	out := [][2]uint64{{s.Conn.Pool, s.Conn.Pool + s.Conn.PoolSize}}
+	for _, m := range s.modules() {
+		out = append(out, [2]uint64{m.at.From, m.at.To})
+		if m != s.exe && m.prog.CodeEnd != 0 {
+			out = append(out, [2]uint64{m.prog.CodeEnd - libraryPool/2, m.prog.CodeEnd})
+		}
+	}
+	return out
+}

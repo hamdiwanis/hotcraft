@@ -6,14 +6,20 @@
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/uio.h>
 #include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
@@ -26,6 +32,7 @@
 #endif
 
 enum { OP_DLSYM = 2, OP_WRITE = 3, OP_EHREG = 4, OP_COMMIT = 5, OP_READ = 6, OP_PREPARE = 7, OP_APPLY = 8, OP_THREAD = 9, OP_STACKS = 10, OP_HOLD = 11, OP_CALL = 12, OP_RELEASE = 13, OP_AVOID = 14, OP_ORIGINAL = 40, OP_DEBUG = 70, OP_FORGET = 71, OP_EXPECT = 72, OP_SIGNAL = 73, OP_MAP = 74 };
+enum { OP_IMAGES = 60, OP_DLSYM_IN = 61, OP_POOL = 62, OP_HOLD_LOADS = 63, OP_GO = 64, OP_KEEP = 65 };
 
 struct hello {
 	uint64_t slide, exe, pool, pool_size, page, pid, at_frame;
@@ -89,10 +96,50 @@ static int inside(uint64_t pc, const struct redirect *r, size_t n) {
 	return 0;
 }
 
+static void *map_at(uint64_t at, uint64_t size); // or 0 if something is there
+
+static int pool_within(uint64_t lo, uint64_t hi, uint64_t reach, uint64_t size, uint64_t *out) {
+	for (uint64_t d = 1u << 20; d + size < reach; d += 4u << 20) {
+		// Below it first: the program's heap grows above it.
+		uint64_t try[2] = {lo > d + size + 65536 ? lo - d - size : 0, hi + reach - size - d};
+		for (int i = 0; i < 2; i++) {
+			if (!try[i] || !map_at(try[i], size)) continue;
+			*out = try[i];
+			return 0;
+		}
+	}
+	return -1;
+}
+
+// pool_near finds memory that a jump reaches from anywhere in the range.
+static int pool_near(uint64_t from, uint64_t to, uint64_t size, uint64_t *out) {
+	uint64_t lo = from & ~(uint64_t)(PAGE_MAX_SIZE - 1);
+	uint64_t hi = (to + PAGE_MAX_SIZE - 1) & ~(uint64_t)(PAGE_MAX_SIZE - 1);
+	uint64_t most = 0x7ff00000; // 2 GiB are what x86-64 code reaches, and the highest address in a -no-pie program
+	uint64_t far = JUMP_SIZE == 4 ? 100u << 20 : most - (hi < most ? hi : hi - lo);
+	uint64_t near = far < 1u << 30 ? far : 1u << 30; // some functions can't have a debugger's breakpoints if it is farther
+	if (pool_within(lo, hi, near, size, out) && pool_within(lo, hi, far, size, out)) return FAIL("no free memory near the program");
+	return 0;
+}
+
+struct image {
+	uint64_t id; // another one for each load
+	uint64_t slide, lo, hi;
+	uint64_t tls_module, tls_offset; // Linux: of its thread-locals; the offset holds if all threads have the same
+	uint64_t inode, size, changed;	 // of its file, when it was loaded
+	uint64_t name_len;
+	char *name;
+};
+
+typedef void each_image(const struct image *im, const char *name);
+static void each_loaded(each_image *f);
+static uint64_t adds(void); // how many images were ever loaded
+
 // ---------------------------------------------------------------- macOS
 #ifdef __APPLE__
 #include <libkern/OSCacheControl.h>
 #include <mach-o/dyld.h>
+#include <mach-o/loader.h>
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 
@@ -120,6 +167,63 @@ static int make_pool(struct hello *h) {
 	if (kr) return FAIL("pool: mach_vm_allocate: %d", kr);
 	h->pool = a;
 	return 0;
+}
+
+static void *map_at(uint64_t at, uint64_t size) {
+	mach_vm_address_t a = at;
+	return mach_vm_allocate(mach_task_self(), &a, size, VM_FLAGS_FIXED) ? 0 : (void *)a;
+}
+
+static void image_of(const struct mach_header *mh, intptr_t slide, struct image *im) {
+	const struct mach_header_64 *h = (const void *)mh;
+	im->slide = (uint64_t)slide;
+	im->lo = im->hi = (uint64_t)(uintptr_t)mh;
+	const char *at = (const char *)(h + 1);
+	for (uint32_t i = 0; i < h->ncmds; i++) {
+		const struct segment_command_64 *c = (const void *)at;
+		uint64_t end = c->cmd == LC_SEGMENT_64 && strcmp(c->segname, SEG_LINKEDIT) ? c->vmaddr + im->slide + c->vmsize : 0;
+		if (end > im->hi) im->hi = end;
+		at += c->cmdsize;
+	}
+}
+
+// dyld's own list can change while it is read, so this is a copy.
+static pthread_mutex_t loaded_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct image *loaded;
+static size_t nloaded;
+static uint64_t nadded;
+
+static uint64_t adds(void) { return __atomic_load_n(&nadded, __ATOMIC_SEQ_CST); }
+
+static void image_added(const struct mach_header *mh, intptr_t slide) {
+	struct image im = {0};
+	Dl_info info;
+	image_of(mh, slide, &im);
+	im.name = dladdr(mh, &info) && info.dli_fname ? strdup(info.dli_fname) : 0;
+	pthread_mutex_lock(&loaded_lock);
+	struct image *p = realloc(loaded, (nloaded + 1) * sizeof *p);
+	if (p) loaded = p, p[nloaded++] = im;
+	pthread_mutex_unlock(&loaded_lock);
+	__atomic_add_fetch(&nadded, 1, __ATOMIC_SEQ_CST);
+}
+
+static void image_removed(const struct mach_header *mh, intptr_t slide) {
+	(void)slide;
+	pthread_mutex_lock(&loaded_lock);
+	for (size_t i = 0; i < nloaded; i++) {
+		if (loaded[i].lo != (uint64_t)(uintptr_t)mh) continue;
+		free(loaded[i].name);
+		memmove(&loaded[i], &loaded[i + 1], (--nloaded - i) * sizeof *loaded);
+		break;
+	}
+	pthread_mutex_unlock(&loaded_lock);
+}
+
+static void each_loaded(each_image *f) {
+	pthread_mutex_lock(&loaded_lock);
+	for (size_t i = 0; i < nloaded; i++)
+		if (loaded[i].name) f(&loaded[i], loaded[i].name);
+	pthread_mutex_unlock(&loaded_lock);
 }
 
 static int make_exec(uint64_t addr, uint64_t len) {
@@ -281,12 +385,15 @@ static long in_use(void) {
 
 static void sync_cores(void) {}
 static int use_signal(int sig) { return (void)sig, 0; }
-static void agent_init(void) {}
+static void agent_init(void) {
+	if (loaded) return;
+	_dyld_register_func_for_add_image(image_added);
+	_dyld_register_func_for_remove_image(image_removed);
+}
 #endif
 
 // ---------------------------------------------------------------- Linux
 #ifdef __linux__
-#include <fcntl.h>
 #include <link.h>
 #include <linux/futex.h>
 #include <linux/membarrier.h>
@@ -325,32 +432,49 @@ static int find_program(struct hello *h) {
 	return 0;
 }
 
-static int make_pool_within(struct hello *h, uint64_t lo, uint64_t hi, uint64_t reach) {
-	for (uint64_t d = 1u << 20; d + POOL_SIZE < reach; d += 4u << 20) {
-		// Below the program first: the heap grows above it.
-		uint64_t try[2] = {lo > d + POOL_SIZE + 65536 ? lo - d - POOL_SIZE : 0, hi + reach - POOL_SIZE - d};
-		for (int i = 0; i < 2; i++) {
-			if (!try[i]) continue;
-			void *p = mmap((void *)try[i], POOL_SIZE, PROT_READ | PROT_WRITE,
-				       MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
-			if (p == (void *)try[i]) {
-				h->pool = try[i];
-				return 0;
-			}
-			if (p != MAP_FAILED) munmap(p, POOL_SIZE);
-		}
-	}
-	return -1;
+static void *map_at(uint64_t at, uint64_t size) {
+	void *p = mmap((void *)at, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
+	if (p == (void *)at) return p;
+	if (p != MAP_FAILED) munmap(p, size);
+	return 0;
 }
 
-static int make_pool(struct hello *h) {
-	uint64_t lo = prog.lo & ~(uint64_t)(PAGE_MAX_SIZE - 1);
-	uint64_t hi = (prog.hi + PAGE_MAX_SIZE - 1) & ~(uint64_t)(PAGE_MAX_SIZE - 1);
-	uint64_t most = 0x7ff00000; // 2 GiB are what x86-64 code reaches, and the highest address in a -no-pie program
-	uint64_t far = JUMP_SIZE == 4 ? 100u << 20 : most - (hi < most ? hi : hi - lo);
-	uint64_t near = far < 1u << 30 ? far : 1u << 30; // some functions can't have a debugger's breakpoints if it is farther
-	if (make_pool_within(h, lo, hi, near) && make_pool_within(h, lo, hi, far)) return FAIL("no free memory near the program");
+static int make_pool(struct hello *h) { return pool_near(prog.lo, prog.hi, POOL_SIZE, &h->pool); }
+
+static uint64_t thread_pointer(void) {
+	uint64_t v;
+#if defined(__x86_64__)
+	__asm__("mov %%fs:0, %0" : "=r"(v));
+#else
+	__asm__("mrs %0, tpidr_el0" : "=r"(v));
+#endif
+	return v;
+}
+
+static int add_image(struct dl_phdr_info *info, size_t size, void *arg) {
+	struct image im = {.slide = info->dlpi_addr};
+	struct span s = {0};
+	first_object(info, size, &s);
+	im.lo = s.lo, im.hi = s.hi;
+	if (size >= offsetof(struct dl_phdr_info, dlpi_tls_data) + sizeof info->dlpi_tls_data) {
+		im.tls_module = info->dlpi_tls_modid;
+		if (info->dlpi_tls_data) im.tls_offset = (uint64_t)(uintptr_t)info->dlpi_tls_data - thread_pointer();
+	}
+	(*(each_image **)arg)(&im, info->dlpi_name);
 	return 0;
+}
+
+static void each_loaded(each_image *f) { dl_iterate_phdr(add_image, &f); }
+
+static int read_adds(struct dl_phdr_info *info, size_t size, void *arg) {
+	if (size >= offsetof(struct dl_phdr_info, dlpi_adds) + sizeof info->dlpi_adds) *(uint64_t *)arg = info->dlpi_adds;
+	return 1;
+}
+
+static uint64_t adds(void) {
+	uint64_t n = 0;
+	dl_iterate_phdr(read_adds, &n);
+	return n;
 }
 
 static int make_exec(uint64_t addr, uint64_t len) {
@@ -553,6 +677,216 @@ static void agent_init(void) {
 // ---------------------------------------------------------------- common
 
 static uint64_t page_size;
+static int joined = 1; // it was running before, so its calls of dlopen and dlclose don't come here
+
+static pthread_mutex_t images_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct image *images, *before; // now, and the last time
+static size_t nimages, nbefore, room;
+static uint64_t last_id, first_ids; // up to first_ids, an image is never unloaded
+static uint32_t loading, closing, closed; // calls of dlopen under way, and of dlclose begun and ended
+static uint32_t listed;			  // closing, when hotcraft last got the list
+static pthread_mutex_t closing_lock = PTHREAD_MUTEX_INITIALIZER; // held while hotcraft writes into a library
+
+static void note_image(const struct image *im, const char *name) {
+	if (nimages == room) {
+		void *p = realloc(images, (room + 64) * sizeof *images);
+		if (!p) return;
+		images = p;
+		room += 64;
+	}
+	struct image *to = &images[nimages];
+	*to = *im;
+	char *path = joined ? realpath(name, 0) : 0;
+	for (size_t i = 0; i < nbefore; i++) {
+		struct image *was = &before[i];
+		if (!was->id || was->lo != im->lo || was->hi != im->hi) continue;
+		if (path && was->name && strcmp(path, was->name)) continue;
+		free(path);
+		*to = *was;
+		was->id = 0;
+		nimages++;
+		return;
+	}
+	if (!path) path = realpath(name, 0);
+	struct stat st;
+	if (path && !stat(path, &st)) {
+		to->inode = (uint64_t)st.st_ino;
+		to->size = (uint64_t)st.st_size;
+#ifdef __APPLE__
+		to->changed = (uint64_t)st.st_mtimespec.tv_sec * 1000000000u + (uint64_t)st.st_mtimespec.tv_nsec;
+#else
+		to->changed = (uint64_t)st.st_mtim.tv_sec * 1000000000u + (uint64_t)st.st_mtim.tv_nsec;
+#endif
+	}
+	to->name = path;
+	to->name_len = path ? strlen(path) : 0;
+	nimages++;
+}
+
+// again: a library may have been closed and another loaded to the same place.
+static void refresh(int again) {
+	pthread_mutex_lock(&images_lock);
+	before = images, nbefore = nimages;
+	images = 0, nimages = room = 0;
+	int busy = __atomic_load_n(&loading, __ATOMIC_SEQ_CST) != 0; // new ones may not be ready
+	each_loaded(note_image);
+	for (size_t i = 0; i < nbefore; i++)
+		if (before[i].id) free(before[i].name);
+	free(before);
+	before = 0, nbefore = 0;
+	size_t kept = 0;
+	for (size_t i = 0; i < nimages; i++) {
+		if (busy && !images[i].id) {
+			free(images[i].name);
+			continue;
+		}
+		if (!images[i].id || (again && images[i].id > first_ids)) images[i].id = ++last_id;
+		images[kept++] = images[i];
+	}
+	nimages = kept;
+	if (!first_ids) first_ids = last_id;
+	pthread_mutex_unlock(&images_lock);
+}
+
+static uint32_t holding, asked, answered;
+static int wake[2] = {-1, -1};
+static pid_t served; // this process, once connected; a child of it isn't edited
+static __thread int depth;
+
+// wait_patched waits until hotcraft has patched what was just loaded.
+static void wait_patched(void) {
+	if (!__atomic_load_n(&holding, __ATOMIC_SEQ_CST)) return;
+	uint32_t mine = __atomic_add_fetch(&asked, 1, __ATOMIC_SEQ_CST);
+	if (write(wake[1], "", 1) != 1) return;
+	for (uint64_t give_up = now_ns() + 5000000000u; now_ns() < give_up; usleep(200)) {
+		if ((int32_t)(__atomic_load_n(&answered, __ATOMIC_SEQ_CST) - mine) >= 0) return;
+		if (!__atomic_load_n(&holding, __ATOMIC_SEQ_CST)) return;
+	}
+}
+
+static void *load(const char *file, int mode, void *caller);
+static int unload(void *handle);
+static void *keep(uint64_t at); // takes a reference to the library there; its file may have been replaced
+
+static void *open_library(const char *file, int mode, void *caller) {
+	if (served != getpid()) return load(file, mode, caller);
+	uint32_t were = __atomic_load_n(&closed, __ATOMIC_SEQ_CST);
+	__atomic_add_fetch(&loading, 1, __ATOMIC_SEQ_CST);
+	depth++;
+	void *h = load(file, mode, caller);
+	depth--;
+	__atomic_sub_fetch(&loading, 1, __ATOMIC_SEQ_CST);
+	// A library's constructor calls this with the loader locked.
+	if (!h || !file || depth) return h;
+	int saved = errno;
+	uint64_t newest = __atomic_load_n(&last_id, __ATOMIC_SEQ_CST);
+	refresh(__atomic_load_n(&closing, __ATOMIC_SEQ_CST) != were);
+	if (__atomic_load_n(&last_id, __ATOMIC_SEQ_CST) != newest) wait_patched();
+	errno = saved;
+	return h;
+}
+
+static int close_library(void *handle) {
+	if (served != getpid()) return unload(handle);
+	pthread_mutex_lock(&closing_lock);
+	__atomic_add_fetch(&closing, 1, __ATOMIC_SEQ_CST);
+	pthread_mutex_unlock(&closing_lock);
+	depth++;
+	int rc = unload(handle), saved = errno;
+	depth--;
+	refresh(0);
+	__atomic_add_fetch(&closed, 1, __ATOMIC_SEQ_CST);
+	errno = saved;
+	return rc;
+}
+
+#ifdef __APPLE__
+// dlopen takes the image that asks from its return address.
+static void *load(const char *file, int mode, void *caller) {
+	static void *(*from)(const char *, int, void *);
+	if (!from) from = (void *(*)(const char *, int, void *))dlsym(RTLD_DEFAULT, "dlopen_from");
+	return from ? from(file, mode, caller) : dlopen(file, mode);
+}
+
+static int unload(void *handle) { return dlclose(handle); }
+
+static void *keep(uint64_t at) {
+	Dl_info info;
+	return dladdr((void *)at, &info) && info.dli_fname ? dlopen(info.dli_fname, RTLD_LAZY | RTLD_NOLOAD) : 0;
+}
+
+static void *our_dlopen(const char *file, int mode) { return open_library(file, mode, __builtin_return_address(0)); }
+
+__attribute__((used, section("__DATA,__interpose"))) static const struct {
+	const void *ours, *theirs;
+} interpose[] = {{(const void *)our_dlopen, (const void *)dlopen}, {(const void *)close_library, (const void *)dlclose}};
+#else
+// The loader would look in the agent's folders, not in those of the image that asks.
+static int find_near(const char *file, void *caller, char *out, size_t n) {
+	Dl_info info;
+	struct link_map *map = 0;
+	if (!dladdr1(caller, &info, (void **)&map, RTLD_DL_LINKMAP) || !map) return 0;
+	if (!strncmp(file, "$ORIGIN", 7) || !strncmp(file, "${ORIGIN}", 9)) {
+		char origin[PATH_MAX];
+		if (dlinfo(map, RTLD_DI_ORIGIN, origin)) return 0;
+		return snprintf(out, n, "%s%s", origin, file + (file[1] == '{' ? 9 : 7)) < (int)n;
+	}
+	int own = 0;
+	for (const ElfW(Dyn) *d = map->l_ld; d && d->d_tag != DT_NULL; d++) own |= d->d_tag == DT_RUNPATH || d->d_tag == DT_RPATH;
+	Dl_serinfo size;
+	if (strchr(file, '/') || !own || dlinfo(map, RTLD_DI_SERINFOSIZE, &size)) return 0;
+	Dl_serinfo *dirs = malloc(size.dls_size);
+	int found = 0;
+	if (dirs && !dlinfo(map, RTLD_DI_SERINFOSIZE, dirs) && !dlinfo(map, RTLD_DI_SERINFO, dirs)) {
+		for (unsigned i = 0; i < dirs->dls_cnt && !found; i++) {
+			if (dirs->dls_serpath[i].dls_flags & (LA_SER_DEFAULT | LA_SER_CONFIG)) continue;
+			ElfW(Ehdr) head;
+			int fd = snprintf(out, n, "%s/%s", dirs->dls_serpath[i].dls_name, file) < (int)n ? open(out, O_RDONLY | O_CLOEXEC) : -1;
+			found = fd >= 0 && read(fd, &head, sizeof head) == sizeof head && !memcmp(head.e_ident, ELFMAG "\2", 5) &&
+				head.e_machine == (JUMP_SIZE == 4 ? EM_AARCH64 : EM_X86_64);
+			if (fd >= 0) close(fd);
+		}
+	}
+	free(dirs);
+	return found;
+}
+
+static void *real(const char *name) {
+	void *f = dlsym(RTLD_NEXT, name);
+	if (!f) abort();
+	return f;
+}
+
+static void *load(const char *file, int mode, void *caller) {
+	static void *(*next)(const char *, int);
+	if (!next) next = (void *(*)(const char *, int))real("dlopen");
+	char path[PATH_MAX];
+	if (file && *file) {
+		void *h = strchr(file, '/') || strchr(file, '$') ? 0 : next(file, mode | RTLD_NOLOAD);
+		if (h) return h;
+		if (find_near(file, caller, path, sizeof path)) file = path;
+	}
+	return next(file, mode);
+}
+
+static int unload(void *handle) {
+	static int (*next)(void *);
+	if (!next) next = (int (*)(void *))real("dlclose");
+	return next(handle);
+}
+
+static void *keep(uint64_t at) {
+	Dl_info info;
+	struct link_map *map = 0;
+	return dladdr1((void *)at, &info, (void **)&map, RTLD_DL_LINKMAP) && map ? load(map->l_name, RTLD_LAZY | RTLD_NOLOAD, 0) : 0;
+}
+
+__attribute__((visibility("default"))) void *dlopen(const char *file, int mode) {
+	return open_library(file, mode, __builtin_return_address(0));
+}
+
+__attribute__((visibility("default"))) int dlclose(void *handle) { return close_library(handle); }
+#endif
 
 // The redirects of one save, ready to be written.
 static struct redirect plan[3 * 8192];
@@ -589,6 +923,7 @@ static int original(const struct redirect *r, size_t n) {
 // a lock: no malloc, no stdio.
 static int apply(void) {
 	int rc = 0;
+	if (__atomic_load_n(&closing, __ATOMIC_SEQ_CST) != listed) return FAIL("a library was closed");
 	for (size_t i = 0; i < nexpected; i++)
 		if (memcmp((void *)expected[i].at, &expected[i].to, JUMP_SIZE)) return FAIL("the code changed meanwhile");
 	for (size_t i = 0; i < nplan && !rc; i++) rc = write_code(plan[i].at, jumps[i], JUMP_SIZE, page_size);
@@ -821,6 +1156,28 @@ static int reply(int fd, int failed, const void *p, uint32_t n) {
 	return write_full(fd, failed ? errbuf : p, head[1]);
 }
 
+// list_images waits for a dlclose under way, whose images are still there.
+static int list_images(int fd) {
+	uint32_t now;
+	for (int i = 0; (now = __atomic_load_n(&closing, __ATOMIC_SEQ_CST)) != __atomic_load_n(&closed, __ATOMIC_SEQ_CST) && i < 1000; i++) usleep(1000);
+	refresh(0);
+	listed = now == __atomic_load_n(&closed, __ATOMIC_SEQ_CST) ? now : now - 1;
+	pthread_mutex_lock(&images_lock);
+	size_t n = 0;
+	for (size_t i = 0; i < nimages; i++) n += offsetof(struct image, name) + images[i].name_len;
+	char *out = malloc(n + 1), *at = out;
+	for (size_t i = 0; out && i < nimages; i++) {
+		memcpy(at, &images[i], offsetof(struct image, name));
+		at += offsetof(struct image, name);
+		if (images[i].name) memcpy(at, images[i].name, images[i].name_len);
+		at += images[i].name_len;
+	}
+	pthread_mutex_unlock(&images_lock);
+	int rc = reply(fd, out ? 0 : FAIL("no memory"), out, (uint32_t)n);
+	free(out);
+	return rc;
+}
+
 static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 	uint64_t a = 0, b = 0;
 	if (n >= 8) memcpy(&a, p, 8);
@@ -830,7 +1187,14 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 		uint64_t v = (uint64_t)(uintptr_t)dlsym(RTLD_DEFAULT, (char *)p); // NUL-terminated by serve
 		return reply(fd, 0, &v, 8);
 	}
-	case OP_WRITE: // address, 1 = code, bytes
+	case OP_WRITE: // address, 1 = code or 2 = in a library, bytes
+		if (b == 2) {
+			pthread_mutex_lock(&closing_lock);
+			int same = __atomic_load_n(&closing, __ATOMIC_SEQ_CST) == listed;
+			if (same) memcpy((void *)a, p + 16, n - 16);
+			pthread_mutex_unlock(&closing_lock);
+			return reply(fd, same ? 0 : FAIL("a library was closed"), 0, 0);
+		}
 		memcpy((void *)a, p + 16, n - 16);
 		return reply(fd, b ? make_exec(a, (n - 16 + page_size - 1) & ~(page_size - 1)) : 0, 0, 0);
 	case OP_EHREG: // address, length of a list of CIEs and FDEs ending in a zero word
@@ -857,16 +1221,8 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 		memcpy(expected, p, n);
 		nexpected = n / sizeof *expected;
 		return reply(fd, 0, 0, 0);
-	case OP_MAP: { // address, length
-		void *at = (void *)(uintptr_t)a;
-#ifdef __linux__
-		void *m = mmap(at, b, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
-		if (m != MAP_FAILED && m != at) munmap(m, b);
-		return reply(fd, m != at ? FAIL("no free memory there") : 0, 0, 0);
-#else
-		return reply(fd, FAIL("no memory at %p", at), 0, 0);
-#endif
-	}
+	case OP_MAP: // address, length
+		return reply(fd, map_at(a, b) ? 0 : FAIL("no free memory there"), 0, 0);
 	case OP_SIGNAL:
 		return reply(fd, use_signal((int)a), 0, 0);
 	case OP_COMMIT: { // stop the threads from in here
@@ -891,11 +1247,17 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 		uint64_t v[4] = {(uint64_t)hold(a != 0, b), (uint64_t)safe.called, safe.tid, safe.base};
 		return reply(fd, 0, v, sizeof v);
 	}
-	case OP_CALL: { // function, argument, milliseconds
-		uint64_t ms = 0;
-		if (n >= 24) memcpy(&ms, p + 16, 8);
+	case OP_CALL: { // function, argument, milliseconds, where its library is or 0
+		uint64_t ms = 0, in = 0;
+		if (n >= 32) memcpy(&ms, p + 16, 8), memcpy(&in, p + 24, 8);
+		void *lib = in ? keep(in) : 0;
+		if (in && (!lib || __atomic_load_n(&closing, __ATOMIC_SEQ_CST) != listed)) {
+			if (lib) unload(lib);
+			return reply(fd, FAIL("a library was closed"), 0, 0);
+		}
 		int rc = call(a, b, ms);
 		uint64_t v = rc == 1;
+		if (lib && v) unload(lib); // it stays loaded if the hook is still running
 		return reply(fd, rc < 0, &v, 8);
 	}
 	case OP_AVOID: // first and last address of each piece of code
@@ -913,8 +1275,39 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 	case OP_FORGET:
 		drop_object((struct jit_code_entry *)(uintptr_t)a);
 		return reply(fd, 0, 0, 0);
-	case OP_READ:
-		return reply(fd, 0, (void *)a, (uint32_t)b);
+	case OP_READ: { // a few bytes, which writev sends or, if a library was closed, doesn't
+		uint32_t head[2] = {0, (uint32_t)b};
+		struct iovec v[2] = {{head, sizeof head}, {(void *)(uintptr_t)a, b}};
+		if (writev(fd, v, 2) == (ssize_t)(sizeof head + b)) return 0;
+		return errno == EFAULT ? reply(fd, FAIL("a library was closed"), 0, 0) : -1;
+	}
+	case OP_IMAGES:
+		return list_images(fd);
+	case OP_DLSYM_IN: { // where a library is, symbol
+		uint64_t v = 0;
+		void *lib = n > 8 ? keep(a) : 0;
+		if (lib) {
+			v = (uint64_t)(uintptr_t)dlsym(lib, (char *)p + 8);
+			unload(lib);
+		}
+		return reply(fd, 0, &v, 8);
+	}
+	case OP_KEEP: { // where a library is, which won't be unloaded any more
+		uint64_t v = keep(a) != 0;
+		return reply(fd, 0, &v, 8);
+	}
+	case OP_POOL: { // from, to, size
+		uint64_t v = 0, size = 0;
+		if (n >= 24) memcpy(&size, p + 16, 8);
+		int rc = pool_near(a, b, size, &v);
+		return reply(fd, rc, &v, 8);
+	}
+	case OP_HOLD_LOADS:
+		__atomic_store_n(&holding, (uint32_t)a, __ATOMIC_SEQ_CST);
+		return reply(fd, 0, 0, 0);
+	case OP_GO:
+		__atomic_store_n(&answered, (uint32_t)a, __ATOMIC_SEQ_CST);
+		return reply(fd, 0, 0, 0);
 	}
 	(void)FAIL("unknown request %u", op);
 	return reply(fd, 1, 0, 0);
@@ -923,8 +1316,25 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 static void *serve(void *arg) {
 	int fd = (int)(intptr_t)arg;
 	uint32_t head[2];
+	uint64_t seen = adds();
 	name_thread("hotcraft");
-	while (!read_full(fd, head, sizeof head)) {
+	for (;;) {
+		struct pollfd in[2] = {{fd, POLLIN, 0}, {wake[0], POLLIN, 0}};
+		int look = joined && __atomic_load_n(&holding, __ATOMIC_SEQ_CST);
+		if (poll(in, 2, look ? 100 : -1) < 0 && errno != EINTR) break;
+		uint64_t before = seen;
+		if (look) seen = adds();
+		// The one message nobody asked for: a library was loaded. Unless joined, a thread waits in dlopen.
+		if (in[1].revents & POLLIN || seen != before) {
+			char c[64];
+			uint32_t note[3] = {2, 4, 0};
+			if (in[1].revents & POLLIN && read(wake[0], c, sizeof c) < 0) break;
+			note[2] = __atomic_load_n(&asked, __ATOMIC_SEQ_CST);
+			if (write_full(fd, note, sizeof note)) break;
+		}
+		if (in[1].revents & ~POLLIN) wake[0] = -1;
+		if (!in[0].revents) continue;
+		if (read_full(fd, head, sizeof head)) break;
 		// OP_APPLY comes while the other threads are stopped. One of them may
 		// hold malloc's lock.
 		static unsigned char small[256];
@@ -935,6 +1345,7 @@ static void *serve(void *arg) {
 		if (buf != small) free(buf);
 		if (rc) break;
 	}
+	__atomic_store_n(&holding, 0, __ATOMIC_SEQ_CST);
 	close(fd); // hotcraft is gone; the program goes on with the code it has
 	release();
 	return 0;
@@ -943,11 +1354,12 @@ static void *serve(void *arg) {
 static int greet(int fd) {
 	struct hello h = {0};
 	page_size = h.page = (uint64_t)sysconf(_SC_PAGESIZE);
-	h.pid = (uint64_t)getpid();
+	h.pid = (uint64_t)(served = getpid());
 	h.pool_size = POOL_SIZE;
 	h.at_frame = (uint64_t)(uintptr_t)at_frame;
 	safe.pid = getpid();
 	agent_init();
+	refresh(0);
 	int failed = find_program(&h) || make_pool(&h);
 	if (!reply(fd, failed, &h, sizeof h) && !failed) return 0;
 	close(fd);
@@ -960,10 +1372,12 @@ __attribute__((visibility("default"))) int hotcraft_connect(const char *path) {
 	struct sockaddr_un sa = {.sun_family = AF_UNIX};
 	snprintf(sa.sun_path, sizeof sa.sun_path, "%s", path);
 	int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-	if (fd < 0 || connect(fd, (struct sockaddr *)&sa, sizeof sa)) {
+	if (fd < 0 || connect(fd, (struct sockaddr *)&sa, sizeof sa) || (wake[0] < 0 && pipe(wake))) {
 		if (fd >= 0) close(fd);
 		return -1;
 	}
+	fcntl(wake[0], F_SETFD, FD_CLOEXEC);
+	fcntl(wake[1], F_SETFD, FD_CLOEXEC);
 	if (greet(fd)) return -1;
 	// The agent's thread takes no signals, so the program's handlers run
 	// where they always did.
@@ -1006,5 +1420,6 @@ __attribute__((constructor)) static void start(void) {
 	unsetenv("HOTCRAFT_SOCKET");
 	unsetenv("DYLD_INSERT_LIBRARIES");
 	unsetenv("LD_PRELOAD");
+	joined = 0;
 	hotcraft_connect(path);
 }

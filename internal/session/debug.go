@@ -3,9 +3,11 @@ package session
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 
 	"github.com/hamdiwanis/hotcraft/internal/debug"
+	"github.com/hamdiwanis/hotcraft/internal/link"
 	"github.com/hamdiwanis/hotcraft/internal/obj"
 )
 
@@ -16,7 +18,9 @@ type object struct {
 	parts []span // what an optimising compiler moved out of them
 }
 
-// Describe tells debuggers about the last patch, which works without it.
+func (s *Session) object(u *unit) string { return filepath.Join(s.tmp, fmt.Sprintf("debug-%p.o", u)) }
+
+// Describe tells debuggers about the last save, which works without it.
 func (s *Session) Describe() {
 	defer func() {
 		for _, u := range s.units {
@@ -26,10 +30,14 @@ func (s *Session) Describe() {
 			}
 		}
 	}()
-	p := s.news
-	if s.news = nil; p == nil {
-		return
+	news := s.news
+	s.news = nil
+	for _, p := range news {
+		s.describe(p)
 	}
+}
+
+func (s *Session) describe(p *link.Patch) {
 	for _, f := range p.Loaded {
 		o := object{}
 		var steps []uint64
@@ -69,7 +77,7 @@ func (s *Session) retract(n int) {
 func (s *Session) undescribe(at []uint64) {
 	dead := map[uint64]bool{}
 	for at, f := range s.replaced {
-		dead[at] = f.live.from != at+s.prog.JumpSize // or it's in use again
+		dead[at] = f.live.from != at+s.exe.prog.JumpSize // or it's in use again
 		for _, o := range f.old {
 			dead[o.from] = true
 		}

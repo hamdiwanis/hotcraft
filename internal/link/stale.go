@@ -85,10 +85,11 @@ func (l *linker) pure(f *obj.File, a *obj.Atom) bool {
 			next := at{todo[i].file, s.Atom}
 			if s.Atom == nil {
 				next = at{}
-				for _, f := range l.Objects {
-					if d := f.Defs[s.Name]; d != nil && d.Global && d.Atom != nil {
-						next = at{f, d.Atom}
-						break
+				for _, p := range append([]*linker{l}, l.peers...) {
+					for _, f := range p.Objects {
+						if d := f.Defs[s.Name]; next.atom == nil && d != nil && d.Global && d.Atom != nil {
+							next = at{f, d.Atom}
+						}
 					}
 				}
 			}

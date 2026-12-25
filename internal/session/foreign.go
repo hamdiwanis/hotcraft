@@ -14,15 +14,17 @@ import (
 	"github.com/hamdiwanis/hotcraft/internal/record"
 )
 
-// foreign returns the program's sources that hotcraft can't compile, such as
+// foreign returns the sources that hotcraft can't compile, such as
 // assembly, with the reason for a restart. A source whose object file is
 // gone counts as the program's.
-func foreign(db string, im *image.Image) (in map[string]string, others []string, err error) {
+func foreign(db string, ims []*image.Image) (in map[string]string, others []string, err error) {
 	in = map[string]string{}
 	if record.Is(db) {
-		for _, p := range im.Sources() {
-			if l := compdb.Language(p); l != "" && filepath.IsAbs(p) {
-				in[p] = cannot(p, l)
+		for _, im := range ims {
+			for _, p := range im.Sources() {
+				if l := compdb.Language(p); l != "" && filepath.IsAbs(p) {
+					in[p] = cannot(p, l)
+				}
 			}
 		}
 		return in, nil, nil
@@ -31,8 +33,10 @@ func foreign(db string, im *image.Image) (in map[string]string, others []string,
 	for _, e := range all {
 		f, err := obj.Open(e.Object())
 		if err == nil && !slices.ContainsFunc(slices.Collect(maps.Values(f.Defs)), func(s *obj.Sym) bool {
-			_, ok := im.Globals[s.Name]
-			return ok && s.Global && s.Atom != nil
+			return s.Global && s.Atom != nil && slices.ContainsFunc(ims, func(im *image.Image) bool {
+				_, ok := im.Globals[s.Name]
+				return ok || im.Library.Names[s.Name]
+			})
 		}) {
 			others = append(others, e.Source)
 			continue

@@ -15,42 +15,43 @@ import (
 	"github.com/hamdiwanis/hotcraft/internal/obj"
 )
 
-// source finds the file that a user means: a path, or the end of one.
-func (s *Session) source(name string) (*unit, error) {
+// source finds the file that a user means: a path, or the end of one. The
+// program and its libraries may compile it in different ways.
+func (s *Session) source(name string) ([]*unit, error) {
 	fi, _ := os.Stat(name)
-	var found []*unit
+	var found []string
 	for _, u := range s.units {
 		if is, err := os.Stat(u.Source); fi != nil && err == nil && os.SameFile(fi, is) {
-			found = []*unit{u}
+			found = []string{u.Source}
 			break
 		}
-		if strings.HasSuffix(u.Source, "/"+filepath.Clean(name)) {
-			found = append(found, u)
+		if strings.HasSuffix(u.Source, "/"+filepath.Clean(name)) && !slices.Contains(found, u.Source) {
+			found = append(found, u.Source)
 		}
 	}
 	switch {
 	case len(found) == 0:
 		return nil, fmt.Errorf("the program has no source file %s", name)
 	case len(found) > 1:
-		return nil, fmt.Errorf("several files are called %s, such as %s and %s; give more of the path", name, found[0].Source, found[1].Source)
+		return nil, fmt.Errorf("several files are called %s, such as %s and %s; give more of the path", name, found[0], found[1])
 	}
-	return found[0], nil
+	return slices.DeleteFunc(slices.Clone(s.units), func(u *unit) bool { return u.Source != found[0] }), nil
 }
 
 // Deoptimized lists the sources that run without optimisation for now.
 func (s *Session) Deoptimized() []string {
 	var out []string
 	for _, u := range s.units {
-		if u.optimised != nil {
+		if u.optimised != nil && !slices.Contains(out, u.Source) {
 			out = append(out, u.Source)
 		}
 	}
 	return out
 }
 
-// whole fails if the program doesn't have the unit's source as it is now.
-func (s *Session) whole(u *unit) error {
-	is := s.prog.Objects[u.Source]
+// whole fails if a module doesn't have the part's source as it is now.
+func (s *Session) whole(p *part) error {
+	u, is := p.unit, p.in.prog.Objects[p.unit.Source]
 	if u.current() && u.last.file == is {
 		return nil
 	}
@@ -66,51 +67,50 @@ func (s *Session) whole(u *unit) error {
 // Deoptimize gives a source file of the running program unoptimised code, which
 // a debugger can follow. Saves of it stay unoptimised until Optimize.
 func (s *Session) Deoptimize(name string) (*Result, error) {
-	u, err := s.source(name)
-	switch {
-	case err != nil:
-		return nil, err
-	case u.optimised != nil:
-		return nil, fmt.Errorf("%s runs without optimisation already", filepath.Base(u.Source))
-	case u.Optimised() == "":
-		return nil, fmt.Errorf("%s isn't optimised", filepath.Base(u.Source))
-	case s.prog.Unsure[u.Source] != nil:
-		return nil, errors.New(s.prog.Unsure[u.Source].Why)
-	}
-	if err := s.whole(u); err != nil {
-		return nil, err
-	}
-	was := u.Entry
-	relies, err := s.relies(u)
+	units, err := s.source(name)
 	if err != nil {
 		return nil, err
 	}
-	return s.switchTo(u, was.Unoptimised(), &was, func(c compiled) (*link.Patch, error) {
-		return s.prog.Deoptimize(u.Source, c.file, relies)
-	})
+	base := filepath.Base(units[0].Source)
+	if slices.ContainsFunc(units, func(u *unit) bool { return u.optimised != nil }) {
+		return nil, fmt.Errorf("%s runs without optimisation already", base)
+	}
+	if units = slices.DeleteFunc(units, func(u *unit) bool { return u.Optimised() == "" }); len(units) == 0 {
+		return nil, fmt.Errorf("%s isn't optimised", base)
+	}
+	to, relies := map[*unit]*unit{}, map[*unit]func(string) bool{}
+	for _, u := range units {
+		was := u.Entry
+		to[u] = u.as(was.Unoptimised(), &was)
+		if relies[u], err = s.relies(u); err != nil {
+			return nil, err
+		}
+	}
+	return s.switchTo(to, relies, link.Deoptimize)
 }
 
 // Optimize puts it back, with the changes made meanwhile.
 func (s *Session) Optimize(name string) (*Result, error) {
-	u, err := s.source(name)
-	switch {
-	case err != nil:
-		return nil, err
-	case u.optimised == nil:
-		return nil, fmt.Errorf("%s has its usual optimisation", filepath.Base(u.Source))
-	}
-	if err := s.whole(u); err != nil {
+	units, err := s.source(name)
+	if err != nil {
 		return nil, err
 	}
-	return s.switchTo(u, *u.optimised, nil, func(c compiled) (*link.Patch, error) {
-		return s.prog.Optimize(u.Source, c.file)
-	})
+	to := map[*unit]*unit{}
+	for _, u := range units {
+		if u.optimised != nil {
+			to[u] = u.as(*u.optimised, nil)
+		}
+	}
+	if len(to) == 0 {
+		return nil, fmt.Errorf("%s has its usual optimisation", filepath.Base(units[0].Source))
+	}
+	return s.switchTo(to, nil, link.Optimize)
 }
 
 // as is the same file, compiled by another command. The one that makes
 // precompiled headers may be busy with the unit itself.
 func (u *unit) as(e compdb.Entry, optimised *compdb.Entry) *unit {
-	return &unit{Entry: e, optimised: optimised, deps: u.deps, with: u.with, first: u.first, objects: u.objects, used: u.used, lost: u.lost, edited: u.edited}
+	return &unit{Entry: e, key: keyOf(e), optimised: optimised, deps: u.deps, with: u.with, objects: u.objects, used: u.used, lost: u.lost, edited: u.edited}
 }
 
 func (s *Session) exchange(u, v *unit) {
@@ -121,50 +121,90 @@ func (s *Session) exchange(u, v *unit) {
 			w.with[i] = v
 		}
 	}
+	for _, m := range s.modules() {
+		if p := m.parts[u.Source]; p != nil && p.unit == u {
+			p.unit = v
+		}
+	}
 	s.drop(u)
 	if u.keep != "" {
 		os.Remove(u.keep)
 	}
 }
 
-// switchTo compiles a unit in another way and patches the program with it.
-func (s *Session) switchTo(u *unit, e compdb.Entry, optimised *compdb.Entry, patch func(compiled) (*link.Patch, error)) (res *Result, err error) {
-	t0 := time.Now()
-	v := u.as(e, optimised)
-	v.keep = filepath.Join(s.tmp, fmt.Sprintf("debug-%p.o", v))
-	defer func() {
-		if err != nil {
-			os.Remove(v.keep)
-		}
-	}()
-	c, err := s.compileOne(v)
-	if err != nil {
-		return nil, err
+// switchTo compiles units in another way and patches all modules that have them.
+func (s *Session) switchTo(to map[*unit]*unit, relies map[*unit]func(string) bool, prepare func([]link.Part) ([]*link.Patch, error)) (res *Result, err error) {
+	var switched []*part
+	for _, v := range to {
+		v.keep = s.object(v)
+		defer func() {
+			if !slices.Contains(s.units, v) {
+				os.Remove(v.keep)
+			}
+		}()
 	}
-	if !v.current() || !u.current() {
-		return nil, ErrStale
-	}
-	res = &Result{Compile: time.Since(t0), Sources: 1}
-	t0 = time.Now()
-	p, err := patch(c)
-	if err != nil {
-		var re *link.Restart
-		if errors.As(err, &re) {
-			re.Reasons = demangle(re.Reasons)
-		}
-		return nil, err
-	}
-	res.Link = time.Since(t0)
 	defer s.release()
-	if err := s.change(p, res, carry{}); err != nil {
+	err = s.steady(func() error {
+		t0 := time.Now()
+		switched, res = nil, &Result{}
+		mods := s.modules()
+		parts := make([]link.Part, len(mods))
+		for i, m := range mods {
+			parts[i].Program = m.prog
+			for src, p := range m.parts {
+				u := p.unit
+				v := to[u]
+				if v == nil {
+					continue
+				} else if why := m.prog.Unsure[src]; why != nil {
+					return errors.New(why.Why)
+				} else if err := s.whole(p); err != nil {
+					return err
+				} else if !v.current() {
+					if _, err := s.compileOne(v); err != nil {
+						return err
+					}
+					res.Sources++
+				}
+				if !v.current() || !u.current() {
+					return ErrStale
+				}
+				parts[i].Changes = append(parts[i].Changes, link.Change{Source: src, New: v.last.file, Relies: relies[u]})
+				switched = append(switched, p)
+			}
+		}
+		if len(switched) == 0 {
+			return errors.New("the program hasn't loaded the library that has this file")
+		}
+		res.Compile = time.Since(t0)
+		t0 = time.Now()
+		patches, err := prepare(parts)
+		if err != nil {
+			return readable(err)
+		}
+		res.Link = time.Since(t0)
+		if err := s.change(mods, patches, res, carry{}, true); err != nil {
+			return err
+		}
+		for _, p := range patches {
+			res.Stay = append(res.Stay, p.Stay...)
+		}
+		slices.Sort(res.Stay)
+		res.Stay = demangle(slices.Compact(res.Stay))
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
-	v.types = c.types
-	s.exchange(u, v)
-	if v.edited {
-		s.speedUp(v)
+	for _, p := range switched {
+		if v := to[p.unit]; v != nil {
+			s.exchange(p.unit, v)
+			if v.edited {
+				s.speedUp(v)
+			}
+		}
+		p.types = p.unit.last.types
 	}
-	res.Stay = demangle(p.Stay)
 	return res, nil
 }
 

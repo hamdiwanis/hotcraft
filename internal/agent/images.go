@@ -1,0 +1,100 @@
+package agent
+
+import (
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"strings"
+)
+
+type Image struct {
+	ID         uint64 // another one each time a library is loaded
+	Slide      uint64
+	From, To   uint64
+	TLSModule  uint64
+	TLSOffset  uint64 // from the thread pointer, if its thread-locals are at the same place in all threads
+	Inode      uint64 // of the file, when it was loaded, like the next two
+	Size       uint64
+	ModifiedAt uint64
+}
+
+type Loaded struct {
+	Image
+	Path string
+}
+
+func (a *Conn) Images() ([]Loaded, error) {
+	b, err := a.request(60, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out []Loaded
+	for r := bytes.NewReader(b); r.Len() > 0; {
+		var l Loaded
+		var n uint64
+		if err := errors.Join(binary.Read(r, le, &l.Image), binary.Read(r, le, &n)); err != nil || n > uint64(r.Len()) {
+			return nil, errors.New("unexpected list of libraries from the agent")
+		}
+		path := make([]byte, n)
+		r.Read(path)
+		l.Path = string(path)
+		out = append(out, l)
+	}
+	return out, nil
+}
+
+// ErrClosed means that the program closed a library, and nothing was patched.
+var ErrClosed = errors.New("the program closed a library just now")
+
+func closed(err error) error {
+	if err != nil && strings.HasSuffix(err.Error(), "a library was closed") {
+		return ErrClosed
+	}
+	return err
+}
+
+// DlsymIn looks in the library at an address, and in those it needs.
+func (a *Conn) DlsymIn(library uint64, name string) (uint64, error) {
+	b, err := a.request(61, append(le.AppendUint64(nil, library), exported(name)...))
+	if err != nil {
+		return 0, err
+	}
+	return le.Uint64(b), nil
+}
+
+// Keep has the library at an address stay loaded. It reports false if there is
+// none any more.
+func (a *Conn) Keep(library uint64) (bool, error) {
+	b, err := a.request(65, le.AppendUint64(nil, library))
+	return err == nil && le.Uint64(b) == 1, err
+}
+
+// NewPool returns memory that a jump in the given range reaches.
+func (a *Conn) NewPool(from, to, size uint64) (uint64, error) {
+	b, err := a.request(62, le.AppendUint64(le.AppendUint64(le.AppendUint64(nil, from), to), size))
+	if err != nil {
+		return 0, err
+	}
+	return le.Uint64(b), nil
+}
+
+// WriteIn is Write for the data of a library.
+func (a *Conn) WriteIn(addr uint64, b []byte) error {
+	_, err := a.request(3, append(le.AppendUint64(le.AppendUint64(nil, addr), 2), b...))
+	return closed(err)
+}
+
+// HoldLoads has threads that load a library wait for Resume, 5 seconds at most.
+func (a *Conn) HoldLoads() error {
+	_, err := a.request(63, le.AppendUint64(nil, 1))
+	return err
+}
+
+// Loads gets a number when a thread waits, or when a library was loaded in a
+// program that was running before the agent was in it.
+func (a *Conn) Loads() <-chan uint32 { return a.loads }
+
+func (a *Conn) Resume(n uint32) error {
+	_, err := a.request(64, le.AppendUint64(nil, uint64(n)))
+	return err
+}

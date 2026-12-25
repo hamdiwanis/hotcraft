@@ -13,23 +13,36 @@ import (
 
 var ErrUnknown = errors.New("hcc doesn't know how the program is compiled")
 
-func commands(db string, im *image.Image) (entries []compdb.Entry, missing []string, err error) {
-	if record.Is(db) {
-		entries, missing, err = record.Load(db, im.Path, im.Sources())
-		for i := range entries {
-			entries[i].Respond()
+func commands(db string, im *image.Image, libs []*image.Image) (entries []compdb.Entry, missing []string, err error) {
+	if !record.Is(db) {
+		entries, err = compdb.Load(db)
+		if err == nil && len(entries) == 0 {
+			err = fmt.Errorf("compile_commands.json lists no C or C++ files")
 		}
-		inside := func(e compdb.Entry) bool { _, part := im.Find(e.Source); return part }
-		if err == nil && !slices.ContainsFunc(entries, inside) {
-			err = ErrUnknown
+		return entries, nil, err
+	}
+	have := map[string]bool{}
+	for _, im := range append([]*image.Image{im}, libs...) {
+		some, lost, err := record.Load(db, im.Path, im.Sources())
+		if err != nil {
+			return nil, nil, err
 		}
-		return entries, missing, err
+		for _, e := range some {
+			if key := fmt.Sprintf("%q", e); !have[key] {
+				have[key] = true
+				e.Respond()
+				entries = append(entries, e)
+			}
+		}
+		missing = append(missing, lost...)
 	}
-	entries, err = compdb.Load(db)
-	if err == nil && len(entries) == 0 {
-		err = fmt.Errorf("compile_commands.json lists no C or C++ files")
+	slices.Sort(missing)
+	missing = slices.Compact(missing)
+	inside := func(e compdb.Entry) bool { _, part := im.Find(e.Source); return part }
+	if !slices.ContainsFunc(entries, inside) && !slices.ContainsFunc(libs, func(l *image.Image) bool { return len(inLibrary(entries, l)) > 0 }) {
+		return nil, missing, ErrUnknown
 	}
-	return entries, nil, err
+	return entries, missing, nil
 }
 
 // unread are the program's sources that hotcraft has no command for.
@@ -65,7 +78,7 @@ func (r *unread) saved(files map[string]bool, units []*unit) {
 // Some builds link the program every time, so being newer proves nothing.
 func (s *Session) leftOut(db string, missing []string) (out []string) {
 	for f, v := range versions(missing) {
-		if s.exe != (version{}) && v.changed > s.exe.changed && !record.Compiled(db, f) {
+		if s.file != (version{}) && v.changed > s.file.changed && !record.Compiled(db, f) {
 			out = append(out, f)
 		}
 	}

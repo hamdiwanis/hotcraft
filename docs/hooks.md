@@ -40,8 +40,8 @@ HOTCRAFT_AFTER_PATCH(sound) {
 }
 ```
 
-- The name is yours. It has to be unique in the program, for each of the two
-  kinds. Hooks can be in several files, and run in the order of their names.
+- The name is yours. It has to be unique in the program or library, for each of
+  the two kinds. Hooks can be in several files, and run in the order of their names.
 - Hooks before a patch run the old code, and hooks after it the new code. So
   if you change a "before" hook, the old version runs once more. A new "after"
   hook runs for the save that brings it, a new "before" hook from the next save
@@ -54,6 +54,16 @@ HOTCRAFT_AFTER_PATCH(sound) {
   set.
 - A hook has 5 seconds. If one before the patch takes longer, nothing is
   patched. An exception that leaves a hook ends the program.
+
+## In shared libraries
+
+The header works in libraries too. The program and each library have hooks of
+their own, and all of them run for every patch. One of them has to call
+`hotcraft_frame()`, no matter which.
+
+A library that is loaded gets the changes since its build before `dlopen`
+returns. That doesn't wait for `hotcraft_frame()`, and no hooks run. If a struct
+in it has an old layout, it needs a new build and a restart.
 
 ## Change a struct and keep its objects
 
@@ -113,6 +123,7 @@ of them uses the type.
 
 These still need a restart: thread-local variables of the type, global arrays
 of a type with a destructor, a variable with an initial value that holds the
-address of a moved one, other base classes, code that runs at startup and
-changes too, and files built with `-O1` or higher. On Linux it also needs
+address of a moved one, a variable that another library uses too, a variable in
+a plug-in whose destructor is in another library, other base classes, code that
+runs at startup and changes too, and files built with `-O1` or higher. On Linux it also needs
 ptrace, which some containers forbid.

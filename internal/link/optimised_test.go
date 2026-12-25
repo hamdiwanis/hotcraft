@@ -76,6 +76,21 @@ func built(f *obj.File, funcs map[string]fn) *Program {
 	return p
 }
 
+func one(ps []*Patch, err error) (*Patch, error) {
+	if err != nil {
+		return nil, err
+	}
+	return ps[0], nil
+}
+
+func deoptimize(p *Program, f *obj.File, relies func(string) bool) (*Patch, error) {
+	return one(Deoptimize([]Part{{p, []Change{{Source: source, New: f, Relies: relies}}}}))
+}
+
+func optimize(p *Program, f *obj.File) (*Patch, error) {
+	return one(Optimize([]Part{{p, []Change{{Source: source, New: f}}}}))
+}
+
 func live(p *Patch) {
 	p.Spend()
 	p.Commit()
@@ -266,7 +281,7 @@ func TestLeft(t *testing.T) {
 	}
 
 	p = built(file(nil, at("1")), at("1"))
-	patch, err := p.Deoptimize(source, file(nil, at("1 plain")), func(string) bool { return false })
+	patch, err := deoptimize(p, file(nil, at("1 plain")), func(string) bool { return false })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -371,7 +386,7 @@ func TestDeoptimize(t *testing.T) {
 	}
 	start := func() (*Program, *Patch) {
 		p := built(file(nil, was), was)
-		patch, err := p.Deoptimize(source, file(nil, plain), never)
+		patch, err := deoptimize(p, file(nil, plain), never)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -407,7 +422,7 @@ func TestDeoptimize(t *testing.T) {
 	}
 
 	// Put it back as it was.
-	patch, err = p.Optimize(source, file(nil, was))
+	patch, err = optimize(p, file(nil, was))
 	if err != nil || len(patch.Redirects) != 0 || len(patch.Originals) != 4 {
 		t.Fatalf("back: %v, %+v", err, patch)
 	}
@@ -430,7 +445,7 @@ func TestDeoptimize(t *testing.T) {
 		t.Fatal(err)
 	}
 	live(patch)
-	patch, err = p.Optimize(source, file(nil, with(was, "taken", fn{body: "2", calls: "g"})))
+	patch, err = optimize(p, file(nil, with(was, "taken", fn{body: "2", calls: "g"})))
 	if err != nil || redirected(patch) != "taken" || len(patch.Originals) != 3 {
 		t.Errorf("back after an edit: %v, replaced %q, original %v", err, redirected(patch), patch.Originals)
 	}
@@ -443,18 +458,18 @@ func TestDeoptimize(t *testing.T) {
 	}
 	live(patch)
 	second := p.Globals["f"].spans[0].From
-	if patch, err = p.Deoptimize(source, file(nil, with(plain, "f", fn{body: "q", calls: "g", global: true})), never); err != nil {
+	if patch, err = deoptimize(p, file(nil, with(plain, "f", fn{body: "q", calls: "g", global: true})), never); err != nil {
 		t.Fatal(err)
 	}
 	live(patch)
-	patch, err = p.Optimize(source, file(nil, edited))
+	patch, err = optimize(p, file(nil, edited))
 	if err != nil || len(patch.Redirects) != 1 || patch.Redirects[0].To != second || len(patch.Originals) != 3 {
 		t.Errorf("back after an edit before it: %v, %+v, want f at %#x", err, patch, second)
 	}
 
 	// A function that counts on what its callees leave alone.
 	p = built(file(nil, was), was)
-	patch, err = p.Deoptimize(source, file(nil, plain), func(n string) bool { return n == "main" || n == "g" })
+	patch, err = deoptimize(p, file(nil, plain), func(n string) bool { return n == "main" || n == "g" })
 	if err != nil || names(patch.Avoid) != "main" {
 		t.Errorf("%v, %q must not run", err, names(patch.Avoid))
 	}
@@ -462,7 +477,7 @@ func TestDeoptimize(t *testing.T) {
 	// A change that can't be put back leaves everything as it is.
 	p, patch = start()
 	live(patch)
-	if _, err := p.Optimize(source, file(nil, with(was, "main", fn{body: "2", calls: "f g", global: true}))); err == nil || !strings.Contains(err.Error(), "main()") {
+	if _, err := optimize(p, file(nil, with(was, "main", fn{body: "2", calls: "f g", global: true}))); err == nil || !strings.Contains(err.Error(), "main()") {
 		t.Errorf("a change in main: %v", err)
 	}
 	if patch, err := p.Link([]Change{{Source: source, New: file(nil, plain)}}); !p.Plain(source) || err != nil || len(patch.Redirects) != 0 {
@@ -474,7 +489,7 @@ func TestDeoptimizeSmall(t *testing.T) {
 	was, plain := funcs{"f": {body: "1", global: true}, "g": {body: "1", global: true}}, funcs{"f": {body: "p", global: true}, "g": {body: "p", global: true}}
 	p := built(file(nil, was), was)
 	p.Globals["f"].Size = 3
-	patch, err := p.Deoptimize(source, file(nil, plain), never)
+	patch, err := deoptimize(p, file(nil, plain), never)
 	if err != nil || redirected(patch) != "g" || strings.Join(patch.Stay, " ") != "f" {
 		t.Fatalf("%v, %+v", err, patch)
 	}
@@ -520,7 +535,7 @@ func TestDeoptimizeVariables(t *testing.T) {
 			variable(old, "n", "\x07\x00\x00\x00", c.kind)
 		}
 		p := built(old, nil)
-		patch, err := p.Deoptimize(source, code(c.uses), never)
+		patch, err := deoptimize(p, code(c.uses), never)
 		if (c.reason == "") != (err == nil) || err != nil && !strings.Contains(err.Error(), c.reason) {
 			t.Errorf("%s: %v, want %q", c.name, err, c.reason)
 			continue
@@ -545,7 +560,7 @@ func TestDeoptimizeVariables(t *testing.T) {
 		for i, f := range []*obj.File{file(nil, funcs{"f": {body: "p", global: true}}), code(load + store)} {
 			patch, err := p.Link([]Change{{Source: source, New: f}})
 			if i == 0 {
-				patch, err = p.Deoptimize(source, f, never)
+				patch, err = deoptimize(p, f, never)
 			}
 			if err != nil {
 				t.Fatal(err)
@@ -555,7 +570,7 @@ func TestDeoptimizeVariables(t *testing.T) {
 		was := p.Locals[source]["n"]
 		f := code(store + load)
 		f.Vars["n"] = place
-		patch, err := p.Optimize(source, f)
+		patch, err := optimize(p, f)
 		if (reason == "") != (err == nil) || err != nil && !strings.Contains(err.Error(), reason) {
 			t.Errorf("new and %s: %v, want %q", place, err, reason)
 		}
@@ -570,18 +585,18 @@ func TestDeoptimizeVariables(t *testing.T) {
 func TestDeoptimizeRefused(t *testing.T) {
 	was := funcs{"f": {body: "1", takes: "g", global: true}, "g": {body: "1"}}
 	p := built(file(nil, was), was)
-	if _, err := p.Deoptimize(source, file(nil, funcs{"f": {body: "p", global: true}}), never); err == nil || !strings.Contains(err.Error(), "a pointer to g") {
+	if _, err := deoptimize(p, file(nil, funcs{"f": {body: "p", global: true}}), never); err == nil || !strings.Contains(err.Error(), "a pointer to g") {
 		t.Errorf("g is gone: %v", err)
 	}
 	p.Foreign[source] = "it differs"
-	if _, err := p.Deoptimize(source, file(nil, was), never); err == nil || !strings.Contains(err.Error(), "it differs") {
+	if _, err := deoptimize(p, file(nil, was), never); err == nil || !strings.Contains(err.Error(), "it differs") {
 		t.Errorf("built differently: %v", err)
 	}
 
 	for _, resumes := range []string{"f.actor", "f.resume"} {
 		was := funcs{"f": {body: "1", takes: resumes, global: true}, resumes: {body: "1"}, "g": {body: "1", global: true}}
 		p := built(file(nil, was), was)
-		if _, err := p.Deoptimize(source, file(nil, was), never); err == nil || !strings.Contains(err.Error(), "f is a coroutine") {
+		if _, err := deoptimize(p, file(nil, was), never); err == nil || !strings.Contains(err.Error(), "f is a coroutine") {
 			t.Errorf("%s: %v", resumes, err)
 		}
 		was["g"] = fn{body: "2", global: true}
@@ -607,14 +622,14 @@ func TestOptimizeShared(t *testing.T) {
 	for i := range 2 {
 		patch, err := p.Link([]Change{{Source: "b.c", New: file(nil, funcs{"h": {body: "b", global: true, weak: true}})}})
 		if i == 0 {
-			patch, err = p.Deoptimize(source, at("p"), never)
+			patch, err = deoptimize(p, at("p"), never)
 		}
 		if err != nil {
 			t.Fatal(err)
 		}
 		live(patch)
 	}
-	patch, err := p.Optimize(source, at("1"))
+	patch, err := optimize(p, at("1"))
 	if err != nil || len(patch.Redirects) != 0 || len(patch.Originals) != 1 || patch.Originals[0].At != p.Globals["f"].Addr {
 		t.Errorf("%v, replaced %q, original %+v", err, redirected(patch), patch.Originals)
 	}
@@ -736,5 +751,63 @@ func TestEntryOfPatch(t *testing.T) {
 	}
 	if b := p.Bytes(p.Locals[source]["added"].Addr, 8); string(b) != "\x48\x8d\x05\x00\x00\x00\x00\xe8" {
 		t.Errorf("the code of added is %x", b)
+	}
+}
+
+// A library can have the function that the changed one calls.
+func TestStaleModules(t *testing.T) {
+	was := funcs{"loop": {body: "1", calls: "tag out", global: true}, "tag": {result: true, calls: "computes"}}
+	now := funcs{"loop": was["loop"], "tag": {body: "2", result: true, calls: "computes"}}
+	for calls, want := range map[string]string{"strlen": "loop", "printf": ""} {
+		p, lib := built(file(nil, was), was), built(file(nil, funcs{"computes": {result: true, calls: calls, global: true}}), nil)
+		p.Lookup = func(string) (uint64, error) { return 0x400000, nil }
+		ps, err := Link([]Part{{p, []Change{{Source: source, New: file(nil, now)}}}, {lib, nil}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := names(ps[0].Avoid); got != want {
+			t.Errorf("computes calls %s: %q must not run, want %q", calls, got, want)
+		}
+	}
+}
+
+// All modules that have a file switch, or none.
+func TestDeoptimizeModules(t *testing.T) {
+	is := func(v string) *obj.File {
+		return file(nil, funcs{"f": {body: v, calls: "g", global: true}, "g": {body: v}})
+	}
+	a, b := built(is("1"), nil), built(is("1"), nil)
+	parts := func(v string) []Part {
+		c := []Change{{Source: source, New: is(v), Relies: never}}
+		return []Part{{a, c}, {built(file(nil, nil), nil), nil}, {b, c}}
+	}
+	g := a.Locals[source]["g"]
+	b.Foreign[source] = "it differs"
+	if _, err := Deoptimize(parts("p")); err == nil || !strings.Contains(err.Error(), "it differs") {
+		t.Errorf("one can't switch: %v", err)
+	}
+	if a.Locals[source]["g"] != g || a.Plain(source) || b.Plain(source) {
+		t.Error("the refusal changed something")
+	}
+	delete(b.Foreign, source)
+
+	ps, err := Deoptimize(parts("p"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range ps {
+		live(p)
+	}
+	if redirected(ps[0]) != "f" || redirected(ps[2]) != "f" || len(ps[1].Redirects) != 0 || !a.Plain(source) || !b.Plain(source) {
+		t.Errorf("replaced %q and %q", redirected(ps[0]), redirected(ps[2]))
+	}
+	if ps, err = Optimize(parts("1")); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range ps {
+		live(p)
+	}
+	if len(ps[0].Originals) != 1 || len(ps[2].Originals) != 1 || a.Plain(source) || b.Plain(source) || a.Locals[source]["g"].Addr != g.Addr {
+		t.Errorf("put back %+v and %+v", ps[0].Originals, ps[2].Originals)
 	}
 }

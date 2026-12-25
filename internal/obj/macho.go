@@ -23,6 +23,7 @@ const (
 	nStab    = 0xe0
 	nType    = 0x0e
 	nExt     = 0x01
+	nPext    = 0x10
 	nSect    = 0x0e
 	nWeakDef = 0x80
 	nWeakRef = 0x40
@@ -133,7 +134,7 @@ func (f *File) readMachO(b []byte) error {
 
 	refs := make([]*Sym, len(m.Symtab.Syms))
 	for i, s := range m.Symtab.Syms {
-		n := &Sym{Name: s.Name, Global: s.Type&nExt != 0}
+		n := &Sym{Name: s.Name, Global: s.Type&nExt != 0, Hidden: s.Type&nPext != 0}
 		refs[i] = n
 		if s.Type&nStab != 0 {
 			continue

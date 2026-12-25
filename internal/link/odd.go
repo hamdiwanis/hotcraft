@@ -1,6 +1,7 @@
 package link
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"path/filepath"
@@ -17,6 +18,7 @@ func (l *linker) checkOdd(source string, old, new *obj.File) {
 	l.checkAliases(old, new)
 	l.checkStatics(source, old, new)
 	l.checkNew(source, old, new)
+	l.checkGone(source, old, new)
 }
 
 // checkSections refuses changes in an ELF section with several functions or
@@ -111,26 +113,106 @@ func (l *linker) checkNew(source string, old, new *obj.File) {
 	if len(fresh) == 0 {
 		return
 	}
-	for _, src := range slices.Sorted(maps.Keys(l.Objects)) {
-		for _, a := range l.Objects[src].Atoms {
-			for _, r := range a.Relocs {
-				if r.Sym == nil || r.Sym.Atom != nil || !fresh[r.Sym.Name] || a.Name() != "" && l.Program.find(src, a) == nil {
-					continue
-				}
-				if r.Sym.Weak {
-					l.reason("the program was linked without %s, which is in %s now", r.Sym.Name, filepath.Base(source))
-				} else {
-					l.reason("%s is in %s now, and the program uses the one of a library", r.Sym.Name, filepath.Base(source))
+	for _, p := range append([]*linker{l}, l.peers...) {
+		if p != l && !l.Lasting {
+			continue // the loader looks into a library like this one last
+		}
+		for _, src := range slices.Sorted(maps.Keys(p.Objects)) {
+			for _, a := range p.Objects[src].Atoms {
+				for _, r := range a.Relocs {
+					if r.Sym == nil || r.Sym.Atom != nil || !fresh[r.Sym.Name] || p.Globals[r.Sym.Name] != nil || a.Name() != "" && p.Program.find(src, a) == nil {
+						continue
+					}
+					if p != l && new.Defs[r.Sym.Name].Hidden {
+						continue
+					}
+					if r.Sym.Weak {
+						l.reason("the program was linked without %s, which is in %s now", r.Sym.Name, filepath.Base(source))
+					} else {
+						l.reason("%s is in %s now, and the program uses the one of a library", r.Sym.Name, filepath.Base(source))
+					}
 				}
 			}
 		}
 	}
+	for _, n := range slices.Sorted(maps.Keys(fresh)) {
+		if new.Defs[n].Hidden || slices.ContainsFunc(l.peers, func(p *linker) bool { return p.defines(source, n) }) {
+			continue // or a part of both
+		}
+		if who := l.another(n, false); who != "" {
+			l.reason("%s is in %s now, and %s has one too, which the loader may take", n, filepath.Base(source), who)
+		}
+	}
+}
+
+// checkGone refuses to take out a function or variable if the program would use
+// another one of that name then.
+func (l *linker) checkGone(source string, old, new *obj.File) {
+	for _, n := range slices.Sorted(maps.Keys(old.Defs)) {
+		if d := old.Defs[n]; !d.Global || d.Weak || new.Defs[n] != nil || l.Globals[n] == nil {
+			continue
+		}
+		weak, moved := "", false
+		for src, f := range l.objects {
+			if d := f.Defs[n]; src != source && d != nil && d.Global {
+				weak, moved = filepath.Base(src), moved || !d.Weak || l.oldFP(src, n) != f.Fingerprint(d.Atom)
+			}
+		}
+		if moved {
+			continue
+		}
+		if who := cmp.Or(weak, l.another(n, true)); who != "" {
+			l.reason("%s isn't in %s any more, and %s has one too, which the program would use then", n, filepath.Base(source), who)
+		}
+	}
+}
+
+func (l *linker) another(name string, gone bool) string {
+	if l.Another == nil {
+		return ""
+	}
+	who, err := l.Another(name, gone)
+	if err != nil {
+		l.reason("%v", err)
+	}
+	return who
+}
+
+func (l *linker) defines(source, name string) bool {
+	f := l.objects[source]
+	return f != nil && f.Defs[name] != nil
+}
+
+// unused reports whether the program uses another library's copy of a function,
+// and that one isn't made from the same source.
+func (l *linker) unused(k *Known, source string, a *obj.Atom) bool {
+	at, err := l.at(k, 0)
+	if err != nil {
+		l.reason("%v", err)
+	}
+	if err != nil || at == k.Addr {
+		return false
+	}
+	p, _ := l.theirs(k, k.Bind)
+	if p == nil {
+		return true
+	}
+	if a.Names[0].Weak { // in a header
+		for src, f := range p.objects {
+			if d := f.Defs[k.Bind]; d != nil && d.Weak && p.Unsure[src] == nil {
+				return false
+			}
+		}
+	}
+	return !p.defines(source, k.Bind) || p.Unsure[source] != nil
 }
 
 // replaceable reports whether a function can jump to its new version.
 func (l *linker) replaceable(source string, k *Known, f *obj.File, a *obj.Atom) bool {
 	why := l.Entry(source, k, a.Name())
 	switch {
+	case l.unused(k, source, a):
+		l.reason("another library or the program itself has %s too, and the loader took that one", a.Name())
 	case why != "":
 		l.reason("%s", why)
 	case k.Picks || slices.ContainsFunc(a.Names, func(s *obj.Sym) bool { return s.Picks }):
@@ -170,8 +252,10 @@ func labels(t, fn *obj.Atom) bool { return fn.Kind == obj.Text && t.Labels(fn) }
 
 // wrapped is the error for a function that calls may go around.
 func (l *linker) wrapped(name string) error {
-	if k := l.Globals["__wrap_"+name]; k != nil {
-		return fmt.Errorf("the program has __wrap_%s, so the linker may have calls of %s go there (--wrap)", name, name)
+	for _, l := range append([]*linker{l}, l.peers...) {
+		if l.Globals["__wrap_"+name] != nil {
+			return fmt.Errorf("the program has __wrap_%s, so the linker may have calls of %s go there (--wrap)", name, name)
+		}
 	}
 	return nil
 }

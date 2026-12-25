@@ -12,14 +12,14 @@ import (
 
 type span struct{ from, to uint64 }
 
-func (t *tracer) Stacks(pool uint64) (out []uint64, err error) {
+func (t *tracer) Stacks(own [][2]uint64) (out []uint64, err error) {
 	_, err = t.Do(func(uint64) bool { return false }, func() error {
 		mem, err := os.Open(fmt.Sprintf("/proc/%d/mem", t.pid))
 		if err != nil {
 			return err
 		}
 		defer mem.Close()
-		text, code, stacks := t.maps(pool)
+		text, code, stacks := t.maps(own)
 		for _, th := range t.now {
 			var r syscall.PtraceRegs
 			if th.gone || syscall.PtraceGetRegs(th.tid, &r) != nil {
@@ -44,7 +44,7 @@ func (t *tracer) Stacks(pool uint64) (out []uint64, err error) {
 
 // maps returns the program's own code, all code with its libraries', and the
 // memory a stack may be in.
-func (t *tracer) maps(pool uint64) (text, code, stacks []span) {
+func (t *tracer) maps(own [][2]uint64) (text, code, stacks []span) {
 	b, _ := os.ReadFile(fmt.Sprintf("/proc/%d/maps", t.pid))
 	exe, _ := os.Readlink(fmt.Sprintf("/proc/%d/exe", t.pid))
 	for l := range strings.Lines(string(b)) {
@@ -55,7 +55,7 @@ func (t *tracer) maps(pool uint64) (text, code, stacks []span) {
 		case len(perm) < 4:
 		case perm[2] == 'x':
 			code = append(code, s)
-			if path == exe || pool >= s.from && pool < s.to {
+			if path == exe || slices.ContainsFunc(own, func(o [2]uint64) bool { return o[0] < s.to && s.from < o[1] }) {
 				text = append(text, s)
 			}
 		case perm[:2] == "rw" && (path == "" || path[0] == '['):
