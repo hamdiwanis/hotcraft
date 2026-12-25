@@ -83,3 +83,7 @@ func isCall(b []byte) bool {
 	}
 	return false
 }
+
+// own returns where a thread keeps its own data. glibc and musl put it at the
+// top of the thread's stack.
+func own(_ int, r *syscall.PtraceRegs) uint64 { return r.Fs_base }

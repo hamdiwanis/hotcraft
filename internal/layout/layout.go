@@ -13,7 +13,8 @@ import (
 )
 
 // Types maps each named struct, class and union to a description of its
-// layout, "variable NAME" to the type of each static or global variable, and
+// layout, "variable NAME" to the type of each static or global variable,
+// "function SYMBOL" to the types of its result and parameters, and
 // "lambda SYMBOL" to the captures of the lambda with that body. gcc doesn't
 // give the symbol; there it is "lambda in FUNCTION, number N".
 //
@@ -112,7 +113,7 @@ func (o *operators) variable(d *data, e *dwarf.Entry, scope, name string, out Ty
 	loc, _ := e.Val(dwarf.AttrLocation).([]byte)
 	// On arm64, compilers don't say where a thread-local is.
 	if (static(loc) || e.Val(dwarf.AttrLocation) == nil && o.objects.threadLocal(name)) && o.objects.see(e, scope+name, loc) {
-		out["variable "+scope+name], err = typeName(d, typed, 0)
+		out["variable "+scope+name], err = typeName(d, typed, false, 0)
 	}
 	return err
 }
@@ -227,6 +228,9 @@ func walk(d *data, r *dwarf.Reader, scope string, out Types, calls *operators) e
 		case dwarf.TagNamespace:
 			inner += name + "::"
 		case dwarf.TagSubprogram:
+			if e.Val(dwarf.AttrLowpc) != nil {
+				calls.later = append(calls.later, func() error { return function(d, e, out) })
+			}
 			spec, ok := e.Val(dwarf.AttrSpecification).(dwarf.Offset)
 			if s, _ := e.Val(dwarf.AttrLinkageName).(string); ok && s != "" {
 				calls.body[spec] = s
@@ -266,6 +270,60 @@ func walk(d *data, r *dwarf.Reader, scope string, out Types, calls *operators) e
 	}
 }
 
+// function describes how a function is called.
+func function(d *data, e *dwarf.Entry, out Types) error {
+	decl, r := e, d.Reader()
+	if at, ok := e.Val(dwarf.AttrSpecification).(dwarf.Offset); ok {
+		r.Seek(at)
+		var err error
+		if decl, err = r.Next(); err != nil || decl == nil {
+			return err
+		}
+	}
+	name := ""
+	for _, v := range []any{decl.Val(dwarf.AttrName), decl.Val(dwarf.AttrLinkageName), e.Val(dwarf.AttrLinkageName)} {
+		if s, ok := v.(string); ok && s != "" {
+			name = s
+		}
+	}
+	if name == "" {
+		return nil
+	}
+	// An enum that is only passed on isn't in memory.
+	quiet := *d
+	d, quiet.stored = &quiet, map[string]string{}
+	how, err := typeName(d, decl, true, 0)
+	if err != nil {
+		return err
+	}
+	r.Seek(e.Offset)
+	r.Next()
+	for e.Children {
+		c, err := r.Next()
+		if err != nil {
+			return err
+		}
+		if c == nil || c.Tag == 0 {
+			break
+		}
+		switch c.Tag {
+		case dwarf.TagFormalParameter:
+			t, err := typeName(d, c, true, 0)
+			if err != nil {
+				return err
+			}
+			how += ", " + t
+		case dwarf.TagUnspecifiedParameters:
+			how += ", ..."
+		}
+		if c.Children {
+			r.SkipChildren()
+		}
+	}
+	out["function "+name] = how
+	return nil
+}
+
 // static reports whether a variable's location is a fixed address or a
 // thread-local, and not a place on the stack.
 func static(loc []byte) bool {
@@ -297,7 +355,7 @@ func describe(d *data, e *dwarf.Entry) (string, error) {
 			return sb.String(), nil
 		}
 		if at := m.Val(dwarf.AttrDataMemberLoc); m.Tag == dwarf.TagInheritance || m.Tag == dwarf.TagMember && (at != nil || m.Val(dwarf.AttrDataBitOffset) != nil || e.Tag == dwarf.TagUnionType) {
-			t, err := typeName(d, m, 0)
+			t, err := typeName(d, m, false, 0)
 			if err != nil {
 				return "", err
 			}
@@ -325,7 +383,9 @@ func unnamed(d *data, e *dwarf.Entry) (*dwarf.Entry, error) {
 	return t, nil
 }
 
-func typeName(d *data, e *dwarf.Entry, depth int) (string, error) {
+// typeName names the type of an entry. behind means behind a pointer, where
+// const doesn't matter.
+func typeName(d *data, e *dwarf.Entry, behind bool, depth int) (string, error) {
 	off, ok := e.Val(dwarf.AttrType).(dwarf.Offset)
 	if !ok {
 		return "void", nil
@@ -352,12 +412,16 @@ func typeName(d *data, e *dwarf.Entry, depth int) (string, error) {
 	}
 	switch t.Tag {
 	case dwarf.TagTypedef: // another name for the same layout
-		return typeName(d, t, depth+1)
+		return typeName(d, t, behind, depth+1)
+	case dwarf.TagConstType, dwarf.TagVolatileType, dwarf.TagRestrictType:
+		if behind {
+			return typeName(d, t, behind, depth+1)
+		}
 	case dwarf.TagStructType, dwarf.TagClassType, dwarf.TagUnionType:
 		l, err := describe(d, t)
 		return "{" + l + "}", err
 	case dwarf.TagArrayType:
-		el, err := typeName(d, t, depth+1)
+		el, err := typeName(d, t, behind, depth+1)
 		if err != nil {
 			return "", err
 		}
@@ -370,6 +434,7 @@ func typeName(d *data, e *dwarf.Entry, depth int) (string, error) {
 		}
 		return el, nil
 	}
-	in, err := typeName(d, t, depth+1)
+	behind = behind || t.Tag == dwarf.TagPointerType || t.Tag == dwarf.TagReferenceType || t.Tag == dwarf.TagRvalueReferenceType
+	in, err := typeName(d, t, behind, depth+1)
 	return fmt.Sprintf("%v(%s)", t.Tag, in), err
 }

@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"unsafe"
 )
 
 func native(r *syscall.PtraceRegs) bool { return true }
@@ -146,4 +147,13 @@ func unsigned(v uint64) uint64 { return v & (1<<48 - 1) }
 func isCall(b []byte) bool {
 	in := binary.LittleEndian.Uint32(b[4:])
 	return in>>26 == 0x25 || in&0xfffffc1f == 0xd63f0000 // bl, blr
+}
+
+// own returns where a thread keeps its own data. glibc and musl put it at the
+// top of the thread's stack.
+func own(tid int, _ *syscall.PtraceRegs) (at uint64) {
+	const registers, threadPointer = 0x4204, 0x401
+	v := syscall.Iovec{Base: (*byte)(unsafe.Pointer(&at)), Len: 8}
+	syscall.Syscall6(syscall.SYS_PTRACE, registers, uintptr(tid), threadPointer, uintptr(unsafe.Pointer(&v)), 0, 0)
+	return at
 }

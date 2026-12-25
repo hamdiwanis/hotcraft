@@ -832,8 +832,16 @@ func (s *Session) Patch(files map[string]bool, current func() bool) (res *Result
 	reasons := append(slices.Clone(s.unread.changes), s.refused(files)...)
 	var changes []link.Change
 	for i, u := range units {
+		var recast []string
 		for _, n := range layout.Changed(u.types, objs[i].types) {
 			if carried.types[n] {
+				continue
+			}
+			if v, ok := strings.CutPrefix(n, "function "); ok {
+				if runtime.GOOS == "darwin" {
+					v = "_" + v
+				}
+				recast = append(recast, v)
 				continue
 			}
 			r := "the layout of " + n + " changed"
@@ -853,7 +861,7 @@ func (s *Session) Patch(files map[string]bool, current func() bool) (res *Result
 			}
 			reasons = append(reasons, r)
 		}
-		c := link.Change{Source: u.Source, New: objs[i].file, Carry: len(carried.types) > 0, Fresh: carried.fresh[u]}
+		c := link.Change{Source: u.Source, New: objs[i].file, Carry: len(carried.types) > 0, Fresh: carried.fresh[u], Recast: recast}
 		if u.used {
 			c.Keep = append(hooksIn(c.New, before), hooksIn(c.New, after)...)
 		}
@@ -876,6 +884,11 @@ func (s *Session) Patch(files map[string]bool, current func() bool) (res *Result
 			re.Reasons = demangle(re.Reasons)
 		}
 		return nil, err
+	}
+	if held, err := s.holders(p.Moved); err != nil {
+		return nil, err
+	} else if len(held) > 0 {
+		return nil, &link.Restart{Reasons: demangle(held)}
 	}
 	if len(p.Redirects) > 0 {
 		if err := errors.Join(s.unwatch(), s.loops(p.Redirects)); err != nil {

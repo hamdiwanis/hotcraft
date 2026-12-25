@@ -499,6 +499,12 @@ middle of the 5-byte jump to the new code. Such a function isn't patched any mor
   the file. hotgraft's matching by content is the model for improving this.
 - **A function that never returns keeps its old code,** such as a main loop.
   Moving the loop's body into a function of its own makes it editable.
+- **New parameters or another result type are refused** for a function that is
+  passed around as a pointer: something may still call it the old way.
+- **A constant can't change while the program keeps a pointer to it** in a
+  variable or on the heap: that pointer would lead to the old one. hotcraft
+  looks through the program's memory and refuses. A call that is still running
+  isn't seen: it goes on with the old constant.
 - Only the main program is patched, not its shared libraries.
 - Only `-O0` builds are fully patched. The check for others reads the options in
   `compile_commands.json`, so it misses an optimised program that was built in

@@ -322,6 +322,25 @@ func (a *Conn) Release() error {
 	return err
 }
 
+// Pointers finds what in the program's writable memory looks like a pointer
+// into one of these pieces: where it is, and its value. The program's own
+// thread stacks are part of that memory on Linux.
+func (a *Conn) Pointers(into [][2]uint64) ([][2]uint64, error) {
+	var body []byte
+	for _, p := range into {
+		body = le.AppendUint64(le.AppendUint64(body, p[0]), p[1])
+	}
+	b, err := a.request(40, body)
+	if err != nil {
+		return nil, err
+	}
+	out := make([][2]uint64, len(b)/16)
+	for i := range out {
+		out[i] = [2]uint64{le.Uint64(b[16*i:]), le.Uint64(b[16*i+8:])}
+	}
+	return out, nil
+}
+
 func (a *Conn) Read(addr, n uint64) ([]byte, error) {
 	return a.request(6, le.AppendUint64(le.AppendUint64(nil, addr), n))
 }

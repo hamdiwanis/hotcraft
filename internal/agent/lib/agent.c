@@ -22,7 +22,7 @@
 #define PAGE_MAX_SIZE 65536
 #define POOL_SIZE (32u << 20) // half code, half data
 
-enum { OP_DLSYM = 2, OP_WRITE = 3, OP_EHREG = 4, OP_COMMIT = 5, OP_READ = 6, OP_PREPARE = 7, OP_APPLY = 8, OP_THREAD = 9, OP_STACKS = 10, OP_HOLD = 11, OP_CALL = 12, OP_RELEASE = 13, OP_AVOID = 14, OP_RESTORE = 16 };
+enum { OP_DLSYM = 2, OP_WRITE = 3, OP_EHREG = 4, OP_COMMIT = 5, OP_READ = 6, OP_PREPARE = 7, OP_APPLY = 8, OP_THREAD = 9, OP_STACKS = 10, OP_HOLD = 11, OP_CALL = 12, OP_RELEASE = 13, OP_AVOID = 14, OP_RESTORE = 16, OP_POINTERS = 40 };
 
 struct hello {
 	uint64_t slide, exe, pool, pool_size, page, pid, at_frame;
@@ -117,6 +117,28 @@ static int make_pool(struct hello *h) {
 	if (kr) return FAIL("pool: mach_vm_allocate: %d", kr);
 	h->pool = a;
 	return 0;
+}
+
+static int memory_open(void) { return 0; }
+static void memory_close(void) {}
+
+// memory_next goes on to the next writable memory that isn't a stack.
+static int memory_next(uint64_t *from, uint64_t *to) {
+	for (mach_vm_address_t a = *to;;) {
+		mach_vm_size_t size = 0;
+		natural_t depth = 1024;
+		vm_region_submap_info_data_64_t info;
+		mach_msg_type_number_t n = VM_REGION_SUBMAP_INFO_COUNT_64;
+		if (mach_vm_region_recurse(mach_task_self(), &a, &size, &depth, (vm_region_recurse_info_t)&info, &n)) return 0;
+		*from = a;
+		*to = a += size;
+		if (info.protection & VM_PROT_WRITE && info.user_tag != VM_MEMORY_STACK) return 1;
+	}
+}
+
+static uint64_t memory_copy(uint64_t at, void *to, uint64_t n) {
+	mach_vm_size_t got = 0;
+	return mach_vm_read_overwrite(mach_task_self(), at, n, (mach_vm_address_t)(uintptr_t)to, &got) ? 0 : got;
 }
 
 static int make_exec(uint64_t addr, uint64_t len) {
@@ -311,6 +333,43 @@ static int first_object(struct dl_phdr_info *info, size_t size, void *arg) {
 }
 
 static struct span prog;
+
+static FILE *maps;
+static int mem;
+
+static int memory_open(void) {
+	if ((mem = open("/proc/self/mem", O_RDONLY | O_CLOEXEC)) < 0) return FAIL("/proc/self/mem: %s", strerror(errno));
+	if ((maps = fopen("/proc/self/maps", "re"))) return 0;
+	close(mem);
+	return FAIL("/proc/self/maps: %s", strerror(errno));
+}
+
+static void memory_close(void) {
+	fclose(maps);
+	close(mem);
+}
+
+// memory_next goes on to the next writable memory. The main thread's stack
+// doesn't count, nor do the huge reservations of sanitizers.
+static int memory_next(uint64_t *from, uint64_t *to) {
+	char line[512];
+	while (fgets(line, sizeof line, maps)) {
+		unsigned long a, b;
+		char perm[5];
+		if (sscanf(line, "%lx-%lx %4s", &a, &b, perm) != 3 || perm[1] != 'w' || strstr(line, "[stack]") || b - a >= 1ul << 40) continue;
+		*from = a;
+		*to = b;
+		return 1;
+	}
+	return 0;
+}
+
+// memory_copy reads through the kernel: the program may free the memory
+// meanwhile.
+static uint64_t memory_copy(uint64_t at, void *to, uint64_t n) {
+	ssize_t got = pread(mem, to, n, (off_t)at);
+	return got > 0 ? (uint64_t)got : 0;
+}
 
 static int find_program(struct hello *h) {
 	dl_iterate_phdr(first_object, &prog);
@@ -747,6 +806,48 @@ static int reply(int fd, int failed, const void *p, uint32_t n) {
 	return write_full(fd, failed ? errbuf : p, head[1]);
 }
 
+struct piece {
+	uint64_t from, to;
+};
+
+static struct {
+	uint64_t at, value;
+} found[4096];
+
+// pointers finds what in writable memory looks like a pointer into one of the
+// pieces. It returns how many it found, and stops when found is full.
+static ssize_t pointers(const struct piece *in, size_t nin) {
+	static unsigned char copy[1 << 20];
+	uint64_t mine[][2] = {
+	    {(uintptr_t)in, (uintptr_t)(in + nin)},
+	    {(uintptr_t)copy, (uintptr_t)(copy + sizeof copy)},
+	    {(uintptr_t)found, (uintptr_t)found + sizeof found},
+	    {(uintptr_t)&in - 65536, (uintptr_t)&in + 65536}, // this thread's stack
+	};
+	size_t n = 0;
+	if (memory_open()) return -1;
+	for (uint64_t from = 0, to = 0; memory_next(&from, &to);)
+		for (uint64_t at = from, got; at < to; at += got) {
+			got = memory_copy(at, copy, to - at < sizeof copy ? to - at : sizeof copy) & ~7ull;
+			for (uint64_t i = 0; i < got; i += 8) {
+				uint64_t v;
+				memcpy(&v, copy + i, 8);
+				for (size_t j = 0; j < nin; j++) {
+					if (v - in[j].from >= in[j].to - in[j].from) continue;
+					int own = 0;
+					for (size_t k = 0; k < sizeof mine / sizeof *mine; k++) own |= at + i >= mine[k][0] && at + i < mine[k][1];
+					if (own) continue;
+					found[n].at = at + i;
+					found[n].value = v;
+					if (++n == sizeof found / sizeof *found) return memory_close(), (ssize_t)n;
+				}
+			}
+			if (!got) got = page_size - at % page_size;
+		}
+	memory_close();
+	return (ssize_t)n;
+}
+
 static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 	uint64_t a = 0, b = 0;
 	if (n >= 8) memcpy(&a, p, 8);
@@ -815,6 +916,10 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 	case OP_RELEASE:
 		release();
 		return reply(fd, 0, 0, 0);
+	case OP_POINTERS: { // first and last address of each piece of memory
+		ssize_t got = pointers((struct piece *)p, n / sizeof(struct piece));
+		return reply(fd, got < 0, found, got < 0 ? 0 : (uint32_t)((size_t)got * sizeof *found));
+	}
 	case OP_READ:
 		return reply(fd, 0, (void *)a, (uint32_t)b);
 	}
@@ -828,13 +933,15 @@ static void *serve(void *arg) {
 	name_thread("hotcraft");
 	while (!read_full(fd, head, sizeof head)) {
 		// OP_APPLY comes while the other threads are stopped. One of them may
-		// hold malloc's lock.
+		// hold malloc's lock. OP_POINTERS must not find what is left of a patch.
 		static unsigned char small[256];
-		unsigned char *buf = head[1] < sizeof small ? small : malloc((size_t)head[1] + 1);
-		if (!buf || read_full(fd, buf, head[1])) break;
+		size_t size = (size_t)head[1] + 1;
+		unsigned char *buf = size <= sizeof small ? small : mmap(0, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+		if (buf == MAP_FAILED || read_full(fd, buf, head[1])) break;
 		buf[head[1]] = 0;
 		int rc = handle(fd, head[0], buf, head[1]);
-		if (buf != small) free(buf);
+		if (buf != small) munmap(buf, size);
+		else memset(small, 0, sizeof small);
 		if (rc) break;
 	}
 	close(fd); // hotcraft is gone; the program goes on with the code it has

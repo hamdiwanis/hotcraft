@@ -1,0 +1,75 @@
+package layout
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"testing"
+)
+
+func read(t *testing.T, name, src string) Types {
+	t.Helper()
+	cc := os.Getenv("CC")
+	if cc == "" {
+		cc = "cc"
+	}
+	c, o := filepath.Join(t.TempDir(), name), filepath.Join(t.TempDir(), "a.o")
+	if err := os.WriteFile(c, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command(cc, "-g", "-c", c, "-o", o).CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	types, err := Read(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return types
+}
+
+func TestPointersToChangedStructs(t *testing.T) {
+	const rest = `
+struct holder { struct item *one, *many[4]; const struct item *const *deep; };
+struct holder holder; struct item *pointer; struct item array[2];
+int size(void) { return sizeof(struct item); }`
+	small := read(t, "a.c", "struct item { int a; };"+rest)
+	big := read(t, "a.c", "struct item { int a, b; };"+rest)
+	if got, want := Changed(small, big), []string{"item"}; !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+
+	declared := read(t, "a.c", "struct item; struct holder { struct item *one; } holder;")
+	defined := read(t, "a.c", "struct item { int a; } item; struct holder { struct item *one; } holder;")
+	if got := Changed(declared, defined); len(got) > 0 {
+		t.Errorf("%q changed, but only an include was added", got)
+	}
+}
+
+func TestVariablesDeclaredInHeaders(t *testing.T) {
+	for _, c := range []struct{ name, old, new, want string }{
+		{"a.c", "extern int all[4]; int all[4];", "extern int all[8]; int all[8];", "variable all"},
+		{"a.c", "extern int all[]; int all[] = {1, 2, 3};", "extern int all[]; int all[] = {1, 2, 3, 4};", "variable all"},
+		{"a.cpp", "struct A { static int all[4]; }; int A::all[4];", "struct A { static int all[8]; }; int A::all[8];", "variable A::all"},
+	} {
+		if got := Changed(read(t, c.name, c.old), read(t, c.name, c.new)); !slices.Equal(got, []string{c.want}) {
+			t.Errorf("%s: got %q, want %q", c.new, got, c.want)
+		}
+	}
+}
+
+func TestFunctions(t *testing.T) {
+	old := read(t, "a.cpp", "struct A { int f(); static char g(); }; int A::f() { return 1; } char A::g() { return 1; } extern \"C\" int c(int a) { return a; } int same(A *a) { return 1; }")
+	new := read(t, "a.cpp", "struct A { long f(); static char g(); }; long A::f() { return 1; } char A::g() { return 1; } extern \"C\" int c(int a, ...) { return a; } int same(A *b) { return 2; }")
+	if got, want := Changed(old, new), []string{"function _ZN1A1fEv", "function c"}; !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+func TestConst(t *testing.T) {
+	old := read(t, "a.c", "struct A { char *s; void *p; } a; int i; int f(char *s, void *p) { return 1; }")
+	new := read(t, "a.c", "struct A { const char *s; const void *p; } a; const int i; int f(const char *restrict s, const void *p) { return 1; }")
+	if got, want := Changed(old, new), []string{"variable i"}; !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}

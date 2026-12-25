@@ -61,6 +61,7 @@ type Change struct {
 	Source string
 	New    *obj.File
 	Keep   []string // functions to load although nothing calls them
+	Recast []string // functions whose parameters or result changed
 
 	// The program carries its objects over to a new layout. These variables
 	// and vtables, which are objects of it or belong to it, start anew.
@@ -92,7 +93,9 @@ type Patch struct {
 	Redirects          []Redirect
 	Added              []string // new functions
 	Kept               []string // variables whose new initial value was not applied
+	Moved              []Moved  // constants with a new address
 
+	recast []string // functions that weren't redirected: old callers need the old ones
 	spend  func()
 	commit []func()
 }
@@ -258,9 +261,11 @@ func (p *Program) Link(changes []Change) (*Patch, error) {
 		pl *place
 	}
 	var funcs []changed
+	saved := map[string]bool{}
 	seen := map[*Known]bool{}
 	carry := l.move(changes)
 	for _, c := range changes {
+		saved[c.Source] = true
 		if old := p.Objects[c.Source]; old != nil {
 			l.checkLambdas(old, c.New)
 			l.checkOdd(c.Source, old, c.New)
@@ -293,6 +298,10 @@ func (p *Program) Link(changes []Change) (*Patch, error) {
 				continue
 			}
 			switch {
+			case a.Kind == obj.Text && !carry && slices.Contains(c.Recast, a.Name()):
+				l.patch.recast = append(l.patch.recast, a.Name())
+				l.moved[k] = a.Name()
+				l.load(c.New, c.Source, a)
 			case a.Kind == obj.Text:
 				if !l.replaceable(k, c.New, a) {
 					continue
@@ -313,10 +322,12 @@ func (p *Program) Link(changes []Change) (*Patch, error) {
 				seen[k] = true
 				l.patch.Kept = append(l.patch.Kept, a.Name())
 				l.patch.commit = append(l.patch.commit, func() { k.FP = fp })
+			case a.Kind == obj.ROData:
+				l.moveConst(c.New, c.Source, a, k)
 			}
 		}
 	}
-	for _, u := range l.users() {
+	for _, u := range l.users(saved) {
 		k := p.find(u.source, u.atom)
 		if seen[k] {
 			continue
@@ -473,7 +484,7 @@ func (l *linker) publish(pl *place) {
 	if k != nil && a.Kind != obj.ROData {
 		return // a changed function: it keeps its address, which now jumps here
 	}
-	if a.Kind == obj.Text {
+	if a.Kind == obj.Text && !slices.Contains(l.patch.recast, a.Name()) {
 		l.patch.Added = append(l.patch.Added, a.Name())
 	}
 	l.patch.commit = append(l.patch.commit, func() {
@@ -829,7 +840,7 @@ func pad(b []byte, a uint64) []byte {
 
 // Names returns the redirected functions' names, sorted.
 func (p *Patch) Names() []string {
-	var out []string
+	out := slices.Clone(p.recast)
 	for _, r := range p.Redirects {
 		out = append(out, r.Name)
 	}

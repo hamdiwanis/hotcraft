@@ -156,7 +156,14 @@ func (f *File) readELF(b []byte) error {
 			}
 			continue
 		}
-		atoms[s.Info].Relocs = append(atoms[s.Info].Relocs, rs...)
+		a := atoms[s.Info]
+		for i, r := range rs {
+			// For a static function gas writes a call like any other reference.
+			if a.Kind == Text && r.Kind == PCRel32 && r.Off > 0 && r.Off <= uint64(len(a.Data)) && (a.Data[r.Off-1] == 0xe8 || a.Data[r.Off-1] == 0xe9) {
+				rs[i].Kind = Call32
+			}
+		}
+		a.Relocs = append(a.Relocs, rs...)
 	}
 	return nil
 }

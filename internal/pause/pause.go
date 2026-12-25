@@ -25,5 +25,7 @@ type Pauser interface {
 	// keep frame pointers. The thread held waits below the frame at stack, in
 	// code that doesn't matter; for it, the second result is true.
 	Active(code, frames [][2]uint64, pool uint64, held int, stack uint64) (int, bool)
+	// Elsewhere returns which of these addresses aren't in a thread's stack.
+	Elsewhere(at []uint64) ([]uint64, error)
 	Close()
 }
