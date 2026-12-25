@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -11,6 +12,7 @@ import (
 // rely on it. From another file, which isn't compiled again, it can't.
 func TestFacts(t *testing.T) {
 	t.Parallel()
+	refused := regexp.MustCompile(`_loop\(std::atomic<int>&\) (is running|has a loop at its very start)`)
 	facts := []struct{ name, old, new, key, after string }{
 		{"no effects", "return x * x;", "return ++effects % 2 ? 100 : 200;", "computes", "300"},
 		{"which variables it writes", "other += x;", "other += x, watched += x;", "writes", "1"},
@@ -52,7 +54,7 @@ func TestFacts(t *testing.T) {
 							return strings.Contains(strings.Join(a.snapshot(&a.notes)[hints:], "\n"), loop)
 						})
 						fallthrough
-					case strings.Contains(said, "_loop(std::atomic<int>&) is running"):
+					case refused.MatchString(said):
 						relied++
 						a.next()
 						a.want(a.next(), f.key, before[f.key])

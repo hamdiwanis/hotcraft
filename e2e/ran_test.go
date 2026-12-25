@@ -314,6 +314,9 @@ func TestRanDeoptimized(t *testing.T) {
 	} else if err != nil {
 		t.Fatal(err)
 	}
+	if f := "count_down(int)"; !slices.Contains(slices.Concat(res.Patched, res.Stay), f) {
+		t.Errorf("%s isn't in %q or %q", f, res.Patched, res.Stay)
+	}
 	w.press()
 	if r, _ := w.stop(); !r.Cut {
 		t.Error("it doesn't say that the new code ended it")
@@ -321,7 +324,8 @@ func TestRanDeoptimized(t *testing.T) {
 	_, got := w.ran()
 	for _, f := range a.pressed("1") {
 		small := slices.ContainsFunc(res.Stay, func(n string) bool { return strings.HasPrefix(f, n+" ") })
-		if strings.Contains(f, "rules.cpp") && !small && !slices.Contains(got, f) {
+		once := strings.TrimSuffix(f, " 7") + " 1" // gcc's new code calls itself directly
+		if strings.Contains(f, "rules.cpp") && !small && !slices.Contains(got, f) && !slices.Contains(got, once) {
 			t.Errorf("%s isn't in %q", f, got)
 		}
 	}

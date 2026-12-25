@@ -568,8 +568,9 @@ What doesn't work:
   on working as long as `hcc` and the cache folder are there.
 - **"What ran?" lists calls.** A function that was already running, such as `main`,
   isn't in it. In an optimised build, neither are functions that the compiler copied
-  into their callers. On arm64 the count can be a little too low when several
-  threads call a function at the same moment.
+  into their callers. In patched code, a function that calls itself may count only
+  once. On arm64 the count can be a little too low when several threads call a
+  function at the same moment.
 - **Linux: a patch restarts some timeouts.** `epoll_wait`, `semtimedop`,
   `sigtimedwait` and sockets with a timeout wait their full time again after a
   patch. `poll`, `select` and `nanosleep` keep the time that was left.

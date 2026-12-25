@@ -15,7 +15,10 @@ FUNCTION int spares(int x) { return x + 2; }
 FUNCTION int part(const Big &b, int unused) { return b.a[1]; }
 
 FUNCTION int argument(int x, int by) { return x * by + (x ^ by) % 3; }
-FUNCTION int user(int x) { return argument(x, 3); }
+FUNCTION int user(int x) {
+	__asm__ volatile("nop\n\tnop\n\tnop\n\tnop"); // or it is too small for a jump
+	return argument(x, 3);
+}
 
 FUNCTION int fixed(int x) {
 	other = x;
