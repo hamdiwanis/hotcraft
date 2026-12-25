@@ -21,7 +21,8 @@ type Sym struct {
 	Weak bool // other files may have it too
 	Func bool
 
-	Picks bool // an ifunc: a function that picks the one to use, at startup
+	Picks bool     // an ifunc: a function that picks the one to use, at startup
+	Also  []string // other functions at its address
 }
 
 type Image struct {
@@ -63,6 +64,7 @@ func Open(path string) (*Image, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
+	im.share()
 	return im, nil
 }
 

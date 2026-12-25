@@ -134,6 +134,8 @@ func (l *linker) replaceable(k *Known, f *obj.File, a *obj.Atom) bool {
 		l.reason("%s is too small to redirect", a.Name())
 	case k.Picks || slices.ContainsFunc(a.Names, func(s *obj.Sym) bool { return s.Picks }):
 		l.reason("%s ran at startup, to pick a function (ifunc or target_clones)", a.Name())
+	case k.merged(a) != "":
+		l.reason("%s and %s are one function in the program: the linker merged them (--icf)", a.Name(), k.merged(a))
 	case constructor(f, a):
 		l.reason("%s ran at startup (a constructor function), and changed", a.Name())
 	case a.KeepsLabels(l.JumpSize == 4):
@@ -142,6 +144,18 @@ func (l *linker) replaceable(k *Known, f *obj.File, a *obj.Atom) bool {
 		return true
 	}
 	return false
+}
+
+// merged returns the name of another function that has the same code in the
+// program, but not in the source.
+func (k *Known) merged(a *obj.Atom) string {
+	for _, n := range k.Also {
+		plain, _, _ := strings.Cut(n, ".") // f.localalias is gcc's
+		if !slices.ContainsFunc(a.Names, func(s *obj.Sym) bool { return s.Name == n || s.Name == plain }) {
+			return n
+		}
+	}
+	return ""
 }
 
 func constructor(f *obj.File, fn *obj.Atom) bool {

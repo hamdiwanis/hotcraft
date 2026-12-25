@@ -25,7 +25,8 @@ type Known struct {
 	FP   string // fingerprint of what is live; "" if no object describes it
 	TLS  bool   // an ELF thread-local
 
-	Picks bool // an ifunc: the code there picks the function to use
+	Picks bool     // an ifunc: the code there picks the function to use
+	Also  []string // other functions that have the same code
 }
 
 // Program is what is known about the running program.

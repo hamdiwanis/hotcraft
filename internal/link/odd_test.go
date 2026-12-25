@@ -191,6 +191,26 @@ func (e edit) check(t *testing.T, goos string, cc []string) {
 	}
 }
 
+func TestMerged(t *testing.T) {
+	for goos, cc := range compilers() {
+		f := func(n string) *obj.File {
+			return object(t, cc[0], "int f(void) { return "+n+"; }\nint g(void) { return 1; }")
+		}
+		for also, refused := range map[string]bool{"": false, "g": true, "f.localalias": false, "f in b.c": true} {
+			p := started(goos, map[string]*obj.File{"a.c": f("1")})
+			for n, k := range p.Globals {
+				if strings.TrimPrefix(n, "_") == "f" && also != "" {
+					k.Also = []string{strings.TrimSuffix(n, "f") + also}
+				}
+			}
+			_, err := p.Link([]Change{{Source: "a.c", New: f("2")}})
+			if got := err != nil && strings.Contains(err.Error(), "the linker merged them"); got != refused || err != nil && !refused {
+				t.Errorf("%s, with %q: %v", goos, also, err)
+			}
+		}
+	}
+}
+
 func TestOnce(t *testing.T) {
 	const f = "struct T { T(int); int n; }; int start(int); int f() { static int a = start(1); static T t(START); static int plain = 3; return a + t.n + plain MORE; }"
 	for goos, cc := range compilers() {

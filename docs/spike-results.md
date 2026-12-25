@@ -513,6 +513,8 @@ middle of the 5-byte jump to the new code. Such a function isn't patched any mor
     them;
   - a function that ran at startup (`constructor`), or that picks another one
     then (`ifunc`, `target_clones`), and functions that call those;
+  - a function that the linker made one with others, since their code was the
+    same (`--icf`);
   - one of several functions in a section with a name, and a new, larger or
     moved variable in such a section;
   - an alias that names another function, and calls that `--wrap` redirects;
