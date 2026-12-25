@@ -96,8 +96,26 @@ If your build makes sources from other files, such as `.proto` files or Qt's
 headers, tell hcc how with [`generate`](settings.md). It then runs that before
 it compiles.
 
-## Other set-ups
+## Precompiled headers, unity builds and modules
 
-Precompiled headers, unity builds, C++20 modules and the address, undefined
-behaviour and thread sanitizers work as in your own build. What doesn't is in
-[the known limits](spike-results.md#known-limits).
+These need no setting:
+
+- **Precompiled headers:** hcc makes its own from the same header, and leaves
+  those of your build alone.
+- **Unity builds:** a save compiles the whole unity file, as your build does.
+- **C++20 modules:** an edit to a module reaches every file that imports it. If a
+  file imports another module than before, that needs a restart. Header units
+  (`import <vector>;`) don't work.
+
+## Sanitizers
+
+Build with `-fsanitize=address`, `undefined` or `thread` as always. Mistakes in
+patched code are found too. What to know:
+
+- Reports of the address and thread sanitizers have no name for a patched function,
+  only for what called it.
+- With the address sanitizer, most changes to a table of constants need a restart.
+- The address sanitizer ends the program after a mistake, as it does without hcc.
+  The program doesn't wait for your fix then.
+
+The [known limits](spike-results.md#known-limits) have the rest.

@@ -6,8 +6,9 @@ What changes for people who use hotcraft. The newest version comes first.
 
 This will be the first release.
 
-- `hcc run` patches a running C or C++ program on every save, on macOS arm64 and
-  Linux x86-64. It refuses what it can't patch, and says why.
+- `hcc run` patches a running C or C++ program on every save. It refuses what it
+  can't patch, and says why. It works on Linux x86-64. On macOS arm64, only
+  the basics have been tried so far.
 - A second after a patch, hcc says if the new code hasn't run, or if a call that is
   still running uses old code or data.
 - `hcc attach` does that for a program that is already running, on Linux x86-64.
@@ -24,6 +25,8 @@ This will be the first release.
 - New source files go live as soon as something calls them.
 - It learns the compile commands from your build if there is no
   `compile_commands.json`.
+- Projects with precompiled headers, unity builds, C++20 modules and sanitizers
+  work as they are.
 - An undo, or a switch back to another branch, goes live without a compile.
 - `-exe` edits a program that a script starts.
 - `-and` runs more programs under the same hcc, such as a server and its clients. A

@@ -2,8 +2,8 @@
 
 # Getting started
 
-You need Linux on x86-64 or a Mac with Apple silicon, gcc or clang, and
-[`hcc`](../README.md#install), hotcraft's command.
+You need gcc or clang, [`hcc`](../README.md#install), hotcraft's command, and Linux on
+x86-64 or a Mac with Apple silicon. On a Mac, [less has been tried](../README.md) so far.
 
 ## See it work
 
@@ -53,12 +53,14 @@ is enough from then on.
 
 | Sign | What it means |
 |---|---|
+| `● watching` | The program runs. Now you can save |
 | `✓ patched` | The functions it names have their new code |
 | `· not run since the patch` | Nothing has called these functions yet. Maybe they only run at startup |
 | `· no function changed` | Nothing had to be patched, for example after a change in a comment |
 | `↻ not patched` | A patch isn't safe. hcc says why, and with `-build` it starts the program again with the change. See [when hcc refuses](refusals.md) |
 | `✗ compile error` | The program goes on with its old code. Correct the mistake and save again |
 | `✗ the program crashed` | It waits. Save the fix, and it [goes on](restart.md#crash) |
+| `!` | Something you should know, such as files that hcc can't patch. The program goes on |
 
 A function gets its new code when it is called the next time. A loop in `main` that
 is running goes on in the new code too, if the change is [inside the

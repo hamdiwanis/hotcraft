@@ -25,6 +25,8 @@ Without a program, it only checks the computer.
 | `still using the old levels: run. It gets the new data when it is called again` | The call of `run` has a pointer to the constant as it was |
 | `not run since the patch: setup. If it only runs at startup, press Ctrl-\ to restart with it` | Nothing has called the function since, for example because it only opens a window. `now it ran: setup` follows when something does |
 | `main keeps its old code, because it runs until the program ends and can't go on in the new one (line 12 changed): build and start the program again` | The change is outside of its loop, or the loop [can't be moved](refusals.md#code-that-is-running) |
+| `a debugger has stopped the program. hcc goes on when the program does` | The save goes in when you let the program run. If it was `a signal`, `kill -CONT` and the number of the program does that |
+| `libplug.so was loaded without the changes that didn't get into the program` | An earlier save was refused or didn't compile. The next good save brings both up to date |
 | `part.cpp was changed after libplug.so was built. Its edits are refused` | hcc doesn't know what the library has. Build before you start the program, or use `-build` |
 | `kept the current value of speed; the new initial value applies after a restart` | A running program goes on with its values |
 | `patched`, but it looks the same | The function runs, but maybe not up to the changed line. Or another one draws what you see: `hcc ran` shows [what runs](commands.md#hcc-ran) |

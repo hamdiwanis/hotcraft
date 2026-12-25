@@ -21,8 +21,11 @@ save. If a change can't be patched safely, such as a new field in a struct, hcc 
 why, and starts the program again with the change. After a crash, the program waits
 for your fix and goes on.
 
-Use a debug build (`-g -O0`) if you can. Nothing else about your program changes. It
-works on Linux x86-64 and on macOS with Apple silicon.
+Use a debug build (`-g -O0`) if you can. Nothing else about your program changes.
+
+It works on Linux x86-64. On a Mac with Apple silicon, only the basics have been tried
+so far: patching functions, and a restart with a build. The rest is written for it too,
+but hasn't run there yet.
 
 ## Read on
 

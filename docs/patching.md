@@ -30,6 +30,10 @@ Three things surprise people at first:
 Undoing a save, or switching back to another branch, goes live without a compile: hcc keeps
 the last 20 results of each file.
 
+Old code stays in the program's memory, because something may still use it. A save
+takes 4 KiB or more, on a Mac 16 KiB. `hcc status` shows how much is used. If hcc
+says that no more is free, start the program again.
+
 ## A loop that never ends
 
 A call that is running goes on with its old code, and the next call gets the new one.
