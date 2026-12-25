@@ -94,3 +94,48 @@ func TestChooseBusy(t *testing.T) {
 	is(busy, busy)
 	is(4711, other)
 }
+
+// Whichever hcc comes first in the list, its programs can be asked together.
+func TestChooseAny(t *testing.T) {
+	tmp, err := os.MkdirTemp("", "hcc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(tmp) })
+	t.Setenv("TMPDIR", tmp)
+	run := func(pid int, programs ...int) {
+		for _, p := range programs {
+			dir := filepath.Join(tmp, fmt.Sprintf("hotcraft-%d-%d", pid, p))
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			s, err := control.Listen(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(s.Close)
+			go func() {
+				for c := range s.Calls() {
+					c.Answer(control.Status{HCC: pid, PID: p}, nil)
+				}
+			}()
+		}
+	}
+	is := func(pid, want int) {
+		t.Helper()
+		if s, err := chooseAny(pid); err != nil || s.PID != want {
+			t.Errorf("chooseAny(%d): %v %v, want %d", pid, s.PID, err, want)
+		}
+	}
+	one, two := os.Getpid(), os.Getppid()
+	run(one, 4711, 4712)
+	is(0, one)
+	run(two, 4713, 4714)
+	is(one, one)
+	is(two, two)
+	is(4712, one)
+	is(4713, two)
+	if s, err := chooseAny(0); err == nil {
+		t.Errorf("chose %d of two", s.PID)
+	}
+}

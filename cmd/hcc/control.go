@@ -397,11 +397,11 @@ func with(all []control.Session, hcc int) []control.Session {
 // chooseAny is choose for what all programs of an hcc do together.
 func chooseAny(pid int) (control.Session, error) {
 	all := control.Sessions()
-	if pid == 0 && len(all) > 0 {
-		pid = all[0].PID
+	if pid != 0 {
+		all = with(all, pid)
 	}
-	if of := with(all, pid); len(of) > 0 && (len(of) == len(all) || pid != all[0].PID) {
-		return of[0], nil
+	if len(all) > 0 && len(with(all, all[0].PID)) == len(all) {
+		return all[0], nil
 	}
 	return choose(pid)
 }
