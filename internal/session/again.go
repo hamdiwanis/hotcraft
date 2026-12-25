@@ -59,6 +59,9 @@ func (d *disk) current() bool { return versions([]string{d.path})[d.path] == d.v
 // ErrRebuilt means that the program on disk isn't the one that runs.
 var ErrRebuilt = errors.New("the program on disk was built again")
 
+// Rebuilt reports whether that is so.
+func (s *Session) Rebuilt() bool { return !s.disk.current() }
+
 // Again starts the program again, without a build: the executable it was
 // started from, with the latest version of every source linked in before its
 // own code runs. Until then the old process, if there is one, is left alone.
@@ -71,7 +74,7 @@ func (s *Session) Again(ctx context.Context, args []string, stop func() error) (
 		return err
 	}
 	defer func() { done(err == nil) }()
-	n := &Session{tmp: s.tmp, settings: s.settings, Also: s.Also, units: slices.Clone(s.units), entries: s.entries, others: slices.Clone(s.others), exe: s.asBuilt(), disk: s.disk, still: true}
+	n := &Session{tmp: s.tmp, settings: s.settings, group: s.group, NoInput: s.NoInput, Also: s.Also, units: slices.Clone(s.units), entries: s.entries, others: slices.Clone(s.others), exe: s.asBuilt(), disk: s.disk, still: true}
 	var parts []link.Unit
 	for _, u := range units {
 		is := link.Unit{Source: u.Source, Built: s.disk.built[u.Source].file, Latest: u.last.file, Inlined: u.Optimised() != ""}

@@ -162,7 +162,7 @@ func (p *process) note() (n *agent.Note) {
 	maps, _ := os.ReadFile(p.proc("maps"))
 	for l := range strings.Lines(string(maps)) {
 		f := strings.SplitN(l, " ", 6) // range, permissions, offset, device, file number, path
-		if len(f) < 6 || !strings.HasPrefix(f[1], "rw") || !strings.Contains(f[5], "/memfd:"+agentName) && !strings.Contains(f[5], "/hotcraft/agent-") {
+		if len(f) < 6 || !strings.HasPrefix(f[1], "rw") || !IsAgent(f[5]) {
 			continue
 		}
 		var from, to uint64

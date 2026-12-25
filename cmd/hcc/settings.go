@@ -3,8 +3,10 @@ package main
 import (
 	"errors"
 	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -71,6 +73,16 @@ func (r *runner) configure(fs *flag.FlagSet, log *string) error {
 	}
 	if len(r.args) == 0 && set.Program != "" {
 		r.args = append([]string{set.Program}, set.Args...)
+		if r.and == nil {
+			for _, s := range slices.Backward(set.And) {
+				args, err := compdb.Split(s)
+				if err != nil {
+					return fmt.Errorf(`%s: "and": %w`, set.Path, err)
+				}
+				r.and = append([][]string{args}, r.and...)
+				taken = append([]string{"and: " + s}, taken...)
+			}
+		}
 		taken = append([]string{"program: " + compdb.Quote(r.args...)}, taken...)
 		if err := errors.Join(os.Chdir(folder), os.Setenv("PWD", folder)); err != nil {
 			return err

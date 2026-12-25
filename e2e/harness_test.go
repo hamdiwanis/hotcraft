@@ -204,12 +204,17 @@ func (a *app) start(mode string, flags []string, args ...string) {
 	a.next()
 }
 
-var aside = regexp.MustCompile(`still running its old code|still using the old |^hcc · (moved the running|.* goes on in the new code)`)
+var aside = regexp.MustCompile(`still running its old code|still using the old |^hcc · ` + who + `(moved the running|.* goes on in the new code)`)
 
-var ahead = regexp.MustCompile(`^hcc · (saves of |compil(ed|ing) every file once)`)
+var ahead = regexp.MustCompile(`^hcc · ` + who + `(saves of |compil(ed|ing) every file once)`)
 
 // late matches a warning about the build, and what follows a patch.
-var late = regexp.MustCompile(`^(hcc !|      |hcc · (waited|pausing threads) )`)
+var late = regexp.MustCompile(`^(hcc !|      |hcc · ` + who + `(waited|pausing threads) )`)
+
+var idle = regexp.MustCompile(`^hcc · ` + who + `(not run since the patch|now it ran): `)
+
+// who is the name in front of a line, if hcc runs several programs.
+const who = `((server|client|app|host)( \d+)?: )?`
 
 // launch runs hotcraft with flags on a program with arguments.
 func (a *app) launch(mode string, flags []string, program ...string) {
@@ -242,7 +247,7 @@ func (a *app) begin(mode string, args ...string) {
 			// Some kinds of lines come at their own time, and answer no save.
 			if aside.MatchString(sc.Text()) {
 				a.notes = append(a.notes, sc.Text())
-			} else if strings.HasPrefix(sc.Text(), "hcc · not run since the patch: ") || strings.HasPrefix(sc.Text(), "hcc · now it ran: ") {
+			} else if idle.MatchString(sc.Text()) {
 				a.idle = append(a.idle, sc.Text())
 			} else if ahead.MatchString(sc.Text()) {
 				a.fast = append(a.fast, sc.Text())

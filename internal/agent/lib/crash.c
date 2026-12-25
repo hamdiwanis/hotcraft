@@ -389,3 +389,8 @@ static int crash_release(const void *p, uint32_t n) {
 }
 
 static void crash_end(void) { connected = 0; }
+
+static void crash_forget(void) {
+	connected = 0;
+	for (int i = 0; i < NSLOTS; i++) slots[i].state = FREE;
+}

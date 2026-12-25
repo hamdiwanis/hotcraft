@@ -65,6 +65,16 @@ type Session struct {
 	Conn *agent.Conn // nil if the program isn't there now
 	Done chan error  // gets what waiting for the command returned, once the program has ended too
 
+	// Agree, if there is one, is asked when a save can be linked, and for the
+	// last time when nothing speaks against it anymore. Its error keeps the
+	// save out.
+	Agree func(ctx context.Context, last bool) error
+	// Strict means that a mistake in any file that isn't in the program yet
+	// keeps a save out, not only one in a file of the save.
+	Strict bool
+	// NoInput keeps standard input from the program.
+	NoInput bool
+
 	// Rebuilds means that a refused change is not dropped: the caller builds
 	// the program, or tries again with the next save.
 	Rebuilds bool
@@ -118,6 +128,12 @@ type Session struct {
 	around   around
 	memo     agent.Note // what the program knows about it
 
+	needs   map[uint64][]uint64 // for each function of a change what agent.Code.Uses says
+	only    string              // why only the program itself can get the change
+	fits    func(agent.Loaded) error
+	brought brought
+	since   int // how many changes there were before
+
 	basis *basis // nil if the program's code is known
 	left  atomic.Int64
 
@@ -128,7 +144,9 @@ type Session struct {
 	free    []room                  // and what they left
 	held    bool                    // the program waits when it loads a library
 	joined  bool                    // the program was running before
+	asked   int                     // how often the latest save called Agree
 
+	group  *Group // of programs that run together, or nil
 	pchs   pchs
 	clang  sync.Map // by compiler
 	faster faster
@@ -151,13 +169,15 @@ type Result struct {
 	Again   int // and how many weren't, as they had been compiled before
 	Link    time.Duration
 	Load    time.Duration
-	Stopped time.Duration // how long the program stood still
-	Jumps   [][2]uint64   // old function and new code
-	Signals string        // why threads were paused with signals, if they were
-	Notes   []string      // about hooks and changed types
-	Stays   string        // main, if its change can't take effect because it runs already
-	Why     error         // it can't be moved to the new code
-	funcs   []uint64      // that got new code
+	Stopped time.Duration  // how long the program stood still
+	Jumps   [][2]uint64    // old function and new code
+	Signals string         // why threads were paused with signals, if they were
+	Forks   int            // how many processes that the program forked have the patch too
+	Behind  []agent.Behind // the program's processes that don't
+	Notes   []string       // about hooks and changed types
+	Stays   string         // main, if its change can't take effect because it runs already
+	Why     error          // it can't be moved to the new code
+	funcs   []uint64       // that got new code
 
 	Filling   []string // warnings that the memory for new code is getting full
 	Libraries []string // that something was patched in
@@ -250,14 +270,21 @@ type build struct {
 	listed map[string][]compdb.Entry
 }
 
+func tmpName() string { return fmt.Sprintf("hotcraft-%d-", os.Getpid()) }
+
 // Prepare gets ready to run a program. If ctx ends, the compiles do too, and it
 // returns the cause; so do all calls with a ctx.
 func Prepare(ctx context.Context, db, exe string, settings Settings) (*Session, error) {
-	s := &Session{settings: settings, visit: &Visit{}}
+	return (*Group)(nil).Prepare(ctx, db, exe, settings)
+}
+
+// Prepare gets ready to run one of the programs.
+func (g *Group) Prepare(ctx context.Context, db, exe string, settings Settings) (*Session, error) {
+	s := &Session{group: g, settings: settings, visit: &Visit{}}
 	s.Until(context.Background())
 	clean(false)
 	var err error
-	if s.tmp, err = os.MkdirTemp("", fmt.Sprintf("hotcraft-%d-", os.Getpid())); err != nil {
+	if s.tmp, err = os.MkdirTemp("", tmpName()); err != nil {
 		return nil, err
 	}
 	if _, err := s.Read(ctx, db, exe); err != nil {
@@ -487,9 +514,35 @@ func versions(files []string) map[string]version {
 	return out
 }
 
+// unchanged returns the versions of the files that a compile used, or nil if one
+// may have changed since before.
+func unchanged(files []string, before map[string]version, began time.Time) map[string]version {
+	made := versions(files)
+	for f, v := range made {
+		// A header that is new here must be older than the compile.
+		if was, ok := before[f]; ok && was != v || !ok && v.changed > began.Add(-50*time.Millisecond).UnixNano() {
+			return nil
+		}
+	}
+	return made
+}
+
 // current reports whether the latest result is what a compile would give now.
 func (u *unit) current() bool {
 	return u.made != nil && maps.Equal(u.made, versions(slices.Collect(maps.Keys(u.made))))
+}
+
+// saved returns when the newest file changed that the latest result was made from.
+func (u *unit) saved() (t time.Time) {
+	if u.made == nil {
+		return time.Now()
+	}
+	for _, v := range u.made {
+		if c := time.Unix(0, v.changed); v.changed != 0 && c.After(t) {
+			t = c
+		}
+	}
+	return t
 }
 
 // Clean removes the temporary files of this run.
@@ -519,9 +572,9 @@ func (s *Session) Close() {
 	if s.basis != nil {
 		s.basis.close()
 	}
-	if s.faster.stop != nil {
-		s.faster.stop()
-		s.faster.wg.Wait()
+	if s.quick().stop != nil {
+		s.quick().stop()
+		s.quick().wg.Wait()
 	}
 	s.Leave()
 	if s.door != nil {
@@ -536,6 +589,7 @@ func (s *Session) Leave() {
 		s.pauser.Close()
 	}
 	if s.Conn != nil {
+		s.Conn.Forks.Close()
 		s.Conn.Close()
 	}
 	s.pauser, s.Conn, s.fallback, s.hooks, s.calls, s.early, s.stopped = nil, nil, "", hooks{}, calls{}, nil, nil
@@ -611,6 +665,9 @@ func (s *Session) launch(args []string, held bool) error {
 	}
 	s.Cmd = exec.Command(args[0], args[1:]...)
 	s.Cmd.Stdin, s.Cmd.Stdout, s.Cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if s.NoInput {
+		s.Cmd.Stdin = nil
+	}
 	// AddressSanitizer insists on being first, but the agent replaces nothing.
 	s.Cmd.Env = append(os.Environ(), "HOTCRAFT_SOCKET="+path, Preload()+"="+lib, record.Join("ASAN_OPTIONS", "verify_asan_link_order=0"))
 	if held {
@@ -711,6 +768,12 @@ func (s *Session) connect(v *Visit) error {
 	if err != nil {
 		return err
 	}
+	v.forks = c.Follow(signals())
+	close(v.in)
+	go func() {
+		<-v.over
+		c.Close() // a process that the program started may keep the connection open
+	}()
 	return s.connected(c, nil)
 }
 
@@ -747,7 +810,7 @@ func (s *Session) Signal(sig os.Signal) {
 }
 
 func (s *Session) speedUpAll() {
-	if mode := os.Getenv("HOTCRAFT_FAST"); mode != "off" && s.faster.next == nil { // both are for tests
+	if mode := os.Getenv("HOTCRAFT_FAST"); mode != "off" && s.quick().next == nil { // both are for tests
 		s.startFaster()
 		s.speedUpFirst(mode == "all")
 	}
@@ -770,6 +833,7 @@ func (s *Session) Attach(ctx context.Context, t *attach.Target) error {
 	if err != nil {
 		return err
 	}
+	c.Follow(signals())
 	s.joined = true
 	var patched []agent.Edited
 	if t.Note != nil {
@@ -804,14 +868,16 @@ func (s *Session) connections() {
 	p := s.exe.prog
 	p.Lookup = func(name string) (uint64, error) {
 		if at := s.descriptor(name); at != 0 {
-			return at, nil
+			return s.exe.need(at, nil)
 		}
-		return s.Conn.Dlsym(name)
+		return s.exe.need(s.Conn.Dlsym(name))
 	}
 	p.Thread = func(name string) (uint64, uint64, error) { return s.thread(s.exe, name) }
 	p.Another = func(name string, gone bool) (string, error) { return s.another(s.exe, name, gone) }
 	s.house(s.exe)
 }
+
+func signals() bool { return os.Getenv("HOTCRAFT_PAUSE") == "signals" } // for tests
 
 // equip prepares for hooks and for pausing the program's threads.
 func (s *Session) equip() error {
@@ -820,7 +886,7 @@ func (s *Session) equip() error {
 		if err != nil {
 			return err
 		}
-		if os.Getenv("HOTCRAFT_PAUSE") == "signals" { // for tests
+		if signals() {
 			s.fallback = "HOTCRAFT_PAUSE=signals"
 		} else if s.pauser = pause.New(int(s.Conn.PID), tid); s.pauser == nil {
 			s.fallback = "this kernel has no pidfd_open"
@@ -855,7 +921,7 @@ type compiled struct {
 
 // compile returns the results and errors of the units.
 func (s *Session) compile(units []*unit) ([]compiled, []error) {
-	s.pchs.again()
+	s.shared().again()
 	out := make([]compiled, len(units))
 	errs := make([]error, len(units))
 	sem := make(chan struct{}, s.settings.jobs())
@@ -923,6 +989,11 @@ func (s *Session) compileOne(u *unit) (c compiled, err error) {
 	if c, ok := s.recall(u); ok {
 		return c, nil
 	}
+	return s.group.compile(s.ctx, s, u, u.keep, func() (compiled, error) { return s.compileAny(u) })
+}
+
+// compileAny compiles a unit, the fast way if it can.
+func (s *Session) compileAny(u *unit) (c compiled, err error) {
 	if f, src := s.usable(u); f != nil {
 		if c, err = s.compileWith(s.ctx, u, f, src, u.keep); err == nil || s.ctx.Err() != nil {
 			return c, err
@@ -939,18 +1010,6 @@ func (s *Session) compileOne(u *unit) (c compiled, err error) {
 		}()
 	}
 	return s.compileWith(s.ctx, u, nil, "", u.keep)
-}
-
-// unchanged returns nil if a compile that began then may have read other versions.
-func unchanged(files []string, before map[string]version, began time.Time) map[string]version {
-	made := versions(files)
-	for f, v := range made {
-		// A header that is new here must be older than the compile.
-		if was, ok := before[f]; ok && was != v || !ok && v.changed > began.Add(-50*time.Millisecond).UnixNano() {
-			return nil
-		}
-	}
-	return made
 }
 
 // compileWith compiles a unit, the fast way if f isn't nil. src is the source
@@ -977,7 +1036,7 @@ func (s *Session) compileWith(ctx context.Context, u *unit, f *fast, src, keep s
 		if args, p, err = s.withHeader(ctx, u, args); err != nil {
 			return c, err
 		}
-		defer s.pchs.release(p)
+		defer s.shared().release(p)
 		if p != nil {
 			defer func() { c.deps, c.all = merge(c.deps, p.deps), append(c.all, p.all...) }()
 		}
@@ -998,6 +1057,14 @@ func (s *Session) compileWith(ctx context.Context, u *unit, f *fast, src, keep s
 		return c, err
 	}
 	c.deps, c.all = s.deps(deps, &u.Entry)
+	if f != nil {
+		c.deps, c.all = merge(c.deps, f.deps), append(append(c.all, u.Source), f.all...)
+	}
+	return s.read(c, o, u, f, keep)
+}
+
+// read reads the object file that a compile made, the fast way if f isn't nil.
+func (s *Session) read(c compiled, o string, u *unit, f *fast, keep string) (_ compiled, err error) {
 	c.object, _ = os.ReadFile(o)
 	var wg sync.WaitGroup
 	var terr error
@@ -1024,7 +1091,7 @@ func (s *Session) compileWith(ctx context.Context, u *unit, f *fast, src, keep s
 	if keep != "" {
 		c.debug = c.object
 	}
-	if err == nil && keep != "" && os.Rename(o, keep) == nil {
+	if err == nil && offer(o, keep) {
 		c.file.Path = keep
 	} else if err == nil {
 		c.file.Sections = nil
@@ -1040,9 +1107,13 @@ func (s *Session) compileWith(ctx context.Context, u *unit, f *fast, src, keep s
 				c.types[n] = l
 			}
 		}
-		c.deps, c.all = merge(c.deps, f.deps), append(append(c.all, u.Source), f.all...)
 	}
 	return c, err
+}
+
+// offer gives debuggers an object file at a path that they are told.
+func offer(object, path string) bool {
+	return path != "" && (os.Remove(path) == nil || missing(path)) && os.Link(object, path) == nil
 }
 
 func merge(a, b []string) []string {
@@ -1064,8 +1135,9 @@ func (u *unit) open(object string) (*obj.File, error) {
 // deps reads a header list, without hotcraft's own files. The first result is
 // without the system's headers too.
 func (s *Session) deps(path string, e *compdb.Entry) (watch, all []string) {
+	ours := filepath.Join(filepath.Dir(s.tmp), tmpName()) // of all programs in the group
 	all, binaries := slices.DeleteFunc(compdb.Deps(path, e.Dir), func(d string) bool {
-		return strings.HasPrefix(d, s.tmp+"/") && (e.Root == "" || !strings.HasPrefix(d, e.Root+"/"))
+		return (strings.HasPrefix(d, s.tmp+"/") || strings.HasPrefix(d, ours)) && (e.Root == "" || !strings.HasPrefix(d, e.Root+"/"))
 	}), e.Binaries()
 	return append(e.Watch(slices.Clone(all)), binaries...), append(all, binaries...)
 }
@@ -1122,6 +1194,7 @@ func (s *Session) save(files map[string]bool, hit map[*unit]bool, waiting bool, 
 			return nil, ErrStale
 		}
 	}
+	s.asked = 0
 	was := make([]compiled, len(units))
 	for i, u := range units {
 		was[i] = u.live()
@@ -1153,16 +1226,16 @@ func (s *Session) save(files map[string]bool, hit map[*unit]bool, waiting bool, 
 	failed := slices.Clone(errs)
 	s.tie(units, errs)
 	for i, u := range units {
-		if errs[i] == nil || !hit[u] && len(hit) > 0 {
+		if errs[i] == nil || !hit[u] && len(hit) > 0 && !s.Strict {
 			continue
 		}
 		if failed[i] == nil {
 			held = append(held, errs[i])
-		} else if mistakes = append(mistakes, errs[i]); len(hit) > 0 && s.before(u, files) {
+		} else if mistakes = append(mistakes, errs[i]); len(hit) > 0 && !s.Strict && s.before(u, files) {
 			old++
 		}
 	}
-	if n := len(mistakes) + len(held); n > old && (len(hit) > 0 || n == len(units)) {
+	if n := len(mistakes) + len(held); n > old && (s.Strict || len(hit) > 0 || n == len(units)) {
 		for _, u := range own {
 			u.pending = u.pending || !u.waiting
 		}
@@ -1222,6 +1295,10 @@ func (s *Session) save(files map[string]bool, hit map[*unit]bool, waiting bool, 
 	} else if err != nil {
 		return nil, err
 	}
+	if len(did.Jumps) > 0 {
+		s.release()
+		did.Forks, did.Behind = s.forked()
+	}
 	did.Away = s.away(units, was, files, len(did.Patched) == 0)
 	for _, u := range units {
 		if files[u.Source] && !u.lib && !s.part(u) && !slices.ContainsFunc(did.Rivals, func(r link.Rival) bool { return r.Source == u.Source }) {
@@ -1229,6 +1306,15 @@ func (s *Session) save(files map[string]bool, hit map[*unit]bool, waiting bool, 
 		}
 	}
 	return did, nil
+}
+
+// agree asks once for each stage of a save, however often it is linked.
+func (s *Session) agree(stage int) error {
+	if s.Agree == nil || s.asked >= stage {
+		return nil
+	}
+	s.asked = stage
+	return s.Agree(s.ctx, stage == 2)
 }
 
 // demangle makes C++ names readable. It leaves them alone if c++filt is

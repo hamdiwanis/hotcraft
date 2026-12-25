@@ -20,7 +20,7 @@ type pchs struct {
 }
 
 type making struct {
-	mu     sync.Mutex // held while its header is precompiled
+	turn   chan struct{} // to precompile its header
 	now    *pch
 	err    error
 	failed int // the round
@@ -75,14 +75,18 @@ func (q *pchs) current(ctx context.Context, key string, build func(known []strin
 	}
 	h := q.all[key]
 	if h == nil {
-		h = &making{}
+		h = &making{turn: make(chan struct{}, 1)}
 		q.all[key] = h
 	}
 	round := q.round
 	q.mu.Unlock()
 
-	h.mu.Lock()
-	defer h.mu.Unlock()
+	select {
+	case h.turn <- struct{}{}:
+		defer func() { <-h.turn }()
+	case <-ctx.Done():
+		return nil, context.Cause(ctx)
+	}
 	old := q.take(h)
 	if old != nil && old.made != nil && maps.Equal(old.made, versions(old.deps)) {
 		return old, nil
@@ -162,7 +166,7 @@ func (s *Session) withHeader(ctx context.Context, u *unit, args []string) (_ []s
 }
 
 func (s *Session) header(ctx context.Context, u *unit) (*pch, error) {
-	return s.pchs.current(ctx, u.SamePCH(), func(known []string) (*pch, error) {
+	return s.shared().current(ctx, u.SamePCH(), func(known []string) (*pch, error) {
 		return s.precompilePCH(ctx, u, append(known, u.PCH))
 	})
 }

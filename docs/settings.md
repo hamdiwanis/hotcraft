@@ -17,7 +17,7 @@ program:
 hcc looks for it in the folder where you start it, then in the ones above.
 Paths in it start at its own folder, and the program and the commands run
 there. What you write after `hcc run` wins over the file. With another program
-there, `args` and `exe` don't count either.
+there, `args`, `exe` and `and` don't count either.
 
 hcc reads the file when it starts. If you change it later, hcc reminds you to
 start it again.
@@ -28,6 +28,7 @@ and `hcc try` don't.
 | Setting | What it does |
 |---|---|
 | `program`, `args` | The program and its arguments |
+| `and` | A list of [other programs](processes.md) with their arguments, each as in `-and` |
 | `exe` | Same as `-exe`: the program to edit, if `program` is a script that starts it |
 | `build` | Same as `-build` |
 | `compile_commands` | Same as `-p` |
@@ -35,7 +36,7 @@ and `hcc try` don't.
 | `ignore` | A list of files and folders. A save there does nothing by itself; the next save of a file that uses it takes the change along |
 | `drop_options`, `add_options` | Lists of compiler options to leave out or to add when hcc compiles, such as `"-Werror"` |
 | `generate` | A command that makes generated code. hcc runs it after a save, before it compiles. Your build has to do the same, because hcc leaves it out when it builds |
-| `generate_from` | A list of the files that this command reads, such as `"protos/*.proto"`. hcc watches them too, and only runs the command when one of them was saved. Without this list, it runs on every save of a source file |
+| `generate_from` | A list of the files that this command reads, such as `"protos/*.proto"`. hcc watches them too, and only runs the command when one of them was saved. Without this list, it runs on every save of a source file, which doesn't work with `and` |
 | `on_patch` | Same as `-on-patch`, see below |
 | `manual` | Same as `-manual`: `true` starts paused, and saves wait for `hcc patch` |
 | `notify` | Same as `-notify`: `true` shows on the desktop what a save led to |

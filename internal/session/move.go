@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/agent"
@@ -345,6 +346,7 @@ func (s *Session) moveLoops(r *Result, redirects []link.Redirect) {
 	if len(funcs) == 0 {
 		return
 	}
+	s.Conn.Forks.Settle(0) // or one still gets into the old code
 	stacks, err := s.stacks()
 	known := err == nil
 	if known {
@@ -368,12 +370,16 @@ func (s *Session) moveLoops(r *Result, redirects []link.Redirect) {
 	var ways []*way
 	names := map[*way]string{}
 	for _, f := range busy {
-		for _, c := range f.stuck(stacks, known) {
+		at := stacks
+		if f == main {
+			at = ownStacks(stacks)
+		}
+		for _, c := range f.stuck(at, known) {
 			c.told, c.done, c.busy, c.since = false, false, 0, time.Now()
 			if f == main {
 				c.since = time.Time{} // nothing to wait for
 			}
-			if c.why = s.move(f, c.body, stacks); c.way != nil {
+			if c.why = s.move(f, c.body, at); c.way != nil {
 				ways, names[c.way] = append(ways, c.way), f.name
 			} else if f == main {
 				r.Stays, r.Why, c.done = demangle([]string{f.name})[0], c.why, !s.Rebuilds || blocked(c.why)
@@ -411,8 +417,15 @@ func (f *replaced) stuck(stacks []pause.Stack, known bool) (out []*old) {
 
 func (s *Session) taken(w *way) bool {
 	if !w.taken {
-		b, err := s.Conn.Read(w.flag, 4)
-		w.taken = err == nil && len(b) == 4 && b[0] != 0
+		var there atomic.Bool
+		look := func(c *agent.Conn) {
+			if b, err := c.Read(w.flag, 4); err == nil && len(b) == 4 && b[0] != 0 {
+				there.Store(true)
+			}
+		}
+		look(s.Conn)
+		s.Conn.Forks.Each(look)
+		w.taken = there.Load()
 	}
 	return w.taken
 }
@@ -468,7 +481,11 @@ func (s *Session) move(f *replaced, v *body, stacks []pause.Stack) error {
 	} else if s.quiet(s.Debugged()); pauser != nil {
 		pauser = pauser.Deep()
 	}
-	if _, err := s.Conn.Redirect(agent.Code{Jumps: pairs, Was: was}, f.in.prog.JumpSize, pauser, &s.fallback, nil); err != nil {
+	c := agent.Code{Jumps: pairs, Was: was, Uses: map[uint64][]uint64{}}
+	for _, p := range pairs {
+		c.Uses[p[0]] = append([]uint64{f.in.at.From}, f.in.needs...)
+	}
+	if _, err := s.Conn.Redirect(c, f.in.prog.JumpSize, pauser, &s.fallback, nil); err != nil {
 		_, broken := s.intact(f, v, run, jumps)
 		return cmp.Or(broken, err)
 	}
@@ -610,7 +627,7 @@ func (s *Session) compileLoose(v *body, live *obj.File, name string) (l loose, e
 	if err != nil {
 		return l, failed
 	}
-	defer s.pchs.release(p)
+	defer s.shared().release(p)
 	args, uses, err := s.withModules(s.ctx, &u.Entry, args, dir)
 	if err != nil {
 		return l, failed

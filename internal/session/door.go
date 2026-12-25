@@ -14,13 +14,15 @@ import (
 
 // Visit is a start of the program. It waits until Enter or Refuse answers it.
 type Visit struct {
-	New  bool // the program was built again since it was read
-	Came time.Time
-	c    *net.UnixConn
-	k    agent.Knock
-	pid  int
-	proc *os.Process
-	over chan struct{} // closed when it ends
+	New   bool // the program was built again since it was read
+	Came  time.Time
+	c     *net.UnixConn
+	k     agent.Knock
+	pid   int
+	proc  *os.Process
+	over  chan struct{} // closed when it ends
+	in    chan struct{} // closed once forks looks after what it forks
+	forks *agent.Forks
 }
 
 // Refuse lets the program go on without hotcraft.
@@ -69,17 +71,32 @@ func (d *door) watch() {
 			time.Sleep(10 * time.Millisecond) // no file descriptor is free
 			continue
 		}
-		if k, pid, err := agent.ReadKnock(c); err != nil || !d.open(c, k, pid) {
+		if k, fork, pid, err := agent.ReadKnock(c); err == nil && fork != nil {
+			go d.fork(c, fork, pid)
+		} else if err != nil || !d.open(c, k, pid) {
 			c.Close()
 		}
 	}
+}
+
+// fork is for a process that the program made with fork.
+func (d *door) fork(c *net.UnixConn, h *agent.Hello, pid int) {
+	if v := d.latest(); v != nil && v.k.PID == h.Root {
+		select {
+		case <-v.in:
+			v.forks.Serve(c, h, pid)
+			return
+		case <-v.over:
+		}
+	}
+	c.Close()
 }
 
 // open reports whether a process is the program.
 func (d *door) open(c *net.UnixConn, k agent.Knock, pid int) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	v := &Visit{Came: time.Now(), c: c, k: k, pid: pid}
+	v := &Visit{Came: time.Now(), c: c, k: k, pid: pid, in: make(chan struct{})}
 	if k.File != d.exe {
 		now, err := os.Stat(d.path)
 		if v.New = err == nil && k.File == agent.FileOf(now); !v.New {

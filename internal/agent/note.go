@@ -85,10 +85,14 @@ func (a *Conn) Mark(now bool, hooks [][3]uint64, n Note) error {
 	if now {
 		next = 0
 	}
+	text := n.text()
 	b := le.AppendUint64(le.AppendUint64(nil, next), uint64(len(hooks)))
 	for _, h := range hooks {
 		b = le.AppendUint64(le.AppendUint64(le.AppendUint64(b, h[0]), h[1]), h[2])
 	}
-	_, err := a.request(30, append(b, n.text()...))
+	_, err := a.request(30, append(b, text...))
+	if err == nil { // its forks run no hooks
+		a.Forks.add(change{op: 30, body: append(le.AppendUint64(le.AppendUint64(nil, next), 0), text...)})
+	}
 	return err
 }

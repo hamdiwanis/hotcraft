@@ -156,9 +156,10 @@ static void guard(pthread_attr_t *a) {
 #endif
 }
 
-int main(int, char **argv) {
+int main(int argc, char **argv) {
 	if (chdir(argv[1])) return 1;
 	start();
+	if (argc > 2) fork();
 	pthread_t t;
 	pthread_attr_t a;
 	pthread_attr_init(&a);

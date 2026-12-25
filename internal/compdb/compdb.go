@@ -62,7 +62,7 @@ func All(dir string) ([]Entry, error) {
 	for _, r := range raw {
 		e := Entry{Dir: r.Directory, Source: r.File, Args: r.Arguments}
 		if len(e.Args) == 0 {
-			if e.Args, err = split(r.Command); err != nil {
+			if e.Args, err = Split(r.Command); err != nil {
 				return nil, fmt.Errorf("%s: %s: %w", path, r.File, err)
 			}
 		}

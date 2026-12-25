@@ -37,6 +37,8 @@ type module struct {
 	uses  map[string]bool // nil until refersTo needs it
 	armed uint64          // where its hotcraft_at_frame was set
 	slid  uint64          // what slide added
+	needs []uint64        // addresses that its latest patch uses, in any module
+	saved time.Time       // the newest file that a patch was made from
 
 	past map[string]layout.Types // of files that it had something of once
 }
@@ -55,6 +57,19 @@ type part struct {
 
 const history = 8 // results to keep of each source
 
+// alone says why only the program itself can get a change, if that is so.
+func alone(patches []*link.Patch, carried bool) string {
+	switch {
+	case carried:
+		return "a struct changed, and only the program's own objects were carried over"
+	case slices.ContainsFunc(patches, func(p *link.Patch) bool { return len(p.Recast) > 0 }):
+		return "a function's parameters or result changed, and hcc only knows what calls it in the program itself"
+	case len(moved(patches)) > 0:
+		return "a constant changed, and hcc only knows what points to it in the program itself"
+	}
+	return ""
+}
+
 func newModule(path string, im *image.Image) *module {
 	p := &link.Program{Globals: map[string]*link.Known{}, Locals: map[string]map[string]*link.Known{}, Objects: map[string]*obj.File{}, Partial: map[string]bool{}, Unsure: map[string]*link.Unsure{}, Optimised: map[string]bool{}, Fresh: map[string]bool{}, Foreign: map[string]string{}, ExecStack: im.ExecStack, JumpSize: 4}
 	if runtime.GOARCH == "amd64" {
@@ -67,6 +82,14 @@ func newModule(path string, im *image.Image) *module {
 }
 
 func (m *module) name() string { return filepath.Base(m.path) }
+
+// need notes what the loader said about something that a patch uses.
+func (m *module) need(at uint64, err error) (uint64, error) {
+	if at != 0 && err == nil {
+		m.needs = append(m.needs, at)
+	}
+	return at, err
+}
 
 func (m *module) known(syms map[string]image.Sym) map[string]*link.Known {
 	t := map[string]*link.Known{}
@@ -294,7 +317,7 @@ func (s *Session) gone(m *module) {
 	})
 	s.calls.code = slices.DeleteFunc(s.calls.code, loaded)
 	s.vacate(m)
-	s.gates.forget(inside)
+	s.gates.forget(inside, s.Conn.Forks.None())
 	s.old.all = slices.DeleteFunc(s.old.all, func(o link.Moved) bool { return inside(o.From) })
 	maps.DeleteFunc(s.replaced, func(at uint64, _ *replaced) bool { return inside(at) })
 	s.patched = slices.DeleteFunc(s.patched, func(f Function) bool { return f.of.in == m })
@@ -531,18 +554,18 @@ func (s *Session) lookups(m *module) {
 	p := m.prog
 	p.Lookup = func(name string) (uint64, error) {
 		if at := s.descriptor(name); at != 0 {
-			return at, nil
+			return m.need(at, nil)
 		}
 		if v, err := s.slot(m, name); v != 0 || err != nil {
-			return v, err
+			return m.need(v, err)
 		}
 		if v, err := s.Conn.Dlsym(name); v != 0 || err != nil {
-			return v, err
+			return m.need(v, err)
 		}
-		return s.Conn.DlsymIn(m.at.From, name)
+		return m.need(s.Conn.DlsymIn(m.at.From, name))
 	}
 	p.Another = func(name string, gone bool) (string, error) { return s.another(m, name, gone) }
-	p.Bound = func(name string, own uint64) (uint64, error) { return s.boundTo(m, name, own) }
+	p.Bound = func(name string, own uint64) (uint64, error) { return m.need(s.boundTo(m, name, own)) }
 	p.Thread = func(name string) (uint64, uint64, error) { return s.thread(m, name) }
 	s.house(m)
 }
@@ -684,7 +707,9 @@ func (s *Session) thread(m *module, name string) (uint64, uint64, error) {
 		if err != nil {
 			return 0, 0, err
 		}
-		return binary.LittleEndian.Uint64(b), binary.LittleEndian.Uint64(b[8:]), nil
+		module := binary.LittleEndian.Uint64(b)
+		m.needs = append(m.needs, s.Conn.WithThreads(module))
+		return module, binary.LittleEndian.Uint64(b[8:]), nil
 	}
 	var found []*module
 	for _, o := range s.modules() {
@@ -696,6 +721,7 @@ func (s *Session) thread(m *module, name string) (uint64, uint64, error) {
 	case 0:
 		return 0, 0, fmt.Errorf("the program has no thread-local variable %s, nor do its libraries", name)
 	case 1:
+		m.need(found[0].at.From, nil)
 		return found[0].at.TLSModule, found[0].im.Globals[name].Addr, nil
 	}
 	return 0, 0, fmt.Errorf("several libraries have the thread-local variable %s", name)
@@ -705,6 +731,7 @@ func (s *Session) thread(m *module, name string) (uint64, uint64, error) {
 // the edits, and lets the program go on. n is what Loads got.
 func (s *Session) Loaded(ctx context.Context, n uint32) (*Result, error) {
 	defer s.Until(ctx)()
+	s.asked = 2
 	res := &Result{}
 	err := s.Learn()
 	if err == nil {
@@ -920,6 +947,9 @@ func (s *Session) patch(units []*unit, saved map[string]bool, res *Result) error
 			}
 		}
 	}
+	for _, m := range q.mods {
+		m.needs = nil
+	}
 	patches, err := q.link(units != nil)
 	if err == nil {
 		if r := q.strange(patches); len(r) > 0 {
@@ -940,6 +970,7 @@ func (s *Session) patch(units []*unit, saved map[string]bool, res *Result) error
 		}
 	}
 	by := q.by(patches)
+	s.fits = q.fitting(units, patches[0].Joined)
 	if err := s.change(q.mods, patches, by, res, q.carried, units != nil || s.joined, func() { q.live(patches, by, res) }); err != nil {
 		return err
 	}
@@ -1055,6 +1086,9 @@ func (s *Session) change(mods []*module, patches []*link.Patch, units map[*part]
 	if err != nil {
 		return err
 	}
+	if err := s.agree(1); err != nil {
+		return err
+	}
 	if hooked || len(fresh) > 0 {
 		if err := s.wait(); err != nil {
 			return err
@@ -1067,6 +1101,11 @@ func (s *Session) change(mods []*module, patches []*link.Patch, units map[*part]
 		if about.old, err = s.oldCode(patches, carried); err != nil {
 			return err
 		}
+	}
+	if err := s.agree(2); err != nil {
+		return err
+	}
+	if hooked {
 		defer func() {
 			s.hooks.later = nil
 			s.mark(true, nil, false)
@@ -1078,6 +1117,7 @@ func (s *Session) change(mods []*module, patches []*link.Patch, units map[*part]
 		s.hooks.later = was
 	}
 	if err == nil {
+		s.only = alone(patches, about.old != nil)
 		err = s.load(mods, patches, res, about.old)
 	} else if !errors.Is(err, agent.ErrClosed) {
 		return err
@@ -1092,6 +1132,11 @@ func (s *Session) change(mods []*module, patches []*link.Patch, units map[*part]
 		p.Commit()
 		if len(p.Names()) > 0 && mods[i] != s.exe {
 			res.Libraries = append(res.Libraries, mods[i].name())
+		}
+		for b, u := range units {
+			if t := u.saved(); b.in == mods[i] && len(p.Redirects) > 0 && t.After(mods[i].saved) {
+				mods[i].saved = t
+			}
 		}
 	}
 	live()
@@ -1160,6 +1205,15 @@ func (s *Session) load(mods []*module, patches []*link.Patch, res *Result, old *
 	if len(empty) > 0 {
 		empty = append(empty, s.counting()...)
 	}
+	s.needs = map[uint64][]uint64{}
+	for i, p := range patches {
+		uses := append([]uint64{mods[i].at.From}, mods[i].needs...)
+		for _, r := range slices.Concat(p.Redirects, p.Originals) {
+			s.needs[r.At] = uses
+		}
+	}
+	defer func() { s.needs, s.only, s.fits = nil, "", nil }()
+	s.since = s.Conn.Forks.Count()
 	replace := func(old *agent.Avoid) (time.Duration, error) {
 		return s.jump(pairs, back, old, empty...)
 	}
@@ -1232,6 +1286,7 @@ func (s *Session) writeOne(p *link.Patch) error {
 	if s.pauser != nil {
 		s.pauser.Learn(frames)
 	}
+	s.Conn.Forks.Learn(frames)
 	for _, t := range p.ThreadLocals {
 		if err := s.Conn.ThreadLocal(t.Offset, t.Addr, t.Size); err != nil {
 			return err

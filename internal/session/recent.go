@@ -210,7 +210,7 @@ func (s *Session) recall(u *unit) (compiled, bool) {
 		if u.keep != "" {
 			c.debug, _ = os.ReadFile(a.object)
 		}
-		if os.Remove(u.keep); u.keep != "" && os.Link(a.object, u.keep) == nil {
+		if offer(a.object, u.keep) {
 			c.file.Path = u.keep
 		} else {
 			c.file.Sections = nil

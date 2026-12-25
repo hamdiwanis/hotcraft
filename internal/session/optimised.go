@@ -156,7 +156,9 @@ func (s *Session) settle() {
 			return s.Conn.Outside(s.pauser, append(codes(old), s.counting()...), time.Time{})
 		})
 		var u *pause.InUse
-		if err == nil {
+		if err == nil && !s.Conn.Forks.None() {
+			return
+		} else if err == nil {
 			for _, m := range s.modules() {
 				m.prog.Left(busy)
 			}

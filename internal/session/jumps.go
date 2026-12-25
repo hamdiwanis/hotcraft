@@ -162,10 +162,11 @@ func (h *gates) has(at uint64) bool {
 	return h.blocks[at&^(block-1)] || slices.ContainsFunc(h.regions, func(r uint64) bool { return at-r < 2*window })
 }
 
-// forget is for functions that a closed library had.
-func (h *gates) forget(inside func(at uint64) bool) {
+// forget is for functions that a closed library had. Its slots aren't free if a
+// process may still have it.
+func (h *gates) forget(inside func(at uint64) bool, free bool) {
 	maps.DeleteFunc(h.at, func(at uint64, g *gate) bool {
-		if inside(at) && g.pop != 0 {
+		if inside(at) && g.pop != 0 && free {
 			delete(h.taken, g.to[0])
 			delete(h.taken, g.to[1])
 		}
@@ -312,6 +313,22 @@ func (s *Session) jumps(pairs [][2]uint64, back []link.Redirect, debugged bool) 
 			c.Jumps = append(c.Jumps, [2]uint64{h.at, h.to[slot]})
 		}
 		c.Was = append(c.Was, [2]uint64{h.at, word(now)})
+	}
+	c.Alone, c.Fits, c.Uses = s.only, s.fits, map[uint64][]uint64{}
+	for _, r := range lead {
+		uses := s.needs[r.At]
+		if uses == nil {
+			uses = []uint64{r.At}
+		}
+		c.Uses[r.At] = uses
+		if h := s.gates.at[r.At]; h != nil {
+			c.Uses[h.at], c.Uses[h.to[0]+h.pop], c.Uses[h.to[1]+h.pop] = uses, uses, uses
+		}
+		if f := s.replaced[r.At]; f != nil && f.next != nil && f.next.way != nil {
+			for _, is := range f.next.way.is {
+				c.Uses[is[0]] = uses
+			}
+		}
 	}
 	return c, nil
 }

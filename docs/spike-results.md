@@ -1342,6 +1342,29 @@ hotcraft says so.
   a patch, probably if it had only just begun. In theory it could also be
   repeated with the first argument of an earlier call. The compiler must know
   `-mno-outline-atomics`. With 64 KiB pages, 16 MiB are full after 256 patches.
+- **A process that the program starts with `exec` isn't patched.** hotcraft names
+  it if it runs the same executable, and says nothing if it runs another one.
+- **An instance that hcc didn't start isn't patched** either, but named within
+  about four seconds. hotcraft compares the times of the build and the sources
+  for that, so it misses a build that began before the save and ended after it.
+  On Linux it only sees processes of the same user.
+- **Some forks can't be followed,** and are named after each patch: one that is
+  in a PID namespace of its own, one made without the C library's `fork`, and
+  those of a program with ThreadSanitizer. A fork has a second thread, so it
+  can't create a user namespace. A program that goes into the background with
+  `fork` has ended for hotcraft.
+- **A library that a fork loads itself** has the code of its last build there.
+  hotcraft names the fork when it patches the program's own copy, when the library
+  was built with another version of a file that the program's code has now, and
+  when new code uses a library that the fork doesn't have. Such a fork gets no
+  later patches either. hotcraft finds out with the next patch, not when the
+  library is loaded.
+- Each `fork` takes a little longer, because the child gets a thread and a
+  connection to hotcraft.
+- `hcc ran` only counts in the program itself. After a `fork`, hcc doesn't say
+  which patched functions haven't run: the fork may have run them.
+- Programs that share one `hcc` get a save within milliseconds of each other,
+  not at the same instant. A message on its way then can meet the new code.
 
 ## Next
 

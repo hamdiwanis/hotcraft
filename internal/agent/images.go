@@ -40,6 +40,7 @@ func (a *Conn) Images() ([]Loaded, error) {
 		l.Path = string(path)
 		out = append(out, l)
 	}
+	a.images = out
 	return out, nil
 }
 
@@ -72,11 +73,16 @@ func (a *Conn) Keep(library uint64) (bool, error) {
 // NewPool returns memory that a jump in the given range reaches, and that
 // reaches all of it.
 func (a *Conn) NewPool(from, to, size uint64) (uint64, error) {
-	b, err := a.request(62, le.AppendUint64(le.AppendUint64(le.AppendUint64(nil, from), to), size))
+	body := func(from, to uint64) []byte {
+		return le.AppendUint64(le.AppendUint64(le.AppendUint64(nil, from), to), size)
+	}
+	b, err := a.request(62, body(from, to))
 	if err != nil {
 		return 0, err
 	}
-	return le.Uint64(b), nil
+	at := le.Uint64(b)
+	a.Forks.add(change{op: 62, body: body(at, 0)})
+	return at, nil
 }
 
 // WriteIn is Write for the data of a library.
@@ -98,4 +104,15 @@ func (a *Conn) Loads() <-chan uint32 { return a.loads }
 func (a *Conn) Go(n uint32) error {
 	_, err := a.request(64, le.AppendUint64(nil, uint64(n)))
 	return err
+}
+
+// WithThreads returns where the library with this TLSModule starts, or the
+// program. It uses the latest list.
+func (a *Conn) WithThreads(module uint64) uint64 {
+	for _, l := range a.images {
+		if l.TLSModule == module {
+			return l.From
+		}
+	}
+	return 0
 }

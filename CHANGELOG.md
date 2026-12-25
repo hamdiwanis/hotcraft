@@ -26,6 +26,8 @@ This will be the first release.
   `compile_commands.json`.
 - An undo, or a switch back to another branch, goes live without a compile.
 - `-exe` edits a program that a script starts.
+- `-and` runs more programs under the same hcc, such as a server and its clients. A
+  save goes into all of them or into none. Processes made with `fork` are patched too.
 - If hcc is killed, the program goes on, and the next hcc says what was patched.
 - `hcc status` and `hcc restart` work from another terminal. `hcc ran` lists the
   functions that run while you use the program.

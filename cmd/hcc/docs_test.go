@@ -177,7 +177,7 @@ func TestDocsCommands(t *testing.T) {
 	for _, f := range parse(t, "cmd/hcc") {
 		ast.Inspect(f, func(n ast.Node) bool {
 			if c, ok := n.(*ast.CallExpr); ok && len(c.Args) >= 3 {
-				if s, ok := c.Fun.(*ast.SelectorExpr); ok && regexp.MustCompile("^(String|Bool|Int|Float64|Duration)(Var)?$").MatchString(s.Sel.Name) {
+				if s, ok := c.Fun.(*ast.SelectorExpr); ok && regexp.MustCompile("^(String|Bool|Int|Float64|Duration|Func)(Var)?$").MatchString(s.Sel.Name) {
 					defined = append(defined, "-"+wording(c.Args[len(c.Args)-3]))
 				}
 			}

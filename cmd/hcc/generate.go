@@ -36,7 +36,7 @@ func (r *runner) generate(now map[string]string, changed map[string]bool) (map[s
 	var used map[string]string
 	for range 3 { // a save during the command may have come too late for it
 		before := stamps(read)
-		if out, err = r.shell(set.Generate, folder); errors.Is(err, errStopped) {
+		if out, err = r.team.generate(stamps(r.s.Inputs), func() (string, error) { return r.shell(set.Generate, folder) }); errors.Is(err, errStopped) {
 			return now, changed, false
 		}
 		if used = fresh(read); len(diff(before, used)) == 0 {
@@ -60,7 +60,7 @@ func (r *runner) generate(now map[string]string, changed map[string]bool) (map[s
 		return now, changed, false
 	}
 	if r.verbose {
-		say("·", "generated in %v", time.Since(t).Round(time.Millisecond))
+		r.say("·", "generated in %v", time.Since(t).Round(time.Millisecond))
 	}
 	for _, f := range r.s.Inputs {
 		if !r.s.Compiles(f) {

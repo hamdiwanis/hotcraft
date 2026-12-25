@@ -64,4 +64,5 @@ type Stack struct {
 	At     []uint64
 	Cut    bool     // some may be missing
 	Maybe  []uint64 // then: further ones, which may be left over from earlier calls
+	Fork   bool     // it's in a process that the program has forked
 }

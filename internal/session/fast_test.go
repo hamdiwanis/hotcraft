@@ -76,7 +76,7 @@ exec `+cxx+` "$@"
 	if _, err := os.Stat(once); err != nil {
 		t.Fatal("the source wasn't saved during the compile")
 	}
-	if p := s.faster.ready[u].pairs; len(p) > 0 {
+	if p := s.faster.ready[u.key].pairs; len(p) > 0 {
 		t.Errorf("another version of the source counts as the same: %v", p)
 	}
 }

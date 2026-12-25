@@ -33,7 +33,7 @@ version 2.11.5, on 25 December 2026.
 | Changed structs | 🟡 with hooks you write | 🟡 with hooks you write |
 | New globals with a constructor | 🟡 not with Clang | 🟡 restarts if they use the program's other variables |
 | Choose the moment of the patch | ✅ | ✅ with an optional header |
-| Several processes, other machines | ✅ | ❌ |
+| Several processes, other machines | ✅ | 🟡 on this machine |
 | Unity builds | ✅ | ✅ |
 | Visual Studio, Rider | ✅ | 🟡 an extension for VS Code, and any editor without one |
 | Code in a function that never returns | ❌ | 🟡 most edits of a loop; otherwise restarts with `-build`, or says so |
@@ -64,7 +64,7 @@ After this, hotcraft is an honest alternative for debug builds.
 | 13 | **Changed structs** | Structural changes | With hooks from 12, a program can carry its objects over to a new layout. | M | done |
 | 14 | **Optimised builds** | – | The nine test edits work at `-O2`, or are refused. Never silently without effect. | L | done on Linux x86-64; not run on macOS. An edit that gets into `main()` is refused, and so are `-flto` builds |
 | 15 | **Turn off optimisation for one file** | Hot-Deoptimize | One command makes a file easy to debug in the running program, and another puts it back. | M, after 14 | done on Linux x86-64: `hcc deoptimize FILE` and `hcc optimize FILE`; not run on macOS. Copies of the file's functions inside of other files stay optimised. With clang, a file with a static number that only has two values is refused |
-| 16 | **Several processes** | Multi-process editing | One save patches client and server together. | M | to do |
+| 16 | **Several processes** | Multi-process editing | One save patches client and server together. | M | done on Linux x86-64 for programs that share one `hcc`, and for forked processes, see [the manual](processes.md); written for macOS, not run there. Missing: programs that a program starts itself with `exec`, and instances that are started without `hcc`. hotcraft names those that run the same executable |
 | 17 | **VS Code** | Visual Studio and Rider support | Errors show in the editor, with buttons for restart and "what is patched". | M | done, not published: [the extension](../editors/vscode), and [`hcc watch`](protocol.md) for other editors |
 | 18 | **Linux on ARM** | – | The test suite passes on Linux arm64. | M | partly done: written, and partly tested in emulation, see [the results](spike-results.md#linux-arm64). Missing: a pass of the whole suite with `tools/linux-arm64.sh`, and any run on a real ARM machine |
 

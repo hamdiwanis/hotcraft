@@ -21,6 +21,11 @@ type run struct {
 // returns their names, and brings Patched up to date. They aren't known as long
 // as Look may still find one of them running.
 func (s *Session) Unrun() (names []string, known bool) {
+	if s.forks() {
+		for i := range s.patched {
+			s.patched[i].ran = true
+		}
+	}
 	var wait []*Function
 	marks := map[*Function]uint64{}
 	for i := range s.patched {
@@ -61,6 +66,10 @@ func (s *Session) Unrun() (names []string, known bool) {
 	}
 	return names, true
 }
+
+// forks reports whether the program has forked. A fork may have run a function,
+// and be gone.
+func (s *Session) forks() bool { return s.Conn != nil && !s.Conn.Forks.None() }
 
 // went reports whether a loop went on in the new code of a function.
 func (s *Session) went(f *replaced) bool {

@@ -201,7 +201,7 @@ func TestCompileLimit(t *testing.T) {
 	s.Until(context.Background())
 	u := s.units[0]
 	src, _ := os.ReadFile(u.Source)
-	s.faster.ready = map[*unit]*fast{u: {preamble: compdb.Preamble(string(src)), header: filepath.Join(s.tmp, "p", "h.h")}}
+	s.faster.ready = map[string]*fast{u.key: {preamble: compdb.Preamble(string(src)), header: filepath.Join(s.tmp, "p", "h.h")}}
 	_, errs := s.compile(s.units)
 	var ce *CompileError
 	if !errors.As(errs[0], &ce) || ce.Output != "slow.c: the compiler wasn't done after 0.3 seconds, so hcc stopped it. compile_limit in hotcraft.json sets how long it may take" {
@@ -211,7 +211,7 @@ func TestCompileLimit(t *testing.T) {
 	if n := compiles(t, dir, "slow.c"); n != 1 {
 		t.Errorf("tried %d times", n)
 	}
-	if s.faster.ready[u] != nil {
+	if s.faster.ready[u.key] != nil {
 		t.Error("the next save tries the same again")
 	}
 

@@ -27,6 +27,10 @@
 #include <sys/syscall.h>
 #endif
 
+#ifndef PTHREAD_RECURSIVE_MUTEX_INITIALIZER
+#define PTHREAD_RECURSIVE_MUTEX_INITIALIZER PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP
+#endif
+
 #define PAGE_MAX_SIZE 65536
 #ifdef __x86_64__
 #define POOL_SIZE (64u << 20) // half of it is for what jumps lead to
@@ -39,6 +43,8 @@ enum { OP_IMAGES = 60, OP_DLSYM_IN = 61, OP_POOL = 62, OP_HOLD_LOADS = 63, OP_GO
 
 struct hello {
 	uint64_t slide, exe, pool, pool_size, page, pid, at_frame;
+	uint64_t root, changes; // of a fork: the program it comes from, and how many changes it has
+	uint64_t last_image;	// of a fork: up to this id, its images are the program's
 };
 
 // knock says which file a process runs.
@@ -73,6 +79,7 @@ static int crash_settle(int fd, int wait);
 static int crashes(void);
 static int crash_owns(uint64_t at);
 static void crash_end(void);
+static void crash_forget(void); // in a fork
 
 static uint64_t now_ns(void) {
 	struct timespec ts;
@@ -137,7 +144,21 @@ static int write_full(int fd, const void *p, size_t n) {
 	return 0;
 }
 
+// The connection. A program may close all files that it doesn't know, and get
+// the same number for one of its own.
+static struct {
+	char path[sizeof((struct sockaddr_un *)0)->sun_path];
+	int fd;
+	ino_t ino;
+} link_to = {.fd = -1};
+
+static int is_ours(int fd) {
+	struct stat st;
+	return fd >= 0 && !fstat(fd, &st) && S_ISSOCK(st.st_mode) && st.st_ino == link_to.ino;
+}
+
 static int reply(int fd, int failed, const void *p, uint32_t n) {
+	if (!is_ours(fd)) return -1;
 	uint32_t head[2] = {failed ? 1u : 0u, failed ? (uint32_t)strlen(errbuf) : n};
 	if (write_full(fd, head, sizeof head)) return -1;
 	return write_full(fd, failed ? errbuf : p, head[1]);
@@ -953,9 +974,10 @@ static size_t alive(pid_t pid) {
 // so it lists threads with raw system calls instead of opendir.
 static int stop_threads(const struct redirect *r, size_t n) {
 	pid_t pid = getpid(), me = (pid_t)syscall(SYS_gettid);
+	struct sigaction sa;
+	if (!stop_sig || sigaction(stop_sig, 0, &sa) || sa.sa_sigaction != on_stop) return DEAF; // the signal would end the program
 	__atomic_store_n(&parked, 0, __ATOMIC_SEQ_CST);
 	int found, bad = 0;
-	if (!stop_sig) return DEAF;
 	do {
 		found = 0;
 		int fd = open_tasks();
@@ -1277,7 +1299,7 @@ static uint64_t thread_local_function(void) {
 
 static int joined = 1; // it was running before, so its calls of dlopen and dlclose don't come here
 
-static pthread_mutex_t images_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t images_lock = PTHREAD_RECURSIVE_MUTEX_INITIALIZER; // a signal handler may fork
 static struct image *images, *before; // now, and the last time
 static size_t nimages, nbefore, room;
 static uint64_t last_id, first_ids; // up to first_ids, an image is never unloaded
@@ -1347,7 +1369,7 @@ static void refresh(int again) {
 }
 
 static uint32_t holding, asked, answered;
-static pid_t served; // this process, once connected; a child of it isn't edited
+static pid_t served; // this process, once connected; a fork that isn't goes its own way
 static __thread int depth;
 
 // wait_patched waits until hotcraft has patched what was just loaded.
@@ -1485,6 +1507,18 @@ __attribute__((visibility("default"))) void *dlopen(const char *file, int mode) 
 __attribute__((visibility("default"))) int dlclose(void *handle) { return close_library(handle); }
 #endif
 
+// What a fork has to know about its parent. The lock keeps the program from
+// forking in the middle of a change.
+static pthread_mutex_t changing = PTHREAD_RECURSIVE_MUTEX_INITIALIZER;
+static uint64_t changes; // requests that changed the program
+
+// changed counts one that was made with the lock held.
+static int changed(int rc) {
+	if (!rc) changes++;
+	pthread_mutex_unlock(&changing);
+	return rc;
+}
+
 // What must still be there, or else a debugger has just set a breakpoint.
 static struct redirect expected[3 * 8192];
 static size_t nexpected;
@@ -1540,6 +1574,7 @@ static int apply(void) {
 		if (memcmp((void *)expected[i].at, &expected[i].to, JUMP_SIZE)) return FAIL("the code changed meanwhile");
 	if (nplan && next.pending) leave();
 	int rc = write_plan();
+	if (!rc && nplan) changes++;
 	applied++;
 	return rc;
 }
@@ -1783,7 +1818,9 @@ static int begin(const unsigned char *p, size_t n) {
 	}
 	listed = __atomic_load_n(&closing, __ATOMIC_SEQ_CST); // this is about the program itself, which nothing closes
 	if (next.pending) leave();
-	return apply();
+	int rc = apply();
+	changes = 0; // nothing has forked yet
+	return rc;
 }
 
 struct piece {
@@ -1871,7 +1908,7 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 #endif
 		return reply(fd, 0, &v, 8);
 	}
-	case OP_WRITE: // address, 1 = code or 2 = in a library, bytes
+	case OP_WRITE: { // address, 1 = code or 2 = in a library, bytes
 		if (b == 2) {
 			pthread_mutex_lock(&closing_lock);
 			int same = __atomic_load_n(&closing, __ATOMIC_SEQ_CST) == listed;
@@ -1879,9 +1916,12 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 			pthread_mutex_unlock(&closing_lock);
 			return reply(fd, same ? 0 : FAIL("a library was closed"), 0, 0);
 		}
+		pthread_mutex_lock(&changing);
 		put((void *)a, p + 16, n - 16);
-		return reply(fd, b ? make_exec(a, (n - 16 + page_size - 1) & ~(page_size - 1)) : 0, 0, 0);
+		return reply(fd, changed(b ? make_exec(a, (n - 16 + page_size - 1) & ~(page_size - 1)) : 0), 0, 0);
+	}
 	case OP_EHREG: // address, length of a list of CIEs and FDEs ending in a zero word, a pc
+		pthread_mutex_lock(&changing);
 #ifdef __APPLE__
 		// libunwind takes one FDE at a time.
 		for (uint64_t at = a; at < a + b;) {
@@ -1900,7 +1940,7 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 		memcpy(&pc, p + 16, 8);
 		_Unwind_Find_FDE((void *)pc, bases);
 #endif
-		return reply(fd, 0, 0, 0);
+		return reply(fd, changed(0), 0, 0);
 	case OP_PREPARE:
 		return reply(fd, prepare((struct redirect *)p, n / sizeof(struct redirect)), 0, 0);
 	case OP_ORIGINAL: // after OP_PREPARE
@@ -1911,7 +1951,8 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 		nexpected = n / sizeof *expected;
 		return reply(fd, 0, 0, 0);
 	case OP_MAP: // address, length
-		return reply(fd, map_at(a, b) ? 0 : FAIL("no free memory there"), 0, 0);
+		pthread_mutex_lock(&changing);
+		return reply(fd, changed(map_at(a, b) ? 0 : FAIL("no free memory there")), 0, 0);
 	case OP_SIGNAL:
 		return reply(fd, use_signal((int)a), 0, 0);
 	case OP_COMMIT: { // stop the threads from in here
@@ -1925,7 +1966,8 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 	{
 		uint64_t len = 0;
 		if (n >= 24) memcpy(&len, p + 16, 8);
-		return reply(fd, add_thread_local(a, (void *)b, len), 0, 0);
+		pthread_mutex_lock(&changing);
+		return reply(fd, changed(add_thread_local(a, (void *)b, len)), 0, 0);
 	}
 #else
 		break;
@@ -1972,12 +2014,13 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 		uint64_t hooks = b * sizeof *next.later;
 		if (b > sizeof next.later / sizeof *next.later || n < 16 + hooks || n - 16 - hooks > sizeof next.note)
 			return reply(fd, FAIL("the program has too many hooks"), 0, 0);
+		pthread_mutex_lock(&changing);
 		memset(&next, 0, sizeof next);
 		next.pending = a, next.n = b;
 		memcpy(next.later, p + 16, hooks);
 		memcpy(next.note, p + 16 + hooks, n - 16 - hooks);
 		if (!a) leave();
-		return reply(fd, 0, 0, 0);
+		return reply(fd, changed(0), 0, 0);
 	}
 	case OP_RELEASE:
 		release();
@@ -2010,10 +2053,11 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 		uint64_t v = keep(a) != 0;
 		return reply(fd, 0, &v, 8);
 	}
-	case OP_POOL: { // from, to, size
-		uint64_t v = 0, size = 0;
+	case OP_POOL: { // from, to or 0 = right there, size
+		uint64_t v = a, size = 0;
 		if (n >= 24) memcpy(&size, p + 16, 8);
-		int rc = pool_near(a, b, size, &v);
+		pthread_mutex_lock(&changing);
+		int rc = changed(b ? pool_near(a, b, size, &v) : map_at(a, size) ? 0 : FAIL("the memory for new code is in use"));
 		return reply(fd, rc, &v, 8);
 	}
 	case OP_HOLD_LOADS:
@@ -2049,10 +2093,17 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 	return reply(fd, 1, 0, 0);
 }
 
+static void hang_up(int fd) {
+	pthread_mutex_lock(&changing);
+	if (is_ours(fd)) close(fd);
+	link_to.fd = -1;
+	pthread_mutex_unlock(&changing);
+}
+
 // requests carries them out until hotcraft is gone, or lets the program begin.
 static int requests(int fd) {
 	uint32_t head[2];
-	uint64_t seen = adds();
+	uint64_t seen = joined ? adds() : 0;
 	uint32_t told = 0;
 	for (;;) {
 		struct pollfd in[2] = {{fd, POLLIN, 0}, {wake[0], POLLIN, 0}};
@@ -2061,6 +2112,7 @@ static int requests(int fd) {
 			if (errno == EINTR) continue;
 			break;
 		}
+		if (!is_ours(fd)) break;
 		char c[64];
 		if (in[1].revents && (!(in[1].revents & POLLIN) || !ours(0) || read(wake[0], c, sizeof c) <= 0)) wake[0] = -1;
 		uint64_t before = seen;
@@ -2071,7 +2123,7 @@ static int requests(int fd) {
 		told = note[2];
 		if (crash_tell(fd)) break;
 		if (!in[0].revents) continue;
-		if (read_full(fd, head, sizeof head)) break;
+		if (read_full(fd, head, sizeof head) || !is_ours(fd)) break;
 		// OP_APPLY comes while the other threads are stopped. One of them may
 		// hold malloc's lock. OP_POINTERS must not find what is left of a patch.
 		static unsigned char small[256];
@@ -2087,7 +2139,7 @@ static int requests(int fd) {
 	}
 	__atomic_store_n(&holding, 0, __ATOMIC_SEQ_CST);
 	crash_end();
-	close(fd); // hotcraft is gone; the program goes on with the code it has
+	hang_up(fd); // hotcraft is gone; the program goes on with the code it has
 	finish();
 	return 0;
 }
@@ -2098,64 +2150,143 @@ static void *serve(void *arg) {
 	return 0;
 }
 
+static struct hello self;
+
 static int greet(int fd) {
-	struct hello h = {0};
-	page_size = h.page = (uint64_t)sysconf(_SC_PAGESIZE);
-	h.pid = (uint64_t)(served = getpid());
-	h.pool_size = POOL_SIZE;
-	h.at_frame = (uint64_t)(uintptr_t)at_frame;
+	page_size = self.page = (uint64_t)sysconf(_SC_PAGESIZE);
+	self.pid = self.root = (uint64_t)(served = getpid());
+	self.pool_size = POOL_SIZE;
+	self.at_frame = (uint64_t)(uintptr_t)at_frame;
 	safe.pid = getpid();
 	agent_init();
 	refresh(0);
-	int failed = find_program(&h) || make_pool(&h);
-	if (!reply(fd, failed, &h, sizeof h) && !failed) return 0;
-	close(fd);
+	int failed = find_program(&self) || make_pool(&self);
+	if (!reply(fd, failed, &self, sizeof self) && !failed) return 0;
+	hang_up(fd);
 	return -1;
 }
 
 static int held; // the program has to wait until hotcraft has changed it
 
-static int dial(const char *path) {
+// aside gives a file a high number, so the program's own files keep theirs.
+// What the program runs with exec doesn't have it.
+static int aside(int fd) {
+	long most = sysconf(_SC_OPEN_MAX);
+	int high = fcntl(fd, F_DUPFD_CLOEXEC, most > 0 && most < 1024 ? (int)most * 3 / 4 : 1000);
+	if (high < 0) {
+		fcntl(fd, F_SETFD, FD_CLOEXEC);
+		return fd;
+	}
+	close(fd);
+	return high;
+}
+
+static int on_link(int fd) {
+	struct stat st;
+	link_to.ino = fstat(fd, &st) ? 0 : st.st_ino;
+	return link_to.fd = fd;
+}
+
+// dial connects, and doesn't wait for that with O_NONBLOCK.
+static int dial(int mode) {
 	struct sockaddr_un sa = {.sun_family = AF_UNIX};
-	snprintf(sa.sun_path, sizeof sa.sun_path, "%s", path);
+	memcpy(sa.sun_path, link_to.path, sizeof sa.sun_path);
 	int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-	fcntl(fd, F_SETFD, FD_CLOEXEC); // what the program runs with exec doesn't answer
+	if (fd < 0) return -1;
+	fd = aside(fd);
 #ifdef __APPLE__
 	int on = 1;
 	setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
 #endif
-	if (fd < 0 || !connect(fd, (struct sockaddr *)&sa, sizeof sa)) return fd;
+	int was = fcntl(fd, F_GETFL);
+	if (!fcntl(fd, F_SETFL, was | mode) && !connect(fd, (struct sockaddr *)&sa, sizeof sa) && !fcntl(fd, F_SETFL, was)) return on_link(fd);
 	close(fd);
 	return -1;
 }
 
-static int enter(int fd) {
-	if (open_wake()) {
-		close(fd);
-		return -1;
-	}
-	if (greet(fd)) return -1;
-	if (held && !requests(fd)) return -1;
+static int start_serving(int fd) {
 	// The agent's thread takes no signals, so the program's handlers run
 	// where they always did.
 	sigset_t all, old;
 	sigfillset(&all);
 	pthread_sigmask(SIG_SETMASK, &all, &old);
-	if (!joined) crash_init(&old);
 	pthread_t t;
 	int rc = pthread_create(&t, 0, serve, (void *)(intptr_t)fd);
 	pthread_sigmask(SIG_SETMASK, &old, 0);
-	if (rc) {
-		crash_end();
-		close(fd);
-	} else pthread_detach(t);
+	if (rc) hang_up(fd);
+	else pthread_detach(t);
 	return rc;
+}
+
+static int enter(int fd) {
+	if (open_wake()) {
+		hang_up(fd);
+		return -1;
+	}
+	if (greet(fd)) return -1;
+	if (held && !requests(fd)) return -1;
+	sigset_t mask;
+	if (!joined && !pthread_sigmask(SIG_SETMASK, 0, &mask)) crash_init(&mask);
+	int rc = start_serving(fd);
+	if (rc) crash_end();
+	return rc;
+}
+
+static void before_fork(void) {
+	pthread_mutex_lock(&changing);
+	pthread_mutex_lock(&images_lock);
+}
+
+static void in_parent(void) {
+	pthread_mutex_unlock(&images_lock);
+	pthread_mutex_unlock(&changing);
+}
+
+// in_child connects a fork to hotcraft as a process of its own. All that could
+// disturb the program happens here, before it goes on: it may be about to close
+// its files, for example.
+static void in_child(void) {
+	int saved = errno, fd = link_to.fd;
+	changing = (pthread_mutex_t)PTHREAD_RECURSIVE_MUTEX_INITIALIZER; // its owner had another thread id
+	images_lock = (pthread_mutex_t)PTHREAD_RECURSIVE_MUTEX_INITIALIZER;
+	closing_lock = (pthread_mutex_t)PTHREAD_MUTEX_INITIALIZER;
+	if (is_ours(fd)) close(fd);
+	link_to.fd = -1;
+	nstopped = 0;
+	pthread_mutex_init(&safe.lock, 0);
+	pthread_cond_init(&safe.wake, 0);
+	safe.pid = 0;
+	safe.want = safe.held = safe.own = 0;
+	safe.state = IDLE;
+	left.n = next.n = 0; // the program's own hooks do that
+	crash_forget();
+	holding = 0;
+	wake[0] = wake[1] = -1;
+	if (!self.last_image) self.last_image = last_id;
+	// What another thread was doing to the libraries never ends here.
+	if (fd >= 0 && !loading && closing == closed && !before && (fd = dial(O_NONBLOCK)) >= 0) {
+		self.pid = (uint64_t)(served = getpid());
+		self.changes = changes;
+		if (reply(fd, 0, &self, sizeof self)) hang_up(fd);
+		else start_serving(fd);
+	}
+	errno = saved;
+}
+
+static void follow_forks(void) {
+	if (dlsym(RTLD_DEFAULT, "__tsan_init")) return; // it ends a fork that starts a thread
+	// An allocator with fork handlers of its own registers them when it is
+	// first used, and they have to run before in_child.
+	void *volatile p = malloc(1);
+	free(p);
+	pthread_atfork(before_fork, in_parent, in_child);
 }
 
 // hotcraft_connect is what a debugger calls after loading the agent into a
 // program that is already running. Its crashes stay its own.
 __attribute__((visibility("default"))) int hotcraft_connect(const char *path) {
-	int fd = dial(path);
+	snprintf(link_to.path, sizeof link_to.path, "%s", path);
+	int fd = dial(0);
 	return fd < 0 ? -1 : enter(fd);
 }
 
@@ -2171,7 +2302,7 @@ struct attached {
 __attribute__((visibility("default"))) void *hotcraft_attach(const struct attached *p) {
 	struct attached a = *p;
 	char c;
-	if (greet(a.fd)) return 0;
+	if (greet(on_link(a.fd))) return 0;
 	// The first request comes when hotcraft is done with the memory it used.
 	if (recv(a.fd, &c, 1, MSG_PEEK) == 1) munmap(a.mem, a.size);
 	return serve((void *)(intptr_t)a.fd);
@@ -2180,13 +2311,15 @@ __attribute__((visibility("default"))) void *hotcraft_attach(const struct attach
 
 __attribute__((constructor)) static void start(void) {
 	const char *path = getenv("HOTCRAFT_SOCKET");
-	int fd = path ? dial(path) : -1;
+	if (!path) return;
+	snprintf(link_to.path, sizeof link_to.path, "%s", path);
+	int fd = dial(0);
 	if (fd < 0) return;
 	struct knock k = {.pid = (uint64_t)getpid()};
 	which_file(&k);
 	char yes;
 	if (reply(fd, 0, &k, sizeof k) || read_full(fd, &yes, 1)) {
-		close(fd); // it isn't the program, but it may start it
+		hang_up(fd); // it isn't the program, but it may start it
 		return;
 	}
 	held = getenv("HOTCRAFT_HOLD") != 0;
@@ -2196,5 +2329,5 @@ __attribute__((constructor)) static void start(void) {
 	unsetenv("DYLD_INSERT_LIBRARIES");
 	unsetenv("LD_PRELOAD");
 	joined = 0;
-	enter(fd);
+	if (!enter(fd)) follow_forks();
 }

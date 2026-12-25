@@ -36,7 +36,7 @@ and [release notes](https://liveplusplus.tech/releases.html).
 | Breakpoints in patched code | Yes | Yes, with gdb and lldb |
 | After a crash | Skips the instruction or leaves the function, and goes on | Runs the corrected function again or leaves it, and goes on. Starts again if that isn't safe |
 | Restart | With the changes, without linking | With the changes, mostly without a build |
-| Several processes at once | Yes, also on other machines | No |
+| Several processes at once | Yes, also on other machines | [Several programs of one hcc, and what they fork](processes.md), on this machine |
 | Editors | Extensions for Visual Studio, Rider and 10x | Any editor. An extension for VS Code, not in its store yet |
 | Price | [€119 a year](https://liveplusplus.tech/pricing.html) for one person, €199 for each user in a company | Free, Apache-2.0 |
 | Network | Contacts a licence server | [Opens no connection](../README.md#what-it-leaves-on-your-computer) |

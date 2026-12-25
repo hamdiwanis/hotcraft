@@ -102,8 +102,10 @@ func (r *runner) request(q control.Request) (any, error) {
 		}
 		text, err := r.output(args.Lines)
 		return map[string]any{"output": text}, err
-	case "patch", "result", "pause", "resume":
+	case "result":
 		return r.saves(q.Cmd)
+	case "patch", "pause", "resume":
+		return r.together(q.Cmd)
 	}
 	return nil, fmt.Errorf("this hcc has no command %q", q.Cmd)
 }
@@ -136,7 +138,7 @@ func retry(err error) error {
 }
 
 func (r *runner) status() control.Status {
-	st := control.Status{Version: control.Version, HCC: os.Getpid(), Program: r.exe, Attached: r.pid != 0, Build: r.command, State: "waiting", Files: len(r.seen), Diagnostics: r.standing, Deoptimized: r.s.Deoptimized()}
+	st := control.Status{Version: control.Version, HCC: os.Getpid(), Name: r.name, Program: r.exe, Attached: r.pid != 0, Build: r.command, State: "waiting", Files: len(r.seen), Diagnostics: r.standing, Deoptimized: r.s.Deoptimized()}
 	if !r.script() {
 		st.Args = r.args[1:]
 	}
@@ -196,13 +198,14 @@ func (r *runner) within(dirs []string) bool {
 // tell says something that watchers get as an event of its own kind.
 func (r *runner) tell(e control.Event, mark, format string, args ...any) {
 	e.Mark, e.Message = mark, fmt.Sprintf(format, args...)
-	write(mark, e.Message)
+	r.write(mark, e.Message)
 	r.note(e)
 }
 
 // note is tell for what the terminal doesn't show.
 func (r *runner) note(e control.Event) {
 	e = e.Stamp()
+	e.Program = r.name
 	switch e.Event {
 	case "compile_error":
 		if e.Errors == nil {
@@ -332,6 +335,9 @@ func sessions(pid int, wait time.Duration) (found []control.Session, states []co
 		error
 	}
 	all := control.Sessions()
+	if of := with(all, pid); len(of) > 0 {
+		all = of
+	}
 	answers, got := make(chan answer, len(all)), make([]answer, len(all))
 	for i, s := range all {
 		go func() {
@@ -342,7 +348,7 @@ func sessions(pid int, wait time.Duration) (found []control.Session, states []co
 	}
 	for range all {
 		a := <-answers
-		if pid != 0 && a.error == nil && (pid == a.st.HCC || pid == a.st.PID) {
+		if pid != 0 && a.error == nil && pid == a.st.PID {
 			return all[a.i : a.i+1], []control.Status{a.st}, nil // the others may be slow to answer
 		}
 		got[a.i] = a
@@ -352,7 +358,7 @@ func sessions(pid int, wait time.Duration) (found []control.Session, states []co
 		case errors.Is(a.error, control.ErrGone):
 		case a.error != nil:
 			err = errors.Join(err, a.error)
-		case pid == 0:
+		case pid == 0 || pid == a.st.HCC:
 			found, states = append(found, all[i]), append(states, a.st)
 		}
 	}
@@ -365,14 +371,32 @@ func sessions(pid int, wait time.Duration) (found []control.Session, states []co
 	return found, states, err
 }
 
+// with returns the programs of one hcc.
+func with(all []control.Session, hcc int) []control.Session {
+	return slices.DeleteFunc(slices.Clone(all), func(s control.Session) bool { return s.PID != hcc })
+}
+
+// chooseAny is choose for what all programs of an hcc do together.
+func chooseAny(pid int) (control.Session, error) {
+	all := control.Sessions()
+	if pid == 0 && len(all) > 0 {
+		pid = all[0].PID
+	}
+	if of := with(all, pid); len(of) > 0 && (len(of) == len(all) || pid != all[0].PID) {
+		return of[0], nil
+	}
+	return choose(pid)
+}
+
 // choose returns the one hcc that runs, or the one of pid. While that compiles
 // it doesn't answer, so it is only asked who it is if that isn't clear.
 func choose(pid int) (control.Session, error) {
 	all := control.Sessions()
-	for _, s := range all {
-		if s.PID == pid || pid == 0 && len(all) == 1 {
-			return s, nil
-		}
+	if pid != 0 {
+		all = with(all, pid)
+	}
+	if len(all) == 1 {
+		return all[0], nil
 	}
 	wait := statusWait
 	if pid != 0 {
@@ -432,6 +456,10 @@ func showStatus(args []string) error {
 
 func describe(st control.Status) string {
 	next := whatNext(st.Paused, "the next save")
+	name := ""
+	if st.Name != "" {
+		name = st.Name + " · "
+	}
 	state := map[string]string{
 		"running":  "running",
 		"building": "building, then it restarts",
@@ -458,7 +486,7 @@ func describe(st control.Status) string {
 	if patched == "" {
 		patched = "nothing"
 	}
-	text := fmt.Sprintf("%s\n  %s · %d files watched\n  patched since it started: %s\n", title(st), state, st.Files, patched)
+	text := fmt.Sprintf("%s\n  %s%s · %d files watched\n  patched since it started: %s\n", title(st), name, state, st.Files, patched)
 	if len(st.Deoptimized) > 0 {
 		text += fmt.Sprintf("  without optimisation: %s\n", files(st.Deoptimized, 0, false))
 	}
@@ -481,7 +509,7 @@ func describe(st control.Status) string {
 
 func order(cmd string) func(args []string) error {
 	return func(args []string) error {
-		s, err := choose(pidFlag(cmd, args))
+		s, err := pick(cmd, pidFlag(cmd, args))
 		if err != nil {
 			return err
 		}
@@ -489,12 +517,27 @@ func order(cmd string) func(args []string) error {
 		if err := s.Call(cmd, nil, &res, 0); err != nil {
 			return err
 		}
-		if slices.Contains(failures, res.Event.Event) {
-			return errors.New(res.Message)
+		var failed error
+		for _, o := range append([]outcome{res}, res.Others...) {
+			who := ""
+			if len(res.Others) > 0 {
+				who = o.Program + ": "
+			}
+			if slices.Contains(failures, o.Event.Event) {
+				failed = errors.Join(failed, errors.New(who+o.Message))
+				continue
+			}
+			for _, e := range append([]control.Event{o.Event}, o.Then...) {
+				fmt.Println(who + e.Message)
+			}
 		}
-		for _, e := range append([]control.Event{res.Event}, res.Then...) {
-			fmt.Println(e.Message)
-		}
-		return nil
+		return failed
 	}
+}
+
+func pick(cmd string, pid int) (control.Session, error) {
+	if slices.Contains([]string{"patch", "pause", "resume"}, cmd) {
+		return chooseAny(pid)
+	}
+	return choose(pid)
 }

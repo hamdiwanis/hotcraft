@@ -127,7 +127,7 @@ func (r *runner) pass(began time.Time, told *bool) {
 	}
 	if n := r.s.Left(); n > 0 && !r.patient && !r.building && time.Since(began) > time.Second {
 		r.patient = true
-		say("·", "compiling every file once before the first patch: %d to go", n)
+		r.say("·", "compiling every file once before the first patch: %d to go", n)
 	}
 	if !r.started {
 		return
@@ -135,7 +135,7 @@ func (r *runner) pass(began time.Time, told *bool) {
 	halted := r.alive && r.s.Halted()
 	if halted && !*told {
 		*told = true
-		say("·", "a debugger has stopped the program. hcc goes on when the program does")
+		r.say("·", "a debugger has stopped the program. hcc goes on when the program does")
 	}
 	switch {
 	case r.pid != 0:
@@ -177,7 +177,7 @@ func (r *runner) stopped() error {
 	case sig = <-r.quit:
 	}
 	if r.pid != 0 {
-		say("·", "pid %d goes on as it was", r.pid)
+		r.say("·", "pid %d goes on as it was", r.pid)
 	}
 	return ended{128 + int(sig.(syscall.Signal))}
 }

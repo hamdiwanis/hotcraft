@@ -29,7 +29,7 @@ func askWatch(args []string) error {
 		in = append(in, p)
 	}
 	var mu sync.Mutex
-	followed := map[int]bool{}
+	followed := map[control.Session]bool{}
 	print := func(format string, args ...any) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -38,8 +38,8 @@ func askWatch(args []string) error {
 	for parent := os.Getppid(); os.Getppid() == parent; time.Sleep(300 * time.Millisecond) {
 		for _, s := range control.Sessions() {
 			mu.Lock()
-			old := followed[s.PID]
-			followed[s.PID] = true
+			old := followed[s]
+			followed[s] = true
 			mu.Unlock()
 			if old {
 				continue
@@ -47,7 +47,7 @@ func askWatch(args []string) error {
 			go func() {
 				follow(s, in, print)
 				mu.Lock()
-				delete(followed, s.PID)
+				delete(followed, s)
 				mu.Unlock()
 			}()
 		}
@@ -57,9 +57,9 @@ func askWatch(args []string) error {
 
 // follow prints what happens in one session until it ends.
 func follow(s control.Session, in []string, print func(string, ...any)) {
-	attached, exited := false, false
+	attached, exited, name := false, false, ""
 	event := func(kind string) []byte {
-		b, _ := json.Marshal(control.Event{Event: kind}.Stamp())
+		b, _ := json.Marshal(control.Event{Event: kind, Program: name}.Stamp())
 		return bytes.Trim(b, "{}")
 	}
 	for {
@@ -67,7 +67,9 @@ func follow(s control.Session, in []string, print func(string, ...any)) {
 		err := s.Watch(context.Background(), map[string]any{"in": in}, func(line []byte) {
 			rest := bytes.TrimPrefix(bytes.TrimSpace(line), []byte("{"))
 			if first {
-				first, attached = false, true
+				var st control.Status
+				json.Unmarshal(line, &st)
+				first, attached, name = false, true, st.Name
 				print(`{"hcc":%d,%s,"status":{%s}`, s.PID, event("attached"), bytes.TrimPrefix(rest, []byte(`"ok":true,`)))
 				return
 			}

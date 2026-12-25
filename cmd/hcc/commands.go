@@ -88,7 +88,7 @@ func (r *runner) warnMissing() {
 		}
 	}
 	if text != "" && text != r.missed {
-		say("!", "%s", text)
+		r.say("!", "%s", text)
 	}
 	r.missed = text
 }

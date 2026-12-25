@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hamdiwanis/hotcraft/internal/compdb"
 	"github.com/hamdiwanis/hotcraft/internal/link"
 	"github.com/hamdiwanis/hotcraft/internal/record"
 	"github.com/hamdiwanis/hotcraft/internal/session"
@@ -22,7 +23,8 @@ import (
 const usage = `hcc runs a C or C++ program and patches it on every save.
 
   hcc run [-p DIR] [-build CMD] [-exe FILE] [-manual] [-log FILE] [-v]
-          [-notify] [-on-patch CMD] [-- PROGRAM [ARGS...]]
+          [-notify] [-on-patch CMD] [-and "PROGRAM ARGS..."]...
+          [-- PROGRAM [ARGS...]]
   hcc attach [-p DIR] [-manual] [-log FILE] [-v] [-notify] [-on-patch CMD] PID
   hcc test [-p DIR] [-target NAME] [-n] [-manual] [-log FILE] [-v] FILE
            [-- ARGS...]
@@ -62,6 +64,10 @@ const usage = `hcc runs a C or C++ program and patches it on every save.
              didn't compile, after every restart, and when patched functions
              haven't run. HOTCRAFT_RESULT has "patched", "refused", "error",
              "restarted" or "not_run"
+  -and "PROGRAM ARGS..."
+             run this program too, such as a client next to its server. A save
+             goes to all that contain the file, or to none of them. -exe is
+             about the first program
 
 hcc attach does the same for a program that is already running, without a
 restart. When hcc ends, the program goes on with the code it has.
@@ -114,8 +120,17 @@ input and output. An agent can patch, get the result of a save, restart, and rea
 what the program prints. docs/protocol.md says how to set it up.
 `
 
-// heard gets what say says, if it isn't nil.
-var heard func(mark, text string)
+// heard gets what say says.
+var heard struct {
+	sync.Mutex
+	by []func(mark, text string)
+}
+
+func hear(f func(mark, text string)) {
+	heard.Lock()
+	defer heard.Unlock()
+	heard.by = append(heard.by, f)
+}
 
 // messages is where say writes.
 var messages io.Writer = os.Stderr
@@ -161,8 +176,19 @@ func main() {
 	onPatch := fs.String("on-patch", "", "")
 	notify := fs.Bool("notify", false, "")
 	manual := fs.Bool("manual", false, "")
+	var and [][]string
+	if !attaching {
+		fs.Func("and", "", func(s string) error {
+			args, err := compdb.Split(s)
+			if err == nil && len(args) == 0 {
+				err = errors.New("it is empty")
+			}
+			and = append(and, args)
+			return err
+		})
+	}
 	fs.Parse(os.Args[2:])
-	r := &runner{db: *db, command: *build, verbose: *verbose, exe: *exe, args: fs.Args(), informer: informer{command: *onPatch, notify: *notify}, hold: hold{on: *manual}}
+	r := &runner{db: *db, command: *build, verbose: *verbose, exe: *exe, args: fs.Args(), informer: informer{command: *onPatch, notify: *notify}, hold: hold{on: *manual}, and: and}
 	if attaching {
 		pid, err := strconv.Atoi(fs.Arg(0))
 		if fs.NArg() != 1 || err != nil || pid <= 0 {
@@ -176,7 +202,11 @@ func main() {
 	case err != nil:
 	case command == "doctor":
 		messages = os.Stdout
-		os.Exit((&doctor{runner: r}).examine())
+		code := 0
+		for _, r := range r.all() {
+			code = max(code, (&doctor{runner: r}).examine())
+		}
+		os.Exit(code)
 	case command == "report":
 		if err := r.writeReport(); err != nil {
 			say("✗", "%v", err)
@@ -190,6 +220,17 @@ func main() {
 	}
 	logTo(*log)
 	finish(r, err)
+}
+
+// all returns a runner for each program.
+func (r *runner) all() []*runner {
+	all := []*runner{r}
+	for _, args := range r.and {
+		o := *r
+		o.exe, o.args = "", args
+		all = append(all, &o)
+	}
+	return all
 }
 
 func logTo(path string) {
@@ -206,7 +247,11 @@ func logTo(path string) {
 
 func finish(r *runner, err error) {
 	code := 0
-	if err == nil {
+	switch {
+	case err != nil:
+	case len(r.and) > 0:
+		code, err = newTeam(r.all()).run()
+	default:
 		code, err = r.run()
 	}
 	var e ended
@@ -225,8 +270,10 @@ func finish(r *runner, err error) {
 func say(mark, format string, args ...any) {
 	text := fmt.Sprintf(format, args...)
 	write(mark, text)
-	if heard != nil {
-		heard(mark, text)
+	heard.Lock()
+	defer heard.Unlock()
+	for _, f := range heard.by {
+		f(mark, text)
 	}
 }
 
@@ -260,20 +307,10 @@ func (h *runner) report(r *session.Result, err error, changed map[string]bool, w
 		h.tell(e, "✗", "%v", err)
 		return
 	}
-	notes := append(h.newFiles(r), r.Notes...)
-	if len(r.Away) > 0 {
-		notes = append(notes, fmt.Sprintf("not in the running program now: %s. The changes go live when it loads a library made from it", files(r.Away, 0, false)))
-	}
-	if len(r.Fresh) > 0 {
-		notes = append([]string{"set up the new " + strings.Join(r.Fresh, ", ")}, notes...)
-	}
+	notes := h.notes(r)
 	switch {
 	case len(r.Patched) > 0:
-		moved := ""
-		if n := len(r.Moved); n > 0 {
-			moved = fmt.Sprintf(", and moved %s to the new code", loops(r.Moved, len(r.Patched) == 1, h.verbose))
-		}
-		h.tell(e, "✓", "patched %s%s · %dms", list(r.Patched, h.verbose), moved, took.Milliseconds())
+		h.tell(e, "✓", "patched %s%s%s · %dms", list(r.Patched, h.verbose), h.moved(r), also(r), took.Milliseconds())
 	case r.Stays != "":
 		h.tell(e, "↻", "%s", again(r))
 	case len(r.Moved) > 0:
@@ -285,14 +322,14 @@ func (h *runner) report(r *session.Result, err error, changed map[string]bool, w
 		h.tell(e, "·", "no function changed")
 	}
 	if w := unsure(r); w != "" {
-		say("!", "%s", w)
+		h.say("!", "%s", w)
 	}
-	fills(r)
+	h.fills(r)
 	for _, n := range notes {
-		say("·", "%s", n)
+		h.say("·", "%s", n)
 	}
 	if len(r.Kept) > 0 {
-		say("·", "kept the current value of %s; the new initial value applies after a restart", strings.Join(r.Kept, ", "))
+		h.say("·", "kept the current value of %s; the new initial value applies after a restart", strings.Join(r.Kept, ", "))
 	}
 	if h.verbose {
 		how := ""
@@ -301,22 +338,41 @@ func (h *runner) report(r *session.Result, err error, changed map[string]bool, w
 		} else if r.Fast > 0 {
 			how = fmt.Sprintf(" (%d of %d with precompiled headers)", r.Fast, r.Sources)
 		}
-		say("·", "waited %v for the save, compile %v%s, link %v, load %v, program stopped for %v", waited.Round(time.Millisecond), r.Compile.Round(time.Millisecond), how, r.Link.Round(10*time.Microsecond), r.Load.Round(10*time.Microsecond), r.Stopped.Round(time.Microsecond))
+		h.say("·", "waited %v for the save, compile %v%s, link %v, load %v, program stopped for %v", waited.Round(time.Millisecond), r.Compile.Round(time.Millisecond), how, r.Link.Round(10*time.Microsecond), r.Load.Round(10*time.Microsecond), r.Stopped.Round(time.Microsecond))
 	}
 }
 
-func fills(r *session.Result) {
+func (h *runner) moved(r *session.Result) string {
+	if len(r.Moved) == 0 {
+		return ""
+	}
+	return fmt.Sprintf(", and moved %s to the new code", loops(r.Moved, len(r.Patched) == 1, h.verbose))
+}
+
+func (h *runner) notes(r *session.Result) []string {
+	notes := append(h.newFiles(r), r.Notes...)
+	if len(r.Away) > 0 {
+		notes = append(notes, fmt.Sprintf("not in the running program now: %s. The changes go live when it loads a library made from it", files(r.Away, 0, false)))
+	}
+	if len(r.Fresh) > 0 {
+		notes = append([]string{"set up the new " + strings.Join(r.Fresh, ", ")}, notes...)
+	}
+	return notes
+}
+
+func (h *runner) fills(r *session.Result) {
 	for _, text := range r.Filling {
-		say("!", "%s", text)
+		h.say("!", "%s", text)
 	}
 }
 
 // unsure says which part of a patch has no effect, or "".
 func unsure(r *session.Result) string {
-	if r.Stays == "" || len(r.Patched) == 0 {
-		return ""
+	text := behind(r)
+	if r.Stays != "" && len(r.Patched) > 0 {
+		text = strings.TrimSpace(again(r) + "\n" + text)
 	}
-	return again(r)
+	return text
 }
 
 func again(r *session.Result) string {

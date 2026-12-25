@@ -30,6 +30,7 @@ works on Linux x86-64 and on macOS with Apple silicon.
 - [Your build system](docs/build-systems.md): CMake, Make, Meson, Bazel, your own script
 - [What can be patched](docs/patching.md), and [what to do](docs/refusals.md) when hcc refuses
 - [Restart, crash and debugger](docs/restart.md)
+- [Several programs](docs/processes.md), such as a server and its clients, and `fork`
 - [An extension for VS Code](editors/vscode), and `hcc mcp` for
   [coding agents](docs/protocol.md#for-coding-agents)
 - [Recipes](docs/recipes.md) for SDL3, raylib, Dear ImGui, Qt 6 and GTK 4

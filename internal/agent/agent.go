@@ -113,6 +113,8 @@ type Hello struct {
 	FirstPool, FirstSize uint64 // memory for new code; more comes from NewPool
 	Page, PID            uint64
 	AtFrame              uint64 // what hotcraft_frame() has to call
+	Root, Changes        uint64 // of a fork: the program's pid, and how many changes it has
+	LastImage            uint64 // of a fork: up to this ID, its libraries are the program's
 }
 
 type Conn struct {
@@ -121,6 +123,8 @@ type Conn struct {
 	since   atomic.Int64 // when the unanswered request was made
 	replies chan answer
 	loads   chan uint32
+	Forks   *Forks   // of the program, or nil
+	images  []Loaded // the latest list
 
 	mu      sync.Mutex
 	crashes []*Crash // not asked for yet
@@ -146,11 +150,15 @@ func FileOf(f os.FileInfo) File {
 
 // ReadKnock reads what a process says that has just started, and finds out its
 // process id as hcc sees it. The process waits for the answer then: Welcome, or
-// a closed connection if it isn't the program.
-func ReadKnock(c *net.UnixConn) (k Knock, pid int, err error) {
+// a closed connection if it isn't the program. A fork of the program doesn't
+// wait, and has more to say.
+func ReadKnock(c *net.UnixConn) (k Knock, fork *Hello, pid int, err error) {
 	c.SetDeadline(time.Now().Add(patience))
 	_, b, err := (&Conn{c: c}).message()
-	if err == nil {
+	if err == nil && len(b) == binary.Size(Hello{}) {
+		fork = &Hello{}
+		err = decode(b, fork)
+	} else if err == nil {
 		err = decode(b, &k)
 	}
 	if err == nil {
@@ -158,7 +166,7 @@ func ReadKnock(c *net.UnixConn) (k Knock, pid int, err error) {
 			err = errors.New("unknown process")
 		}
 	}
-	return k, pid, err
+	return k, fork, pid, err
 }
 
 // Welcome connects to the program that has knocked.
@@ -177,8 +185,7 @@ const patience = 5 * time.Second
 
 // Greet waits for the greeting of an agent that is in the program.
 func Greet(c net.Conn) (*Conn, error) {
-	a := &Conn{c: c, replies: make(chan answer, 1), loads: make(chan uint32, 1)}
-	go a.read()
+	a := listen(c)
 	b, err := a.reply()
 	if err == nil {
 		err = decode(b, &a.Hello)
@@ -188,6 +195,12 @@ func Greet(c net.Conn) (*Conn, error) {
 		return nil, err
 	}
 	return a, nil
+}
+
+func listen(c net.Conn) *Conn {
+	a := &Conn{c: c, replies: make(chan answer, 1), loads: make(chan uint32, 1)}
+	go a.read()
+	return a
 }
 
 func decode(b []byte, to any) error {
@@ -279,7 +292,7 @@ func (a *Conn) request(op uint32, body []byte) ([]byte, error) {
 var ErrGone = errors.New("the program closed its connection to hotcraft, or replaced itself with exec, and can't be patched anymore; restart it")
 
 func gone(err error) error {
-	if errors.Is(err, io.EOF) || errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET) {
+	if errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) || errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET) {
 		return ErrGone
 	}
 	return err
@@ -291,6 +304,15 @@ func (a *Conn) Waiting() time.Duration {
 		return time.Since(time.Unix(0, t))
 	}
 	return 0
+}
+
+// change makes a request that changes the program, and its forks after it.
+func (a *Conn) change(op uint32, body []byte) error {
+	_, err := a.request(op, body)
+	if err == nil {
+		a.Forks.add(change{op: op, body: body})
+	}
+	return err
 }
 
 func exported(name string) string {
@@ -315,15 +337,13 @@ func (a *Conn) Write(addr uint64, b []byte, code bool) error {
 	if code {
 		kind = 1
 	}
-	_, err := a.request(3, append(le.AppendUint64(body, kind), b...))
-	return err
+	return a.change(3, append(le.AppendUint64(body, kind), b...))
 }
 
 // RegisterUnwind makes exceptions and backtraces work in loaded code. pc is an
 // address in it.
 func (a *Conn) RegisterUnwind(addr, n, pc uint64) error {
-	_, err := a.request(4, le.AppendUint64(le.AppendUint64(le.AppendUint64(nil, addr), n), pc))
-	return err
+	return a.change(4, le.AppendUint64(le.AppendUint64(le.AppendUint64(nil, addr), n), pc))
 }
 
 // Describe gives debuggers an object file. The result is for Forget.
@@ -342,8 +362,7 @@ func (a *Conn) Forget(object uint64) error {
 
 // Map gives the program memory at an address where it has none (Linux).
 func (a *Conn) Map(addr, n uint64) error {
-	_, err := a.request(74, le.AppendUint64(le.AppendUint64(nil, addr), n))
-	return err
+	return a.change(74, le.AppendUint64(le.AppendUint64(nil, addr), n))
 }
 
 // Signal chooses the signal that stops threads (Linux), 0 for the usual one.
@@ -355,8 +374,7 @@ func (a *Conn) Signal(sig int) error {
 // ThreadLocal gives a thread-local that a patch adds its place in the memory
 // that each thread has for them. Its initial value is at addr.
 func (a *Conn) ThreadLocal(offset, addr, n uint64) error {
-	_, err := a.request(15, le.AppendUint64(le.AppendUint64(le.AppendUint64(nil, offset), addr), n))
-	return err
+	return a.change(15, le.AppendUint64(le.AppendUint64(le.AppendUint64(nil, offset), addr), n))
 }
 
 // Thread returns the id of the agent's thread (Linux).
@@ -475,6 +493,15 @@ type Code struct {
 	Jumps [][2]uint64 // where to
 	Back  [][2]uint64 // the bytes to put there; a jump's size counts
 	Was   [][2]uint64 // the bytes that must still be there, or else nothing changes
+
+	// Uses says for each address above where the library is that it belongs to,
+	// or the program, and which other addresses the new code uses.
+	Uses  map[uint64][]uint64
+	Alone string // why this isn't for the program's forks too, if it isn't
+
+	// Fits says why a fork can't have this together with a library that it
+	// loaded itself. Forks call it at any time.
+	Fits func(Loaded) error
 }
 
 // Outside fails if a thread is in some code, or returns to it. The program is
@@ -495,6 +522,12 @@ func (a *Conn) Outside(p pause.Pauser, code []pause.Code, since time.Time) error
 // It waits for up to a second until no thread is in what empty lists, or
 // returns to it.
 func (a *Conn) Redirect(c Code, jump uint64, p pause.Pauser, fallback *string, avoid *Avoid, empty ...pause.Code) (time.Duration, error) {
+	done := func(err error) error {
+		if err == nil && len(c.Jumps)+len(c.Back) > 0 {
+			a.Forks.add(change{code: &c, jump: jump, empty: empty})
+		}
+		return closed(err)
+	}
 	var body []byte
 	for _, r := range c.Jumps {
 		body = le.AppendUint64(le.AppendUint64(body, r[0]), r[1])
@@ -540,7 +573,7 @@ func (a *Conn) Redirect(c Code, jump uint64, p pause.Pauser, fallback *string, a
 				}
 			}
 			_, err := a.request(8, nil)
-			return closed(err)
+			return done(err)
 		})
 		if !errors.Is(err, pause.ErrUnavailable) {
 			return d, err
@@ -570,10 +603,10 @@ func (a *Conn) Redirect(c Code, jump uint64, p pause.Pauser, fallback *string, a
 		}
 	}
 	b, err := a.request(5, nil)
-	if err != nil {
+	if err = done(err); err != nil {
 		var i int
 		if _, no := fmt.Sscanf(err.Error(), "agent: in use: %d", &i); no != nil {
-			return 0, closed(err)
+			return 0, err
 		} else if i < len(old) {
 			return 0, &Busy{i, false}
 		} else if i -= len(old); i < len(empty) {
@@ -684,6 +717,7 @@ func (a *Conn) Begin(pairs [][2]uint64, writes []Write) error {
 		body = le.AppendUint64(le.AppendUint64(le.AppendUint64(body, w.Addr), uint64(len(w.Data))), uint64(w.Prot))
 		body = append(body, w.Data...)
 	}
+	a.Forks.begin()
 	_, err := a.request(50, body)
 	return err
 }

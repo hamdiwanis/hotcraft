@@ -202,7 +202,7 @@ func (s *Session) explore() {
 }
 
 func (s *Session) run(ctx context.Context, t *basis) {
-	s.pchs.again()
+	s.shared().again()
 	var wg sync.WaitGroup
 	for range s.settings.jobs() {
 		wg.Add(1)
@@ -269,7 +269,7 @@ func (s *Session) fetch(ctx context.Context, t *basis) *unit {
 func (s *Session) compileFirst(ctx context.Context, t *basis, u *unit) (compiled, error) {
 	files := u.files()
 	if t.same(u, files) {
-		c, err := s.compileWith(ctx, u, nil, "", "")
+		c, err := s.group.compile(ctx, s, u, "", func() (compiled, error) { return s.compileWith(ctx, u, nil, "", "") })
 		if err == nil {
 			files = append(c.deps, u.Source)
 		}

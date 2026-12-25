@@ -46,7 +46,7 @@ func (s *Session) imported(ctx context.Context, e *compdb.Entry) (uses []used, e
 		if m.From == nil {
 			continue
 		}
-		p, err := s.pchs.current(ctx, m.From.SameModule(), func(known []string) (*pch, error) {
+		p, err := s.shared().current(ctx, m.From.SameModule(), func(known []string) (*pch, error) {
 			return s.compileModule(ctx, m.From, append(known, m.From.Source))
 		})
 		if err != nil {
@@ -60,7 +60,7 @@ func (s *Session) imported(ctx context.Context, e *compdb.Entry) (uses []used, e
 
 func (s *Session) releaseAll(uses []used) {
 	for _, m := range uses {
-		s.pchs.release(m.pch)
+		s.shared().release(m.pch)
 	}
 }
 

@@ -166,6 +166,7 @@ func (s *Session) stays(r link.Redirect) error {
 		return nil
 	}
 	stacks, serr := s.stacks()
+	stacks = ownStacks(stacks)
 	l, err := s.lead(v, f.next, v.calls(stacks))
 	if err == nil {
 		err = l.stays(v.calls(stacks), true)
@@ -241,7 +242,7 @@ func (s *Session) Look() (o Old) {
 	still := true
 	for _, c := range open {
 		for _, t := range c.threads {
-			now[t] = pause.Ran(int(s.Conn.PID), t)
+			now[t] = cmp.Or(pause.Ran(int(s.Conn.PID), t), pause.Ran(int(t), t))
 			still = still && !worked(t)
 		}
 		still = still && c.threads != nil
@@ -370,7 +371,7 @@ func (c *old) find(stacks []pause.Stack, standard func(pc uint64) bool) {
 		} else if i >= 0 {
 			c.can = c.can && can
 			c.threads = append(c.threads, t.Thread)
-			c.first = c.first || !t.Cut && !slices.ContainsFunc(t.At[i+1:], func(pc uint64) bool { return !standard(pc) })
+			c.first = c.first || !t.Cut && !t.Fork && !slices.ContainsFunc(t.At[i+1:], func(pc uint64) bool { return !standard(pc) })
 		}
 		maybe = maybe || c.in(t.Maybe)
 	}
@@ -405,6 +406,12 @@ func (c *old) leaves(at []uint64) (can, will bool) {
 	return can, will && can
 }
 
+// ownStacks leaves out the forks. In a server, each one leaves main's loop.
+func ownStacks(stacks []pause.Stack) []pause.Stack {
+	return slices.DeleteFunc(slices.Clone(stacks), func(t pause.Stack) bool { return t.Fork })
+}
+
+// stacks returns those of the program and of its forks.
 func (s *Session) stacks() (out []pause.Stack, err error) {
 	if s.pauser == nil || s.fallback != "" {
 		s.quiet(s.Debugged())
@@ -421,7 +428,7 @@ func (s *Session) stacks() (out []pause.Stack, err error) {
 		t.At = slices.Insert(t.At, c.raw.Inner, c.raw.Middle...)
 		out = append(out, t)
 	}
-	return out, err
+	return append(out, s.Conn.Forks.Stacks(s.text(), s.frames)...), err
 }
 
 // standard reports whether an address is in the C++ standard library, such as

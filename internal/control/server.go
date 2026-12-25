@@ -39,6 +39,7 @@ type Event struct {
 	Version   int      `json:"version"`
 	Time      string   `json:"time"`
 	Event     string   `json:"event"`
+	Program   string   `json:"program,omitempty"` // its name, if hcc runs several
 	Mark      string   `json:"mark,omitempty"`
 	Message   string   `json:"message,omitempty"` // as in the terminal
 	Files     []string `json:"files,omitempty"`
@@ -69,8 +70,9 @@ func (e Event) Stamp() Event {
 // Status is the reply to "status" and to "watch".
 type Status struct {
 	Version  int        `json:"version"`
-	HCC      int        `json:"hcc"`           // its process id
-	PID      int        `json:"pid,omitempty"` // the program's, while it runs
+	HCC      int        `json:"hcc"`            // its process id
+	PID      int        `json:"pid,omitempty"`  // the program's, while it runs
+	Name     string     `json:"name,omitempty"` // if hcc runs several programs
 	Program  string     `json:"program"`
 	Args     []string   `json:"args,omitempty"`
 	Build    string     `json:"build,omitempty"`
@@ -137,6 +139,8 @@ func reply(v any, err error) []byte {
 
 // Server is the side of the running hcc. A nil Server does nothing.
 type Server struct {
+	Program string // its name, if hcc runs several
+
 	calls chan *Call
 	l     net.Listener
 	done  chan struct{}
@@ -178,6 +182,7 @@ func (s *Server) Emit(e Event) {
 	if s == nil {
 		return
 	}
+	e.Program = s.Program
 	b, _ := json.Marshal(e.Stamp())
 	b = append(b, '\n')
 	s.mu.Lock()

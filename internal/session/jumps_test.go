@@ -176,7 +176,7 @@ func TestLook(t *testing.T) {
 func TestForget(t *testing.T) {
 	a, b := &gate{to: [2]uint64{8, 16}, pop: 1}, &gate{to: [2]uint64{24, 24}, pop: 1}
 	h := &gates{at: map[uint64]*gate{0x1000: a, 0x2000: b}, taken: map[uint64]bool{8: true, 16: true, 24: true}}
-	h.forget(func(at uint64) bool { return at < 0x2000 })
+	h.forget(func(at uint64) bool { return at < 0x2000 }, true)
 	if len(h.at) != 1 || h.at[0x2000] != b || !maps.Equal(h.taken, map[uint64]bool{24: true}) {
 		t.Errorf("%+v", h)
 	}

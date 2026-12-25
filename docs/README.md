@@ -7,6 +7,7 @@
 - [What can be patched](patching.md)
 - [When hcc refuses](refusals.md): every reason, and what to do about it
 - [Restart, crash and debugger](restart.md)
+- [Several programs and processes](processes.md): a server with its clients, and `fork`
 - [Hooks and a safe moment](hooks.md), for programs that want more control
 - [Settings](settings.md): a file for your project
 - [Commands](commands.md), their options and environment variables

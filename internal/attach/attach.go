@@ -17,6 +17,11 @@ import (
 // agentName is what the agent's thread and its library are called.
 const agentName = "hotcraft"
 
+// IsAgent reports whether a file that a process has mapped is the agent.
+func IsAgent(path string) bool {
+	return strings.Contains(path, "/memfd:"+agentName) || strings.Contains(path, "/hotcraft/agent-")
+}
+
 var (
 	errPatched = errors.New("its code isn't the same as in its file any more: hcc has edited it before, or a debugger has set breakpoints. Start it again")
 )

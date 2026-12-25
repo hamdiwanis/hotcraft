@@ -41,6 +41,7 @@ also work with `hcc attach`, `hcc test` and `hcc try`; `hcc` shows which. Some c
 | `-v` | Shows how long things took, and how hcc compiles your files |
 | `-notify` | Shows on the desktop what a save led to |
 | `-on-patch CMD` | Runs a command [after each save](settings.md#a-command-after-each-save) |
+| `-and "PROGRAM ARGS..."` | Runs [another program](processes.md) too, and patches both together. It can be there several times |
 
 And for single commands:
 

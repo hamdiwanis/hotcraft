@@ -108,7 +108,7 @@ func mcpCall(cmd string, a mcpArgs, args map[string]any, reply any) error {
 }
 
 func mcpOrder(cmd string, a mcpArgs) (any, error) {
-	s, err := choose(a.PID)
+	s, err := pick(cmd, a.PID)
 	if err != nil {
 		return nil, err
 	}

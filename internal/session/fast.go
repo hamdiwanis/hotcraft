@@ -48,9 +48,9 @@ type faster struct {
 	next chan *unit
 
 	mu      sync.Mutex
-	ready   map[*unit]*fast
-	queued  map[*unit]bool
-	refused map[*unit]refusal
+	ready   map[string]*fast // by the unit's key, as are the others
+	queued  map[string]bool
+	refused map[string]refusal
 }
 
 // refusal is what a fast compile didn't work for.
@@ -61,10 +61,10 @@ type refusal struct {
 }
 
 func (s *Session) startFaster() {
-	f := &s.faster
+	f := s.quick()
 	f.ctx, f.stop = context.WithCancel(context.Background())
 	f.next = make(chan *unit, len(s.units))
-	f.ready, f.queued, f.refused = map[*unit]*fast{}, map[*unit]bool{}, map[*unit]refusal{}
+	f.ready, f.queued, f.refused = map[string]*fast{}, map[string]bool{}, map[string]refusal{}
 	f.wg.Add(1)
 	go func() {
 		defer f.wg.Done()
@@ -74,7 +74,7 @@ func (s *Session) startFaster() {
 				return
 			case u := <-f.next:
 				f.mu.Lock()
-				delete(f.queued, u)
+				delete(f.queued, u.key)
 				f.mu.Unlock()
 				t := time.Now()
 				done, err := s.precompile(u)
@@ -93,16 +93,16 @@ func (s *Session) startFaster() {
 
 // speedUp prepares the faster compile of a source, unless it's there already.
 func (s *Session) speedUp(u *unit) {
-	f := &s.faster
+	f := s.quick()
 	if f.next == nil || !u.Precompilable() {
 		return
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if !f.queued[u] {
+	if !f.queued[u.key] {
 		select {
 		case f.next <- u:
-			f.queued[u] = true
+			f.queued[u.key] = true
 		default: // a new build has more files; the next save asks again
 		}
 	}
@@ -130,9 +130,9 @@ func (s *Session) speedUpFirst(all bool) {
 // usable returns the unit's fast compile, if it still fits the source and the
 // headers, and the source.
 func (s *Session) usable(u *unit) (*fast, string) {
-	s.faster.mu.Lock()
-	f := s.faster.ready[u]
-	s.faster.mu.Unlock()
+	s.quick().mu.Lock()
+	f := s.quick().ready[u.key]
+	s.quick().mu.Unlock()
 	if f == nil {
 		return nil, ""
 	}
@@ -141,27 +141,27 @@ func (s *Session) usable(u *unit) (*fast, string) {
 		s.forget(u, f)
 		return nil, ""
 	}
-	s.faster.mu.Lock()
+	s.quick().mu.Lock()
 	f.used = time.Now()
-	s.faster.mu.Unlock()
+	s.quick().mu.Unlock()
 	return f, string(b)
 }
 
 func (s *Session) forget(u *unit, f *fast) {
-	s.faster.mu.Lock()
-	defer s.faster.mu.Unlock()
-	if s.faster.ready[u] == f {
-		delete(s.faster.ready, u)
+	s.quick().mu.Lock()
+	defer s.quick().mu.Unlock()
+	if s.quick().ready[u.key] == f {
+		delete(s.quick().ready, u.key)
 		os.RemoveAll(filepath.Dir(f.header))
 	}
 }
 
 // drop forgets a unit that the program doesn't have anymore.
 func (s *Session) drop(u *unit) {
-	s.faster.mu.Lock()
-	f := s.faster.ready[u]
-	delete(s.faster.refused, u)
-	s.faster.mu.Unlock()
+	s.quick().mu.Lock()
+	f := s.quick().ready[u.key]
+	delete(s.quick().refused, u.key)
+	s.quick().mu.Unlock()
 	s.lose(func(r *result) bool { return r.u == u })
 	if f != nil {
 		s.forget(u, f)
@@ -191,9 +191,9 @@ func (s *Session) precompile(u *unit) (done bool, err error) {
 	if f, _ := s.usable(u); f != nil {
 		return false, nil
 	}
-	q := &s.faster
+	q := s.quick()
 	q.mu.Lock()
-	r, ok := q.refused[u]
+	r, ok := q.refused[u.key]
 	q.mu.Unlock()
 	if ok && r.preamble == pre && r.stamp == stamp(r.headers) {
 		return false, nil
@@ -202,7 +202,7 @@ func (s *Session) precompile(u *unit) (done bool, err error) {
 	refuse := func(format string, args ...any) (bool, error) {
 		h := slices.DeleteFunc(slices.Clone(normal.deps), func(d string) bool { return d == u.Source })
 		q.mu.Lock()
-		q.refused[u] = refusal{pre, h, stamp(h)}
+		q.refused[u.key] = refusal{pre, h, stamp(h)}
 		q.mu.Unlock()
 		return false, fmt.Errorf(format, args...)
 	}
@@ -303,20 +303,20 @@ func (s *Session) precompile(u *unit) (done bool, err error) {
 
 // keep makes room for a fast compile and offers it to the next save.
 func (s *Session) keep(u *unit, f *fast) {
-	q := &s.faster
+	q := s.quick()
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	q.ready[u] = f
+	q.ready[u.key] = f
 	for {
 		var total int64
-		var oldest *unit
+		var oldest string
 		for v, g := range q.ready {
 			total += g.size
-			if v != u && (oldest == nil || g.used.Before(q.ready[oldest].used)) {
+			if v != u.key && (oldest == "" || g.used.Before(q.ready[oldest].used)) {
 				oldest = v
 			}
 		}
-		if total <= maxFast || oldest == nil {
+		if total <= maxFast || oldest == "" {
 			return
 		}
 		os.RemoveAll(filepath.Dir(q.ready[oldest].header))

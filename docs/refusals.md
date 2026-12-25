@@ -242,6 +242,24 @@ Messages such as `target out of reach`, `draw is out of reach`, `draw is misalig
 `the program has no __dso_handle` are about machine code that hcc can't handle.
 Please send the output of [`hcc report`](troubleshooting.md#report-a-problem).
 
+## Processes that the program forked
+
+The program is patched, but a process that it made with [`fork`](processes.md#fork)
+isn't. hcc says which one, and why. It doesn't get later patches either, so start
+the program again when that matters.
+
+| Message | Why | What helps |
+|---|---|---|
+| `a struct changed, and only the program's own objects were carried over` | The [hooks](hooks.md#change-a-struct-and-keep-its-objects) only ran in the program | |
+| `a function's parameters or result changed, and hcc only knows what calls it in the program itself` | The other process may be in the middle of such a call | |
+| `a constant changed, and hcc only knows what points to it in the program itself` | It may have kept a pointer to the old one | |
+| `it lacks libplug.so, which the new code uses`<br>`it has a libplug.so of its own`<br>`it may lack a library that the new code uses` | One of the two loaded the library after the `fork` | Load it before |
+| `it loaded libplug.so itself, which was built with another api.h` | The library is from the last build, and the new code has the new `api.h`. One could take a type or a function of the other for something else | Load it before the `fork` |
+| `it isn't connected to hcc` | It has only just started, wasn't made with the C library's `fork`, or hcc's library is missing in it | |
+| `it is in a PID namespace of its own` | hcc can't find it by its number | |
+| `it doesn't answer`<br>`it was slow to connect to hcc, which can't tell any more what it lacks` | It is stopped, or the computer is very busy | |
+| `hcc may not stop its threads. A debugger may be attached to it` | A patch needs all threads to stand still | Let the debugger go |
+
 ## With hooks
 
 A program that [carries its objects over](hooks.md#change-a-struct-and-keep-its-objects)

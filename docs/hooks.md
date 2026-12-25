@@ -30,6 +30,10 @@ threads run on, and stand still only while the functions are switched.
   never gets there.
 - If a thread waits after a crash and the call doesn't come within a second, the
   fix is patched in without it.
+- Processes that the program makes with `fork` are patched at any moment, and
+  without hooks.
+- If several programs share one `hcc`, a save goes in when all of them can take
+  it. Those that are already in the call wait there for up to a second.
 
 ## Run code before and after
 
@@ -117,6 +121,8 @@ What the hooks have to do:
   file that holds the objects as they are, still have the old layout.
 - **Keep other threads away** from the objects, for example with a mutex that
   you lock before the patch and unlock after it.
+- **Forks are left behind.** hotcraft doesn't patch a process that the program
+  forked before such a change anymore, and says so.
 - **Mind `patch->failed`.** Then the old code runs on: the layout is the old one,
   and variables are where they were. The example does the right thing.
 

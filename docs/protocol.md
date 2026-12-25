@@ -16,7 +16,8 @@ standard output, and the others print text for people. Mistakes go to standard e
 Two more are for a program that waits after a crash. `hcc retry` runs the function
 again without a save, and `hcc skip` leaves it.
 
-`N` is the process id of hcc or of the program. `hcc run`, `hcc test` and
+`N` is the process id of hcc or of the program. If one hcc runs several programs,
+`restart` and the commands below need that of a program. `hcc run`, `hcc test` and
 `hcc attach` all count, but only root can reach one that runs with `sudo`.
 
 The [VS Code extension](../editors/vscode) works this way.
@@ -55,7 +56,7 @@ hcc that it is about:
 | `waiting_for_frame` | The save waits until the program calls [`hotcraft_frame()`](hooks.md). Its result follows. | `files` |
 | `still_running` | A second after a patch, these functions still run their old code. | `functions`, `reasons` |
 | `still_using` | A second after a patch, something still uses the old copy of a constant that the patch changed. `functions` are those whose calls do, if it is known. | `functions` |
-| `not_run` | A second after a patch, nothing has called these functions since. Maybe they only run at startup. Those of `still_running` and `waiting_for_loop` aren't in it. | `functions` |
+| `not_run` | A second after a patch, nothing has called these functions since. Maybe they only run at startup. It doesn't come once the program has used `fork`: the other process may have run them. Those of `still_running` and `waiting_for_loop` aren't in it. | `functions` |
 | `now_ran` | All functions that `not_run` was about were called. | `functions` |
 | `waiting_for_loop` | These go on in the new code when their loop begins again. `moved` follows. | `functions` |
 | `moved` | They did. | `functions` |
@@ -72,6 +73,7 @@ hcc that it is about:
 
 | Field | |
 |---|---|
+| `program` | Which program it is about, if hcc [runs several](processes.md). The name is `name` in its status. |
 | `message`, `mark` | What hcc prints in its terminal, and the sign before it. |
 | `errors`, `warnings` | All mistakes that stand after this event, also in files that this save didn't touch. If the fields are missing, there are none. Events without `errors` in the table say nothing about mistakes. |
 | `functions` | Names, as a C++ programmer would write them. |
@@ -107,6 +109,7 @@ hcc watch | jq --unbuffered -r 'select(.event == "compile_error").errors[] | "\(
 | `version` | 1, as in the events. |
 | `hcc` | The process id of hcc. |
 | `pid` | The program's process id. Missing if it isn't running. |
+| `name` | What hcc calls the program, if it [runs several](processes.md). Each has a status of its own, with the same `hcc`. |
 | `program`, `args`, `build` | What was started, and the `-build` command. `hcc test` has one of its own. There are no `args` if a script starts the program. |
 | `attached` | `true` if hcc didn't start the program (`hcc attach`). It can't restart it then. |
 | `state` | `running`, `crashed` (it waits, and a save goes on from there), `starting` (a script has to start it), `building`, or `waiting`: no program is left, and the next save starts it. |
@@ -135,9 +138,9 @@ connection that doesn't read is closed when 256 events wait for it.
 |---|---|
 | `status`, `watch` | A [status](#status) |
 | `restart` | The event `watching`, or an error |
-| `patch` | The event that it led to, such as `patched` or `compile_error`, with the later events about it in `then`, such as `continued`. While hcc is paused, `unchanged` if nothing was saved |
+| `patch` | The event that it led to, such as `patched` or `compile_error`, with the later events about it in `then`, such as `continued`. While hcc is paused, `unchanged` if nothing was saved. If hcc runs several programs, all of them take part, and `others` has the same for each of the others |
 | `result` | The same for the last save. It handles what was just saved first. While hcc is paused it doesn't, and answers `paused` with the `files` that wait |
-| `pause`, `resume` | The event `paused` or `resumed` |
+| `pause`, `resume` | The event `paused` or `resumed`. It counts for all programs of that hcc |
 | `retry`, `skip` | The event `continued`, or an error if the program doesn't wait after a crash |
 | `deoptimize`, `optimize` | The event `deoptimized` or `optimized`, or an error. They take `"file"` |
 | `output` | `"output"`: the last `"lines"` that the program printed, 100 if the request doesn't say. A list with `from`, `file` and `text`. It fails if they didn't go to a file |

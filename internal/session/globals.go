@@ -55,6 +55,9 @@ func (s *Session) started() error {
 		}
 		p.Keep()
 		s.starting = s.starting[1:]
+		if err := s.Conn.Own(p.in.at.From, "the new global "+globals+" was only set up in the program itself"); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -103,7 +106,7 @@ func (s *Session) apart(u *unit, c compiled, names []string) (*obj.File, error) 
 	if err != nil {
 		return nil, err
 	}
-	defer s.pchs.release(p)
+	defer s.shared().release(p)
 	args, uses, err := s.withModules(s.ctx, &u.Entry, args, dir)
 	if err != nil {
 		return nil, err

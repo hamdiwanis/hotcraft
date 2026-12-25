@@ -25,7 +25,8 @@ type hold struct {
 // outcome is what a save led to, and what came after that.
 type outcome struct {
 	control.Event
-	Then []control.Event `json:"then,omitempty"`
+	Then   []control.Event `json:"then,omitempty"`
+	Others []outcome       `json:"others,omitempty"` // of the programs that run with this one
 }
 
 var outcomes = append([]string{"patched", "unchanged", "watching", "waiting_for_frame"}, failures...)
@@ -71,7 +72,7 @@ func (r *runner) collect(now map[string]string, changed map[string]bool) map[str
 		e.Mark, e.Message = "·", "waiting for hcc patch: "+files(saved, 0, false)
 	}
 	if len(h.files) == 0 {
-		write(e.Mark, e.Message)
+		r.write(e.Mark, e.Message)
 	}
 	h.files = saved
 	r.control.Emit(e)
@@ -153,7 +154,7 @@ func (r *runner) saves(cmd string) (any, error) {
 			}
 			r.quiet = 0
 			*h = hold{calls: h.calls}
-			write(e.Mark, e.Message)
+			r.team.write(r, e.Mark, e.Message)
 			r.control.Emit(e)
 		}
 		return e, nil
@@ -186,7 +187,7 @@ func (r *runner) pause() {
 	r.hold.on, r.hold.texts = true, map[string]text{}
 	r.noticed = time.Time{}
 	e := r.paused()
-	write(e.Mark, e.Message)
+	r.team.write(r, e.Mark, e.Message)
 	r.control.Emit(e)
 	r.collect(r.unsaved())
 }

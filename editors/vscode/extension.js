@@ -9,7 +9,7 @@ const readline = require('node:readline');
 
 let log, bar, restartButton, patchButton, problems;
 let child, timer, stopped, reported;
-let sessions = new Map(); // by the process id of hcc
+let sessions = new Map(); // by key
 let current; // the session that did something last
 let foreign; // events of another version came
 
@@ -104,6 +104,11 @@ function forget() {
 
 const SHOWN = ['compile_error', 'error', 'refused', 'crashed', 'still_running', 'still_using', 'not_run', 'waiting_for_frame'];
 
+// An hcc can run several programs, which have names then.
+const key = (e) => (e.program ? `${e.hcc} ${e.program}` : String(e.hcc));
+
+const pid = (s) => String((s.status.name && s.status.pid) || s.hcc);
+
 // handle brings the state up to date with an event of docs/protocol.md.
 function handle(e) {
   if (e.message) log.appendLine(`${e.mark || '·'} ${e.message.replaceAll('\n', '\n  ')}`);
@@ -112,11 +117,11 @@ function handle(e) {
     foreign = true;
     return show();
   }
-  let s = sessions.get(e.hcc);
+  let s = sessions.get(key(e));
   if (e.event === 'attached') {
     const { state, last } = e.status;
     s = { hcc: e.hcc, status: e.status, patched: new Set((e.status.patched || []).map((f) => f.name)), phase: 'watching' };
-    sessions.set(e.hcc, s);
+    sessions.set(key(e), s);
     if (last && SHOWN.includes(last.event)) enter(s, last);
     if (state === 'building' || state === 'starting') s.phase = state;
     s.waits = state === 'crashed';
@@ -125,11 +130,11 @@ function handle(e) {
   } else if (!s) {
     return;
   } else if (e.event === 'exited') {
-    sessions.delete(e.hcc);
+    sessions.delete(key(e));
   } else if (!enter(s, e)) {
     return;
   }
-  current = e.hcc;
+  current = key(e);
   show();
 }
 
@@ -357,7 +362,7 @@ async function order(what, title = what, failed = complain) {
   const s = await choose();
   if (!s) return;
   try {
-    await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: `hotcraft: ${title}` }, () => hcc(what, '-pid', String(s.hcc)));
+    await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: `hotcraft: ${title}` }, () => hcc(what, '-pid', pid(s)));
   } catch (e) {
     failed(e);
   }
@@ -372,7 +377,7 @@ async function showPatched() {
   if (!s) return;
   let patched;
   try {
-    patched = JSON.parse(await hcc('status', '-json', '-pid', String(s.hcc))).patched || [];
+    patched = JSON.parse(await hcc('status', '-json', '-pid', pid(s))).patched || [];
   } catch (e) {
     return complain(e);
   }

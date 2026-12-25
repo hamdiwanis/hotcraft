@@ -30,7 +30,7 @@ func (s *Session) Patched() []Function { return s.patched }
 func (s *Session) note(mods []*module, patches []*link.Patch, stays string, saved bool) {
 	var symbols []string
 	s.rounds++
-	was := len(s.patched)
+	was, forks := len(s.patched), s.forks()
 	for i, p := range patches {
 		find := func(r link.Redirect) int {
 			return slices.IndexFunc(s.patched, func(o Function) bool { return o.symbol == r.Name && o.of == mods[i].parts[r.Source] })
@@ -45,7 +45,7 @@ func (s *Session) note(mods []*module, patches []*link.Patch, stays string, save
 			}
 			f := &s.patched[n]
 			hook := strings.HasPrefix(r.Name, symbol(before)) || strings.HasPrefix(r.Name, symbol(after)) // for the next patch
-			ran := hook || !saved && !f.Unrun
+			ran := hook || forks || !saved && !f.Unrun
 			f.Unrun, f.run = !ran, run{at: r.At, patch: s.rounds, recast: j < len(p.Recast), ran: ran}
 			if o := of.in.prog.Objects[r.Source]; o != nil {
 				f.inlined = o.Inlined[r.Name]

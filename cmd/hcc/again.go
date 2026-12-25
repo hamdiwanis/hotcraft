@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/control"
@@ -14,7 +15,7 @@ import (
 // restart starts the program again because the user asked for it.
 func (r *runner) restart() error {
 	if r.pid != 0 {
-		say("✗", "%v", errNotOurs)
+		r.say("✗", "%v", errNotOurs)
 		return nil
 	} else if r.ordered {
 		return nil
@@ -40,9 +41,9 @@ func (r *runner) accept() bool {
 }
 
 // usual says that a restart has ended what hcc deoptimize did to these files.
-func usual(plain []string) {
+func (r *runner) usual(plain []string) {
 	if len(plain) > 0 {
-		say("·", "%s: with the usual optimisation again", files(plain, 0, false))
+		r.say("·", "%s: with the usual optimisation again", files(plain, 0, false))
 	}
 }
 
@@ -52,6 +53,14 @@ func usual(plain []string) {
 func (r *runner) again(saved time.Time) error {
 	if r.command != "" && (r.script() || os.Getenv("HOTCRAFT_RESTART") == "build") {
 		return r.rebuild(saved)
+	}
+	r.team.away(r)
+	defer r.team.back(r)
+	if r.command != "" {
+		if err := r.lock(syscall.LOCK_SH, false); err != nil {
+			return err
+		}
+		defer r.unlock()
 	}
 	was, plain := r.alive, r.s.Deoptimized()
 	t := time.Now()
@@ -81,15 +90,16 @@ func (r *runner) again(saved time.Time) error {
 	case err == nil && r.script(): // it can't run twice at the same time
 		return r.replace(saved)
 	case err == nil:
-		r.started, r.alive, r.quitAt, r.waiting, r.ordered = true, true, time.Time{}, false, false
+		r.started, r.alive, r.quitAt, r.waiting, r.ordered, r.without = true, true, time.Time{}, false, false, without{}
+		r.team.current(r)
 		r.restarted(saved, was)
 		if r.verbose {
-			say("·", "started with the changes in %v, without a build", time.Since(t).Round(time.Millisecond))
+			r.say("·", "started with the changes in %v, without a build", time.Since(t).Round(time.Millisecond))
 		}
-		usual(plain)
+		r.usual(plain)
 		if r.s.Ahead && !r.ahead {
 			r.ahead = true
-			say("·", "%s on disk is still the old build: build it yourself before you run it without hcc", r.exe)
+			r.say("·", "%s on disk is still the old build: build it yourself before you run it without hcc", r.exe)
 		}
 		r.wait(r.s.Describe)
 		return nil
@@ -97,7 +107,7 @@ func (r *runner) again(saved time.Time) error {
 		return r.failed(r.outcome(nil, err, nil, 0), "compile error\n%s", bad[0].Output)
 	case r.command != "":
 		if r.verbose {
-			say("·", "this needs a build: %s", strings.Join(reasons(err), "\n"))
+			r.say("·", "this needs a build: %s", strings.Join(reasons(err), "\n"))
 		}
 		return r.rebuild(saved)
 	case errors.Is(err, session.ErrRebuilt):
@@ -147,6 +157,9 @@ func (r *runner) giveWay() error {
 	if err := r.stop(); err != nil {
 		return err
 	}
+	if _, err := r.team.turn(r); err != nil {
+		return err
+	}
 	r.tty.restore()
 	return nil
 }
@@ -178,6 +191,11 @@ func (r *runner) replace(saved time.Time) error {
 	was := r.alive
 	if err := r.stop(); err != nil {
 		return err
+	}
+	if waited, err := r.team.turn(r); err != nil {
+		return err
+	} else if waited && r.command != "" && r.s.Rebuilt() {
+		return r.rebuild(saved)
 	}
 	err := r.start(func() { r.restarted(saved, was) })
 	if err != nil && !errors.As(err, &ended{}) {

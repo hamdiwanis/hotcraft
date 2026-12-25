@@ -22,6 +22,7 @@ type Settings struct {
 
 	Program         string
 	Args            []string
+	And             []string
 	Exe             string
 	Build           string
 	CompileCommands string
@@ -51,6 +52,7 @@ func (s *Settings) keys() []key {
 	return []key{
 		{"program", &s.Program, text},
 		{"args", &s.Args, list},
+		{"and", &s.And, list},
 		{"exe", &s.Exe, text},
 		{"build", &s.Build, text},
 		{"compile_commands", &s.CompileCommands, text},
@@ -183,6 +185,10 @@ func parse(path string, b []byte) (*Settings, error) {
 	switch {
 	case s.Args != nil && s.Program == "":
 		return nil, fmt.Errorf(`%s: "args" needs "program" too`, path)
+	case s.And != nil && s.Program == "":
+		return nil, fmt.Errorf(`%s: "and" needs "program" too`, path)
+	case slices.ContainsFunc(s.And, func(p string) bool { return strings.TrimSpace(p) == "" }):
+		return nil, fmt.Errorf(`%s: a program of "and" is empty`, path)
 	case s.GenerateFrom != nil && s.Generate == "":
 		return nil, fmt.Errorf(`%s: "generate_from" needs "generate" too`, path)
 	}

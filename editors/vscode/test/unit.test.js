@@ -232,6 +232,22 @@ test('what is patched, and restart', async () => {
   assert.equal(ui.picks.pop().length, 2);
 });
 
+test('several programs of one hcc', async () => {
+  begin();
+  send({ ...status({ name: 'server' }), program: 'server' });
+  send({ ...status({ name: 'client', pid: 9 }), program: 'client' });
+  await until('the client', () => /program 9/.test(ui.bars['hotcraft.status'].tooltip));
+  send({ event: 'patched', program: 'server', functions: ['f()'] });
+  await says('patched 1 function');
+  await ui.run('restart');
+  assert.equal(ui.picks.pop().length, 2);
+  assert.equal(calls().pop(), 'restart -pid 8');
+  send({ event: 'exited', program: 'server' });
+  await says('watching');
+  await ui.run('restart');
+  assert.equal(calls().pop(), 'restart -pid 9');
+});
+
 test('hcc attach can\'t restart a program', async () => {
   begin();
   send(status());
