@@ -19,9 +19,13 @@
 #include <unistd.h>
 
 #define PAGE_MAX_SIZE 65536
+#ifdef __x86_64__
+#define POOL_SIZE (64u << 20) // half of it is for what jumps lead to
+#else
 #define POOL_SIZE (32u << 20) // half code, half data
+#endif
 
-enum { OP_DLSYM = 2, OP_WRITE = 3, OP_EHREG = 4, OP_COMMIT = 5, OP_READ = 6, OP_PREPARE = 7, OP_APPLY = 8, OP_THREAD = 9, OP_STACKS = 10, OP_HOLD = 11, OP_CALL = 12, OP_RELEASE = 13, OP_AVOID = 14, OP_RESTORE = 16 };
+enum { OP_DLSYM = 2, OP_WRITE = 3, OP_EHREG = 4, OP_COMMIT = 5, OP_READ = 6, OP_PREPARE = 7, OP_APPLY = 8, OP_THREAD = 9, OP_STACKS = 10, OP_HOLD = 11, OP_CALL = 12, OP_RELEASE = 13, OP_AVOID = 14, OP_RESTORE = 16, OP_DEBUG = 70, OP_FORGET = 71, OP_EXPECT = 72, OP_SIGNAL = 73, OP_MAP = 74 };
 
 struct hello {
 	uint64_t slide, exe, pool, pool_size, page, pid, at_frame;
@@ -275,6 +279,7 @@ static int in_old_code(void) {
 }
 
 static void sync_cores(void) {}
+static int use_signal(int sig) { return (void)sig, 0; }
 static void agent_init(void) {}
 #endif
 
@@ -508,22 +513,32 @@ static void sync_cores(void) {
 #endif
 }
 
-static void agent_init(void) {
-#ifdef MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED_SYNC_CORE
-	syscall(SYS_membarrier, MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED_SYNC_CORE, 0, 0);
-#endif
+static int unused(int sig) {
 	struct sigaction sa;
-	// A program that runs already may use some of them.
-	for (stop_sig = SIGRTMAX - 3; sigaction(stop_sig, 0, &sa) || sa.sa_handler != SIG_DFL; stop_sig--)
-		if (stop_sig == SIGRTMIN) {
-			stop_sig = 0;
-			return;
-		}
+	return !sigaction(sig, 0, &sa) && (sa.sa_handler == SIG_DFL || sa.sa_sigaction == on_stop);
+}
+
+// use_signal keeps the handlers of earlier signals: one may still arrive.
+static int use_signal(int sig) {
+	if (sig && !unused(sig)) return FAIL("the program uses signal %d", sig);
+	for (int n = SIGRTMAX - 3; !sig && n >= SIGRTMIN; n--)
+		if (unused(n)) sig = n;
+	stop_sig = sig;
+	if (!sig) return 0;
+	struct sigaction sa;
 	memset(&sa, 0, sizeof sa);
 	sa.sa_sigaction = on_stop;
 	sa.sa_flags = SA_SIGINFO | SA_RESTART;
 	sigfillset(&sa.sa_mask);
-	sigaction(stop_sig, &sa, 0);
+	sigaction(sig, &sa, 0);
+	return 0;
+}
+
+static void agent_init(void) {
+#ifdef MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED_SYNC_CORE
+	syscall(SYS_membarrier, MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED_SYNC_CORE, 0, 0);
+#endif
+	use_signal(0);
 }
 #endif
 
@@ -532,12 +547,16 @@ static void agent_init(void) {
 static uint64_t page_size;
 
 // The redirects of one save, ready to be written.
-static struct redirect plan[8192];
-static unsigned char jumps[8192][8];
+static struct redirect plan[3 * 8192];
+static unsigned char jumps[3 * 8192][8];
 static size_t nplan;
 
+// What must still be there, or else a debugger has just set a breakpoint.
+static struct redirect expected[3 * 8192];
+static size_t nexpected;
+
 static int prepare(const struct redirect *r, size_t n) {
-	nplan = 0;
+	nplan = nexpected = 0;
 	if (n > sizeof plan / sizeof *plan) return FAIL("too many functions in one save");
 	for (size_t i = 0; i < n; i++) {
 		plan[i] = r[i];
@@ -549,6 +568,7 @@ static int prepare(const struct redirect *r, size_t n) {
 
 // restore prepares to write other bytes than a jump to an address.
 static int restore(const struct redirect *r, size_t n) {
+	nplan = nexpected = 0;
 	if (n > sizeof plan / sizeof *plan) return FAIL("too many functions at once");
 	for (size_t i = 0; i < n; i++) {
 		plan[i] = r[i];
@@ -562,6 +582,8 @@ static int restore(const struct redirect *r, size_t n) {
 // a lock: no malloc, no stdio.
 static int apply(void) {
 	int rc = 0;
+	for (size_t i = 0; i < nexpected; i++)
+		if (memcmp((void *)expected[i].at, &expected[i].to, JUMP_SIZE)) return FAIL("the code changed meanwhile");
 	for (size_t i = 0; i < nplan && !rc; i++) rc = write_code(plan[i].at, jumps[i], JUMP_SIZE, page_size);
 	sync_cores();
 	return rc;
@@ -718,6 +740,51 @@ static void release(void) {
 	pthread_mutex_unlock(&safe.lock);
 }
 
+// The JIT interface of gdb and lldb, whose names are fixed.
+struct jit_code_entry {
+	struct jit_code_entry *next_entry, *prev_entry;
+	const char *symfile_addr;
+	uint64_t symfile_size;
+};
+
+struct {
+	uint32_t version, action_flag;
+	struct jit_code_entry *relevant_entry, *first_entry;
+} __jit_debug_descriptor = {1, 0, 0, 0};
+
+__attribute__((noinline)) void __jit_debug_register_code(void) { __asm__ volatile("" ::: "memory"); }
+
+static void tell_debugger(struct jit_code_entry *e, uint32_t action) {
+	__jit_debug_descriptor.relevant_entry = e;
+	__jit_debug_descriptor.action_flag = action;
+	__jit_debug_register_code();
+	__jit_debug_descriptor.action_flag = 0;
+}
+
+static struct jit_code_entry *add_object(const void *p, size_t n) {
+	struct jit_code_entry *e = mmap(0, sizeof *e + n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+	if (e == MAP_FAILED) {
+		(void)FAIL("mmap: %s", strerror(errno));
+		return 0;
+	}
+	memcpy(e + 1, p, n);
+	e->symfile_addr = (const char *)(e + 1);
+	e->symfile_size = n;
+	e->next_entry = __jit_debug_descriptor.first_entry;
+	if (e->next_entry) e->next_entry->prev_entry = e;
+	__jit_debug_descriptor.first_entry = e;
+	tell_debugger(e, 1);
+	return e;
+}
+
+static void drop_object(struct jit_code_entry *e) {
+	if (e->next_entry) e->next_entry->prev_entry = e->prev_entry;
+	if (e->prev_entry) e->prev_entry->next_entry = e->next_entry;
+	else __jit_debug_descriptor.first_entry = e->next_entry;
+	tell_debugger(e, 2);
+	munmap(e, sizeof *e + e->symfile_size);
+}
+
 static int read_full(int fd, void *p, size_t n) {
 	for (char *c = p; n;) {
 		ssize_t r = read(fd, c, n);
@@ -777,6 +844,23 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 		return reply(fd, prepare((struct redirect *)p, n / sizeof(struct redirect)), 0, 0);
 	case OP_RESTORE: // address, 8 bytes, of which those that a jump takes count
 		return reply(fd, restore((struct redirect *)p, n / sizeof(struct redirect)), 0, 0);
+	case OP_EXPECT: // address, 8 bytes, of which those that a jump takes count
+		if (n > sizeof expected) return reply(fd, FAIL("too many functions in one save"), 0, 0);
+		memcpy(expected, p, n);
+		nexpected = n / sizeof *expected;
+		return reply(fd, 0, 0, 0);
+	case OP_MAP: { // address, length
+		void *at = (void *)(uintptr_t)a;
+#ifdef __linux__
+		void *m = mmap(at, b, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
+		if (m != MAP_FAILED && m != at) munmap(m, b);
+		return reply(fd, m != at ? FAIL("no free memory there") : 0, 0, 0);
+#else
+		return reply(fd, FAIL("no memory at %p", at), 0, 0);
+#endif
+	}
+	case OP_SIGNAL:
+		return reply(fd, use_signal((int)a), 0, 0);
 	case OP_COMMIT: { // stop the threads from in here
 		uint64_t ns = 0;
 		int rc = commit(&ns);
@@ -813,6 +897,13 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 		return reply(fd, 0, 0, 0);
 	case OP_RELEASE:
 		release();
+		return reply(fd, 0, 0, 0);
+	case OP_DEBUG: { // an object file about code that was written
+		uint64_t e = (uint64_t)(uintptr_t)add_object(p, n);
+		return reply(fd, !e, &e, 8);
+	}
+	case OP_FORGET:
+		drop_object((struct jit_code_entry *)(uintptr_t)a);
 		return reply(fd, 0, 0, 0);
 	case OP_READ:
 		return reply(fd, 0, (void *)a, (uint32_t)b);

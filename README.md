@@ -96,6 +96,36 @@ hotcraft says how many files of the real test program it left out;
 [here](docs/spike-results.md#one-test-before-the-build-ends) is when that can
 make a difference.
 
+## With a debugger
+
+Attach gdb or lldb to the running program, with the pid that hotcraft prints:
+
+```bash
+gdb -p PID
+lldb -p PID
+```
+
+Breakpoints, stepping, variables and backtraces work in patched code, and you
+can save while the debugger is attached. A breakpoint on a line or a function
+moves into the new code with the patch. While the debugger has the program
+stopped, a save waits until it goes on.
+
+On macOS, tell lldb first to look for patched code (not tried on a Mac yet):
+`settings set plugin.jit-loader.gdb.enable on`. On Ubuntu, only root may attach
+to a program that is running already, unless you allow it with
+`sudo sysctl kernel.yama.ptrace_scope=0`.
+
+VS Code attaches with the same gdb. This is for `launch.json`, and also not tried
+yet:
+
+```json
+{ "name": "attach", "type": "cppdbg", "request": "attach", "MIMode": "gdb",
+  "program": "${workspaceFolder}/build/app", "processId": "${command:pickProcess}" }
+```
+
+[docs/spike-results.md](docs/spike-results.md#debuggers) has the details and what
+doesn't work.
+
 ## Install
 
 There is no release yet, so build it from source for now. It needs Go 1.25:

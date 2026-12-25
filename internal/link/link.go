@@ -80,6 +80,7 @@ type Redirect struct {
 	Body   uint64 // the new function, if To isn't it
 	ToSize uint64 // its size
 	Name   string
+	Old    []byte // what the function was compiled to, without addresses
 }
 
 type Patch struct {
@@ -90,6 +91,7 @@ type Patch struct {
 	Redirects          []Redirect
 	Added              []string // new functions
 	Kept               []string // variables whose new initial value was not applied
+	Loaded             []*Loaded
 
 	spend  func()
 	commit []func()
@@ -252,8 +254,9 @@ func (p *Program) Link(changes []Change) (*Patch, error) {
 		l.objects[c.Source] = c.New
 	}
 	type changed struct {
-		k  *Known
-		pl *place
+		k   *Known
+		pl  *place
+		old []byte
 	}
 	var funcs []changed
 	seen := map[*Known]bool{}
@@ -297,7 +300,7 @@ func (p *Program) Link(changes []Change) (*Patch, error) {
 				}
 				l.checkOnce(c.Source, c.New, a)
 				seen[k] = true
-				funcs = append(funcs, changed{k, l.load(c.New, c.Source, a)})
+				funcs = append(funcs, changed{k, l.load(c.New, c.Source, a), l.old(c.Source, a.Name())})
 				l.patch.commit = append(l.patch.commit, func() { k.FP = fp })
 			case obj.IsVTable(a.Name()):
 				l.reason("the virtual functions of a class changed: %s", a.Name())
@@ -323,7 +326,7 @@ func (p *Program) Link(changes []Change) (*Patch, error) {
 			continue
 		}
 		seen[k] = true
-		funcs = append(funcs, changed{k, l.load(u.file, u.source, u.atom)})
+		funcs = append(funcs, changed{k, l.load(u.file, u.source, u.atom), l.old(u.source, u.atom.Name())})
 		fp := u.file.Fingerprint(u.atom)
 		l.patch.commit = append(l.patch.commit, func() { k.FP = fp })
 	}
@@ -394,11 +397,12 @@ func (p *Program) Link(changes []Change) (*Patch, error) {
 		return nil, err
 	}
 	for _, c := range funcs {
-		l.patch.Redirects = append(l.patch.Redirects, Redirect{At: c.k.Addr, To: l.guard(c.k, c.pl.addr), Size: c.k.Size, Body: c.pl.addr, ToSize: c.pl.atom.Size, Name: c.pl.atom.Name()})
+		l.patch.Redirects = append(l.patch.Redirects, Redirect{At: c.k.Addr, To: l.guard(c.k, c.pl.addr), Size: c.k.Size, Body: c.pl.addr, ToSize: c.pl.atom.Size, Name: c.pl.atom.Name(), Old: c.old})
 	}
 	if l.patch.CodeAddr+uint64(len(l.patch.Code)) > p.CodeEnd || l.patch.DataAddr+uint64(len(l.patch.Data)) > p.DataEnd {
 		return nil, &Restart{Reasons: []string{"the memory for patched code is full"}}
 	}
+	l.patch.Loaded = l.loaded()
 	for _, pl := range l.order {
 		l.publish(pl)
 	}
@@ -518,6 +522,15 @@ func (l *linker) oldFP(source, name string) string {
 		}
 	}
 	return ""
+}
+
+func (l *linker) old(source, name string) []byte {
+	if f := l.Objects[source]; f != nil {
+		if s := f.Defs[name]; s != nil {
+			return s.Atom.Data
+		}
+	}
+	return nil
 }
 
 func (l *linker) reason(format string, args ...any) {

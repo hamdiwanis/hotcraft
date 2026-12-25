@@ -462,6 +462,53 @@ This also brought up a crash in patching: gcc without `-fcf-protection` can star
 loop 4 bytes into a function. A call that was still in that loop went back into the
 middle of the 5-byte jump to the new code. Such a function isn't patched any more.
 
+## Debuggers
+
+gdb and lldb attach to a program that hotcraft runs, before or after a patch.
+Breakpoints by line and by function, stepping, parameters, locals, statics,
+globals and backtraces work in patched code.
+
+- **How they know the new code:** through the interface that debuggers have for
+  programs which make code while they run. For each source file of a patch, hcc
+  makes a small object file from the one it compiled: its debug information with
+  the real addresses, only the loaded functions, and variables where the program
+  has them. The agent keeps it in the program and tells the debugger. The program
+  goes on meanwhile. It took 20 to 60 ms of CPU time for btop's largest
+  files, after the patch, and the object files had 2 to 3.6 MB. Those of code that
+  can't run any more are deleted.
+- **Breakpoints and patches don't damage each other:** a debugger writes a
+  breakpoint over one byte of code, mostly 4 bytes behind the start of a function
+  or a little later. On x86-64, a jump to the new code at the very start would
+  have that byte in its middle, and the program would jump anywhere. So the jump
+  starts at the second instruction, and both values of that byte lead to a place
+  that jumps to the new code. Functions that begin in another way get a jump whose
+  other 4 bytes are what a breakpoint is, so one more changes nothing.
+  Breakpoints can be set, hit and deleted before, between and after patches in any
+  order.
+- **Otherwise it refuses:** if there is a breakpoint where the jump must go, such
+  as at the first byte of an optimised function, hotcraft says so and changes
+  nothing.
+- **A stopped program isn't killed:** saves wait until it goes on, and so does a
+  restart with `-build`.
+- **Pausing threads:** a program can have only one tracer. While a debugger is
+  attached, hotcraft pauses threads with `SIGPROF`, which gdb and lldb pass on
+  without stopping, or with another such signal if the program uses that one.
+
+What doesn't work:
+
+- **`step` from a caller into a patched function.** The debugger waits for it at a
+  line of the old code, which doesn't run any more, so the program just goes on.
+  Set a breakpoint in the function instead. In gdb it works if gcc built the
+  program: after `step` at the call, two more lead to the first line.
+- **gdb stops twice** at `break FUNCTION` if gcc built the program: first in front
+  of the jump, where the parameters have no values yet, then in the new code.
+- **Thread-local variables** in patched code show their values in gdb, but not
+  those declared inside a function, and none in lldb.
+- **Functions that weren't patched** keep the line numbers of the last build, so
+  they are off if lines were added above them.
+- **Optimised functions of a `-no-pie` program:** a breakpoint set within the first
+  5 bytes of one after it was patched can crash the program.
+
 ## Known limits
 
 - **Recording a build** misses compilers that are linked statically (Linux) and
@@ -478,8 +525,8 @@ middle of the 5-byte jump to the new code. Such a function isn't patched any mor
 - **Linux: a patch restarts some timeouts.** `epoll_wait`, `semtimedop`,
   `sigtimedwait` and sockets with a timeout wait their full time again after a
   patch. `poll`, `select` and `nanosleep` keep the time that was left.
-- **Linux without `ptrace`:** if a debugger holds the program, or a container
-  forbids `ptrace`, hotcraft pauses threads with a signal and says so. Waiting
+- **Linux without `ptrace`:** if a debugger is attached, or a container forbids
+  `ptrace`, hotcraft pauses threads with a signal and says so. Waiting
   calls then return early, a thread that blocks all signals makes the patch
   fail, and changed structs need a restart in spite of [hooks](hooks.md).
 - **`hcc attach` refuses** programs that are statically linked, stopped or held

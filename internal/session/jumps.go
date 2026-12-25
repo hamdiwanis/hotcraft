@@ -1,0 +1,236 @@
+package session
+
+import (
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/hamdiwanis/hotcraft/internal/agent"
+	"github.com/hamdiwanis/hotcraft/internal/entry"
+	"github.com/hamdiwanis/hotcraft/internal/link"
+)
+
+// gate is where the jump of a function is, and what it leads to.
+// Debuggers write breakpoints into the code as single bytes, most of them right
+// behind "push rbp; mov rbp, rsp", and put back what was there whenever they like.
+// So on x86-64 the jump goes behind "push rbp", where that byte is the third of its
+// distance, and both values of it lead to a slot that jumps to the new code. A
+// function that begins in another way gets a jump whose distance is all
+// breakpoints, if there is memory at that distance.
+type gate struct {
+	name string
+	at   uint64
+	was  []byte    // in place of the jump
+	to   [2]uint64 // slots for the byte that was there and for a breakpoint, or 0
+	pop  uint64    // how many bytes of a slot come before its jump
+	set  bool
+}
+
+type gates struct {
+	at     map[uint64]*gate
+	region uint64 // memory for slots
+	taken  map[uint64]bool
+	ready  map[uint64]bool // pages of slots
+	blocks map[uint64]bool // of memory at the distance of breakpoints
+}
+
+const (
+	slotSize  = 8
+	window    = 1 << 24            // what the lower 3 bytes of a distance reach
+	backwards = 1<<32 - 0xcccccccc // how far back a distance of breakpoints leads
+	block     = 1 << 16
+)
+
+func (s *Session) gate(rs []link.Redirect) error {
+	if h := &s.gates; h.at == nil {
+		h.at, h.taken, h.ready, h.blocks = map[uint64]*gate{}, map[uint64]bool{}, map[uint64]bool{}, map[uint64]bool{}
+	}
+	var loops []string
+	for _, r := range rs {
+		if s.gates.at[r.At] != nil {
+			continue
+		}
+		code, err := s.Conn.Read(r.At, max(r.Size, s.prog.JumpSize))
+		if err != nil {
+			return err
+		}
+		h := &gate{name: r.Name, at: r.At}
+		if s.prog.JumpSize == 4 {
+			if bytes.Equal(code[:4], brk) && len(r.Old) >= 4 {
+				copy(code, r.Old[:4])
+			}
+		} else {
+			entry.Heal(code, r.Old)
+			push := entry.Push(code)
+			switch {
+			case push >= 0 && s.gates.near(r.At) && !entry.Into(code, push+2, push+6):
+				h.at += uint64(push) + 1
+				h.pop = 1
+				if h.to, err = s.slots(h.at+5, code[push+4]); err != nil {
+					return err
+				}
+			case entry.Into(code, 1, 5):
+				loops = append(loops, r.Name)
+				continue
+			default:
+				h.to = s.mirror(h.at + 5)
+			}
+		}
+		h.was = bytes.Clone(code[h.at-r.At:][:s.prog.JumpSize])
+		s.gates.at[r.At] = h
+	}
+	if len(loops) > 0 {
+		loops = demangle(loops)
+		for i := range loops {
+			loops[i] += " has a loop at its very start, and a call that is still in it would crash"
+		}
+		return &link.Restart{Reasons: loops}
+	}
+	return nil
+}
+
+// slots returns what a jump that ends at end reaches with was and with a breakpoint in its third byte.
+func (s *Session) slots(end uint64, was byte) ([2]uint64, error) {
+	h := &s.gates
+	out, ok := h.free(end, was)
+	if !ok {
+		return out, &link.Restart{Reasons: []string{"the memory for patched code is full"}}
+	}
+	for _, a := range out {
+		h.taken[a] = true
+		if page := a &^ (s.prog.Page - 1); !h.ready[page] {
+			if err := s.Conn.Write(page, bytes.Repeat(slot, int(s.prog.Page)/slotSize), true); err != nil {
+				return out, err
+			}
+			h.ready[page] = true
+		}
+	}
+	return out, nil
+}
+
+// mirror returns the slot that a distance of breakpoints leads to, or 0 if that memory is taken.
+func (s *Session) mirror(end uint64) [2]uint64 {
+	to := end - backwards
+	for at := to &^ (block - 1); at < to+slotSize; at += block {
+		if !s.gates.blocks[at] && s.Conn.Map(at, block) != nil {
+			return [2]uint64{}
+		}
+		s.gates.blocks[at] = true
+	}
+	return [2]uint64{to, to}
+}
+
+func (h *gates) near(at uint64) bool {
+	far := int64(h.region - at)
+	return far > -1<<31+2*window && far < 1<<31-3*window
+}
+
+func (h *gates) free(end uint64, was byte) ([2]uint64, bool) {
+	base := end + (h.region-end+window-1)&^(window-1)
+	for low := -base % slotSize; low < 1<<16; low += slotSize {
+		out := [2]uint64{base + uint64(was)<<16 + low, base + entry.Breakpoint<<16 + low}
+		if !h.taken[out[0]] && !h.taken[out[1]] {
+			return out, true
+		}
+	}
+	return [2]uint64{}, false
+}
+
+var (
+	slot = []byte{0x5d, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc} // pop rbp, and room for a jump
+	brk  = []byte{0, 0, 0x20, 0xd4}                               // a breakpoint on arm64
+)
+
+func (s *Session) steps(p *link.Patch, to uint64) []uint64 {
+	for _, r := range p.Redirects {
+		if h := s.gates.at[r.At]; r.Body == to && h != nil && h.to[0] != 0 {
+			return slices.Compact(slices.Clone(h.to[:]))
+		}
+	}
+	return nil
+}
+
+func (s *Session) jump(pairs [][2]uint64, avoid *agent.Avoid) (time.Duration, error) {
+	for n := 1; ; n++ {
+		debugged := s.Debugged()
+		s.quiet(debugged)
+		to, was, err := s.jumps(pairs, debugged)
+		if err != nil {
+			return 0, err
+		}
+		if s.pauser != nil {
+			s.fallback = ""
+		}
+		d, err := s.Conn.Redirect(to, was, s.prog.JumpSize, s.pauser, &s.fallback, avoid)
+		if err == nil {
+			for _, p := range pairs {
+				if h := s.gates.at[p[0]]; h != nil {
+					h.set = true
+				}
+			}
+			if debugged && s.fallback != "" {
+				s.fallback = "a debugger is attached"
+			}
+			return d, nil
+		}
+		// The program may have been stopped meanwhile, or some of its threads.
+		if !errors.Is(err, agent.ErrRefused) || !debugged && !s.Debugged() {
+			return 0, err
+		}
+		if n == 3 {
+			return 0, &Debugger{fmt.Sprintf("%v, with a debugger attached; save again later", err)}
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// jumps returns the jumps to write, and what must still be there when they are.
+func (s *Session) jumps(pairs [][2]uint64, debugged bool) (to, was [][2]uint64, err error) {
+	for _, p := range pairs {
+		h := s.gates.at[p[0]]
+		if h == nil {
+			to = append(to, p)
+			continue
+		}
+		slotted := h.to[0] != 0
+		if !slotted {
+			to = append(to, [2]uint64{h.at, p[1]})
+		} else if to = append(to, [2]uint64{h.to[0] + h.pop, p[1]}); h.to[1] != h.to[0] {
+			to = append(to, [2]uint64{h.to[1] + h.pop, p[1]})
+		}
+		if h.set && (slotted || !debugged) {
+			continue
+		}
+		now, err := s.Conn.Read(h.at, s.prog.JumpSize)
+		if err != nil {
+			return nil, nil, err
+		}
+		slot, ok := h.look(now)
+		if !ok {
+			return nil, nil, &Debugger{fmt.Sprintf("a debugger has a breakpoint at the start of %s; delete it and save again", demangle([]string{h.name})[0])}
+		}
+		if slotted {
+			to = append(to, [2]uint64{h.at, h.to[slot]})
+		}
+		was = append(was, [2]uint64{h.at, binary.LittleEndian.Uint64(append(now, 0, 0, 0, 0))})
+	}
+	return to, was, nil
+}
+
+// look returns which slot the jump must lead to, if it can replace what is there now.
+func (h *gate) look(now []byte) (slot int, ok bool) {
+	switch {
+	case !h.set && bytes.Equal(now, h.was):
+		return 0, true
+	case h.set && len(now) == 4:
+		return 0, !bytes.Equal(now, brk)
+	case h.set:
+		return 0, now[0] != entry.Breakpoint
+	}
+	broken := bytes.Clone(h.was)
+	broken[3] = entry.Breakpoint
+	return 1, h.pop != 0 && bytes.Equal(now, broken)
+}

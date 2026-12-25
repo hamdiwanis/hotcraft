@@ -380,11 +380,16 @@ func crash(sig syscall.Signal) bool {
 func (r *runner) look() error {
 	now := stamps(r.s.Files())
 	changed := diff(r.seen, now)
-	held := len(changed) == 0 && r.waiting && r.s.Held()
+	held := false
+	if len(changed) == 0 && r.waiting {
+		r.wait(func() { held = r.s.Held() })
+	}
 	if len(changed) == 0 && !held {
 		r.elsewhere()
 		if r.last != nil && time.Now().After(r.check) {
-			if names := r.s.Running(r.last); len(names) > 0 && len(r.s.Done) == 0 {
+			var names []string
+			r.wait(func() { names = r.s.Running(r.last) })
+			if len(names) > 0 && len(r.s.Done) == 0 {
 				r.tell(control.Event{Event: "still-running", Functions: names}, "·", "still running its old code: %s. It gets the new code when it is called again", list(names, r.verbose))
 			}
 			r.last = nil
@@ -408,7 +413,11 @@ func (r *runner) look() error {
 	}
 	t0 = time.Now()
 	waited := t0.Sub(saved)
-	res, err := r.s.Patch(changed, func() bool { return len(diff(now, stamps(r.s.Files()))) == 0 })
+	var res *session.Result
+	var err error
+	r.wait(func() {
+		res, err = r.s.Patch(changed, func() bool { return len(diff(now, stamps(r.s.Files()))) == 0 })
+	})
 	if errors.Is(err, session.ErrStale) {
 		return nil // it still differs from what was seen, so the next look starts over
 	}
@@ -434,13 +443,15 @@ func (r *runner) look() error {
 		return nil
 	}
 	var ce *session.CompileError
-	if err != nil && !errors.As(err, &ce) && r.command != "" {
+	var de *session.Debugger
+	if err != nil && !errors.As(err, &ce) && !errors.As(err, &de) && r.command != "" {
 		e := r.outcome(nil, err, changed, took)
 		r.tell(e, "↻", "not patched, a restart is needed\n%s", strings.Join(e.Reasons, "\n"))
 		r.addNew()
 		return r.rebuild(saved)
 	}
 	r.report(res, err, changed, waited, took)
+	r.wait(r.s.Describe)
 	if !r.advised && errors.As(err, new(*link.Restart)) {
 		r.advised = true
 		say("·", "hcc can do that itself with -build CMD, where CMD builds the program")
@@ -471,6 +482,31 @@ func (r *runner) elsewhere() {
 		r.other[0] = now
 	}
 	r.other[1] = now
+}
+
+// wait runs f, which takes as long as a debugger has the program stopped.
+func (r *runner) wait(f func()) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f()
+	}()
+	told := false
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case sig := <-r.term:
+			r.s.Cmd.Process.Signal(sig)
+		case <-tick.C:
+			if !told && r.s.Halted() {
+				told = true
+				say("·", "a debugger has stopped the program. hcc goes on when the program does")
+			}
+		}
+	}
 }
 
 // settle waits until the editor has finished writing. Many empty the file
@@ -605,17 +641,26 @@ func (r *runner) stop() error {
 	return nil
 }
 
-// end asks the program to end, or makes it.
+// end asks the program to end, or makes it, but not while a debugger has it.
 func (r *runner) end(sig os.Signal) (err error) {
 	r.s.Cmd.Process.Signal(sig)
-	select {
-	case err = <-r.s.Done:
-	case <-time.After(patience):
-		say("·", "the program didn't end within %v, so it was killed", patience)
-		r.s.Cmd.Process.Kill()
-		err = <-r.s.Done
+	late := time.After(patience)
+	for told := false; r.alive; {
+		select {
+		case err = <-r.s.Done:
+			r.alive, r.last = false, nil
+		case <-late:
+			if r.s.Debugged() && len(r.term) == 0 {
+				if !told {
+					say("·", "a debugger holds the program, which can't end until it is let go")
+				}
+				told, late = true, time.After(time.Second)
+				continue
+			}
+			say("·", "the program didn't end within %v, so it was killed", patience)
+			r.s.Cmd.Process.Kill()
+		}
 	}
-	r.alive, r.last = false, nil
 	return err
 }
 
@@ -724,5 +769,6 @@ func tail(text string, n int) string {
 func expected(err error) bool {
 	var re *link.Restart
 	var ce *session.CompileError
-	return errors.As(err, &re) || errors.As(err, &ce)
+	var de *session.Debugger
+	return errors.As(err, &re) || errors.As(err, &ce) || errors.As(err, &de)
 }

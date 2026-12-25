@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/pause"
@@ -72,7 +73,10 @@ type Hello struct {
 type Conn struct {
 	c net.Conn
 	Hello
+	since atomic.Int64 // when the unanswered request was made
 }
+
+var ErrRefused = errors.New("agent")
 
 // Accept waits for the agent to connect.
 func Accept(l net.Listener) (*Conn, error) {
@@ -115,7 +119,7 @@ func (a *Conn) reply() ([]byte, error) {
 		return nil, err
 	}
 	if le.Uint32(head[:]) != 0 {
-		return nil, fmt.Errorf("agent: %s", b)
+		return nil, fmt.Errorf("%w: %s", ErrRefused, b)
 	}
 	return b, nil
 }
@@ -123,10 +127,20 @@ func (a *Conn) reply() ([]byte, error) {
 func (a *Conn) request(op uint32, body []byte) ([]byte, error) {
 	msg := le.AppendUint32(nil, op)
 	msg = le.AppendUint32(msg, uint32(len(body)))
+	a.since.Store(time.Now().UnixNano())
+	defer a.since.Store(0)
 	if _, err := a.c.Write(append(msg, body...)); err != nil {
 		return nil, err
 	}
 	return a.reply()
+}
+
+// Waiting returns how long the agent hasn't answered. It may be called at any time.
+func (a *Conn) Waiting() time.Duration {
+	if t := a.since.Load(); t != 0 {
+		return time.Since(time.Unix(0, t))
+	}
+	return 0
 }
 
 // Dlsym returns the address of an exported symbol, or 0.
@@ -154,6 +168,32 @@ func (a *Conn) Write(addr uint64, b []byte, code bool) error {
 // RegisterUnwind makes exceptions and backtraces work in loaded code.
 func (a *Conn) RegisterUnwind(addr, n uint64) error {
 	_, err := a.request(4, le.AppendUint64(le.AppendUint64(nil, addr), n))
+	return err
+}
+
+// Describe gives debuggers an object file. The result is for Forget.
+func (a *Conn) Describe(object []byte) (uint64, error) {
+	b, err := a.request(70, object)
+	if err != nil {
+		return 0, err
+	}
+	return le.Uint64(b), nil
+}
+
+func (a *Conn) Forget(object uint64) error {
+	_, err := a.request(71, le.AppendUint64(nil, object))
+	return err
+}
+
+// Map gives the program memory at an address where it has none (Linux).
+func (a *Conn) Map(addr, n uint64) error {
+	_, err := a.request(74, le.AppendUint64(le.AppendUint64(nil, addr), n))
+	return err
+}
+
+// Signal chooses the signal that stops threads (Linux), 0 for the usual one.
+func (a *Conn) Signal(sig int) error {
+	_, err := a.request(73, le.AppendUint64(nil, uint64(sig)))
 	return err
 }
 
@@ -198,27 +238,37 @@ type Busy struct {
 
 func (b *Busy) Error() string { return "a thread is still in old code" }
 
-// Redirect makes each function at pair[0] jump to pair[1], all at once. It
-// returns how long the program was stopped. If p is nil or isn't allowed to
-// stop the program's threads, the agent stops them; then *fallback says why.
+// Redirect makes each function at pair[0] jump to pair[1], all at once, if the
+// code at the addresses in was still starts with those bytes. It returns how
+// long the program was stopped. If p is nil or isn't allowed to stop the
+// program's threads, the agent stops them; then *fallback says why.
 //
 // With avoid, it does nothing and returns a *Busy if a thread is in that code.
-func (a *Conn) Redirect(pairs [][2]uint64, jump uint64, p pause.Pauser, fallback *string, avoid *Avoid) (time.Duration, error) {
-	return a.replace(7, pairs, jump, p, fallback, avoid)
+func (a *Conn) Redirect(pairs, was [][2]uint64, jump uint64, p pause.Pauser, fallback *string, avoid *Avoid) (time.Duration, error) {
+	return a.replace(7, pairs, was, jump, p, fallback, avoid)
 }
 
 // Restore does the same with the bytes in pair[1] instead of a jump there.
 func (a *Conn) Restore(pairs [][2]uint64, jump uint64, p pause.Pauser, fallback *string) (time.Duration, error) {
-	return a.replace(16, pairs, jump, p, fallback, nil)
+	return a.replace(16, pairs, nil, jump, p, fallback, nil)
 }
 
-func (a *Conn) replace(op uint32, pairs [][2]uint64, jump uint64, p pause.Pauser, fallback *string, avoid *Avoid) (time.Duration, error) {
+func (a *Conn) replace(op uint32, pairs, was [][2]uint64, jump uint64, p pause.Pauser, fallback *string, avoid *Avoid) (time.Duration, error) {
 	var body []byte
 	for _, r := range pairs {
 		body = le.AppendUint64(le.AppendUint64(body, r[0]), r[1])
 	}
 	if _, err := a.request(op, body); err != nil {
 		return 0, err
+	}
+	if len(was) > 0 {
+		body = nil
+		for _, r := range was {
+			body = le.AppendUint64(le.AppendUint64(body, r[0]), r[1])
+		}
+		if _, err := a.request(72, body); err != nil {
+			return 0, err
+		}
 	}
 	if p != nil {
 		// A thread in the middle of a jump's bytes would go on in garbage.

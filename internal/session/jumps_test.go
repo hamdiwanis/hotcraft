@@ -1,0 +1,99 @@
+package session
+
+import (
+	"math/rand/v2"
+	"slices"
+	"testing"
+
+	"github.com/hamdiwanis/hotcraft/internal/link"
+)
+
+func TestSlots(t *testing.T) {
+	const region = 0x555540000000
+	h := &gates{region: region, taken: map[uint64]bool{}}
+	r := rand.New(rand.NewPCG(1, 2))
+	for i := range 20000 {
+		end, was := uint64(region+r.IntN(1<<30)-1<<29), byte(r.IntN(256))
+		out, ok := h.free(end, was)
+		if !ok {
+			t.Fatalf("%d: no slot for %#x", i, end)
+		}
+		for j, a := range out {
+			third := was
+			if j == 1 {
+				third = 0xcc
+			}
+			d := a - end
+			if a < region || a+slotSize > region+2*window || a%slotSize != 0 || byte(d>>16) != third || int64(d) != int64(int32(d)) {
+				t.Fatalf("%#x with %#x: slot %#x at distance %#x", end, was, a, d)
+			}
+			if h.taken[a] && !(j == 1 && was == 0xcc) {
+				t.Fatalf("slot %#x is taken", a)
+			}
+			h.taken[a] = true
+		}
+		if out[0]&^0xff0000 != out[1]&^0xff0000 && int32(out[0]-end)>>24 != int32(out[1]-end)>>24 {
+			t.Fatalf("%#x: slots %#x differ in more than one byte", end, out)
+		}
+	}
+}
+
+func TestNear(t *testing.T) {
+	h := &gates{region: 0x555540000000}
+	for at, want := range map[uint64]bool{0x555560000000: true, 0x555520000000: true, 0x5555c0000000: false, 0x5554c0000000: false, 0x7ffff7000000: false, 0x401000: false} {
+		if h.near(at) != want {
+			t.Errorf("%#x: %v", at, !want)
+		}
+	}
+}
+
+func TestSteps(t *testing.T) {
+	s := &Session{gates: gates{at: map[uint64]*gate{1: {to: [2]uint64{8, 8}}, 2: {to: [2]uint64{16, 24}}, 3: {}}}}
+	p := &link.Patch{Redirects: []link.Redirect{{At: 1, Body: 100}, {At: 2, Body: 200}, {At: 3, Body: 300}}}
+	for range 2 {
+		for to, want := range map[uint64][]uint64{100: {8}, 200: {16, 24}, 300: nil, 400: nil} {
+			if got := s.steps(p, to); !slices.Equal(got, want) {
+				t.Errorf("%d: %v, want %v", to, got, want)
+			}
+		}
+	}
+	if s.gates.at[1].to[1] != 8 {
+		t.Error("steps changed a gate")
+	}
+}
+
+func TestLook(t *testing.T) {
+	was := []byte{0x48, 0x89, 0xe5, 0x8b, 0x45}
+	with := func(i int, b byte) []byte {
+		c := append([]byte(nil), was...)
+		c[i] = b
+		return c
+	}
+	slotted, plain := &gate{was: was, to: [2]uint64{1, 2}, pop: 1}, &gate{was: was}
+	arm := &gate{was: []byte{0xff, 0x43, 0, 0xd1}}
+	for _, c := range []struct {
+		h    *gate
+		set  bool
+		now  []byte
+		slot int
+		ok   bool
+	}{
+		{slotted, false, was, 0, true},
+		{slotted, false, with(3, 0xcc), 1, true},
+		{slotted, false, with(0, 0xcc), 0, false},
+		{slotted, false, with(4, 0xcc), 0, false},
+		{plain, false, was, 0, true},
+		{plain, false, with(3, 0xcc), 0, false},
+		{plain, true, with(0, 0xcc), 0, false},
+		{plain, true, []byte{0xe9, 0xcc, 0, 0, 0}, 0, true},
+		{arm, false, arm.was, 0, true},
+		{arm, false, brk, 0, false},
+		{arm, true, []byte{0xcc, 0, 0, 0x14}, 0, true},
+		{arm, true, brk, 0, false},
+	} {
+		c.h.set = c.set
+		if slot, ok := c.h.look(c.now); ok != c.ok || ok && slot != c.slot {
+			t.Errorf("% x, set %v: slot %d, %v", c.now, c.set, slot, ok)
+		}
+	}
+}

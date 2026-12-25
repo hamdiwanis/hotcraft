@@ -21,7 +21,6 @@ import (
 	"github.com/hamdiwanis/hotcraft/internal/agent"
 	"github.com/hamdiwanis/hotcraft/internal/attach"
 	"github.com/hamdiwanis/hotcraft/internal/compdb"
-	"github.com/hamdiwanis/hotcraft/internal/entry"
 	"github.com/hamdiwanis/hotcraft/internal/image"
 	"github.com/hamdiwanis/hotcraft/internal/layout"
 	"github.com/hamdiwanis/hotcraft/internal/link"
@@ -44,6 +43,7 @@ type unit struct {
 	pending bool               // the program lacks a change in it
 	with    []*unit            // what was refused together with it last
 	first   layout.Types       // the types in the build, without patches
+	keep    string             // where the latest object file is, for debuggers, or ""
 }
 
 type Session struct {
@@ -72,6 +72,10 @@ type Session struct {
 	foreign  map[string]string    // the program's files that can't be patched, and why
 	replaced map[uint64]*replaced // by the address of the program's own copy
 	calls    calls
+	objects  []object    // what debuggers know
+	news     *link.Patch // what they don't know yet, or nil
+	gates    gates
+	quieted  bool // threads are stopped with a signal that debuggers ignore
 
 	hooks hooks
 
@@ -417,7 +421,7 @@ func (s *Session) Redirect(pairs [][2]uint64) (time.Duration, error) {
 	if err := s.unwatch(); err != nil {
 		return 0, err
 	}
-	return s.Conn.Redirect(pairs, s.prog.JumpSize, s.pauser, &s.fallback, nil)
+	return s.jump(pairs, nil)
 }
 
 // Running returns which of the functions a save replaced still run their old
@@ -434,6 +438,9 @@ func (s *Session) Running(r *Result) []string {
 	}
 	if err != nil {
 		return nil // it only costs a hint
+	}
+	if at != nil {
+		s.undescribe(at)
 	}
 	var out []string
 	for _, f := range r.funcs {
@@ -570,7 +577,7 @@ func (s *Session) connect(wait time.Duration) error {
 }
 
 func (s *Session) connected(c *agent.Conn) error {
-	s.Conn = c
+	s.Conn, s.objects, s.news, s.gates, s.quieted = c, nil, nil, gates{}, false
 	if runtime.GOOS == "linux" {
 		tid, err := c.Thread()
 		if err != nil {
@@ -583,6 +590,10 @@ func (s *Session) connected(c *agent.Conn) error {
 		}
 	}
 	p := s.prog
+	if p.JumpSize == 5 {
+		c.PoolSize /= 2
+		s.gates.region = c.Pool + c.PoolSize
+	}
 	p.Lookup = c.Dlsym
 	p.Page = c.Page
 	p.Code, p.CodeEnd = c.Pool, c.Pool+c.PoolSize/2
@@ -650,7 +661,7 @@ func (s *Session) compileOne(u *unit) (c compiled, err error) {
 		u.made = made
 	}()
 	if f, src := s.usable(u); f != nil {
-		if c, err = s.compileWith(context.Background(), u, f, src); err == nil {
+		if c, err = s.compileWith(context.Background(), u, f, src, u.keep); err == nil {
 			return c, nil
 		}
 		// Most likely a mistake in the source, and the normal compile fails
@@ -661,12 +672,12 @@ func (s *Session) compileOne(u *unit) (c compiled, err error) {
 			}
 		}()
 	}
-	return s.compileWith(context.Background(), u, nil, "")
+	return s.compileWith(context.Background(), u, nil, "", u.keep)
 }
 
 // compileWith compiles a unit, the fast way if f isn't nil. src is the source
-// then.
-func (s *Session) compileWith(ctx context.Context, u *unit, f *fast, src string) (c compiled, err error) {
+// then. The object file is moved to keep, or deleted if that is "".
+func (s *Session) compileWith(ctx context.Context, u *unit, f *fast, src, keep string) (c compiled, err error) {
 	dir, err := os.MkdirTemp(s.tmp, "o")
 	if err != nil {
 		return c, err
@@ -698,6 +709,11 @@ func (s *Session) compileWith(ctx context.Context, u *unit, f *fast, src string)
 	}()
 	c.file, err = obj.Open(o)
 	wg.Wait()
+	if err == nil && keep != "" && os.Rename(o, keep) == nil {
+		c.file.Path = keep
+	} else if err == nil {
+		c.file.Debug = nil
+	}
 	if err = errors.Join(err, terr); err == nil && f != nil {
 		c.fast = true
 		c.file.Equate(f.pairs)
@@ -761,6 +777,7 @@ func (s *Session) Patch(files map[string]bool, current func() bool) (res *Result
 	s.regroup(hit)
 	for _, u := range s.units {
 		if hit[u] || u.pending {
+			u.keep = filepath.Join(s.tmp, fmt.Sprintf("debug-%p.o", u))
 			units = append(units, u)
 		}
 	}
@@ -870,11 +887,14 @@ func (s *Session) Patch(files map[string]bool, current func() bool) (res *Result
 		return nil, err
 	}
 	if len(p.Redirects) > 0 {
-		if err := errors.Join(s.unwatch(), s.loops(p.Redirects)); err != nil {
+		if err := s.unwatch(); err != nil {
 			return nil, err
 		}
 	}
 	res.Link = time.Since(t0)
+	if err := s.gate(p.Redirects); err != nil {
+		return nil, err
+	}
 	about := about{functions: demangle(p.Names()), types: carried.names}
 	hooked := len(p.Redirects) > 0 || len(carried.names) > 0
 	was, err := s.live()
@@ -945,8 +965,13 @@ func (s *Session) load(p *link.Patch, res *Result, old *oldCode) (err error) {
 			return err
 		}
 	}
+	known := len(s.objects)
+	s.news = p
 	if len(p.Redirects) == 0 {
 		return nil
+	}
+	if s.Debugged() {
+		s.Describe() // before a call of the new code can miss a breakpoint
 	}
 	pairs := make([][2]uint64, len(p.Redirects))
 	for i, r := range p.Redirects {
@@ -959,6 +984,7 @@ func (s *Session) load(p *link.Patch, res *Result, old *oldCode) (err error) {
 		res.Stopped, err = s.Redirect(pairs)
 	}
 	if err != nil {
+		s.retract(known)
 		return err
 	}
 	res.Signals = s.fallback
@@ -976,32 +1002,6 @@ func (s *Session) load(p *link.Patch, res *Result, old *oldCode) (err error) {
 		res.funcs = append(res.funcs, r.At)
 	}
 	return nil
-}
-
-// loops refuses to replace a function that has a loop at its very start. A call
-// that is still in it would go back into the middle of the jump written there.
-func (s *Session) loops(rs []link.Redirect) error {
-	var names []string
-	for _, r := range rs {
-		if s.replaced[r.At] != nil || s.prog.JumpSize == 4 {
-			continue
-		}
-		code, err := s.Conn.Read(r.At, r.Size)
-		if err != nil {
-			return err
-		}
-		if entry.Loops(runtime.GOARCH, code) {
-			names = append(names, r.Name)
-		}
-	}
-	if len(names) == 0 {
-		return nil
-	}
-	names = demangle(names)
-	for i, n := range names {
-		names[i] = n + " has a loop at its very start, and a call that is still in it would crash"
-	}
-	return &link.Restart{Reasons: names}
 }
 
 // demangle makes C++ names readable. It leaves them alone if c++filt is

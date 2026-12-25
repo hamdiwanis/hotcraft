@@ -124,7 +124,7 @@ func (e *Entry) flags() []string {
 		case "-gsplit-dwarf", "-gsplit-dwarf=split", "-gsplit-dwarf=single", "-fdebug-types-section": // hides types from hotcraft
 			continue
 		}
-		if i > 0 && !strings.HasPrefix(a, "-") && e.isSource(a) {
+		if i > 0 && !strings.HasPrefix(a, "-") && e.isSource(a) || strings.HasPrefix(a, "-gsplit-dwarf") {
 			continue
 		}
 		args = append(args, a)

@@ -67,6 +67,9 @@ func (s *Session) Watch() (int, error) {
 	if c.now != nil {
 		return 0, errors.New("the program is being watched already")
 	}
+	if s.Debugged() {
+		return 0, errors.New("a debugger is attached, and its breakpoints would get in the way; detach it first")
+	}
 	list, err := s.stubs(s.own())
 	if err != nil {
 		return 0, err
@@ -87,7 +90,7 @@ func (s *Session) Watch() (int, error) {
 		for _, f := range part {
 			pairs = append(pairs, [2]uint64{f.addr, f.at})
 		}
-		if _, err := s.Conn.Redirect(pairs, s.prog.JumpSize, s.pauser, &s.fallback, nil); err != nil {
+		if _, err := s.Conn.Redirect(pairs, nil, s.prog.JumpSize, s.pauser, &s.fallback, nil); err != nil {
 			err = errors.Join(err, s.unwatch())
 			c.now = nil
 			return 0, err

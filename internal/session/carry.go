@@ -271,7 +271,7 @@ func (s *Session) oldCode(p *link.Patch, c carry) (*oldCode, error) {
 // redirectWithout is Redirect for a moment when no thread uses old code.
 func (s *Session) redirectWithout(pairs [][2]uint64, old *oldCode) (time.Duration, error) {
 	for end := time.Now().Add(stillTime); ; time.Sleep(2 * time.Millisecond) {
-		d, err := s.Conn.Redirect(pairs, s.prog.JumpSize, s.pauser, &s.fallback, &old.Avoid)
+		d, err := s.jump(pairs, &old.Avoid)
 		var b *agent.Busy
 		if errors.Is(err, agent.ErrStacks) {
 			return 0, &link.Restart{Reasons: []string{"a layout changed, and " + err.Error()}}

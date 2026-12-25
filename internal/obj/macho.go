@@ -61,6 +61,7 @@ func (f *File) readMachO(b []byte) error {
 	if m.Symtab == nil {
 		return fmt.Errorf("no symbol table")
 	}
+	f.MachO = true
 	secs := make([]*machoSection, len(m.Sections))
 	for i, s := range m.Sections {
 		if s.Seg == "__DWARF" || s.Seg == "__LD" || s.Name == "__eh_frame" || s.Flags&0x02000000 != 0 {
@@ -123,6 +124,7 @@ func (f *File) readMachO(b []byte) error {
 			if data != nil {
 				at.Data = bytes.Clone(data[a-s.Addr : end-s.Addr])
 			}
+			at.at = func(off uint64) (*Atom, uint64) { return s.at(a + off) }
 			s.atoms = append(s.atoms, at)
 			f.Atoms = append(f.Atoms, at)
 		}
@@ -161,6 +163,14 @@ func (f *File) readMachO(b []byte) error {
 		}
 	}
 
+	f.Debug = func() ([]DebugSection, error) {
+		m, err := macho.Open(f.Path)
+		if err != nil {
+			return nil, err
+		}
+		defer m.Close()
+		return debugMachO(m, secs, refs)
+	}
 	for _, s := range secs {
 		if s == nil || len(s.addrs) == 0 {
 			continue

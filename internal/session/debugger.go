@@ -1,0 +1,33 @@
+package session
+
+import (
+	"runtime"
+	"time"
+)
+
+// Debugger is the error for a save that a debugger is in the way of. A restart is no answer to it.
+type Debugger struct{ Why string }
+
+func (e *Debugger) Error() string { return e.Why }
+
+// Debugged may be called at any time.
+func (s *Session) Debugged() bool { return s.Conn != nil && traced(int(s.Conn.PID)) }
+
+// Halted reports whether a debugger has stopped the program. It may be called at any time.
+func (s *Session) Halted() bool { return s.Conn.Waiting() > time.Second && s.Debugged() }
+
+// quiet stops threads with a signal at which gdb and lldb don't stop the program.
+func (s *Session) quiet(debugged bool) {
+	if runtime.GOOS != "linux" || debugged == s.quieted {
+		return
+	}
+	s.quieted = debugged
+	if debugged {
+		for _, sig := range []int{27, 26, 23} { // SIGPROF, SIGVTALRM, SIGURG
+			if s.Conn.Signal(sig) == nil {
+				return
+			}
+		}
+	}
+	s.Conn.Signal(0)
+}

@@ -232,7 +232,7 @@ func (s *Session) precompile(u *unit) (done bool, err error) {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		normal, nerr = s.compileWith(q.ctx, u, nil, "")
+		normal, nerr = s.compileWith(q.ctx, u, nil, "", "")
 	}()
 	deps := filepath.Join(dir, "p.d")
 	args, out := u.Precompile(f.header, deps, f.clang)
@@ -253,7 +253,7 @@ func (s *Session) precompile(u *unit) (done bool, err error) {
 		if perr != nil {
 			return refuse("its headers can't be precompiled: %s", first(perr))
 		}
-		c, err := s.compileWith(q.ctx, u, f, string(src))
+		c, err := s.compileWith(q.ctx, u, f, string(src), "")
 		if changing() {
 			return false, nil // the next save asks again
 		}
@@ -267,7 +267,7 @@ func (s *Session) precompile(u *unit) (done bool, err error) {
 		}
 		if latest != saved { // even if a second save has undone the first
 			src, saved = again, latest
-			normal, nerr = s.compileWith(q.ctx, u, nil, "")
+			normal, nerr = s.compileWith(q.ctx, u, nil, "", "")
 			continue
 		}
 		pairs, why := obj.Same(normal.file, c.file)

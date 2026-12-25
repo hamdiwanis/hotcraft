@@ -95,6 +95,14 @@ func (f *File) readELF(b []byte) error {
 			n.Atom.Names = append(n.Atom.Names, n)
 		}
 	}
+	f.Debug = func() ([]DebugSection, error) {
+		e, err := elf.Open(f.Path)
+		if err != nil {
+			return nil, err
+		}
+		defer e.Close()
+		return debugELF(e, syms, refs)
+	}
 	for _, s := range e.Sections {
 		if s.Type != elf.SHT_RELA || int(s.Info) >= len(atoms) {
 			continue

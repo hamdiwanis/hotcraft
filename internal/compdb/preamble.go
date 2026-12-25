@@ -132,6 +132,7 @@ func (e *Entry) CommandWith(header, src, out, deps string, clang bool) []string 
 	} else {
 		args = append(args, "-include", header) // gcc finds the .gch next to it
 	}
+	args = append(args, "-fdebug-prefix-map="+filepath.Dir(src)+"="+filepath.Dir(e.Source))
 	return append(args, "-MD", "-MF", deps, "-c", src, "-o", out)
 }
 

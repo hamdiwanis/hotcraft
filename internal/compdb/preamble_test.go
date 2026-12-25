@@ -33,13 +33,13 @@ func TestPreamble(t *testing.T) {
 }
 
 func TestRest(t *testing.T) {
-	e := Entry{Dir: "/p/build", Source: `/p/a "b".cpp`, Args: []string{"ccache", "g++", "-O0", "-c", `../a "b".cpp`, "-o", "x.o"}}
+	e := Entry{Dir: "/p/build", Source: `/p/a "b".cpp`, Args: []string{"ccache", "g++", "-O0", "-gsplit-dwarf", "-c", `../a "b".cpp`, "-o", "x.o"}}
 	src := "#include <a>\n#include <b>\nint x;\n"
 	if got, want := e.Rest(src, Preamble(src)), "#line 1 \"/p/a \\\"b\\\".cpp\"\n\n\nint x;\n"; got != want {
 		t.Errorf("%q, want %q", got, want)
 	}
 	got := strings.Join(e.CommandWith("/t/h.hpp", "/t/s.cpp", "/t/o", "/t/d", false), " ")
-	if !strings.HasPrefix(got, "ccache g++ -iquote /p -O0 -g ") || !strings.HasSuffix(got, " -include /t/h.hpp -MD -MF /t/d -c /t/s.cpp -o /t/o") {
+	if !strings.HasPrefix(got, "ccache g++ -iquote /p -O0 -g ") || !strings.HasSuffix(got, " -include /t/h.hpp -fdebug-prefix-map=/t=/p -MD -MF /t/d -c /t/s.cpp -o /t/o") {
 		t.Error(got)
 	}
 }

@@ -6,6 +6,7 @@ package obj
 import (
 	"bytes"
 	"fmt"
+	"io/fs"
 	"os"
 	"regexp"
 	"slices"
@@ -34,6 +35,8 @@ type Atom struct {
 	Names   []*Sym // named symbols at offset 0
 	EntSize uint64 // of a mergeable constant section
 	Index   int
+
+	at func(off uint64) (*Atom, uint64) // what is off bytes after its start
 }
 
 // A Sym is a named place. Atom is nil if another object defines it. A
@@ -96,6 +99,10 @@ type File struct {
 	Defs   map[string]*Sym // named definitions
 	Frames map[*Atom][]*Frame
 	Notes  []string // things the reader could not represent
+	MachO  bool
+
+	// Debug fails with fs.ErrNotExist if the file at Path is gone or another one.
+	Debug func() ([]DebugSection, error)
 
 	ExecStack bool // it puts code on the stack
 
@@ -113,6 +120,10 @@ func (a *Atom) Name() string {
 }
 
 func Open(path string) (*File, error) {
+	was, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -133,6 +144,17 @@ func Open(path string) (*File, error) {
 		a.Index = i
 	}
 	f.nameStatics()
+	read := f.Debug
+	f.Debug = func() ([]DebugSection, error) {
+		now, err := os.Stat(f.Path)
+		if err != nil {
+			return nil, err
+		}
+		if !os.SameFile(was, now) || !was.ModTime().Equal(now.ModTime()) {
+			return nil, fs.ErrNotExist
+		}
+		return read()
+	}
 	return f, nil
 }
 
