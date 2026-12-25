@@ -158,6 +158,9 @@ func (f *Func) sequence() []int {
 				b = -1
 			default:
 				if b++; target >= 0 {
+					if f.guard != nil && f.checks[k.to-1] {
+						b, target = target, b // the function ends there
+					}
 					later = append(later, target)
 				}
 			}

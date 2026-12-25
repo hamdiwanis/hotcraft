@@ -148,7 +148,7 @@ func (c compiler) looseFile(text string, gcc bool) (*obj.File, *obj.Atom) {
 	if gcc {
 		args = append(args, "-fstack-reuse=none", "-ffixed-rbx", "-ffixed-r12", "-ffixed-r13", "-ffixed-r14", "-ffixed-r15")
 	}
-	if out, err := exec.Command(c.args[0], args...).CombinedOutput(); err != nil {
+	if out, err := exec.Command(c.args[0], slices.Concat(c.args[1:], args)...).CombinedOutput(); err != nil {
 		c.t.Fatalf("%v\n%s", err, out)
 	}
 	b, err := os.ReadFile(s)
@@ -614,5 +614,117 @@ int main(void) {
 		if at(p.Target) != at(run) {
 			t.Errorf("%s is at %d, but the new code looks for it at %d", name, at(run), at(p.Target))
 		}
+	}
+}
+
+// With its first array, gcc has a function check its frame before it returns.
+// (An int would end where the array begins, and &seed+1 looks like the array.)
+func TestFirstArray(t *testing.T) {
+	const text = `
+extern int rest(int);
+extern int wide(int *, long);
+int run(short seed) {
+	if (rest(1)) return 1;
+	if (rest(2)) return 2;
+	for (;;) {
+		seed += 2;
+		rest(seed);
+	}
+}
+`
+	cc := compilers(t)["host"]
+	must := func(f *Func, err error) *Func {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	old := must(cc.compile(text))
+	var args []string
+	if old.GCC() {
+		args = append(args, "-fstack-protector-strong")
+	}
+	new := change(t, text, []string{"\t\trest(seed);\n", "\t\tint more[40] = {seed};\n\t\twide(more, seed);\n"})
+	next := must(cc.compile(new, args...))
+	e, err := NewEdit(old, old, next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.Direct(next); err != nil && !errors.Is(err, ErrMoved) {
+		t.Fatal(err)
+	}
+	if !old.Loose() {
+		return
+	}
+	if p, err := e.Arrange(must(cc.loose(new, next.GCC()))); err != nil || len(p.Jumps) == 0 {
+		t.Errorf("plan %v, error %v", p, err)
+	}
+}
+
+// gcc has a lambda's function inside of the one that it is in, and what it
+// captured behind a pointer.
+func TestLambda(t *testing.T) {
+	const text = `
+extern "C" int rest(int);
+extern "C" int wide(int *, long);
+extern "C" int begin(int from) {
+	long far = from;
+	return [from, far] {
+		int left = from;
+		while (rest(left)) {
+			left += far;
+		}
+		return left;
+	}();
+}
+`
+	cc := compilers(t)["host"]
+	cc.args = append(slices.Clone(cc.args), "-ffunction-sections")
+	cc.name = strings.Replace(cc.name, "run", "begin", 1)
+	f, _ := cc.file("-c", cc.source(text))
+	for n := range f.Defs {
+		if strings.HasSuffix(n, "clEv") {
+			cc.name = n
+		}
+	}
+	get := func(text string) *Func {
+		t.Helper()
+		fn, err := cc.compile(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fn
+	}
+	old := get(text)
+	for _, v := range old.vars {
+		if v.lost {
+			t.Errorf("%s is lost", v.name)
+		}
+	}
+	new := change(t, text, []string{"\t\t\tleft += far;\n", "\t\t\tint more[40] = {1, 2};\n\t\t\tleft += far + wide(more, 3);\n"})
+	next := get(new)
+	e, err := NewEdit(old, old, next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := e.Direct(next)
+	if errors.Is(err, ErrMoved) && old.Loose() {
+		loose, lerr := cc.loose(new, next.GCC())
+		if lerr != nil {
+			t.Fatal(lerr)
+		}
+		p, err = e.Arrange(loose)
+	}
+	if next.GCC() && (err != nil || len(p.Jumps) == 0) {
+		t.Errorf("plan %v, error %v", p, err)
+	}
+
+	other := get(change(t, text, []string{"[from, far]", "[from, far, more = far]"}))
+	if e, err = NewEdit(old, old, other); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Direct(other); err == nil || !strings.HasPrefix(err.Error(), "the type of ") {
+		t.Errorf("error %v with another closure, want its type", err)
 	}
 }

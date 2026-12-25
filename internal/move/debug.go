@@ -210,16 +210,27 @@ func (f *Func) readLines(d *dwarf.Data, cu *dwarf.Entry, addr uint64) error {
 
 var errPlace = errors.New("hotcraft can't tell where its variables are")
 
+// inner can have functions in them: gcc has a lambda's inside of the function
+// that it is in.
+var inner = []dwarf.Tag{dwarf.TagSubprogram, dwarf.TagLexDwarfBlock, dwarf.TagStructType, dwarf.TagClassType, dwarf.TagUnionType}
+
 // readVars reads the variables of the function at addr. r is at the start of
 // its compile unit.
 func (f *Func) readVars(d *dwarf.Data, r *dwarf.Reader, addr uint64) error {
-	for {
+	for deep := false; ; {
 		e, err := r.Next()
 		if err != nil {
 			return err
 		}
 		if e == nil || e.Tag == dwarf.TagCompileUnit {
-			return errors.New("it has no debug information")
+			if deep {
+				return errors.New("it has no debug information")
+			}
+			deep = true
+			if _, err := r.SeekPC(addr); err != nil {
+				return err
+			}
+			continue
 		}
 		if low, ok := e.Val(dwarf.AttrLowpc).(uint64); ok && e.Tag == dwarf.TagSubprogram && low == addr {
 			base, err := f.frameBase(e)
@@ -228,7 +239,7 @@ func (f *Func) readVars(d *dwarf.Data, r *dwarf.Reader, addr uint64) error {
 			}
 			return f.scope(d, r, addr, base, []span{{0, len(f.Code)}}, 0)
 		}
-		if e.Children && e.Tag != dwarf.TagNamespace {
+		if e.Children && e.Tag != dwarf.TagNamespace && !(deep && slices.Contains(inner, e.Tag)) {
 			r.SkipChildren()
 		}
 	}
@@ -361,16 +372,17 @@ func (f *Func) variable(d *dwarf.Data, e *dwarf.Entry, base int64) (*variable, e
 			off, n = sleb(loc[1:])
 		}
 	}
+	v.off = base + off
+	pointer := func(o *variable) bool { return !o.lost && o.off == v.off && o.typ.Size == 8 }
 	switch rest := loc[min(1+n, len(loc)):]; {
 	case n == 0:
 		v.lost = true
 	case len(rest) == 0:
-	case len(rest) == 1 && rest[0] == deref: // a pointer to it
+	case rest[0] == deref && (len(rest) == 1 || slices.ContainsFunc(f.vars, pointer)): // a pointer to it, or to a closure that has it
 		v.typ.Name, v.typ.Size = "&"+v.typ.Name, 8
 	default:
 		v.lost = true
 	}
-	v.off = base + off
 	return v, nil
 }
 
