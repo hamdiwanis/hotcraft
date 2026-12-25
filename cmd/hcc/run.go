@@ -208,8 +208,9 @@ func ready(rs ...*runner) error {
 		if first.command == "" || len(late) == 0 {
 			break
 		}
-		if !slices.ContainsFunc(late, func(f string) bool { return !slices.Contains(before, f) }) {
-			say("!", "%s changes during every build, so the program may lack what you just saved there", filepath.Base(late[0]))
+		slices.Sort(late)
+		if late = slices.Compact(late); within(late, before) {
+			rewritten(say, late)
 			break
 		}
 		say("·", "a file was saved during the build")
@@ -1254,6 +1255,7 @@ func (r *runner) rebuild(saved time.Time) error {
 	defer r.s.Built()
 	var built, read time.Duration
 	var compiled int
+	var before []string
 	again := false
 	asked, since := saved, time.Time{}
 	for ; ; asked = time.Now() {
@@ -1273,6 +1275,9 @@ func (r *runner) rebuild(saved time.Time) error {
 		}
 		built = time.Since(t)
 		t = time.Now()
+		for f, st := range stamps(before) {
+			seen[f] = st
+		}
 		if err == nil {
 			err = r.during(seen, func(ctx context.Context) (err error) {
 				compiled, err = r.s.Read(ctx, r.db, r.exe)
@@ -1287,17 +1292,29 @@ func (r *runner) rebuild(saved time.Time) error {
 		if errors.Is(err, errStopped) && r.signalled() {
 			return nil
 		}
+		var old *session.Outdated
 		// What was saved meanwhile may be in the build or not.
 		now := fresh(r.s.Files())
 		if changed := diff(r.seen, now); len(changed) > 0 {
 			r.seen, changed = r.settle(now, changed)
-			r.s.Discard(slices.Collect(maps.Keys(changed)))
-			r.discardMissing()
-			r.say("·", "a file was saved during the build")
-			r.loop, since = false, time.Now()
-			saved = lastSave(slices.Collect(maps.Keys(changed)), saved)
-			continue
-		} else if errors.Is(err, session.ErrStale) {
+			late := slices.Sorted(maps.Keys(changed))
+			repeated := within(late, before)
+			if !repeated || err != nil && !again {
+				if errors.As(err, &old) {
+					r.s.Discard(old.Files)
+				}
+				r.s.Discard(late)
+				r.discardMissing()
+				r.say("·", "a file was saved during the build")
+				r.loop, since, before, again = false, time.Now(), late, again || repeated
+				saved = lastSave(late, saved)
+				continue
+			}
+			if !errors.Is(err, session.ErrStale) {
+				rewritten(r.say, late)
+			}
+		}
+		if errors.Is(err, session.ErrStale) {
 			continue
 		}
 		if errors.As(err, &ended{}) {
@@ -1311,7 +1328,6 @@ func (r *runner) rebuild(saved time.Time) error {
 		if errors.Is(err, errStopped) {
 			continue // the program crashed
 		}
-		var old *session.Outdated
 		switch {
 		case errors.As(err, &old) && !again:
 			again = true

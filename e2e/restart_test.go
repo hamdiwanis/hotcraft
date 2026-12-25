@@ -246,6 +246,39 @@ func TestSaveDuringCompile(t *testing.T) {
 	a.want(a.next(), "label", "v2")
 }
 
+// The same file is saved during two builds in a row, each time after its
+// compile.
+func TestSaveDuringBuilds(t *testing.T) {
+	t.Parallel()
+	a := build(t, "app")
+	a.env = []string{"HOTCRAFT_RESTART=build"}
+	a.write("build.sh", strings.Replace(a.text("build.sh"), "touch *.o", ":", 1))
+	a.startBuild()
+	a.touch("late")
+	object := filepath.Join(a.dir, "main.cpp.o")
+	was, _ := os.Stat(object)
+	compiled := func() {
+		a.poll("the compile", func() bool {
+			now, err := os.Stat(object)
+			return err == nil && now.ModTime().After(was.ModTime())
+		})
+		time.Sleep(500 * time.Millisecond) // the rest of it
+	}
+	from := len(a.snapshot(&a.log))
+	a.edit("app.h", "int a, b;", "int a, b, c;")
+	compiled()
+	replace(t, a.dir+"/main.cpp", `"v1"`, `"v2"`)
+	a.waitLogFrom(from, "a file was saved during the build") // and the object file is gone
+	compiled()
+	replace(t, a.dir+"/main.cpp", `"v2"`, `"v3"`)
+	os.Remove(filepath.Join(a.dir, "late"))
+	a.waitLogFrom(from, "● restarted")
+	a.want(a.next(), "label", "v3")
+	if a.logged("during every build") > 0 {
+		t.Error("the build doesn't write main.cpp")
+	}
+}
+
 func TestSaveDuringFirstBuild(t *testing.T) {
 	t.Parallel()
 	a := build(t, "app")
@@ -263,6 +296,7 @@ func TestSaveDuringFirstBuild(t *testing.T) {
 func TestBuildWritesHeader(t *testing.T) {
 	t.Parallel()
 	a := build(t, "app")
+	a.env = []string{"HOTCRAFT_RESTART=build"}
 	script, err := os.ReadFile(a.dir + "/build.sh")
 	if err != nil {
 		t.Fatal(err)
@@ -275,6 +309,15 @@ func TestBuildWritesHeader(t *testing.T) {
 	a.waitLog("a file was saved during the build")
 	a.waitLog("app.h changes during every build")
 	a.waitLog("watching")
+
+	from := len(a.snapshot(&a.log))
+	now := a.restarted(a.next(), "app.h", "int a, b;", "int a, b, c;")
+	said := strings.Join(a.snapshot(&a.log)[from:], "\n")
+	if n := strings.Count(said, "building"); n != 2 || !strings.Contains(said, "app.h changes during every build") {
+		t.Errorf("%d builds: %s", n, said)
+	}
+	a.patched(a.edit("main.cpp", `"v1"`, `"v2"`), "label()")
+	a.want(a.next(), "label", "v2", "pid", now["pid"])
 }
 
 func TestEndDuringBuild(t *testing.T) {

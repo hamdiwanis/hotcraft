@@ -63,6 +63,10 @@ If a compiler hangs, hcc stops it after 10 minutes and says
 file doesn't wait for that: it starts the compile again. So do `hcc restart` and
 Ctrl-\.
 
+`app.h changes during every build` means that the build itself writes the file. hcc
+builds twice then, since it can't tell that from your save. Have the build write it only
+when something in it is different.
+
 ## When hcc can't attach
 
 | Message | What to do |
