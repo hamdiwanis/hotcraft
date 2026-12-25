@@ -31,10 +31,12 @@ func (t *tracer) Active(code, frames [][2]uint64, pool uint64, held int, stack u
 			return len(code), th.tid == held
 		}
 		b := make([]byte, (stacks[i].to-sp)&^7)
-		if _, err := mem.ReadAt(b, int64(sp)); err != nil {
+		// A guard page ends the stack, but maps may not show it.
+		n, _ := mem.ReadAt(b, int64(sp))
+		if n == 0 {
 			return len(code), th.tid == held
 		}
-		w := walker{mem: mem, text: text, code: all, sp: sp, stack: b}
+		w := walker{mem: mem, text: text, code: all, sp: sp, stack: b[:n&^7]}
 		if n := w.active(code, frames, fp, th.tid == held); n >= 0 {
 			return n, th.tid == held
 		}

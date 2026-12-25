@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <new>
 #include <pthread.h>
+#include <sys/mman.h>
 #include <unistd.h>
 
 using game::Game;
@@ -144,11 +145,25 @@ static void start() {
 	world.coins = {{1}, {2}, {3}};
 }
 
+// Newer versions of glibc guard stacks like this, with nothing in /proc/PID/maps.
+static void guard(pthread_attr_t *a) {
+#ifdef __linux__
+	const size_t size = 1 << 20;
+	char *p = (char *)mmap(0, 2 * size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	const int guard_install = 102;
+	madvise(p + size, 4096, guard_install);
+	pthread_attr_setstack(a, p, size);
+#endif
+}
+
 int main(int, char **argv) {
 	if (chdir(argv[1])) return 1;
 	start();
 	pthread_t t;
-	pthread_create(&t, 0, busy, 0);
+	pthread_attr_t a;
+	pthread_attr_init(&a);
+	guard(&a);
+	pthread_create(&t, &a, busy, 0);
 	for (int tick = 1; !there("quit"); tick++) {
 		frame(tick);
 		if (!there("nested")) hotcraft_frame();
