@@ -111,6 +111,8 @@ What the hooks have to do:
 - **Delete objects on the heap before the patch**, and create them after it.
   Replace a `std::vector` of them by an empty one, so that its old memory is
   gone too.
+- **Leave out what others read.** Another program that shares the memory, and a
+  file that holds the objects as they are, still have the old layout.
 - **Keep other threads away** from the objects, for example with a mutex that
   you lock before the patch and unlock after it.
 - **Mind `patch->failed`.** Then the old code runs on: the layout is the old one,

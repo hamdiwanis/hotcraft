@@ -1086,7 +1086,11 @@ where threads have them. On Linux, libstdc++ has one for `std::call_once`, which
 
   Most of these go in with a restart
   [without a build](#restart-with-the-changes); that section has the rest.
-- Patched functions aren't counted by `--coverage` or `-fprofile-generate`.
+- Patched functions aren't counted by `--coverage` or `-fprofile-generate`, and
+  the address sanitizer doesn't guard the space around new variables.
+- hotcraft doesn't see what the program did with a number: after `#define SLOTS 4`
+  becomes 8, memory from `malloc(SLOTS)` is still the old size, and a state that
+  was saved as a `#define`d number keeps it.
 - A file that `.incbin` reads is only watched if its name is in the source file
   as a string.
 - A restart loses the program's state, and processes that it started are left
