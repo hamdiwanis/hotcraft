@@ -28,6 +28,13 @@ func TestFor(t *testing.T) {
 		if n := strings.Count(strings.Join(n.Command("o", "d"), " "), ".cpp"); n != 1 {
 			t.Errorf("%d sources", n)
 		}
+
+		listed := entry("/p/build", c[1], "ccache g++ -DX=1 -I ../inc -std=c++17 -c "+c[1])
+		e.IgnorePCH(false)
+		listed.IgnorePCH(false)
+		if n := e.For(c[1]); !n.Alike(listed) {
+			t.Errorf("%v isn't like %v", n.Command("o", "d"), listed.Command("o", "d"))
+		}
 	}
 }
 
