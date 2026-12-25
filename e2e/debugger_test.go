@@ -352,17 +352,61 @@ func (a *app) shows(key, value string) {
 	})
 }
 
+const ordersProgram = `#include <pthread.h>
+#include <stdio.h>
+#include <unistd.h>
+
+extern int (*const hots[64])(int);
+static int counter = 0;
+int total = 1000, bad = 0;
+
+int step(int x) {
+	static int calls = 0;
+	calls++;
+	counter += 1;
+	total += x;
+	return calls;
+}
+
+const char *label() { return "v1"; }
+
+int twice(int x) { return x * 2; }
+
+static void *worker(void *) {
+	for (long n = 0;; n++) {
+		int r = hots[n & 63](1000);
+		if (r <= 1000 || r > 2000) __atomic_fetch_add(&bad, 1, __ATOMIC_RELAXED);
+	}
+}
+
+int main() {
+	pthread_t threads[2];
+	for (pthread_t &t : threads) pthread_create(&t, NULL, worker, NULL);
+	int (*fp)(int) = &twice;
+	for (int tick = 1;; tick++) {
+		int calls = step(1);
+		printf("tick=%d pid=%d calls=%d counter=%d total=%d label=%s twice=%d bad=%d\n",
+		       tick, (int)getpid(), calls, counter, total, label(), fp(5), bad);
+		fflush(stdout);
+		usleep(5000);
+	}
+}
+`
+
 func TestDebuggerOrders(t *testing.T) {
+	hot, err := os.ReadFile("testdata/app/hot.cpp")
+	if err != nil {
+		t.Fatal(err)
+	}
 	eachDebugger(t, func(t *testing.T, name string) {
 		for _, flag := range []string{"-g", "-fcf-protection=none"} {
 			if flag != "-g" && runtime.GOARCH != "amd64" {
 				continue
 			}
-			a := buildWith(t, "app", func(string) []string { return []string{"-g", "-O0", flag} })
-			a.start(os.Getenv("HOTCRAFT_FAST"), nil, "2")
+			a := buildFiles(t, map[string]string{"main.cpp": ordersProgram, "hot.cpp": string(hot)}, func(string) []string { return []string{"-g", "-O0", flag, "-pthread"} })
+			a.start(os.Getenv("HOTCRAFT_FAST"), nil)
 			a.prepared("main.cpp") // at a low priority, which the breakpoints below leave no time for
 			d := a.debug(name)
-			a.waitLogNote("compiled every file once") // the stopped program leaves it the CPU
 			for i, version := range []string{"v2", "v3", "v4"} {
 				before := []string{"label", "twice", "main.cpp:" + itoa(a.line("main.cpp", "return calls"))}[i]
 				if file, line, ok := strings.Cut(before, ":"); ok {
