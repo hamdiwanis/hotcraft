@@ -404,7 +404,9 @@ func (r *runner) attend() error {
 		case <-r.calm:
 			r.calmed(nil)
 		case <-learned:
-			r.learn()
+			if err := r.learn(); err != nil {
+				return err
+			}
 		case <-r.team.nudges(r):
 			if err := look(); err != nil {
 				return err
@@ -434,18 +436,38 @@ func (r *runner) farewell() error {
 }
 
 // learn takes over what hcc found out about the program while that ran.
-func (r *runner) learn() {
+func (r *runner) learn() error {
 	var err error
 	t := time.Now()
 	if r.wait(func() { err = r.s.Learn() }); errors.Is(err, errStopped) {
-		return
+		return nil
 	}
-	if r.addNew(); err != nil {
+	r.addNew()
+	if re := new(link.Restart); errors.As(err, &re) {
+		e, restart := control.Event{Event: "refused", Reasons: re.Reasons}, r.command != "" && !r.hold.on
+		if restart {
+			e.Event = "restarting"
+		}
+		r.tell(e, "↻", "a restart is needed\n%s", strings.Join(re.Reasons, "\n"))
+		if restart {
+			return r.again(t)
+		}
+		r.suggest()
+		return nil
+	} else if err != nil {
 		r.report(nil, err, nil, 0, time.Since(t))
-		return
+		return nil
 	}
 	if r.warn(); r.verbose {
 		r.say("·", "compiled every file once: from now on a save only needs its own compile")
+	}
+	return nil
+}
+
+func (r *runner) suggest() {
+	if !r.advised {
+		r.advised = true
+		r.say("·", "Ctrl-\\ or hcc restart starts it again with the changes. hcc can do that itself with -build CMD, where CMD builds the program")
 	}
 }
 
@@ -1002,9 +1024,8 @@ func (r *runner) look() error {
 	if len(r.crashes) > 0 {
 		r.say("·", "the program still waits")
 	}
-	if restart && !r.advised {
-		r.advised = true
-		r.say("·", "Ctrl-\\ or hcc restart starts it again with the changes. hcc can do that itself with -build CMD, where CMD builds the program")
+	if restart {
+		r.suggest()
 	}
 	if res != nil && res.Signals != "" && !r.told {
 		r.told = true

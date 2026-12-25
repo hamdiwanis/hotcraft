@@ -187,7 +187,8 @@ func (s *Session) Early() int { return len(s.early) }
 
 // describe says where a thread crashed, by the code that the program has now.
 func (s *Session) describe(raw *agent.Crash) *Crash {
-	unknown := s.cut(s.Learn()) // without it, there is less to say
+	err := s.learnFor()
+	unknown := s.cut(err) // there is less to say then
 	s.names = map[uint64]string{}
 	for _, m := range s.modules() {
 		for n, k := range m.prog.Globals {

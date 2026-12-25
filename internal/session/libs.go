@@ -1448,6 +1448,10 @@ func (s *Session) load(mods []*module, patches []*link.Patch, res *Result, old *
 	res.Jumps, res.Signals = pairs, s.fallback
 	if before, err := s.Conn.CrashedBefore(); err == nil {
 		for _, c := range before {
+			if s.basis != nil {
+				s.basis.crashed = append(s.basis.crashed, c) // Learn has to know this patch
+				continue
+			}
 			s.early = append(s.early, s.describe(c))
 		}
 	}

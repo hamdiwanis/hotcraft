@@ -55,7 +55,8 @@ Without a program, it only checks the computer.
 headers takes a second or more. hcc makes precompiled headers for the files that you
 save, so the second save of a file is faster than the first. After the start, hcc
 compiles every file of the program once in the background. A save that comes earlier
-waits for that.
+waits for that, unless it only changes function bodies in one source file.
+[More about that](spike-results.md#fast-start).
 
 If a compiler hangs, hcc stops it after 10 minutes and says
 `main.cpp: the compiler wasn't done after 10 minutes, so hcc stopped it`.

@@ -54,7 +54,8 @@ type unit struct {
 	optimised *compdb.Entry // how the program was built, while the unit runs without optimisation
 	mistake   *CompileError // why the last compile failed, or nil
 
-	in *reflected // the copy that it is compiled in, or nil
+	in    *reflected // the copy that it is compiled in, or nil
+	stand *unit      // the one that this is a copy of, or nil
 
 	like string // the source whose command it was given, if it has none of its own
 	news bool   // the command is new
@@ -142,6 +143,10 @@ type Session struct {
 
 	basis *basis // nil if the program's code is known
 	left  atomic.Int64
+
+	learning atomic.Bool
+	misfit   error           // what Learn found out while nobody listened
+	unmoved  []link.Redirect // whose loops wait for Learn
 
 	loaded  []agent.Loaded          // all that the program has loaded, in that order
 	images  map[uint64]*module      // the same by number; nil if hotcraft leaves it alone
@@ -630,6 +635,9 @@ func (s *Session) Leave() {
 	s.pauser, s.Conn, s.fallback, s.hooks, s.calls, s.early, s.stopped = nil, nil, "", hooks{}, calls{}, nil, nil
 	s.replaced, s.looks, s.objects, s.news, s.gates, s.quieted, s.frames, s.old = nil, looks{}, nil, nil, gates{}, false, nil, olds{}
 	s.libs, s.loaded, s.images, s.strange, s.closed, s.free, s.starting, s.comers, s.held, s.joined = nil, nil, nil, nil, nil, nil, nil, nil, false, false
+	if s.misfit, s.unmoved = nil, nil; s.basis != nil {
+		s.basis.early, s.basis.crashed = nil, nil
+	}
 }
 
 // Preload names the variable that has the agent loaded.

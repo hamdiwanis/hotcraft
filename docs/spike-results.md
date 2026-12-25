@@ -232,9 +232,24 @@ something:
 | A save right then | 60 s | 474 s |
 | The next save | 43 s | 45 s |
 
-So the first patch isn't there any sooner if you save at once: the wait has moved
-to that save. It is gone if you look at the program first, for as long as hotcraft
-used to need to start. A test program with 200 small C files was watched after
+So at first the wait only moved to a save right after the start. Now a save that
+only changes function bodies doesn't wait for the other files. The same btop
+again, with a load of about 20:
+
+| | All files first | Only its own file |
+|---|---|---|
+| A save right at the start | 80.5 s | 20.9 s |
+| The next save | 11.2 s | 12.5 s |
+
+The first save still takes longer than the next one: its file is compiled twice,
+as it was and as it is now, next to the background compiles of the other files.
+These are single runs on a shared machine. "Right at the start" means
+as soon as hotcraft said that it watches.
+
+SQLite, with the edits of the [real programs](real-programs.md): the first one was
+live after 2.3 s, while hotcraft needed 30 s for all files.
+
+A test program with 200 small C files was watched after
 0.3 s on the same machine.
 
 How it works:
@@ -245,16 +260,34 @@ How it works:
   true. It keeps the text of all these files in memory.
 - **In the background** it compiles them at a low priority, the one that changed
   last first.
-- **A save** that comes earlier waits for the files that are left. They then
-  compile at the normal priority. Every file counts: the change of a header or
-  of an inline function is compared with all of them. `hcc ran`, `hcc deoptimize`
+- **A save that only changes what functions do** needs only its own file, which is
+  compiled before all others, as it was and as it is now. It goes in at once if
+  each of these functions is in the program once.
+- **Any other early save** waits for the files that are left, and hotcraft says how
+  many. They then compile at the normal priority. `hcc ran`, `hcc deoptimize`
   and a restart with the changes wait too.
+- **Afterwards** hotcraft links the early patches once more, with all it knows by
+  then, and compares. If something differs, it says that the first patch was
+  wrong and why, and that the program has to start again. With `-build`, hotcraft
+  does that.
 - **A file that was saved before hotcraft had compiled it** is compiled as it was
   at the start: in a copy of the project's folders, with links to the files that
   haven't changed. Files have their old times there, and headers that are new are
   left out. If only a macro names such a new header, hotcraft refuses to patch the
   source.
 - After a restart with `-build`, only what changed is compiled again.
+
+These early saves wait, because the other files can matter:
+
+- A change of a header, or of several files, or another `#include`.
+- A new, removed or changed function, variable, constant, type or lambda: another
+  file may use it, or have one of that name.
+- An inline function, a template or a weak function: other files have copies.
+- A source that another one includes.
+- A function that a thread stays in, such as a main loop.
+- Anything in a program with optimised files, with libraries of its own, with
+  [hooks](hooks.md), with a debugger attached, that has forked, or that
+  [shares hcc](processes.md) with another one.
 
 hotcraft doesn't compare saves with your own object files, although an earlier
 version did. They have several functions in one section, without a trace of the

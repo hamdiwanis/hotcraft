@@ -18,6 +18,7 @@ import (
 	"github.com/hamdiwanis/hotcraft/internal/agent"
 	"github.com/hamdiwanis/hotcraft/internal/compdb"
 	"github.com/hamdiwanis/hotcraft/internal/image"
+	"github.com/hamdiwanis/hotcraft/internal/link"
 )
 
 // basis compiles the program's sources as they were when it was read, while it
@@ -41,8 +42,15 @@ type basis struct {
 	next  int     // in units
 	again []*unit // whose compile was stopped
 	hurry bool
+	whole map[string]bool    // whether no macro names a header in this file
+	busy  map[*unit]*attempt // what the background compiles
+	base  map[*unit]compiled // what the program was built from, if a save went in early
 	found map[*unit]compiled
 	errs  map[*unit]error
+
+	real    *link.Program // without what those patches changed, as linked; nil if there were none
+	early   []*quick
+	crashed []*agent.Crash // meanwhile
 
 	reflecting sync.Mutex
 	replicas   []*replica
@@ -58,7 +66,7 @@ type basis struct {
 const coarse = 20 * time.Millisecond
 
 func newBasis() *basis {
-	t := &basis{began: time.Now().Add(-coarse), files: map[string]version{}, texts: map[string][]byte{}, gaps: map[*unit]map[string][]string{}, dirs: map[string]int64{}, lacks: map[string]string{}, behind: map[string][]string{}, found: map[*unit]compiled{}, errs: map[*unit]error{}}
+	t := &basis{began: time.Now().Add(-coarse), files: map[string]version{}, texts: map[string][]byte{}, gaps: map[*unit]map[string][]string{}, dirs: map[string]int64{}, lacks: map[string]string{}, behind: map[string][]string{}, whole: map[string]bool{}, busy: map[*unit]*attempt{}, base: map[*unit]compiled{}, found: map[*unit]compiled{}, errs: map[*unit]error{}}
 	t.ctx, t.stop = context.WithCancel(context.Background())
 	t.scan = &compdb.Scan{Read: t.read}
 	return t
@@ -181,15 +189,25 @@ func (s *Session) Changed() []string {
 // Learned is closed when Learn has nothing left to wait for. It is nil if there
 // is nothing to learn.
 func (s *Session) Learned() <-chan struct{} {
+	if s.misfit != nil {
+		done := make(chan struct{})
+		close(done)
+		return done
+	}
 	if s.basis == nil {
 		return nil
 	}
 	return s.basis.done
 }
 
-// Left returns how many files are still to be compiled. It may be called at any
+// Left returns how many files Learn still waits for. It may be called at any
 // time.
-func (s *Session) Left() int { return int(s.left.Load()) }
+func (s *Session) Left() int {
+	if !s.learning.Load() {
+		return 0
+	}
+	return int(s.left.Load())
+}
 
 // explore starts to compile in the background.
 func (s *Session) explore() {
@@ -221,19 +239,49 @@ func (s *Session) run(ctx context.Context, t *basis) {
 		go func() {
 			defer wg.Done()
 			for u := s.fetch(ctx, t); u != nil; u = s.fetch(ctx, t) {
-				c, err := s.compileFirst(ctx, t, u)
-				c.object = nil
-				t.mu.Lock()
-				if err != nil && ctx.Err() != nil {
-					t.again = append(t.again, u)
-				} else if t.found[u] = c; err != nil {
-					t.errs[u] = err
-				}
-				t.mu.Unlock()
+				s.compileOnce(ctx, t, u)
 			}
 		}()
 	}
 	wg.Wait()
+}
+
+func (s *Session) compileOnce(ctx context.Context, t *basis, u *unit) {
+	t.mu.Lock()
+	j := t.busy[u]
+	t.mu.Unlock()
+	if j != nil {
+		defer close(j.done)
+		if ctx == t.back {
+			ctx = j.ctx
+		}
+	}
+	c, err := s.compileFirst(ctx, t, u)
+	c.object = nil
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	delete(t.busy, u)
+	switch {
+	case err != nil && j != nil && j.ctx.Err() != nil && t.back.Err() == nil: // whoever stopped it does it
+	case err != nil && ctx.Err() != nil:
+		t.again = append(t.again, u)
+	default:
+		if t.found[u] = c; err != nil {
+			t.errs[u] = err
+		}
+	}
+}
+
+type attempt struct {
+	ctx  context.Context
+	stop func()
+	done chan struct{} // closed at its end
+}
+
+func (t *basis) begin(ctx context.Context, u *unit) {
+	j := &attempt{done: make(chan struct{})}
+	j.ctx, j.stop = context.WithCancel(ctx)
+	t.busy[u] = j
 }
 
 // halt ends the compiles in the background, but not what they have begun: it
@@ -263,14 +311,20 @@ func (s *Session) fetch(ctx context.Context, t *basis) *unit {
 	for n := len(t.again); n > 0; n = len(t.again) {
 		u := t.again[n-1]
 		t.again = t.again[:n-1]
-		if _, ok := t.found[u]; !ok {
+		if _, ok := t.found[u]; !ok && t.busy[u] == nil {
+			if ctx == t.back {
+				t.begin(ctx, u)
+			}
 			return u
 		}
 	}
 	for t.next < len(t.units) {
 		u := t.units[t.next]
 		t.next++
-		if _, ok := t.found[u]; !ok {
+		if _, ok := t.found[u]; !ok && t.busy[u] == nil {
+			if ctx == t.back {
+				t.begin(ctx, u)
+			}
 			return u
 		}
 	}
@@ -336,16 +390,19 @@ func (t *basis) versions(files []string) map[string]version {
 
 // Learn waits until the program's files are compiled as they were when it was
 // read, and takes that over. Whatever needs to know the program's code calls it
-// first. It fails if one of the files doesn't compile, or if it was stopped.
-func (s *Session) Learn() error {
+// first. It fails if one of the files doesn't compile, if it was stopped, or if
+// a save went in early that isn't right.
+func (s *Session) Learn() (err error) {
 	t := s.basis
 	if t == nil {
-		return nil
+		err, s.misfit = s.misfit, nil
+		return err
 	}
+	s.learning.Store(true)
+	defer s.learning.Store(false)
 	t.mu.Lock()
 	t.hurry = true
 	t.mu.Unlock()
-	var err error
 	ctx, done := s.despite(), make(chan struct{})
 	go func() {
 		defer close(done)
@@ -360,7 +417,10 @@ func (s *Session) Learn() error {
 	var errs []error
 	for _, u := range t.units {
 		err := t.errs[u]
-		if u.judge(err); err == nil {
+		if err != nil || !u.pending { // or that is about the new text
+			u.judge(err)
+		}
+		if err == nil {
 			continue
 		}
 		if u.mistake == nil {
@@ -380,16 +440,33 @@ func (s *Session) Learn() error {
 	s.basis = nil
 	defer t.close()
 	s.accept(t, why)
+	left := s.exe.left()
 	s.learnProgram(t, why)
 	for _, fit := range t.libs {
 		fit(why)
 	}
 	s.units = slices.DeleteFunc(s.units, func(u *unit) bool { return t.errs[u] != nil && u.mistake != nil && !s.part(u) })
+	if t.real != nil {
+		err = s.confirm(t, left)
+	}
 	mark(s.units, s.modules())
 	if s.Conn != nil {
 		s.speedUpAll()
 	}
-	return nil
+	if len(t.early) > 0 {
+		s.hold() // the next save tries again
+	}
+	return err
+}
+
+// learnFor is Learn for somebody who can't restart the program. What asks for
+// that is kept for the next one who can.
+func (s *Session) learnFor() error {
+	err := s.Learn()
+	if errors.As(err, new(*link.Restart)) {
+		s.misfit = err
+	}
+	return err
 }
 
 // Ending says that the program is about to end, so nobody waits for Learn.
@@ -412,7 +489,9 @@ func (s *Session) accept(t *basis, why map[*unit]string) {
 	seen := map[string]bool{}
 	for _, u := range t.units {
 		c := t.found[u]
-		if t.errs[u] == nil {
+		if _, ok := t.base[u]; ok {
+			// it may have a later result
+		} else if t.errs[u] == nil {
 			u.deps, u.last, u.made = c.deps, c, c.made
 			u.remember(c)
 		} else if why[u] != "" {
@@ -475,35 +554,53 @@ func (s *Session) postpone(m *module, in []*member, stale []*unit, why string) {
 
 func (s *Session) learnProgram(t *basis, why map[*unit]string) {
 	m, d := s.exe, s.disk
+	base := func(u *unit) compiled {
+		if c, ok := t.base[u]; ok {
+			return c
+		}
+		return u.last
+	}
 	for _, e := range t.in {
 		u := e.of
-		if why[u] != "" || u.last.file == nil || e.locals == nil && !m.has(e.Source, u.last.file) {
-			continue
-		}
-		for _, f := range slices.Sorted(maps.Keys(u.last.made)) {
-			if v := u.last.made[f]; v.changed > m.built.UnixNano() {
-				why[u] = fmt.Sprintf("%s was changed after %s was built", filepath.Base(f), m.name())
-			} else if slices.Contains(t.behind[e.Source], f) {
-				why[u] = fmt.Sprintf("%s was changed after %s was compiled, and the build didn't notice", filepath.Base(f), filepath.Base(e.Source))
-			}
+		if f := base(u).file; why[u] == "" && f != nil && (e.locals != nil || m.has(e.Source, f)) {
+			why[u] = t.outdated(m, e.Source, base(u).made)
 		}
 	}
-	at, by := m.at, m.slid
-	m.at = agent.Image{}
-	m.slide(-by)
-	s.fill(m, t.in, func(u *unit) (compiled, string) {
-		if why[u] != "" {
-			return compiled{}, why[u]
+	early := m.parts
+	m.linked(func() {
+		if m.parts = map[string]*part{}; t.real != nil {
+			m.prog = t.real
 		}
-		return u.last, ""
+		s.fill(m, t.in, func(u *unit) (compiled, string) {
+			if why[u] != "" {
+				return compiled{}, why[u]
+			}
+			return base(u), ""
+		})
 	})
-	m.at = at
-	m.slide(by)
+	for src, p := range early { // others refer to it
+		if is := m.parts[src]; is != nil {
+			*p, m.parts[src] = *is, p
+		}
+	}
 	for _, e := range t.in {
 		if d.has[e.Source] = m.parts[e.Source] != nil; why[e.of] == "" {
-			d.built[e.Source] = e.of.last
+			d.built[e.Source] = base(e.of)
 		}
 	}
+}
+
+// outdated says why the program may not have these versions of a source and its
+// headers.
+func (t *basis) outdated(m *module, source string, made map[string]version) (why string) {
+	for _, f := range slices.Sorted(maps.Keys(made)) {
+		if v := made[f]; v.changed > m.built.UnixNano() {
+			why = fmt.Sprintf("%s was changed after %s was built", filepath.Base(f), m.name())
+		} else if slices.Contains(t.behind[source], f) {
+			why = fmt.Sprintf("%s was changed after %s was compiled, and the build didn't notice", filepath.Base(f), filepath.Base(source))
+		}
+	}
+	return why
 }
 
 // reuse takes the results of an earlier basis that still hold.

@@ -82,6 +82,11 @@ func (m *module) useSlots(region uint64) {
 
 func (m *module) moveIn(r room) {
 	m.rooms.all = append(m.rooms.all, r)
+	m.goOn(r)
+}
+
+// goOn has new code go to what is left of a room.
+func (m *module) goOn(r room) {
 	m.prog.Code, m.prog.CodeEnd, m.prog.DataAt, m.prog.DataEnd = r.code, r.codeEnd, r.data, r.dataEnd
 }
 

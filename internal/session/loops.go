@@ -208,6 +208,14 @@ func (s *Session) Look() (o Old) {
 	if s.Debugged() {
 		return o // it may have stopped the program
 	}
+	if s.basis != nil {
+		return o // to lead a loop to new code takes all that Learn finds out
+	}
+	if len(s.unmoved) > 0 {
+		var r Result
+		s.moveLoops(&r, s.unmoved)
+		o.Moved, s.unmoved = append(o.Moved, r.Moved...), nil
+	}
 	type copied struct {
 		*replaced
 		*old

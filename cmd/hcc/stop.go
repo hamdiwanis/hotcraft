@@ -180,7 +180,7 @@ func (r *runner) pass(began time.Time, told *bool) {
 	}
 	if n := r.s.Left(); n > 0 && !r.patient && !r.building && time.Since(began) > time.Second {
 		r.patient = true
-		r.say("·", "compiling every file once before the first patch: %d to go", n)
+		r.say("·", "compiling every file once first: %d to go", n)
 	}
 	if !r.started {
 		return

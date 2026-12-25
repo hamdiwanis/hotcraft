@@ -154,7 +154,7 @@ func TestStop(t *testing.T) {
 			a.hang("main.cpp")
 			a.start("off", nil)
 			replace(t, a.dir+"/other.cpp", "counter = 500", "counter = 600")
-			a.waitLogNote("compiling every file once before the first patch")
+			a.waitLogNote("compiling every file once first")
 			a.stops(s.sig, s.code)
 		})
 		during("the first build", func(t *testing.T, a *app) {
@@ -456,11 +456,11 @@ func TestNewerSave(t *testing.T) {
 func TestNewerSaveAtStart(t *testing.T) {
 	t.Parallel()
 	a := buildSlow(t)
-	a.hang("main.cpp")
+	a.hang("other.cpp")
 	a.start("off", nil)
 	pid, pids := a.next()["pid"], a.hung()
-	replace(t, a.dir+"/main.cpp", `"v1"`, `"v2"`)
-	a.waitLogNote("compiling every file once before the first patch")
+	replace(t, a.dir+"/main.cpp", `"v1"`, `"v2"`, "int twice(int x)", "int more() { return 0; }\nint twice(int x)") // which needs all files
+	a.waitLogNote("compiling every file once first")
 	replace(t, a.dir+"/main.cpp", `"v2"`, `"v3"`)
 	time.Sleep(200 * time.Millisecond)
 	hung, _ := strconv.Atoi(pids[1])

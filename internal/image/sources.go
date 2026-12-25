@@ -8,13 +8,15 @@ import (
 	"path/filepath"
 	"slices"
 
+	"github.com/hamdiwanis/hotcraft/internal/compdb"
 	"github.com/hamdiwanis/hotcraft/internal/obj"
 )
 
 // source is a compiled file in the debug information of an ELF program.
 type source struct {
-	path string
-	code [][2]uint64
+	path  string
+	code  [][2]uint64
+	parts []string // other sources that it includes
 }
 
 func within(code [][2]uint64, y Sym) bool {
@@ -117,12 +119,45 @@ func readSource(info, abbrev, line, ranges, str []byte, more map[string][]byte) 
 	if err != nil || c == nil || c.Tag != dwarf.TagCompileUnit {
 		return nil
 	}
-	path, _ := c.Val(dwarf.AttrName).(string)
-	if dir, _ := c.Val(dwarf.AttrCompDir).(string); !filepath.IsAbs(path) {
-		path = filepath.Join(dir, path)
+	dir, _ := c.Val(dwarf.AttrCompDir).(string)
+	abs := func(path string) string {
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(dir, path)
+		}
+		return filepath.Clean(path)
 	}
-	code, _ := d.Ranges(c)
-	return &source{filepath.Clean(path), code}
+	path, _ := c.Val(dwarf.AttrName).(string)
+	s := &source{path: abs(path)}
+	s.code, _ = d.Ranges(c)
+	if lines, err := d.LineReader(c); err == nil && lines != nil {
+		for _, f := range lines.Files() {
+			if f != nil && compdb.Dialect(f.Name) != "" && abs(f.Name) != s.path {
+				s.parts = append(s.parts, abs(f.Name))
+			}
+		}
+	}
+	return s
+}
+
+// Shared reports whether another source file that the program describes includes
+// this one.
+func (im *Image) Shared(src string) bool {
+	return slices.ContainsFunc(im.sources, func(s *source) bool {
+		hits, _ := pick(s.parts, src)
+		return len(hits) > 0
+	})
+}
+
+// Describes reports whether the program has debug information of a source file.
+func (im *Image) Describes(src string) bool {
+	is, err := os.Stat(src)
+	return slices.ContainsFunc(im.sources, func(s *source) bool {
+		if s.path == src || err != nil || filepath.Base(s.path) != filepath.Base(src) {
+			return s.path == src
+		}
+		fi, err := os.Stat(s.path)
+		return err == nil && os.SameFile(is, fi)
+	})
 }
 
 type readerAt []byte

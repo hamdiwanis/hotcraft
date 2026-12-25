@@ -388,22 +388,46 @@ func (s *Session) reload() {
 // save: another file of the same save may have had a mistake.
 func (s *Session) Patch(ctx context.Context, files map[string]bool, current func() bool) (*Result, error) {
 	defer s.Until(ctx)()
-	if err := s.Learn(); err != nil {
-		for _, u := range s.units {
-			u.pending = u.pending || !s.cut(err) && slices.ContainsFunc(u.files(), func(f string) bool { return files[f] })
+	if s.basis != nil {
+		early := s.touches(files)
+		s.learning.Store(len(early) != 1)
+		defer s.learning.Store(false)
+		began := time.Now()
+		made, err := s.sideBySide(files, early, current)
+		if err == nil {
+			took := time.Since(began)
+			res, done, err := s.alone(files, early, made, current)
+			if done {
+				if res != nil {
+					res.Compile += took
+				}
+				return res, err
+			}
 		}
-		if !s.cut(err) {
+		if err == nil {
+			if err = s.Learn(); err == nil {
+				for _, u := range early {
+					u.take(made)
+				}
+			}
+		}
+		if err != nil && !s.cut(err) {
+			for _, u := range early {
+				u.pending = true
+			}
 			s.unread.saved(s.known(files), s.units)
 			s.untold = append(s.untold, s.refused(files)...)
 		}
-		return nil, err
+		if err != nil {
+			return nil, err
+		}
 	}
 	n := &s.around
 	s.reload()
 	hit := map[*unit]bool{}
 	waiting := false
 	for _, u := range s.units {
-		if u.news || slices.ContainsFunc(u.files(), func(f string) bool { return files[f] }) {
+		if u.news || u.uses(files) {
 			hit[u] = true
 			if files[u.Source] && s.exe.prog.Spare[u.Source] != nil && !u.lib {
 				s.exe.prog.Fresh[u.Source] = true

@@ -69,7 +69,7 @@ func (s *Session) asBefore(p *part) error {
 // a debugger can follow. Saves of it stay unoptimised until Optimize.
 func (s *Session) Deoptimize(ctx context.Context, name string) (*Result, error) {
 	defer s.Until(ctx)()
-	if err := s.Learn(); err != nil {
+	if err := s.learnFor(); err != nil {
 		return nil, err
 	}
 	units, err := s.source(name)
@@ -97,7 +97,7 @@ func (s *Session) Deoptimize(ctx context.Context, name string) (*Result, error) 
 // Optimize puts it back, with the changes made meanwhile.
 func (s *Session) Optimize(ctx context.Context, name string) (*Result, error) {
 	defer s.Until(ctx)()
-	if err := s.Learn(); err != nil {
+	if err := s.learnFor(); err != nil {
 		return nil, err
 	}
 	units, err := s.source(name)

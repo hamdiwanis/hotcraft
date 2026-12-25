@@ -252,8 +252,14 @@ func (s *Session) asBuilt() *module {
 // unpatch gets ready for the program as it was built. The next Patch brings the
 // changes since then back.
 func (s *Session) unpatch() {
-	if s.basis != nil { // nothing was patched yet
-		s.exe = s.asBuilt()
+	if t := s.basis; t != nil {
+		s.exe, s.patched, t.real = s.asBuilt(), nil, nil
+		for u, c := range t.base { // only these were patched
+			if u.was = (compiled{}); u.last.file != c.file {
+				u.was = c
+			}
+			u.pending = u.was.file != nil || !u.current()
+		}
 		return
 	}
 	n := &s.around

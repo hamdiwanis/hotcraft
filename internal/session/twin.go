@@ -16,7 +16,7 @@ import (
 // next Patch brings it what was saved since. open does most of the work, and
 // may run while this session goes on.
 func (s *Session) Twin(settings Settings) (open func(context.Context) (*Session, error), err error) {
-	if err := s.Learn(); err != nil {
+	if err := s.learnFor(); err != nil {
 		return nil, err
 	}
 	d := *s.disk

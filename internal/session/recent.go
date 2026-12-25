@@ -210,7 +210,7 @@ func (s *Session) recall(u *unit, keep string) (compiled, bool) {
 	r.mu.Lock()
 	var mine []*result
 	for _, a := range slices.Backward(r.all) {
-		if a.u == u {
+		if a.u == u.real() {
 			mine = append(mine, a)
 		}
 	}
@@ -268,6 +268,7 @@ func (s *Session) store(u *unit, c compiled, object []byte, began time.Time, fir
 		return
 	}
 	v := s.view()
+	u = u.real()
 	a := &result{u: u, size: int64(len(object)), compiled: c, root: c.file.Root, lambdas: c.file.Lambdas, places: c.file.Places, inlined: c.file.Inlined, source: v.text(u.Source).is}
 	a.compiled.file, a.compiled.debug = nil, nil
 	var ok bool
