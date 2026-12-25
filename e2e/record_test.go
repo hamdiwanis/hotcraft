@@ -146,6 +146,33 @@ func TestSaveDuringOneCommand(t *testing.T) {
 	}
 }
 
+// make had already seen that shape.cpp hadn't changed.
+func TestSaveDuringFirstMake(t *testing.T) {
+	t.Parallel()
+	a := project(t, "make")
+	a.sh("make")
+	a.outdate("main.cpp")
+	a.write("build.sh", `set -e
+[ -e late ] || exec make
+make main.o
+touch compiled
+while [ -e late ]; do sleep 0.05; done
+make -o shape.o
+`)
+	a.touch("late")
+	a.building("sh build.sh")
+	a.poll("the compile", func() bool {
+		_, err := os.Stat(filepath.Join(a.dir, "compiled"))
+		return err == nil
+	})
+	replace(t, filepath.Join(a.dir, "shape.cpp"), "side * side", "side + 50")
+	os.Remove(filepath.Join(a.dir, "late"))
+	a.waitLog("a file was saved during the build")
+	a.waitLog("watching")
+	a.want(a.next(), "area", "54")
+	a.patched(a.edit("shape.cpp", "side + 50", "side + 60"), "Shape::area() const")
+}
+
 func (a *app) outdate(files ...string) {
 	a.t.Helper()
 	later := time.Now().Add(time.Second)

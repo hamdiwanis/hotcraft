@@ -27,7 +27,8 @@ const patience = 3 * time.Second
 // runner runs the program and brings it up to date on every save.
 type runner struct {
 	db      string
-	command string // builds the program; empty if hotcraft shouldn't
+	command string    // builds the program; empty if hotcraft shouldn't
+	began   time.Time // the first build, if it is done already
 	verbose bool
 	args    []string         // the program and its arguments
 	ready   func()           // called once the program runs; may be nil
@@ -108,39 +109,35 @@ func (r *runner) watch() error {
 		r.tty = openTerminal()
 	}
 
-	if r.command != "" {
-		if err := r.record(); err != nil {
+	for before := []string(nil); r.s == nil; {
+		if err := r.prepare(); err != nil {
 			return err
 		}
-		say("›", "building: %s", r.command)
-		if _, err := r.build(true); errors.As(err, &ended{}) {
-			return err
-		} else if err != nil {
-			return fmt.Errorf("the build failed: %w", err)
+		// What was saved during the build may be in it or not.
+		late := r.s.Saved(r.began)
+		if r.command == "" || len(late) == 0 {
+			break
 		}
-	}
-	exe, err := exec.LookPath(r.args[0])
-	if err != nil {
-		return err
-	}
-	r.args[0] = exe
-	r.findCommands()
-	if r.s, err = session.Prepare(r.db, exe); err != nil {
-		var old *session.Outdated
-		if r.pid != 0 && errors.As(err, &old) {
-			return fmt.Errorf("%s is newer than the running program. Build it, start it again, and attach to that", old.Files[0])
+		if !slices.ContainsFunc(late, func(f string) bool { return !slices.Contains(before, f) }) {
+			say("!", "%s changes during every build, so the program may lack what you just saved there", filepath.Base(late[0]))
+			break
 		}
-		return r.advise(err)
+		say("·", "a file was saved during the build")
+		r.s.Discard(late)
+		r.discardMissing()
+		r.s.Close()
+		r.s, r.began, before = nil, time.Time{}, late
 	}
 	r.s.Rebuilds = r.command != ""
 	if r.verbose {
 		r.s.Notice = func(text string) { say("·", "%s", text) }
 	}
+	var err error
 	if r.control, err = control.Listen(r.s.Dir()); err != nil {
 		say("!", "hcc status and hcc restart can't reach this program: %v", err)
 	}
 	heard = func(mark, text string) { r.control.Emit(control.Event{Event: "message", Mark: mark, Text: text}) }
-	r.seen = stamps(r.s.Files())
+	r.seen, r.other[0] = stamps(r.s.Files()), stamps(r.s.Others())
 	if err := r.start(); err != nil {
 		return err
 	}
@@ -198,6 +195,35 @@ func (r *runner) watch() error {
 func (r *runner) leave() error {
 	say("·", "pid %d goes on with the code it has now", r.pid)
 	return ended{0}
+}
+
+func (r *runner) prepare() error {
+	if r.command != "" && r.began.IsZero() {
+		if err := r.record(); err != nil {
+			return err
+		}
+		r.began = time.Now()
+		say("›", "building: %s", r.command)
+		if _, err := r.build(true); errors.As(err, &ended{}) {
+			return err
+		} else if err != nil {
+			return fmt.Errorf("the build failed: %w", err)
+		}
+	}
+	exe, err := exec.LookPath(r.args[0])
+	if err != nil {
+		return err
+	}
+	r.args[0] = exe
+	r.findCommands()
+	if r.s, err = session.Prepare(r.db, exe); err != nil {
+		var old *session.Outdated
+		if r.pid != 0 && errors.As(err, &old) {
+			return fmt.Errorf("%s is newer than the running program. Build it, start it again, and attach to that", old.Files[0])
+		}
+		return r.advise(err)
+	}
+	return nil
 }
 
 // warn says so if the program isn't a debug build. Otherwise nothing shows it:

@@ -21,6 +21,7 @@ const usage = `hcc runs a C or C++ program and patches it on every save.
 
   hcc run [-p DIR] [-build CMD] [-log FILE] [-v] -- PROGRAM [ARGS...]
   hcc attach [-p DIR] [-log FILE] [-v] PID
+  hcc test [-p DIR] [-target NAME] [-n] [-log FILE] [-v] FILE [-- ARGS...]
   hcc status [-pid N]
   hcc restart [-pid N]
   hcc ran [-seconds N] [-edit] [-pid N]
@@ -28,7 +29,8 @@ const usage = `hcc runs a C or C++ program and patches it on every save.
   hcc version
 
   -p DIR     the folder with compile_commands.json (default: the program's
-             folder). Without that file, hcc learns the commands from -build
+             folder, or for a test the nearest one above it). Without that
+             file, hcc run learns the commands from -build
   -build CMD the command that builds the program, such as "cmake --build build".
              hcc runs it at the start, and when a change can't be patched
              or the program crashed: then it starts the new build
@@ -38,6 +40,13 @@ const usage = `hcc runs a C or C++ program and patches it on every save.
 
 hcc attach does the same for a program that is already running, without a
 restart. When hcc ends, the program goes on with the code it has.
+
+test builds the program of one test from only the files that the test needs,
+and runs it. It works with Ninja and with CMake's Makefiles.
+
+  FILE         the source of the test
+  -target NAME the program to build, if FILE is part of several
+  -n           build it, but don't run it
 
 From another terminal, status shows what runs and what is patched, and restart
 starts the program again: a new build of it if hcc has -build, otherwise the one
@@ -77,6 +86,9 @@ func main() {
 	}
 	switch command {
 	case "run", "attach":
+	case "test":
+		r, err := prepareTest(os.Args[2:])
+		finish(r, err)
 	case "try":
 		r, err := prepareTry(os.Args[2:])
 		finish(r, err)

@@ -319,6 +319,28 @@ func (s *Session) Refresh() (wait func()) {
 	return func() { <-done }
 }
 
+// Saved returns the files that changed after a time, without those made in the build folder.
+func (s *Session) Saved(after time.Time) []string {
+	var out []string
+	add := func(f string) {
+		if fi, err := os.Stat(f); err == nil && fi.ModTime().After(after) && !slices.Contains(out, f) {
+			out = append(out, f)
+		}
+	}
+	for _, u := range s.units {
+		under := func(f string) bool { return strings.HasPrefix(f, u.Dir+string(filepath.Separator)) }
+		for _, f := range u.files() {
+			if !under(f) || under(u.Source) {
+				add(f)
+			}
+		}
+	}
+	for _, f := range s.unread.files {
+		add(f)
+	}
+	return out
+}
+
 // Discard deletes what the project's own build made from these files, so that
 // it makes it again. Many build tools only look whether an object file is
 // newer than its source. It is, but without the change, if the source was saved

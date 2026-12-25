@@ -218,6 +218,37 @@ func TestSaveDuringCompile(t *testing.T) {
 	a.want(a.next(), "label", "v2")
 }
 
+func TestSaveDuringFirstBuild(t *testing.T) {
+	t.Parallel()
+	a := build(t, "app")
+	a.touch("late")
+	a.launch(os.Getenv("HOTCRAFT_FAST"), []string{"-p", a.dir, "-build", "sh '" + a.dir + "/build.sh'"}, a.dir+"/app")
+	a.waitLog("building")
+	time.Sleep(500 * time.Millisecond)
+	replace(t, a.dir+"/main.cpp", `"v1"`, `"v2"`)
+	os.Remove(filepath.Join(a.dir, "late"))
+	a.waitLog("a file was saved during the build")
+	a.waitLog("watching")
+	a.want(a.next(), "label", "v2")
+}
+
+func TestBuildWritesHeader(t *testing.T) {
+	t.Parallel()
+	a := build(t, "app")
+	script, err := os.ReadFile(a.dir + "/build.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script = []byte(strings.Replace(string(script), "\n[ ! -e slow", "\nsleep 0.1; echo >> app.h\n[ ! -e slow", 1))
+	if err := os.WriteFile(a.dir+"/build.sh", script, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a.launch(os.Getenv("HOTCRAFT_FAST"), []string{"-p", a.dir, "-build", "sh '" + a.dir + "/build.sh'"}, a.dir+"/app")
+	a.waitLog("a file was saved during the build")
+	a.waitLog("app.h changes during every build")
+	a.waitLog("watching")
+}
+
 func TestEndDuringBuild(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {

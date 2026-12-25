@@ -274,6 +274,61 @@ frame, as games mostly do: code in `main` itself would keep running as it was.
 `docs/demo/make.py` makes the recording in the README from a real run. The game
 hasn't been tried on Linux.
 
+## One test, before the build ends
+
+`hcc test FILE` does what the linker does, but before the compiles: starting
+with the test, it adds the first file that defines a missing symbol. It knows
+what a file defines from the object file of the last build. Then the project's
+own Ninja or Makefiles compile the files that are out of date, and the
+project's own command links them, with libraries that only have these members.
+If the linker misses something, the source that looks most like it is next.
+
+One test file of spdlog, whose tests are a single Catch2 program of 145 files,
+after a change to spdlog's central header (gcc, 4 busy cores):
+
+| | Files compiled | CPU time | Until the program was linked |
+|---|---|---|---|
+| `hcc test -n tests/test_misc.cpp` | 6 | 20 to 22 s | 40 and 127 s |
+| `ninja spdlog-utests` | 35 | 100 to 104 s | 203 and 219 s |
+
+Each of the 28 test files of the program gave the same result alone
+as in the whole program. With hot reload, a test had run 50 s after such a
+change, and 4 s after a start without one. That needs number 2 of the
+[backlog](backlog.md): without it, hotcraft first compiles all 94 files that the
+test needs, most of them Catch2's.
+
+**The test has to behave as in the real program.** So hotcraft keeps the order
+of the files, and links a file that nobody calls if it
+
+- replaces a weak function, or `malloc`, `new` and the like,
+- does something at startup or at the end that others could notice: it calls
+  code outside the file, or shares a variable with the test's files,
+- adds to a section that the test's files read as a list,
+- was never compiled, or changed since. Nobody knows what it does at startup.
+
+It leaves out other tests: files that at startup only register tests with
+googletest, Catch2, doctest or Boost.Test, and files in the test's own folder
+that at startup only call what the test itself calls then. `-v` names them.
+
+When it can still differ from the real program:
+
+- What a file does at startup is known from its last build. If a changed header
+  changes that, hotcraft only notices once the file is compiled again.
+- Other programs that the test starts, and files that the build makes after
+  linking, aren't brought up to date.
+- The test runs from hotcraft's own cache folder, so files that it looks for
+  next to itself aren't there.
+- A function that is only looked up by its name, with `dlsym`, is missing if
+  its file is.
+- If two files disagree about an inline function, which is a mistake in C++, the
+  real program may use the copy of a file that is left out.
+
+Other limits: only Ninja (tried with CMake and Meson), and Makefiles from CMake.
+`-flto` is refused. With Makefiles, a build that is already running is waited
+for to its end; with Ninja, only until it has made the files that the test
+needs. After a crash, the next save builds and starts the test again, as with
+`-build`.
+
 ## Optimised builds, and builds without `-g`
 
 The same nine edits to a small test program, built with each level:

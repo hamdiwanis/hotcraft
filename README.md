@@ -82,6 +82,20 @@ sound.cpp:12: Beep::play(int) ×2
 Functions that run all the time, such as those that draw a frame, are left out.
 `hcc ran -edit` then opens the one you pick in your `$EDITOR`.
 
+After a change to a header that everything includes, a full build can take
+minutes. `hcc test` compiles only the files that one test needs, and runs the
+test with hot reload:
+
+```bash
+hcc test tests/shapes_test.cpp -- '--gtest_filter=Shapes.*'
+```
+
+The project must have been built once, with Ninja or with Makefiles from CMake,
+and needs a `compile_commands.json`.
+hotcraft says how many files of the real test program it left out;
+[here](docs/spike-results.md#one-test-before-the-build-ends) is when that can
+make a difference.
+
 ## Install
 
 There is no release yet, so build it from source for now. It needs Go 1.25:

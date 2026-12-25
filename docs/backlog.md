@@ -81,10 +81,12 @@ After this, hotcraft is an honest alternative for debug builds.
   program's own code, so it doesn't notice a patched library).*
   **`hcc attach PID`** for programs that are already running. Live++ needs its
   agent in the program, so this isn't needed to match it.
-- *Done.* **"What ran?"** Press a button in your program, see which of your functions
-  ran, and edit one.
-- *To do.* **Start before the build ends:** run one test as soon as the files it needs are
-  compiled.
+- *Done on Linux x86-64, not run on macOS.* **"What ran?"** Press a button in your
+  program, see which of your functions ran, and edit one.
+- *Done on Linux x86-64, not run on macOS.* **Start before the build ends:** run one
+  test as soon as the files it needs are compiled. `hcc test FILE`, for Ninja and
+  Makefiles from CMake;
+  [numbers and limits](spike-results.md#one-test-before-the-build-ends).
 - *Done on Linux, not run on a Mac yet.* **`hcc try doom`:** one command fetches,
   builds and starts a famous program, ready to edit. Another one is a new entry
   in `internal/try/programs.go`.

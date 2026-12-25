@@ -351,7 +351,7 @@ func (a *app) edit(file string, pairs ...string) string {
 	}
 	if ext := filepath.Ext(file); a.mode == "all" && (ext == ".cpp" || ext == ".c") {
 		a.poll("the faster compile of "+file, func() bool {
-			return slices.ContainsFunc(a.snapshot(&a.fast), func(l string) bool { return strings.Contains(l, " "+file+" ") })
+			return slices.ContainsFunc(a.snapshot(&a.fast), func(l string) bool { return strings.Contains(l, " "+filepath.Base(file)+" ") })
 		})
 	}
 	from := len(a.snapshot(&a.log))

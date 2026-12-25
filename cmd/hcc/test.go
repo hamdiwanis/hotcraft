@@ -1,0 +1,88 @@
+package main
+
+import (
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/hamdiwanis/hotcraft/internal/partial"
+)
+
+func prepareTest(args []string) (*runner, error) {
+	fs := flag.NewFlagSet("test", flag.ExitOnError)
+	fs.Usage = func() { fmt.Fprint(os.Stderr, usage) }
+	db := fs.String("p", "", "")
+	target := fs.String("target", "", "")
+	only := fs.Bool("n", false, "")
+	verbose := fs.Bool("v", false, "")
+	log := fs.String("log", "", "")
+	fs.Parse(args)
+	if fs.NArg() == 0 || fs.NArg() > 1 && fs.Arg(1) != "--" {
+		fs.Usage()
+		os.Exit(2)
+	}
+	src, err := filepath.Abs(fs.Arg(0))
+	if err != nil {
+		return nil, err
+	}
+	if *db == "" {
+		if *db, err = database(src); err != nil {
+			return nil, err
+		}
+	}
+	if *db, err = filepath.Abs(*db); err != nil {
+		return nil, err
+	}
+	logTo(*log)
+	o := partial.Options{DB: *db, Source: src, Target: *target, All: *verbose, Say: func(text string) { say("·", "%s", text) }}
+	began := time.Now()
+	if err := partial.Build(o); err != nil {
+		return nil, err
+	}
+	dir, exe, err := o.Dir()
+	if err != nil {
+		return nil, err
+	}
+	if *only {
+		os.Exit(0)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	command := []string{self, "test", "-n", "-p", *db}
+	if *target != "" {
+		command = append(command, "-target", *target)
+	}
+	for i, a := range command {
+		command[i] = quote(a)
+	}
+	program := append([]string{exe}, fs.Args()[min(2, fs.NArg()):]...)
+	return &runner{db: dir, command: strings.Join(append(command, quote(src)), " "), began: began, verbose: *verbose, args: program}, nil
+}
+
+func database(src string) (string, error) {
+	for d := filepath.Dir(src); ; d = filepath.Dir(d) {
+		for _, p := range []string{d, filepath.Join(d, "build")} {
+			if _, err := os.Stat(filepath.Join(p, "compile_commands.json")); err == nil {
+				return p, nil
+			}
+		}
+		if d == filepath.Dir(d) {
+			return "", fmt.Errorf("no compile_commands.json above %s; name its folder with -p. CMake makes one with -DCMAKE_EXPORT_COMPILE_COMMANDS=ON", src)
+		}
+	}
+}
+
+var plain = regexp.MustCompile(`^[\w./+-]+$`)
+
+func quote(s string) string {
+	if plain.MatchString(s) {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
