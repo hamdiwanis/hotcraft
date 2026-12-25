@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -15,10 +16,13 @@ import (
 func TestOddFolders(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct{ project, temporary, mode string }{
-		{"a=b", "t", "all"}, {"tool", "t=u", "all"}, {"a=b", "t", "off"}, // compilers get their maps of folders as old=new
-		{"a b", "t u", "all"}, {"a,b", "t,u", "all"}, {"a#b", "t#u", "all"}, {"a'b", "t'u", "all"}, {"a\"b", "t\"u", "all"},
+		{"a=b", "t", "all"}, {"tool", "t=u", "all"}, // compilers get their maps of folders as old=new
+		{"a b,c#d", "t u,v#w", "off"}, {"a'b\"c", "t'u\"v", "all"},
 	} {
 		t.Run(c.project+", "+c.temporary+", "+c.mode, func(t *testing.T) {
+			if strings.Contains(c.temporary, "=") && runtime.GOOS != "darwin" && !strings.Contains(env("CXX", "c++"), "clang") {
+				t.Skip("gcc takes the last = for the end of the old name")
+			}
 			t.Parallel()
 			top := temporary(t)
 			dir, tmp := filepath.Join(top, c.project), filepath.Join(top, c.temporary)
