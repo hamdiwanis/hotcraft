@@ -41,9 +41,9 @@ func (r *runner) during(files map[string]string, work func(ctx context.Context) 
 	ctx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)
 	save, newer := session.Newer(ctx)
-	done, here := make(chan error, 1), make(chan func())
-	r.here = here
-	facts := r.facts()
+	here, leave := r.receive()
+	defer leave()
+	done, facts := make(chan error, 1), r.facts()
 	go func() { done <- work(save) }()
 	paths, news := slices.Collect(maps.Keys(files)), 0
 	var late <-chan time.Time
@@ -85,8 +85,20 @@ func (r *runner) during(files map[string]string, work func(ctx context.Context) 
 	}
 }
 
-// onMain runs f in the main loop, for work that during does.
+// receive has the loop that calls it do what onMain gets.
+func (r *runner) receive() (here chan func(), leave func()) {
+	was := r.here
+	here = make(chan func())
+	r.here = here
+	return here, func() { r.here = was }
+}
+
+// onMain runs f in the main loop, for work that during or wait does.
 func (r *runner) onMain(f func()) {
+	if r.here == nil {
+		f()
+		return
+	}
 	done := make(chan struct{})
 	r.here <- func() {
 		defer close(done)
@@ -100,6 +112,8 @@ func (r *runner) onMain(f func()) {
 func (r *runner) wait(f func()) {
 	ctx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)
+	here, leave := r.receive()
+	defer leave()
 	facts, undo, done := r.facts(), r.s.Until(ctx), make(chan struct{})
 	go func() {
 		defer close(done)
@@ -113,6 +127,8 @@ func (r *runner) wait(f func()) {
 		select {
 		case <-done:
 			return
+		case f := <-here:
+			f()
 		case c := <-r.control.Asks():
 			c.Answer(r.status(c.Request, facts))
 		case c := <-r.requests():

@@ -71,7 +71,8 @@ their own, and all of them run for every patch. One of them has to call
 `hotcraft_frame()`, no matter which.
 
 A library that is loaded gets the changes since its build before `dlopen`
-returns. That doesn't wait for `hotcraft_frame()`, and no hooks run. If a struct
+returns. That doesn't wait for `hotcraft_frame()`, and no hooks run, unless hcc
+[takes too long](patching.md#shared-libraries). If a struct
 in it has an old layout, it needs a new build and a restart.
 
 ## Change a struct and keep its objects

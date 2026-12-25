@@ -184,6 +184,20 @@ func TestOnMain(t *testing.T) {
 	}
 }
 
+func TestOnMainWhileWaiting(t *testing.T) {
+	r, n := quietRunner(t, true), 0
+	add := func() { r.onMain(func() { n++ }) }
+	add()
+	r.wait(func() {
+		add()
+		r.onMain(func() { r.wait(add) })
+		add()
+	})
+	if add(); n != 5 {
+		t.Errorf("%d of 5 ran", n)
+	}
+}
+
 func TestDuringSave(t *testing.T) {
 	r := quietRunner(t, true)
 	file := filepath.Join(t.TempDir(), "a.c")

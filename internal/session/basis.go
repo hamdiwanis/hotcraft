@@ -340,9 +340,14 @@ func (s *Session) Learn() error {
 	t.mu.Lock()
 	t.hurry = true
 	t.mu.Unlock()
-	ctx := s.despite()
-	s.run(ctx, t)
-	if err := cmp.Or(context.Cause(ctx), t.halt(ctx), t.ctx.Err()); err != nil {
+	var err error
+	ctx, done := s.despite(), make(chan struct{})
+	go func() {
+		defer close(done)
+		s.run(ctx, t)
+		err = cmp.Or(context.Cause(ctx), t.halt(ctx), t.ctx.Err())
+	}()
+	if s.meanwhile(done); err != nil {
 		return err
 	}
 

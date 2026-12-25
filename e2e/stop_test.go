@@ -489,39 +489,60 @@ func TestNewerSaveBeforeRestart(t *testing.T) {
 	}
 }
 
-// A library whose last save had a mistake is compiled again when it is loaded,
-// and the program waits for that.
 func TestStopLibrary(t *testing.T) {
 	t.Parallel()
-	a := buildLibs(t)
-	a.slowDown()
-	a.ready("off", nil, a.dir)
-	a.edit("plugin.cpp", "counter * 10 + 1", "counter * 10 + 2") // from now on hotcraft hears of the library
-	load := func(from, to string) []string {
-		if said := a.edit("plugin.cpp", from, to); !strings.Contains(said, "compile error") {
+	// The library comes later than the program, so its source isn't compiled yet.
+	load := func(t *testing.T) *app {
+		t.Parallel()
+		a := buildLibs(t)
+		a.sh("mv", library("plugin"), "later")
+		a.slowDown()
+		a.ready("off", nil, a.dir)
+		a.edit("engine.cpp", "side * side", "side * side + 1") // from now on hotcraft hears of the library
+		a.hang("plugin.cpp")
+		a.rewrite("plugin.cpp", "counter * 10 + 1", "counter * 10 + 2")
+		a.sh("mv", "later", library("plugin"))
+		a.touch("load")
+		return a
+	}
+	t.Run("another save", func(t *testing.T) {
+		a := load(t)
+		pids, from := a.hung(), len(a.snapshot(&a.log))
+		a.rewrite("engine.cpp", "side * side + 1", "side * side + 2")
+		a.waitLogFrom(from, "plugin.cpp was changed after "+library("plugin")+" was built")
+		a.gone(pids)
+		a.patched(a.waitLogFrom(from, "patched "), "Square::area() const")
+		a.want(a.next(), "area", "11")
+	})
+	t.Run("a save of its source", func(t *testing.T) {
+		t.Parallel()
+		a := buildLibs(t)
+		a.slowDown()
+		a.ready("off", nil, a.dir)
+		a.edit("plugin.cpp", "counter * 10 + 1", "counter * 10 + 2")
+		if said := a.edit("plugin.cpp", "counter * 10 + 2", "counter * 10 + x"); !strings.Contains(said, "compile error") {
 			t.Fatalf("a mistake: %s", said)
 		}
 		a.hang("plugin.cpp")
-		a.touch("load")
-		return a.hung()
-	}
-
-	pids := load("counter * 10 + 2", "counter * 10 + x")
-	from := len(a.snapshot(&a.log))
-	replace(t, a.dir+"/plugin.cpp", "counter * 10 + x", "counter * 10 + 3")
-	said := a.waitLogFrom(from, "loaded just now")
-	a.gone(pids)
-	a.patched(said, "plugin_tick")
-	a.poll("the last save, which follows", func() bool { return a.next().num("plugin")%10 == 3 })
-
-	a.loads(false)
-	load("counter * 10 + 3", "counter * 10 + x")
-	a.stops(syscall.SIGTERM, 143)
-	for _, l := range a.snapshot(&a.out) {
-		if strings.Contains(l, " plugin=") && strings.HasSuffix(strings.Fields(l[strings.Index(l, " plugin="):])[0], "1") {
-			t.Errorf("the library ran as it was built: %s", l)
+		a.rewrite("plugin.cpp", "counter * 10 + x", "counter * 10 + y")
+		pids := a.hung()
+		a.want(a.loadsPatched("plugin_tick"), "plugin", "9012")
+		from := len(a.snapshot(&a.log))
+		a.rewrite("plugin.cpp", "counter * 10 + y", "counter * 10 + 3")
+		a.patched(a.waitLogFrom(from, "patched "), "plugin_tick")
+		a.gone(pids)
+		st := a.next()
+		a.want(st, "plugin", itoa(st.num("plugin")/10)+"3")
+	})
+	t.Run("terminated", func(t *testing.T) {
+		a := load(t)
+		a.stops(syscall.SIGTERM, 143)
+		for _, l := range a.snapshot(&a.out) {
+			if strings.Contains(l, " plugin=") {
+				t.Errorf("the library ran as it was built: %s", l)
+			}
 		}
-	}
+	})
 }
 
 // A debugger that has the program stopped keeps it from ending, and from

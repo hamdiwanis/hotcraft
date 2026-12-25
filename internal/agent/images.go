@@ -101,6 +101,22 @@ func (a *Conn) HoldLoads() error {
 // program that was running before the agent was in it.
 func (a *Conn) Loads() <-chan uint32 { return a.loads }
 
+// Later has Loads get a number again, unless there is a newer one.
+func (a *Conn) Later(n uint32) {
+	a.latest.Lock()
+	defer a.latest.Unlock()
+	select {
+	case a.loads <- n:
+	default:
+	}
+}
+
+// Claim reports whether a thread still waits. If so, it does for 5 seconds more.
+func (a *Conn) Claim() (bool, error) {
+	b, err := a.request(66, nil)
+	return err == nil && le.Uint64(b) > 0, err
+}
+
 func (a *Conn) Go(n uint32) error {
 	_, err := a.request(64, le.AppendUint64(nil, uint64(n)))
 	return err

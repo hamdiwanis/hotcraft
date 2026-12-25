@@ -29,10 +29,14 @@ func (a *app) wrap(first string) {
 	})
 }
 
-func (a *app) calls() (out []string) {
-	path := filepath.Join(a.dir, "calls")
-	b, _ := os.ReadFile(path)
-	os.Remove(path)
+func (a *app) calls() []string {
+	defer os.Remove(filepath.Join(a.dir, "calls"))
+	return a.called()
+}
+
+// called leaves the list: a call that comes meanwhile isn't lost.
+func (a *app) called() (out []string) {
+	b, _ := os.ReadFile(filepath.Join(a.dir, "calls"))
 	for l := range strings.Lines(string(b)) {
 		if l = strings.TrimSpace(l); !strings.HasSuffix(l, " --version") {
 			out = append(out, l)

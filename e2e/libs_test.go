@@ -378,6 +378,28 @@ func TestPluginChurn(t *testing.T) {
 	a.ends(0)
 }
 
+func TestPluginChurnDuringCompile(t *testing.T) {
+	t.Parallel()
+	a := buildLibs(t)
+	a.wrap(a.hold())
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil, a.dir)
+	a.touch("churn")
+	a.edit("plugin.cpp", "counter * 10 + 1", "counter * 10 + 2")
+	a.poll("some loads", func() bool { return a.next().num("loads") > 20 })
+	first := a.next()
+	a.stalls("engine.cpp", "side * side", "side * side + 1")
+	time.Sleep(6 * time.Second) // longer than a load waits
+	st := a.next()
+	a.want(st, "old", first["old"], "area", "9")
+	a.release()
+	a.poll("the edit", func() bool { return a.next()["area"] == "10" })
+	a.poll("more loads", func() bool { return a.next().num("loads") > st.num("loads")+5 })
+	a.want(a.next(), "old", first["old"], "pid", first["pid"])
+	if n := st.num("loads") - first.num("loads"); n < 20 {
+		t.Errorf("%d loads while hcc compiled", n)
+	}
+}
+
 // levelled has a variable of the engine that the plugin reads as it is declared
 // in shared.h.
 func levelled(t *testing.T) *app {
@@ -470,6 +492,167 @@ func TestPluginSavedMeanwhile(t *testing.T) {
 	a.change("main.cpp", heap, "int extra() { return 1; }")
 	a.waitLog("restarted · pid ")
 	a.want(a.loadsPatched("plugin_tick"), "plugin", "9012", "extra", "1")
+}
+
+// stalls makes a change whose compile waits for release.
+func (a *app) stalls(file, old, new string) {
+	a.t.Helper()
+	a.calls()
+	a.touch("hold")
+	a.rewrite(file, old, new)
+	a.poll("the compile", func() bool { return len(a.called()) > 0 })
+}
+
+// TestPluginDuringCompile loads a library while hcc waits for a compiler. It
+// gets the changes that are compiled already, before its code runs.
+func TestPluginDuringCompile(t *testing.T) {
+	t.Parallel()
+	a := buildLibs(t)
+	a.wrap(a.hold())
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil, a.dir)
+	first := a.next()
+	a.edit("plugin.cpp", "counter * 10 + 1", "counter * 10 + 2")
+
+	for i, c := range []struct{ file, old, new, patched string }{
+		{"main.cpp", "int extra() { return 0; }", "int extra() { return 1; }", "extra()"},
+		{"plugin.cpp", "counter * 10 + 2", "counter * 10 + 3", "plugin_tick"},
+		{"common.cpp", `WHERE "-v1"`, `WHERE "-v2"`, "common_name()"},
+	} {
+		a.stalls(c.file, c.old, c.new)
+		from, t0 := len(a.snapshot(&a.log)), time.Now()
+		a.want(a.loadsPatched("plugin_tick"), "plugin", itoa([]int{9012, 9012, 9013}[i]), "pcommon", "plugin-v1")
+		if d := time.Since(t0); d > 3*time.Second {
+			t.Errorf("the program waited %v for the compile of %s", d, c.file)
+		}
+		from = a.after(from, "loaded just now") + 1
+		a.release()
+		a.waitLogFrom(from, "patched "+c.patched)
+		st := a.next()
+		if want := []int{2, 3, 3}[i]; st.num("plugin")%10 != want || st["pid"] != first["pid"] {
+			t.Errorf("after the save of %s, want %d: %v", c.file, want, st)
+		}
+		a.loads(false)
+	}
+	a.want(a.loadsPatched("common_name()", "plugin_tick"), "plugin", "9013", "pcommon", "plugin-v2", "extra", "1")
+
+	a.loads(false)
+	a.stalls("main.cpp", "int extra() { return 1; }", "int extra() { return 2; }")
+	a.want(a.loads(true), "plugin", "9013", "pcommon", "plugin-v2", "extra", "1")
+	from := len(a.snapshot(&a.log))
+	a.rewrite("main.cpp", "int extra() { return 2; }", "int extra() { return 3; }")
+	a.release()
+	a.waitLogFrom(from, "patched extra()")
+	a.want(a.next(), "extra", "3", "pcommon", "plugin-v2", "pid", first["pid"])
+}
+
+// TestPluginOfBrokenFile gets the last changes that compile.
+func TestPluginOfBrokenFile(t *testing.T) {
+	t.Parallel()
+	a := buildLibs(t)
+	a.wrap(a.hold())
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil, a.dir)
+	a.edit("plugin.cpp", "counter * 10 + 1", "counter * 10 + 2")
+	contains(t, a.edit("plugin.cpp", "counter * 10 + 2", "counter * 10 + oops"), "compile error")
+	a.touch("hold")
+	from, t0 := len(a.snapshot(&a.log)), time.Now()
+	a.want(a.loadsPatched("plugin_tick"), "plugin", "9012")
+	a.waitLogFrom(from, "a library was loaded without the latest changes")
+	if d := time.Since(t0); d > 3*time.Second {
+		t.Errorf("the program waited %v for a compile", d)
+	}
+	a.release()
+	a.patched(a.edit("plugin.cpp", "counter * 10 + oops", "counter * 10 + 3"), "plugin_tick")
+	if st := a.next(); st.num("plugin")%10 != 3 {
+		t.Errorf("the fix has no effect: %v", st)
+	}
+}
+
+// TestPluginOfNewFile loads a library that wasn't there when the program
+// started, so none of its files are compiled. It lacks nothing.
+func TestPluginOfNewFile(t *testing.T) {
+	t.Parallel()
+	a := buildLibs(t)
+	a.sh("mv", library("plugin"), "later")
+	a.wrap(a.hold())
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil, a.dir)
+	a.patched(a.edit("engine.cpp", "side * side", "side * side + 1"), "Square::area() const")
+	a.sh("mv", "later", library("plugin"))
+	a.calls()
+	a.touch("hold")
+	from, t0 := len(a.snapshot(&a.log)), time.Now()
+	a.want(a.loads(true), "plugin", "9011")
+	if d := time.Since(t0); d > 3*time.Second {
+		t.Errorf("the program waited %v for a compile that brings nothing", d)
+	}
+	a.poll("the compile", func() bool { return len(a.called()) > 0 })
+	a.release()
+	a.patched(a.edit("engine.cpp", "side * side + 1", "side * side + 2"), "Square::area() const")
+	a.patched(a.edit("plugin.cpp", "counter * 10 + 1", "counter * 10 + 2"), "plugin_tick")
+	if st := a.next(); st.num("plugin")%10 != 2 {
+		t.Errorf("the plugin wasn't patched: %v", st)
+	}
+	for _, l := range a.snapshot(&a.log)[from:] {
+		if strings.Contains(l, "loaded") {
+			t.Errorf("hotcraft said %q", l)
+		}
+	}
+}
+
+// TestPluginAfterRestart loads a library that the build left as it was, while
+// hcc still compiles a file for the first time.
+func TestPluginAfterRestart(t *testing.T) {
+	t.Parallel()
+	for _, in := range []time.Duration{time.Second, 6 * time.Second} {
+		t.Run(in.String(), func(t *testing.T) {
+			t.Parallel()
+			a := buildLibs(t)
+			a.wrap(`case "$*" in *unrelated.cpp*) [ ! -e '` + a.dir + `/bad' ] || { echo 'not today' >&2; exit 1; }; ` + a.hold() + `;; esac`)
+			a.write("part.sh", "set -e\ncd '"+a.dir+"'\n[ ! -e bad ] || { rm bad; touch hold; }\ncp -p "+library("plugin")+" old\nsh build.sh\nmv old "+library("plugin")+"\n")
+			a.env = append(a.env, "HOTCRAFT_RESTART=build")
+			a.start(os.Getenv("HOTCRAFT_FAST"), []string{"-build", "sh '" + a.dir + "/part.sh'"}, a.dir)
+			first := a.next()
+			a.edit("plugin.cpp", "counter * 10 + 1", "counter * 10 + 2")
+			a.touch("bad")
+			contains(t, a.edit("unrelated.cpp", "int engine_tick() { return -1; }", "int engine_tick() { return -3; }"), "not today")
+			a.restarted(first, "main.cpp", "static int counter = 0;", "static long counter = 0;")
+			from := len(a.snapshot(&a.log))
+			time.AfterFunc(in, a.release)
+			st := a.loads(true)
+			a.waitLogFrom(from, library("plugin")+" was loaded without the latest changes, which hcc is compiling")
+			said := a.waitLogFrom(from, "loaded just now")
+			a.patched(said, "plugin_tick")
+			late := in > 5*time.Second
+			if want := map[bool]string{false: "9012", true: "9011"}[late]; st["plugin"] != want || strings.Contains(said, "Until now, it ran its old code") != late {
+				t.Errorf("the plugin began with %s, want %s, and hotcraft said %s", st["plugin"], want, said)
+			}
+			if st = a.next(); st.num("plugin")%10 != 2 {
+				t.Errorf("the plugin wasn't patched: %v", st)
+			}
+		})
+	}
+}
+
+// TestPluginNotServed stops hcc, so that the program goes on without it. Then
+// the patch is one like any other, with hooks.
+func TestPluginNotServed(t *testing.T) {
+	t.Parallel()
+	a := buildHeroes(t)
+	a.remove("load")
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil, a.dir)
+	a.edit("plugin.cpp", "return state(); }", "const char *s = state(); return s; }")
+	hooks := func(st state, of string) string { return strings.Split(st[of], ",")[2] }
+	before := a.next()
+	a.cmd.Process.Signal(syscall.SIGSTOP)
+	a.touch("load")
+	var st state
+	a.poll("the plugin", func() bool { st = a.next(); return st["plugin"] != "" })
+	from := len(a.snapshot(&a.log))
+	a.cmd.Process.Signal(syscall.SIGCONT)
+	contains(t, a.waitLogFrom(from, "loaded just now"), "Until now, it ran its old code")
+	if st = a.next(); hooks(st, "plugin") != "1" || hooks(st, "app") == hooks(before, "app") {
+		t.Errorf("no hooks ran: %v, before %v", st, before)
+	}
+	a.want(st, "pid", before["pid"], "torn", "0")
 }
 
 func TestLibraryAlone(t *testing.T) {

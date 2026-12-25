@@ -227,6 +227,9 @@ func ready(rs ...*runner) error {
 
 func (r *runner) equip() {
 	r.s.Rebuilds = r.command != ""
+	r.s.Brought = func(res *session.Result, err error, took time.Duration) {
+		r.onMain(func() { r.library(res, err, took) })
+	}
 	if r.verbose {
 		r.s.Notice = func(text string) { r.say("·", "%s", text) }
 	}
@@ -1108,36 +1111,60 @@ func (r *runner) loaded(n uint32) error {
 		return nil
 	}
 	r.follow(res)
-	took := time.Since(t0)
+	if r.library(res, err, time.Since(t0)) {
+		return r.rebuild(t0)
+	}
+	r.wait(r.s.Describe)
+	r.warn()
+	return nil
+}
+
+// library says what became of one that the program has just loaded. It reports
+// whether that needs a build.
+func (r *runner) library(res *session.Result, err error, took time.Duration) bool {
 	e := r.outcome(res, err, nil, took)
 	why := strings.Join(e.Reasons, "\n")
 	bad := mistakes(err)
 	if len(bad) > 0 {
 		why = "compile error\n" + bad[0].Output
 	}
-	text := fmt.Sprint(res.Libraries, res.Patched, res.Without, err)
-	again := text == r.brought // some programs load a library over and over
+	text := fmt.Sprint(res.Libraries, res.Patched, res.Without, res.Late, err)
+	if len(res.Patched)+len(res.Without) == 0 && err == nil || text == r.brought { // some programs load a library over and over
+		return false
+	}
 	r.brought = text
+	defer r.fills(res)
+	if len(res.Patched) > 0 {
+		late := ""
+		if res.Late {
+			late = ". Until now, it ran its old code"
+		}
+		r.tell(r.outcome(res, nil, nil, took), "✓", "patched %s · %dms · in %s, loaded just now%s", list(res.Patched, r.verbose), took.Milliseconds(), strings.Join(res.Libraries, ", "), late)
+	}
+	var behind *session.Behind
 	switch {
-	case again:
-	case len(bad) > 0, err != nil && (r.pid != 0 || errors.As(err, new(*session.Debugger))):
+	case err == nil:
+	case errors.As(err, &behind):
+		then := ", which hcc is compiling. The program waits for them, 5 s at most"
+		if r.building {
+			then = ""
+		} else if r.pid != 0 {
+			then = ", which hcc is compiling"
+		}
+		r.say("·", "%s was loaded without the latest changes%s", strings.Join(behind.Libraries, ", "), then)
+	case len(bad) > 0, r.pid != 0, errors.As(err, new(*session.Debugger)):
 		r.tell(e, "✗", "a library was loaded without the latest changes\n%s", why)
-	case err != nil && r.command != "" && !r.hold.on:
+	case r.command != "" && !r.hold.on:
 		e.Event = "restarting"
 		r.tell(e, "↻", "a library was loaded without the latest changes, and a restart is needed\n%s", why)
-		return r.rebuild(t0)
-	case err != nil:
+		return true
+	default:
 		r.tell(e, "↻", "a library was loaded without the latest changes: build it, and start the program again\n%s", why)
-	case len(res.Patched) > 0:
-		r.tell(e, "✓", "patched %s · %dms · in %s, loaded just now", list(res.Patched, r.verbose), took.Milliseconds(), strings.Join(res.Libraries, ", "))
 	}
-	if len(res.Without) > 0 && !again {
+	if len(res.Without) > 0 {
 		r.say("·", "%s was loaded without the changes that didn't get into the program", strings.Join(res.Without, ", "))
 	}
-	r.fills(res)
-	r.wait(r.s.Describe)
-	r.warn()
-	return nil
+	return false
 }
 
 // settle waits until the editor has finished writing. Many empty the file

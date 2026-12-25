@@ -34,6 +34,7 @@ type module struct {
 	at    agent.Image
 	rooms rooms
 	fresh bool            // loaded just now, with the code of its build
+	lacks bool            // some of its files are newer than that
 	uses  map[string]bool // nil until refersTo needs it
 	armed uint64          // where its hotcraft_at_frame was set
 	slid  uint64          // what slide added
@@ -299,6 +300,7 @@ func (s *Session) look() error {
 		}
 	}
 	s.images = now
+	s.comers = slices.DeleteFunc(s.comers, func(c comer) bool { _, ok := now[c.at.ID]; return !ok })
 	if s.basis == nil {
 		mark(s.units, s.modules())
 	}
@@ -414,7 +416,8 @@ func (m *module) foreign(f *obj.File) bool {
 	return found
 }
 
-// open returns nil if no source of the project is in the library.
+// open returns nil if no source of the project is in the library, or if some
+// aren't compiled yet.
 func (s *Session) open(l agent.Loaded) (*module, error) {
 	fi, err := os.Stat(l.Path)
 	if err != nil {
@@ -451,11 +454,19 @@ func (s *Session) open(l agent.Loaded) (*module, error) {
 	}
 
 	have := map[string]*unit{}
-	for _, u := range s.units {
+	know := func(u *unit) {
 		have[u.key] = u
 		if u.optimised != nil {
 			have[u.optimised.Key()] = u
 		}
+	}
+	for _, c := range s.comers {
+		for _, e := range c.in {
+			know(e.of)
+		}
+	}
+	for _, u := range s.units {
+		know(u)
 	}
 	p := m.prog
 	p.Library = true
@@ -477,24 +488,70 @@ func (s *Session) open(l agent.Loaded) (*module, error) {
 		s.postpone(m, in, stale, why)
 		return m, nil
 	}
+	m.lacks = m.older(in)
+	c := comer{module: m, in: in, why: why}
 	for _, u := range stale {
-		u.keep = s.object(u)
-	}
-	// The library may be made from a save that hotcraft hasn't seen yet.
-	_, errs := s.compile(stale)
-	if err := context.Cause(s.ctx); err != nil {
-		return nil, err
-	}
-	for i, err := range errs {
-		if err != nil {
-			stale[i].pending = true
-			s.mistaken = errors.Join(s.mistaken, err)
+		// The library may be made from a save that hotcraft hasn't seen yet. Any
+		// other is compiled as usual, when it is noticed.
+		if u.mistake == nil && (u.made == nil || len(newer(u.files(), m.builtFrom(u))) == 0) {
+			c.units = append(c.units, u)
+		} else if u.mistake != nil && !slices.Contains(s.busy, u) {
+			s.mistaken = errors.Join(s.mistaken, u.mistake)
 		}
+	}
+	if len(c.units) > 0 {
+		s.comers = append(s.comers, c)
+		return nil, nil
 	}
 	if !s.fit(m, in, func(*unit) string { return why }) {
 		return nil, nil
 	}
 	return m, nil
+}
+
+// A comer is a library that has to wait for a compile. Until then hotcraft
+// leaves it alone.
+type comer struct {
+	*module
+	in    []*member
+	units []*unit
+	why   string
+}
+
+func (m *module) older(in []*member) bool {
+	return slices.ContainsFunc(in, func(e *member) bool { return len(newer(e.of.files(), m.builtFrom(e.of))) > 0 })
+}
+
+// meet compiles what is missing of the libraries that were loaded.
+func (s *Session) meet() error {
+	if len(s.comers) == 0 {
+		return nil
+	}
+	for len(s.comers) > 0 {
+		c := s.comers[0]
+		for _, u := range c.units {
+			u.keep = s.object(u)
+		}
+		_, errs := s.compileWhile(c.units, s.meanwhile)
+		if err := context.Cause(s.ctx); err != nil {
+			return err
+		}
+		for i, err := range errs {
+			if err != nil {
+				c.units[i].pending = true
+				s.mistaken = errors.Join(s.mistaken, err)
+			}
+		}
+		if len(s.comers) == 0 || s.comers[0].module != c.module {
+			continue // the program has closed it
+		}
+		s.comers = s.comers[1:]
+		if s.fit(c.module, c.in, func(*unit) string { return c.why }) {
+			s.images[c.at.ID] = c.module
+			delete(s.strange, c.at.ID)
+		}
+	}
+	return s.look()
 }
 
 // borrow adds the units that only a library has.
@@ -727,12 +784,118 @@ func (s *Session) thread(m *module, name string) (uint64, uint64, error) {
 	return 0, 0, fmt.Errorf("several libraries have the thread-local variable %s", name)
 }
 
+// Behind means that a library runs without the latest changes until something is
+// compiled. The program waits for that, but not for long.
+type Behind struct{ Libraries []string }
+
+func (e *Behind) Error() string {
+	return strings.Join(e.Libraries, ", ") + ": the latest changes have to be compiled first"
+}
+
+// lacking lists the libraries that lack changes, of those that were just loaded.
+func (s *Session) lacking() (out []string) {
+	for _, c := range s.comers {
+		if c.lacks {
+			out = append(out, c.name())
+		}
+	}
+	for _, m := range s.libs {
+		if m.fresh && m.lacks {
+			out = append(out, m.name())
+		}
+	}
+	if s.basis == nil {
+		return out
+	}
+	have := map[string]*unit{}
+	for _, u := range s.units {
+		have[u.key] = u
+	}
+	list, _ := s.Conn.Images()
+	for _, l := range list {
+		fi, err := os.Stat(l.Path)
+		if _, ok := s.images[l.ID]; ok || err != nil || system(l.Path) {
+			continue
+		}
+		m := &module{path: l.Path, built: fi.ModTime()}
+		in := inLibrary(s.entries, openLibrary(l.Path))
+		for _, e := range in {
+			e.of = cmp.Or(have[e.Key()], &unit{Entry: e.Entry})
+		}
+		if m.older(in) {
+			out = append(out, m.name())
+		}
+	}
+	return out
+}
+
+// announce says so if a library has to wait.
+func (s *Session) announce() {
+	if names := s.lacking(); len(names) > 0 {
+		s.arrived(&Result{}, &Behind{names}, 0)
+	}
+}
+
+func (s *Session) arrived(res *Result, err error, took time.Duration) {
+	if s.Brought != nil {
+		s.Brought(res, err, took)
+	}
+}
+
+// serve gives the libraries that were just loaded what is compiled already. If
+// nothing is missing then, the program goes on. It returns false if there is
+// more to do.
+func (s *Session) serve(n uint32) bool {
+	t0, done := time.Now(), false
+	if s.basis == nil {
+		res := &Result{}
+		ctx, asked := s.ctx, s.asked
+		s.ctx, s.asked, s.serving = s.despite(), 2, true
+		err := s.update(nil, nil, res)
+		s.ctx, s.asked, s.serving = ctx, asked, false
+		s.release()
+		if err != nil {
+			return false
+		}
+		if done = len(s.comers) == 0; len(res.Patched)+len(res.Without) > 0 || s.mistaken != nil {
+			s.arrived(res, s.mistaken, time.Since(t0))
+			s.mistaken = nil
+		}
+	}
+	if len(s.lacking()) == 0 {
+		s.Conn.Go(n)
+	}
+	return done
+}
+
+// meanwhile serves the program until done is closed.
+func (s *Session) meanwhile(done <-chan struct{}) {
+	for loads := s.Loads(); ; {
+		select {
+		case <-done:
+			return
+		case n := <-loads:
+			if !s.serve(n) {
+				s.announce()
+				s.Conn.Later(n)
+				loads = nil
+			}
+		}
+	}
+}
+
 // Loaded patches libraries that were just loaded, as their files are older than
 // the edits, and lets the program go on. n is what Loads got.
 func (s *Session) Loaded(ctx context.Context, n uint32) (*Result, error) {
 	defer s.Until(ctx)()
 	s.asked = 2
 	res := &Result{}
+	if s.serve(n) {
+		return res, nil
+	}
+	if s.basis != nil || len(s.comers) > 0 {
+		s.announce()
+	}
 	err := s.Learn()
 	if err == nil {
 		err = s.update(nil, nil, res)
@@ -765,7 +928,13 @@ func (s *Session) Loads() <-chan uint32 {
 	return s.Conn.Loads()
 }
 
-func (s *Session) Pass(n uint32) { s.Conn.Go(n) }
+// Pass lets the program go on without a compile.
+func (s *Session) Pass(n uint32) {
+	if !s.serve(n) {
+		s.announce()
+	}
+	s.Conn.Go(n)
+}
 
 func (s *Session) Blocked() []string {
 	var out []string
@@ -828,6 +997,9 @@ func (s *Session) update(units []*unit, saved map[string]bool, res *Result) erro
 func (s *Session) steady(do func() error) error {
 	for try := 0; ; try++ {
 		err := s.look()
+		if err == nil && !s.serving {
+			err = s.meet()
+		}
 		if err == nil {
 			s.settle()
 			err = do()
@@ -969,9 +1141,16 @@ func (s *Session) patch(units []*unit, saved map[string]bool, res *Result) error
 			return &link.Restart{Reasons: []string{why}}
 		}
 	}
-	by := q.by(patches)
+	by, run := q.by(patches), units != nil || s.joined
+	if !run {
+		waits, err := s.Conn.Claim()
+		if err != nil {
+			return err
+		}
+		run, res.Late = !waits, !waits
+	}
 	s.fits = q.fitting(units, patches[0].Joined)
-	if err := s.change(q.mods, patches, by, res, q.carried, units != nil || s.joined, func() { q.live(patches, by, res) }); err != nil {
+	if err := s.change(q.mods, patches, by, res, q.carried, run, func() { q.live(patches, by, res) }); err != nil {
 		return err
 	}
 	return s.follow(q.mods, patches, res, true)

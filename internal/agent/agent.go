@@ -124,8 +124,9 @@ type Conn struct {
 	replies chan answer
 	over    chan struct{} // closed when nothing more is read
 	loads   chan uint32
-	Forks   *Forks   // of the program, or nil
-	images  []Loaded // the latest list
+	Forks   *Forks     // of the program, or nil
+	images  []Loaded   // the latest list
+	latest  sync.Mutex // for sending to loads
 
 	mu      sync.Mutex
 	crashes []*Crash // not asked for yet
@@ -264,11 +265,13 @@ func (a *Conn) read() {
 		switch {
 		case err != nil:
 		case kind == loaded:
+			a.latest.Lock()
 			select { // only the latest counts
 			case <-a.loads:
 			default:
 			}
 			a.loads <- le.Uint32(b)
+			a.latest.Unlock()
 			continue
 		case kind == crashed:
 			if err = a.addCrash(b); err == nil {

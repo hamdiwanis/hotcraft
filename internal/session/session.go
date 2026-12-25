@@ -142,6 +142,9 @@ type Session struct {
 	strange map[uint64]*image.Image // those that it leaves alone, once elsewhere has read them
 	closed  []room                  // what libraries used that were closed
 	free    []room                  // and what they left
+	comers  []comer                 // libraries with files that aren't compiled yet
+	busy    []*unit                 // are being compiled
+	serving bool                    // a library gets what is compiled already
 	held    bool                    // the program waits when it loads a library
 	joined  bool                    // the program was running before
 	asked   int                     // how often the latest save called Agree
@@ -153,6 +156,10 @@ type Session struct {
 	recent recent
 	Notice func(string) // told about faster compiles; may be called at any time
 	Also   func(int)    // told about others that run the program too; the same
+
+	// Brought is told what a library got that was just loaded, also while Patch
+	// and others compile. The error can be a *Behind.
+	Brought func(*Result, error, time.Duration)
 }
 
 // Result says what a save did.
@@ -182,6 +189,7 @@ type Result struct {
 	Filling   []string // warnings that the memory for new code is getting full
 	Libraries []string // that something was patched in
 	Without   []string // libraries loaded just now that lack changes, as the program does
+	Late      bool     // the program didn't wait for a library's patches
 	Away      []string // saved sources of libraries that the program hasn't loaded
 
 	New     []NewFile // files that the program had nothing of until now
@@ -594,7 +602,7 @@ func (s *Session) Leave() {
 	}
 	s.pauser, s.Conn, s.fallback, s.hooks, s.calls, s.early, s.stopped = nil, nil, "", hooks{}, calls{}, nil, nil
 	s.replaced, s.looks, s.objects, s.news, s.gates, s.quieted, s.frames, s.old = nil, looks{}, nil, nil, gates{}, false, nil, olds{}
-	s.libs, s.loaded, s.images, s.strange, s.closed, s.free, s.starting, s.held, s.joined = nil, nil, nil, nil, nil, nil, nil, false, false
+	s.libs, s.loaded, s.images, s.strange, s.closed, s.free, s.starting, s.comers, s.held, s.joined = nil, nil, nil, nil, nil, nil, nil, nil, false, false
 }
 
 // Preload names the variable that has the agent loaded.
@@ -921,9 +929,17 @@ type compiled struct {
 
 // compile returns the results and errors of the units.
 func (s *Session) compile(units []*unit) ([]compiled, []error) {
+	return s.compileWhile(units, func(done <-chan struct{}) { <-done })
+}
+
+// compileWhile leaves the units alone until meanwhile returns, which it must not
+// do before done is closed.
+func (s *Session) compileWhile(units []*unit, meanwhile func(done <-chan struct{})) ([]compiled, []error) {
 	s.shared().again()
+	ctx := s.ctx
 	out := make([]compiled, len(units))
 	errs := make([]error, len(units))
+	take := make([]func(), len(units))
 	sem := make(chan struct{}, s.settings.jobs())
 	var wg sync.WaitGroup
 	for i, u := range units {
@@ -936,12 +952,25 @@ func (s *Session) compile(units []*unit) ([]compiled, []error) {
 			}
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			if errs[i] = context.Cause(s.ctx); errs[i] == nil {
-				out[i], errs[i] = s.compileOne(u)
+			if errs[i] = context.Cause(ctx); errs[i] == nil {
+				out[i], take[i], errs[i] = s.attempt(ctx, u)
 			}
 		}()
 	}
-	wg.Wait()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		wg.Wait()
+	}()
+	was := s.busy
+	s.busy = units
+	meanwhile(done)
+	s.busy = was
+	for _, f := range take {
+		if f != nil {
+			f()
+		}
+	}
 	return out, errs
 }
 
@@ -957,46 +986,64 @@ func join(errs []error) error {
 	})...)
 }
 
-func (s *Session) compileOne(u *unit) (c compiled, err error) {
+func (s *Session) compileOne(u *unit) (compiled, error) {
+	c, take, err := s.attempt(s.ctx, u)
+	take()
+	return c, err
+}
+
+// attempt compiles a unit and leaves it as it is. take gives it the result.
+func (s *Session) attempt(ctx context.Context, u *unit) (c compiled, take func(), err error) {
 	if u.pending && u.current() {
-		return u.last, nil
+		return u.last, func() {}, nil
 	}
 	began, before := time.Now(), versions(u.files())
-	u.made = nil
+	keep := u.keep
+	if keep != "" {
+		keep += ".new"
+	}
 	defer func() {
-		u.judge(err)
 		if err != nil {
+			os.Remove(keep)
+			take = func() {
+				if ctx.Err() == nil {
+					u.made = nil
+					u.judge(err)
+				}
+			}
 			return
 		}
 		object := c.object
-		u.deps, c.object = c.deps, nil
-		defer func() {
+		c.object = nil
+		made := unchanged(append([]string{u.Source}, c.deps...), before, began)
+		if c.made = made; made != nil && !c.again {
+			s.store(u, c, object, began, false)
+		}
+		take = func() {
+			if keep != "" && c.file.Path == keep && os.Rename(keep, u.keep) == nil {
+				c.file.Path = u.keep
+			}
+			u.judge(nil)
 			if u.was.file == nil {
 				u.was = u.last
 			}
-			u.last = c
-		}()
-		made := unchanged(u.files(), before, began)
-		if made == nil {
-			return
-		}
-		u.made, c.made = made, made
-		u.remember(c)
-		if !c.again {
-			s.store(u, c, object, began, false)
+			if u.deps, u.last, u.made = c.deps, c, made; made != nil {
+				u.remember(c)
+			}
 		}
 	}()
-	if c, ok := s.recall(u); ok {
-		return c, nil
+	if c, ok := s.recall(u, keep); ok {
+		return c, nil, nil
 	}
-	return s.group.compile(s.ctx, s, u, u.keep, func() (compiled, error) { return s.compileAny(u) })
+	c, err = s.group.compile(ctx, s, u, keep, func() (compiled, error) { return s.compileAny(ctx, u, keep) })
+	return c, nil, err
 }
 
 // compileAny compiles a unit, the fast way if it can.
-func (s *Session) compileAny(u *unit) (c compiled, err error) {
+func (s *Session) compileAny(ctx context.Context, u *unit, keep string) (c compiled, err error) {
 	if f, src := s.usable(u); f != nil {
-		s.show(s.ctx, u)
-		if c, err = s.compileWith(s.ctx, u, f, src, u.keep); err == nil || s.ctx.Err() != nil {
+		s.show(ctx, u)
+		if c, err = s.compileWith(ctx, u, f, src, keep); err == nil || ctx.Err() != nil {
 			return c, err
 		} else if hung(err) {
 			s.forget(u, f)
@@ -1010,7 +1057,7 @@ func (s *Session) compileAny(u *unit) (c compiled, err error) {
 			}
 		}()
 	}
-	return s.compileWith(s.ctx, u, nil, "", u.keep)
+	return s.compileWith(ctx, u, nil, "", keep)
 }
 
 // show tells how a unit is compiled. An older version of it can't be compiled again.
@@ -1216,13 +1263,13 @@ func (s *Session) save(files map[string]bool, hit map[*unit]bool, waiting bool, 
 			s.release()
 		}
 	}()
-	objs, errs := s.compile(units)
+	objs, errs := s.compileWhile(units, s.meanwhile)
 	own := units
 	for more := s.beside(units, errs); len(more) > 0 && s.ctx.Err() == nil; more = s.beside(units, errs) {
 		for _, u := range more {
 			was = append(was, u.live())
 		}
-		o, e := s.compile(more)
+		o, e := s.compileWhile(more, s.meanwhile)
 		units, objs, errs = slices.Concat(units, more), append(objs, o...), append(errs, e...)
 	}
 	if err := context.Cause(s.ctx); err != nil {

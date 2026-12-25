@@ -182,7 +182,7 @@ func (s *Session) optimised() (done func(yes bool), err error) {
 func (s *Session) take(n *Session) {
 	s.Cmd, s.Conn, s.Done, s.door, s.visit, s.pauser, s.fallback = n.Cmd, n.Conn, n.Done, n.door, n.visit, n.pauser, n.fallback
 	s.units, s.others, s.exe, s.libs = n.units, n.others, n.exe, n.libs
-	s.loaded, s.images, s.strange, s.closed, s.free, s.held = n.loaded, n.images, n.strange, n.closed, n.free, n.held
+	s.loaded, s.images, s.strange, s.closed, s.free, s.comers, s.held = n.loaded, n.images, n.strange, n.closed, n.free, n.comers, n.held
 	s.hookAt, s.roomSize = n.hookAt, n.roomSize
 	s.around.gone, s.around.left, s.around.said = nil, nil, ""
 	s.replaced, s.gates, s.news, s.frames, s.hooks, s.memo, s.patched, s.old = n.replaced, n.gates, n.news, n.frames, n.hooks, n.memo, nil, olds{}

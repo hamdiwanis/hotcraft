@@ -182,8 +182,9 @@ func (v *view) of(u *unit, deps, all []string) (sum [sha256.Size]byte, ok bool) 
 	return sum, true
 }
 
-// recall returns the result of an earlier compile of the same.
-func (s *Session) recall(u *unit) (compiled, bool) {
+// recall returns the result of an earlier compile of the same. The object file
+// gets the name keep, if that isn't "".
+func (s *Session) recall(u *unit, keep string) (compiled, bool) {
 	r := &s.recent
 	r.mu.Lock()
 	var mine []*result
@@ -207,11 +208,11 @@ func (s *Session) recall(u *unit) (compiled, bool) {
 			s.lose(func(b *result) bool { return b == a })
 			return c, false
 		}
-		if u.keep != "" {
+		if keep != "" {
 			c.debug, _ = os.ReadFile(a.object)
 		}
-		if offer(a.object, u.keep) {
-			c.file.Path = u.keep
+		if offer(a.object, keep) {
+			c.file.Path = keep
 		} else {
 			c.file.Sections = nil
 		}

@@ -39,7 +39,7 @@
 #endif
 
 enum { OP_DLSYM = 2, OP_WRITE = 3, OP_EHREG = 4, OP_COMMIT = 5, OP_READ = 6, OP_PREPARE = 7, OP_APPLY = 8, OP_THREAD = 9, OP_STACKS = 10, OP_HOLD = 11, OP_CALL = 12, OP_RELEASE = 13, OP_AVOID = 14, OP_TLS = 15, OP_RESTORE = 16, OP_RESUME = 20, OP_SETTLE = 21, OP_MARK = 30, OP_THAW = 35, OP_ORIGINAL = 40, OP_POINTERS = 41, OP_THREADS = 42, OP_BEGIN = 50, OP_SPARE = 51 };
-enum { OP_IMAGES = 60, OP_DLSYM_IN = 61, OP_POOL = 62, OP_HOLD_LOADS = 63, OP_GO = 64, OP_KEEP = 65, OP_DEBUG = 70, OP_FORGET = 71, OP_EXPECT = 72, OP_SIGNAL = 73, OP_MAP = 74 };
+enum { OP_IMAGES = 60, OP_DLSYM_IN = 61, OP_POOL = 62, OP_HOLD_LOADS = 63, OP_GO = 64, OP_KEEP = 65, OP_CLAIM = 66, OP_DEBUG = 70, OP_FORGET = 71, OP_EXPECT = 72, OP_SIGNAL = 73, OP_MAP = 74 };
 
 struct hello {
 	uint64_t slide, exe, pool, pool_size, page, pid, at_frame;
@@ -1380,17 +1380,32 @@ static void refresh(int again) {
 }
 
 static uint32_t holding, asked, answered;
+static pthread_mutex_t waiting_lock = PTHREAD_MUTEX_INITIALIZER;
+static uint32_t waiting; // threads in wait_patched
+static uint64_t claimed; // when hotcraft last asked for that
 static pid_t served; // this process, once connected; a fork that isn't goes its own way
 static __thread int depth;
+
+static int waits(uint64_t since, int done) {
+	pthread_mutex_lock(&waiting_lock);
+	int yes = !done && now_ns() - (claimed > since ? claimed : since) < 5000000000u;
+	if (!yes) waiting--;
+	pthread_mutex_unlock(&waiting_lock);
+	return yes;
+}
 
 // wait_patched waits until hotcraft has patched what was just loaded.
 static void wait_patched(void) {
 	if (!__atomic_load_n(&holding, __ATOMIC_SEQ_CST)) return;
 	uint32_t mine = __atomic_add_fetch(&asked, 1, __ATOMIC_SEQ_CST);
-	if (!ours(1) || write(wake[1], "", 1) != 1) return;
-	for (uint64_t give_up = now_ns() + 5000000000u; now_ns() < give_up; usleep(200)) {
-		if ((int32_t)(__atomic_load_n(&answered, __ATOMIC_SEQ_CST) - mine) >= 0) return;
-		if (!__atomic_load_n(&holding, __ATOMIC_SEQ_CST)) return;
+	uint64_t since = now_ns();
+	pthread_mutex_lock(&waiting_lock);
+	waiting++;
+	pthread_mutex_unlock(&waiting_lock);
+	int done = !ours(1) || write(wake[1], "", 1) != 1;
+	while (waits(since, done)) {
+		usleep(200);
+		done = (int32_t)(__atomic_load_n(&answered, __ATOMIC_SEQ_CST) - mine) >= 0 || !__atomic_load_n(&holding, __ATOMIC_SEQ_CST);
 	}
 }
 
@@ -2074,8 +2089,15 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 	case OP_HOLD_LOADS:
 		__atomic_store_n(&holding, (uint32_t)a, __ATOMIC_SEQ_CST);
 		return reply(fd, 0, 0, 0);
+	case OP_CLAIM: {
+		pthread_mutex_lock(&waiting_lock);
+		uint64_t v = waiting;
+		claimed = now_ns();
+		pthread_mutex_unlock(&waiting_lock);
+		return reply(fd, 0, &v, 8);
+	}
 	case OP_GO:
-		__atomic_store_n(&answered, (uint32_t)a, __ATOMIC_SEQ_CST);
+		if ((int32_t)((uint32_t)a - answered) > 0) __atomic_store_n(&answered, (uint32_t)a, __ATOMIC_SEQ_CST);
 		return reply(fd, 0, 0, 0);
 	case OP_POINTERS: { // first and last address of each piece of memory
 		ssize_t got = pointers((struct piece *)p, n / sizeof(struct piece));
@@ -2261,6 +2283,7 @@ static void in_child(void) {
 	changing = (pthread_mutex_t)PTHREAD_RECURSIVE_MUTEX_INITIALIZER; // its owner had another thread id
 	images_lock = (pthread_mutex_t)PTHREAD_RECURSIVE_MUTEX_INITIALIZER;
 	closing_lock = (pthread_mutex_t)PTHREAD_MUTEX_INITIALIZER;
+	waiting_lock = (pthread_mutex_t)PTHREAD_MUTEX_INITIALIZER;
 	if (is_ours(fd)) close(fd);
 	link_to.fd = -1;
 	nstopped = 0;
