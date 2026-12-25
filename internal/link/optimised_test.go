@@ -754,14 +754,19 @@ func TestEntryOfPatch(t *testing.T) {
 	}
 }
 
-// A library can have the function that the changed one calls.
+// Libraries can have the function that the changed one calls. If several have it,
+// the loader may have taken any of them.
 func TestStaleModules(t *testing.T) {
 	was := funcs{"loop": {body: "1", calls: "tag out", global: true}, "tag": {result: true, calls: "computes"}}
 	now := funcs{"loop": was["loop"], "tag": {body: "2", result: true, calls: "computes"}}
-	for calls, want := range map[string]string{"strlen": "loop", "printf": ""} {
-		p, lib := built(file(nil, was), was), built(file(nil, funcs{"computes": {result: true, calls: calls, global: true}}), nil)
+	for calls, want := range map[string]string{"strlen": "loop", "printf": "", "printf strlen": "loop", "strlen printf": "loop", "printf printf": ""} {
+		p := built(file(nil, was), was)
 		p.Lookup = func(string) (uint64, error) { return 0x400000, nil }
-		ps, err := Link([]Part{{p, []Change{{Source: source, New: file(nil, now)}}}, {lib, nil}})
+		parts := []Part{{p, []Change{{Source: source, New: file(nil, now)}}}}
+		for _, c := range strings.Fields(calls) {
+			parts = append(parts, Part{built(file(nil, funcs{"computes": {result: true, calls: c, global: true}}), nil), nil})
+		}
+		ps, err := Link(parts)
 		if err != nil {
 			t.Fatal(err)
 		}

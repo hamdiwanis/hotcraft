@@ -27,7 +27,7 @@ func (l *linker) stale(source string, replaced map[*Known]bool) {
 			for _, t := range obj.Calls(a) {
 				is = is || changed[t]
 			}
-			if is && !changed[a] && old.Returns(a) && l.pure(old, a) {
+			if is && !changed[a] && old.Returns(a) && l.pure(old, a, map[*obj.Atom]bool{}) {
 				changed[a], more = true, true
 			}
 		}
@@ -66,41 +66,36 @@ func (l *linker) stale(source string, replaced map[*Known]bool) {
 }
 
 // pure reports whether a function may only compute a result, as far as its old
-// code shows.
-func (l *linker) pure(f *obj.File, a *obj.Atom) bool {
-	type at struct {
-		file *obj.File
-		atom *obj.Atom
+// code shows. seen has the answers so far.
+func (l *linker) pure(f *obj.File, a *obj.Atom, seen map[*obj.Atom]bool) bool {
+	if is, ok := seen[a]; ok {
+		return is
 	}
-	todo, seen := []at{{f, a}}, map[*obj.Atom]bool{a: true}
-	for i := 0; i < len(todo); i++ {
-		writes, calls := todo[i].file.Effects(todo[i].atom)
-		if writes {
-			return false
+	writes, calls := f.Effects(a)
+	seen[a] = !writes
+	for _, s := range calls {
+		if !seen[a] {
+			break
 		}
-		for _, s := range calls {
-			if s == nil {
-				return false
-			}
-			next := at{todo[i].file, s.Atom}
-			if s.Atom == nil {
-				next = at{}
-				for _, p := range append([]*linker{l}, l.peers...) {
-					for _, f := range p.Objects {
-						if d := f.Defs[s.Name]; next.atom == nil && d != nil && d.Global && d.Atom != nil {
-							next = at{f, d.Atom}
-						}
-					}
+		seen[a] = s != nil && l.pureCall(f, s, seen)
+	}
+	return seen[a]
+}
+
+// pureCall is about all modules that have the function: the loader may have taken any.
+func (l *linker) pureCall(f *obj.File, s *obj.Sym, seen map[*obj.Atom]bool) bool {
+	if s.Atom != nil {
+		return l.pure(f, s.Atom, seen)
+	}
+	found := false
+	for _, p := range append([]*linker{l}, l.peers...) {
+		for _, f := range p.Objects {
+			if d := f.Defs[s.Name]; d != nil && d.Global && d.Atom != nil {
+				if found = true; l.pure(f, d.Atom, seen) {
+					return true
 				}
 			}
-			switch {
-			case next.atom == nil && !obj.Pure(s) && !obj.NeverReturns(s):
-				return false
-			case next.atom != nil && !seen[next.atom]:
-				seen[next.atom] = true
-				todo = append(todo, next)
-			}
 		}
 	}
-	return true
+	return !found && (obj.Pure(s) || obj.NeverReturns(s))
 }
