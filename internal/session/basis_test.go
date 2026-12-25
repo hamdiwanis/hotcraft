@@ -310,6 +310,31 @@ func TestReplicaLinks(t *testing.T) {
 	}
 }
 
+// clang takes the first = in -ffile-prefix-map for the end of the folder.
+func TestReplicaEquals(t *testing.T) {
+	t.Parallel()
+	dir, s, write := project(t)
+	s.tmp = filepath.Join(s.tmp, "t=u")
+	os.Mkdir(s.tmp, 0o700)
+	want, err := s.learn(t, func() {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(filepath.Join(dir, "src/a.cpp"))
+	got, err := s.learn(t, func() {
+		write("src/a.cpp", strings.Replace(string(b), "return [x]", "int more = [x](int y) { return x - y; }(2);\nreturn more + [x]", 1))
+	})
+	if clang, _ := s.isClang(t.Context(), &s.units[0].Entry); clang {
+		if err == nil || !strings.Contains(err.Error(), "changed before hcc had compiled a.cpp") {
+			t.Errorf("got %v", err)
+		}
+	} else if err != nil {
+		t.Error(err)
+	} else {
+		alike(t, "src/a.cpp", want, got)
+	}
+}
+
 // The change is in a file that only the compiler knows.
 func TestReplicaUnsure(t *testing.T) {
 	t.Parallel()

@@ -77,6 +77,8 @@ What to know:
 
 - `step` from a caller into a patched function goes past it. Set a breakpoint in the
   function instead.
+- With gcc and a `=` in the path of your project, the debugger's list of files also has
+  one from hcc's temporary folder. Breakpoints work.
 - If gcc built the program, gdb stops twice at a function that is patched. The
   parameters have their values the second time.
 - hcc doesn't patch a function that has a breakpoint right where its jump must go. It

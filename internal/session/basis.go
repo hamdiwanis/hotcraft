@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -299,6 +300,9 @@ func (s *Session) compileFirst(ctx context.Context, t *basis, u *unit) (compiled
 		m, err := t.reflect(s.tmp)
 		if err != nil {
 			return compiled{deps: files}, err
+		}
+		if clang, err := s.isClang(ctx, &u.Entry); err != nil || clang && strings.Contains(m.root, "=") {
+			break // it can't rename the replica's files
 		}
 		v := m.unit(u)
 		c, err := s.compileWith(ctx, v, nil, "", "")

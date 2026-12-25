@@ -247,6 +247,9 @@ func (s *Session) precompile(u *unit) (done bool, why string, err error) {
 	if f.clang, err = s.isClang(q.ctx, &u.Entry); err != nil {
 		return refuse("%v", err)
 	}
+	if f.clang && strings.Contains(dir, "=") {
+		return refuse("clang can't rename the files in %s because of the =", dir)
+	}
 	if err := os.WriteFile(f.header, []byte(s.first()+u.Header(pre)), 0o600); err != nil {
 		return false, "", err
 	}

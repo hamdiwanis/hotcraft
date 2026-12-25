@@ -79,6 +79,11 @@ func build(t *testing.T, program string) *app {
 // buildWith builds with other options for each file.
 func buildWith(t *testing.T, program string, options func(name string) []string) *app {
 	t.Helper()
+	return buildFiles(t, sources(t, program), options)
+}
+
+func sources(t *testing.T, program string) map[string]string {
+	t.Helper()
 	files := map[string]string{}
 	paths, _ := filepath.Glob("testdata/" + program + "/*")
 	for _, p := range paths {
@@ -88,13 +93,18 @@ func buildWith(t *testing.T, program string, options func(name string) []string)
 		}
 		files[filepath.Base(p)] = string(b)
 	}
-	return buildFiles(t, files, options)
+	return files
 }
 
 // buildFiles builds with the options for each file, and links with those for "".
 func buildFiles(t *testing.T, files map[string]string, options func(name string) []string) *app {
 	t.Helper()
-	dir, err := filepath.EvalSymlinks(t.TempDir())
+	return buildIn(t, t.TempDir(), files, options)
+}
+
+func buildIn(t *testing.T, dir string, files map[string]string, options func(name string) []string) *app {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
