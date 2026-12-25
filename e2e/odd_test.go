@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -110,6 +111,9 @@ func buildFiles(t *testing.T, files map[string]string) *app {
 			continue
 		}
 		args := []string{env("CC", "cc"), "-g", "-O0", name}
+		if name == "pack.c" && runtime.GOOS == "linux" {
+			args = append(args, "-gsplit-dwarf")
+		}
 		if name == "vendor.c" {
 			args = append(args, "@vendor.rsp")
 		} else {
