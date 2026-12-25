@@ -108,7 +108,11 @@ func (s *Session) carry(units []*unit, objs []compiled) (c carry, reasons []stri
 				moved = append(moved, symbol)
 			}
 		}
-		if o := u.Optimised(); o != "" {
+		o := u.Optimised()
+		if u.optimised != nil {
+			o = u.optimised.Optimised()
+		}
+		if o != "" {
 			reasons = append(reasons, fmt.Sprintf("%s changed, and %s is built with %s", c.names[0], u.Source, o))
 		}
 	}
@@ -251,7 +255,7 @@ func (s *Session) oldCode(p *link.Patch, c carry) (*oldCode, error) {
 		}
 	}
 	for _, u := range s.units {
-		if !u.used || u.Optimised() != "" || slices.Contains(u.Args, "-fomit-frame-pointer") {
+		if !u.used || u.Optimised() != "" || u.optimised != nil || slices.Contains(u.Args, "-fomit-frame-pointer") {
 			continue
 		}
 		for _, k := range s.prog.Functions(u.Source) {

@@ -39,6 +39,9 @@ func TestCoroutines(t *testing.T) {
 					t.Errorf("%v, and before %v", now, before)
 				}
 			}
+			if l != "-O0" {
+				a.notSwitched("deoptimize", "main.cpp", "is a coroutine")
+			}
 		})
 	}
 }

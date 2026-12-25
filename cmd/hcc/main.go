@@ -27,6 +27,8 @@ const usage = `hcc runs a C or C++ program and patches it on every save.
   hcc ran [-seconds N] [-edit] [-pid N]
   hcc try [NAME] [-dir DIR] [-log FILE] [-v]
   hcc version
+  hcc deoptimize [-pid N] FILE
+  hcc optimize [-pid N] FILE
 
   -p DIR     the folder with compile_commands.json (default: the program's
              folder, or for a test the nearest one above it). Without that
@@ -52,6 +54,9 @@ From another terminal, status shows what runs and what is patched, and restart
 starts the program again: a new build of it if hcc has -build, otherwise the one
 from before, without the patches. Ctrl-\ in hcc's own terminal does that too.
 A program that hcc has attached to isn't restarted.
+
+In an optimised program, deoptimize gives a source file code that a debugger can
+follow, and optimize puts it back.
 
 ran lists which of the program's functions run while you do something in it,
 such as press a button. It leaves out those that run all the time.

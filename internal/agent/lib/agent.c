@@ -25,7 +25,7 @@
 #define POOL_SIZE (32u << 20) // half code, half data
 #endif
 
-enum { OP_DLSYM = 2, OP_WRITE = 3, OP_EHREG = 4, OP_COMMIT = 5, OP_READ = 6, OP_PREPARE = 7, OP_APPLY = 8, OP_THREAD = 9, OP_STACKS = 10, OP_HOLD = 11, OP_CALL = 12, OP_RELEASE = 13, OP_AVOID = 14, OP_RESTORE = 16, OP_DEBUG = 70, OP_FORGET = 71, OP_EXPECT = 72, OP_SIGNAL = 73, OP_MAP = 74 };
+enum { OP_DLSYM = 2, OP_WRITE = 3, OP_EHREG = 4, OP_COMMIT = 5, OP_READ = 6, OP_PREPARE = 7, OP_APPLY = 8, OP_THREAD = 9, OP_STACKS = 10, OP_HOLD = 11, OP_CALL = 12, OP_RELEASE = 13, OP_AVOID = 14, OP_RESTORE = 16, OP_ORIGINAL = 40, OP_DEBUG = 70, OP_FORGET = 71, OP_EXPECT = 72, OP_SIGNAL = 73, OP_MAP = 74 };
 
 struct hello {
 	uint64_t slide, exe, pool, pool_size, page, pid, at_frame;
@@ -579,6 +579,17 @@ static int restore(const struct redirect *r, size_t n) {
 	return 0;
 }
 
+// original adds code to put back: an address, and 8 bytes, of which those that
+// a jump takes count.
+static int original(const struct redirect *r, size_t n) {
+	if (n > sizeof plan / sizeof *plan - nplan) return FAIL("too many functions in one save");
+	for (size_t i = 0; i < n; i++, nplan++) {
+		plan[nplan] = r[i];
+		memcpy(jumps[nplan], &r[i].to, JUMP_SIZE);
+	}
+	return 0;
+}
+
 // apply writes the jumps. Every other thread is stopped, so it must not take
 // a lock: no malloc, no stdio.
 static int apply(void) {
@@ -846,6 +857,8 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 		return reply(fd, prepare((struct redirect *)p, n / sizeof(struct redirect)), 0, 0);
 	case OP_RESTORE: // address, 8 bytes, of which those that a jump takes count
 		return reply(fd, restore((struct redirect *)p, n / sizeof(struct redirect)), 0, 0);
+	case OP_ORIGINAL: // after OP_PREPARE
+		return reply(fd, original((struct redirect *)p, n / sizeof(struct redirect)), 0, 0);
 	case OP_EXPECT: // address, 8 bytes, of which those that a jump takes count
 		if (n > sizeof expected) return reply(fd, FAIL("too many functions in one save"), 0, 0);
 		memcpy(expected, p, n);

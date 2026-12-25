@@ -385,3 +385,161 @@ func TestDebuggerHolds(t *testing.T) {
 		}
 	})
 }
+
+func (d *debugger) address(function string) uint64 {
+	d.t.Helper()
+	said := d.do("print (long)" + function)
+	m := regexp.MustCompile(`(?m)(\d{6,})$`).FindString(said)
+	n := uint64(0)
+	if fmt.Sscan(m, &n); n == 0 {
+		d.t.Fatalf("where is %s? %s", function, said)
+	}
+	return n
+}
+
+func (d *debugger) breakAtAddress(at uint64) string {
+	d.t.Helper()
+	return d.do(map[string]string{"gdb": "break *", "lldb": "breakpoint set -a "}[d.name] + fmt.Sprintf("%#x", at))
+}
+
+func TestDebuggerOptimised(t *testing.T) {
+	eachDebugger(t, func(t *testing.T, name string) {
+		a := buildWith(t, "opt", func(string) []string { return []string{"-g", "-O2", "-DFLAG=bool"} })
+		a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+		d := a.debug(name)
+		start := d.address("other_percent")
+		d.breakAtAddress(start)
+		d.want(d.do("continue"), "reakpoint 1")
+		d.ignore()
+		d.run(func() {
+			if said := a.edit("more.cpp", "return percent(x);", "return percent(x) + 1;"); !strings.Contains(said, "a debugger has a breakpoint at the start of other_percent(int)") {
+				t.Errorf("not refused: %s", said)
+			}
+			a.want(a.next(), "percent", "50/50")
+		})
+		d.deleteAll()
+		d.run(func() {
+			a.patched(a.edit("more.cpp", "return percent(x) + 1;", "\n\t__asm__ volatile(\"nop\");\n\treturn percent(x) + 2;"), "other_percent(int)")
+			a.want(a.next(), "percent", "50/52")
+		})
+		if runtime.GOARCH == "amd64" {
+			for i := range uint64(5) {
+				d.breakAtAddress(start + i)
+				d.ignore()
+			}
+			d.run(func() { a.want(a.next(), "percent", "50/52") })
+			d.deleteAll()
+		}
+		at := a.line("more.cpp", "nop")
+		d.breakAt("more.cpp", at)
+		said := ""
+		for range 2 { // the lines of one() moved, but its code still has the old ones
+			if said = d.do("continue"); strings.Contains(said, "nop") {
+				break
+			}
+		}
+		d.want(said, "other_percent", fmt.Sprintf("more.cpp:%d", at))
+		if x := d.print("x"); x != 50 {
+			t.Errorf("x is %d", x)
+		}
+		d.want(d.do("bt"), "work")
+		d.deleteAll()
+		d.detach()
+
+		a.switched("deoptimize", "work.cpp")
+		a.want(a.next(), "how", "plain/plain")
+		at = a.line("work.cpp", "return b.a[1]")
+		for try := 1; ; try++ {
+			time.Sleep(time.Second) // hotcraft looks whether old code still runs
+			d = a.debug(name)
+			d.breakAt("work.cpp", at)
+			d.want(d.do("continue"), "part", fmt.Sprintf("work.cpp:%d", at))
+			if got := []int{d.print("unused"), d.print("b.a[4]"), d.print("limit"), d.print("last") - d.print("counter")}; fmt.Sprint(got) != "[1 5 7 0]" {
+				t.Errorf("unused, b.a[4], limit, last - counter are %v", got)
+			}
+			d.want(d.do("bt"), "uses_part", "work")
+			d.deleteAll()
+			said := ""
+			d.run(func() { said = a.edit("work.cpp", "x * by + (x ^ by) % 3", "x * by + (x ^ by) % 3 + 1000") })
+			if strings.Contains(said, "while a debugger is attached") && try < 10 {
+				d.detach()
+				a.edit("work.cpp", "x * by + (x ^ by) % 3 + 1000", "x * by + (x ^ by) % 3")
+				continue
+			}
+			a.patched(said, "scaled(int, int)")
+			break
+		}
+		at = a.line("work.cpp", "x * by + (x ^ by) % 3")
+		d.breakAt("work.cpp", at)
+		d.want(d.do("continue"), "scaled", fmt.Sprintf("work.cpp:%d", at))
+		if by := d.print("by"); by != 3 {
+			t.Errorf("by is %d", by)
+		}
+		d.deleteAll()
+		d.run(func() {
+			a.want(a.next(), "scaled", "2035", "how", "plain/plain")
+			a.notSwitched("optimize", "work.cpp", "detach it and try again")
+			a.want(a.next(), "scaled", "2035", "how", "plain/plain")
+		})
+		d.detach()
+		a.switched("optimize", "work.cpp")
+		a.want(a.next(), "how", "fast/fast", "scaled", "2035")
+	})
+}
+
+// With frame pointers, the jump is where a debugger's breakpoint doesn't hurt,
+// and so is the code that comes back.
+func TestDebuggerPutsBack(t *testing.T) {
+	eachDebugger(t, func(t *testing.T, name string) {
+		a := buildWith(t, "app", func(name string) []string {
+			if name == "other.cpp" {
+				return []string{"-g", "-O2", "-fno-omit-frame-pointer", "-mno-omit-leaf-frame-pointer"}
+			}
+			return []string{"-g", "-O0"}
+		})
+		a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+		d := a.debug(name)
+		goesOn := func() {
+			t.Helper()
+			if st := a.next(); st.num("other") != 500+st.num("tick") {
+				t.Errorf("other is %s in tick %s", st["other"], st["tick"])
+			}
+		}
+		d.breakIn("other_bump")
+		d.want(d.do("continue"), "other_bump")
+		d.ignore()
+		if !strings.Contains(os.Getenv("CC"), "clang") && runtime.GOOS != "darwin" { // gcc saves the frame pointer later
+			d.run(func() {
+				a.notSwitched("deoptimize", "other.cpp", "a debugger has a breakpoint at the start of other_bump()")
+				goesOn()
+			})
+			return
+		}
+		both := func() {
+			for _, cmd := range []string{"deoptimize", "optimize"} {
+				d.run(func() {
+					a.switched(cmd, "other.cpp")
+					goesOn()
+				})
+			}
+		}
+		both()
+		both()
+		d.deleteAll()
+		d.run(goesOn)
+		d.run(func() { a.switched("deoptimize", "other.cpp") })
+		d.breakIn("other_bump")
+		d.want(d.do("continue"), "other.cpp:")
+		d.ignore()
+		d.run(func() {
+			a.switched("optimize", "other.cpp")
+			goesOn()
+		})
+		d.deleteAll()
+		d.run(goesOn)
+		d.breakIn("other_bump")
+		d.want(d.do("continue"), "other.cpp:")
+		d.detach()
+		goesOn()
+	})
+}

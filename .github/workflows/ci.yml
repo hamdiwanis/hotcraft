@@ -38,19 +38,19 @@ jobs:
       - run: test -z "$(gofmt -l .)" && go vet ./... && GOARCH=arm64 go vet ./... && GOOS=darwin GOARCH=arm64 go vet ./...
       - run: go test ./internal/... ./cmd/... -count=1 -v
       - name: edits
-        run: go test ./e2e -count=1 -v -timeout 15m -skip 'Threads|Flips|Waiting|Exit|Ended|Attach|Levels|Contracts'
+        run: go test ./e2e -count=1 -v -timeout 15m -skip 'Threads|Flips|Waiting|Exit|Ended|Attach|Levels|Contracts|Deoptimize'
         env:
           HOTCRAFT_WANT: ptrace
           HOTCRAFT_FAST: all
       - name: edits, without precompiled headers
         if: always()
-        run: go test ./e2e -count=1 -v -timeout 15m -skip 'Threads|Flips|Waiting|Exit|Ended|Deaf|Interrupt|Precompiled|Attach|Levels|Contracts'
+        run: go test ./e2e -count=1 -v -timeout 15m -skip 'Threads|Flips|Waiting|Exit|Ended|Deaf|Interrupt|Precompiled|Attach|Levels|Contracts|Deoptimize'
         env:
           HOTCRAFT_WANT: ptrace
           HOTCRAFT_FAST: "off"
       - name: optimised builds
         if: always()
-        run: go test ./e2e -count=1 -v -timeout 10m -run 'Levels|Contracts'
+        run: go test ./e2e -count=1 -v -timeout 10m -run 'Levels|Contracts|Deoptimize'
         env:
           HOTCRAFT_WANT: ptrace
           HOTCRAFT_FAST: all

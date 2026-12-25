@@ -2,6 +2,7 @@ package compdb
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -47,5 +48,22 @@ func TestSplitTypes(t *testing.T) {
 	e := Entry{Dir: "/b", Source: "/b/a.c", Args: []string{"cc", "-gsplit-dwarf", "-gsplit-dwarf=single", "-fdebug-types-section", "-O2", "-c", "a.c"}}
 	if got := e.Command("a.o", "a.d"); !slices.Equal(got[:3], []string{"cc", "-O2", "-g"}) {
 		t.Errorf("%v", got)
+	}
+}
+
+func TestUnoptimised(t *testing.T) {
+	for args, want := range map[string]string{
+		"cc -O2 -c a.c":                         "cc -O2 -c a.c -O0",
+		"cc -O2 -D_FORTIFY_SOURCE=2 -c a.c":     "cc -O2 -D_FORTIFY_SOURCE=2 -c a.c -O0 -U_FORTIFY_SOURCE",
+		"cc -O2 -Wp,-D_FORTIFY_SOURCE=3 -c a.c": "cc -O2 -Wp,-D_FORTIFY_SOURCE=3 -c a.c -O0 -U_FORTIFY_SOURCE",
+	} {
+		e := Entry{Source: "a.c", Args: strings.Fields(args)}
+		o := e.Unoptimised()
+		if got := strings.Join(o.Args, " "); got != want || strings.Join(e.Args, " ") != args {
+			t.Errorf("got %q, want %q", got, want)
+		}
+		if o.Optimised() != "" {
+			t.Errorf("%q is still optimised with %s", args, o.Optimised())
+		}
 	}
 }

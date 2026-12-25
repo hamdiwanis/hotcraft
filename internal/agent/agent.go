@@ -244,6 +244,7 @@ var ErrBlind = errors.New("hcc can't see which functions are running (ptrace is 
 // address and something about it.
 type Code struct {
 	Jumps [][2]uint64 // where to
+	Back  [][2]uint64 // the bytes to put there; a jump's size counts
 	Was   [][2]uint64 // the bytes that must still be there, or else nothing changes
 }
 
@@ -271,12 +272,15 @@ func (a *Conn) replace(op uint32, c Code, jump uint64, p pause.Pauser, fallback 
 	if _, err := a.request(op, body); err != nil {
 		return 0, err
 	}
-	if len(c.Was) > 0 {
+	for op, code := range map[uint32][][2]uint64{72: c.Was, 40: c.Back} {
+		if len(code) == 0 {
+			continue
+		}
 		body = nil
-		for _, r := range c.Was {
+		for _, r := range code {
 			body = le.AppendUint64(le.AppendUint64(body, r[0]), r[1])
 		}
-		if _, err := a.request(72, body); err != nil {
+		if _, err := a.request(op, body); err != nil {
 			return 0, err
 		}
 	}

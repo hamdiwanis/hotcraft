@@ -44,6 +44,8 @@ type unit struct {
 	with    []*unit            // what was refused together with it last
 	first   layout.Types       // the types in the build, without patches
 	keep    string             // where the latest object file is, for debuggers, or ""
+
+	optimised *compdb.Entry // how the program was built, while the unit runs without optimisation
 }
 
 type Session struct {
@@ -104,6 +106,7 @@ type Result struct {
 	Patched []string // demangled
 	Added   []string
 	Kept    []string // variables that keep their value although their initial value changed
+	Stay    []string // functions that Deoptimize had to leave as they are
 	Compile time.Duration
 	Sources int // how many were compiled
 	Fast    int // how many of them with precompiled headers
@@ -427,7 +430,7 @@ func (s *Session) Redirect(pairs [][2]uint64) (time.Duration, error) {
 	if err := s.unwatch(); err != nil {
 		return 0, err
 	}
-	return s.jump(pairs, nil)
+	return s.jump(pairs, nil, nil)
 }
 
 // Running returns which of the functions a save replaced still run their old
@@ -715,7 +718,7 @@ func (s *Session) compileWith(ctx context.Context, u *unit, f *fast, src, keep s
 		defer wg.Done()
 		c.places, _ = layout.Places(o) // without them, only "what ran?" has less to say
 	}()
-	if u.Optimised() != "" {
+	if u.Optimised() != "" || u.optimised != nil {
 		c.file, err = obj.OpenOptimised(o)
 	} else {
 		c.file, err = obj.Open(o)
@@ -931,7 +934,7 @@ func (s *Session) change(p *link.Patch, res *Result, carried carry) error {
 		return err
 	}
 	about := about{functions: demangle(p.Names()), types: carried.names}
-	hooked := len(p.Redirects) > 0 || len(carried.names) > 0
+	hooked := len(p.Redirects)+len(p.Originals) > 0 || len(carried.names) > 0
 	was, err := s.live()
 	if err != nil {
 		return err
@@ -1003,7 +1006,7 @@ func (s *Session) load(p *link.Patch, res *Result, old *oldCode) (err error) {
 	}
 	known := len(s.objects)
 	s.news = p
-	if len(p.Redirects) == 0 {
+	if len(p.Redirects)+len(p.Originals) == 0 {
 		return nil
 	}
 	if s.Debugged() {
@@ -1015,7 +1018,7 @@ func (s *Session) load(p *link.Patch, res *Result, old *oldCode) (err error) {
 	}
 	res.Jumps = pairs
 	replace := func(old *agent.Avoid) (time.Duration, error) {
-		return s.jump(pairs, old, codes(p.Avoid)...)
+		return s.jump(pairs, p.Originals, old, codes(p.Avoid)...)
 	}
 	if old != nil {
 		res.Stopped, err = without(old, replace)
@@ -1039,6 +1042,11 @@ func (s *Session) load(p *link.Patch, res *Result, old *oldCode) (err error) {
 		f.use(span{r.Body, r.Body + r.ToSize})
 		f.to = r.To
 		res.funcs = append(res.funcs, r.At)
+	}
+	for _, o := range p.Originals {
+		if f := s.replaced[o.At]; f != nil {
+			f.use(span{o.At + s.prog.JumpSize, o.At + o.Size})
+		}
 	}
 	return nil
 }

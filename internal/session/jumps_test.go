@@ -62,6 +62,47 @@ func TestSteps(t *testing.T) {
 	}
 }
 
+func TestOwn(t *testing.T) {
+	was := []byte{0x48, 0x89, 0xe5, 0x8b, 0x45}
+	with := func(b []byte, i int, v byte) []byte {
+		c := append([]byte(nil), b...)
+		c[i] = v
+		return c
+	}
+	jump := []byte{0xe9, 0x10, 0x20, 0x8b, 0x02}
+	slotted := &gate{at: 0x1000, was: was, to: [2]uint64{0x1005 + 0x28b2010, 0x1005 + 0x2cc2010}, pop: 1}
+	hidden := &gate{at: 0x1000, was: was, to: [2]uint64{0x1005 + 0xcc2010, 0x1005 + 0xcc2010}, pop: 1}
+	plain, arm := &gate{was: was}, &gate{was: []byte{0xff, 0x43, 0, 0xd1}}
+	for i, c := range []struct {
+		h        *gate
+		now      []byte
+		debugged bool
+		want     []byte
+	}{
+		{slotted, jump, false, was},
+		{slotted, jump, true, was},
+		{slotted, with(jump, 3, 0xcc), true, with(was, 3, 0xcc)},
+		{slotted, with(jump, 3, 0xcc), false, was}, // left by a debugger that was killed
+		{slotted, with(jump, 0, 0xcc), true, nil},
+		{slotted, with(jump, 1, 0xcc), true, nil},
+		{slotted, with(jump, 4, 0xcc), true, nil},
+		{hidden, []byte{0xe9, 0x10, 0x20, 0xcc, 0}, true, with(was, 3, 0xcc)},
+		{plain, []byte{0xe9, 0xcc, 0xcc, 0xcc, 0xcc}, false, was},
+		{plain, []byte{0xe9, 0xcc, 0xcc, 0xcc, 0xcc}, true, nil},
+		{plain, with(jump, 0, 0xcc), false, nil},
+		{arm, []byte{0xcc, 0, 0, 0x14}, true, arm.was},
+		{arm, brk, true, nil},
+	} {
+		got, ok := c.h.own(c.now, c.debugged)
+		if ok != (c.want != nil) || ok && !slices.Equal(got, c.want) {
+			t.Errorf("%d: % x gives % x, %v, want % x", i, c.now, got, ok, c.want)
+		}
+	}
+	if !slices.Equal(was, []byte{0x48, 0x89, 0xe5, 0x8b, 0x45}) {
+		t.Error("own changed a gate")
+	}
+}
+
 func TestUse(t *testing.T) {
 	a, b := span{1, 2}, span{3, 4}
 	f := &replaced{live: a}

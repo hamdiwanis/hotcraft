@@ -105,6 +105,16 @@ func (e *Entry) Alike(o Entry) bool {
 	return e.Source == o.Source && e.Dir == o.Dir && slices.Equal(e.flags(), o.flags())
 }
 
+// Unoptimised returns an entry that compiles the same file without
+// optimisation.
+func (e Entry) Unoptimised() Entry {
+	e.Args = append(slices.Clone(e.Args), "-O0")
+	if slices.ContainsFunc(e.Args, func(a string) bool { return strings.HasPrefix(strings.TrimPrefix(a, "-Wp,"), "-D_FORTIFY_SOURCE") }) {
+		e.Args = append(e.Args, "-U_FORTIFY_SOURCE") // it only works with optimisation
+	}
+	return e
+}
+
 // Command returns the command that compiles the entry's file to out and
 // writes its header list to deps.
 func (e *Entry) Command(out, deps string) []string {

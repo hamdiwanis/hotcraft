@@ -377,6 +377,16 @@ in `compile_commands.json`, and `-flto`. If the program switches stacks itself
 stacks. With clang, so is a change in a coroutine: its optimised code doesn't say
 what a suspended one keeps.
 
+**Turning it off for one file.** `hcc deoptimize FILE` compiles the file with
+`-O0` and replaces its functions in the running program. Saves of it stay
+unoptimised until `hcc optimize FILE`, which puts the original bytes back, or
+optimised code of what was edited meanwhile. What stays optimised: the copies of
+its functions inside of other files, a function that is running until it is
+called again, and functions too small for a jump. A restart ends it. Two kinds
+of files are refused: those with coroutines, and with clang those with a static
+number that only ever has two values, because clang keeps it as a single byte. A
+`bool` is fine.
+
 A program built without `-g` is a problem on macOS even at `-O0`: only the debug
 information says which file a static variable or function belongs to. CMake
 leaves `-g` out when no build type is set. hotcraft warns about this too, and
@@ -535,7 +545,11 @@ What doesn't work:
   they are off if lines were added above them.
 - **Optimised files on Linux, while a debugger is attached:** only one tracer can
   look at the program's stacks, so hotcraft can't tell what is running. Saves
-  that need to know are refused until the debugger is detached.
+  that need to know are refused until the debugger is detached. After
+  `hcc deoptimize`, once no optimised code of the file runs any more, its saves
+  work with a debugger. `hcc optimize` also wants it detached if a function
+  doesn't begin with a frame pointer: a breakpoint there can't be told from the
+  jump.
 - **Optimised functions of a `-no-pie` program:** a breakpoint set within the first
   5 bytes of one after it was patched can crash the program.
 

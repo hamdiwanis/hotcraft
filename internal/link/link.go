@@ -49,6 +49,7 @@ type Program struct {
 	taken     map[string]map[string]bool  // by source file: functions that the program may have pointers to
 	old       []retired                   // code that may still run
 	written   []written                   // code of patches
+	plain     map[string]*plain           // source files that run without optimisation for now
 
 	ExecStack bool // the program may run code on its stack
 
@@ -110,6 +111,8 @@ type Patch struct {
 	Kept               []string // variables whose new initial value was not applied
 	Avoid              []Span   // old code that no thread may be in, or return to, meanwhile
 	Frames             []Frame
+	Originals          []Redirect // functions that get their first bytes from the program's file back
+	Stay               []string   // functions that Deoptimize couldn't replace
 	Loaded             []*Loaded
 
 	spend  func()
@@ -285,6 +288,7 @@ func (p *Program) Link(changes []Change) (*Patch, error) {
 	for _, c := range changes {
 		l.objects[c.Source] = c.New
 	}
+	l.lostHalf(changes)
 	var funcs []swap
 	seen := map[*Known]bool{}
 	carry := l.move(changes)
@@ -922,7 +926,7 @@ func fill(b []byte, a uint64, with byte) []byte {
 // Names returns the redirected functions' names, sorted.
 func (p *Patch) Names() []string {
 	var out []string
-	for _, r := range p.Redirects {
+	for _, r := range slices.Concat(p.Redirects, p.Originals) {
 		out = append(out, r.Name)
 	}
 	sort.Strings(out)

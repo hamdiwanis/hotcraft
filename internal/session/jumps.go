@@ -154,11 +154,12 @@ func (s *Session) steps(p *link.Patch, to uint64) []uint64 {
 	return nil
 }
 
-func (s *Session) jump(pairs [][2]uint64, old *agent.Avoid, empty ...pause.Code) (time.Duration, error) {
+// jump makes functions lead to new code, and puts the start of others back.
+func (s *Session) jump(pairs [][2]uint64, back []link.Redirect, old *agent.Avoid, empty ...pause.Code) (time.Duration, error) {
 	for n := 1; ; n++ {
 		debugged := s.Debugged()
 		s.quiet(debugged)
-		c, err := s.jumps(pairs, debugged)
+		c, err := s.jumps(pairs, back, debugged)
 		if err != nil {
 			return 0, err
 		}
@@ -171,6 +172,9 @@ func (s *Session) jump(pairs [][2]uint64, old *agent.Avoid, empty ...pause.Code)
 				if h := s.gates.at[p[0]]; h != nil {
 					h.set = true
 				}
+			}
+			for _, r := range back {
+				s.gates.at[r.At].set = false
 			}
 			if debugged && s.fallback != "" {
 				s.fallback = "a debugger is attached"
@@ -192,8 +196,21 @@ func (s *Session) jump(pairs [][2]uint64, old *agent.Avoid, empty ...pause.Code)
 }
 
 // jumps returns the jumps to write, and what must still be there when they are.
-func (s *Session) jumps(pairs [][2]uint64, debugged bool) (c agent.Code, err error) {
+func (s *Session) jumps(pairs [][2]uint64, back []link.Redirect, debugged bool) (c agent.Code, err error) {
 	word := func(b []byte) uint64 { return binary.LittleEndian.Uint64(append(bytes.Clone(b), 0, 0, 0, 0)) }
+	for _, r := range back {
+		h := s.gates.at[r.At]
+		now, err := s.Conn.Read(h.at, s.prog.JumpSize)
+		if err != nil {
+			return c, err
+		}
+		code, ok := h.own(now, debugged)
+		if !ok {
+			return c, &Debugger{fmt.Sprintf("a debugger may have a breakpoint at the start of %s; detach it and save again", demangle([]string{h.name})[0])}
+		}
+		c.Was = append(c.Was, [2]uint64{h.at, word(now)})
+		c.Back = append(c.Back, [2]uint64{h.at, word(code)})
+	}
 	for _, p := range pairs {
 		h := s.gates.at[p[0]]
 		if h == nil {
@@ -223,6 +240,32 @@ func (s *Session) jumps(pairs [][2]uint64, debugged bool) (c agent.Code, err err
 		c.Was = append(c.Was, [2]uint64{h.at, word(now)})
 	}
 	return c, nil
+}
+
+// own returns what to write in place of the jump to have the function's own code
+// back. A debugger writes the byte it found there when a breakpoint goes, and one
+// that it set after the jump can't always be told from the jump.
+func (h *gate) own(now []byte, debugged bool) (code []byte, ok bool) {
+	code = bytes.Clone(h.was)
+	switch {
+	case len(now) == 4:
+		return code, !bytes.Equal(now, brk)
+	case now[0] == entry.Breakpoint, h.pop == 0 && debugged:
+		return nil, false
+	case h.pop == 0:
+		return code, true
+	}
+	jump := binary.LittleEndian.AppendUint32([]byte{0xe9}, uint32(h.to[0]-h.at-5))
+	for i, b := range now {
+		switch {
+		case i == 3 && b == entry.Breakpoint && debugged:
+			code[i] = b
+		case i == 3 && b == entry.Breakpoint:
+		case b != jump[i], b == entry.Breakpoint && debugged:
+			return nil, false
+		}
+	}
+	return code, true
 }
 
 // look returns which slot the jump must lead to, if it can replace what is there now.

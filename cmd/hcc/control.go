@@ -19,9 +19,11 @@ import (
 
 // clients are the commands that talk to a running hcc.
 var clients = map[string]func(args []string) error{
-	"status":  showStatus,
-	"restart": askRestart,
-	"ran":     askRan,
+	"status":     showStatus,
+	"restart":    askRestart,
+	"deoptimize": askDeoptimize,
+	"optimize":   askOptimize,
+	"ran":        askRan,
 }
 
 // fatal is an error of a request that also ends the run.
@@ -48,6 +50,8 @@ func (r *runner) request(q control.Request) (any, error) {
 		return r.latest, nil
 	case "ran-stop":
 		return r.ran(q)
+	case "deoptimize", "optimize":
+		return r.optimise(q)
 	}
 	return nil, fmt.Errorf("this hcc has no command %q", q.Cmd)
 }
@@ -69,7 +73,7 @@ func (r *runner) answer(c *control.Call) error {
 }
 
 func (r *runner) status() control.Status {
-	st := control.Status{HCC: os.Getpid(), Program: r.args[0], Args: r.args[1:], Build: r.command, State: "waiting", Files: len(r.seen), Patched: r.patched}
+	st := control.Status{HCC: os.Getpid(), Program: r.args[0], Args: r.args[1:], Build: r.command, State: "waiting", Files: len(r.seen), Patched: r.patched, Deoptimized: r.s.Deoptimized()}
 	if p, err := filepath.Abs(st.Program); err == nil {
 		st.Program = p
 	}
@@ -287,6 +291,9 @@ func describe(st control.Status) string {
 		patched = strings.Join(st.Patched, ", ")
 	}
 	text := fmt.Sprintf("%s\n  %s · %d files watched\n  patched since it started: %s\n", title(st), state, st.Files, patched)
+	if len(st.Deoptimized) > 0 {
+		text += fmt.Sprintf("  without optimisation: %s\n", files(st.Deoptimized, 0, false))
+	}
 	if l := st.Last; l != nil && (l.Event == "error" || l.Event == "refused" || l.Event == "crashed") {
 		text += "  last: " + strings.ReplaceAll(l.Text, "\n", "\n        ") + "\n"
 	}

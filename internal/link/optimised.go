@@ -27,6 +27,7 @@ type retired struct {
 	calls  map[string]bool // functions of its file, also through others
 	spans  []Span
 	gone   bool // the new code doesn't have the function, but it may still be called
+	plain  bool // its file runs without optimisation since
 }
 
 // Span is a piece of code in the program. The first instruction of the program's
@@ -223,10 +224,18 @@ func (p *Program) Old() []Span {
 
 // Left forgets the replaced code, since no thread is in it any more except for
 // what busy lists. Only a thread that is in it already could get there: the
-// jumps lead elsewhere.
+// jumps lead elsewhere. But optimised code of a file that was deoptimised also
+// calls functions without a jump.
 func (p *Program) Left(busy []Span) {
+	is := func(o retired) bool {
+		return slices.ContainsFunc(o.spans, func(s Span) bool { return slices.Contains(busy, s) })
+	}
+	files := map[string]bool{}
+	for _, o := range p.old {
+		files[o.source] = files[o.source] || is(o)
+	}
 	p.old = slices.DeleteFunc(slices.Clone(p.old), func(o retired) bool {
-		return !o.gone && !slices.ContainsFunc(o.spans, func(s Span) bool { return slices.Contains(busy, s) })
+		return !o.gone && !is(o) && !(o.plain && files[o.source])
 	})
 }
 
