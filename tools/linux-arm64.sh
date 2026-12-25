@@ -52,7 +52,8 @@ echo 'nameserver 10.0.2.3' >/etc/resolv.conf
 if ! which g++ clang; then
 	growpart /dev/vda 1
 	resize2fs /dev/vda1
-	apt-get update && apt-get install -y --no-install-recommends gcc g++ clang binutils make
+	apt-get -o Acquire::Languages=none update
+	apt-get -o Dpkg::Options::=--force-unsafe-io install -y --no-install-recommends gcc g++ clang binutils make
 fi
 ssh-keygen -A
 install -D -m 600 "$(dirname "$0")/key" /root/.ssh/authorized_keys
