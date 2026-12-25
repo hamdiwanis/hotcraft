@@ -699,7 +699,7 @@ func TestLibraryDebugger(t *testing.T) {
 		for _, f := range []string{"engine_tick", "plugin_tick"} {
 			d.breakIn(f)
 			d.want(d.do("continue"), f)
-			d.deleteAll()
+			d.ignore()
 		}
 		var said string
 		d.run(func() {
@@ -708,6 +708,7 @@ func TestLibraryDebugger(t *testing.T) {
 			a.poll("both edits", func() bool { st := a.next(); return st.num("engine") > 100000 && st.num("plugin")%10 == 2 })
 		})
 		a.patched(said, "plugin_tick")
+		d.deleteAll()
 		for file, text := range map[string]string{"engine.cpp": "counter * 1 + 100000", "plugin.cpp": "counter * 10 + 2"} {
 			at := a.line(file, text)
 			d.breakAt(file, at)
