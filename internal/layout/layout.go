@@ -30,7 +30,7 @@ func Read(path string) (Types, error) {
 	}
 	d := &data{file, map[dwarf.Offset]string{}}
 	out := Types{}
-	calls := &operators{class: map[dwarf.Offset]dwarf.Offset{}, body: map[dwarf.Offset]string{}, unnamed: map[string]string{}, count: map[string]int{},
+	calls := &operators{declared: map[dwarf.Offset]declaration{}, class: map[dwarf.Offset]dwarf.Offset{}, body: map[dwarf.Offset]string{}, unnamed: map[string]string{}, count: map[string]int{},
 		objects: objects{symbols: syms}}
 	if err := walk(d, d.Reader(), "", out, calls); err != nil {
 		return nil, err
@@ -79,6 +79,33 @@ type operators struct {
 
 	objects objects
 	later   []func() error // descriptions, which need the names of all types
+
+	// Variables of classes and namespaces may be declared in one place and
+	// defined in another.
+	declared map[dwarf.Offset]declaration
+}
+
+type declaration struct {
+	scope string
+	entry *dwarf.Entry
+}
+
+func (o *operators) variable(d *data, e *dwarf.Entry, scope, name string, out Types) (err error) {
+	typed := e
+	of, _ := e.Val(dwarf.AttrSpecification).(dwarf.Offset)
+	if decl, ok := o.declared[of]; ok {
+		scope = decl.scope
+		name, _ = decl.entry.Val(dwarf.AttrName).(string)
+		if e.Val(dwarf.AttrType) == nil {
+			typed = decl.entry
+		}
+	}
+	loc, _ := e.Val(dwarf.AttrLocation).([]byte)
+	// On arm64, compilers don't say where a thread-local is.
+	if (static(loc) || e.Val(dwarf.AttrLocation) == nil && o.objects.threadLocal(name)) && o.objects.see(e, scope+name, loc) {
+		out["variable "+scope+name], err = typeName(d, typed, 0)
+	}
+	return err
 }
 
 func (o *operators) describe(d *data, e *dwarf.Entry, out map[string]string, name string) {
@@ -182,12 +209,11 @@ func walk(d *data, r *dwarf.Reader, scope string, out Types, calls *operators) e
 			}
 			inner += name + "::"
 		case dwarf.TagCompileUnit, dwarf.TagLexDwarfBlock:
-		case dwarf.TagVariable:
-			if loc, _ := e.Val(dwarf.AttrLocation).([]byte); static(loc) && calls.objects.see(e, scope+name, loc) {
-				calls.later = append(calls.later, func() (err error) {
-					out["variable "+scope+name], err = typeName(d, e, 0)
-					return err
-				})
+		case dwarf.TagVariable, dwarf.TagMember:
+			if e.Tag == dwarf.TagMember || e.Val(dwarf.AttrDeclaration) != nil {
+				calls.declared[e.Offset] = declaration{scope, e}
+			} else {
+				calls.later = append(calls.later, func() error { return calls.variable(d, e, scope, name, out) })
 			}
 			if e.Children {
 				r.SkipChildren()

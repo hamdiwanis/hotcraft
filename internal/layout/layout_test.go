@@ -1,6 +1,7 @@
 package layout
 
 import (
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -39,6 +40,7 @@ func TestTypes(t *testing.T) {
 	if _, err := exec.LookPath("clang"); err == nil {
 		compilers["macos"] = []string{"clang", "-target", "arm64-apple-macos13"}
 		compilers["linux"] = []string{"clang", "-target", "x86_64-linux-gnu", "-gdwarf-5"}
+		compilers["linux-arm64"] = []string{"clang", "-target", "aarch64-linux-gnu"}
 	}
 	for name, c := range compilers {
 		t.Run(name, func(t *testing.T) {
@@ -106,6 +108,29 @@ func TestEmptySource(t *testing.T) {
 		}
 		if got, err := Read(out); err != nil || (len(got) == 0) != empty {
 			t.Errorf("%q: %v, %v", text, got, err)
+		}
+	}
+}
+
+// The objects are made from testdata/variables.cpp with gcc 13 and clang 18,
+// -g -O0 -fPIC -ftls-model=initial-exec. Without the type of a variable, a new
+// type would go unnoticed. On arm64, neither compiler says where a
+// thread-local is, and gcc describes a namespace's variables in two places.
+func TestVariables(t *testing.T) {
+	want := Types{"variable calls": "int/4", "variable deep::own": "long/8", "variable deep::plain": "int/4", "variable Box::size": "float/4", "variable f::n": "char/1"}
+	for _, f := range []string{"arm64-gcc", "arm64-clang", "x86-gcc", "x86-clang"} {
+		types, err := Read("testdata/" + f + ".elf")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := Types{}
+		for n, l := range types {
+			if strings.HasPrefix(n, "variable ") {
+				got[n] = strings.Replace(l, "long int", "long", 1)
+			}
+		}
+		if !maps.Equal(got, want) {
+			t.Errorf("%s: %v, want %v", f, got, want)
 		}
 	}
 }

@@ -6,7 +6,9 @@ import (
 	"debug/elf"
 	"debug/macho"
 	"encoding/binary"
+	"fmt"
 	"os"
+	"slices"
 	"strings"
 )
 
@@ -101,6 +103,15 @@ func typeOf(d *data, at dwarf.Offset, pointer bool) (string, error) {
 type symbols struct {
 	names map[uint64]string
 	table []byte // addresses that it refers to by number
+
+	threadLocals []string // in an ELF file
+}
+
+func (s symbols) threadLocal(name string) bool {
+	return name != "" && slices.ContainsFunc(s.threadLocals, func(s string) bool {
+		s, _, _ = strings.Cut(s, ".") // gcc numbers those in functions
+		return s == name || strings.HasPrefix(s, "_Z") && strings.Contains(s, fmt.Sprint(len(name), name))
+	})
 }
 
 func (s symbols) find(loc []byte) string {
@@ -108,7 +119,7 @@ func (s symbols) find(loc []byte) string {
 	switch {
 	case len(loc) == 9 && loc[0] == addr:
 		return s.names[le.Uint64(loc[1:])]
-	case loc[0] == addrx:
+	case len(loc) > 0 && loc[0] == addrx:
 		if n, size := binary.Uvarint(loc[1:]); size == len(loc)-1 && 8*n+16 <= uint64(len(s.table)) {
 			return s.names[le.Uint64(s.table[8+8*n:])] // after its header
 		}
@@ -179,8 +190,11 @@ func openELF(b []byte) (*dwarf.Data, symbols, error) {
 		return nil, s, err
 	}
 	for _, y := range list {
-		if t := elf.ST_TYPE(y.Info); t == elf.STT_OBJECT {
+		switch elf.ST_TYPE(y.Info) {
+		case elf.STT_OBJECT:
 			s.names[y.Value] = y.Name
+		case elf.STT_TLS:
+			s.threadLocals = append(s.threadLocals, y.Name)
 		}
 	}
 	if t := e.Section(".debug_addr"); t != nil {
