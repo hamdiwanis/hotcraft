@@ -14,6 +14,7 @@ import (
 // can't make.
 func (l *linker) checkOdd(source string, old, new *obj.File) {
 	l.checkSections(old, new)
+	l.checkAliases(old, new)
 	l.checkStatics(source, old, new)
 	l.checkNew(source, old, new)
 }
@@ -41,6 +42,35 @@ func (l *linker) checkSections(old, new *obj.File) {
 			}
 		case o.Atom.Size != d.Atom.Size || !slices.Equal(places(was), places(is)):
 			l.reason("the section %s has several variables, and they changed", d.Atom.Section)
+		}
+	}
+}
+
+// checkAliases refuses to let two names of one function or variable go apart,
+// or two others together: the program calls them at one address.
+func (l *linker) checkAliases(old, new *obj.File) {
+	type place struct {
+		atom *obj.Atom
+		off  uint64
+	}
+	first := func(f *obj.File, other *obj.File) map[string]string {
+		at := map[place]string{}
+		out := map[string]string{}
+		for _, n := range slices.Sorted(maps.Keys(f.Defs)) {
+			if d, o := f.Defs[n], other.Defs[n]; d.Atom != nil && o != nil && o.Atom != nil {
+				p := place{d.Atom, d.Off}
+				if at[p] == "" {
+					at[p] = n
+				}
+				out[n] = at[p]
+			}
+		}
+		return out
+	}
+	was, is := first(old, new), first(new, old)
+	for _, n := range slices.Sorted(maps.Keys(was)) {
+		if was[n] != is[n] {
+			l.reason("%s stands for something else now (an alias)", n)
 		}
 	}
 }

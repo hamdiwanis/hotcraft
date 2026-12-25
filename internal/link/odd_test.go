@@ -94,6 +94,7 @@ func TestOdd(t *testing.T) {
 		interp = "int f(int n) { static void *K ops[] = {&&a, &&b}; MORE goto *ops[n]; a: return 1; b: return 2; }\n"
 		warned = "int f(void) { MORE { static int n; n++; } { static int n; n += 2; } return 0; }\n"
 		pick   = "static int one(void) { return 1; } static int two(void) { return 2; }\nstatic void *pick(void) { return ONE; }\nint chosen(void) __attribute__((ifunc(\"pick\")));\n"
+		alias  = "int one(void) { return 1; } int two(void) { return 2; }\nint name(void) __attribute__((alias(\"ONE\")));\n"
 		places = "__attribute__((section(\".text.hot\"))) int one(void) { return 1; }\n__attribute__((section(\".text.hot\"))) int two(void) { return TWO; }\n"
 		vars   = "__attribute__((section(\".data.mine\"))) int x = 1;\n__attribute__((section(\".data.mine\"))) int y = Y;\n"
 		both   = "static inline __attribute__((always_inline)) int next(void) { static int n = 5; return ++n; }\nint f(void) { MORE return next(); } int g(void) { return next(); }\n"
@@ -118,6 +119,8 @@ func TestOdd(t *testing.T) {
 		{name: "ifunc", a: strings.Replace(pick, "ONE", "one", 1), file: "a.c", text: strings.Replace(pick, "ONE", "two", 1), refused: "picks|pick", elf: true},
 		{name: "calls an ifunc", a: strings.Replace(pick, "ONE", "one", 1), b: "int chosen(void); int f(void) { return chosen(); }", file: "b.c", text: "int chosen(void); int f(void) { return chosen() + 1; }", refused: "chosen is one of several", elf: true},
 		{name: "calls an ifunc of its file", a: strings.Replace(pick, "ONE", "one", 1) + "int f(void) { return chosen(); }", file: "a.c", text: strings.Replace(pick, "ONE", "one", 1) + "int f(void) { return chosen() + 1; }", refused: "chosen is one of several", elf: true},
+		{name: "alias", a: strings.Replace(alias, "ONE", "one", 1), file: "a.c", text: strings.Replace(alias, "ONE", "two", 1), refused: "alias", elf: true},
+		{name: "alias that is a function now", a: strings.Replace(alias, "ONE", "one", 1), file: "a.c", text: "int one(void) { return 1; } int two(void) { return 2; }\nint name(void) { return 3; }", refused: "alias", elf: true},
 		{name: "second function of a section", a: strings.Replace(places, "TWO", "2", 1), file: "a.c", text: strings.Replace(places, "TWO", "3", 1), refused: "several functions", elf: true},
 		{name: "second variable of a section", a: strings.Replace(vars, "Y", "2", 1), file: "a.c", text: strings.Replace(vars, "Y", "3", 1), elf: true},
 		{name: "variable between others", a: strings.Replace(vars, "Y", "2", 1), file: "a.c", text: "__attribute__((section(\".data.mine\"))) int z = 1;\n" + strings.Replace(vars, "Y", "2", 1), refused: "several variables", elf: true},
