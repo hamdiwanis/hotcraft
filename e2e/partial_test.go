@@ -223,9 +223,19 @@ func testPartial(t *testing.T, generator string) {
 	replace(t, a.dir+"/lib/extra.cpp", "5", "6")
 	a.waitLog("patched extra()")
 	a.want(a.next(), "area", "126", "pid", now["pid"])
-	a.want(a.restartAlong(now), "area", "126")
+	now = a.restartAlong(now)
+	a.want(now, "area", "126")
+	a.want(a.takenAlong(now, "lib/area.cpp", "int w, h, d;", "int w, h, d, e;", "+ extra()", "+ extra() * 2"), "area", "132")
 	if c := a.compiled(); c != "" {
 		t.Errorf("compiled %s, although the build has extra.cpp", c)
+	}
+	a.end()
+	if said := strings.Join(a.snapshot(&a.log), "\n"); strings.Contains(said, "old build") {
+		t.Errorf("hcc test builds its program itself: %s", said)
+	}
+	out, said, code = a.once(bin, "test", "tests/shapes_test.cpp", "--", "shapes")
+	if c := a.compiled(); code != 0 || !strings.Contains(out, "area=132") || c != "area.cpp extra.cpp" {
+		t.Errorf("the next hcc test: status %d, compiled %s: %s\n%s", code, c, out, said)
 	}
 }
 

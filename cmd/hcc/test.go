@@ -41,7 +41,7 @@ func prepareTest(args []string) (*runner, error) {
 	logTo(*log)
 	o := partial.Options{DB: *db, Source: src, Target: *target, All: *verbose, Say: func(text string) { say("·", "%s", text) }}
 	began := time.Now()
-	r := &runner{began: began, verbose: *verbose}
+	r := &runner{began: began, verbose: *verbose, ahead: true} // the next hcc test builds what has changed
 	r.listen()
 	if err := r.during(nil, func(ctx context.Context) error { return partial.Build(ctx, o) }); err != nil {
 		return nil, err

@@ -83,7 +83,7 @@ type runner struct {
 	waiting bool      // for the program to call hotcraft_frame()
 	patient bool      // hcc said that it isn't ready for a save
 	behind  bool      // the program lacks changes that it had before
-	ahead   bool      // hcc said that the program on disk is older
+	ahead   bool      // hcc said that the program on disk is older, or needn't
 	warned  string    // about the kind of build
 	missed  string    // the last warning about files without a command
 	brought string    // what was said about loaded libraries since the last save
