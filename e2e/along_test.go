@@ -173,7 +173,7 @@ func TestTakeOddAlong(t *testing.T) {
 		along("has to be at a multiple of 1024", "odd.c", "int whole = 5;", "__attribute__((aligned(1024))) int whole = 5;")
 		a.want(st, "even", "1")
 	}
-	along("ran at startup (a constructor function)", "odd.c", "started += 1;", "started += 7;")
+	along("start changed, and it only runs at startup", "odd.c", "started += 1;", "started += 7;")
 	a.want(st, "started", "7")
 	along("several static variables like", "odd.c", "// FIRST", "{\n\t\tstatic int n = 1000;\n\t\tsum += n;\n\t}")
 	along("the program was linked without", "main.c", "int main(void) {", "int maybe(void) { return 4; }\nint main(void) {")
