@@ -33,7 +33,7 @@ const (
 	bad
 )
 
-var one, two [256]uint8
+var one, two, apx [256]uint8 // apx: the old instructions with an EVEX prefix, map 4
 
 func init() {
 	set := func(t *[256]uint8, v uint8, spans ...int) {
@@ -47,7 +47,7 @@ func init() {
 		set(&one, modrm, b, b+3)
 		one[b+4], one[b+5], one[b+6], one[b+7] = imm8, immz, bad, bad
 	}
-	set(&one, bad, 0x60, 0x62, 0x82, 0x82, 0x9a, 0x9a, 0xce, 0xce, 0xd4, 0xd6, 0xea, 0xea)
+	set(&one, bad, 0x60, 0x62, 0x64, 0x67, 0x82, 0x82, 0x9a, 0x9a, 0xce, 0xce, 0xd4, 0xd6, 0xea, 0xea, 0xf0, 0xf0, 0xf2, 0xf3)
 	set(&one, modrm, 0x63, 0x63, 0x84, 0x8f, 0xd0, 0xd3, 0xd8, 0xdf, 0xf6, 0xf7, 0xfe, 0xff)
 	set(&one, modrm|imm8, 0x6b, 0x6b, 0x80, 0x80, 0x83, 0x83, 0xc0, 0xc1, 0xc6, 0xc6)
 	set(&one, modrm|immz, 0x69, 0x69, 0x81, 0x81, 0xc7, 0xc7)
@@ -58,12 +58,21 @@ func init() {
 		0x90, 0x9f, 0xa3, 0xa3, 0xa5, 0xa5, 0xab, 0xab, 0xad, 0xc1, 0xc3, 0xc3, 0xc7, 0xc7, 0xd0, 0xff)
 	set(&two, modrm|imm8, 0x0f, 0x0f, 0x3a, 0x3a, 0x70, 0x73, 0xa4, 0xa4, 0xac, 0xac, 0xba, 0xba, 0xc2, 0xc2, 0xc4, 0xc6)
 	set(&two, bad, 0x04, 0x04, 0x0a, 0x0a, 0x0c, 0x0c, 0x24, 0x27, 0x36, 0x36, 0x39, 0x39, 0x3b, 0x3f, 0xa6, 0xa7)
+
+	set(&apx, bad, 0x00, 0xff)
+	for b := 0; b < 0x40; b += 8 {
+		set(&apx, modrm, b, b+3)
+	}
+	set(&apx, modrm, 0x40, 0x4f, 0x60, 0x61, 0x65, 0x66, 0x84, 0x85, 0x88, 0x88, 0x8f, 0x8f, 0xa5, 0xa5, 0xad, 0xad, 0xaf, 0xaf,
+		0xd0, 0xd3, 0xf0, 0xf2, 0xf4, 0xf9, 0xfc, 0xfc, 0xfe, 0xff)
+	set(&apx, modrm|imm8, 0x24, 0x24, 0x2c, 0x2c, 0x6b, 0x6b, 0x80, 0x80, 0x83, 0x83, 0xc0, 0xc1)
+	set(&apx, modrm|immz, 0x69, 0x69, 0x81, 0x81)
 }
 
 // Decode reads the instruction at the start of b. It returns false if it
 // doesn't know it.
 func Decode(b []byte) (in Inst, ok bool) {
-	i, short, wide, rep := 0, false, false, false
+	i, short, wide, rep, high := 0, false, false, false, false
 	at := func(n int) byte {
 		if n < len(b) {
 			return b[n]
@@ -82,22 +91,35 @@ prefixes:
 			break prefixes
 		}
 	}
-	if at(i)&0xf0 == 0x40 {
-		wide = at(i)&8 != 0
+	second := false
+	switch {
+	case at(i)&0xf0 == 0x40:
+		wide, high = at(i)&8 != 0, at(i)&1 != 0
 		i++
+	case at(i) == 0xd5: // REX2, not for every instruction
+		wide, high, second = at(i+1)&8 != 0, at(i+1)&0x11 != 0, at(i+1)&0x80 != 0
+		i += 2
+		switch op := at(i); {
+		case second && (op>>4 == 3 || op>>4 == 8),
+			!second && (op>>4 == 4 || op>>4 == 7 || op>>4 == 10 || op>>4 == 14 || op == 0x0f || op == 0x62 || op == 0xc4 || op == 0xc5):
+			return in, false
+		}
 	}
 	op := at(i)
 	i++
 	form, space := one[op], 0
-	switch op {
-	case 0x0f:
+	switch {
+	case second:
+		form, space = two[op], 1
+	case op == 0x0f:
 		op, space = at(i), 1
 		form = two[op]
 		i++
 		if op == 0x38 || op == 0x3a {
 			i++
 		}
-	case 0xc4, 0xc5, 0x62:
+	case op == 0xc4, op == 0xc5, op == 0x62:
+		evex := op == 0x62
 		space = 1
 		switch {
 		case op == 0xc5:
@@ -109,9 +131,14 @@ prefixes:
 			space = int(at(i) & 7)
 			i += 3
 		}
+		if evex {
+			short, wide = at(i-2)&3 == 1, at(i-2)&0x80 != 0
+		}
 		op = at(i)
 		i++
 		switch form = modrm; {
+		case evex && space == 4:
+			form = apx[op]
 		case space == 1 && op == 0x77:
 			form = 0
 		case space == 3 || space == 1 && two[op]&imm8 != 0:
@@ -119,7 +146,9 @@ prefixes:
 		case space == 0 || space == 4 || space > 6:
 			return in, false
 		}
-		space = 2
+		if space != 4 {
+			space = 2
+		}
 	}
 	if form&bad != 0 {
 		return in, false
@@ -160,7 +189,7 @@ prefixes:
 		}
 	}
 	switch {
-	case space == 0:
+	case space == 0 || space == 4:
 		switch {
 		case op >= 0xa0 && op <= 0xa3:
 			i += 8
@@ -187,7 +216,7 @@ prefixes:
 	rel8 := func() int64 { return int64(int8(b[i-1])) }
 	rel32 := func() int64 { return int64(int32(binary.LittleEndian.Uint32(b[i-4:]))) }
 	switch {
-	case space == 0 && op == 0x90 && !rep, space == 1 && op == 0x1f:
+	case space == 0 && op == 0x90 && !rep && !high, space == 1 && op == 0x1f:
 		in.Kind = Nop
 	case space == 0 && op == 0xeb:
 		in.Kind, in.Rel = Jump, rel8()

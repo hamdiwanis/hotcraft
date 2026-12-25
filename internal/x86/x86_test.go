@@ -50,6 +50,16 @@ func TestDecode(t *testing.T) {
 		{"c4e37d18050000000001", Inst{Len: 10, Disp: 5}},       // vinsertf128
 		{"62f17c4828058000000000", Inst{Len: 10, Disp: 6}},     // vmovaps (evex)
 		{"f7c100000000", Inst{Len: 6}}, {"f7d1", Inst{Len: 2}}, // test, not
+
+		{"4890", Inst{Len: 2, Kind: Nop}}, {"4190", Inst{Len: 2}}, // xchg %rax, %rax and %eax, %r8d
+
+		{"62f11505588001000000", Inst{Len: 10}},              // vaddph (evex map 5)
+		{"d51055", Inst{Len: 3}},                             // push %r21
+		{"d51090", Inst{Len: 3}},                             // xchg %eax, %r16d
+		{"d5488b0510000000", Inst{Len: 8, Disp: 4}},          // mov x(%rip), %r16
+		{"d518c70500000000ffffffff", Inst{Len: 12, Disp: 4}}, // movq $-1, x(%rip)
+		{"d519ffd0", Inst{Len: 4, Kind: CallAny}},            // call *%r24
+		{"d5c0c4c001", Inst{Len: 5}},                         // pinsrw $1, %r16d, %mm0
 	} {
 		if got, ok := Decode(code(t, c.code)); !ok || got != c.want {
 			t.Errorf("%s: %+v %v, want %+v", c.code, got, ok, c.want)
@@ -70,6 +80,8 @@ func TestLengths(t *testing.T) {
 		"f6 45 fc 01", "f6 5d fc", "f7 45 fc 01 00 00 00", "f7 7d fc", "f7 c7 01 00 00 00", "66 2e 0f 1f 84 00 00 00 00 00",
 		"64 48 8b 04 25 28 00 00 00", "48 a1 01 02 03 04 05 06 07 08", "0f ba e0 07", "66 0f 3a 0f c1 08", "66 0f 38 00 c1", "d9 6d fe",
 		"c5 fa 11 45 fc", "c4 e3 7d 19 45 f0 01", "c5 f8 77", "62 f1 7c 48 29 45 f0", "f0 48 0f b1 0f", "c8 10 00 00", "68 01 00 00 00", "6a 01",
+		"62 f4 7c 08 81 c0 00 01 00 00", "62 f4 7d 08 81 c0 00 01", "62 f4 fd 08 81 c0 00 01 00 00", "62 f4 7c 08 83 c0 01", // add, with 4, 2 and 8 bytes
+		"62 f4 7c 08 f7 c0 00 01 00 00", "62 f4 7c 08 f7 d8", "62 f4 7c 08 24 c8 03", "62 f4 7c 08 8f c0", // ctest, neg, shld, pop2
 	} {
 		b := code(t, in)
 		if in2, ok := Decode(append(b, 0x90, 0x90)); !ok || in2.Len != len(b) {
@@ -79,7 +91,7 @@ func TestLengths(t *testing.T) {
 			t.Errorf("%s: cut off, but known", in)
 		}
 	}
-	for _, in := range []string{"06", "0f 04", "82 00 00"} {
+	for _, in := range []string{"06", "0f 04", "82 00 00", "48 66 90", "d5 00 f3 90", "d5 00 e8 00 00 00 00", "d5 80 84 00 00 00 00", "d5 00 a1 00 00 00 00 00 00 00 00", "62 f4 7c 08 77 c0", "62 f7 7c 08 f8 c0 00 00 00 00"} {
 		if _, ok := Decode(code(t, in)); ok {
 			t.Errorf("%s is known", in)
 		}
