@@ -79,7 +79,11 @@ func (r *Recorder) Begin() ([]string, error) {
 	if err := os.WriteFile(r.log, nil, 0o600); err != nil {
 		return nil, err
 	}
-	r.began = time.Now()
+	fi, err := os.Stat(r.log) // time.Now() can be ahead of the times of files
+	if err != nil {
+		return nil, err
+	}
+	r.began = fi.ModTime()
 	env := append(os.Environ(), logVar+"="+r.log)
 	if r.lib == "" {
 		return r.links(env)
@@ -132,10 +136,12 @@ func (m made) add(commands []*command, own []string, began time.Time) {
 		}
 	}
 	for path, p := range now {
-		// If the file is older, the command failed.
-		if p.stamp(path); p.Changed == 0 || p.Changed > began.Add(-50*time.Millisecond).UnixNano() {
-			m[path] = p
+		// If the file is older, or still what an earlier command made, this one failed.
+		old := m[path]
+		if p.stamp(path); p.Changed != 0 && (p.Changed < began.UnixNano() || old != nil && old.unchanged(path)) {
+			continue
 		}
+		m[path] = p
 	}
 	for _, p := range now {
 		for i, in := range p.In {

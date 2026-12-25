@@ -6,8 +6,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/compdb"
 	"github.com/hamdiwanis/hotcraft/internal/image"
@@ -311,6 +313,37 @@ func TestRebuilt(t *testing.T) {
 			f.Error("want only f.o deleted")
 		}
 	})
+}
+
+// The next build begins right after an object file was made.
+func TestFailedAtOnce(t *testing.T) {
+	dir := t.TempDir()
+	source, object := filepath.Join(dir, "f.c"), filepath.Join(dir, "f.o")
+	for _, f := range []string{source, object} {
+		if err := os.WriteFile(f, []byte(f), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	compile := func(option string) []*command {
+		return []*command{{path: "/bin/gcc", dir: dir, args: []string{"gcc", option, "-c", "f.c"}}}
+	}
+	fi, err := os.Stat(object)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := made{}
+	all.add(compile("-DF=1"), nil, fi.ModTime())
+	for _, began := range []time.Time{fi.ModTime(), fi.ModTime().Add(time.Millisecond)} {
+		all.add(compile("-DF=2"), nil, began)
+		p := all[real(object)]
+		if p == nil || len(p.Compiles) != 1 || !slices.Contains(p.Compiles[0].Args, "-DF=1") {
+			t.Fatalf("a command that failed counts: %+v", p)
+		}
+	}
+	delete(all, real(object))
+	if all.add(compile("-DF=2"), nil, fi.ModTime().Add(time.Millisecond)); len(all) != 0 {
+		t.Errorf("a command that made nothing counts: %v", all)
+	}
 }
 
 func TestCcache(t *testing.T) {
