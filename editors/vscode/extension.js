@@ -94,7 +94,7 @@ function forget() {
   show();
 }
 
-const SHOWN = ['compile_error', 'error', 'refused', 'crashed', 'still_running', 'waiting_for_frame'];
+const SHOWN = ['compile_error', 'error', 'refused', 'crashed', 'still_running', 'still_using', 'waiting_for_frame'];
 
 // handle brings the state up to date with an event of docs/protocol.md.
 function handle(e) {
@@ -161,6 +161,7 @@ function enter(s, e) {
     case 'compile_error':
     case 'error':
     case 'still_running':
+    case 'still_using':
     case 'waiting_for_loop':
     case 'moved':
     case 'waiting_for_frame':
@@ -215,6 +216,8 @@ function status(s) {
       return ['warning', `restart needed${why}`, 'warning'];
     case 'still_running':
       return ['warning', 'old code still runs', 'warning'];
+    case 'still_using':
+      return ['warning', 'old data is still used', 'warning'];
     case 'waiting_for_frame':
       return ['watch', 'waiting for hotcraft_frame()'];
     case 'crashed':

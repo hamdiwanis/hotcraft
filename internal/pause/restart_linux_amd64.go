@@ -72,27 +72,12 @@ const registerCount = 17 // with the program counter
 
 const below = 0
 
-const addressBits = ^uint64(0)
-
 func registers(r *syscall.PtraceRegs) frame {
 	return frame{pc: r.Rip, inner: true, reg: [33]uint64{r.Rax, r.Rdx, r.Rcx, r.Rbx, r.Rsi, r.Rdi, r.Rbp, r.Rsp,
 		r.R8, r.R9, r.R10, r.R11, r.R12, r.R13, r.R14, r.R15, r.Rip}}
 }
 
 func (f *frame) link() uint64 { return 0 }
-
-// isCall reports whether the 8 bytes before an address end in a call.
-func isCall(b []byte) bool {
-	if b[3] == 0xe8 {
-		return true // call rel32
-	}
-	for n := 2; n <= 7; n++ { // call through a register or memory
-		if o := b[8-n:]; o[0] == 0xff && o[1]>>3&7 == 2 {
-			return true
-		}
-	}
-	return false
-}
 
 // own returns where a thread keeps its own data. glibc and musl put it at the
 // top of the thread's stack.

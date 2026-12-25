@@ -187,7 +187,7 @@ func (s *Session) take(n *Session) {
 	s.units, s.others, s.exe, s.libs = n.units, n.others, n.exe, n.libs
 	s.loaded, s.images, s.strange, s.pools, s.held = n.loaded, n.images, n.strange, n.pools, n.held
 	s.around.gone, s.around.left, s.around.said = nil, nil, ""
-	s.replaced, s.gates, s.news, s.frames, s.hooks, s.patched = n.replaced, n.gates, n.news, n.frames, n.hooks, nil
+	s.replaced, s.gates, s.news, s.frames, s.hooks, s.patched, s.old = n.replaced, n.gates, n.news, n.frames, n.hooks, nil, olds{}
 	s.mistaken = errors.Join(s.mistaken, n.mistaken)
 	// These use the session.
 	s.connections()

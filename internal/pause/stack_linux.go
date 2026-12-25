@@ -36,15 +36,18 @@ func (t *tracer) Stacks(own [][2]uint64) (out []Stack, err error) {
 
 // Copy copies the stacks of threads that something else has stopped. The
 // result finds out where they were, and can do so when they run again. For each
-// thread, regs has its id and what hold in agent.c lists.
+// thread, regs has what expose in agent.c lists.
 func Copy(pid int, own [][2]uint64, loaded []Frame, regs []uint64) (func() []Stack, error) {
-	var threads []frame
-	for ; len(regs) > registerCount; regs = regs[1+registerCount:] {
-		f := frame{thread: regs[0], pc: regs[registerCount], inner: true}
+	return copyStacks(pid, own, loaded, listed(regs))
+}
+
+func listed(regs []uint64) (out []frame) {
+	for ; len(regs) > registerCount+1; regs = regs[2+registerCount:] {
+		f := frame{thread: regs[0], pc: regs[registerCount], own: regs[1+registerCount], inner: true}
 		copy(f.reg[:], regs[1:1+registerCount])
-		threads = append(threads, f)
+		out = append(out, f)
 	}
-	return copyStacks(pid, own, loaded, threads)
+	return out
 }
 
 func copyStacks(pid int, own [][2]uint64, loaded []Frame, threads []frame) (func() []Stack, error) {

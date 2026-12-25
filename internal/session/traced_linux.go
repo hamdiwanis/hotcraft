@@ -7,9 +7,15 @@ import (
 )
 
 func traced(pid int) bool {
-	b, _ := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
-	_, rest, _ := strings.Cut(string(b), "\nTracerPid:")
 	tracer := 0
-	fmt.Sscan(rest, &tracer)
+	fmt.Sscan(status(pid, "TracerPid"), &tracer)
 	return tracer != 0 && tracer != os.Getpid()
+}
+
+func stopped(pid int) bool { return strings.HasPrefix(status(pid, "State"), "T") }
+
+func status(pid int, name string) string {
+	b, _ := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+	_, rest, _ := strings.Cut(string(b), "\n"+name+":")
+	return strings.TrimSpace(rest)
 }

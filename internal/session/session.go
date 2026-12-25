@@ -94,6 +94,7 @@ type Session struct {
 	replaced map[uint64]*replaced // by the address of the program's own copy
 	calls    calls
 	patched  []Function
+	old      olds
 	looks    looks
 	objects  []object      // what debuggers know
 	news     []*link.Patch // what they don't know yet
@@ -500,7 +501,7 @@ func (s *Session) disconnect() {
 		s.sock.Close()
 	}
 	s.pauser, s.Conn, s.sock, s.fallback, s.hooks, s.calls, s.early, s.stopped = nil, nil, nil, "", hooks{}, calls{}, nil, nil
-	s.replaced, s.looks, s.objects, s.news, s.gates, s.quieted, s.frames = nil, looks{}, nil, nil, gates{}, false, nil
+	s.replaced, s.looks, s.objects, s.news, s.gates, s.quieted, s.frames, s.old = nil, looks{}, nil, nil, gates{}, false, nil, olds{}
 	s.libs, s.loaded, s.images, s.strange, s.pools, s.starting, s.held, s.joined = nil, nil, nil, nil, nil, nil, false, false
 }
 

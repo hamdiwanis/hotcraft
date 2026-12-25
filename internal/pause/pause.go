@@ -31,8 +31,8 @@ type Pauser interface {
 	// Outside is for f: it fails if a thread is in one of these pieces of code,
 	// or returns to it. Do tries again then, for up to a second after since.
 	Outside(code []Code, since time.Time) error
-	// Elsewhere returns which of these addresses aren't in a thread's stack.
-	Elsewhere(at []uint64) ([]uint64, error)
+	// Threads copies the registers and stacks of all threads.
+	Threads() ([]Thread, error)
 	// Deep returns a Pauser whose Do also starts over if a thread is in a
 	// signal handler that interrupted it where busy says.
 	Deep() Pauser

@@ -16,6 +16,9 @@ func (s *Session) Debugged() bool { return s.Conn != nil && traced(int(s.Conn.PI
 // Halted reports whether a debugger has stopped the program. It may be called at any time.
 func (s *Session) Halted() bool { return s.Conn.Waiting() > time.Second && s.Debugged() }
 
+// Stopped reports whether the program doesn't run now, and so can't answer.
+func (s *Session) Stopped() bool { return s.Debugged() || stopped(int(s.Conn.PID)) }
+
 // quiet stops threads with a signal at which gdb and lldb don't stop the program.
 func (s *Session) quiet(debugged bool) {
 	if runtime.GOOS != "linux" || debugged == s.quieted {

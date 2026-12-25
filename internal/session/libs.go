@@ -291,6 +291,7 @@ func (s *Session) gone(m *module) {
 		s.calls.code = slices.DeleteFunc(s.calls.code, loaded)
 	}
 	s.gates.forget(inside)
+	s.old.all = slices.DeleteFunc(s.old.all, func(o link.Moved) bool { return inside(o.From) })
 	maps.DeleteFunc(s.replaced, func(at uint64, _ *replaced) bool { return inside(at) })
 	maps.DeleteFunc(s.calls.stubs, func(at [2]uint64, _ stub) bool { return inside(at[0]) })
 	maps.DeleteFunc(s.calls.on, func(f *counted, _ bool) bool { return f.in == m })
@@ -962,11 +963,6 @@ func (s *Session) change(mods []*module, patches []*link.Patch, units map[*part]
 	} else if len(why) > 0 {
 		return &link.Restart{Reasons: demangle(why)}
 	}
-	if held, err := s.holders(patches); err != nil {
-		return err
-	} else if len(held) > 0 {
-		return &link.Restart{Reasons: demangle(held)}
-	}
 	var names, added, fresh, kept []string
 	avoid := false
 	for _, p := range patches {
@@ -998,6 +994,11 @@ func (s *Session) change(mods []*module, patches []*link.Patch, units map[*part]
 	}
 	if err := s.needed(res); err != nil {
 		return err
+	}
+	if held, err := s.holders(patches, res.Stays != ""); err != nil {
+		return err
+	} else if len(held) > 0 {
+		return &link.Restart{Reasons: demangle(held)}
 	}
 	unique := func(names []string) []string {
 		slices.Sort(names)
@@ -1045,6 +1046,7 @@ func (s *Session) change(mods []*module, patches []*link.Patch, units map[*part]
 		}
 	}
 	live()
+	s.old.add(patches)
 	res.Patched, res.Added, res.Fresh, res.Kept = about.functions, unique(added), unique(fresh), unique(kept)
 	// A library that is closed from here on doesn't matter.
 	if err := s.arm(); err != nil && !errors.Is(err, agent.ErrClosed) {

@@ -17,7 +17,8 @@ type frame struct {
 	thread uint64
 	pc     uint64
 	reg    [33]uint64
-	inner  bool // pc is where the thread is, not a return address
+	inner  bool   // pc is where the thread is, not a return address
+	own    uint64 // where the thread keeps its own data, or 0
 }
 
 type region struct {

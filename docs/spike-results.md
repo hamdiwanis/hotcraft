@@ -1041,10 +1041,13 @@ where threads have them. On Linux, libstdc++ has one for `std::call_once`, which
   goes for one that code without a known source uses, and for one that a library
   or `dlsym` may have found by its name.
 - **A constant can't change while the program keeps a pointer to it** in a
-  variable or on the heap: that pointer would lead to the old one. hotcraft
-  looks through the program's memory and refuses. A pointer that another function
-  gave to a call that is still running isn't seen: the call goes on with the old
-  constant.
+  variable, on the heap, or in a call that lasts as long as its thread, such as
+  `main`: that pointer would lead to the old one. hotcraft looks through the
+  program's memory and refuses. That is also so if `main` fetches the pointer
+  again in each round of its loop, since hotcraft can't tell. If the pointer is
+  in a thread with an optimised function, or in a coroutine or fiber with a
+  stack of its own, it refuses as well. Other calls that are running go on with
+  the old constant, and hcc names them a second after the patch.
 - **The code that a library runs while it is loaded,** the constructors of its
   globals, is that of its last build. Later saves of it go live afterwards.
 - A library that was changed after its build, replaced on disk after it was

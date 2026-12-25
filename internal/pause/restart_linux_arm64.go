@@ -1,7 +1,6 @@
 package pause
 
 import (
-	"encoding/binary"
 	"fmt"
 	"os"
 	"strconv"
@@ -137,8 +136,6 @@ const frameReg, stackReg, pcReg = 29, 31, 255
 
 const registerCount = 33 // with the program counter
 
-const addressBits = 1<<48 - 1 // the rest may be a signature
-
 func registers(r *syscall.PtraceRegs) frame {
 	f := frame{pc: r.Pc, inner: true}
 	copy(f.reg[:], r.Regs[:])
@@ -157,12 +154,6 @@ func (f *frame) link() uint64 {
 
 // below the stack pointer, Go keeps the frame record of the current function.
 const below = 16
-
-// isCall reports whether the 8 bytes before an address end in a call.
-func isCall(b []byte) bool {
-	in := binary.LittleEndian.Uint32(b[4:])
-	return in>>26 == 0x25 || in&0xfffffc1f == 0xd63f0000 // bl, blr
-}
 
 // own returns where a thread keeps its own data. glibc and musl put it at the
 // top of the thread's stack.

@@ -51,6 +51,7 @@ hcc that it is about:
 | `error` | Something else went wrong, such as the build. The program goes on. | `errors` |
 | `waiting_for_frame` | The save waits until the program calls [`hotcraft_frame()`](hooks.md). Its result follows. | `files` |
 | `still_running` | A second after a patch, these functions still run their old code. | `functions`, `reasons` |
+| `still_using` | A second after a patch, something still uses the old copy of a constant that the patch changed. `functions` are those whose calls do, if it is known. | `functions` |
 | `waiting_for_loop` | These go on in the new code when their loop begins again. `moved` follows. | `functions` |
 | `moved` | They did. | `functions` |
 | `crashed` | The program crashed. If a save did that at once, no `patched` may have come before. It waits for the fix, and `continued` follows. If it can't go on, `waiting` or `exited` follows. | `signal` |

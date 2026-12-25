@@ -302,11 +302,7 @@ func (a *Conn) Stacks(own [][2]uint64, learnt []pause.Frame) ([]pause.Stack, err
 	if runtime.GOOS == "darwin" {
 		return stacks(b)
 	}
-	regs := make([]uint64, len(b)/8)
-	for i := range regs {
-		regs[i] = le.Uint64(b[i*8:])
-	}
-	walk, err := pause.Copy(int(a.PID), own, learnt, regs)
+	walk, err := pause.Copy(int(a.PID), own, learnt, registers(b))
 	if _, e := a.request(35, nil); e != nil { // the threads go on
 		return nil, e
 	}
@@ -314,6 +310,45 @@ func (a *Conn) Stacks(own [][2]uint64, learnt []pause.Frame) ([]pause.Stack, err
 		return nil, err
 	}
 	return walk(), nil
+}
+
+func registers(b []byte) []uint64 {
+	regs := make([]uint64, len(b)/8)
+	for i := range regs {
+		regs[i] = le.Uint64(b[i*8:])
+	}
+	return regs
+}
+
+// Threads does what a Pauser does.
+func (a *Conn) Threads() (out []pause.Thread, err error) {
+	if runtime.GOOS != "darwin" {
+		b, err := a.request(10, nil)
+		if err != nil {
+			return nil, err
+		}
+		out, err = pause.CopyThreads(int(a.PID), registers(b))
+		if _, e := a.request(35, nil); e != nil {
+			return nil, e
+		}
+		return out, err
+	}
+	b, err := a.request(42, nil)
+	for err == nil && len(b) > 0 {
+		var t struct {
+			PC, SP, FP, Link uint64
+			Regs             [31]uint64
+			Low, From, Size  uint64
+		}
+		n, err := binary.Decode(b, le, &t)
+		if err != nil {
+			return nil, err
+		}
+		stack := b[n : n+int(t.Size)]
+		out = append(out, pause.Thread{PC: t.PC, SP: t.SP, FP: t.FP, Link: t.Link, Regs: t.Regs[:], Low: t.Low, From: t.From, Stack: stack})
+		b = b[n+len(stack):]
+	}
+	return out, err
 }
 
 // stacks reads a list of threads: id, CPU time, how many addresses, and those.
@@ -517,8 +552,8 @@ func (a *Conn) Release() error {
 }
 
 // Pointers finds what in the program's writable memory looks like a pointer
-// into one of these pieces: where it is, and its value. The program's own
-// thread stacks are part of that memory on Linux.
+// into one of these pieces: where it is, and its value. That includes the
+// stacks of other threads than the main one on Linux.
 func (a *Conn) Pointers(into [][2]uint64) ([][2]uint64, error) {
 	var body []byte
 	for _, p := range into {

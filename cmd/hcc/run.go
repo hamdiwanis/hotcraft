@@ -64,6 +64,7 @@ type runner struct {
 	asked *control.Call    // waits until the program was left alone for a moment
 	calm  <-chan time.Time // when it was
 	turn  turn
+	after
 
 	noticed time.Time // when a save was first seen
 	looked  time.Time // when old code was last looked for
@@ -229,6 +230,9 @@ func (r *runner) watch() error {
 			if err := r.answer(c); err != nil {
 				return err
 			}
+			if err := r.look(); err != nil { // many calls would put off the tick for good
+				return err
+			}
 		case <-r.calm:
 			r.calmed(nil)
 		case <-watched().Soon:
@@ -384,7 +388,7 @@ func (r *runner) start() error {
 		return err
 	}
 	r.tty.restore()
-	r.quitAt, r.waiting, r.ordered = time.Time{}, false, false
+	r.quitAt, r.waiting, r.ordered, r.after = time.Time{}, false, false, after{}
 	err := r.s.Start(r.args)
 	if errors.Is(err, session.ErrEnded) {
 		return r.over(<-r.s.Done)
@@ -554,6 +558,7 @@ func (r *runner) look() error {
 		return r.again(saved)
 	}
 	r.report(res, err, changed, waited, took)
+	r.follow()
 	r.wait(r.s.Describe)
 	restart := errors.As(err, new(*link.Restart)) || err == nil && res.Stays != "" && !errors.As(res.Why, new(*session.Debugger))
 	if len(r.crashes) > 0 && res != nil && len(res.Patched) > 0 {
@@ -619,6 +624,7 @@ func (r *runner) old() error {
 		return nil
 	}
 	r.looked = time.Now()
+	defer r.followUp()
 	var old session.Old
 	r.wait(func() { old = r.s.Look() })
 	if len(r.s.Done) > 0 {
@@ -728,6 +734,7 @@ func (r *runner) loaded(n uint32) error {
 		r.tell(control.Event{Event: "waiting_for_frame"}, "·", "%v", err)
 		return nil
 	}
+	r.follow()
 	took := time.Since(t0)
 	e := r.outcome(res, err, nil, took)
 	why := strings.Join(e.Reasons, "\n")

@@ -23,3 +23,6 @@ func MainEnded(pid int) bool { return false }
 func Copy(pid int, own [][2]uint64, loaded []Frame, regs []uint64) (func() []Stack, error) {
 	return nil, errors.ErrUnsupported
 }
+
+// CopyThreads is only for Linux.
+func CopyThreads(pid int, regs []uint64) ([]Thread, error) { return nil, errors.ErrUnsupported }

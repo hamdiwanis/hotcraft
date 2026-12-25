@@ -34,7 +34,7 @@
 #define POOL_SIZE (32u << 20) // half code, half data
 #endif
 
-enum { OP_DLSYM = 2, OP_WRITE = 3, OP_EHREG = 4, OP_COMMIT = 5, OP_READ = 6, OP_PREPARE = 7, OP_APPLY = 8, OP_THREAD = 9, OP_STACKS = 10, OP_HOLD = 11, OP_CALL = 12, OP_RELEASE = 13, OP_AVOID = 14, OP_TLS = 15, OP_RESTORE = 16, OP_RESUME = 20, OP_SETTLE = 21, OP_THAW = 35, OP_ORIGINAL = 40, OP_POINTERS = 41, OP_BEGIN = 50, OP_SPARE = 51 };
+enum { OP_DLSYM = 2, OP_WRITE = 3, OP_EHREG = 4, OP_COMMIT = 5, OP_READ = 6, OP_PREPARE = 7, OP_APPLY = 8, OP_THREAD = 9, OP_STACKS = 10, OP_HOLD = 11, OP_CALL = 12, OP_RELEASE = 13, OP_AVOID = 14, OP_TLS = 15, OP_RESTORE = 16, OP_RESUME = 20, OP_SETTLE = 21, OP_THAW = 35, OP_ORIGINAL = 40, OP_POINTERS = 41, OP_THREADS = 42, OP_BEGIN = 50, OP_SPARE = 51 };
 enum { OP_IMAGES = 60, OP_DLSYM_IN = 61, OP_POOL = 62, OP_HOLD_LOADS = 63, OP_GO = 64, OP_KEEP = 65, OP_DEBUG = 70, OP_FORGET = 71, OP_EXPECT = 72, OP_SIGNAL = 73, OP_MAP = 74 };
 
 struct hello {
@@ -305,8 +305,8 @@ static void each_loaded(each_image *f) {
 static int memory_open(void) { return 0; }
 static void memory_close(void) {}
 
-// memory_next goes on to the next writable memory that isn't a stack.
-static int memory_next(uint64_t *from, uint64_t *to) {
+// next_area goes on to the next writable memory, and says if it's a stack.
+static int next_area(uint64_t *from, uint64_t *to, int *stack) {
 	for (mach_vm_address_t a = *to;;) {
 		mach_vm_size_t size = 0;
 		natural_t depth = 1024;
@@ -315,8 +315,17 @@ static int memory_next(uint64_t *from, uint64_t *to) {
 		if (mach_vm_region_recurse(mach_task_self(), &a, &size, &depth, (vm_region_recurse_info_t)&info, &n)) return 0;
 		*from = a;
 		*to = a += size;
-		if (info.protection & VM_PROT_WRITE && info.user_tag != VM_MEMORY_STACK) return 1;
+		*stack = info.user_tag == VM_MEMORY_STACK;
+		if (info.protection & VM_PROT_WRITE) return 1;
 	}
+}
+
+// memory_next leaves out the stacks.
+static int memory_next(uint64_t *from, uint64_t *to) {
+	int stack;
+	while (next_area(from, to, &stack))
+		if (!stack) return 1;
+	return 0;
 }
 
 static uint64_t memory_copy(uint64_t at, void *to, uint64_t n) {
@@ -497,6 +506,78 @@ static size_t stacks(void) {
 	size_t n = walk();
 	resume_threads();
 	return n;
+}
+
+// A thread that was stopped, and a copy of the part of its stack that is in
+// use, which follows this. Without a program counter, it's a stack that no
+// thread is on at the moment.
+struct thread {
+	uint64_t pc, sp, fp, link, regs[31];
+	uint64_t low, from, size; // where the stack's memory begins; what is copied
+};
+
+// state fills in what is known of a stopped thread.
+static int state(size_t i, struct thread *t) {
+#if defined(__aarch64__)
+	arm_thread_state64_t st;
+	mach_msg_type_number_t c = ARM_THREAD_STATE64_COUNT;
+	if (thread_get_state(stopped[i], ARM_THREAD_STATE64, (thread_state_t)&st, &c)) return -1;
+	t->pc = arm_thread_state64_get_pc(st);
+	t->sp = arm_thread_state64_get_sp(st);
+	t->fp = arm_thread_state64_get_fp(st);
+	t->link = arm_thread_state64_get_lr(st);
+	memcpy(t->regs, st.__x, sizeof st.__x);
+#else
+	x86_thread_state64_t st;
+	mach_msg_type_number_t c = x86_THREAD_STATE64_COUNT;
+	if (thread_get_state(stopped[i], x86_THREAD_STATE64, (thread_state_t)&st, &c)) return -1;
+	t->pc = st.__rip;
+	t->sp = st.__rsp;
+	t->fp = st.__rbp;
+	memcpy(t->regs, &st, sizeof st < sizeof t->regs ? sizeof st : sizeof t->regs);
+#endif
+	return 0;
+}
+
+enum { MOST = 64 << 20 };
+
+static struct area {
+	uint64_t from, to;
+	int stack, used;
+} areas[16384];
+
+// add_stack copies a stack from an address on.
+static size_t add_stack(unsigned char *out, size_t n, struct thread t, uint64_t from, uint64_t to) {
+	t.from = from & ~7ull;
+	if (n + sizeof t + (to - t.from) > MOST) return 0;
+	t.size = memory_copy(t.from, out + n + sizeof t, to - t.from) & ~7ull;
+	memcpy(out + n, &t, sizeof t);
+	return t.size ? n + sizeof t + t.size : 0;
+}
+
+// threads stops the threads for a moment and copies their stacks.
+static ssize_t threads(unsigned char *out) {
+	size_t nareas = 0, n = 0, most = sizeof areas / sizeof *areas;
+	uint64_t mine = (uintptr_t)&nareas;
+	struct area a = {0};
+	while (nareas < most && next_area(&a.from, &a.to, &a.stack)) areas[nareas++] = a;
+	int bad = stop_threads(0, 0) < 0 || nareas == most;
+	for (size_t i = 0; i < nstopped && !bad; i++) {
+		struct thread t = {0};
+		if (state(i, &t)) continue;
+		size_t k = 0;
+		while (k < nareas && (t.sp < areas[k].from || t.sp >= areas[k].to)) k++;
+		if ((bad = k == nareas)) break;
+		areas[k].used = 1;
+		uint64_t from = t.sp - 128 < areas[k].from ? areas[k].from : t.sp - 128; // x86-64's red zone
+		t.low = from & ~7ull;
+		bad = !(n = add_stack(out, n, t, from, areas[k].to));
+	}
+	resume_threads();
+	for (size_t k = 0; k < nareas && !bad; k++)
+		if (areas[k].stack && !areas[k].used && (mine < areas[k].from || mine >= areas[k].to))
+			bad = !(n = add_stack(out, n, (struct thread){.low = areas[k].from}, areas[k].from, areas[k].to));
+	return bad ? FAIL("the stacks of the program's threads can't be read") : (ssize_t)n;
 }
 
 // in_use returns which code to avoid a stopped thread is in, or returns to: -1
@@ -703,6 +784,7 @@ static volatile uint32_t gen, parked;
 static volatile uint64_t park_pc[4096];
 static ucontext_t *volatile park_uc[4096];
 static volatile pid_t park_tid[4096];
+static volatile uint64_t park_own[4096];
 static pid_t stopped[4096];
 static size_t nstopped;
 
@@ -729,6 +811,7 @@ static void on_stop(int sig, siginfo_t *si, void *uc_) {
 		park_pc[slot] = pc;
 		park_uc[slot] = uc;
 		park_tid[slot] = (pid_t)syscall(SYS_gettid);
+		park_own[slot] = (uint64_t)(uintptr_t)pthread_self();
 	}
 	__atomic_fetch_add(&parked, 0x10000, __ATOMIC_SEQ_CST); // the high half counts finished reports
 	while (__atomic_load_n(&gen, __ATOMIC_SEQ_CST) == g) futex(&gen, FUTEX_WAIT, g, 0);
@@ -848,8 +931,9 @@ static int stop_threads(const struct redirect *r, size_t n) {
 static long in_use(void) { return -1; }
 
 // expose stops every other thread until hotcraft, which reads their stacks from
-// outside, says OP_THAW or is gone. It replies with the id of each thread and
-// its registers: by their numbers in DWARF, then the program counter.
+// outside, says OP_THAW or is gone. It replies with the id of each thread, its
+// registers, by their numbers in DWARF, its program counter, and where it keeps
+// its own data.
 #if defined(__x86_64__)
 enum { REGS = 17 };
 static const int dwarf[REGS] = {REG_RAX, REG_RDX, REG_RCX, REG_RBX, REG_RSI, REG_RDI, REG_RBP, REG_RSP, REG_R8,
@@ -857,15 +941,19 @@ static const int dwarf[REGS] = {REG_RAX, REG_RDX, REG_RCX, REG_RBX, REG_RSI, REG
 #else
 enum { REGS = 33 };
 #endif
-static uint64_t exposed[4096][1 + REGS];
+static uint64_t exposed[4096][2 + REGS];
 
 static int expose(int fd) {
-	int failed = stop_threads(0, 0) ? FAIL("the program's threads didn't stop") : 0;
+	int busy;
+	// As in commit(), a thread may block signals for a moment.
+	for (uint64_t give_up = now_ns() + 1000000000u; (busy = stop_threads(0, 0)) && now_ns() < give_up; usleep(1000)) resume_threads();
+	int failed = busy ? FAIL("the program's threads didn't stop") : 0;
 	size_t n = failed ? 0 : __atomic_load_n(&parked, __ATOMIC_SEQ_CST) & 0xffff;
 	if (n > 4096) n = 4096;
 	for (size_t i = 0; i < n; i++) {
 		mcontext_t *m = &park_uc[i]->uc_mcontext;
 		exposed[i][0] = (uint64_t)park_tid[i];
+		exposed[i][1 + REGS] = park_own[i];
 #if defined(__x86_64__)
 		for (int r = 0; r < REGS; r++) exposed[i][1 + r] = (uint64_t)m->gregs[dwarf[r]];
 #else
@@ -1737,6 +1825,16 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 		return reply(fd, 0, frames, (uint32_t)(stacks() * sizeof *frames));
 #else
 		return expose(fd); // used only where hotcraft can't stop the threads itself
+#endif
+#ifdef __APPLE__
+	case OP_THREADS: {
+		unsigned char *out = mmap(0, MOST, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+		if (out == MAP_FAILED) return reply(fd, FAIL("no memory: %s", strerror(errno)), 0, 0);
+		ssize_t got = threads(out);
+		int rc = reply(fd, got < 0, out, got < 0 ? 0 : (uint32_t)got);
+		munmap(out, MOST);
+		return rc;
+	}
 #endif
 	case OP_HOLD: { // 1 = hold a thread, milliseconds
 		uint64_t v[4] = {(uint64_t)hold(a != 0, b), (uint64_t)safe.called, safe.tid, safe.base};

@@ -215,6 +215,7 @@ func (s *Session) Look() (o Old) {
 			}
 			if w := c.way; w != nil && !w.taken && !w.over && s.taken(w) && !slices.Contains(o.Moved, f.name) {
 				o.Moved = append(o.Moved, f.name)
+				s.old.last, s.old.left = append(s.old.last, s.old.left...), nil
 			}
 		}
 	}
