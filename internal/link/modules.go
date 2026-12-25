@@ -20,6 +20,7 @@ type Module struct {
 
 	NewPool func(*Program) error
 	Lasting bool // it is never unloaded, so others may use what is new in it
+	Library bool
 
 	// Another returns who else has a new function or variable of this module,
 	// or one that is gone from it, if the loader could take the other one.
@@ -47,8 +48,15 @@ func Link(parts []Part) ([]*Patch, error) {
 		l.lostHalf(l.changes)
 		l.carry = l.move()
 	}
+	changed := map[*Known]bool{}
 	for _, l := range ls {
 		l.compare()
+		for _, c := range l.funcs {
+			changed[c.k] = true
+		}
+	}
+	for _, l := range ls {
+		l.checkInits(changed)
 	}
 	return finish(ls)
 }
@@ -104,6 +112,7 @@ func (p *Program) linker() *linker {
 	return &linker{Program: p, objects: map[string]*obj.File{}, patch: &Patch{},
 		placed: map[*obj.Atom]*place{}, slots: map[uint64]uint64{}, stubs: map[uint64]uint64{}, uses: map[string][]uint64{},
 		externs: map[string]uint64{}, pairs: map[[2]uint64]uint64{}, bound: map[*Known]uint64{},
+		several: map[string]*place{}, apart: map[*obj.File]*obj.File{}, once: map[*obj.Atom]bool{}, blocks: p.blocks, finds: map[uint64]bool{},
 		moved: map[*Known]string{}, leave: map[uint64][][2]uint64{}}
 }
 
@@ -297,6 +306,9 @@ func (l *linker) target(pl *place, s *obj.Sym, r obj.Reloc, unwind bool) (uint64
 		return l.resolve(pl, s, r, unwind)
 	}
 	module, off, err := l.thread(pl, s, r)
+	if err == nil && module == blockModule {
+		return off | inBlock, nil
+	}
 	if err == nil && (module != l.TLSModule || l.Late) {
 		err = fmt.Errorf("hcc doesn't know where the thread-local variable %s of a library is", s.Name)
 	}
@@ -316,15 +328,22 @@ func (l *linker) thread(pl *place, s *obj.Sym, r obj.Reloc) (module, offset uint
 		}
 	}
 	name, k := s.Name, l.Globals[s.Name]
+	f, source, d := l.defined(name)
 	if s.Atom != nil {
-		name = s.Atom.Name()
-		if k = l.find(pl.source, s.Atom); k == nil {
-			return 0, 0, fmt.Errorf("new thread-local variable: %s", name)
-		}
+		o, t := l.origin(pl, s.Atom)
+		f, source, d = o.file, o.source, &obj.Sym{Atom: t}
+		name, k = t.Name(), l.find(source, t)
 	}
-	if k == nil || k.Bind != "" {
+	switch {
+	case k == nil && d != nil:
+		v, err := l.newThreadLocal(f, source, d.Atom)
+		return blockModule, v&^inBlock + d.Off + s.Off, err
+	case k == nil || k.Bind != "":
 		module, offset, err = l.Thread(name)
 		return module, offset + s.Off, err
+	}
+	if off, ok := blockOffset(k.Addr); ok {
+		return blockModule, off + s.Off, nil
 	}
 	return l.TLSModule, k.Addr - l.TLSBase + s.Off, nil
 }
@@ -333,6 +352,10 @@ func (l *linker) applyPair(pl *place, r obj.Reloc, at uint64) error {
 	module, off, err := l.thread(pl, r.Sym, r)
 	if err != nil {
 		return err
+	}
+	if module == blockModule && r.Kind != obj.TLSOff32 {
+		call, _ := finder(pl.atom, r)
+		l.finds[at-r.Off+call] = true
 	}
 	switch r.Kind {
 	case obj.TLSOff32:

@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/hamdiwanis/hotcraft/internal/obj"
 )
 
 func TestPlaces(t *testing.T) {
@@ -129,19 +131,19 @@ int moved() {
 	}
 	for _, c := range []struct {
 		symbol string
-		want   Place
+		want   obj.Place
 	}{
-		{"_Z9in_headerv", Place{header, 2}},
-		{"_ZN1n1SC2Ev", Place{source, 8}},
-		{"_ZN1n1S6insideEv", Place{source, 5}},
-		{"_ZN1n1S7outsideEv", Place{source, 9}},
-		{"_ZL6hiddenv", Place{source, 11}},
-		{"plain", Place{source, 12}},
-		{"_Z5twiceIiET_S0_", Place{source, 13}},
-		{"_ZN4deep12_GLOBAL__N_16secretEv", Place{source, 14}},
-		{"_ZL4samei", Place{source, 15}},
-		{"_ZL4samel", Place{source, 16}},
-		{"_Z5movedv", Place{"/elsewhere/b.cpp", 1}},
+		{"_Z9in_headerv", obj.Place{File: header, Line: 2}},
+		{"_ZN1n1SC2Ev", obj.Place{File: source, Line: 8}},
+		{"_ZN1n1S6insideEv", obj.Place{File: source, Line: 5}},
+		{"_ZN1n1S7outsideEv", obj.Place{File: source, Line: 9}},
+		{"_ZL6hiddenv", obj.Place{File: source, Line: 11}},
+		{"plain", obj.Place{File: source, Line: 12}},
+		{"_Z5twiceIiET_S0_", obj.Place{File: source, Line: 13}},
+		{"_ZN4deep12_GLOBAL__N_16secretEv", obj.Place{File: source, Line: 14}},
+		{"_ZL4samei", obj.Place{File: source, Line: 15}},
+		{"_ZL4samel", obj.Place{File: source, Line: 16}},
+		{"_Z5movedv", obj.Place{File: "/elsewhere/b.cpp", Line: 1}},
 	} {
 		if runtime.GOOS == "darwin" {
 			c.symbol = "_" + c.symbol
@@ -152,7 +154,7 @@ int moved() {
 	}
 	lambda := false
 	for n, p := range got {
-		lambda = lambda || strings.Contains(n, "_ZZ5movedv") && p == (Place{"/elsewhere/b.cpp", 2})
+		lambda = lambda || strings.Contains(n, "_ZZ5movedv") && p == (obj.Place{File: "/elsewhere/b.cpp", Line: 2})
 	}
 	if !lambda {
 		t.Errorf("the lambda isn't in %v", got)

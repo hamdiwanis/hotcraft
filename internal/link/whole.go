@@ -65,9 +65,9 @@ type Write struct {
 type state uint8
 
 const (
-	kept    state = iota // in the executable, as it is
-	inPlace              // at its old address, with new code or content
-	placed               // at a new address
+	kept   state = iota // in the executable, as it is
+	stays               // at its old address, with new code or content
+	placed              // at a new address
 )
 
 // item is a function or variable of the latest objects: of several copies of
@@ -550,10 +550,10 @@ func (w *whole) stale(it *item) {
 	case it.unsure:
 		w.reason("files have different versions of %s, and it isn't clear which one the linker takes", it.names[0].Name)
 	case it.entry:
-		it.state = inPlace
+		it.state = stays
 		w.starts[it.unit] = true
 	case w.fits(it):
-		it.state = inPlace
+		it.state = stays
 	default:
 		it.state = placed
 		if it.a.Kind == obj.TLS && w.held.Threads.Size == 0 {
@@ -638,7 +638,7 @@ func (w *whole) uses(it *item, seen map[*item]bool) bool {
 func (w *whole) require() {
 	for _, it := range w.items {
 		switch {
-		case it.state != inPlace || it.entry:
+		case it.state != stays || it.entry:
 		case it.a.Kind == obj.Text:
 			w.load(w.units[it.unit].Latest, w.units[it.unit].Source, it.a)
 		default:
@@ -727,7 +727,7 @@ func (w *whole) resolve(pl *place, s *obj.Sym, r obj.Reloc, unwind bool) (uint64
 	case it != nil && slices.ContainsFunc(it.names, func(n *obj.Sym) bool { return n.Picks }):
 		return 0, picked(s.Name)
 	case it == nil:
-		return w.extern(s)
+		return w.extern(s, r.ThreadLocal)
 	case it.state == placed || len(it.homes) == 0:
 		return w.load(w.units[it.unit].Latest, w.units[it.unit].Source, it.a).addr + off, nil
 	}
@@ -800,7 +800,7 @@ func (w *whole) publish() {
 			}
 		}
 		w.taken[u.Source] = u.Latest.Pointed()
-		w.absent[u.Source] = map[string]bool{}
+		w.absent[u.Source], w.ran[u.Source] = map[string]bool{}, runs(u.Latest)
 		w.Objects[u.Source] = u.Latest
 	}
 	for _, it := range w.items {

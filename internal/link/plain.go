@@ -2,6 +2,7 @@ package link
 
 import (
 	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -16,6 +17,8 @@ type plain struct {
 	globals map[string]*Known
 	half    map[string]bool // variables that the program never read, so what was written to them is lost
 	fixed   map[string]bool // variables that nothing wrote; true if they are in read-only memory
+	ran     map[string]bool // what ran to set up its globals
+	unnamed []string        // the lambdas and other types without a name in the unoptimised file
 }
 
 // Plain reports whether a file runs without optimisation for now.
@@ -60,7 +63,13 @@ func (l *linker) deoptimize(c Change) (show func()) {
 			break
 		}
 	}
-	was := &plain{object: old, locals: maps.Clone(p.Locals[source]), globals: map[string]*Known{}, half: map[string]bool{}, fixed: map[string]bool{}}
+	for _, n := range slices.Sorted(maps.Keys(old.Lambdas)) {
+		is, ok := f.Lambdas[n]
+		if was := old.Lambdas[n]; ok && (is.Line != was.Line || is.Column != was.Column || is.Captures != was.Captures) {
+			l.reason("the compiler gives the lambda %s another number without optimisation", n)
+		}
+	}
+	was := &plain{unnamed: unnamed(f), object: old, ran: p.ran[source], locals: maps.Clone(p.Locals[source]), globals: map[string]*Known{}, half: map[string]bool{}, fixed: map[string]bool{}}
 	l.exposed(old, f, was)
 
 	own := map[string]*Known{}
@@ -137,7 +146,7 @@ func (l *linker) deoptimize(c Change) (show func()) {
 		if p.plain == nil {
 			p.plain = map[string]*plain{}
 		}
-		p.plain[source] = was
+		p.plain[source], p.ran[source] = was, runs(f)
 	})
 	hide()
 	return func() { maps.Copy(p.Locals[source], own) }
@@ -210,6 +219,13 @@ func (l *linker) lostHalf(changes []Change) {
 // the rest its old one.
 func Optimize(parts []Part) ([]*Patch, error) {
 	was := make([]*former, len(parts))
+	for _, p := range parts {
+		for _, c := range p.Changes {
+			if f := p.Objects[c.Source]; f != f.Compiled() || !slices.Equal(unnamed(f), p.plain[c.Source].unnamed) {
+				return nil, &Restart{Reasons: []string{"a lambda was added, removed or moved since " + filepath.Base(c.Source) + " runs without optimisation, and the program may still use the ones from before"}}
+			}
+		}
+	}
 	for i, p := range parts {
 		for _, c := range p.Changes {
 			was[i] = p.former(c.Source)
@@ -226,11 +242,20 @@ func Optimize(parts []Part) ([]*Patch, error) {
 		return nil, err
 	}
 	for i, f := range was {
+		if len(out[i].Inits) > 0 {
+			return nil, &Restart{Reasons: []string{startupChanged}}
+		}
 		if f != nil {
 			f.back(out[i])
 		}
 	}
 	return out, nil
+}
+
+// unnamed lists a file's types without a name, with the program's numbers.
+func unnamed(f *obj.File) []string {
+	types, _ := f.Unnamed()
+	return slices.Sorted(maps.Keys(types))
 }
 
 // former is what a file was like before Deoptimize.
@@ -268,8 +293,8 @@ func (p *Program) former(source string) *former {
 		}
 	}
 
-	state := func(o *obj.File, l map[string]*Known, optimised bool, pl *plain, old []retired) {
-		p.Objects[source], p.Locals[source], p.Optimised[source], p.old = o, l, optimised, old
+	state := func(o *obj.File, l map[string]*Known, ran map[string]bool, optimised bool, pl *plain, old []retired) {
+		p.Objects[source], p.Locals[source], p.ran[source], p.Optimised[source], p.old = o, l, ran, optimised, old
 		if p.plain[source] = pl; pl == nil {
 			delete(p.plain, source)
 		}
@@ -277,12 +302,12 @@ func (p *Program) former(source string) *former {
 			globals[n], p.Globals[n] = p.Globals[n], k
 		}
 	}
-	before, old := p.Locals[source], p.old
+	before, ran, old := p.Locals[source], p.ran[source], p.old
 	then := slices.DeleteFunc(slices.Clone(old), func(o retired) bool { return o.plain && o.source == source })
 	return &former{
 		source: source,
-		set:    func() { state(&object, locals, true, nil, then) },
-		unset:  func() { state(now, before, false, was, old) },
+		set:    func() { state(&object, locals, was.ran, true, nil, then) },
+		unset:  func() { state(now, before, ran, false, was, old) },
 		jumps:  jumps,
 	}
 }

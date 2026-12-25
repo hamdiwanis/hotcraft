@@ -128,8 +128,10 @@ These still need a restart: thread-local variables of the type, global arrays
 of a type with a destructor, a variable with an initial value that holds the
 address of a moved one, a variable that another library uses too, a variable in
 a plug-in whose destructor is in another library, other base classes, code that
-runs at startup and changes too, and files built with `-O1` or higher. On Linux it also needs
-ptrace, which some containers forbid.
+runs at startup and changes too, and files built with `-O1` or higher. So does a
+removed lambda, in this save or an earlier one: a `std::function` may still hold
+it, with code for the old layout. On Linux it also needs ptrace, which some
+containers forbid.
 
 So does a change after you removed a function, or changed its parameters in C++,
 if the program ever took its address in a file that knows the type: a callback, a

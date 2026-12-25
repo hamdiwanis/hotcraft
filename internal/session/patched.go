@@ -5,14 +5,14 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/hamdiwanis/hotcraft/internal/layout"
 	"github.com/hamdiwanis/hotcraft/internal/link"
+	"github.com/hamdiwanis/hotcraft/internal/obj"
 )
 
 // Function is one that was patched since the program started.
 type Function struct {
 	Name string // demangled
-	layout.Place
+	obj.Place
 
 	symbol string
 	of     *part
@@ -42,7 +42,7 @@ func (s *Session) note(mods []*module, patches []*link.Patch, stays string) {
 	}
 	for i := range s.patched {
 		f := &s.patched[i]
-		f.Place = f.of.unit.last.places[f.symbol]
+		f.Place = f.of.in.prog.Objects[f.of.unit.Source].Places[f.symbol]
 	}
 }
 

@@ -236,6 +236,9 @@ func (h *runner) report(r *session.Result, err error, changed map[string]bool, w
 	if len(r.Away) > 0 {
 		notes = append(notes, fmt.Sprintf("not in the running program now: %s. The changes go live when it loads a library made from it", files(r.Away, 0, false)))
 	}
+	if len(r.Fresh) > 0 {
+		notes = append([]string{"set up the new " + strings.Join(r.Fresh, ", ")}, notes...)
+	}
 	switch {
 	case len(r.Patched) > 0:
 		moved := ""

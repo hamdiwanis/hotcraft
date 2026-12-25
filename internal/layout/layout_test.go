@@ -54,7 +54,7 @@ func TestTypes(t *testing.T) {
 				if b, err := exec.Command(c[0], args...).CombinedOutput(); err != nil {
 					t.Fatalf("%v: %s", err, b)
 				}
-				types, err := Read(out)
+				types, _, err := Read(out)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -106,7 +106,7 @@ func TestEmptySource(t *testing.T) {
 		if said, err := exec.Command(cc, "-g", "-c", src, "-o", out).CombinedOutput(); err != nil {
 			t.Fatalf("%v\n%s", err, said)
 		}
-		if got, err := Read(out); err != nil || (len(got) == 0) != empty {
+		if got, _, err := Read(out); err != nil || (len(got) == 0) != empty {
 			t.Errorf("%q: %v, %v", text, got, err)
 		}
 	}
@@ -119,7 +119,7 @@ func TestEmptySource(t *testing.T) {
 func TestVariables(t *testing.T) {
 	want := Types{"variable calls": "int/4", "variable deep::own": "long/8", "variable deep::plain": "int/4", "variable Box::size": "float/4", "variable f::n": "char/1"}
 	for _, f := range []string{"arm64-gcc", "arm64-clang", "x86-gcc", "x86-clang"} {
-		types, err := Read("testdata/" + f + ".elf")
+		types, _, err := Read("testdata/" + f + ".elf")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -144,5 +144,9 @@ func TestAfter(t *testing.T) {
 	}
 	if len(new) != 1 {
 		t.Errorf("changed its argument: %v", new)
+	}
+	const some = "an (unnamed struct)"
+	if got := After(Types{some: "a\nb", "Box<(lambda)>": "a\nb"}, Types{some: "a", "Box<(lambda)>": "a"}); got[some] != "a\nb" || got["Box<(lambda)>"] != "a" {
+		t.Errorf("unnamed types: %q", got)
 	}
 }

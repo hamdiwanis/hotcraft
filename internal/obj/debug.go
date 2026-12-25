@@ -148,8 +148,9 @@ func (f *File) Refs(a *Atom) map[uint64]string {
 	out := map[uint64]string{}
 	for _, r := range a.Relocs {
 		var b bytes.Buffer
-		f.target(&b, a, r, r.Sym)
-		out[r.Off] = b.String()
+		w := &text{Writer: &b}
+		f.target(w, a, r, r.Sym)
+		out[r.Off] = strings.Join(append([]string{b.String()}, w.types...), " ")
 	}
 	return out
 }

@@ -327,7 +327,7 @@ func (w *whole) insert(u int, done []int) {
 				m = nil
 			}
 		}
-		if m == nil || m.state != inPlace {
+		if m == nil || m.state != stays {
 			w.unordered(u)
 			return
 		}
@@ -393,7 +393,7 @@ func (w *whole) redirect() {
 		if pl.atom.Kind == obj.Text && (it != nil && it.entry || obj.IsStartup(pl.atom.Name())) {
 			w.patch.Startup = append(w.patch.Startup, Redirect{At: pl.addr, Body: pl.addr, ToSize: pl.atom.Size, Name: pl.atom.Name(), Source: pl.source, Is: pl.file.Fingerprint(pl.atom)})
 		}
-		if it == nil || it.entry || it.a.Kind != obj.Text || it.state != inPlace {
+		if it == nil || it.entry || it.a.Kind != obj.Text || it.state != stays {
 			continue
 		}
 		to := pl.addr

@@ -228,7 +228,7 @@ func (s *Session) whole(units []link.Unit, d *disk) (*link.Patch, error) {
 		}
 	}
 	s.news = append(s.news, p)
-	return p, s.write(p)
+	return p, s.writeOne(p)
 }
 
 // along is what the libraries that the program starts with get before that.
@@ -247,12 +247,11 @@ func (a along) redirects() (out []link.Redirect) {
 
 func (s *Session) along() (a along, err error) {
 	a.mods = s.modules()
-	behind, _, err := s.plan(nil, &Result{})
+	parts, behind, _, err := s.plan(nil, &Result{})
 	if err != nil {
 		return a, err
 	}
-	var parts []link.Part
-	parts, a.units = changes(a.mods, behind, carry{})
+	a.units = changes(parts, behind, carry{})
 	if a.patches, err = link.Link(parts); err != nil {
 		return a, readable(err)
 	}
@@ -261,6 +260,9 @@ func (s *Session) along() (a along, err error) {
 		m := a.mods[i]
 		for _, n := range demangle(slices.Clone(p.Kept)) {
 			reasons = append(reasons, fmt.Sprintf("%s has the old initial value of %s", m.name(), n))
+		}
+		for _, n := range demangle(slices.Clone(p.Fresh)) {
+			reasons = append(reasons, fmt.Sprintf("the new global %s of %s has to be set up while that is loaded", n, m.name()))
 		}
 		if m == s.exe || len(a.redirects()) == 0 {
 			continue
@@ -280,7 +282,7 @@ func (s *Session) along() (a along, err error) {
 		return a, &link.Restart{Reasons: reasons}
 	}
 	for _, p := range a.patches {
-		if err := s.write(p); err != nil {
+		if err := s.writeOne(p); err != nil {
 			return a, err
 		}
 	}
@@ -372,8 +374,8 @@ func (s *Session) begin(p *link.Patch, libs along, d *disk) error {
 	for _, p := range libs.patches {
 		p.Commit()
 	}
-	for p, u := range libs.units {
-		p.types, p.debug = u.last.types, u.last.debug
+	for p := range libs.units {
+		p.types, p.debug = p.next.types, p.next.debug
 	}
 	s.settled()
 	s.still = false

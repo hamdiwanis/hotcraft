@@ -97,6 +97,7 @@ type Session struct {
 	frames   []pause.Frame // of the code that was loaded
 	still    bool          // the program hasn't begun
 	mistaken error         // in sources of a library that was loaded
+	starting []starting    // new globals that aren't set up yet
 
 	hooks hooks
 
@@ -116,6 +117,7 @@ type Result struct {
 	Patched []string // demangled
 	Moved   []string // those with loops that went over to the new code
 	Added   []string
+	Fresh   []string // new variables that needed code to set them up
 	Kept    []string // variables that keep their value although their initial value changed
 	Stay    []string // functions that Deoptimize had to leave as they are
 	Compile time.Duration
@@ -465,7 +467,7 @@ func (s *Session) disconnect() {
 	}
 	s.pauser, s.Conn, s.sock, s.fallback, s.hooks, s.calls, s.early, s.stopped = nil, nil, nil, "", hooks{}, calls{}, nil, nil
 	s.replaced, s.looks, s.objects, s.news, s.gates, s.quieted, s.frames = nil, looks{}, nil, nil, gates{}, false, nil
-	s.libs, s.loaded, s.images, s.strange, s.pools, s.held, s.joined = nil, nil, nil, nil, nil, false, false
+	s.libs, s.loaded, s.images, s.strange, s.pools, s.starting, s.held, s.joined = nil, nil, nil, nil, nil, nil, false, false
 }
 
 // ErrEnded means that the program ended before hotcraft could connect to it.
@@ -646,13 +648,14 @@ func (s *Session) equip() error {
 }
 
 type compiled struct {
-	file   *obj.File
-	types  layout.Types
-	places map[string]layout.Place // of its functions, by symbol
-	deps   []string
-	fast   bool
-	made   map[string]version // the files it was made from
-	debug  []byte             // the whole object file, if it may be patched in
+	file  *obj.File
+	types layout.Types
+	deps  []string
+	fast  bool
+	made  map[string]version // the files it was made from
+	debug []byte             // the whole object file, if it may be patched in
+
+	globals map[string]layout.Global // if one function sets them all up
 }
 
 // compile returns the results and errors of the units.
@@ -736,14 +739,16 @@ func (s *Session) compileWith(ctx context.Context, u *unit, f *fast, src, keep s
 	c.deps = s.deps(deps, u)
 	var wg sync.WaitGroup
 	var terr error
+	var lambdas layout.Lambdas
+	var places map[string]obj.Place
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		c.types, terr = layout.Read(o)
+		c.types, lambdas, terr = layout.Read(o)
 	}()
 	go func() {
 		defer wg.Done()
-		c.places, _ = layout.Places(o) // without them, only "what ran?" has less to say
+		places, _ = layout.Places(o) // without them, only "what ran?" has less to say
 	}()
 	if u.Optimised() != "" || u.optimised != nil {
 		c.file, err = obj.OpenOptimised(o)
@@ -751,6 +756,9 @@ func (s *Session) compileWith(ctx context.Context, u *unit, f *fast, src, keep s
 		c.file, err = obj.Open(o)
 	}
 	wg.Wait()
+	if err == nil && u.Optimised() == "" && c.file.Merged() {
+		c.globals, err = layout.Globals(o)
+	}
 	if keep != "" {
 		c.debug, _ = os.ReadFile(o)
 	}
@@ -759,7 +767,10 @@ func (s *Session) compileWith(ctx context.Context, u *unit, f *fast, src, keep s
 	} else if err == nil {
 		c.file.Sections = nil
 	}
-	if err = errors.Join(err, terr); err == nil && f != nil {
+	if err = errors.Join(err, terr); err == nil {
+		c.file.Lambdas, c.file.Places = lambdas, places
+	}
+	if err == nil && f != nil {
 		c.fast = true
 		c.file.Equate(f.pairs)
 		for n, l := range f.missing {
@@ -885,7 +896,7 @@ func (s *Session) Patch(files map[string]bool, current func() bool) (res *Result
 	}
 	did.Sources = len(units)
 	if s.Debugged() {
-		if _, _, err := s.plan(units, did); err != nil {
+		if _, _, _, err := s.plan(units, did); err != nil {
 			return nil, err // before waiting for a program that is stopped
 		}
 	}

@@ -342,13 +342,18 @@ func (d *finder) object(f *function) lines {
 	if o, ok := d.files[key]; ok || p == nil {
 		return o
 	}
-	var o lines
-	b := p.debug
+	o := lines{at: map[string]uint64{}}
+	b, name := p.debug, f.in.prog.Objects[f.source].Current
 	if !f.patched || f.built() {
 		b, _ = os.ReadFile(cmp.Or(p.unit.Product, p.unit.Object()))
+		name = func(n string) string { return n }
 	}
 	if b != nil {
-		o.data, o.at, _ = layout.Debug(b)
+		data, at, _ := layout.Debug(b)
+		o.data = data
+		for n, pc := range at {
+			o.at[name(n)] = pc
+		}
 	}
 	if d.files == nil {
 		d.files = map[compiledIn]lines{}

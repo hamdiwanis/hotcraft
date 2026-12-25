@@ -140,6 +140,24 @@ func (e *Entry) Assembly(out string, gcc bool) []string {
 	return args
 }
 
+// Preprocess returns the command that only preprocesses the file.
+func (e *Entry) Preprocess(out string) []string {
+	return append(e.flags(), "-E", e.Source, "-o", out)
+}
+
+// CommandFor returns the command for a changed copy of a preprocessed C++
+// file.
+func (e *Entry) CommandFor(src, out string) []string {
+	args := e.flags()
+	for i := 0; i < len(args); i++ {
+		if args[i] == "-include" || args[i] == "-imacros" {
+			args = slices.Delete(args, i, min(i+2, len(args)))
+			i--
+		}
+	}
+	return append(args, "-w", "-fpermissive", "-x", "c++-cpp-output", "-c", src, "-o", out)
+}
+
 func (e *Entry) flags() []string {
 	var args []string
 	for i := 0; i < len(e.Args); i++ {

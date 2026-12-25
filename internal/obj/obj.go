@@ -91,6 +91,8 @@ type Reloc struct {
 	Sub  *Sym
 	Add  int64
 	Tail uint8 // x86-64: bytes of the instruction after a PC-relative place
+
+	ThreadLocal bool // S is one, and its address won't do
 }
 
 // A Frame is the unwind information of one function: a DWARF FDE, and the
@@ -126,14 +128,24 @@ type File struct {
 	Funcs map[string]bool
 	Void  map[string]bool
 
-	arm64  bool
-	starts map[*Atom][]int64 // where constants begin in shared sections
-	parts  map[*Atom][]*Sym
-	fps    map[*Atom]string
-	places places
-	memory map[string]*Sym // of variables, by their name in Vars
-	lines  *dwarf.Data     // only line numbers
-	raw    []byte          // the whole file, or nil
+	// Lambdas has what the debug information says about lambdas, by the symbol
+	// of the body. The caller fills it in.
+	Lambdas map[string]Lambda
+	Places  map[string]Place // of the functions, likewise
+
+	arm64    bool
+	places   places
+	memory   map[string]*Sym // of variables, by their name in Vars
+	symbols  map[string]*symbol
+	original *File             // what Renumber made it from, or nil
+	numbers  map[string]int    // that Renumber gave
+	compiled map[string]int    // by the new ID: the compiler's number
+	starts   map[*Atom][]int64 // where constants begin in shared sections
+	parts    map[*Atom][]*Sym
+	excepts  map[*Atom][]int64 // where exception tables begin
+	fps      map[*Atom]string
+	lines    *dwarf.Data // only line numbers
+	raw      []byte      // the whole file, or nil
 }
 
 // rank puts the names that other files use first: gcc gives some functions a
@@ -203,6 +215,7 @@ func open(path string, optimised bool) (*File, error) {
 		return read()
 	}
 	f.readLines(b)
+	f.dropOldNames()
 	return f, nil
 }
 
@@ -271,19 +284,6 @@ func Coroutine(name string) (of string, hidden bool) {
 	return "", false
 }
 
-// Lambda splits the symbol of a lambda's body into the function it is in and
-// its number there.
-func Lambda(name string) (function, id string, ok bool) {
-	m := lambda.FindStringSubmatch(name)
-	if m == nil {
-		return "", "", false
-	}
-	return m[1], m[2], true
-}
-
-// clang: _ZZ4mainENK3$_0clEi. gcc, and clang in inline functions: _ZZ4mainENKUliE_clEi.
-var lambda = regexp.MustCompile(`^(_+Z.*?E)NK?(\d+\$_\d+|Ul.*E\d*_)cl`)
-
 // IsVTable and IsTypeInfo recognize the Itanium C++ ABI's special data, with
 // or without macOS's leading underscore.
 func IsVTable(name string) bool {
@@ -296,10 +296,19 @@ func IsTypeInfo(name string) bool {
 	return strings.HasPrefix(n, "_ZTI") || strings.HasPrefix(n, "_ZTS")
 }
 
+// IsCoroutine reports whether a function goes on with a coroutine that waits.
+func IsCoroutine(name string) bool {
+	of, _ := Coroutine(name)
+	return strings.HasPrefix(strings.TrimLeft(of, "_"), "Z")
+}
+
 // IsStartup reports whether a function only runs at startup, to construct
-// globals.
+// globals, or at exit, to destroy an array. The compiler numbers them.
 func IsStartup(name string) bool {
 	n := strings.TrimLeft(name, "_")
 	return strings.HasPrefix(n, "GLOBAL__") || strings.HasPrefix(n, "cxx_global_var_init") ||
-		strings.HasPrefix(n, "cxx_global_array_dtor") || strings.Contains(n, "__static_initialization_and_destruction_")
+		strings.HasPrefix(n, "cxx_global_array_dtor") || strings.Contains(n, "__static_initialization_and_destruction_") ||
+		arrayDtor.MatchString(name)
 }
+
+var arrayDtor = regexp.MustCompile(`^__tcf_\d+$`)

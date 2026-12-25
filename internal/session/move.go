@@ -178,9 +178,9 @@ func (s *Session) prepare(m *module, p *link.Patch, units map[*part]*unit) {
 			continue
 		}
 		now := m.prog.Objects[r.Source]
-		if u := units[of]; u != nil {
-			now = u.last.file
-			now.Keep(u.last.debug)
+		if units[of] != nil {
+			now = of.next.file
+			now.Keep(of.next.debug)
 		}
 		f.next = s.newBody(of, now, r.Name, r.Is, r.Renewed, r.Body, r.ToSize)
 		f.next.optimised = units[of] != nil && units[of].Optimised() != ""
@@ -514,7 +514,7 @@ func (s *Session) copy(l *lead) (*body, error) {
 	if err != nil {
 		return nil, readable(err)
 	}
-	if err := s.write(patch); err != nil {
+	if err := s.writeOne(patch); err != nil {
 		return nil, err
 	}
 	for _, f := range patch.Loaded {
@@ -536,9 +536,16 @@ func (s *Session) compileLoose(v *body, name string) (l loose, err error) {
 		return l, err
 	}
 	stale, failed := errors.New("its source changed again"), errors.New("its file didn't compile in the way that this needs")
-	last := find(u.last.file, name)
-	if !u.current() || last == nil || v.of.in.prog.Version(v.of.unit.Source, u.last.file, last) != v.code {
+	live := v.of.in.prog.Objects[u.Source] // with the module's numbers for lambdas
+	last := find(live, name)
+	if !u.current() || last == nil || live.Compiled() != u.last.file || v.of.in.prog.Version(u.Source, live, last) != v.code {
 		return l, stale
+	}
+	own := name
+	for n := range u.last.file.Defs {
+		if live.Current(n) == name {
+			own = n
+		}
 	}
 	dir, err := os.MkdirTemp(s.tmp, "l")
 	if err != nil {
@@ -556,22 +563,24 @@ func (s *Session) compileLoose(v *body, name string) (l loose, err error) {
 	if err != nil {
 		return l, err
 	}
-	if err := os.WriteFile(asm, []byte(move.Loosen(string(b), name)), 0o600); err != nil {
+	if err := os.WriteFile(asm, []byte(move.Loosen(string(b), own)), 0o600); err != nil {
 		return l, err
 	}
 	if _, err := s.exec(context.Background(), u.Dir, append(slices.Clone(u.Compiler()), "-c", asm, "-o", o)); err != nil {
 		return l, failed
 	}
-	if l.file, err = obj.OpenDebug(o); err != nil {
+	f, err := obj.OpenDebug(o)
+	if err != nil {
 		return l, err
 	}
-	secs, serr := l.file.Sections()
-	l.file.Sections = func() ([]obj.DebugSection, error) { return secs, serr }
+	secs, serr := f.Sections()
+	f.Sections = func() ([]obj.DebugSection, error) { return secs, serr }
+	l.file = f.Follow(live)
 	if l.atom = find(l.file, name); l.atom == nil {
 		return l, errors.New("its code is unknown")
 	}
 	if l.fn, err = move.FromObject(l.file, l.atom); err == nil {
-		l.fn.Renew(v.of.in.prog.Renewed(v.of.unit.Source, l.atom))
+		l.fn.Renew(v.of.in.prog.Renewed(u.Source, l.atom))
 	}
 	return l, err
 }

@@ -2,6 +2,7 @@ package link
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -579,6 +580,67 @@ func TestDeoptimizeVariables(t *testing.T) {
 				t.Error("the new variable began again")
 			}
 		}
+	}
+}
+
+// Closures find the code of a lambda by its number.
+func TestDeoptimizeLambdas(t *testing.T) {
+	const first, second, third = "_ZZ1fvENKUlvE_clEv", "_ZZ1fvENKUlvE0_clEv", "_ZZ1fvENKUlvE1_clEv"
+	src := func(lines ...int64) *obj.File {
+		all, by := funcs{"_Z1fv": {body: fmt.Sprint(lines), global: true}}, map[string]obj.Lambda{}
+		for i, l := range lines {
+			n := []string{first, second, third}[i]
+			all[n], by[n] = fn{body: fmt.Sprint("line ", l)}, obj.Lambda{File: "a.cpp", Line: l, Captures: fmt.Sprint("int of ", l)}
+		}
+		all["_Z1fv"] = fn{body: "1", global: true, takes: first}
+		f := file(nil, all)
+		f.Lambdas = by
+		return f
+	}
+	start := func() *Program { return built(src(1, 2), nil) }
+	if _, err := deoptimize(start(), src(2, 1), never); err == nil || !strings.Contains(err.Error(), first+" another number") {
+		t.Errorf("other numbers without optimisation: %v", err)
+	}
+	for _, c := range []struct {
+		name   string
+		edits  [][]int64
+		reason string
+	}{
+		{"no edit", nil, ""},
+		{"one more", [][]int64{{1, 2, 3}}, "a lambda was added, removed or moved"},
+		{"one more before them", [][]int64{{3, 1, 2}}, "a lambda was added, removed or moved"},
+		{"one more, and gone", [][]int64{{3, 1, 2}, {1, 2}}, ""},
+		{"one less", [][]int64{{2}}, "a lambda was added, removed or moved"},
+		{"other places", [][]int64{{2, 1}}, "a lambda was added, removed or moved"},
+	} {
+		p := start()
+		patch, err := deoptimize(p, src(1, 2), never)
+		if err != nil {
+			t.Fatal(err)
+		}
+		live(patch)
+		last := []int64{1, 2}
+		for _, e := range c.edits {
+			changes := []Change{{Source: source, New: src(e...)}}
+			if why := Match([]Part{{p, changes}}); why != nil {
+				t.Fatalf("%s: %q", c.name, why)
+			}
+			patch, err := p.Link(changes)
+			if err != nil {
+				t.Fatalf("%s: %v", c.name, err)
+			}
+			live(patch)
+			last = e
+		}
+		if _, err := optimize(p, src(last...)); (err != nil) != (c.reason != "") || err != nil && !strings.Contains(err.Error(), c.reason) {
+			t.Errorf("%s: %v, want %q", c.name, err, c.reason)
+		}
+	}
+
+	was, is := src(1, 2), src(1, 2)
+	is.Lambdas[second] = obj.Lambda{File: "a.cpp", Line: 2, Captures: "a long"}
+	if _, err := built(was, nil).Link([]Change{{Source: source, New: is}}); err == nil || !strings.Contains(err.Error(), "the captures of a lambda changed: "+second) {
+		t.Errorf("other captures: %v", err)
 	}
 }
 

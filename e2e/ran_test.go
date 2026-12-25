@@ -186,6 +186,32 @@ func TestRan(t *testing.T) {
 	a.want(w.press(), "points", "375", "lives", "3")
 }
 
+// TestRanLambdas adds a lambda before another one. The compiler gives it the
+// other's number.
+func TestRanLambdas(t *testing.T) {
+	a := build(t, "ran")
+	w := watch(t, a)
+	_, got := w.ran()
+	same(t, got, a.pressed("1"))
+	p := filepath.Join(a.dir, "main.cpp")
+	replace(t, p, "	std::function<int(int)> callback", "	std::function<int(int)> first = [](int y) { return y; };\n	std::function<int(int)> callback", "callback(1);", "callback(first(1));")
+	if _, err := w.Watch(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Patch(map[string]bool{p: true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if r, _ := w.stop(); !r.Cut {
+		t.Error("it doesn't say that the save ended it")
+	}
+	_, got = w.ran()
+	want := a.pressed("1")
+	first := strings.NewReplacer("#1", "#2", "$_0", "$_1").Replace(want[4])
+	first = strings.Replace(first, fmt.Sprint(a.where("main.cpp", "[](int x)")), fmt.Sprint(a.where("main.cpp", "[](int y)")), 1)
+	same(t, got, slices.Insert(want, 4, first))
+	a.want(w.press(), "result", "3000"+pressResult)
+}
+
 func replace(t *testing.T, path string, pairs ...string) {
 	t.Helper()
 	b, err := os.ReadFile(path)

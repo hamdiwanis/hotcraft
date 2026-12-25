@@ -144,6 +144,34 @@ func TestCarryRefused(t *testing.T) {
 	a.carried(first, 32)
 }
 
+// The program holds two lambdas. When the fields change places, each has the
+// code that the other had.
+func TestCarryLambdas(t *testing.T) {
+	t.Parallel()
+	a, first := startCarry(t)
+	if a.unseen(first) {
+		return
+	}
+	const x = "\tfirst = [](const Hero &h) { return h.x; };\n"
+	a.patched(a.edit("main.cpp", "static void round(int tick) {\n", `static int (*first)(const Hero &), (*second)(const Hero &);
+static void keep() {
+	if (first) return;
+`+x+`	second = [](const Hero &h) { return h.lives; };
+}
+static void round(int tick) {
+	keep();
+`, "extra(world.hero)", "10 * (first(world.hero) == world.hero.x) + (second(world.hero) == world.hero.lives)"), "round(int)", "*")
+	a.want(a.next(), "extra", "11")
+	a.patched(a.edit("carry.h", "\tint lives = 3;\n", "", "int x = 1;", "int x = 1;\n\tint lives = 3;"), "*")
+	a.want(a.next(), "extra", "11", "hooks", "1")
+	a.carried(first, 16)
+
+	a.patched(a.edit("main.cpp", x, ""), "keep()")
+	a.want(a.next(), "extra", "11")
+	a.refused(a.edit("carry.h", "// NEW", "int hats[4] = {4};"), "a lambda that was removed may still use the old one: keep()")
+	a.want(a.next(), "extra", "11", "hooks", "1")
+}
+
 func TestCarryImpossible(t *testing.T) {
 	t.Parallel()
 	a, first := startCarry(t, "-DREFUSED")
@@ -152,7 +180,9 @@ func TestCarryImpossible(t *testing.T) {
 	}
 	a.refused(a.edit("carry.h", "// NEW", "int hats[4] = {4};"), "pointer holds the address of constant", "the objects in spare are destroyed at exit")
 	a.carried(first, 16)
-	a.refused(a.edit("carry.h", "int hats[4] = {4};", "// NEW", "int hp;", "int hp;\n\tint more = 5;"), "game::Slime changed, and mine can't be moved")
+	const global = "\ninline std::vector<int> more{1};"
+	a.refused(a.edit("carry.h", "*hero);", "*hero);"+global), "the new global more can't be set up together with a new layout")
+	a.refused(a.edit("carry.h", global, "", "int hats[4] = {4};", "// NEW", "int hp;", "int hp;\n\tint more = 5;"), "game::Slime changed, and mine can't be moved")
 	if said := a.edit("carry.h", "\n\tint more = 5;", ""); !strings.Contains(said, "no function changed") {
 		t.Errorf("back to the old layout: %s", said)
 	}

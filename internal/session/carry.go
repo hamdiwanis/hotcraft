@@ -36,7 +36,7 @@ func (s *Session) carry(todo []*part) (c carry, reasons []string) {
 	}
 	for _, p := range todo {
 		if p.used {
-			new[p] = p.unit.last.types
+			new[p] = p.next.types
 		}
 	}
 	was, now := carries(old), carries(new)
@@ -46,7 +46,7 @@ func (s *Session) carry(todo []*part) (c carry, reasons []string) {
 
 	changed := map[string]bool{}
 	for _, p := range todo {
-		for _, n := range layout.Changed(p.types, p.unit.last.types) {
+		for _, n := range layout.Changed(p.types, p.next.types) {
 			changed[n] = true
 		}
 	}
@@ -82,13 +82,13 @@ func (s *Session) carry(todo []*part) (c carry, reasons []string) {
 
 	var moved []string
 	for _, p := range todo {
-		u, f := p.unit, p.unit.last.file
+		u, f := p.unit, p.next.file
 		for a, n := range class {
 			if a := f.Defs[a]; a != nil && a.Atom != nil && c.types[n] {
 				c.fresh[p] = append(c.fresh[p], a.Atom)
 			}
 		}
-		for n, t := range u.last.types {
+		for n, t := range p.next.types {
 			symbol, ok := strings.CutPrefix(n, "object ")
 			if !ok || !c.types[t] {
 				continue
@@ -142,7 +142,7 @@ func (s *Session) stale(todo []*part, c carry) (reasons []string) {
 		var changes []link.Change
 		for _, p := range todo {
 			if p.in == m {
-				changes = append(changes, link.Change{Source: p.unit.Source, New: p.unit.last.file, Fresh: c.fresh[p]})
+				changes = append(changes, link.Change{Source: p.unit.Source, New: p.next.file, Fresh: c.fresh[p]})
 			}
 		}
 		for _, g := range m.prog.Held(changes) {
@@ -211,7 +211,7 @@ func holds(name, t string) bool {
 func changedClasses(todo []*part) map[string]string {
 	var tables []string
 	for _, p := range todo {
-		f, old := p.unit.last.file, p.in.prog.Objects[p.unit.Source]
+		f, old := p.next.file, p.in.prog.Objects[p.unit.Source]
 		for _, a := range f.Atoms {
 			if n := a.Name(); obj.IsVTable(n) && old != nil && old.Defs[n] != nil && old.Defs[n].Atom != nil && !slices.Contains(tables, n) &&
 				old.Fingerprint(old.Defs[n].Atom) != f.Fingerprint(a) {
@@ -246,7 +246,7 @@ func (s *Session) rebuilds(todo []*part) bool {
 	return slices.ContainsFunc(s.parts(), func(p *part) bool {
 		f := p.in.prog.Objects[p.unit.Source]
 		if slices.Contains(todo, p) {
-			f = p.unit.last.file
+			f = p.next.file
 		}
 		return len(hooksIn(f, after)) > 0
 	})

@@ -31,7 +31,7 @@
 #define POOL_SIZE (32u << 20) // half code, half data
 #endif
 
-enum { OP_DLSYM = 2, OP_WRITE = 3, OP_EHREG = 4, OP_COMMIT = 5, OP_READ = 6, OP_PREPARE = 7, OP_APPLY = 8, OP_THREAD = 9, OP_STACKS = 10, OP_HOLD = 11, OP_CALL = 12, OP_RELEASE = 13, OP_AVOID = 14, OP_RESUME = 20, OP_SETTLE = 21, OP_THAW = 35, OP_ORIGINAL = 40, OP_POINTERS = 41, OP_BEGIN = 50, OP_SPARE = 51 };
+enum { OP_DLSYM = 2, OP_WRITE = 3, OP_EHREG = 4, OP_COMMIT = 5, OP_READ = 6, OP_PREPARE = 7, OP_APPLY = 8, OP_THREAD = 9, OP_STACKS = 10, OP_HOLD = 11, OP_CALL = 12, OP_RELEASE = 13, OP_AVOID = 14, OP_TLS = 15, OP_RESTORE = 16, OP_RESUME = 20, OP_SETTLE = 21, OP_THAW = 35, OP_ORIGINAL = 40, OP_POINTERS = 41, OP_BEGIN = 50, OP_SPARE = 51 };
 enum { OP_IMAGES = 60, OP_DLSYM_IN = 61, OP_POOL = 62, OP_HOLD_LOADS = 63, OP_GO = 64, OP_KEEP = 65, OP_DEBUG = 70, OP_FORGET = 71, OP_EXPECT = 72, OP_SIGNAL = 73, OP_MAP = 74 };
 
 struct hello {
@@ -911,6 +911,205 @@ static void agent_init(void) {
 }
 #endif
 
+// ---------------------------------------------------------------- thread-locals
+// The loader can't add to the thread-locals of threads that run. Those that a
+// patch adds are in a block of memory that each thread gets when it first uses
+// one. Blocks stay in the list when their thread ends, for the next one.
+#if (defined(__linux__) && defined(__x86_64__)) || (defined(__APPLE__) && defined(__aarch64__))
+#define TLS_SIZE (256u << 10)
+#define TLS_HEAD 4096
+
+struct block {
+	struct block *next;
+	uint64_t owner; // 0 if none
+	uint64_t pid, rounds;
+};
+
+static unsigned char tls_image[TLS_SIZE]; // what a new block holds
+static uint64_t tls_used;
+static struct block *blocks;
+
+#define block_data(b) ((uint64_t)(uintptr_t)(b) + TLS_HEAD)
+
+static int add_thread_local(uint64_t at, const void *p, uint64_t n) {
+	if (at + n > TLS_SIZE) return FAIL("the memory for new thread-locals is full");
+	memcpy(tls_image + at, p, n);
+	__atomic_store_n(&tls_used, at + n, __ATOMIC_SEQ_CST);
+	// A thread that gets its block now either finds the new size or is in the list.
+	for (struct block *b = __atomic_load_n(&blocks, __ATOMIC_SEQ_CST); b; b = b->next) memcpy((void *)(uintptr_t)(block_data(b) + at), p, n);
+	return 0;
+}
+#endif
+
+#if defined(__linux__) && defined(__x86_64__)
+static struct block *get_block(void) {
+	uint64_t pid = (uint64_t)getpid(), tid = (uint64_t)syscall(SYS_gettid);
+	static uint32_t turn; // so that one thread's claims differ
+	uint64_t owner = tid | (uint64_t)__atomic_add_fetch(&turn, 1, __ATOMIC_SEQ_CST) << 32;
+	for (struct block *b = __atomic_load_n(&blocks, __ATOMIC_SEQ_CST); b; b = b->next) {
+		uint64_t was = __atomic_load_n(&b->owner, __ATOMIC_SEQ_CST);
+		// After a fork, the threads of the parent only look dead.
+		if (b->pid == pid && ((was & 0xffffffff) == tid || (syscall(SYS_tgkill, pid, was & 0xffffffff, 0) && errno == ESRCH)) &&
+		    __atomic_compare_exchange_n(&b->owner, &was, owner, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
+			return b;
+	}
+	struct block *b = mmap(0, TLS_HEAD + TLS_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+	if (b == MAP_FAILED) {
+		static const char why[] = "hotcraft: no memory for a thread's variables\n";
+		if (write(2, why, sizeof why - 1)) {}
+		abort();
+	}
+	b->owner = owner;
+	b->pid = pid;
+	b->next = __atomic_load_n(&blocks, __ATOMIC_SEQ_CST);
+	while (!__atomic_compare_exchange_n(&blocks, &b->next, b, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {}
+	return b;
+}
+
+// Patched code calls this instead of __tls_get_addr for a new thread-local.
+static uint64_t hotcraft_tls(const uint64_t *var) {
+	static __attribute__((tls_model("initial-exec"))) __thread volatile uint64_t own;
+	if (!own) {
+		sigset_t all, old;
+		sigfillset(&all);
+		pthread_sigmask(SIG_SETMASK, &all, &old); // a handler may need the block too
+		if (!own) {
+			int saved = errno;
+			uint64_t data = block_data(get_block());
+			memcpy((void *)(uintptr_t)data, tls_image, __atomic_load_n(&tls_used, __ATOMIC_SEQ_CST));
+			own = data;
+			errno = saved;
+		}
+		pthread_sigmask(SIG_SETMASK, &old, 0);
+	}
+	return own + var[1];
+}
+
+static uint64_t thread_local_function(void) { return (uint64_t)(uintptr_t)hotcraft_tls; }
+#endif
+
+#if defined(__APPLE__) && defined(__aarch64__)
+extern char hotcraft_tls[];
+static pthread_key_t tls_key;
+__attribute__((visibility("hidden"))) uint64_t hotcraft_tls_slot;
+
+// hotcraft_tls takes the place of dyld's function in the descriptor of a
+// thread-local, which x0 points to. Its callers expect all registers but x0,
+// x16 and x17 unchanged.
+__asm__(".text\n"
+	".globl _hotcraft_tls\n"
+	".p2align 2\n"
+	"_hotcraft_tls:\n"
+	"	adrp x16, _hotcraft_tls_slot@PAGE\n"
+	"	ldr x16, [x16, _hotcraft_tls_slot@PAGEOFF]\n"
+	"	mrs x17, TPIDRRO_EL0\n"
+	"	and x17, x17, #-8\n"
+	"	ldr x17, [x17, x16, lsl #3]\n"
+	"	cbz x17, 2f\n"
+	"1:	ldr x16, [x0, #16]\n"
+	"	add x0, x17, x16\n"
+	"	ret\n"
+	"2:	stp x29, x30, [sp, #-16]!\n"
+	"	mov x29, sp\n"
+	"	sub sp, sp, #656\n"
+	"	stp x0, x1, [sp, #0]\n"
+	"	stp x2, x3, [sp, #16]\n"
+	"	stp x4, x5, [sp, #32]\n"
+	"	stp x6, x7, [sp, #48]\n"
+	"	stp x8, x9, [sp, #64]\n"
+	"	stp x10, x11, [sp, #80]\n"
+	"	stp x12, x13, [sp, #96]\n"
+	"	stp x14, x15, [sp, #112]\n"
+	"	stp q0, q1, [sp, #128]\n"
+	"	stp q2, q3, [sp, #160]\n"
+	"	stp q4, q5, [sp, #192]\n"
+	"	stp q6, q7, [sp, #224]\n"
+	"	stp q8, q9, [sp, #256]\n"
+	"	stp q10, q11, [sp, #288]\n"
+	"	stp q12, q13, [sp, #320]\n"
+	"	stp q14, q15, [sp, #352]\n"
+	"	stp q16, q17, [sp, #384]\n"
+	"	stp q18, q19, [sp, #416]\n"
+	"	stp q20, q21, [sp, #448]\n"
+	"	stp q22, q23, [sp, #480]\n"
+	"	stp q24, q25, [sp, #512]\n"
+	"	stp q26, q27, [sp, #544]\n"
+	"	stp q28, q29, [sp, #576]\n"
+	"	stp q30, q31, [sp, #608]\n"
+	"	mrs x16, NZCV\n"
+	"	str x16, [sp, #640]\n"
+	"	bl _hotcraft_new_block\n"
+	"	mov x17, x0\n"
+	"	ldr x16, [sp, #640]\n"
+	"	msr NZCV, x16\n"
+	"	ldp q30, q31, [sp, #608]\n"
+	"	ldp q28, q29, [sp, #576]\n"
+	"	ldp q26, q27, [sp, #544]\n"
+	"	ldp q24, q25, [sp, #512]\n"
+	"	ldp q22, q23, [sp, #480]\n"
+	"	ldp q20, q21, [sp, #448]\n"
+	"	ldp q18, q19, [sp, #416]\n"
+	"	ldp q16, q17, [sp, #384]\n"
+	"	ldp q14, q15, [sp, #352]\n"
+	"	ldp q12, q13, [sp, #320]\n"
+	"	ldp q10, q11, [sp, #288]\n"
+	"	ldp q8, q9, [sp, #256]\n"
+	"	ldp q6, q7, [sp, #224]\n"
+	"	ldp q4, q5, [sp, #192]\n"
+	"	ldp q2, q3, [sp, #160]\n"
+	"	ldp q0, q1, [sp, #128]\n"
+	"	ldp x14, x15, [sp, #112]\n"
+	"	ldp x12, x13, [sp, #96]\n"
+	"	ldp x10, x11, [sp, #80]\n"
+	"	ldp x8, x9, [sp, #64]\n"
+	"	ldp x6, x7, [sp, #48]\n"
+	"	ldp x4, x5, [sp, #32]\n"
+	"	ldp x2, x3, [sp, #16]\n"
+	"	ldp x0, x1, [sp, #0]\n"
+	"	mov sp, x29\n"
+	"	ldp x29, x30, [sp], #16\n"
+	"	b 1b\n");
+
+// A thread's block is free once its other destructors ran: they may use it.
+static void leave_block(void *data) {
+	struct block *b = (struct block *)((char *)data - TLS_HEAD);
+	if (++b->rounds < PTHREAD_DESTRUCTOR_ITERATIONS) pthread_setspecific(tls_key, data);
+	else __atomic_store_n(&b->owner, 0, __ATOMIC_SEQ_CST);
+}
+
+__attribute__((visibility("hidden"), used)) uint64_t hotcraft_new_block(void) {
+	sigset_t all, old;
+	sigfillset(&all);
+	pthread_sigmask(SIG_SETMASK, &all, &old); // a handler may need the block too
+	void *had = pthread_getspecific(tls_key);
+	if (had) {
+		pthread_sigmask(SIG_SETMASK, &old, 0);
+		return (uint64_t)had;
+	}
+	int saved = errno;
+	struct block *b = __atomic_load_n(&blocks, __ATOMIC_SEQ_CST);
+	for (uint64_t none = 0; b && !__atomic_compare_exchange_n(&b->owner, &none, 1, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); none = 0) b = b->next;
+	if (!b) {
+		b = mmap(0, TLS_HEAD + TLS_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+		if (b == MAP_FAILED) abort();
+		b->owner = 1;
+		b->next = __atomic_load_n(&blocks, __ATOMIC_SEQ_CST);
+		while (!__atomic_compare_exchange_n(&blocks, &b->next, b, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {}
+	}
+	b->rounds = 0;
+	memcpy((void *)block_data(b), tls_image, __atomic_load_n(&tls_used, __ATOMIC_SEQ_CST));
+	pthread_setspecific(tls_key, (void *)block_data(b));
+	errno = saved;
+	pthread_sigmask(SIG_SETMASK, &old, 0);
+	return block_data(b);
+}
+
+static uint64_t thread_local_function(void) {
+	if (!hotcraft_tls_slot && !pthread_key_create(&tls_key, leave_block)) hotcraft_tls_slot = tls_key;
+	return hotcraft_tls_slot ? (uint64_t)(uintptr_t)hotcraft_tls : 0;
+}
+#endif
+
 // ---------------------------------------------------------------- common
 
 static int joined = 1; // it was running before, so its calls of dlopen and dlclose don't come here
@@ -1457,6 +1656,9 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 	switch (op) {
 	case OP_DLSYM: {
 		uint64_t v = (uint64_t)(uintptr_t)dlsym(RTLD_DEFAULT, (char *)p); // NUL-terminated by serve
+#ifdef TLS_SIZE
+		if (!strcmp((char *)p, "hotcraft_tls")) v = thread_local_function();
+#endif
 		return reply(fd, 0, &v, 8);
 	}
 	case OP_WRITE: // address, 1 = code or 2 = in a library, bytes
@@ -1508,6 +1710,16 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 		navoid = 0;
 		return reply(fd, rc, &ns, 8);
 	}
+	case OP_TLS: // offset in the block, address and length of the initial value
+#ifdef TLS_SIZE
+	{
+		uint64_t len = 0;
+		if (n >= 24) memcpy(&len, p + 16, 8);
+		return reply(fd, add_thread_local(a, (void *)b, len), 0, 0);
+	}
+#else
+		break;
+#endif
 	case OP_APPLY: // hotcraft has stopped them
 		return reply(fd, apply(), 0, 0);
 	case OP_THREAD: { // the one thread hotcraft must not stop

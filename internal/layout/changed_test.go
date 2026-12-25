@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -21,7 +22,7 @@ func read(t *testing.T, name, src string) Types {
 	if out, err := exec.Command(cc, "-g", "-c", c, "-o", o).CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	types, err := Read(o)
+	types, _, err := Read(o)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,6 +64,12 @@ func TestFunctions(t *testing.T) {
 	new := read(t, "a.cpp", "struct A { long f(); static char g(); }; long A::f() { return 1; } char A::g() { return 1; } extern \"C\" int c(int a, ...) { return a; } int same(A *b) { return 2; }")
 	if got, want := Changed(old, new), []string{"function _ZN1A1fEv", "function c"}; !slices.Equal(got, want) {
 		t.Errorf("got %q, want %q", got, want)
+	}
+
+	old = read(t, "a.cpp", "static int f() { return 1; } int main() { return f() + [](int x) { return x; }(1) + [](char *) { return 1; }(nullptr); }")
+	new = read(t, "a.cpp", "static long f() { return 1; } int main() { return f() + [](int x) { return x + 1L; }(1) + [](char *) { return 1; }(nullptr); }")
+	if got := Changed(old, new); len(got) != 2 || got[0] != "function _ZL1fv" || !strings.HasPrefix(got[1], "function _ZZ4mainE") {
+		t.Errorf("got %q", got)
 	}
 }
 

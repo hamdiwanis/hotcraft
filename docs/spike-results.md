@@ -91,7 +91,10 @@ stood still for 0.3 s.
 
 - **Lambdas:** adding one before another renumbers them, and an existing
   `std::function` then ran the wrong body: it returned -32616578 instead of
-  612. Lambdas added, removed, reordered or with other captures are refused.
+  612. Lambdas are told apart by their code now, whatever their number.
+- **Structs without a name of their own,** `typedef struct { … } Point;` as in
+  much C code: a new field was patched in, and the objects the program had were
+  too small for it. It's refused now, as for other structs.
 - **Linux, threads that block all signals:** the patch hung. They are paused
   with `ptrace` now, which works.
 - **Linux, late stop signals:** a thread that got its signal after the stop
@@ -597,15 +600,15 @@ that is now called in another way, one of two functions that share their code
 (`-Wl,--icf=all`, `-fipa-icf`), a header whose code is also in a file that isn't
 in `compile_commands.json`, and `-flto`. If the program switches stacks itself
 (`swapcontext`, Boost.Context), so is every edit that needs the look at the
-stacks. With clang, so is a change in a coroutine: its optimised code doesn't say
-what a suspended one keeps.
+stacks.
 
 **Turning it off for one file.** `hcc deoptimize FILE` compiles the file with
 `-O0` and replaces its functions in the running program. Saves of it stay
 unoptimised until `hcc optimize FILE`, which puts the original bytes back, or
 optimised code of what was edited meanwhile. What stays optimised: the copies of
 its functions inside of other files, a function that is running until it is
-called again, and functions too small for a jump. A restart ends it. Two kinds
+called again, and functions too small for a jump. A restart ends it. If lambdas
+were added, removed or moved meanwhile, `hcc optimize` is refused. Two kinds
 of files are refused: those with coroutines, and with clang those with a static
 number that only ever has two values, because clang keeps it as a single byte. A
 `bool` is fine.
@@ -880,6 +883,56 @@ HOTCRAFT_LARGE=5000 HOTCRAFT_WAIT=30m go test ./e2e -run TestLarge -v -timeout 6
   after a compile, before it patches: a save during the compile must not get in by
   half.
 
+## New globals and thread-locals
+
+A new global is set up before the first function that uses it goes live, and
+destroyed at exit like the others. Only its own startup code runs, once.
+
+- clang makes a function for each global. gcc makes one for the whole file, so
+  hotcraft compiles the file again with an `init_priority` for the new globals,
+  and checks that what is left is exactly what ran at the start. That doubles
+  the time of such a save, and needs gcc 13 or newer. References, `auto` with a
+  lambda and several variables in one declaration are refused, and so is a new
+  `const` number that another new global uses: gcc would take it for 0 there.
+- The startup code runs while the program goes on: in `hotcraft_frame()`, or on a
+  thread of its own if the program doesn't call that. So hotcraft follows
+  everything it can call, and refuses the change if that gets to a variable of
+  the program: another thread could be using it. New globals that need each
+  other are fine.
+- If it crashes or throws, the program ends, as it would at the start. If it
+  takes more than 10 seconds, nothing is patched; the next save looks again.
+- A changed initial value still needs a restart, and so does a change to a lambda
+  or a static function that only computes one: it has run already. So does
+  removing a global with gcc, unless that undoes a change.
+- A function with the attribute `constructor` or `destructor` can't be added: it
+  would never run. A removed `destructor` function is refused too, as it still
+  runs at exit.
+
+The loader can't add thread-locals to threads that run. Each thread gets a block
+of memory for the new ones when it first uses one. On x86-64, patched code calls
+the agent for them instead of `__tls_get_addr`. On macOS, the variable's
+descriptor names the agent's function instead of dyld's. There is room for
+256 KiB. New thread-locals are still refused on Linux arm64, in libraries, and on
+Linux in optimised files and with a `tls_model` of their own.
+
+A file has one function that sets up all its thread-locals with a constructor,
+and each thread runs it once. So the first such variable of a file can be added,
+and a second one can't. Those inside functions and inline ones have no limit.
+
+Patched code can use the thread-locals of your libraries. Those of other
+libraries only work if the program used them before, as hotcraft doesn't know
+where threads have them. On Linux, libstdc++ has one for `std::call_once`, which
+`std::async` and `std::promise` use too.
+
+- **In a library,** a new global is destroyed by `dlclose`, like the others. A
+  library that the program loads later has the code of its last build: if a new
+  global was added since, its edits are refused until the next save of the file.
+- **In an optimised file,** a new global with gcc must be the first one that
+  needs code to set it up, because that code can't be compiled apart. clang has
+  one function for all of them too then.
+- **`hcc optimize`** is refused after a new global was set up while its file ran
+  without optimisation.
+
 ## Known limits
 
 - **Recording a build** misses compilers that are linked statically (Linux) and
@@ -918,9 +971,16 @@ HOTCRAFT_LARGE=5000 HOTCRAFT_WAIT=30m go test ./e2e -run TestLarge -v -timeout 6
   threads can return early.
 - **New parameters or another result type of `main` need a restart:** nothing calls
   it again.
-- **Adding a lambda to a function that has one is refused**, even when it
-  would be safe. With clang, so are edits that renumber lambdas elsewhere in
-  the file. hotgraft's matching by content is the model for improving this.
+- **Lambdas:** adding, removing, moving and changing them goes live. A closure
+  that exists runs its lambda's new code, or keeps the old code if the lambda
+  was removed. Refused are other captures or parameters, and several changes in
+  one function that leave it unclear which lambda is which, such as two constants
+  that change places. Two saves often work then. A lambda replaced by another with
+  the same captures and parameters, in the same place, counts as changed. In an
+  optimised file, only the code of a lambda can change: adding, removing or moving
+  one is refused, because such a file doesn't have the code of each.
+- **A changed coroutine is refused:** one that waits would go on in the new code
+  with the variables of the old.
 - **Some edits of a function that never returns need a restart,** see
   [Functions that never return](#functions-that-never-return). Moving the loop's
   body into a function of its own makes all of it editable. In an optimised

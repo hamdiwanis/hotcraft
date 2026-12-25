@@ -52,13 +52,13 @@ func (s *Session) Deoptimized() []string {
 // asBefore fails if a module doesn't have the part's source as it is now.
 func (s *Session) asBefore(p *part) error {
 	u, is := p.unit, p.in.prog.Objects[p.unit.Source]
-	if u.current() && u.last.file == is {
+	if u.current() && u.last.file == is.Compiled() {
 		return nil
 	}
 	if _, err := s.compileOne(u); err != nil {
 		return err
 	}
-	if pairs, why := obj.Same(is, u.last.file); why != "" || len(pairs) > 0 {
+	if pairs, why := obj.Same(is.Compiled(), u.last.file); why != "" || len(pairs) > 0 {
 		return fmt.Errorf("%s has changes that aren't in the program", filepath.Base(u.Source))
 	}
 	return nil
@@ -150,6 +150,9 @@ func (s *Session) switchTo(to map[*unit]*unit, relies map[*unit]func(string) boo
 	}
 	defer s.release()
 	err = s.steady(func() error {
+		if err := s.started(); err != nil {
+			return err
+		}
 		t0 := time.Now()
 		switched, res = nil, &Result{}
 		mods := s.modules()
@@ -190,7 +193,7 @@ func (s *Session) switchTo(to map[*unit]*unit, relies map[*unit]func(string) boo
 		res.Link = time.Since(t0)
 		units := map[*part]*unit{}
 		for _, p := range switched {
-			units[p] = to[p.unit]
+			units[p], p.next = to[p.unit], to[p.unit].last
 		}
 		if err := s.change(mods, patches, units, res, carry{}, true); err != nil {
 			return err

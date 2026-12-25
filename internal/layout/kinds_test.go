@@ -55,7 +55,7 @@ func TestKinds(t *testing.T) {
 				if b, err := exec.Command(c[0], args...).CombinedOutput(); err != nil {
 					t.Fatalf("%v: %s", err, b)
 				}
-				types, err := Read(out)
+				types, _, err := Read(out)
 				if err != nil {
 					t.Fatal(err)
 				}

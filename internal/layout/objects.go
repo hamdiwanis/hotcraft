@@ -191,7 +191,7 @@ func openELF(b []byte) (*dwarf.Data, symbols, error) {
 	}
 	for _, y := range list {
 		switch elf.ST_TYPE(y.Info) {
-		case elf.STT_OBJECT:
+		case elf.STT_OBJECT, elf.STT_FUNC:
 			s.names[y.Value] = y.Name
 		case elf.STT_TLS:
 			s.threadLocals = append(s.threadLocals, y.Name)
