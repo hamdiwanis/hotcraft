@@ -64,8 +64,9 @@ file doesn't wait for that: it starts the compile again. So do `hcc restart` and
 Ctrl-\.
 
 `app.h changes during every build` means that the build itself writes the file. hcc
-builds twice then, since it can't tell that from your save. Have the build write it only
-when something in it is different.
+builds twice then, since it can't tell that from your save. If the file is generated, a
+[line at its start](build-systems.md#generated-code) helps. If not, have the build
+write it only when something in it is different.
 
 ## When hcc can't attach
 

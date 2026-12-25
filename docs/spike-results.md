@@ -1204,6 +1204,9 @@ reports have no names. `-v` says why.
   the system's own shells, so hotcraft refuses scripts for them.
 - **If a start script runs the program several times at once,** hotcraft edits
   the first one and names the others.
+- **A generated file that you edit by hand while the build compiles what uses it**
+  may be missing in the program, without a message. That only concerns files
+  that say at their start that nobody should edit them.
 - **Modules:** header units (`import <vector>;`) aren't supported, nor is clang
   with `--precompile` as a step of its own. An edit that imports another module
   restarts the program, and a new file that exports one needs a build.

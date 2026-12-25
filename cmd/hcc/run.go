@@ -203,7 +203,7 @@ func ready(rs ...*runner) error {
 			if err := r.prepare(); err != nil {
 				return err
 			}
-			late = append(late, r.s.Saved(r.began)...)
+			late = append(late, slices.DeleteFunc(r.s.Saved(r.began), r.s.Generated)...)
 		}
 		if first.command == "" || len(late) == 0 {
 			break
@@ -1275,8 +1275,10 @@ func (r *runner) rebuild(saved time.Time) error {
 		}
 		built = time.Since(t)
 		t = time.Now()
-		for f, st := range stamps(before) {
-			seen[f] = st
+		for f, st := range stamps(slices.Collect(maps.Keys(seen))) {
+			if st != seen[f] && (slices.Contains(before, f) || r.s.Generated(f)) {
+				seen[f] = st
+			}
 		}
 		if err == nil {
 			err = r.during(seen, func(ctx context.Context) (err error) {
@@ -1297,9 +1299,9 @@ func (r *runner) rebuild(saved time.Time) error {
 		now := fresh(r.s.Files())
 		if changed := diff(r.seen, now); len(changed) > 0 {
 			r.seen, changed = r.settle(now, changed)
-			late := slices.Sorted(maps.Keys(changed))
+			late := slices.DeleteFunc(slices.Sorted(maps.Keys(changed)), r.s.Generated)
 			repeated := within(late, before)
-			if !repeated || err != nil && !again {
+			if len(late) > 0 && (!repeated || err != nil && !again) {
 				if errors.As(err, &old) {
 					r.s.Discard(old.Files)
 				}
@@ -1310,7 +1312,7 @@ func (r *runner) rebuild(saved time.Time) error {
 				saved = lastSave(late, saved)
 				continue
 			}
-			if !errors.Is(err, session.ErrStale) {
+			if len(late) > 0 && !errors.Is(err, session.ErrStale) {
 				rewritten(r.say, late)
 			}
 		}

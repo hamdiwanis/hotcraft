@@ -96,6 +96,16 @@ If your build makes sources from other files, such as `.proto` files or Qt's
 headers, tell hcc how with [`generate`](settings.md). It then runs that before
 it compiles.
 
+If a file changes while the build runs, hcc builds once more: you may have saved it
+too late for the compiler. It doesn't do that for a file that says at its start that
+nobody should edit it, as those of `moc`, `uic` and `protoc` do, if all that uses it was
+compiled later, and without precompiled headers or modules. Let your own generator write
+`// DO NOT EDIT` in the first line.
+
+So hcc doesn't notice when you edit such a file by hand and save it while the build
+compiles a file that uses it. The program lacks that change until you save the file
+again, build, and start the program again.
+
 ## Precompiled headers, unity builds and modules
 
 These need no setting:

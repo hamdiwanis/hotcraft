@@ -293,6 +293,29 @@ func TestSaveDuringFirstBuild(t *testing.T) {
 	a.want(a.next(), "label", "v2")
 }
 
+// The build makes a header, which isn't a save.
+func TestBuildGenerates(t *testing.T) {
+	t.Parallel()
+	a := build(t, "app")
+	a.env = []string{"HOTCRAFT_RESTART=build"}
+	a.write("label.in", "g1")
+	a.write("main.cpp", "#include \"label.h\"\n"+strings.Replace(a.text("main.cpp"), `"v1"`, "LABEL", 1))
+	a.write("build.sh", strings.Replace(a.text("build.sh"), "\n[ ! -e slow", `
+[ label.h -nt label.in ] || { sleep 0.1; printf '// Made from label.in, DO NOT EDIT.\n#define LABEL "%s"\n' $(cat label.in) > label.h; }
+[ ! -e slow`, 1))
+	a.startBuild()
+	first := a.next()
+	a.want(first, "label", "g1")
+	a.write("label.in", "g2")
+	second := a.restarted(first, "app.h", "int a, b;", "int a, b, c;")
+	a.want(second, "label", "g2")
+	a.patched(a.edit("main.cpp", "total += x;", "total += x * 3;"), "step(int)")
+	a.want(a.next(), "label", "g2", "pid", second["pid"])
+	if n := a.logged("building"); n != 2 {
+		t.Errorf("%d builds for a start and a restart", n)
+	}
+}
+
 func TestBuildWritesHeader(t *testing.T) {
 	t.Parallel()
 	a := build(t, "app")
