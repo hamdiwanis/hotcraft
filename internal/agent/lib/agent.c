@@ -725,6 +725,22 @@ static uint64_t memory_copy(uint64_t at, void *to, uint64_t n) {
 	return got > 0 ? (uint64_t)got : 0;
 }
 
+static void *real(const char *name);
+
+typedef int each(struct dl_phdr_info *, size_t, void *);
+
+static int (*loader)(each *, void *);
+
+// The program may list the modules in a signal handler, where nothing can be
+// looked up. A sanitizer does before this has run.
+__attribute__((constructor)) static void find_loader(void) { loader = (int (*)(each *, void *))real("dl_iterate_phdr"); }
+
+// iterate is dl_iterate_phdr without the files of patches.
+static int iterate(each *f, void *data) {
+	if (!loader) find_loader();
+	return loader(f, data);
+}
+
 #ifdef LATE
 static void find_spare(struct spare *s) { memset(s, 0, sizeof *s); }
 #else
@@ -750,14 +766,14 @@ static int own_image(struct dl_phdr_info *info, size_t size, void *arg) {
 static void find_spare(struct spare *s) {
 	s->here = (uint64_t)(uintptr_t)spare_mem;
 	s->offset = s->here - (uint64_t)(uintptr_t)__builtin_thread_pointer();
-	dl_iterate_phdr(own_image, s);
+	iterate(own_image, s);
 	uint64_t start = s->image & ~(page_size - 1);
 	if (s->image && !mprotect((void *)start, s->image + sizeof spare_mem - start, PROT_READ | PROT_WRITE)) s->size = sizeof spare_mem;
 }
 #endif
 
 static int find_program(struct hello *h) {
-	dl_iterate_phdr(first_object, &prog);
+	iterate(first_object, &prog);
 	h->exe = prog.lo;
 	h->slide = prog.slide;
 	return 0;
@@ -807,7 +823,7 @@ static int add_image(struct dl_phdr_info *info, size_t size, void *arg) {
 	return 0;
 }
 
-static void each_loaded(each_image *f) { dl_iterate_phdr(add_image, &f); }
+static void each_loaded(each_image *f) { iterate(add_image, &f); }
 
 static int read_adds(struct dl_phdr_info *info, size_t size, void *arg) {
 	if (size >= offsetof(struct dl_phdr_info, dlpi_adds) + sizeof info->dlpi_adds) *(uint64_t *)arg = info->dlpi_adds;
@@ -816,7 +832,7 @@ static int read_adds(struct dl_phdr_info *info, size_t size, void *arg) {
 
 static uint64_t adds(void) {
 	uint64_t n = 0;
-	dl_iterate_phdr(read_adds, &n);
+	iterate(read_adds, &n);
 	return n;
 }
 
@@ -830,7 +846,8 @@ static int make_exec(uint64_t addr, uint64_t len) {
 // sanitizers only ask it for the names of functions.
 struct mapped {
 	struct mapped *next;
-	struct dl_phdr_info info;
+	unsigned n; // with those behind it
+	ElfW(Addr) base;
 	ElfW(Phdr) code;
 	char path[];
 };
@@ -842,8 +859,9 @@ static void show(uint64_t at, uint64_t len, uint64_t off, const char *path) {
 	if (m == MAP_FAILED) return;
 	strcpy(m->path, path);
 	m->code = (ElfW(Phdr)){.p_type = PT_LOAD, .p_flags = PF_R | PF_X, .p_offset = off, .p_vaddr = off, .p_paddr = off, .p_filesz = len, .p_memsz = len, .p_align = page_size};
-	m->info = (struct dl_phdr_info){.dlpi_addr = at - off, .dlpi_name = m->path, .dlpi_phdr = &m->code, .dlpi_phnum = 1};
+	m->base = at - off;
 	m->next = mapped;
+	m->n = mapped ? mapped->n + 1 : 1;
 	__atomic_store_n(&mapped, m, __ATOMIC_RELEASE);
 }
 
@@ -1574,15 +1592,34 @@ __attribute__((visibility("default"))) void *dlopen(const char *file, int mode) 
 
 __attribute__((visibility("default"))) int dlclose(void *handle) { return close_library(handle); }
 
-__attribute__((visibility("default"))) int dl_iterate_phdr(int (*f)(struct dl_phdr_info *, size_t, void *), void *data) {
-	static int (*next)(int (*)(struct dl_phdr_info *, size_t, void *), void *);
-	if (!next) next = (int (*)(int (*)(struct dl_phdr_info *, size_t, void *), void *))real("dl_iterate_phdr");
-	int rc = next(f, data);
-	for (struct mapped *m = __atomic_load_n(&mapped, __ATOMIC_ACQUIRE); m && !rc; m = m->next) {
-		struct dl_phdr_info info = m->info;
-		rc = f(&info, offsetof(struct dl_phdr_info, dlpi_adds), data);
+struct listing {
+	each *f;
+	void *data;
+	struct mapped *first;
+	int told;
+};
+
+// with_files adds the files behind the program. Unwinders rely on the loader's
+// lock, which is held here, and on dlpi_adds to change with the list.
+static int with_files(struct dl_phdr_info *info, size_t size, void *data) {
+	struct listing *l = data;
+	info->dlpi_adds += l->first->n;
+	struct dl_phdr_info own = {.dlpi_phnum = 1, .dlpi_adds = info->dlpi_adds, .dlpi_subs = info->dlpi_subs};
+	int rc = l->f(info, size, l->data);
+	if (l->told) return rc;
+	l->told = 1;
+	for (struct mapped *m = l->first; m && !rc; m = m->next) {
+		own.dlpi_addr = m->base, own.dlpi_name = m->path, own.dlpi_phdr = &m->code;
+		rc = l->f(&own, sizeof own, l->data);
 	}
 	return rc;
+}
+
+// Only a program with a sanitizer has files in the list. They stay there: a
+// patch never takes the place of another.
+__attribute__((visibility("default"))) int dl_iterate_phdr(each *f, void *data) {
+	struct listing l = {f, data, __atomic_load_n(&mapped, __ATOMIC_ACQUIRE), 0};
+	return l.first ? iterate(with_files, &l) : iterate(f, data);
 }
 #endif
 

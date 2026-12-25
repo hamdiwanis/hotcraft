@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"cmp"
 	"debug/elf"
 	"fmt"
 	"os"
@@ -174,6 +175,119 @@ int main() {
   }
 }
 `
+
+const thrower = `#include <atomic>
+#include <csignal>
+#include <cstdio>
+#include <link.h>
+#include <sys/time.h>
+#include <thread>
+#include <unistd.h>
+int library(int n);
+std::atomic<long> bad, thrown, ticks;
+thread_local int depth;
+struct Guard { Guard() { depth++; } ~Guard() { depth--; } };
+int risky(int n) { if (n % 2) throw n + 1; return 0; }
+int through(int n) { Guard g; return risky(n); }
+struct List { int n; unsigned long long adds; };
+std::atomic<pthread_t> inside;
+int count(dl_phdr_info *f, size_t, void *p) {
+  List *l = (List *)p;
+  pthread_t was = inside.exchange(pthread_self());
+  if (was && was != pthread_self()) bad++;
+  if (!f->dlpi_name || !f->dlpi_phnum || (l->n++ && l->adds != f->dlpi_adds)) bad++;
+  l->adds = f->dlpi_adds;
+  inside = was;
+  return 0;
+}
+int modules() {
+  static thread_local List last;
+  List l = {};
+  dl_iterate_phdr(count, &l);
+  if (last.n && last.n != l.n && last.adds == l.adds) bad++;
+  last = l;
+  return l.n;
+}
+int stop(dl_phdr_info *, size_t, void *) { return 7; }
+void tick(int) { modules(); ticks++; }
+void check(int (*f)(int), int n) {
+  int got = 0;
+  try { got = f(n); } catch (int e) { got = e - n; thrown++; }
+  if (depth || (n % 2 ? got < 1 || got > 20 : got != 0)) bad++;
+}
+void work() {
+  for (int n = 0;; n++) {
+    check(through, n);
+    check(library, n);
+    if (dl_iterate_phdr(stop, 0) != 7) bad++;
+    if (n % 16 == 0) modules(), usleep(2000);
+  }
+}
+void signals(int how) {
+  sigset_t s;
+  sigemptyset(&s);
+  sigaddset(&s, SIGALRM);
+  pthread_sigmask(how, &s, 0);
+}
+void listen() {
+  for (signals(SIG_UNBLOCK);;) pause();
+}
+int main() {
+  signal(SIGALRM, tick);
+  signals(SIG_BLOCK);
+  std::thread(listen).detach();
+  for (int i = 0; i < 3; i++) std::thread(work).detach();
+  itimerval often = {{0, 5000}, {0, 5000}};
+  setitimer(ITIMER_REAL, &often, 0);
+  for (int n = 1;; n++) {
+    int now = 0, own = 0;
+    try { through(1); } catch (int e) { now = e - 1; }
+    try { library(1); } catch (int e) { own = e - 1; }
+    std::printf("n=%d main=%d library=%d bad=%ld thrown=%ld ticks=%ld modules=%d\n", n, now, own, bad.load(), thrown.load(), ticks.load(), modules());
+    std::fflush(stdout);
+    usleep(20000);
+  }
+}
+`
+
+// TestExceptionsWhileSaving has threads throw through patched code and list the
+// modules, also in a signal handler, while more patches come. Some unwinders need
+// the loader's lock and its count of changes for that. The signals have a thread
+// of their own: glibc hangs if one comes while its thread takes that lock.
+func TestExceptionsWhileSaving(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"", "address", "undefined", "thread"} {
+		t.Run(cmp.Or(name, "plain"), func(t *testing.T) {
+			t.Parallel()
+			a := scratch(t, map[string]string{"main.cpp": thrower, "try.cpp": "int main() {}\n",
+				"library.cpp": "static int deep(int n) { if (n % 2) throw n + 1; return 0; }\nint library(int n) { return deep(n); }\n"})
+			with := "CXX -g -O0 -fPIC -pthread"
+			if name != "" {
+				with += " -fsanitize=" + name
+				a.library(strings.Fields(strings.Replace(with, "CXX", env("CXX", "c++"), 1)))
+			}
+			a.made("", with+" -o main.o -c main.cpp", with+" -o library.o -c library.cpp", with+" -shared -o liblibrary.so library.o", with+" -o app main.o DIR/liblibrary.so")
+			a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+			first := a.next()
+			a.want(first, "main", "1", "library", "1", "bad", "0")
+			const edits = 8
+			for i := 1; i <= edits; i++ {
+				was, is := fmt.Sprintf("throw n + %d;", i), fmt.Sprintf("throw n + %d;", i+1)
+				a.patched(a.edit("main.cpp", was, is), "risky(int)")
+				a.patched(a.edit("library.cpp", was, is), "deep(int)")
+			}
+			was, st := a.next(), a.next()
+			modules := first.num("modules")
+			if name != "" {
+				modules += 2 * edits
+			}
+			a.want(st, "main", itoa(edits+1), "library", itoa(edits+1), "bad", "0", "modules", itoa(modules))
+			if st.num("thrown") <= was.num("thrown") || st.num("ticks") <= first.num("ticks") {
+				t.Errorf("nothing throws, or no signals come: %v, then %v", was, st)
+			}
+		})
+	}
+}
 
 func TestLayoutInFiles(t *testing.T) {
 	t.Parallel()
