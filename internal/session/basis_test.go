@@ -261,6 +261,39 @@ func TestReplicaModules(t *testing.T) {
 	}
 }
 
+// A header that is reached through a link includes one with "..", which is where
+// the link leads to, and not beside the link.
+func TestReplicaLinks(t *testing.T) {
+	dir, s, write := project(t)
+	write("inc/step.h", "enum { STEP = 1 };\n")
+	write("src/step.h", "enum { STEP = 7 };\n")
+	write("inc/lib/lib.h", "#pragma once\n#include \"../step.h\"\n")
+	write("src/a.cpp", "#include \"way/lib.h\"\nint f() { return STEP; }\n")
+	s.tmp = dir + "/temporary"
+	for name, to := range map[string]string{"/src/way": "../inc/lib", "/temporary": "tmp"} {
+		if err := os.Symlink(to, dir+name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, file := range []string{"inc/step.h", "inc/lib/lib.h"} {
+		want, err := s.learn(t, func() {})
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := os.ReadFile(filepath.Join(dir, file))
+		text := string(b) + "enum { MORE };\n"
+		got, err := s.learn(t, func() { write(file, text) })
+		if err != nil {
+			t.Fatalf("%s: %v", file, err)
+		}
+		alike(t, file, want, got)
+		if now, _ := os.ReadFile(filepath.Join(dir, file)); string(now) != text {
+			t.Errorf("%s is %q now", file, now)
+		}
+		write(file, string(b))
+	}
+}
+
 // The change is in a file that only the compiler knows.
 func TestReplicaUnsure(t *testing.T) {
 	for _, together := range []bool{false, true} {

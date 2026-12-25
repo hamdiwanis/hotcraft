@@ -59,6 +59,7 @@ func All(dir string) ([]Entry, error) {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	var out []Entry
+	l := links{}
 	for _, r := range raw {
 		e := Entry{Dir: r.Directory, Source: r.File, Args: r.Arguments}
 		if len(e.Args) == 0 {
@@ -69,10 +70,7 @@ func All(dir string) ([]Entry, error) {
 		if len(e.Args) == 0 {
 			return nil, fmt.Errorf("%s: no command for %s", path, r.File)
 		}
-		if !filepath.IsAbs(e.Source) {
-			e.Source = filepath.Join(e.Dir, e.Source)
-		}
-		e.Source = filepath.Clean(e.Source)
+		e.Source = l.path(e.Dir, e.Source)
 		e.Respond()
 		out = append(out, e)
 	}
@@ -244,11 +242,10 @@ func (e *Entry) flags() []string {
 }
 
 func (e *Entry) isSource(a string) bool {
-	if !filepath.IsAbs(a) {
-		a = filepath.Join(e.Dir, a)
-	}
-	return filepath.Clean(a) == e.Source
+	return filepath.Base(a) == filepath.Base(e.Source) && links{}.path(e.Dir, a) == e.Source
 }
+
+var unquote = strings.NewReplacer("\x00", " ", `\#`, "#", `\:`, ":", "$$", "$")
 
 // Deps reads a header list written by -MD.
 func Deps(path, dir string) []string {
@@ -263,12 +260,9 @@ func Deps(path, dir string) []string {
 	s = strings.ReplaceAll(s, "\\\n", " ")
 	s = strings.ReplaceAll(s, "\\ ", "\x00")
 	var out []string
+	l := links{}
 	for _, f := range strings.Fields(s) {
-		f = strings.ReplaceAll(f, "\x00", " ")
-		if !filepath.IsAbs(f) {
-			f = filepath.Join(dir, f)
-		}
-		out = append(out, filepath.Clean(f))
+		out = append(out, l.path(dir, unquote.Replace(f)))
 	}
 	return out
 }

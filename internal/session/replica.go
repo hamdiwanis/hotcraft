@@ -1,6 +1,7 @@
 package session
 
 import (
+	"cmp"
 	"maps"
 	"os"
 	"path/filepath"
@@ -32,17 +33,28 @@ func (t *basis) reflect(tmp string) (*replica, error) {
 	if err != nil {
 		return nil, err
 	}
+	root = resolve(root)                                   // as the compiler may name it
 	root += "/" + strings.Repeat("m", 64-(len(root)+1)%64) // what comes after a string with it stays as aligned as it was
 	m := &replica{root: root, folders: map[string]bool{}, copies: map[string]bool{}, changed: changed}
 	t.replicas = append(t.replicas, m)
-	within := func(dir string) {
+	links := map[string]string{}
+	var within func(dir string)
+	within = func(dir string) {
 		for ; !m.folders[dir]; dir = filepath.Dir(dir) {
 			m.folders[dir] = true
+			if to := resolve(dir); to != dir {
+				links[dir] = to
+				within(to)
+			}
 		}
+	}
+	real := func(f string) string {
+		dir := filepath.Dir(f)
+		return filepath.Join(cmp.Or(links[dir], dir), filepath.Base(f))
 	}
 	for f, v := range t.files {
 		within(filepath.Dir(f))
-		m.copies[f] = v == version{}
+		m.copies[f], m.copies[real(f)] = v == version{}, v == version{}
 	}
 	for _, u := range t.units {
 		for _, d := range u.Folders() {
@@ -53,28 +65,47 @@ func (t *basis) reflect(tmp string) (*replica, error) {
 	for f, text := range t.texts {
 		is := compdb.Redirect(text, m.path)
 		if len(is) != len(text) || slices.Contains(changed, f) {
-			texts[f], m.copies[f] = is, true
+			texts[f], m.copies[f], m.copies[real(f)] = is, true, true
 		}
 	}
-	for _, d := range slices.Sorted(maps.Keys(m.folders)) {
-		if err := os.MkdirAll(root+d, 0o700); err != nil {
+	for d := range m.folders {
+		if links[d] == "" {
+			if err := os.MkdirAll(root+d, 0o700); err != nil {
+				return nil, err
+			}
+		}
+	}
+	for d, to := range links {
+		os.Symlink(root+to, root+real(d))
+	}
+	// This comes before the links to the project, or it could go through one.
+	for f, text := range texts {
+		if err := os.WriteFile(root+real(f), text, 0o600); err != nil {
 			return nil, err
+		}
+		then := time.Unix(0, t.files[f].changed) // for __TIMESTAMP__
+		os.Chtimes(root+real(f), then, then)
+	}
+	for d := range m.folders {
+		if links[d] != "" {
+			continue
 		}
 		list, _ := os.ReadDir(d)
 		for _, e := range list {
-			if p := filepath.Join(d, e.Name()); !m.folders[p] && !m.copies[p] {
+			if p := filepath.Join(d, e.Name()); !m.copies[p] {
 				os.Symlink(p, root+p)
 			}
 		}
 	}
-	for f, text := range texts {
-		if err := os.WriteFile(root+f, text, 0o600); err != nil {
-			return nil, err
-		}
-		then := time.Unix(0, t.files[f].changed) // for __TIMESTAMP__
-		os.Chtimes(root+f, then, then)
-	}
 	return m, nil
+}
+
+// resolve returns the name of a folder without links. It may not exist.
+func resolve(dir string) string {
+	if to, err := filepath.EvalSymlinks(dir); err == nil {
+		return to
+	}
+	return filepath.Join(resolve(filepath.Dir(dir)), filepath.Base(dir))
 }
 
 // path returns where a file is now, for an absolute path.

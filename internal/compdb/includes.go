@@ -16,6 +16,7 @@ type Scan struct {
 
 	files  map[string][]include
 	there  map[string]bool
+	links  links
 	groups map[string]*group
 }
 
@@ -93,7 +94,7 @@ func (s *Scan) group(e *Entry) *group {
 	root, system := e.root(), e.system()
 	key := Quote(slices.Concat([]string{root}, folders[0], []string{""}, folders[1], []string{""}, system)...)
 	if s.groups == nil {
-		s.files, s.there, s.groups = map[string][]include{}, map[string]bool{}, map[string]*group{}
+		s.files, s.there, s.links, s.groups = map[string][]include{}, map[string]bool{}, links{}, map[string]*group{}
 	}
 	if s.groups[key] == nil {
 		s.groups[key] = &group{folders[0], folders[1], func(f string) bool { return watched(f, root, system) }, map[string]headers{}}
@@ -128,7 +129,7 @@ func (s *Scan) find(g *group, i include, dir string) (out headers) {
 		folders = slices.Concat([]string{dir}, g.quote, g.angle)
 	}
 	for _, d := range folders {
-		f := filepath.Join(d, i.path)
+		f := s.links.path(d, i.path)
 		is, watched := s.exists(f), g.watched(f)
 		if is && watched {
 			out.files = append(out.files, f)
