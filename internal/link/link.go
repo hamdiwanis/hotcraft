@@ -896,7 +896,7 @@ func (l *linker) resolve(pl *place, s *obj.Sym, r obj.Reloc, unwind bool) (uint6
 				return v + s.Off, err
 			}
 		}
-		if l.absent[pl.source][t.Name()] {
+		if l.absent[pl.source][t.Name()] && !strings.HasPrefix(t.Name(), "DW.ref.") { // the compiler's own, for exceptions
 			return 0, lostError(t.Name())
 		}
 	}

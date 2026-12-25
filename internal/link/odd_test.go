@@ -284,3 +284,21 @@ func TestOnce(t *testing.T) {
 		}
 	}
 }
+
+// TestPersonality has a program that was compiled without unwind information
+// for a function, as nothing in it can throw. hcc's compile has some.
+func TestPersonality(t *testing.T) {
+	const f, ref = "struct A { A(); ~A(); }; void g(); int f() { A a; g(); return 1; }", "DW.ref.__gxx_personality_v0"
+	for _, cc := range compilers()["linux"] {
+		make := func(src string) *obj.File { return object(t, append(slices.Clone(cc), "-x", "c++"), src) }
+		p := started("linux", map[string]*obj.File{"a.c": make(f), "b.c": make("struct A { A(); ~A(); }; A::A() {} A::~A() {} void g() {} extern \"C\" { void _Unwind_Resume() {} void __stack_chk_fail() {} int __gxx_personality_v0() { return 0; } }")})
+		if p.Globals[ref] == nil {
+			t.Fatalf("%s: no %s", cc, ref)
+		}
+		delete(p.Globals, ref)
+		p.Baseline("a.c", p.Objects["a.c"])
+		if _, err := p.Link([]Change{{Source: "a.c", New: make(strings.Replace(f, "1", "2", 1))}}); err != nil {
+			t.Errorf("%s: %v", cc, err)
+		}
+	}
+}
