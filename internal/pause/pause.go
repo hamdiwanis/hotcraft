@@ -11,6 +11,9 @@ import (
 // Nothing was changed, and another way can be tried.
 var ErrUnavailable = errors.New("ptrace is not available")
 
+// ErrHeld means that a program was killed while a debugger had it stopped.
+var ErrHeld = errors.New("the program was killed, but a debugger still holds what is left of it")
+
 // A Pauser stops the threads of one process.
 type Pauser interface {
 	// Do stops every thread, runs f and lets them go on. It starts over if a

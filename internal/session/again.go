@@ -3,6 +3,7 @@ package session
 import (
 	"bufio"
 	"cmp"
+	"context"
 	"debug/elf"
 	"encoding/binary"
 	"errors"
@@ -63,7 +64,8 @@ var ErrRebuilt = errors.New("the program on disk was built again")
 // own code runs. Until then the old process, if there is one, is left alone.
 // Then stop has to end it. An error before that leaves everything as it was;
 // a link.Restart says that the changes need a build.
-func (s *Session) Again(args []string, stop func() error) (err error) {
+func (s *Session) Again(ctx context.Context, args []string, stop func() error) (err error) {
+	defer s.Until(ctx)()
 	units, done, err := s.changes()
 	if err != nil {
 		return err
@@ -78,6 +80,7 @@ func (s *Session) Again(args []string, stop func() error) (err error) {
 		}
 		parts = append(parts, is)
 	}
+	defer n.Until(ctx)()
 	if err := n.launch(args, true); err != nil {
 		return err
 	}
@@ -88,6 +91,9 @@ func (s *Session) Again(args []string, stop func() error) (err error) {
 	}
 	if err == nil && !s.disk.current() {
 		err = ErrRebuilt
+	}
+	if err == nil {
+		err = n.lastStop()
 	}
 	if err == nil {
 		s.release()
@@ -182,7 +188,8 @@ func (s *Session) take(n *Session) {
 }
 
 // Check reports why the program can't start again without a build.
-func (s *Session) Check() error {
+func (s *Session) Check(ctx context.Context) error {
+	defer s.Until(ctx)()
 	_, done, err := s.changes()
 	if err == nil {
 		done(false) // it still runs as it is
@@ -323,7 +330,9 @@ func (s *Session) sources() ([]*unit, error) {
 			u.pending = true // if there is no restart, the next save takes it
 		}
 	}
-	if _, errs := s.compile(late); errors.Join(errs...) != nil {
+	if _, errs := s.compile(late); s.ctx.Err() != nil {
+		return nil, context.Cause(s.ctx)
+	} else if errors.Join(errs...) != nil {
 		return nil, errors.Join(errs...)
 	}
 	if slices.ContainsFunc(late, func(u *unit) bool { return !u.current() }) {

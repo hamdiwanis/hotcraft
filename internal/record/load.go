@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -22,7 +21,8 @@ type way struct {
 }
 
 // sources are what the program says it was made from, some without their folder.
-func Load(path, exe string, sources []string, jobs int) (entries []compdb.Entry, missing []string, err error) {
+// run runs a command in a folder, jobs of them at once.
+func Load(path, exe string, sources []string, jobs int, run func(dir string, args []string) error) (entries []compdb.Entry, missing []string, err error) {
 	all, err := read(path)
 	if err != nil {
 		return nil, nil, err
@@ -65,7 +65,7 @@ func Load(path, exe string, sources []string, jobs int) (entries []compdb.Entry,
 			sort(s, w)
 		}
 	}
-	same := again(doubtful, jobs)
+	same := again(doubtful, jobs, run)
 	for s, w := range doubtful {
 		if same[s] {
 			good[s] = w
@@ -165,7 +165,7 @@ func (m made) ways(of map[string]bool, exe string) map[string][]*way {
 }
 
 // A command that still makes the same object file as another build holds.
-func again(ways map[string]*way, jobs int) map[string]bool {
+func again(ways map[string]*way, jobs int, run func(dir string, args []string) error) map[string]bool {
 	same := map[string]bool{}
 	dir, err := os.MkdirTemp("", "hotcraft-"+strconv.Itoa(os.Getpid())+"-")
 	if err != nil {
@@ -185,9 +185,7 @@ func again(ways map[string]*way, jobs int) map[string]bool {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			cmd := exec.Command(args[0], args[1:]...)
-			cmd.Dir = w.Dir
-			if cmd.Run() != nil {
+			if run(w.Dir, args) != nil {
 				return
 			}
 			a, errA := os.ReadFile(w.made)

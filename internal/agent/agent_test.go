@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -17,7 +18,7 @@ func TestNoCompiler(t *testing.T) {
 	t.Setenv("PATH", dir)
 	for cc, want := range map[string]string{"": `no C compiler "cc"`, "gcc-99": `no C compiler "gcc-99"`, dir + "/gcc": `no C compiler "` + dir + `/gcc"`} {
 		t.Setenv("CC", cc)
-		_, err := Library()
+		_, err := Library(context.Background())
 		if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "install gcc or clang") {
 			t.Errorf("CC=%s: %v", cc, err)
 		}
@@ -26,7 +27,7 @@ func TestNoCompiler(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "broken"), []byte("#!/bin/sh\necho no headers; exit 1\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Library(); err == nil || !strings.Contains(err.Error(), "no headers") {
+	if _, err := Library(context.Background()); err == nil || !strings.Contains(err.Error(), "no headers") {
 		t.Error(err)
 	}
 }

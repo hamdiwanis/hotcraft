@@ -3,6 +3,7 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -88,7 +89,7 @@ func (r *run) record() (string, error) {
 			return "", err
 		}
 	}
-	rec, err := record.Open(r.dir)
+	rec, err := record.Open(context.Background(), r.dir)
 	if err != nil {
 		return "", err
 	}

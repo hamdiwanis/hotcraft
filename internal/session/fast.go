@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -10,9 +11,9 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
+	"github.com/hamdiwanis/hotcraft/internal/child"
 	"github.com/hamdiwanis/hotcraft/internal/compdb"
 	"github.com/hamdiwanis/hotcraft/internal/layout"
 	"github.com/hamdiwanis/hotcraft/internal/obj"
@@ -338,39 +339,42 @@ func (q *faster) isClang(u *unit) (bool, error) {
 
 func isClang(ctx context.Context, e compdb.Entry) (bool, error) {
 	c := e.Compiler()
-	cmd := exec.CommandContext(ctx, c[0], append(slices.Clone(c[1:]), "--version")...)
-	cmd.Dir = e.Dir
-	b, err := cmd.Output()
-	if err != nil {
+	cmd := child.Alone(exec.Command(c[0], append(slices.Clone(c[1:]), "--version")...))
+	var out strings.Builder
+	cmd.Dir, cmd.Stdout = e.Dir, &out
+	if err := child.Run(ctx, cmd); err != nil {
 		return false, fmt.Errorf("%s --version: %w", strings.Join(c, " "), err)
 	}
-	return strings.Contains(string(b), "clang"), nil
+	return strings.Contains(out.String(), "clang"), nil
 }
 
-// exec runs a compiler. With a ctx other than the background one, it runs at a
-// low priority, not to slow down a save or the program, and ends with ctx.
+// exec runs a compiler until ctx ends. If nobody waits for it, it has a low
+// priority, not to slow down a save or the program.
 func (s *Session) exec(ctx context.Context, dir string, args []string) (string, error) {
 	if s.settings.Compiling != nil {
 		s.settings.Compiling(dir, args)
 	}
-	low := ctx != context.Background()
-	if low {
+	if ctx.Value(inFront{}) == nil {
 		args = append([]string{"nice", "-n", "10"}, args...)
 	}
-	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
+	if limit := s.settings.CompileLimit; limit > 0 {
+		var cancel func()
+		ctx, cancel = context.WithTimeoutCause(ctx, limit, errSlow)
+		defer cancel()
+	}
+	cmd := child.Alone(exec.Command(args[0], args[1:]...))
 	cmd.Dir = dir
 	cmd.Env = append(plain(cmd.Environ()), "TMPDIR="+s.tmp) // it doesn't clean up when it's stopped
-	if low {
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-		cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	}
-	b, err := cmd.CombinedOutput()
-	if err != nil && len(b) == 0 {
+	out, err := child.Output(ctx, cmd)
+	switch {
+	case err == nil:
+		return out, nil
+	case ctx.Err() != nil && errors.Is(err, context.Cause(ctx)):
+		return "", err
+	case out == "":
 		return "", fmt.Errorf("%s: %w", args[0], err)
-	} else if err != nil {
-		return "", &CompileError{strings.TrimSpace(string(b)), dir}
 	}
-	return string(b), nil
+	return "", &CompileError{Output: strings.TrimSpace(out), Dir: dir}
 }
 
 // first returns the first line of an error.

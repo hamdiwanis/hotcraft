@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -63,7 +64,7 @@ func TestSoakSaves(t *testing.T) {
 		t.Helper()
 		text = strings.NewReplacer(pairs...).Replace(text)
 		os.WriteFile(src, []byte(text), 0o644)
-		r, err := s.Patch(map[string]bool{src: true}, nil)
+		r, err := s.Patch(t.Context(), map[string]bool{src: true}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -201,7 +202,7 @@ func TestSoakFull(t *testing.T) {
 func open(t *testing.T, a *app, args ...string) (*session.Session, chan string) {
 	t.Helper()
 	exe := filepath.Join(a.dir, "app")
-	s, err := session.Prepare(a.dir, exe, session.Settings{})
+	s, err := session.Prepare(context.Background(), a.dir, exe, session.Settings{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,7 +213,7 @@ func open(t *testing.T, a *app, args ...string) (*session.Session, chan string) 
 	}
 	stdout := os.Stdout
 	os.Stdout = w
-	err = s.Start(append([]string{exe}, args...))
+	err = s.Start(context.Background(), append([]string{exe}, args...))
 	os.Stdout = stdout
 	w.Close()
 	if err != nil {
@@ -246,7 +247,7 @@ func flips(t *testing.T, program string, args []string, file, old, v1, v2 string
 	how := ""
 	for i, v := range []string{v1, v2} {
 		os.WriteFile(src, []byte(strings.Replace(string(text), old, v, 1)), 0o644)
-		r, err := s.Patch(map[string]bool{src: true}, nil)
+		r, err := s.Patch(context.Background(), map[string]bool{src: true}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

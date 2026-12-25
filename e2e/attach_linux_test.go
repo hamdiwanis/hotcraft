@@ -801,3 +801,47 @@ func TestAttachEarly(t *testing.T) {
 	st := a.next()
 	a.want(st, "label", "v2", "pid", first["pid"], "calls", st["tick"])
 }
+
+func TestStopAttachDebugged(t *testing.T) {
+	eachDebugger(t, func(t *testing.T, name string) {
+		a, cmd := alone(t, "app")
+		a.attach(cmd)
+		a.waitLog("watching")
+		d := a.debug(name)
+		if said := a.edit("main.cpp", `"v1"`, `"v2"`); !strings.Contains(said, "a debugger has stopped the program") {
+			t.Fatalf("hotcraft said: %s", said)
+		}
+		at := time.Now()
+		a.detach()
+		if took := time.Since(at); took > 10*time.Second {
+			t.Errorf("it took %v to end", took)
+		}
+		d.detach()
+		was := a.next().num("tick")
+		if st := a.next(); st.num("tick") <= was {
+			t.Errorf("the program doesn't go on: %v", st)
+		}
+	})
+}
+
+func TestStopAttach(t *testing.T) {
+	t.Parallel()
+	a := buildSlow(t)
+	cmd := a.alone()
+	a.hang("main.cpp")
+	a.attach(cmd)
+	a.waitLog("watching")
+	a.stops(syscall.SIGINT, 0)
+	a.waitLog("goes on with the code it has now")
+	a.done = make(chan error, 1)
+	was := a.next().num("tick")
+	a.attach(cmd)
+	a.waitLog("watching")
+	a.patched(a.edit("main.cpp", `"v1"`, `"v2"`), "label()")
+	st := a.next()
+	a.want(st, "label", "v2")
+	if st.num("tick") <= was {
+		t.Errorf("state was lost: %v", st)
+	}
+	a.detach()
+}

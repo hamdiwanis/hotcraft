@@ -6,11 +6,15 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/compdb"
 	"github.com/hamdiwanis/hotcraft/internal/config"
 	"github.com/hamdiwanis/hotcraft/internal/session"
 )
+
+// compileLimit is long enough for the slowest file that compiles at all.
+const compileLimit = 10 * time.Minute
 
 // A program or a command runs in the folder where it was written down.
 func (r *runner) configure(fs *flag.FlagSet, log *string) error {
@@ -80,7 +84,10 @@ func (r *runner) configure(fs *flag.FlagSet, log *string) error {
 
 func (r *runner) choices() session.Settings {
 	set := &r.settings
-	out := session.Settings{Ignored: set.Ignored, Add: set.AddOptions, Drop: set.DropOptions, Jobs: set.Jobs}
+	out := session.Settings{Ignored: set.Ignored, Add: set.AddOptions, Drop: set.DropOptions, Jobs: set.Jobs, CompileLimit: compileLimit}
+	if set.CompileLimit != nil {
+		out.CompileLimit = time.Duration(*set.CompileLimit) * time.Second
+	}
 	if r.verbose {
 		out.Compiling = func(dir string, args []string) {
 			say("$", "cd %s && %s", compdb.Quote(dir), compdb.Quote(args...))

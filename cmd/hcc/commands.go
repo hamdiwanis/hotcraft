@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -26,11 +27,18 @@ func (r *runner) hasDatabase() bool {
 	return err == nil
 }
 
-func (r *runner) record() (err error) {
+func (r *runner) record() error {
 	if r.db != "" || r.hasDatabase() {
 		return nil
 	}
-	r.rec, err = record.Open(cmp.Or(r.base, "."))
+	var rec *record.Recorder
+	err := r.during(nil, func(ctx context.Context) (err error) {
+		rec, err = record.Open(ctx, cmp.Or(r.base, "."))
+		return err
+	})
+	if err == nil {
+		r.rec = rec
+	}
 	return err
 }
 

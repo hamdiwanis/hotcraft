@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -154,7 +155,7 @@ func TestRan(t *testing.T) {
 	// A patched function, further down in its file.
 	p := filepath.Join(a.dir, "rules.cpp")
 	replace(t, p, "Game game;", "Game game;\n\nstatic int extra() { return 5; }", "g.points += bonus(height);", "g.points += bonus(height) + extra();")
-	if _, err := w.Patch(map[string]bool{p: true}, nil); err != nil {
+	if _, err := w.Patch(context.Background(), map[string]bool{p: true}, nil); err != nil {
 		t.Fatal(err)
 	}
 	extra := fmt.Sprintf("extra() rules.cpp:%d 1", a.where("rules.cpp", "static int extra()"))
@@ -172,7 +173,7 @@ func TestRan(t *testing.T) {
 	}
 	w.press()
 	replace(t, p, "return 5; }", "return 90; }")
-	if _, err := w.Patch(map[string]bool{p: true}, nil); err != nil {
+	if _, err := w.Patch(context.Background(), map[string]bool{p: true}, nil); err != nil {
 		t.Fatal(err)
 	}
 	a.want(w.press(), "points", "175", "lives", "3")
@@ -198,7 +199,7 @@ func TestRanLambdas(t *testing.T) {
 	if _, err := w.Watch(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w.Patch(map[string]bool{p: true}, nil); err != nil {
+	if _, err := w.Patch(context.Background(), map[string]bool{p: true}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if r, _ := w.stop(); !r.Cut {
@@ -334,7 +335,7 @@ func TestRanDeoptimized(t *testing.T) {
 	if _, err := w.Watch(); err != nil {
 		t.Fatal(err)
 	}
-	res, err := w.Deoptimize("rules.cpp")
+	res, err := w.Deoptimize(context.Background(), "rules.cpp")
 	if err != nil && a.blind(err.Error()) {
 		t.Skip(err)
 	} else if err != nil {
@@ -355,7 +356,7 @@ func TestRanDeoptimized(t *testing.T) {
 			t.Errorf("%s isn't in %q", f, got)
 		}
 	}
-	if _, err := w.Optimize("rules.cpp"); err != nil {
+	if _, err := w.Optimize(context.Background(), "rules.cpp"); err != nil {
 		t.Fatal(err)
 	}
 	_, got = w.ran()

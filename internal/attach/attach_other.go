@@ -3,6 +3,7 @@
 package attach
 
 import (
+	"context"
 	"errors"
 
 	"github.com/hamdiwanis/hotcraft/internal/agent"
@@ -15,6 +16,8 @@ func Open(pid int) (*Target, error) {
 	return nil, errors.New("hcc attach doesn't work on this kind of machine yet; start the program with hcc run")
 }
 
-func (t *Target) Load(lib string) (*agent.Conn, error) { return nil, errors.ErrUnsupported }
-func (t *Target) Wait()                                {}
-func (t *Target) Close()                               {}
+func (t *Target) Load(context.Context, string) (*agent.Conn, error) {
+	return nil, errors.ErrUnsupported
+}
+func (t *Target) Wait()  {}
+func (t *Target) Close() {}

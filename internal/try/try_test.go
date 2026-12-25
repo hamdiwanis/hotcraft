@@ -3,6 +3,7 @@ package try
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"net/http"
@@ -119,7 +120,7 @@ func TestGet(t *testing.T) {
 	outer := t.TempDir()
 	sh(t, outer, "git init -q")
 	dir := filepath.Join(outer, "it's here")
-	r, err := p.Get(dir, quiet)
+	r, err := p.Get(context.Background(), dir, quiet)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +158,7 @@ func TestGet(t *testing.T) {
 		t.Errorf("suggests what was done: %q", got)
 	}
 	p.source, p.data.url = "file:///nowhere", "https://127.0.0.1:1/"
-	if r, err = p.Get(dir, func(f string, _ ...any) { t.Errorf("the second time it says %q", f) }); err != nil {
+	if r, err = p.Get(context.Background(), dir, func(f string, _ ...any) { t.Errorf("the second time it says %q", f) }); err != nil {
 		t.Fatal(err)
 	}
 	sh(t, outer, r.Build)
@@ -171,17 +172,17 @@ func TestGetAgain(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "demo")
 	good := p.source
 	p.source = "file:///nowhere"
-	if _, err := p.Get(dir, quiet); err == nil || !strings.Contains(err.Error(), "git") {
+	if _, err := p.Get(context.Background(), dir, quiet); err == nil || !strings.Contains(err.Error(), "git") {
 		t.Fatalf("no source, but %v", err)
 	}
 	commit := p.commit
 	p.source, p.commit = good, strings.Repeat("0", 39)+"1"
-	if _, err := p.Get(dir, quiet); err == nil {
+	if _, err := p.Get(context.Background(), dir, quiet); err == nil {
 		t.Fatal("a commit that isn't there was fetched")
 	}
 	p.commit = commit
 	write(t, filepath.Join(dir, "a/main.c"), "half of the file")
-	if _, err := p.Get(dir, quiet); err != nil {
+	if _, err := p.Get(context.Background(), dir, quiet); err != nil {
 		t.Fatal(err)
 	}
 	if changes := sh(t, dir, "git status --porcelain"); changes != "" {
@@ -193,11 +194,11 @@ func TestOthersFolder(t *testing.T) {
 	p := program(t)
 	dir := t.TempDir()
 	write(t, filepath.Join(dir, "a/main.c"), "mine")
-	if _, err := p.Get(dir, quiet); err == nil || !strings.Contains(err.Error(), "other files") {
+	if _, err := p.Get(context.Background(), dir, quiet); err == nil || !strings.Contains(err.Error(), "other files") {
 		t.Errorf("%v", err)
 	}
 	write(t, filepath.Join(dir, ".git", mark), "quake")
-	if _, err := p.Get(dir, quiet); err == nil || !strings.Contains(err.Error(), "other files") {
+	if _, err := p.Get(context.Background(), dir, quiet); err == nil || !strings.Contains(err.Error(), "other files") {
 		t.Errorf("another program's folder: %v", err)
 	}
 	if got := read(t, filepath.Join(dir, "a/main.c")); got != "mine" {
@@ -214,7 +215,7 @@ func TestDownload(t *testing.T) {
 	} {
 		a, dir := serve(t, good, "x/level"), t.TempDir()
 		change(&a)
-		if err := a.get(dir, quiet); err == nil {
+		if err := a.get(context.Background(), dir, quiet); err == nil {
 			t.Errorf("%s: no error", name)
 		}
 		if left, _ := os.ReadDir(dir); len(left) > 0 {
@@ -225,7 +226,7 @@ func TestDownload(t *testing.T) {
 	gone := httptest.NewTLSServer(http.NotFoundHandler())
 	defer gone.Close()
 	client, a.url = gone.Client(), gone.URL
-	if err := a.get(dir, quiet); err == nil || !strings.Contains(err.Error(), "404") {
+	if err := a.get(context.Background(), dir, quiet); err == nil || !strings.Contains(err.Error(), "404") {
 		t.Errorf("a missing file: %v", err)
 	}
 	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write(good) }))
@@ -233,7 +234,7 @@ func TestDownload(t *testing.T) {
 	moved := httptest.NewTLSServer(http.RedirectHandler(plain.URL, http.StatusFound))
 	defer moved.Close()
 	client, a.url = moved.Client(), moved.URL
-	if err := a.get(dir, quiet); err == nil || !strings.Contains(err.Error(), "without https") {
+	if err := a.get(context.Background(), dir, quiet); err == nil || !strings.Contains(err.Error(), "without https") {
 		t.Errorf("a redirect to http: %v", err)
 	}
 }
@@ -250,7 +251,7 @@ func TestMissing(t *testing.T) {
 		{"libc", "stdio.h", [4]string{"a", "b", "c", "d"}},
 		{"Nonesuch", "nonesuch/a.h", [4]string{"libnone-dev", "none-devel", "none", "none"}},
 	}}
-	if err := p.check(); err == nil || !strings.Contains(err.Error(), "C compiler") {
+	if err := p.check(context.Background()); err == nil || !strings.Contains(err.Error(), "C compiler") {
 		t.Errorf("%v", err)
 	}
 	t.Setenv("CC", cc)
@@ -265,7 +266,7 @@ func TestMissing(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if err := p.check(); err == nil || err.Error() != "demo needs git, cmake, make, Nonesuch; "+m.want {
+		if err := p.check(context.Background()); err == nil || err.Error() != "demo needs git, cmake, make, Nonesuch; "+m.want {
 			t.Errorf("%s: %v", m.command, err)
 		}
 	}

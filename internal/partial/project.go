@@ -2,6 +2,7 @@ package partial
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -13,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/hamdiwanis/hotcraft/internal/child"
 )
 
 // A project leaves all compiles to its own build tool, so files come out as in a full build.
@@ -22,13 +25,13 @@ type project interface {
 	build(paths []string) error
 }
 
-func open(dir string, say func(string)) (project, error) {
+func open(ctx context.Context, dir string, say func(string)) (project, error) {
 	for d := dir; ; d = filepath.Dir(d) {
 		if exists(filepath.Join(d, "build.ninja")) {
-			return &ninja{dir: d, tool: tool(d, "ninja"), say: say}, nil
+			return &ninja{ctx: ctx, dir: d, tool: tool(d, "ninja"), say: say}, nil
 		}
 		if exists(filepath.Join(d, "CMakeFiles", "Makefile2")) {
-			return &makefiles{dir: d, tool: tool(d, "make"), say: say}, nil
+			return &makefiles{ctx: ctx, dir: d, tool: tool(d, "make"), say: say}, nil
 		}
 		if d == filepath.Dir(d) {
 			return nil, fmt.Errorf("%s isn't built by Ninja or by Makefiles from CMake; start the test with hcc run -build CMD", dir)
@@ -52,19 +55,21 @@ func tool(dir, name string) string {
 }
 
 type ninja struct {
+	ctx       context.Context
 	dir, tool string
 	say       func(string)
 }
 
 func (n *ninja) run(args ...string) (string, error) {
 	cmd := exec.Command(n.tool, append([]string{"-C", n.dir}, args...)...)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	b, err := cmd.Output()
-	if err != nil {
-		return "", fmt.Errorf("%s: %w\n%s", strings.Join(cmd.Args, " "), err, bytes.TrimSpace(append(b, stderr.Bytes()...)))
+	var out, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &stderr
+	if err := child.Run(n.ctx, cmd); n.ctx.Err() != nil {
+		return "", context.Cause(n.ctx)
+	} else if err != nil {
+		return "", fmt.Errorf("%s: %w\n%s", strings.Join(cmd.Args, " "), err, bytes.TrimSpace(append(out.Bytes(), stderr.Bytes()...)))
 	}
-	return string(b), nil
+	return out.String(), nil
 }
 
 func (n *ninja) rel(paths []string) []string {
@@ -127,7 +132,7 @@ func (n *ninja) build(paths []string) error {
 			}
 		}
 	}
-	for told := false; busy(n.dir); time.Sleep(200 * time.Millisecond) {
+	for told := false; busy(n.dir) && n.ctx.Err() == nil; pause(n.ctx) {
 		// Its own check: a file that is being written doesn't count.
 		if out, err := n.run(append([]string{"-n"}, paths...)...); err == nil && strings.Contains(out, "no work to do") {
 			return nil
@@ -137,13 +142,21 @@ func (n *ninja) build(paths []string) error {
 			n.say("a build is running in " + n.dir + "; waiting for the files that the test needs")
 		}
 	}
-	return show(exec.Command(n.tool, append([]string{"-C", n.dir}, paths...)...))
+	return show(n.ctx, exec.Command(n.tool, append([]string{"-C", n.dir}, paths...)...))
 }
 
-func show(cmd *exec.Cmd) error {
+// pause waits before busy is asked again.
+func pause(ctx context.Context) {
+	select {
+	case <-ctx.Done():
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+func show(ctx context.Context, cmd *exec.Cmd) error {
 	out := &quiet{}
 	cmd.Stdout, cmd.Stderr = out, out
-	if err := cmd.Run(); err != nil {
+	if err := child.Run(ctx, cmd); err != nil {
 		return fmt.Errorf("%s: %w", filepath.Base(cmd.Path), err)
 	}
 	return nil

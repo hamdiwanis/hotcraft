@@ -2,6 +2,7 @@ package attach
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -140,8 +141,9 @@ func (p *process) calls(r *syscall.PtraceRegs) (out []call, err error) {
 // Load loads the agent into the program and returns the connection to it. One
 // of the program's threads starts another one, which does the rest: loading a
 // library takes locks, and the borrowed thread may have to let go of something
-// first that the holder of such a lock waits for.
-func (t *Target) Load(lib string) (*agent.Conn, error) {
+// first that the holder of such a lock waits for. If ctx ends, so does the
+// search for a thread. A thread that was found is given back first.
+func (t *Target) Load(ctx context.Context, lib string) (*agent.Conn, error) {
 	code, err := os.ReadFile(lib)
 	if err != nil {
 		return nil, err
@@ -153,6 +155,9 @@ func (t *Target) Load(lib string) (*agent.Conn, error) {
 	var conn net.Conn
 	why, begun := "", time.Now()
 	pick := func(threads []pause.Stopped) (int, uint64, error) {
+		if err := context.Cause(ctx); err != nil {
+			return 0, 0, err
+		}
 		if t.edited() {
 			return 0, 0, edited(p.note())
 		}
@@ -192,7 +197,7 @@ func (t *Target) Load(lib string) (*agent.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return greet(conn)
+	return greet(ctx, conn)
 }
 
 // start starts a thread in the program that loads the library.

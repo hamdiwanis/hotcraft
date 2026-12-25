@@ -3,6 +3,7 @@ package partial
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hamdiwanis/hotcraft/internal/child"
 	"github.com/hamdiwanis/hotcraft/internal/compdb"
 )
 
@@ -48,6 +50,7 @@ func (o *Options) Dir() (dir, exe string, err error) {
 
 type test struct {
 	Options
+	ctx     context.Context
 	project project
 	made    map[string]*step
 	link    *step
@@ -58,7 +61,8 @@ type test struct {
 	libs    []string // shared libraries of the project
 }
 
-func Build(o Options) error {
+// Build stops when ctx ends, with all that it has started.
+func Build(ctx context.Context, o Options) error {
 	dir, exe, err := o.Dir()
 	if err != nil {
 		return err
@@ -67,7 +71,7 @@ func Build(o Options) error {
 		return err
 	}
 	clean(filepath.Dir(dir))
-	t := &test{Options: o, byPath: map[string]*object{}}
+	t := &test{Options: o, ctx: ctx, byPath: map[string]*object{}}
 	entries, err := t.load()
 	if err != nil {
 		return err
@@ -124,7 +128,7 @@ func (t *test) load() ([]compdb.Entry, error) {
 	if len(entries) == 0 {
 		return nil, errors.New("compile_commands.json lists no C or C++ files")
 	}
-	if t.project, err = open(entries[0].Dir, t.Say); err != nil {
+	if t.project, err = open(t.ctx, entries[0].Dir, t.Say); err != nil {
 		return nil, err
 	}
 	if err := t.project.refresh(); err != nil {
@@ -323,19 +327,19 @@ func (t *test) run(p *plan, dir, exe string) (string, error) {
 		os.Remove(l.out)
 		cmd := exec.Command(l.args[0], l.args[1:]...)
 		cmd.Dir = l.dir
-		if b, err := cmd.CombinedOutput(); err != nil {
+		if b, err := child.Output(t.ctx, cmd); err != nil {
 			return "", fmt.Errorf("%s: %w\n%s", l.args[0], err, b)
 		}
 	}
 	tmp := fmt.Sprintf("%s.%d", exe, os.Getpid())
 	cmd := exec.Command(args[0], append(args[1:], "-o", tmp)...)
 	cmd.Dir = t.link.dir
-	if b, err := cmd.CombinedOutput(); err != nil {
+	if b, err := child.Output(t.ctx, cmd); err != nil {
 		os.Remove(tmp)
 		if len(b) == 0 {
 			return "", err
 		}
-		return string(b), nil
+		return b, nil
 	}
 	return "", errors.Join(os.Rename(tmp, exe), os.WriteFile(filepath.Join(dir, "stamp"), []byte(stamp.String()), 0o600))
 }

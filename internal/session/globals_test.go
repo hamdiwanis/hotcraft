@@ -61,6 +61,7 @@ int use() { return a.v + b.size() + c[1].v + l + make()(); }
 		dir := t.TempDir()
 		u := &unit{Entry: compdb.Entry{Dir: dir, Source: filepath.Join(dir, "m.cpp"), Args: []string{cxx, "-std=c++17", "-c", "m.cpp"}}}
 		s := &Session{tmp: dir, exe: newModule("", &image.Image{})}
+		s.Until(t.Context())
 		prog := s.exe.prog
 		compile := func(src string) compiled {
 			t.Helper()

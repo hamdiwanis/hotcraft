@@ -1,0 +1,259 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/hamdiwanis/hotcraft/internal/session"
+)
+
+func quietRunner(t *testing.T, started bool) *runner {
+	t.Helper()
+	r := &runner{started: started, intr: make(chan os.Signal, 1), term: make(chan os.Signal, 1), quit: make(chan os.Signal, 1)}
+	if started {
+		r.program(t, "exec sleep 1000")
+	}
+	return r
+}
+
+func (r *runner) program(t *testing.T, script string) {
+	t.Helper()
+	cmd := exec.Command("sh", "-c", script)
+	out, err := cmd.StdoutPipe()
+	if err == nil {
+		err = cmd.Start()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(script, "echo") {
+		out.Read(make([]byte, 1))
+	}
+	t.Cleanup(func() {
+		cmd.Process.Kill()
+		cmd.Wait()
+	})
+	r.s = &session.Session{Cmd: cmd, Done: make(chan error, 1)}
+}
+
+func untilStopped(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	case <-time.After(20 * time.Second):
+		return errors.New("nobody stopped the work")
+	}
+}
+
+func TestDuring(t *testing.T) {
+	for name, c := range map[string]struct {
+		started bool
+		pid     int
+		do      func(r *runner)
+		want    error
+	}{
+		"SIGTERM at the start":     {false, 0, func(r *runner) { r.term <- syscall.SIGTERM }, ended{143}},
+		"SIGHUP at the start":      {false, 0, func(r *runner) { r.term <- syscall.SIGHUP }, ended{129}},
+		"Ctrl-C at the start":      {false, 0, func(r *runner) { r.intr <- syscall.SIGINT }, ended{130}},
+		"Ctrl-\\ at the start":     {false, 0, func(r *runner) { r.quit <- syscall.SIGQUIT }, ended{131}},
+		"Ctrl-C while attaching":   {false, 1, func(r *runner) { r.intr <- syscall.SIGINT }, ended{130}},
+		"SIGTERM for the program":  {true, 0, func(r *runner) { r.term <- syscall.SIGTERM }, errStopped},
+		"Ctrl-\\ for the program":  {true, 0, func(r *runner) { r.quit <- syscall.SIGQUIT }, errStopped},
+		"Ctrl-C to leave":          {true, 1, func(r *runner) { r.intr <- syscall.SIGINT }, errStopped},
+		"the program's end":        {true, 0, func(r *runner) { r.s.Done <- nil }, errStopped},
+		"Ctrl-C and the end of it": {true, 0, func(r *runner) { r.intr <- syscall.SIGINT; r.s.Done <- nil }, errStopped},
+	} {
+		for _, when := range []string{"before", "meanwhile"} {
+			t.Run(name+", "+when, func(t *testing.T) {
+				r := quietRunner(t, c.started)
+				r.pid = c.pid
+				if when == "before" {
+					c.do(r)
+				}
+				err := r.during(nil, func(ctx context.Context) error {
+					if when == "meanwhile" {
+						c.do(r)
+					}
+					return untilStopped(ctx)
+				})
+				if err != c.want {
+					t.Errorf("got %v, want %v", err, c.want)
+				}
+				if c.started && !r.ordered && len(r.term)+len(r.quit)+len(r.s.Done)+len(r.intr) == 0 {
+					t.Error("nothing is left for the main loop")
+				}
+			})
+		}
+	}
+}
+
+func TestDuringGoesOn(t *testing.T) {
+	r := quietRunner(t, true)
+	r.intr <- os.Interrupt
+	err := r.during(nil, func(ctx context.Context) error {
+		r.intr <- os.Interrupt
+		time.Sleep(100 * time.Millisecond)
+		return ctx.Err()
+	})
+	if err != nil {
+		t.Errorf("Ctrl-C for a program that goes on: %v", err)
+	}
+
+	// Too late to stop it: the result counts.
+	bad := errors.New("a hook crashed")
+	for _, want := range []error{nil, bad} {
+		err := r.during(nil, func(ctx context.Context) error {
+			r.term <- syscall.SIGTERM
+			<-ctx.Done()
+			return want
+		})
+		if err != want || !r.ordered {
+			t.Errorf("got %v, want %v", err, want)
+		}
+		r.ordered = false
+	}
+}
+
+func TestDuringNeverHangs(t *testing.T) {
+	r := quietRunner(t, false)
+	hang := make(chan struct{})
+	defer close(hang)
+	err := r.during(nil, func(context.Context) error {
+		r.term <- syscall.SIGTERM
+		<-hang
+		return nil
+	})
+	if err != (ended{143}) {
+		t.Error(err)
+	}
+}
+
+// A debugger can keep the program from answering, and the work from ending.
+func TestStopStuck(t *testing.T) {
+	for name, wait := range map[string]func(r *runner, f func()){
+		"during": func(r *runner, f func()) {
+			r.during(nil, func(context.Context) error { f(); return nil })
+		},
+		"wait": (*runner).wait,
+	} {
+		for _, twice := range []bool{false, true} {
+			t.Run(fmt.Sprint(name, ", twice ", twice), func(t *testing.T) {
+				t.Parallel()
+				r := quietRunner(t, true)
+				r.program(t, "trap '' TERM; echo; while :; do sleep 0.1; done")
+				start := time.Now()
+				r.term <- syscall.SIGTERM
+				if twice {
+					go func() {
+						time.Sleep(200 * time.Millisecond)
+						r.term <- syscall.SIGTERM
+					}()
+				}
+				if name == "during" {
+					<-r.term // or it wouldn't start
+					go func() { r.term <- syscall.SIGTERM }()
+				}
+				wait(r, func() { r.s.Cmd.Wait() })
+				if d := time.Since(start); !r.ordered || (d < patience) != twice {
+					t.Errorf("ordered %v, and it took %v", r.ordered, d)
+				}
+			})
+		}
+	}
+}
+
+func TestOnMain(t *testing.T) {
+	r := quietRunner(t, true)
+	err := r.during(nil, func(ctx context.Context) error {
+		r.onMain(func() { r.started = false })
+		r.intr <- os.Interrupt
+		return untilStopped(ctx)
+	})
+	if err != (ended{130}) {
+		t.Error(err)
+	}
+}
+
+func TestDuringSave(t *testing.T) {
+	r := quietRunner(t, true)
+	file := filepath.Join(t.TempDir(), "a.c")
+	write := func(text string) {
+		t.Helper()
+		if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("one")
+	now := stamps([]string{file})
+	if err := r.during(now, func(ctx context.Context) error {
+		time.Sleep(100 * time.Millisecond)
+		return ctx.Err()
+	}); err != nil {
+		t.Errorf("without a save: %v", err)
+	}
+	var saved time.Time
+	err := r.during(now, func(ctx context.Context) error {
+		time.Sleep(50 * time.Millisecond)
+		saved = time.Now()
+		write("the second one")
+		return untilStopped(ctx)
+	})
+	if err != session.ErrStale {
+		t.Errorf("got %v, want %v", err, session.ErrStale)
+	}
+	if r.noticed.Before(saved) {
+		t.Errorf("the save is counted from %v before it", saved.Sub(r.noticed))
+	}
+}
+
+func TestLastSave(t *testing.T) {
+	dir, began := t.TempDir(), time.Now().Add(-time.Hour)
+	files := []string{filepath.Join(dir, "gone")}
+	for name, at := range map[string]time.Duration{"old": -2 * time.Hour, "one": -time.Minute, "two": -time.Second, "ahead": time.Hour} {
+		f := filepath.Join(dir, name)
+		if err := errors.Join(os.WriteFile(f, nil, 0o600), os.Chtimes(f, time.Time{}, time.Now().Add(at))); err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, f)
+	}
+	if d := time.Since(lastSave(files, began)); d < time.Second || d > 30*time.Second {
+		t.Errorf("%v ago, want a second", d)
+	}
+	if got := lastSave(nil, began); got != began {
+		t.Errorf("got %v, want %v", got, began)
+	}
+}
+
+func TestStopBuild(t *testing.T) {
+	for _, live := range []bool{true, false} {
+		dir := t.TempDir()
+		r := quietRunner(t, false)
+		r.command = "cd '" + dir + "'; echo $$ > pid; sleep 1000 & wait"
+		go func() {
+			for !exists(filepath.Join(dir, "pid")) {
+				time.Sleep(5 * time.Millisecond)
+			}
+			r.term <- syscall.SIGTERM
+		}()
+		if _, err := r.build(live); err != (ended{143}) {
+			t.Errorf("live %v: %v", live, err)
+		}
+		b, _ := os.ReadFile(filepath.Join(dir, "pid"))
+		if out, _ := os.ReadFile("/proc/" + strings.TrimSpace(string(b)) + "/cmdline"); len(out) > 0 {
+			t.Errorf("live %v: it still runs: %q", live, out)
+		}
+	}
+}
+
+func exists(path string) bool {
+	fi, err := os.Stat(path)
+	return err == nil && fi.Size() > 0
+}

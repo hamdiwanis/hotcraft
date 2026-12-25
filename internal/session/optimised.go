@@ -1,7 +1,6 @@
 package session
 
 import (
-	"context"
 	"debug/elf"
 	"errors"
 	"fmt"
@@ -50,7 +49,7 @@ func (s *Session) differs(p *part, c compiled) string {
 	}
 	n := differs(c.file)
 	if n != "" && c.fast && c.file == u.last.file && u.current() {
-		if c, err := s.compileWith(context.Background(), u, nil, "", ""); err == nil {
+		if c, err := s.compileWith(s.ctx, u, nil, "", ""); err == nil {
 			c.made, c.object = u.made, nil
 			u.last, u.past[len(u.past)-1] = c, c
 			m.prog.Baseline(u.Source, c.file)

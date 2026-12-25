@@ -3,6 +3,7 @@ package record
 
 import (
 	"cmp"
+	"context"
 	"crypto/sha256"
 	_ "embed"
 	"encoding/hex"
@@ -41,7 +42,7 @@ const (
 
 func Is(path string) bool { return filepath.Base(path) == fileName }
 
-func Open(folder string) (*Recorder, error) {
+func Open(ctx context.Context, folder string) (*Recorder, error) {
 	cache, err := os.UserCacheDir()
 	if err != nil {
 		return nil, err
@@ -57,7 +58,7 @@ func Open(folder string) (*Recorder, error) {
 	r := &Recorder{Path: filepath.Join(dir, fileName)}
 	// macOS lets no library into its make and cc.
 	if runtime.GOOS == "linux" && os.Getenv("HOTCRAFT_RECORD_WITH") != "links" {
-		if r.lib, err = agent.Compile("recorder", library); err != nil {
+		if r.lib, err = agent.Compile(ctx, "recorder", library); err != nil {
 			return nil, err
 		}
 	}

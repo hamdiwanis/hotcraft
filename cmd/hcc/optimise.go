@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -63,7 +64,13 @@ func (r *runner) optimise(q control.Request) (any, error) {
 	var res *session.Result
 	err := session.ErrStale
 	for i := 0; errors.Is(err, session.ErrStale) && i < 4; i++ {
-		r.wait(func() { res, err = do(args.File) })
+		err = r.during(stamps(r.s.Files()), func(ctx context.Context) (err error) {
+			res, err = do(ctx, args.File)
+			return err
+		})
+	}
+	if errors.Is(err, errStopped) {
+		return nil, errors.New("the program ends or restarts first")
 	}
 	name := filepath.Base(args.File)
 	var re *link.Restart

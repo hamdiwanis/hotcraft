@@ -44,6 +44,12 @@ func PIDFD(pid int) (int, error) {
 	return kq, nil
 }
 
+// Over waits until a process ends, and closes its PIDFD.
+func Over(pid, kq int) error {
+	WaitFD(kq)
+	return syscall.Close(kq)
+}
+
 // WaitFD waits until the process of a PIDFD ends.
 func WaitFD(kq int) {
 	var ev [1]syscall.Kevent_t

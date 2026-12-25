@@ -1276,6 +1276,10 @@ where threads have them. On Linux, libstdc++ has one for `std::call_once`, which
   restart. What a closed library didn't use goes to other libraries nearby.
   `hcc status` shows the use of each. More than the first memory has not been
   tried on a Mac.
+- **Ending hcc can take more than a second** while it changes the program, since
+  that is never left half done: a [hook](hooks.md) has 5 seconds. A program that
+  ignores the signal is killed after 3 seconds, or when you ask again. On a Mac,
+  `hcc attach` lets lldb finish first, which has a minute.
 - Intel Macs aren't supported yet. Linux arm64 has only run in emulation.
 - **Linux arm64:** a call such as `epoll_wait` may rarely return `EINTR` after
   a patch, probably if it had only just begun. In theory it could also be

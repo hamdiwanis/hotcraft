@@ -33,7 +33,7 @@ func TestFind(t *testing.T) {
   "program": "build/game", "args": ["-level", "2"],
   "build": "make", "compile_commands": "build", "log": "/tmp/x.log",
   "ignore": ["build"], "add_options": ["-Wno-error"], "drop_options": ["-Werror"],
-  "generate": "make protos", "generate_from": ["protos"], "jobs": 3,
+  "generate": "make protos", "generate_from": ["protos"], "jobs": 3, "compile_limit": 0,
   "on_patch": "make check", "notify": true, "manual": true
 }`)
 	s, err := Find(deep)
@@ -41,7 +41,7 @@ func TestFind(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := &Settings{Path: filepath.Join(dir, "a", Name), Program: "build/game", Args: []string{"-level", "2"}, Build: "make", CompileCommands: "build", Log: "/tmp/x.log",
-		Ignore: []string{"build"}, AddOptions: []string{"-Wno-error"}, DropOptions: []string{"-Werror"}, Generate: "make protos", GenerateFrom: []string{"protos"}, Jobs: 3, OnPatch: "make check", Notify: true, Manual: true}
+		Ignore: []string{"build"}, AddOptions: []string{"-Wno-error"}, DropOptions: []string{"-Werror"}, Generate: "make protos", GenerateFrom: []string{"protos"}, Jobs: 3, CompileLimit: new(int), OnPatch: "make check", Notify: true, Manual: true}
 	if !reflect.DeepEqual(s, want) {
 		t.Errorf("%+v, want %+v", s, want)
 	}
@@ -55,23 +55,25 @@ func TestFind(t *testing.T) {
 
 func TestMistakes(t *testing.T) {
 	for text, want := range map[string]string{
-		"{\n  \"build\": \"make\",\n  \"biuld\": \"make\"\n}": `:3: there is no setting "biuld", only program, args, exe, build, compile_commands, log, ignore, add_options, drop_options, generate, generate_from, jobs, on_patch, notify, manual`,
-		"{\n  \"Build\": \"make\"}":                           `:2: there is no setting "Build"`,
-		"{\n\"build\": \"a\",\n\"build\": \"b\"}":             `:3: "build" is there twice`,
-		"{\n\"program\": [\"a\"]}":                            `:2: "program" has to be a text`,
-		"{\"args\":\n \"a\"}":                                 `:1: "args" has to be a list of texts`,
-		"{\n\n\"jobs\": \"4\"}":                               `:3: "jobs" has to be a whole number`,
-		"{\n\"jobs\": 1.5}":                                   `:2: "jobs" has to be a whole number`,
-		"{\n\"jobs\": 0}":                                     `:2: "jobs" has to be 1 or more`,
-		"{\n\"ignore\": [\"[a\"]}":                            `:2: "ignore" can't have the pattern "[a"`,
-		"{\n\"build\": \"make\"\n\"log\": \"x\"}":             `:3: invalid character`,
-		"{\n\"build\": \"make\"\n":                            `:3: unexpected end`,
-		"{\n\"notify\": \"yes\"}":                             `:2: "notify" has to be true or false`,
-		"[]":                                                  `:1: the settings have to be inside { }`,
-		"":                                                    `:1: unexpected end`,
-		`{"args": ["a"]}`:                                     `"args" needs "program" too`,
-		`{"generate_from": ["a"]}`:                            `"generate_from" needs "generate" too`,
-		"{}\n{}":                                              `:2: invalid character`,
+		"{\n  \"build\": \"make\",\n  \"biuld\": \"make\"\n}":       `:3: there is no setting "biuld", only program, args, exe, build, compile_commands, log, ignore, add_options, drop_options, generate, generate_from, jobs, compile_limit, on_patch, notify, manual`,
+		"{\n  \"Build\": \"make\"}":                                 `:2: there is no setting "Build"`,
+		"{\n\"build\": \"a\",\n\"build\": \"b\"}":                   `:3: "build" is there twice`,
+		"{\n\"program\": [\"a\"]}":                                  `:2: "program" has to be a text`,
+		"{\"args\":\n \"a\"}":                                       `:1: "args" has to be a list of texts`,
+		"{\n\n\"jobs\": \"4\"}":                                     `:3: "jobs" has to be a whole number`,
+		"{\n\"jobs\": 1.5}":                                         `:2: "jobs" has to be a whole number`,
+		"{\n\"jobs\": 0}":                                           `:2: "jobs" has to be 1 or more`,
+		"{\n\"compile_limit\": \"10m\"}":                            `:2: "compile_limit" has to be a whole number of seconds`,
+		"{\n\"compile_limit\": -1}":                                 `:2: "compile_limit" has to be 0 or more, and 0 is no limit`,
+		"{\n\"ignore\": [\"[a\"]}":                                  `:2: "ignore" can't have the pattern "[a"`,
+		"{\n\"build\": \"make\"\n\"log\": \"x\"}":                   `:3: invalid character`,
+		"{\n\"build\": \"make\"\n":                                  `:3: unexpected end`,
+		"{\n\"notify\": \"yes\"}":                                   `:2: "notify" has to be true or false`,
+		"[]":                                                        `:1: the settings have to be inside { }`,
+		"":                                                          `:1: unexpected end`,
+		`{"args": ["a"]}`:                                           `"args" needs "program" too`,
+		`{"generate_from": ["a"]}`:                                  `"generate_from" needs "generate" too`,
+		"{}\n{}":                                                    `:2: invalid character`,
 		"{\"add_options\": [\n\"-Wno-error\",\n\"-O2\"]}":           `:3: "add_options" can't have -O2`,
 		"{\"drop_options\": [\"-DNDEBUG\"]}":                        `can't have -DNDEBUG`,
 		"{\"drop_options\": [\"-Wp,-DNDEBUG\"]}":                    `can't have -Wp,-DNDEBUG`,

@@ -2,6 +2,7 @@ package session
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -208,7 +209,7 @@ func (s *Session) Arrived() []string {
 	if v := at(n.db); v != n.read && v != (version{}) && !record.Is(n.db) {
 		// A list that can't be read is still being written.
 		if entries, err := compdb.Load(n.db); err == nil && len(entries) > 0 {
-			ignorePCH(entries)
+			ignorePCH(s.ctx, entries)
 			s.settings.change(entries)
 			n.read = v
 			if now := bySource(entries); len(now) != len(n.listed) || slices.ContainsFunc(entries, func(e compdb.Entry) bool {
@@ -386,10 +387,11 @@ func (s *Session) reload() {
 //
 // Changes that didn't get into the program are tried again with the next
 // save: another file of the same save may have had a mistake.
-func (s *Session) Patch(files map[string]bool, current func() bool) (*Result, error) {
+func (s *Session) Patch(ctx context.Context, files map[string]bool, current func() bool) (*Result, error) {
+	defer s.Until(ctx)()
 	if err := s.Learn(); err != nil {
 		for _, u := range s.units {
-			u.pending = u.pending || slices.ContainsFunc(u.files(), func(f string) bool { return files[f] })
+			u.pending = u.pending || !s.cut(err) && slices.ContainsFunc(u.files(), func(f string) bool { return files[f] })
 		}
 		return nil, err
 	}
@@ -420,7 +422,7 @@ func (s *Session) Patch(files map[string]bool, current func() bool) (*Result, er
 	} else if res, err = s.save(files, hit, waiting, current); waiting && len(hit) > 0 && errors.As(err, &re) {
 		res, err = s.save(files, hit, false, current)
 	}
-	if errors.Is(err, ErrStale) || errors.Is(err, ErrWaiting) {
+	if s.cut(err) || errors.Is(err, ErrWaiting) {
 		return nil, err
 	}
 	made := !slices.Contains(slices.Collect(maps.Values(n.arrived)), false)

@@ -19,6 +19,7 @@ import (
 	"unsafe"
 
 	"github.com/hamdiwanis/hotcraft/internal/agent"
+	"github.com/hamdiwanis/hotcraft/internal/child"
 	"github.com/hamdiwanis/hotcraft/internal/pause"
 )
 
@@ -68,8 +69,8 @@ func (t *Target) Close() { syscall.Close(t.fd) }
 func (t *Target) Wait() { pause.WaitFD(t.fd) }
 
 // Load has lldb load the agent into the program, and returns the connection to
-// it.
-func (t *Target) Load(lib string) (*agent.Conn, error) {
+// it. Neither ctx nor Ctrl-C stops lldb: the program might stay as it is then.
+func (t *Target) Load(stop context.Context, lib string) (*agent.Conn, error) {
 	// The program may belong to another user than hcc, so it gets the folder.
 	dir, err := os.MkdirTemp("", fmt.Sprintf("hotcraft-%d-", os.Getpid())) // cleaned up like a session's
 	if err != nil {
@@ -97,7 +98,7 @@ func (t *Target) Load(lib string) (*agent.Conn, error) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "lldb", "--no-lldbinit", "--batch", "-p", strconv.Itoa(t.PID), "-o", "command script import "+py)
+	cmd := child.Alone(exec.CommandContext(ctx, "lldb", "--no-lldbinit", "--batch", "-p", strconv.Itoa(t.PID), "-o", "command script import "+py))
 	cmd.Env = append(os.Environ(), "HOTCRAFT_ATTACH_LIB="+copied, "HOTCRAFT_ATTACH_SOCKET="+sock)
 	start := time.Now()
 	out, err := cmd.CombinedOutput()
@@ -129,7 +130,7 @@ func (t *Target) Load(lib string) (*agent.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	a, err := greet(c)
+	a, err := greet(stop, c)
 	if err != nil {
 		return nil, err
 	}

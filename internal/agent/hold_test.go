@@ -48,7 +48,7 @@ func hold(t *testing.T) (c *Conn, value uint64, end func() string) {
 	if runtime.GOOS == "darwin" {
 		k = im.Globals["_value"]
 	}
-	lib, err := Library()
+	lib, err := Library(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}

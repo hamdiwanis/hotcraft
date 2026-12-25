@@ -2,6 +2,7 @@ package session
 
 import (
 	"bufio"
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -158,19 +159,20 @@ func (s *Session) withoutStop() error {
 
 // patchUntil starts the program and patches it until it is killed.
 func patchUntil(moment, dir string) error {
+	ctx := context.Background()
 	src := filepath.Join(dir, "main.cpp")
-	s, err := Prepare(dir, filepath.Join(dir, "app"), Settings{})
+	s, err := Prepare(ctx, dir, filepath.Join(dir, "app"), Settings{})
 	if err != nil {
 		return err
 	}
-	if err := s.Start([]string{filepath.Join(dir, "app")}); err != nil {
+	if err := s.Start(ctx, []string{filepath.Join(dir, "app")}); err != nil {
 		return err
 	}
 	change := func(old, new string) ([][2]uint64, error) {
 		if err := os.WriteFile(src, []byte(strings.Replace(killedProgram, old, new, 1)), 0o644); err != nil {
 			return nil, err
 		}
-		r, err := s.Patch(map[string]bool{src: true}, nil)
+		r, err := s.Patch(ctx, map[string]bool{src: true}, nil)
 		if err != nil {
 			return nil, err
 		}

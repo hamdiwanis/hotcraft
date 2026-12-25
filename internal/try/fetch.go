@@ -2,6 +2,7 @@ package try
 
 import (
 	"archive/zip"
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -15,7 +16,7 @@ import (
 
 var client = http.DefaultClient
 
-func (a *archive) get(dir string, note func(string, ...any)) error {
+func (a *archive) get(ctx context.Context, dir string, note func(string, ...any)) error {
 	if !slices.ContainsFunc(a.files, func(f string) bool {
 		_, err := os.Stat(filepath.Join(dir, path.Base(f)))
 		return err != nil
@@ -32,13 +33,13 @@ func (a *archive) get(dir string, note func(string, ...any)) error {
 	}
 	defer os.Remove(f.Name())
 	defer f.Close()
-	if err := a.download(f); err != nil {
+	if err := a.download(ctx, f); err != nil {
 		return err
 	}
 	return a.extract(f, dir)
 }
 
-func (a *archive) download(to io.Writer) error {
+func (a *archive) download(ctx context.Context, to io.Writer) error {
 	c := *client
 	c.CheckRedirect = func(r *http.Request, via []*http.Request) error {
 		if r.URL.Scheme != "https" {
@@ -49,7 +50,11 @@ func (a *archive) download(to io.Writer) error {
 		}
 		return nil
 	}
-	r, err := c.Get(a.url)
+	q, err := http.NewRequestWithContext(ctx, http.MethodGet, a.url, nil)
+	if err != nil {
+		return err
+	}
+	r, err := c.Do(q)
 	if err != nil {
 		return err
 	}

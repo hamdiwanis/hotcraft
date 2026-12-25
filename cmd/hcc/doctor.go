@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/agent"
+	"github.com/hamdiwanis/hotcraft/internal/child"
 	"github.com/hamdiwanis/hotcraft/internal/image"
 	"github.com/hamdiwanis/hotcraft/internal/session"
 )
@@ -52,14 +54,22 @@ func (d *doctor) examine() int {
 }
 
 func (d *doctor) computer() {
-	lib, err := agent.Library()
+	lib := ""
+	err := d.during(func(ctx context.Context) (err error) {
+		lib, err = agent.Library(ctx)
+		return err
+	})
 	if err != nil {
 		d.wrong("hcc can't start a program without that library", "%v", err)
 		return
 	}
 	cc := cmp.Or(os.Getenv("CC"), "cc")
 	d.good("the compiler %s works: %s", cc, says(cc, "--version"))
-	signals, err := rehearse(cc, filepath.Dir(lib))
+	signals := ""
+	err = d.during(func(ctx context.Context) (err error) {
+		signals, err = rehearse(ctx, cc, filepath.Dir(lib))
+		return err
+	})
 	if err != nil {
 		fix := "Something on this computer keeps hcc from changing a program: often a container or a security setting"
 		if errors.Is(err, fs.ErrPermission) {
@@ -95,7 +105,7 @@ int main(int argc, char **argv) {
 `
 
 // signals is why the threads were paused with signals, if they were.
-func rehearse(cc, cache string) (signals string, err error) {
+func rehearse(ctx context.Context, cc, cache string) (signals string, err error) {
 	dir, err := os.MkdirTemp(cache, "doctor-") // programs can't run in some temporary folders
 	if err != nil {
 		return "", err
@@ -111,33 +121,48 @@ func rehearse(cc, cache string) (signals string, err error) {
 		return "", err
 	}
 	for _, c := range [][]string{command, {cc, "-g", exe + ".o", "-o", exe}} {
-		if out, err := exec.Command(c[0], c[1:]...).CombinedOutput(); err != nil {
-			return "", fmt.Errorf("%w\n%s", err, tail(string(out), 20))
+		if out, err := child.Output(ctx, child.Alone(exec.Command(c[0], c[1:]...))); err != nil {
+			return "", fmt.Errorf("%w\n%s", err, tail(out, 20))
 		}
 	}
-	s, err := session.Prepare(dir, exe, session.Settings{})
+	s, err := session.Prepare(ctx, dir, exe, session.Settings{})
 	if err != nil {
 		return "", err
 	}
 	defer s.Close()
 	proof := exe + ".patched"
-	if err := s.Start([]string{exe, proof}); err != nil {
+	if err := s.Start(ctx, []string{exe, proof}); err != nil {
 		return "", err
 	}
 	defer func() { s.Cmd.Process.Kill(); <-s.Done }()
 	if err := os.WriteFile(source, []byte(strings.Replace(rehearsal, "return 0;", "return 1;", 1)), 0o600); err != nil {
 		return "", err
 	}
-	res, err := s.Patch(map[string]bool{source: true}, nil)
+	res, err := s.Patch(ctx, map[string]bool{source: true}, nil)
 	if err != nil {
 		return "", err
 	}
-	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
+	for end := time.Now().Add(10 * time.Second); time.Now().Before(end) && ctx.Err() == nil; time.Sleep(time.Millisecond) {
 		if _, err := os.Stat(proof); err == nil {
 			return res.Signals, nil
 		}
 	}
 	return "", errors.New("it went on with its old code")
+}
+
+// during ends hcc with a signal, and all that work has started.
+func (d *doctor) during(work func(ctx context.Context) error) error {
+	if d.term == nil {
+		d.listen()
+	}
+	return d.unlessEnded(d.runner.during(nil, work))
+}
+
+func (d *doctor) unlessEnded(err error) error {
+	if e := (ended{}); errors.As(err, &e) {
+		os.Exit(e.code)
+	}
+	return err
 }
 
 // It returns "" if there is no point in looking any further.
@@ -210,7 +235,7 @@ func hardened(signature string) bool {
 func (d *doctor) commands(exe string) {
 	d.exe = exe
 	if d.command != "" {
-		if err := d.record(); err != nil {
+		if err := d.unlessEnded(d.record()); err != nil {
 			d.wrong("hcc needs a folder for what it learns from the build", "%v", err)
 			return
 		}
@@ -223,10 +248,16 @@ func (d *doctor) commands(exe string) {
 		}
 	}
 	t := time.Now()
-	s, err := session.Prepare(d.db, exe, d.choices())
-	if err == nil {
+	var s *session.Session
+	err := d.during(func(ctx context.Context) (err error) {
+		if s, err = session.Prepare(ctx, d.db, exe, d.choices()); err != nil {
+			return err
+		}
+		defer s.Until(ctx)()
+		return s.Learn()
+	})
+	if s != nil {
 		defer s.Close()
-		err = s.Learn()
 	}
 	var ce *session.CompileError
 	var old *session.Outdated

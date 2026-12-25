@@ -66,8 +66,13 @@ type game struct {
 
 func startGame(t *testing.T, args ...string) *game {
 	t.Helper()
+	return startText(t, rounds, args...)
+}
+
+func startText(t *testing.T, text string, args ...string) *game {
+	t.Helper()
 	g := &game{t: t, dir: t.TempDir()}
-	g.write("main.c", rounds)
+	g.write("main.c", text)
 	cc := os.Getenv("CC")
 	if cc == "" {
 		cc = "cc"
@@ -85,12 +90,12 @@ func startGame(t *testing.T, args ...string) *game {
 		t.Fatal(err)
 	}
 	g.write("compile_commands.json", string(db))
-	if g.Session, err = Prepare(filepath.Join(g.dir, "compile_commands.json"), exe, Settings{}); err != nil {
+	if g.Session, err = Prepare(t.Context(), filepath.Join(g.dir, "compile_commands.json"), exe, Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(g.Close)
 	g.Rebuilds = true
-	if err := g.Start(append([]string{exe, g.dir}, args...)); err != nil {
+	if err := g.Start(t.Context(), append([]string{exe, g.dir}, args...)); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
@@ -110,7 +115,7 @@ func (g *game) write(name, text string) {
 func (g *game) save(pairs ...string) *Result {
 	g.t.Helper()
 	g.write("main.c", strings.NewReplacer(pairs...).Replace(rounds))
-	r, err := g.Patch(map[string]bool{filepath.Join(g.dir, "main.c"): true}, nil)
+	r, err := g.Patch(g.t.Context(), map[string]bool{filepath.Join(g.dir, "main.c"): true}, nil)
 	if err != nil {
 		g.t.Fatal(err)
 	}

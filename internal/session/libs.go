@@ -2,6 +2,7 @@ package session
 
 import (
 	"cmp"
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -249,6 +250,7 @@ func (s *Session) look() error {
 	if err != nil {
 		return err
 	}
+	libs, loaded := s.libs, s.loaded
 	s.libs, s.loaded = nil, list
 	now := map[uint64]*module{}
 	for _, l := range list {
@@ -259,6 +261,7 @@ func (s *Session) look() error {
 		m, ok := s.images[l.ID]
 		if !ok && !system(l.Path) {
 			if m, err = s.open(l); err != nil {
+				s.libs, s.loaded = libs, loaded
 				return err
 			}
 		}
@@ -458,6 +461,9 @@ func (s *Session) open(l agent.Loaded) (*module, error) {
 	}
 	// The library may be made from a save that hotcraft hasn't seen yet.
 	_, errs := s.compile(stale)
+	if err := context.Cause(s.ctx); err != nil {
+		return nil, err
+	}
 	for i, err := range errs {
 		if err != nil {
 			stale[i].pending = true
@@ -699,13 +705,17 @@ func (s *Session) thread(m *module, name string) (uint64, uint64, error) {
 
 // Loaded patches libraries that were just loaded, as their files are older than
 // the edits, and lets the program go on. n is what Loads got.
-func (s *Session) Loaded(n uint32) (*Result, error) {
-	defer s.Conn.Go(n)
+func (s *Session) Loaded(ctx context.Context, n uint32) (*Result, error) {
+	defer s.Until(ctx)()
 	res := &Result{}
 	err := s.Learn()
 	if err == nil {
 		err = s.update(nil, nil, res)
 	}
+	if s.cut(err) {
+		return res, err // the program still waits
+	}
+	defer s.Conn.Go(n)
 	if errors.Is(err, ErrWaiting) {
 		return res, err
 	}
@@ -998,6 +1008,9 @@ func (s *Session) change(mods []*module, patches []*link.Patch, units map[*part]
 				res.Stays, res.Why = demangle([]string{r.Name})[0], err
 			}
 		}
+	}
+	if err := s.lastStop(); err != nil {
+		return err
 	}
 	if err := s.needed(res); err != nil {
 		return err

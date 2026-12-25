@@ -2,6 +2,7 @@
 package attach
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -71,10 +72,14 @@ type Target struct {
 	target
 }
 
-// greet waits until the agent is there.
-func greet(c net.Conn) (*agent.Conn, error) {
+// greet waits until the agent is there. An agent that finds nobody ends.
+func greet(ctx context.Context, c net.Conn) (*agent.Conn, error) {
 	c.SetReadDeadline(time.Now().Add(10 * time.Second))
+	stop := context.AfterFunc(ctx, func() { c.SetReadDeadline(time.Now()) })
 	a, err := agent.Greet(c)
+	if !stop() {
+		err = context.Cause(ctx)
+	}
 	if err == nil {
 		return a, c.SetReadDeadline(time.Time{})
 	}

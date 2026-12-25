@@ -15,7 +15,7 @@ import (
 
 var ErrUnknown = errors.New("hcc doesn't know how the program is compiled")
 
-func commands(db string, im *image.Image, libs []*image.Image, jobs int) (entries []compdb.Entry, missing []string, err error) {
+func (s *Session) commands(db string, im *image.Image, libs []*image.Image) (entries []compdb.Entry, missing []string, err error) {
 	if !record.Is(db) {
 		entries, err = compdb.Load(db)
 		if err == nil && len(entries) == 0 {
@@ -25,7 +25,10 @@ func commands(db string, im *image.Image, libs []*image.Image, jobs int) (entrie
 	}
 	have := map[string]bool{}
 	for _, im := range append([]*image.Image{im}, libs...) {
-		some, lost, err := record.Load(db, im.Path, im.Sources(), jobs)
+		some, lost, err := record.Load(db, im.Path, im.Sources(), s.settings.jobs(), func(dir string, args []string) error {
+			_, err := s.exec(s.ctx, dir, args)
+			return err
+		})
 		if err != nil {
 			return nil, nil, err
 		}
@@ -47,13 +50,13 @@ func commands(db string, im *image.Image, libs []*image.Image, jobs int) (entrie
 	return entries, missing, nil
 }
 
-func ignorePCH(entries []compdb.Entry) {
+func ignorePCH(ctx context.Context, entries []compdb.Entry) {
 	clang := map[string]bool{}
 	for i := range entries {
 		e := &entries[i]
 		k := strings.Join(e.Compiler(), " ")
 		if _, ok := clang[k]; !ok {
-			is, err := isClang(context.Background(), *e)
+			is, err := isClang(ctx, *e)
 			clang[k] = is || err != nil
 		}
 		e.IgnorePCH(clang[k])

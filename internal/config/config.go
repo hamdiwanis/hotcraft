@@ -32,6 +32,7 @@ type Settings struct {
 	Generate        string
 	GenerateFrom    []string
 	Jobs            int
+	CompileLimit    *int // in seconds; 0 for none
 	OnPatch         string
 	Notify          bool
 	Manual          bool
@@ -60,6 +61,7 @@ func (s *Settings) keys() []key {
 		{"generate", &s.Generate, text},
 		{"generate_from", &s.GenerateFrom, list},
 		{"jobs", &s.Jobs, "a whole number"},
+		{"compile_limit", &s.CompileLimit, "a whole number of seconds"},
 		{"on_patch", &s.OnPatch, text},
 		{"notify", &s.Notify, "true or false"},
 		{"manual", &s.Manual, "true or false"},
@@ -159,6 +161,9 @@ func parse(path string, b []byte) (*Settings, error) {
 		}
 		if name == "jobs" && s.Jobs < 1 {
 			return nil, wrong("%q has to be 1 or more", name)
+		}
+		if name == "compile_limit" && s.CompileLimit != nil && *s.CompileLimit < 0 {
+			return nil, wrong("%q has to be 0 or more, and 0 is no limit", name)
 		}
 		if name == "ignore" || name == "generate_from" {
 			for _, p := range *keys[i].value.(*[]string) {

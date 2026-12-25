@@ -42,7 +42,7 @@ hcc that it is about:
 | Event | When | Its own fields |
 |---|---|---|
 | `attached` | First, for each hcc. Again if `hcc watch` fell so far behind that events are missing: forget what you knew. | `status` |
-| `compiling` | A save was seen. | `files` |
+| `compiling` | A save was seen. It comes again if another save follows before the result. | `files` |
 | `patched` | The save is live. | `functions`, `moved`, `added`, `kept`, `unsure`, `files`, `duration_ms`, `errors` |
 | `unchanged` | The save compiled, and no function is different, or only those of a library that the program hasn't loaded. After `restarting`: the old code returned, so the program goes on. | `kept`, `files`, `duration_ms`, `errors` |
 | `compile_error` | A save, the build or the [`generate`](settings.md) command has mistakes. The program goes on. | `errors`, `files`, `duration_ms` |

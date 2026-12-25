@@ -133,8 +133,7 @@ func end(pid int) chan struct{} {
 	go func() {
 		defer close(over)
 		if err == nil {
-			pause.WaitFD(fd)
-			syscall.Close(fd)
+			pause.Over(pid, fd)
 			return
 		}
 		for syscall.Kill(pid, 0) != syscall.ESRCH {

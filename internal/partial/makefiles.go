@@ -1,6 +1,7 @@
 package partial
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"os"
@@ -10,11 +11,11 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"time"
 )
 
 // In CMake's Makefiles, each target has a folder NAME.dir with a Makefile of its own.
 type makefiles struct {
+	ctx       context.Context
 	dir, tool string
 	say       func(string)
 
@@ -29,7 +30,7 @@ func (m *makefiles) make(args ...string) *exec.Cmd {
 
 func (m *makefiles) refresh() error {
 	m.wait()
-	return show(m.make("cmake_check_build_system"))
+	return show(m.ctx, m.make("cmake_check_build_system"))
 }
 
 func (m *makefiles) steps(string) (map[string]*step, error) {
@@ -54,7 +55,7 @@ func (m *makefiles) steps(string) (map[string]*step, error) {
 }
 
 func (m *makefiles) wait() {
-	for told := false; busy(m.dir); time.Sleep(200 * time.Millisecond) {
+	for told := false; busy(m.dir) && m.ctx.Err() == nil; pause(m.ctx) {
 		if !told {
 			told = true
 			m.say("a build is running in " + m.dir + "; waiting for its end")
@@ -120,11 +121,11 @@ func (m *makefiles) build(paths []string) error {
 	}
 	jobs := fmt.Sprintf("-j%d", runtime.NumCPU())
 	if len(whole) > 0 {
-		if err := show(m.make(append([]string{jobs, "-f", "CMakeFiles/Makefile2"}, whole...)...)); err != nil {
+		if err := show(m.ctx, m.make(append([]string{jobs, "-f", "CMakeFiles/Makefile2"}, whole...)...)); err != nil {
 			return err
 		}
 	}
 	cmd := m.make(jobs, "-f", "-")
 	cmd.Stdin = strings.NewReader("all: " + strings.Join(all, " ") + "\n.PHONY: all " + strings.Join(slices.Sorted(maps.Keys(seen)), " ") + "\n" + rules.String())
-	return show(cmd)
+	return show(m.ctx, cmd)
 }

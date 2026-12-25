@@ -66,7 +66,8 @@ func (s *Session) asBefore(p *part) error {
 
 // Deoptimize gives a source file of the running program unoptimised code, which
 // a debugger can follow. Saves of it stay unoptimised until Optimize.
-func (s *Session) Deoptimize(name string) (*Result, error) {
+func (s *Session) Deoptimize(ctx context.Context, name string) (*Result, error) {
+	defer s.Until(ctx)()
 	if err := s.Learn(); err != nil {
 		return nil, err
 	}
@@ -93,7 +94,8 @@ func (s *Session) Deoptimize(name string) (*Result, error) {
 }
 
 // Optimize puts it back, with the changes made meanwhile.
-func (s *Session) Optimize(name string) (*Result, error) {
+func (s *Session) Optimize(ctx context.Context, name string) (*Result, error) {
+	defer s.Until(ctx)()
 	if err := s.Learn(); err != nil {
 		return nil, err
 	}
@@ -247,12 +249,12 @@ func (s *Session) switchTo(to map[*unit]*unit, relies map[*unit]func(string) boo
 // registers that the ones they call leave alone, or to how those use the stack.
 // gcc does that. Without it, the others come out the same.
 func (s *Session) relies(u *unit) (func(string) bool, error) {
-	if clang, err := isClang(context.Background(), u.Entry); err != nil || clang {
+	if clang, err := isClang(s.ctx, u.Entry); err != nil || clang {
 		return func(string) bool { return false }, err
 	}
 	v := &unit{Entry: u.Entry}
 	v.Args = append(slices.Clone(v.Args), "-fno-ipa-ra", "-fno-ipa-stack-alignment")
-	c, err := s.compileWith(context.Background(), v, nil, "", "")
+	c, err := s.compileWith(s.ctx, v, nil, "", "")
 	if err != nil { // an older gcc
 		return func(string) bool { return true }, nil
 	}

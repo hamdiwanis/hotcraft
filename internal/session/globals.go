@@ -1,7 +1,6 @@
 package session
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -100,7 +99,7 @@ func (s *Session) apart(u *unit, c compiled, names []string) (*obj.File, error) 
 	}
 	defer os.RemoveAll(dir)
 	src, o := filepath.Join(dir, "a.ii"), filepath.Join(dir, "a.o")
-	if _, err := s.exec(context.Background(), u.Dir, u.Preprocess(src)); err != nil {
+	if _, err := s.exec(s.ctx, u.Dir, u.Preprocess(src)); err != nil {
 		return nil, err
 	}
 	b, err := os.ReadFile(src)
@@ -114,7 +113,7 @@ func (s *Session) apart(u *unit, c compiled, names []string) (*obj.File, error) 
 	if err := os.WriteFile(src, []byte(text), 0o600); err != nil {
 		return nil, err
 	}
-	if _, err := s.exec(context.Background(), u.Dir, u.CommandFor(src, o)); err != nil {
+	if _, err := s.exec(s.ctx, u.Dir, u.CommandFor(src, o)); err != nil {
 		return nil, err
 	}
 	f, err := obj.Open(o)

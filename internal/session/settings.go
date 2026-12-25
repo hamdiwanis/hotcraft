@@ -3,6 +3,7 @@ package session
 import (
 	"runtime"
 	"slices"
+	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/compdb"
 )
@@ -11,6 +12,8 @@ type Settings struct {
 	Ignored   func(path string) bool // a save of it is nothing to react to
 	Add, Drop []string               // compiler options that don't change the code
 	Jobs      int                    // how many compiles run at once
+
+	CompileLimit time.Duration // how long a compile may take; 0 for as long as it wants
 
 	Compiling func(dir string, args []string) // told about each compile; may be called at any time
 }

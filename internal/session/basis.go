@@ -36,7 +36,8 @@ type basis struct {
 	libs   []func(why map[*unit]string) // fit those that were loaded meanwhile
 
 	mu    sync.Mutex
-	next  int // in units
+	next  int     // in units
+	again []*unit // whose compile was stopped
 	hurry bool
 	found map[*unit]compiled
 	errs  map[*unit]error
@@ -209,7 +210,9 @@ func (s *Session) run(ctx context.Context, t *basis) {
 				c, err := s.compileFirst(ctx, t, u)
 				c.object = nil
 				t.mu.Lock()
-				if t.found[u] = c; err != nil {
+				if err != nil && ctx.Err() != nil {
+					t.again = append(t.again, u)
+				} else if t.found[u] = c; err != nil {
 					t.errs[u] = err
 				}
 				t.mu.Unlock()
@@ -219,13 +222,20 @@ func (s *Session) run(ctx context.Context, t *basis) {
 	wg.Wait()
 }
 
-// halt ends the compiles in the background, but not what they have begun.
-func (t *basis) halt() {
+// halt ends the compiles in the background, but not what they have begun: it
+// waits for that until ctx ends.
+func (t *basis) halt(ctx context.Context) error {
 	t.mu.Lock()
 	t.hurry = true
 	t.mu.Unlock()
-	if t.done != nil {
-		<-t.done
+	if t.done == nil {
+		return nil
+	}
+	select {
+	case <-t.done:
+		return nil
+	case <-ctx.Done():
+		return context.Cause(ctx)
 	}
 }
 
@@ -233,8 +243,15 @@ func (s *Session) fetch(ctx context.Context, t *basis) *unit {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	s.left.Store(int64(len(t.units) - len(t.found)))
-	if t.ctx.Err() != nil || t.hurry && ctx == t.ctx {
+	if ctx.Err() != nil || t.ctx.Err() != nil || t.hurry && ctx == t.ctx {
 		return nil
+	}
+	for n := len(t.again); n > 0; n = len(t.again) {
+		u := t.again[n-1]
+		t.again = t.again[:n-1]
+		if _, ok := t.found[u]; !ok {
+			return u
+		}
 	}
 	for t.next < len(t.units) {
 		u := t.units[t.next]
@@ -261,6 +278,9 @@ func (s *Session) compileFirst(ctx context.Context, t *basis, u *unit) (compiled
 			}
 			return c, err
 		}
+		if hung(err) {
+			return compiled{deps: files}, err
+		}
 	}
 	for range 3 {
 		m, err := t.reflect(s.tmp)
@@ -269,7 +289,9 @@ func (s *Session) compileFirst(ctx context.Context, t *basis, u *unit) (compiled
 		}
 		v := m.unit(u)
 		c, err := s.compileWith(ctx, v, nil, "", "")
-		if err != nil {
+		if hung(err) {
+			return compiled{deps: files}, err
+		} else if err != nil {
 			break
 		}
 		if len(t.changed(v.in.real(c.deps))) == 0 {
@@ -296,7 +318,7 @@ func (t *basis) versions(files []string) map[string]version {
 
 // Learn waits until the program's files are compiled as they were when it was
 // read, and takes that over. Whatever needs to know the program's code calls it
-// first. It fails if one of the files doesn't compile.
+// first. It fails if one of the files doesn't compile, or if it was stopped.
 func (s *Session) Learn() error {
 	t := s.basis
 	if t == nil {
@@ -305,9 +327,9 @@ func (s *Session) Learn() error {
 	t.mu.Lock()
 	t.hurry = true
 	t.mu.Unlock()
-	s.run(context.Background(), t)
-	t.halt()
-	if err := t.ctx.Err(); err != nil {
+	ctx := s.despite()
+	s.run(ctx, t)
+	if err := cmp.Or(context.Cause(ctx), t.halt(ctx), t.ctx.Err()); err != nil {
 		return err
 	}
 
@@ -356,7 +378,7 @@ func (s *Session) Ending() {
 
 func (t *basis) close() {
 	t.stop()
-	t.halt()
+	t.halt(context.Background())
 	for _, m := range t.replicas {
 		os.RemoveAll(m.root)
 	}
@@ -538,7 +560,7 @@ func (s *Session) headers(u *unit) []string {
 	}
 	f.Close()
 	defer os.Remove(f.Name())
-	if _, err := s.exec(context.Background(), u.Dir, u.List(f.Name())); err != nil {
+	if _, err := s.exec(s.ctx, u.Dir, u.List(f.Name())); err != nil {
 		return u.deps
 	}
 	deps, _ := s.deps(f.Name(), u)

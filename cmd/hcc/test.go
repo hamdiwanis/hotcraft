@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"os"
@@ -40,7 +41,9 @@ func prepareTest(args []string) (*runner, error) {
 	logTo(*log)
 	o := partial.Options{DB: *db, Source: src, Target: *target, All: *verbose, Say: func(text string) { say("·", "%s", text) }}
 	began := time.Now()
-	if err := partial.Build(o); err != nil {
+	r := &runner{began: began, verbose: *verbose}
+	r.listen()
+	if err := r.during(nil, func(ctx context.Context) error { return partial.Build(ctx, o) }); err != nil {
 		return nil, err
 	}
 	dir, exe, err := o.Dir()
@@ -58,8 +61,10 @@ func prepareTest(args []string) (*runner, error) {
 	if *target != "" {
 		command = append(command, "-target", *target)
 	}
-	program := append([]string{exe}, fs.Args()[min(2, fs.NArg()):]...)
-	return &runner{db: dir, from: folder(*db), command: compdb.Quote(append(command, src)...), began: began, verbose: *verbose, args: program, hold: hold{on: *manual}}, nil
+	r.db, r.from, r.command = dir, folder(*db), compdb.Quote(append(command, src)...)
+	r.args = append([]string{exe}, fs.Args()[min(2, fs.NArg()):]...)
+	r.hold.on = *manual
+	return r, nil
 }
 
 func database(src string) (string, error) {

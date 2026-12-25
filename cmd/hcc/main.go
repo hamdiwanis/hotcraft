@@ -209,7 +209,10 @@ func finish(r *runner, err error) {
 	if err == nil {
 		code, err = r.run()
 	}
-	if err != nil {
+	var e ended
+	if errors.As(err, &e) {
+		code = e.code
+	} else if err != nil {
 		say("✗", "%v", err)
 		if messages != os.Stderr {
 			fmt.Fprintf(os.Stderr, "hcc ✗ %v\n", err)
@@ -242,6 +245,9 @@ func (h *runner) report(r *session.Result, err error, changed map[string]bool, w
 	switch {
 	case errors.As(err, &re):
 		h.tell(e, "↻", "not patched: build and start the program again\n%s", strings.Join(re.Reasons, "\n"))
+		return
+	case errors.As(err, &ce) && ce.Slow:
+		h.tell(e, "✗", "%s", ce.Output)
 		return
 	case errors.As(err, &ce):
 		h.tell(e, "✗", "compile error\n%s", ce.Output)

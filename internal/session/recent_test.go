@@ -25,6 +25,7 @@ type trial struct {
 func newTrial(t *testing.T, args ...string) *trial {
 	dir := t.TempDir()
 	p := &trial{T: t, Session: &Session{tmp: t.TempDir()}, dir: dir}
+	p.Until(t.Context())
 	cc := filepath.Join(dir, "cc")
 	p.write("cc", "#!/bin/sh\necho >> "+dir+"/runs\nexec "+cmp.Or(os.Getenv("CXX"), "c++")+" \"$@\"\n")
 	os.Chmod(cc, 0o755)

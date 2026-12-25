@@ -1,15 +1,15 @@
 package main
 
 import (
-	"bytes"
+	"context"
 	"errors"
 	"maps"
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"syscall"
 	"time"
 
+	"github.com/hamdiwanis/hotcraft/internal/child"
 	"github.com/hamdiwanis/hotcraft/internal/control"
 )
 
@@ -71,32 +71,12 @@ func (r *runner) generate(now map[string]string, changed map[string]bool) (map[s
 	return now, changed, true
 }
 
-// errStopped means that the program or hcc has to end first.
-var errStopped = errors.New("stopped")
-
-func (r *runner) shell(command, folder string) (string, error) {
-	cmd := exec.Command("sh", "-c", command)
-	var out bytes.Buffer
-	cmd.Dir, cmd.Stdout, cmd.Stderr = folder, &out, &out
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // Ctrl-C is for the program
-	cmd.WaitDelay = time.Second
-	if err := cmd.Start(); err != nil {
-		return "", err
-	}
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-	select {
-	case err := <-done:
-		if cmd.ProcessState.Success() {
-			err = nil
-		}
-		return tail(out.String(), 100), err
-	case err := <-r.done():
-		r.s.Done <- err
-	case sig := <-r.term:
-		r.term <- sig
-	}
-	syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-	<-done
-	return "", errStopped
+func (r *runner) shell(command, folder string) (out string, err error) {
+	cmd := child.Alone(exec.Command("sh", "-c", command)) // Ctrl-C is for the program
+	cmd.Dir = folder
+	err = r.during(nil, func(ctx context.Context) (err error) {
+		out, err = child.Output(ctx, cmd)
+		return err
+	})
+	return tail(out, 100), err
 }

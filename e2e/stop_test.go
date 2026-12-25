@@ -1,0 +1,441 @@
+package e2e
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// buildSlow has a compiler that hangs for commands with the text in the file
+// "hang". The project's own build has another one.
+func buildSlow(t *testing.T) *app {
+	t.Helper()
+	a := build(t, "app")
+	a.slowDown()
+	return a
+}
+
+func (a *app) slowDown() {
+	a.t.Helper()
+	compiler, db := filepath.Join(a.dir, "compiler"), filepath.Join(a.dir, "compile_commands.json")
+	script := `#!/bin/sh
+if [ -e '` + a.dir + `/hang' ]; then
+	case "$*" in *"$(cat '` + a.dir + `/hang')"*)
+		sleep 1000 &
+		echo $$ $! >> '` + a.dir + `/hung'
+		wait
+	esac
+fi
+exec "$@"
+`
+	b, err := os.ReadFile(db)
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	var entries []map[string]any
+	if err := json.Unmarshal(b, &entries); err != nil {
+		a.t.Fatal(err)
+	}
+	for _, e := range entries {
+		e["arguments"] = append([]any{compiler}, e["arguments"].([]any)...)
+	}
+	b, _ = json.Marshal(entries)
+	if err := os.WriteFile(db, b, 0o600); err != nil {
+		a.t.Fatal(err)
+	}
+	if err := os.WriteFile(compiler, []byte(script), 0o700); err != nil {
+		a.t.Fatal(err)
+	}
+}
+
+// ready starts a program and waits until its files are compiled.
+func (a *app) ready(mode string, flags []string, args ...string) {
+	a.t.Helper()
+	a.start(mode, flags, args...)
+	a.waitLogNote("compiled every file once")
+}
+
+func (a *app) hang(text string) { a.put("hang", text) }
+
+func (a *app) put(name, text string) {
+	a.t.Helper()
+	if err := os.WriteFile(filepath.Join(a.dir, name), []byte(text), 0o600); err != nil {
+		a.t.Fatal(err)
+	}
+}
+
+// hung waits for a command that hangs, and lets later ones pass.
+func (a *app) hung() (pids []string) {
+	a.t.Helper()
+	path := filepath.Join(a.dir, "hung")
+	a.poll("a command that hangs", func() bool {
+		b, _ := os.ReadFile(path)
+		pids = strings.Fields(string(b))
+		return strings.HasSuffix(string(b), "\n")
+	})
+	os.Remove(filepath.Join(a.dir, "hang"))
+	return pids
+}
+
+func (a *app) gone(pids []string) {
+	a.t.Helper()
+	a.poll("the end of the commands", func() bool { return !goesOn(pids) })
+	os.Remove(filepath.Join(a.dir, "hung"))
+}
+
+func goesOn(pids []string) bool {
+	out, _ := exec.Command("ps", "-o", "stat=", "-p", strings.Join(pids, ",")).Output()
+	for l := range strings.Lines(string(out)) {
+		if !strings.HasPrefix(l, "Z") {
+			return true
+		}
+	}
+	return false
+}
+
+// stops sends hotcraft a signal while a command hangs, and wants an end
+// without leftovers.
+func (a *app) stops(sig syscall.Signal, code int) {
+	a.t.Helper()
+	pids, to := a.hung(), a.cmd.Process.Pid
+	if a.group {
+		to = -to
+	}
+	at := time.Now()
+	syscall.Kill(to, sig)
+	a.ends(code)
+	took := time.Since(at)
+	a.t.Logf("it ended after %v", took.Round(time.Millisecond))
+	if took > 3*time.Second {
+		a.t.Errorf("it took %v to end", took)
+	}
+	if goesOn(pids) {
+		a.t.Errorf("a command goes on: %v", pids)
+	}
+	if left, _ := filepath.Glob(filepath.Join(os.TempDir(), fmt.Sprintf("hotcraft-%d-*", a.cmd.Process.Pid))); len(left) > 0 {
+		a.t.Errorf("left behind: %v", left)
+	}
+}
+
+func TestStop(t *testing.T) {
+	t.Parallel()
+	for n, s := range []struct {
+		sig  syscall.Signal
+		code int
+	}{{syscall.SIGINT, 130}, {syscall.SIGTERM, 143}, {syscall.SIGHUP, 129}} {
+		i := 0
+		during := func(name string, test func(t *testing.T, a *app)) {
+			if i++; i%3 != n {
+				return // one signal each, to save time
+			}
+			t.Run(name+"/"+s.sig.String(), func(t *testing.T) {
+				t.Parallel()
+				a := buildSlow(t)
+				a.group = s.sig == syscall.SIGINT
+				test(t, a)
+			})
+		}
+		mode, build := os.Getenv("HOTCRAFT_FAST"), func(a *app) []string {
+			return []string{"-p", a.dir, "-build", "sh '" + a.dir + "/build.sh'"}
+		}
+		during("the first compile", func(t *testing.T, a *app) {
+			a.hang("main.cpp")
+			a.launch(mode, []string{"-p", a.dir}, a.dir+"/app")
+			a.stops(s.sig, s.code)
+		})
+		during("the first save", func(t *testing.T, a *app) {
+			a.hang("main.cpp")
+			a.start("off", nil)
+			replace(t, a.dir+"/other.cpp", "counter = 500", "counter = 600")
+			a.waitLogNote("compiling every file once before the first patch")
+			a.stops(s.sig, s.code)
+		})
+		during("the first build", func(t *testing.T, a *app) {
+			a.put("build.sh", "cd '"+a.dir+"'; sleep 1000 & echo $$ $! > hung; wait")
+			a.launch(mode, build(a), a.dir+"/app")
+			a.stops(s.sig, s.code)
+		})
+		during("a precompiled header", func(t *testing.T, a *app) {
+			a.hang("c++-header")
+			a.start("all", nil)
+			a.stops(s.sig, s.code)
+		})
+		during("a save", func(t *testing.T, a *app) {
+			a.ready("off", nil)
+			a.hang("main.cpp")
+			replace(t, a.dir+"/main.cpp", `"v1"`, `"v2"`)
+			a.stops(s.sig, s.code)
+		})
+		during("a build", func(t *testing.T, a *app) {
+			a.env = []string{"HOTCRAFT_RESTART=build"}
+			a.ready(mode, build(a)[2:])
+			a.put("build.sh", "cd '"+a.dir+"'; sleep 1000 & echo $$ $! > hung; wait")
+			replace(t, a.dir+"/app.h", "int a, b;", "int a, b, c;")
+			a.stops(s.sig, s.code)
+		})
+		during("the compile after a build", func(t *testing.T, a *app) {
+			a.env = []string{"HOTCRAFT_RESTART=build"}
+			a.ready("off", build(a)[2:])
+			a.crashed()
+			a.hang("main.cpp")
+			replace(t, a.dir+"/main.cpp", `"v1"`, `"v2"`)
+			a.poll("the end of the build", func() bool { return a.has("built") })
+			a.stops(s.sig, s.code)
+		})
+		during("a restart without a build", func(t *testing.T, a *app) {
+			a.ready("off", build(a)[2:])
+			a.crashed()
+			a.hang("main.cpp")
+			replace(t, a.dir+"/main.cpp", `"v1"`, `"v2"`)
+			a.stops(s.sig, s.code)
+			if a.has("built") {
+				t.Error("this was to test a restart without a build")
+			}
+		})
+		during("the generate command", func(t *testing.T, a *app) {
+			a.put("in.txt", "one")
+			a.put("gen.sh", "sleep 1000 & echo $$ $! > hung; wait")
+			a.configured(settings{"generate": "sh gen.sh", "generate_from": []string{"in.txt"}})
+			a.put("in.txt", "the second one")
+			a.stops(s.sig, s.code)
+		})
+	}
+}
+
+// crashed has the next save lead to a build. It leaves a file when that ends.
+func (a *app) crashed() {
+	a.t.Helper()
+	script, _ := os.ReadFile(a.dir + "/build.sh")
+	a.put("build.sh", string(script)+"echo >> built\n")
+	syscall.Kill(a.next().num("pid"), syscall.SIGSEGV)
+	a.waitLog("the program crashed")
+}
+
+func (a *app) has(name string) bool {
+	_, err := os.Stat(filepath.Join(a.dir, name))
+	return err == nil
+}
+
+// The program ignores the signal, and is killed after a while. It must not
+// start again because of the save.
+func TestStopIgnored(t *testing.T) {
+	t.Parallel()
+	a := buildSlow(t)
+	a.env = []string{"STUBBORN=1"}
+	a.ready("off", []string{"-build", "sh '" + a.dir + "/build.sh'"})
+	a.hang("main.cpp")
+	replace(t, a.dir+"/app.h", "int a, b;", "int a, b, c;")
+	pids := a.hung()
+	a.cmd.Process.Signal(syscall.SIGTERM)
+	a.ends(137)
+	if goesOn(pids) {
+		t.Errorf("a command goes on: %v", pids)
+	}
+	if log := strings.Join(a.snapshot(&a.log), "\n"); strings.Contains(log, "restarted") || strings.Count(log, "building") > 1 {
+		t.Error(log)
+	}
+}
+
+func TestCompileLimit(t *testing.T) {
+	t.Parallel()
+	a := buildSlow(t)
+	a.env = []string{"HOTCRAFT_FAST=off"}
+	limit := int(max(10*time.Second, wait()/2).Seconds()) // the other compiles have to manage it
+	a.configured(settings{"compile_limit": limit})
+	a.waitLogNote("compiled every file once")
+	pid := a.next()["pid"]
+	a.hang("main.cpp")
+	replace(t, a.dir+"/main.cpp", `"v1"`, `"v2"`)
+	pids := a.hung()
+	a.waitLog("✗ main.cpp: the compiler wasn't done after")
+	a.gone(pids)
+	a.want(a.next(), "label", "v1", "pid", pid)
+	replace(t, a.dir+"/main.cpp", `"v2"`, `"v3"`)
+	a.waitLog("✓ patched label()")
+	a.want(a.next(), "label", "v3", "pid", pid)
+}
+
+func TestNewerSave(t *testing.T) {
+	t.Parallel()
+	a := buildSlow(t)
+	a.ready("off", nil)
+	pid := a.next()["pid"]
+	a.hang("main.cpp")
+	replace(t, a.dir+"/main.cpp", `"v1"`, `"v2"`)
+	pids := a.hung()
+	time.Sleep(3 * time.Second)
+	at := time.Now()
+	replace(t, a.dir+"/main.cpp", `"v2"`, `"v3"`)
+	line := a.waitLog("patched label()")
+	took := time.Since(at)
+	a.gone(pids)
+	a.want(a.next(), "label", "v3", "pid", pid)
+	var ms int
+	if _, err := fmt.Sscanf(line[strings.LastIndex(line, "·"):], "· %dms", &ms); err != nil {
+		t.Fatalf("%q: %v", line, err)
+	}
+	if said := time.Duration(ms) * time.Millisecond; said > took+100*time.Millisecond {
+		t.Errorf("it says %v, but the last save was %v ago", said, took)
+	}
+	for _, l := range a.snapshot(&a.log) {
+		var waited string
+		if n, _ := fmt.Sscanf(l, "hcc · waited %s for the save,", &waited); n == 1 {
+			if d, err := time.ParseDuration(waited); err != nil || d > took+100*time.Millisecond {
+				t.Errorf("%q, but the last save was %v ago", l, took)
+			}
+		}
+	}
+
+	// Another file, and then both together.
+	from := len(a.snapshot(&a.log))
+	a.hang("main.cpp")
+	replace(t, a.dir+"/main.cpp", `"v3"`, `"v4"`)
+	pids = a.hung()
+	replace(t, a.dir+"/util.c", `"c1"`, `"c2"`)
+	said := a.waitLogFrom(from, "patched")
+	a.gone(pids)
+	for _, f := range []string{"label()", "c_name"} {
+		if !strings.Contains(said, f) {
+			t.Errorf("%q lacks %s", said, f)
+		}
+	}
+	a.want(a.next(), "label", "v4", "pid", pid)
+	if n := strings.Count(strings.Join(a.snapshot(&a.log), "\n"), "✓ patched"); n != 2 {
+		t.Errorf("patched %d times, want 2", n)
+	}
+}
+
+// The first save waits until hotcraft has compiled every file once.
+func TestNewerSaveAtStart(t *testing.T) {
+	t.Parallel()
+	a := buildSlow(t)
+	a.hang("main.cpp")
+	a.start("off", nil)
+	pid, pids := a.next()["pid"], a.hung()
+	replace(t, a.dir+"/main.cpp", `"v1"`, `"v2"`)
+	a.waitLogNote("compiling every file once before the first patch")
+	replace(t, a.dir+"/main.cpp", `"v2"`, `"v3"`)
+	time.Sleep(200 * time.Millisecond)
+	hung, _ := strconv.Atoi(pids[1])
+	syscall.Kill(hung, syscall.SIGKILL)
+	a.waitLog("✓ patched label()")
+	a.want(a.next(), "label", "v3", "pid", pid)
+	if n := strings.Count(strings.Join(a.snapshot(&a.log), "\n"), "✓ patched"); n != 1 {
+		t.Errorf("patched %d times, want 1", n)
+	}
+}
+
+func TestNewerSaveBeforeRestart(t *testing.T) {
+	t.Parallel()
+	a := buildSlow(t)
+	a.ready("off", []string{"-build", "sh '" + a.dir + "/build.sh'"})
+	a.crashed()
+	a.hang("main.cpp")
+	replace(t, a.dir+"/main.cpp", `"v1"`, `"v2"`)
+	pids := a.hung()
+	replace(t, a.dir+"/main.cpp", `"v2"`, `"v3"`)
+	a.waitLog("restarted")
+	a.gone(pids)
+	a.want(a.next(), "label", "v3")
+	if n := strings.Count(strings.Join(a.snapshot(&a.log), "\n"), "restarted"); n != 1 || a.has("built") {
+		t.Errorf("restarted %d times, with a build: %v", n, a.has("built"))
+	}
+}
+
+// A library whose last save had a mistake is compiled again when it is loaded,
+// and the program waits for that.
+func TestStopLibrary(t *testing.T) {
+	t.Parallel()
+	a := buildLibs(t)
+	a.slowDown()
+	a.ready("off", nil, a.dir)
+	a.edit("plugin.cpp", "counter * 10 + 1", "counter * 10 + 2") // from now on hotcraft hears of the library
+	load := func(from, to string) []string {
+		if said := a.edit("plugin.cpp", from, to); !strings.Contains(said, "compile error") {
+			t.Fatalf("a mistake: %s", said)
+		}
+		a.hang("plugin.cpp")
+		a.touch("load")
+		return a.hung()
+	}
+
+	pids := load("counter * 10 + 2", "counter * 10 + x")
+	from := len(a.snapshot(&a.log))
+	replace(t, a.dir+"/plugin.cpp", "counter * 10 + x", "counter * 10 + 3")
+	said := a.waitLogFrom(from, "loaded just now")
+	a.gone(pids)
+	a.patched(said, "plugin_tick")
+	st := a.next()
+	a.want(st, "plugin", itoa(st.num("plugin")/10)+"3")
+
+	a.loads(false)
+	load("counter * 10 + 3", "counter * 10 + x")
+	a.stops(syscall.SIGTERM, 143)
+	for _, l := range a.snapshot(&a.out) {
+		if strings.Contains(l, " plugin=") && strings.HasSuffix(strings.Fields(l[strings.Index(l, " plugin="):])[0], "1") {
+			t.Errorf("the library ran as it was built: %s", l)
+		}
+	}
+}
+
+// A debugger that has the program stopped keeps it from ending, and from
+// letting hotcraft go.
+func TestStopDebugged(t *testing.T) {
+	eachDebugger(t, func(t *testing.T, name string) {
+		a := build(t, "app")
+		a.start("off", nil)
+		a.debug(name)
+		a.cmd.Process.Signal(syscall.SIGTERM)
+		a.waitLog("a debugger holds the program")
+		at := time.Now()
+		a.cmd.Process.Signal(syscall.SIGTERM)
+		a.ends(137)
+		if took := time.Since(at); took > 5*time.Second {
+			t.Errorf("it took %v to end", took)
+		}
+	})
+}
+
+// The program crashes while a save is compiled. That can't wait for the
+// compile, and the save goes into the restart.
+func TestCrashStopsCompile(t *testing.T) {
+	t.Parallel()
+	a := buildSlow(t)
+	a.ready("off", []string{"-build", "sh '" + a.dir + "/build.sh'"})
+	pid := a.next().num("pid")
+	a.hang("main.cpp")
+	replace(t, a.dir+"/main.cpp", `"v1"`, `"v2"`)
+	pids := a.hung()
+	syscall.Kill(pid, syscall.SIGSEGV)
+	a.waitLog("the program crashed")
+	a.waitLog("restarted")
+	a.gone(pids)
+	a.want(a.next(), "label", "v2")
+}
+
+func TestStopTest(t *testing.T) {
+	t.Parallel()
+	a := tests(t, "ninja")
+	a.touch("hold")
+	a.compiled()
+	build := exec.Command("ninja", "-C", a.dir+"/build", "-j50")
+	if err := build.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		build.Process.Signal(sigterm)
+		build.Wait()
+	}()
+	a.halfway()
+	a.put("hung", "0\n")
+	a.begin(os.Getenv("HOTCRAFT_FAST"), "test", a.dir+"/tests/shapes_test.cpp", "--", "shapes")
+	a.waitLog("a build is running in " + a.dir + "/build")
+	a.stops(syscall.SIGTERM, 143)
+}

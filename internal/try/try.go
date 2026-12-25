@@ -1,7 +1,7 @@
 package try
 
 import (
-	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/hamdiwanis/hotcraft/internal/child"
 	"github.com/hamdiwanis/hotcraft/internal/compdb"
 )
 
@@ -23,21 +24,22 @@ type Ready struct {
 const mark = "hcc-try"
 
 // Get uses what an earlier run left in dir again, with the changes made to it.
-func (p *Program) Get(dir string, note func(format string, args ...any)) (*Ready, error) {
-	if err := p.check(); err != nil {
+// It stops when ctx ends, with all that it has started.
+func (p *Program) Get(ctx context.Context, dir string, note func(format string, args ...any)) (*Ready, error) {
+	if err := p.check(ctx); err != nil {
 		return nil, err
 	}
 	if err := p.claim(dir); err != nil {
 		return nil, err
 	}
-	if err := p.checkout(dir, note); err != nil {
+	if err := p.checkout(ctx, dir, note); err != nil {
 		return nil, err
 	}
 	data := filepath.Join(dir, p.data.dir)
-	if err := p.data.get(data, note); err != nil {
+	if err := p.data.get(ctx, data, note); err != nil {
 		return nil, err
 	}
-	build, err := p.configure(dir)
+	build, err := p.configure(ctx, dir)
 	if err != nil {
 		return nil, err
 	}
@@ -52,19 +54,19 @@ func (p *Program) Get(dir string, note func(format string, args ...any)) (*Ready
 	return r, nil
 }
 
-func (p *Program) check() error {
+func (p *Program) check(ctx context.Context) error {
 	compiler := "gcc or clang"
 	if runtime.GOOS == "darwin" {
 		compiler += " (xcode-select --install)"
 	}
-	if err := compile(""); err != nil {
+	if err := compile(ctx, ""); err != nil {
 		return fmt.Errorf("%s needs a C compiler; install %s first", p.Name, compiler)
 	}
 	var missing []need
 	for _, n := range slices.Concat(tools, p.needs) {
 		_, err := exec.LookPath(n.name)
 		if n.header != "" {
-			err = compile("#include <" + n.header + ">\n")
+			err = compile(ctx, "#include <"+n.header+">\n")
 		}
 		if err != nil {
 			missing = append(missing, n)
@@ -91,14 +93,14 @@ func (p *Program) check() error {
 	return errors.New(text)
 }
 
-func compile(text string) error {
+func compile(ctx context.Context, text string) error {
 	cc := os.Getenv("CC")
 	if cc == "" {
 		cc = "cc"
 	}
 	cmd := exec.Command(cc, "-fsyntax-only", "-I/opt/homebrew/include", "-I/opt/local/include", "-I"+os.Getenv("HOMEBREW_PREFIX")+"/include", "-x", "c", "-")
 	cmd.Stdin = strings.NewReader(text)
-	return cmd.Run()
+	return child.Run(ctx, cmd)
 }
 
 func (p *Program) claim(dir string) error {
@@ -122,8 +124,8 @@ func (p *Program) claim(dir string) error {
 		os.WriteFile(filepath.Join(dir, ".git", mark), []byte(p.Name), 0o644))
 }
 
-func (p *Program) checkout(dir string, note func(string, ...any)) error {
-	if _, err := git(dir, "rev-parse", "-q", "--verify", "HEAD"); err == nil {
+func (p *Program) checkout(ctx context.Context, dir string, note func(string, ...any)) error {
+	if _, err := git(ctx, dir, "rev-parse", "-q", "--verify", "HEAD"); err == nil {
 		return nil
 	}
 	where, err := filepath.Abs(dir)
@@ -136,18 +138,18 @@ func (p *Program) checkout(dir string, note func(string, ...any)) error {
 		{"-c", "protocol.http.allow=never", "-c", "protocol.git.allow=never", "fetch", "-q", "--no-tags", "--depth", "1", p.source, p.commit},
 		{"checkout", "-q", "-f", "--detach", p.commit},
 	} {
-		if out, err := git(dir, args...); err != nil {
+		if out, err := git(ctx, dir, args...); err != nil {
 			return fmt.Errorf("git: %w\n%s", err, out)
 		}
 	}
-	if head, err := git(dir, "rev-parse", "HEAD"); err != nil || head != p.commit {
+	if head, err := git(ctx, dir, "rev-parse", "HEAD"); err != nil || head != p.commit {
 		return fmt.Errorf("%s has commit %q instead of %s", dir, head, p.commit)
 	}
 	return nil
 }
 
 // git never uses another repository, such as one that dir is in.
-func git(dir string, args ...string) (string, error) {
+func git(ctx context.Context, dir string, args ...string) (string, error) {
 	dir, err := filepath.Abs(dir)
 	if err != nil {
 		return "", err
@@ -156,15 +158,15 @@ func git(dir string, args ...string) (string, error) {
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GIT_DIR="+own, "GIT_WORK_TREE="+dir, "GIT_INDEX_FILE="+filepath.Join(own, "index"), "GIT_TERMINAL_PROMPT=0")
-	out, err := cmd.CombinedOutput()
-	return strings.TrimSpace(string(out)), err
+	out, err := child.Output(ctx, cmd)
+	return strings.TrimSpace(out), err
 }
 
-func (p *Program) configure(dir string) (string, error) {
+func (p *Program) configure(ctx context.Context, dir string) (string, error) {
 	build := filepath.Join(dir, "build")
 	cmd := exec.Command("cmake", append([]string{"-S", dir, "-B", build, "-DCMAKE_BUILD_TYPE=Debug", "-DCMAKE_C_FLAGS_DEBUG=-g -O0", "-DCMAKE_CXX_FLAGS_DEBUG=-g -O0", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"}, p.options...)...)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return "", fmt.Errorf("cmake: %w\n%s", err, bytes.TrimSpace(out))
+	if out, err := child.Output(ctx, cmd); err != nil {
+		return "", fmt.Errorf("cmake: %w\n%s", err, strings.TrimSpace(out))
 	}
 	return build, nil
 }

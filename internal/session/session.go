@@ -76,6 +76,8 @@ type Session struct {
 	pauser   pause.Pauser // nil if the agent stops the threads
 	fallback string       // why it isn't used, once known
 
+	ctx context.Context // see Until
+
 	units   []*unit
 	entries []compdb.Entry
 	all     union
@@ -176,6 +178,7 @@ type Result struct {
 type CompileError struct {
 	Output string
 	Dir    string // where the compiler ran
+	Slow   bool   // it didn't get to an end
 }
 
 func (e *CompileError) Error() string { return e.Output }
@@ -243,15 +246,17 @@ type build struct {
 	listed map[string][]compdb.Entry
 }
 
-// Prepare gets ready to run a program.
-func Prepare(db string, exe string, settings Settings) (*Session, error) {
+// Prepare gets ready to run a program. If ctx ends, the compiles do too, and it
+// returns the cause; so do all calls with a ctx.
+func Prepare(ctx context.Context, db, exe string, settings Settings) (*Session, error) {
 	s := &Session{settings: settings, visit: &Visit{}}
-	clean()
+	s.Until(context.Background())
+	clean(false)
 	var err error
 	if s.tmp, err = os.MkdirTemp("", fmt.Sprintf("hotcraft-%d-", os.Getpid())); err != nil {
 		return nil, err
 	}
-	if _, err := s.Read(db, exe); err != nil {
+	if _, err := s.Read(ctx, db, exe); err != nil {
 		s.Close()
 		return nil, err
 	}
@@ -263,10 +268,13 @@ func Prepare(db string, exe string, settings Settings) (*Session, error) {
 // sources have to be compiled, to compare saves with: that is done while the
 // program runs. Results that still hold are used again. A running program
 // isn't affected.
-func (s *Session) Read(db string, exe string) (int, error) {
+func (s *Session) Read(ctx context.Context, db, exe string) (int, error) {
+	defer s.Until(ctx)()
 	s.next = nil
 	if s.basis != nil {
-		s.basis.halt()
+		if err := s.basis.halt(s.ctx); err != nil {
+			return 0, err
+		}
 	}
 	d, bare := openDisk(exe)
 	if bare != nil {
@@ -289,11 +297,11 @@ func (s *Session) Read(db string, exe string) (int, error) {
 		b.db = compdb.Path(db)
 	}
 	b.read = at(b.db)
-	entries, unknown, err := commands(db, im, libs, s.settings.jobs())
-	if err != nil {
+	entries, unknown, err := s.commands(db, im, libs)
+	if err = cmp.Or(context.Cause(ctx), err); err != nil {
 		return 0, err
 	}
-	ignorePCH(entries)
+	ignorePCH(ctx, entries)
 	s.settings.change(entries)
 	b.unread, b.listed = unread{files: unknown}, bySource(entries)
 	if there := slices.DeleteFunc(slices.Clone(entries), func(e compdb.Entry) bool { return missing(e.Source) }); len(there) > 0 {
@@ -376,6 +384,9 @@ func (s *Session) Read(db string, exe string) (int, error) {
 	}
 	if len(old.Files) > 0 {
 		return 0, old
+	}
+	if ctx.Err() != nil {
+		return 0, context.Cause(ctx)
 	}
 	s.next = b
 	return len(stale), nil
@@ -470,12 +481,15 @@ func (u *unit) current() bool {
 	return u.made != nil && maps.Equal(u.made, versions(slices.Collect(maps.Keys(u.made))))
 }
 
+// Clean removes the temporary files of this run.
+func Clean() { clean(true) }
+
 // clean removes what earlier runs left behind when they were killed.
-func clean() {
+func clean(own bool) {
 	dirs, _ := filepath.Glob(filepath.Join(os.TempDir(), "hotcraft-*-*"))
 	for _, d := range dirs {
 		var pid, n int
-		if _, err := fmt.Sscanf(filepath.Base(d), "hotcraft-%d-%d", &pid, &n); err == nil && syscall.Kill(pid, 0) == syscall.ESRCH {
+		if _, err := fmt.Sscanf(filepath.Base(d), "hotcraft-%d-%d", &pid, &n); err == nil && (own && pid == os.Getpid() || syscall.Kill(pid, 0) == syscall.ESRCH) {
 			os.RemoveAll(d)
 		}
 	}
@@ -537,7 +551,8 @@ var ErrEnded = errors.New("the program ended at once")
 //
 // If args is a command that starts the program, Start doesn't wait for that:
 // then Visits has each start of the program, for Enter.
-func (s *Session) Start(args []string) error {
+func (s *Session) Start(ctx context.Context, args []string) error {
+	defer s.Until(ctx)()
 	s.Leave()
 	if s.next != nil {
 		s.use()
@@ -557,7 +572,7 @@ func (s *Session) ready() {
 // launch runs the program and connects to it. If held is true, it waits
 // before its own code runs.
 func (s *Session) launch(args []string, held bool) error {
-	lib, err := agent.Library()
+	lib, err := agent.Library(s.ctx)
 	if err != nil {
 		return err
 	}
@@ -611,18 +626,25 @@ func (s *Session) launch(args []string, held bool) error {
 			err = s.Enter(v)
 		}
 	case <-ended:
+	case <-s.ctx.Done():
 	case <-time.After(10 * time.Second):
 	}
 	if err != nil {
+		wait := 200 * time.Millisecond
+		if s.ctx.Err() != nil {
+			cmd.Process.Signal(syscall.SIGTERM)
+			wait = 3 * time.Second
+		}
 		select {
 		case <-ended:
-			return ErrEnded
-		case <-time.After(200 * time.Millisecond):
+			err = ErrEnded
+		case <-time.After(wait):
+			cmd.Process.Kill()
+			<-ended
 		}
-		cmd.Process.Kill()
-		<-ended
+		return cmp.Or(context.Cause(s.ctx), err)
 	}
-	return err
+	return nil
 }
 
 // Visits gets each start of the program by the command that Start ran.
@@ -657,8 +679,9 @@ func (s *Session) Enter(v *Visit) error {
 	}
 	if err != nil {
 		s.Leave()
+		return cmp.Or(context.Cause(s.ctx), err)
 	}
-	return err
+	return nil
 }
 
 // connect answers the program that has just started.
@@ -668,6 +691,7 @@ func (s *Session) connect(v *Visit) error {
 		v.Refuse()
 		return errors.New("the program runs in a PID namespace of its own, so hcc can't look into it")
 	}
+	defer context.AfterFunc(s.ctx, v.Refuse)()
 	c, err := agent.Welcome(v.c)
 	if err != nil {
 		return err
@@ -699,6 +723,9 @@ func (s *Session) Ended() bool { return len(s.Done) > 0 || s.visit.ended() }
 // Signal sends a signal to the program, and to the command that started it.
 func (s *Session) Signal(sig os.Signal) {
 	s.Cmd.Process.Signal(sig)
+	if s.door == nil {
+		return
+	}
 	if v := s.door.latest(); v != nil && !v.ended() && v.pid != s.Cmd.Process.Pid {
 		v.proc.Signal(sig)
 	}
@@ -713,8 +740,9 @@ func (s *Session) speedUpAll() {
 
 // Attach takes over the program that was read, which is running already. When
 // the session is closed, it goes on with the code it has then.
-func (s *Session) Attach(t *attach.Target) error {
-	lib, err := agent.LateLibrary()
+func (s *Session) Attach(ctx context.Context, t *attach.Target) error {
+	defer s.Until(ctx)()
+	lib, err := agent.LateLibrary(ctx)
 	if err != nil {
 		return err
 	}
@@ -723,7 +751,7 @@ func (s *Session) Attach(t *attach.Target) error {
 		t.Wait()
 		s.Done <- nil
 	}()
-	c, err := t.Load(lib)
+	c, err := t.Load(ctx, lib)
 	if err != nil {
 		return err
 	}
@@ -826,7 +854,9 @@ func (s *Session) compile(units []*unit) ([]compiled, []error) {
 			}
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			out[i], errs[i] = s.compileOne(u)
+			if errs[i] = context.Cause(s.ctx); errs[i] == nil {
+				out[i], errs[i] = s.compileOne(u)
+			}
 		}()
 	}
 	wg.Wait()
@@ -865,8 +895,11 @@ func (s *Session) compileOne(u *unit) (c compiled, err error) {
 		return c, nil
 	}
 	if f, src := s.usable(u); f != nil {
-		if c, err = s.compileWith(context.Background(), u, f, src, u.keep); err == nil {
-			return c, nil
+		if c, err = s.compileWith(s.ctx, u, f, src, u.keep); err == nil || s.ctx.Err() != nil {
+			return c, err
+		} else if hung(err) {
+			s.forget(u, f)
+			return c, err
 		}
 		// Most likely a mistake in the source, and the normal compile fails
 		// too. If it doesn't, the fast one isn't good for this file.
@@ -876,7 +909,7 @@ func (s *Session) compileOne(u *unit) (c compiled, err error) {
 			}
 		}()
 	}
-	return s.compileWith(context.Background(), u, nil, "", u.keep)
+	return s.compileWith(s.ctx, u, nil, "", u.keep)
 }
 
 // compileWith compiles a unit, the fast way if f isn't nil. src is the source
@@ -896,7 +929,9 @@ func (s *Session) compileWith(ctx context.Context, u *unit, f *fast, src, keep s
 		}
 		args = u.CommandWith(f.header, rest, o, deps, f.clang)
 	}
-	if _, err := s.exec(ctx, u.Dir, args); err != nil {
+	if _, err := s.exec(ctx, u.Dir, args); errors.Is(err, errSlow) {
+		return c, s.tooSlow(u)
+	} else if err != nil {
 		return c, err
 	}
 	c.deps, c.all = s.deps(deps, u)
@@ -1029,6 +1064,9 @@ func (s *Session) save(files map[string]bool, hit map[*unit]bool, waiting bool, 
 		}
 	}()
 	objs, errs := s.compile(units)
+	if err := context.Cause(s.ctx); err != nil {
+		return nil, err
+	}
 	if current != nil && !current() {
 		return nil, ErrStale
 	}
@@ -1057,7 +1095,7 @@ func (s *Session) save(files map[string]bool, hit map[*unit]bool, waiting bool, 
 	}
 	did := &Result{Compile: time.Since(t0), broken: errors.Join(broken...), reasons: append(slices.Clone(s.unread.changes), s.refused(files)...)}
 	defer func() {
-		if errors.Is(err, ErrStale) {
+		if s.cut(err) {
 			return
 		}
 		// A carried layout must reach every file that uses it, or none.
@@ -1089,7 +1127,9 @@ func (s *Session) save(files map[string]bool, hit map[*unit]bool, waiting bool, 
 	if err := s.hold(); err != nil {
 		return nil, err
 	}
-	if err := s.update(units, files, did); err != nil {
+	if err := s.update(units, files, did); errors.As(err, new(*link.Restart)) && s.ctx.Err() != nil {
+		return nil, context.Cause(s.ctx) // a compile that didn't end may be the reason
+	} else if err != nil {
 		return nil, err
 	}
 	did.Away = s.away(units, was, files, len(did.Patched) == 0)

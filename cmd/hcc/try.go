@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"os"
@@ -53,15 +54,24 @@ func prepareTry(args []string) (*runner, error) {
 	}
 	logTo(*log)
 	note := func(format string, args ...any) { say("›", format, args...) }
-	r, err := p.Get(*dir, note)
+	r := &runner{verbose: *verbose}
+	r.listen()
+	err := r.during(nil, func(ctx context.Context) error {
+		got, err := p.Get(ctx, *dir, note)
+		if err == nil {
+			r.db, r.command, r.args = got.DB, got.Build, got.Args
+		}
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
-	return &runner{db: r.DB, command: r.Build, verbose: *verbose, args: r.Args, ready: func() {
+	r.ready = func() {
 		time.AfterFunc(3*time.Second, func() { // after what the program prints first
 			if edits := p.Suggest(*dir); edits != "" {
 				say("›", "change it while it runs, and save. For example:%s", edits)
 			}
 		})
-	}}, nil
+	}
+	return r, nil
 }

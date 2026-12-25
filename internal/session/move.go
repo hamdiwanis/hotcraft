@@ -3,7 +3,6 @@ package session
 import (
 	"bytes"
 	"cmp"
-	"context"
 	"debug/dwarf"
 	"encoding/binary"
 	"errors"
@@ -607,7 +606,7 @@ func (s *Session) compileLoose(v *body, live *obj.File, name string) (l loose, e
 	}
 	defer os.RemoveAll(dir)
 	asm, o := filepath.Join(dir, "a.s"), filepath.Join(dir, "a.o")
-	if _, err := s.exec(context.Background(), u.Dir, u.Assembly(asm, fn.GCC())); err != nil {
+	if _, err := s.exec(s.ctx, u.Dir, u.Assembly(asm, fn.GCC())); err != nil {
 		return l, failed
 	}
 	if !u.current() {
@@ -620,7 +619,7 @@ func (s *Session) compileLoose(v *body, live *obj.File, name string) (l loose, e
 	if err := os.WriteFile(asm, []byte(move.Loosen(string(b), own)), 0o600); err != nil {
 		return l, err
 	}
-	if _, err := s.exec(context.Background(), u.Dir, append(slices.Clone(u.Compiler()), "-c", asm, "-o", o)); err != nil {
+	if _, err := s.exec(s.ctx, u.Dir, append(slices.Clone(u.Compiler()), "-c", asm, "-o", o)); err != nil {
 		return l, failed
 	}
 	f, err := obj.OpenDebug(o)

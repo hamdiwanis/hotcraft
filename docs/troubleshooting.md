@@ -53,6 +53,11 @@ save, so the second save of a file is faster than the first. After the start, hc
 compiles every file of the program once in the background. A save that comes earlier
 waits for that.
 
+If a compiler hangs, hcc stops it after 10 minutes and says
+`main.cpp: the compiler wasn't done after 10 minutes, so hcc stopped it`.
+`compile_limit` in the [settings](settings.md) is another time. A newer save of the
+file doesn't wait for that: it starts the compile again.
+
 ## When hcc can't attach
 
 | Message | What to do |

@@ -394,10 +394,45 @@ func PIDFD(pid int) (int, error) {
 // watches for the end in another way first.
 func Wait(cmd *exec.Cmd) error {
 	if fd, err := PIDFD(cmd.Process.Pid); err == nil {
-		WaitFD(fd)
-		syscall.Close(fd)
+		if err := Over(cmd.Process.Pid, fd); err != nil {
+			return err
+		}
 	}
 	return cmd.Wait()
+}
+
+// Over waits until a process ends, and closes its PIDFD. It returns ErrHeld if
+// it was killed and a debugger hides that.
+func Over(pid, fd int) error {
+	done := make(chan struct{})
+	go func() {
+		WaitFD(fd)
+		syscall.Close(fd)
+		close(done)
+	}()
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for was := false; ; {
+		select {
+		case <-done:
+			return nil
+		case <-tick.C:
+			now := dead(pid)
+			if was && now {
+				return ErrHeld
+			}
+			was = now
+		}
+	}
+}
+
+// dead reports whether all threads of a process are over.
+func dead(pid int) bool {
+	if !ended(pid, pid) {
+		return false
+	}
+	tasks, err := (&tracer{pid: pid}).tids()
+	return err == nil && !slices.ContainsFunc(tasks, func(tid int) bool { return !ended(pid, tid) })
 }
 
 // WaitFD waits until the process of a PIDFD ends.

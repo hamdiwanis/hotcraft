@@ -1,0 +1,183 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"maps"
+	"os"
+	"os/signal"
+	"slices"
+	"syscall"
+	"time"
+
+	"github.com/hamdiwanis/hotcraft/internal/child"
+	"github.com/hamdiwanis/hotcraft/internal/session"
+)
+
+// errStopped means that the main loop has something to handle first: a signal
+// or the end of the program.
+var errStopped = errors.New("stopped")
+
+// listen takes the signals. Ctrl-C reaches the program too; hotcraft ends when
+// it does. Ignoring the signal instead would make the program ignore it as well.
+func (r *runner) listen() {
+	r.intr, r.term, r.quit = make(chan os.Signal, 1), make(chan os.Signal, 1), make(chan os.Signal, 1)
+	signal.Notify(r.intr, os.Interrupt)
+	signal.Notify(r.term, syscall.SIGTERM)
+	if !signal.Ignored(syscall.SIGHUP) { // nohup
+		signal.Notify(r.term, syscall.SIGHUP)
+	}
+	signal.Notify(r.quit, syscall.SIGQUIT)
+}
+
+// during does work that can take long. The work's ctx ends when there is
+// something else to handle first, or when files, if given, have changed.
+func (r *runner) during(files map[string]string, work func(ctx context.Context) error) error {
+	if r.signalled() {
+		return r.stopped()
+	}
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	save, newer := session.Newer(ctx)
+	done, here := make(chan error, 1), make(chan func())
+	r.here = here
+	go func() { done <- work(save) }()
+	paths, news := slices.Collect(maps.Keys(files)), 0
+	var late <-chan time.Time
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	began, told := time.Now(), false
+	for {
+		select {
+		case err := <-done:
+			if err != nil && (!r.started || r.pid != 0) && r.signalled() {
+				return r.stopped()
+			}
+			return err
+		case f := <-here:
+			f()
+		case <-late:
+			session.Clean()
+			return r.stopped()
+		case <-tick.C:
+		}
+		if ctx.Err() == nil && r.interrupted() {
+			cancel(errStopped)
+			if r.s == nil { // nothing runs that could be left half changed
+				late = time.After(2 * child.Grace)
+			}
+		}
+		r.pass(began, &told)
+		if files != nil && save.Err() == nil && news != watched().News() {
+			news = watched().News()
+			if len(diff(files, stamps(paths))) > 0 {
+				r.noticed = time.Now()
+				newer()
+			}
+		}
+	}
+}
+
+// onMain runs f in the main loop, for work that during does.
+func (r *runner) onMain(f func()) {
+	done := make(chan struct{})
+	r.here <- func() {
+		defer close(done)
+		f()
+	}
+	<-done
+}
+
+// wait runs f, which takes as long as a debugger has the program stopped, and
+// maybe a compile, which ends when there is something else to handle first.
+func (r *runner) wait(f func()) {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	undo, done := r.s.Until(ctx), make(chan struct{})
+	go func() {
+		defer close(done)
+		defer undo()
+		f()
+	}()
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	began, told := time.Now(), false
+	for {
+		select {
+		case <-done:
+			return
+		case <-tick.C:
+			if ctx.Err() == nil && r.interrupted() {
+				cancel(errStopped)
+			}
+			r.pass(began, &told)
+		}
+	}
+}
+
+func (r *runner) interrupted() bool {
+	return r.signalled() || r.started && len(r.s.Done) > 0 || r.alive && r.s.Ended()
+}
+
+// pass is for while the program may not answer. It has to get the signal that
+// ends the run, and hcc lets go of one that it didn't start.
+func (r *runner) pass(began time.Time, told *bool) {
+	if r.s == nil {
+		return
+	}
+	if n := r.s.Left(); n > 0 && !r.patient && !r.building && time.Since(began) > time.Second {
+		r.patient = true
+		say("·", "compiling every file once before the first patch: %d to go", n)
+	}
+	if !r.started {
+		return
+	}
+	halted := r.alive && r.s.Halted()
+	if halted && !*told {
+		*told = true
+		say("·", "a debugger has stopped the program. hcc goes on when the program does")
+	}
+	switch {
+	case r.pid != 0:
+		if halted && r.signalled() {
+			r.s.Conn.Close()
+		}
+	case len(r.term) > 0 && len(r.crashes) == 0:
+		r.obey(<-r.term)
+	}
+	select {
+	case <-r.kill:
+		r.overdue()
+	default:
+	}
+}
+
+// signalled reports whether a signal came that ends the run, or restarts the
+// program.
+func (r *runner) signalled() bool {
+	if r.started && r.pid == 0 && len(r.crashes) == 0 {
+		select {
+		case <-r.intr: // it is for the program, which may not even end then
+		default:
+		}
+	}
+	return r.ordered || len(r.term)+len(r.intr) > 0 || len(r.quit) > 0 && (r.started || r.s == nil)
+}
+
+// stopped says how the run ends because of a signal, unless that is up to the
+// main loop.
+func (r *runner) stopped() error {
+	if r.started {
+		return errStopped
+	}
+	var sig os.Signal
+	select {
+	case sig = <-r.term:
+	case sig = <-r.intr:
+	case sig = <-r.quit:
+	}
+	if r.pid != 0 {
+		say("·", "pid %d goes on as it was", r.pid)
+	}
+	return ended{128 + int(sig.(syscall.Signal))}
+}

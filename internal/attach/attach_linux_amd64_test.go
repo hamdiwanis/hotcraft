@@ -2,6 +2,7 @@ package attach
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -77,7 +78,7 @@ func alive(cmd *exec.Cmd) bool {
 
 func library(t *testing.T) string {
 	t.Helper()
-	lib, err := agent.LateLibrary()
+	lib, err := agent.LateLibrary(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +90,7 @@ func attached(pid int, lib string) (*Target, *agent.Conn, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	c, err := target.Load(lib)
+	c, err := target.Load(context.Background(), lib)
 	if err == nil {
 		_, err = c.Thread()
 	}
@@ -425,7 +426,7 @@ func TestOtherUser(t *testing.T) {
 // attacher is a process that gets killed while it works.
 func attacher(mode string) {
 	mode, pid, _ := strings.Cut(mode, ":")
-	lib, err := agent.LateLibrary()
+	lib, err := agent.LateLibrary(context.Background())
 	n := 0
 	fmt.Sscan(pid, &n)
 	switch {

@@ -3,6 +3,7 @@ package agent
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	_ "embed"
 	"encoding/binary"
@@ -22,6 +23,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/hamdiwanis/hotcraft/internal/child"
 	"github.com/hamdiwanis/hotcraft/internal/pause"
 )
 
@@ -35,16 +37,16 @@ var source = slices.Concat(agentC, crashC)
 
 var le = binary.LittleEndian
 
-func Library() (string, error) { return Compile("agent", source) }
+func Library(ctx context.Context) (string, error) { return Compile(ctx, "agent", source) }
 
 // LateLibrary is for a program that runs already, which has little room for
 // another library's thread-locals.
-func LateLibrary() (string, error) {
-	return Compile("agent", slices.Concat([]byte("#define LATE\n"), source))
+func LateLibrary(ctx context.Context) (string, error) {
+	return Compile(ctx, "agent", slices.Concat([]byte("#define LATE\n"), source))
 }
 
 // It is built with the user's own compiler the first time, and kept.
-func Compile(name string, source []byte) (string, error) {
+func Compile(ctx context.Context, name string, source []byte) (string, error) {
 	cc := os.Getenv("CC")
 	if cc == "" {
 		cc = "cc"
@@ -72,9 +74,10 @@ func Compile(name string, source []byte) (string, error) {
 		return "", err
 	}
 	tmp := fmt.Sprintf("%s.%d", path, os.Getpid())
-	cmd := exec.Command(cc, append(args, "-o", tmp)...)
+	defer os.Remove(tmp)
+	cmd := child.Alone(exec.Command(cc, append(args, "-o", tmp)...))
 	cmd.Stdin = bytes.NewReader(source)
-	if out, err := cmd.CombinedOutput(); errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
+	if out, err := child.Output(ctx, cmd); errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
 		return "", fmt.Errorf("there is no C compiler %q, which hcc needs once to build a small library; install gcc or clang (on a Mac: xcode-select --install), or name yours in CC", cc)
 	} else if err != nil {
 		return "", fmt.Errorf("compiling the %s with %s: %w\n%s", name, cc, err, out)

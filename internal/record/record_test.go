@@ -1,6 +1,7 @@
 package record
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -22,6 +23,12 @@ func TestMain(m *testing.M) {
 		os.Exit(99) // or the build would run these tests, and so on
 	}
 	os.Exit(m.Run())
+}
+
+func run(dir string, args []string) error {
+	cmd := exec.Command(args[0], args[1:]...)
+	cmd.Dir = dir
+	return cmd.Run()
 }
 
 type folder struct {
@@ -48,7 +55,7 @@ func both(t *testing.T, test func(f *folder)) {
 			}
 			f := &folder{T: t, dir: filepath.Join(dir, "a folder")}
 			os.Mkdir(f.dir, 0o755)
-			if f.r, err = Open(f.dir); err != nil {
+			if f.r, err = Open(context.Background(), f.dir); err != nil {
 				t.Fatal(err)
 			}
 			test(f)
@@ -107,7 +114,7 @@ func (f *folder) load(program string) (known map[string]string, missing string) 
 	if err != nil {
 		f.Fatal(err)
 	}
-	entries, lost, err := Load(f.r.Path, program, im.Sources(), 2)
+	entries, lost, err := Load(f.r.Path, program, im.Sources(), 2, run)
 	if err != nil {
 		f.Fatal(err)
 	}
@@ -189,7 +196,7 @@ func TestCompilerPath(t *testing.T) {
 			f.Setenv("CC", short)
 		}
 		var err error
-		if f.r, err = Open(f.dir); err != nil {
+		if f.r, err = Open(context.Background(), f.dir); err != nil {
 			f.Fatal(err)
 		}
 		f.builds(`$CC -DF=1 main.c f.c -o p`)
@@ -200,12 +207,12 @@ func TestCompilerPath(t *testing.T) {
 func TestFolders(t *testing.T) {
 	both(t, func(f *folder) {
 		f.Chdir(f.dir)
-		here, err := Open(".")
+		here, err := Open(context.Background(), ".")
 		if err != nil || here.Path != f.r.Path {
 			f.Errorf("%v %v, want %s", here, err, f.r.Path)
 		}
 		f.Chdir("..")
-		if up, err := Open("."); err != nil || up.Path == f.r.Path {
+		if up, err := Open(context.Background(), "."); err != nil || up.Path == f.r.Path {
 			f.Errorf("%v %v: the same as for another folder", up, err)
 		}
 		if fi, err := os.Stat(filepath.Dir(f.r.Path)); err != nil || fi.Mode().Perm() != 0o700 {
@@ -290,7 +297,7 @@ func TestFind(t *testing.T) {
 		}
 
 		// A newer one, from another folder.
-		r, err := Open(f.TempDir())
+		r, err := Open(t.Context(), f.TempDir())
 		if err != nil {
 			t.Fatal(err)
 		}

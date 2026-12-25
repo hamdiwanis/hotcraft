@@ -35,7 +35,7 @@ func visiting(t *testing.T) *visitors {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v.lib, err = agent.Library(); err != nil {
+	if v.lib, err = agent.Library(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if v.door, err = openDoor(v.socket, v.path, agent.FileOf(fi), func(pid int) { v.more <- pid }); err != nil {

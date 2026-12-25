@@ -37,6 +37,8 @@ This will be the first release.
 - An optional header runs your code before and after a patch, and carries objects
   over to a changed struct.
 - `hotcraft.json` keeps a project's settings, so that `hcc run` alone starts it.
+- A save during a compile starts it again with the newer code. A compile that hangs
+  is stopped after 10 minutes, or as `hotcraft.json` says.
 - `-on-patch` runs a command with the result of each save, and `-notify` shows it
   on the desktop.
 - `hcc doctor` finds out why hotcraft doesn't work somewhere, and `hcc report`

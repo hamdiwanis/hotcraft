@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"os"
 	"strings"
@@ -14,6 +15,8 @@ import (
 func (r *runner) restart() error {
 	if r.pid != 0 {
 		say("✗", "%v", errNotOurs)
+		return nil
+	} else if r.ordered {
 		return nil
 	}
 	r.note(control.Event{Event: "restarting", Message: "restarting", Reasons: []string{"you asked for it"}, Diagnostics: r.standing})
@@ -52,30 +55,17 @@ func (r *runner) again(saved time.Time) error {
 	}
 	was, plain := r.alive, r.s.Deoptimized()
 	t := time.Now()
-	stop := func() error {
-		if r.returned() {
-			return errReturned
-		}
-		if err := r.stop(); err != nil {
-			return err
-		}
-		r.tty.restore()
-		return nil
+	stop := func() (err error) {
+		r.onMain(func() { err = r.giveWay() })
+		return err
 	}
-	start := func() error { return r.s.Again(r.args, stop) }
+	start := func(ctx context.Context) error { return r.s.Again(ctx, r.args, stop) }
 	if r.script() {
 		start = r.s.Check
 	}
-	err := start()
-	for errors.Is(err, session.ErrStale) {
-		if !r.accept() {
-			return nil
-		}
-		r.loop = false
-		err = start()
-	}
+	err := r.lately(&saved, start)
 	r.addNew()
-	if errors.Is(err, errReturned) {
+	if errors.Is(err, errReturned) || errors.Is(err, errStopped) {
 		return nil
 	}
 	if errors.As(err, &ended{}) {
@@ -111,12 +101,54 @@ func (r *runner) again(saved time.Time) error {
 		}
 		return r.rebuild(saved)
 	case errors.Is(err, session.ErrRebuilt):
-		if _, err = r.s.Read(r.db, r.exe); err == nil {
+		err = r.lately(&saved, func(ctx context.Context) error {
+			_, err := r.s.Read(ctx, r.db, r.exe)
+			return err
+		})
+		if err == nil {
 			return r.replace(saved)
+		} else if errors.Is(err, errStopped) {
+			return nil
+		} else if errors.As(err, &ended{}) {
+			return err
 		}
 	}
 	e := r.outcome(nil, err, nil, 0)
 	return r.failed(e, "not restarted: build the program again; %s\n%s", r.still(), strings.Join(e.Reasons, "\n"))
+}
+
+// lately does work with the files as they are, and starts over when one of them
+// is saved. The time of the last save goes to saved. If a signal comes first,
+// the main loop has to handle it.
+func (r *runner) lately(saved *time.Time, work func(ctx context.Context) error) error {
+	for {
+		err := r.during(r.used(), work)
+		switch {
+		case errors.Is(err, session.ErrStale):
+			if !r.accept() {
+				return errStopped
+			}
+			r.loop, *saved = false, lastSave(r.s.Files(), *saved)
+		case errors.Is(err, errStopped) && !r.signalled(): // the program ended
+			if err := r.ending(); err != nil {
+				return err
+			}
+		default:
+			return err
+		}
+	}
+}
+
+// giveWay ends the old program, if it still has to.
+func (r *runner) giveWay() error {
+	if r.returned() {
+		return errReturned
+	}
+	if err := r.stop(); err != nil {
+		return err
+	}
+	r.tty.restore()
+	return nil
 }
 
 var errReturned = errors.New("no restart")

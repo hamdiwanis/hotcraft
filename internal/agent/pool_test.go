@@ -13,7 +13,7 @@ import (
 
 func connect(t *testing.T, text string, options ...string) *Conn {
 	t.Helper()
-	lib, err := Library()
+	lib, err := Library(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
