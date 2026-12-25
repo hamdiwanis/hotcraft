@@ -341,7 +341,9 @@ func TestRestartEvents(t *testing.T) {
 // The same if no build is needed.
 func TestRestartEventsAlong(t *testing.T) {
 	t.Parallel()
-	a := startBuild(t, "app")
+	a := build(t, "app")
+	a.env = []string{"TMPDIR=" + temporary(t)}
+	a.startBuild()
 	events := a.follow(a.dir)
 	first := a.next().num("pid")
 	want := func(kinds ...string) (last told) {

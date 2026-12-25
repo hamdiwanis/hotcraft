@@ -70,6 +70,12 @@ func (s *Session) describePatch(p *link.Patch) {
 	}
 }
 
+// describes reports whether an address is in what the agent keeps for debuggers.
+func (s *Session) describes(at uint64) bool {
+	const header = 32
+	return slices.ContainsFunc(s.objects, func(o object) bool { return at >= o.id && at-o.id < header+uint64(len(o.image)) })
+}
+
 func (s *Session) retract(n int) {
 	for _, o := range s.objects[n:] {
 		s.Conn.Forget(o.id)

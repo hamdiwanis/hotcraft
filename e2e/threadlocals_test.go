@@ -64,8 +64,9 @@ func TestNewThreadLocals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.save(h, strings.Replace(string(b), "// HEADER", "inline thread_local int both = 7;\n// HEADER", 1))
-	a.waitLog("no function changed")
+	contains(t, a.hears(func() {
+		a.save(h, strings.Replace(string(b), "// HEADER", "inline thread_local int both = 7;\n// HEADER", 1))
+	}), "no function changed")
 	a.patched(a.edit("other.cpp", "return from++ + in.text.size();", "return both;"), "from_other()")
 	a.want(a.next(), "other", "7")
 	a.patched(a.edit("main.cpp", "return ++existing + calls;", "return both = 9;"), "next()")
@@ -93,7 +94,7 @@ func TestRefusedThreadLocals(t *testing.T) {
 		{"long work(int id) { return id; }", "alignas(8192) static thread_local char big[1];\nlong work(int id) { return id + big[0]; }", "alignment"},
 	}
 	if runtime.GOOS == "linux" { // libstdc++ has a thread-local for this
-		cases = append(cases, struct{ old, new, why string }{"long work(int id) { return id; }", "#include <mutex>\nstatic void set() {}\nlong work(int id) { static std::once_flag once; std::call_once(once, set); return id; }", "the thread-local variable std::__once_call"})
+		cases = append(cases, struct{ old, new, why string }{"long work(int id) { return id; }", "#include <mutex>\nstatic void set() {}\nlong work(int id) { static std::once_flag once; std::call_once(once, set); return id; }", "thread-local variable std::__once_call"})
 	}
 	for _, c := range cases {
 		a.refused(a.edit("main.cpp", c.old, c.new), c.why)

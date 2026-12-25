@@ -83,7 +83,12 @@ var nested = regexp.MustCompile(`E\d`)
 func Static(name string) (shared string, ok bool) {
 	if v, fn, ok := strings.Cut(name, "@"); ok { // from nameStatics
 		fn, _, _ = strings.Cut(fn, "#")
-		return strings.TrimPrefix(v, fn+".") + "@" + fn, true
+		for _, f := range []string{fn, strings.TrimPrefix(fn, "_")} { // macOS has the _ only in one of them
+			if v, ok := strings.CutPrefix(v, f+"."); ok {
+				return v + "@" + f, true
+			}
+		}
+		return v + "@" + fn, true
 	}
 	if !strings.HasPrefix(strings.TrimLeft(name, "_"), "ZZ") {
 		fn, v, ok := strings.Cut(name, ".") // clang's first one

@@ -136,6 +136,42 @@ func TestOtherOptions(t *testing.T) {
 	a.want(a.next(), "small", "100/0")
 }
 
+func TestOptimisedNewFile(t *testing.T) {
+	t.Parallel()
+	a := buildWith(t, "opt", func(string) []string { return []string{"-g", "-O2"} })
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+	first := a.next()
+	a.write("new.cpp", `#include "work.h"
+static int calls = 0;
+int from_new_file(int x) {
+	auto twice = [](int y) { return y * 2; };
+	return ++calls * 1000 + twice(clamp(x));
+}
+`)
+	said := a.edit("work.cpp", "int uses_range(int x) { return range(x) > 3 ? 1000 : 1; }", "int from_new_file(int x);\nint uses_range(int x) { return from_new_file(x); }")
+	a.patched(said, "uses_range(int)", "*")
+	contains(t, said, "new.cpp is new in the program, compiled like ")
+	a.counts("range", 12)
+	a.patched(a.edit("new.cpp", "y * 2", "y * 3"), "from_new_file(int)", "*")
+	a.counts("range", 18)
+	const lambda = "	return [base](int x) { return base + x; };"
+	a.refused(a.edit("work.cpp", lambda, "	std::function<int(int)> other = [](int y) { return y + 1; };\n	if (other(base) < 0) return other;\n"+lambda), "the captures of a lambda changed: in callback, number 1")
+	a.edit("work.cpp", "	std::function<int(int)> other = [](int y) { return y + 1; };\n	if (other(base) < 0) return other;\n", "")
+
+	a.rewrite("new.cpp", "static int calls", "int same_b(int x) { return x * 31 + 7; }\nstatic int calls")
+	a.refused(a.edit("more.cpp", "int same_b(int x) { return x * 31 + 7; }\n", ""), "same_b(int) is in new.cpp now, and more.cpp is optimised")
+	a.want(a.counts("range", 18), "same", first["same"], "pid", first["pid"])
+	a.rewrite("new.cpp", "int same_b(int x) { return x * 31 + 7; }\n", "")
+	a.edit("more.cpp", "int other_percent", "int same_b(int x) { return x * 31 + 7; }\n\nint other_percent")
+
+	a.switched("deoptimize", "new.cpp")
+	a.counts("range", 18)
+	a.patched(a.edit("new.cpp", "	auto twice", "	auto once = [](int y) { return y + 1; };\n	auto twice", "twice(clamp(x))", "twice(once(clamp(x)))"), "from_new_file(int)", "*")
+	a.counts("range", 21)
+	a.switched("optimize", "new.cpp")
+	a.want(a.counts("range", 21), "pid", first["pid"])
+}
+
 func TestLinkTimeOptimisation(t *testing.T) {
 	t.Parallel()
 	if strings.Contains(env("CXX", "c++"), "clang") {

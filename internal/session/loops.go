@@ -119,6 +119,7 @@ func (s *Session) replace(r link.Redirect, known bool) {
 	}
 	f.old = slices.DeleteFunc(f.old, func(o *old) bool { return o.body == v })
 	f.live, f.to, f.moved, f.next = v, cmp.Or(r.To, r.At), nil, nil
+	f.name, f.source = r.Name, r.Source
 	v.from, v.way = v.at, nil
 }
 

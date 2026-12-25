@@ -65,8 +65,9 @@ func TestNewGlobals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.save(h, strings.Replace(string(b), "// HEADER", "inline Track both(\"both\", 5);\ntemplate <class T> Track Holder<T>::track(\"held\", 6);\n// HEADER", 1))
-	a.waitLog("set up the new both")
+	contains(t, a.hears(func() {
+		a.save(h, strings.Replace(string(b), "// HEADER", "inline Track both(\"both\", 5);\ntemplate <class T> Track Holder<T>::track(\"held\", 6);\n// HEADER", 1))
+	}), "set up the new both")
 	a.patched(value("return (int)joined.size() * 100 + limit * 10 + *owned;", "return ++both.n + Holder<int>::track.n;"), "value()")
 	a.patched(a.edit("other.cpp", "return (int)names.size();", "return both.n;"), "from_other()")
 	if st := a.next(); st.num("other") < 6 || st["pid"] != pid {
@@ -121,9 +122,10 @@ func TestSlowGlobal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.save(p, strings.NewReplacer("// GLOBALS", "static Track slow(\"slow\", (sleep(15), 42));\nusing Function = int (*)();\nstatic Function held = (getpid(), +[] { return 7; });", "value() { return 0; }", "value() { return slow.n + held(); }").Replace(string(b)))
-	time.Sleep(10 * time.Second)
-	a.waitLog("setting up the new global slow, held takes too long")
+	contains(t, a.hears(func() {
+		a.save(p, strings.NewReplacer("// GLOBALS", "static Track slow(\"slow\", (sleep(15), 42));\nusing Function = int (*)();\nstatic Function held = (getpid(), +[] { return 7; });", "value() { return 0; }", "value() { return slow.n + held(); }").Replace(string(b)))
+		time.Sleep(10 * time.Second)
+	}), "setting up the new global slow, held takes too long")
 	a.want(a.next(), "value", "0", "pid", pid)
 	a.patched(a.edit("main.cpp", "static Track slow", "static int early = [] { return getpid() ? 2 : 0; }();\nstatic Track slow", "return slow.n + held();", "return slow.n + held() + early;"), "value()", "*")
 	a.want(a.next(), "value", "51", "pid", pid)

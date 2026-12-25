@@ -38,6 +38,9 @@ program end, and with `-build` your next save starts it again.
 A loop that never ends, such as the one in `main`, goes on in the new code. If
 hotcraft can't move it, it says why.
 
+A new source file goes live as soon as something calls it, even if the build
+doesn't know it yet. In a shared library, it needs a restart.
+
 From another terminal, `hcc status` shows what runs and which functions are
 patched, and `hcc restart` starts the program again with everything you saved.
 Ctrl-\ in hcc's own terminal does the same, unless the program takes over the

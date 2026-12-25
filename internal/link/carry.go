@@ -15,6 +15,7 @@ func (l *linker) move() (carry bool) {
 	for _, c := range l.changes {
 		carry = carry || c.Carry
 		for _, a := range c.Fresh {
+			l.reset = with(l.reset, a, true)
 			k := l.Program.find(c.Source, a)
 			if k == nil || l.moved[k] != "" {
 				continue
@@ -152,7 +153,7 @@ func (l *linker) users(saved map[string]bool) (out []user) {
 				if a.Kind != obj.ROData || obj.IsVTable(a.Name()) {
 					continue
 				}
-				if k := l.Program.find(source, a); k != nil && l.moved[k] == "" {
+				if k := l.was(source, a); k != nil && l.moved[k] == "" {
 					if to := refers(source, a, 0); len(to) > 0 && !slices.ContainsFunc(to, recast) {
 						l.moveConst(f, source, a, k)
 					}
@@ -166,7 +167,7 @@ func (l *linker) users(saved map[string]bool) (out []user) {
 			if a.Kind == obj.Init || a.Kind == obj.Text && (obj.IsStartup(a.Name()) || obj.IsPart(a.Name())) {
 				continue
 			}
-			k := l.Program.find(source, a)
+			k := l.was(source, a)
 			unknown := k == nil && a.Name() != "" && !l.absent[source][a.Name()]
 			if l.moved[k] != "" || unknown {
 				continue

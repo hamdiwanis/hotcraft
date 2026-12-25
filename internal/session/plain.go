@@ -110,7 +110,15 @@ func (s *Session) Optimize(name string) (*Result, error) {
 // as is the same file, compiled by another command. The one that makes
 // precompiled headers may be busy with the unit itself.
 func (u *unit) as(e compdb.Entry, optimised *compdb.Entry) *unit {
-	return &unit{Entry: e, key: keyOf(e), optimised: optimised, deps: u.deps, with: u.with, objects: u.objects, used: u.used, lost: u.lost, edited: u.edited}
+	return &unit{Entry: e, key: keyOf(e), optimised: optimised, deps: u.deps, with: u.with, objects: u.objects, used: u.used, lost: u.lost, edited: u.edited, lib: u.lib, like: u.like, news: u.news, waiting: u.waiting}
+}
+
+// usual is the command that the project builds it with.
+func (u *unit) usual() *compdb.Entry {
+	if u.optimised != nil {
+		return u.optimised
+	}
+	return &u.Entry
 }
 
 func (s *Session) exchange(u, v *unit) {
@@ -182,6 +190,11 @@ func (s *Session) switchTo(to map[*unit]*unit, relies map[*unit]func(string) boo
 			}
 		}
 		if len(switched) == 0 && relies != nil {
+			for u := range to {
+				if !u.lib {
+					return fmt.Errorf("nothing in the program uses %s", filepath.Base(u.Source))
+				}
+			}
 			return errors.New("the program hasn't loaded the library that has this file")
 		}
 		res.Compile = time.Since(t0)
@@ -195,7 +208,7 @@ func (s *Session) switchTo(to map[*unit]*unit, relies map[*unit]func(string) boo
 		for _, p := range switched {
 			units[p], p.next = to[p.unit], to[p.unit].last
 		}
-		if err := s.change(mods, patches, units, res, carry{}, true); err != nil {
+		if err := s.change(mods, patches, units, res, carry{}, true, func() {}); err != nil {
 			return err
 		}
 		for u, v := range to {

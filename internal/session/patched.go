@@ -42,7 +42,18 @@ func (s *Session) note(mods []*module, patches []*link.Patch, stays string) {
 	}
 	for i := range s.patched {
 		f := &s.patched[i]
-		f.Place = f.of.in.prog.Objects[f.of.unit.Source].Places[f.symbol]
+		has := func(p *part) bool {
+			o := p.in.prog.Objects[p.unit.Source]
+			return o != nil && o.Defs[f.symbol] != nil && o.Defs[f.symbol].Atom != nil
+		}
+		for _, p := range f.of.in.parts {
+			if !has(f.of) && has(p) && p.in.prog.Objects[p.unit.Source].Defs[f.symbol].Global {
+				f.of = p
+			}
+		}
+		if f.Place = (obj.Place{}); has(f.of) {
+			f.Place = f.of.in.prog.Objects[f.of.unit.Source].Places[f.symbol]
+		}
 	}
 }
 

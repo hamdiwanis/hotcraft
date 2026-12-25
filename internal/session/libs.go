@@ -34,6 +34,8 @@ type module struct {
 	fresh bool            // loaded just now, with the code of its build
 	uses  map[string]bool // nil until refersTo needs it
 	armed uint64          // where its hotcraft_at_frame was set
+
+	past map[string]layout.Types // of files that it had something of once
 }
 
 // part is a source file as a module has it.
@@ -54,12 +56,12 @@ const (
 )
 
 func newModule(path string, im *image.Image) *module {
-	p := &link.Program{Globals: map[string]*link.Known{}, Locals: map[string]map[string]*link.Known{}, Objects: map[string]*obj.File{}, Partial: map[string]bool{}, Unsure: map[string]*link.Unsure{}, Optimised: map[string]bool{}, Foreign: map[string]string{}, ExecStack: im.ExecStack, JumpSize: 4}
+	p := &link.Program{Globals: map[string]*link.Known{}, Locals: map[string]map[string]*link.Known{}, Objects: map[string]*obj.File{}, Partial: map[string]bool{}, Unsure: map[string]*link.Unsure{}, Optimised: map[string]bool{}, Fresh: map[string]bool{}, Foreign: map[string]string{}, ExecStack: im.ExecStack, JumpSize: 4}
 	if runtime.GOARCH == "amd64" {
 		p.JumpSize = 5
 	}
 	p.First = runtime.GOOS != "darwin"
-	m := &module{path: path, im: im, prog: p, parts: map[string]*part{}}
+	m := &module{path: path, im: im, prog: p, parts: map[string]*part{}, past: map[string]layout.Types{}}
 	p.Read = func(addr, n uint64) []byte { return im.Code(addr-m.at.Slide, n) }
 	return m
 }
@@ -131,6 +133,11 @@ func (s *Session) fill(m *module, in []*member, built func(*unit) (compiled, str
 		}
 		p.built = m.prog.Objects[src]
 	}
+	for _, e := range in {
+		if src := e.Source; !m.prog.Library && was[src].file != nil && e.locals == nil && !m.parts[src].used && !m.prog.Partial[src] && m.prog.Shelve(src) {
+			delete(m.parts, src)
+		}
+	}
 }
 
 // has leaves out the functions that any file can have.
@@ -143,6 +150,14 @@ func (m *module) has(src string, f *obj.File) bool {
 			return m.prog.Locals[src][n.Name] != nil
 		})
 	})
+}
+
+// part returns what a module has of a unit, or nil.
+func (m *module) part(u *unit) *part {
+	if p := m.parts[u.Source]; p != nil && p.unit == u {
+		return p
+	}
+	return nil
 }
 
 func (s *Session) modules() []*module { return append([]*module{s.exe}, s.libs...) }
@@ -462,7 +477,9 @@ func (s *Session) open(l agent.Loaded) (*module, error) {
 		return nil, nil
 	}
 	for _, e := range in {
+		delete(s.exe.prog.Spare, e.Source) // the program has it from the library
 		if !slices.Contains(s.units, e.of) {
+			e.of.lib = true
 			s.units = append(s.units, e.of)
 			s.others = slices.DeleteFunc(s.others, func(f string) bool { return f == e.Source })
 		}
@@ -740,8 +757,7 @@ func (s *Session) hold() error {
 func (s *Session) away(units []*unit, before []compiled, saved map[string]bool, all bool) []string {
 	var out []string
 	for i, u := range units {
-		in := slices.ContainsFunc(s.modules(), func(m *module) bool { return m.parts[u.Source] != nil && m.parts[u.Source].unit == u })
-		if !in && (all || saved[u.Source]) && unlike(before[i].file, u.last.file) && !slices.Contains(out, u.Source) {
+		if u.lib && !u.news && !s.part(u) && (all || saved[u.Source]) && unlike(before[i].file, u.last.file) && !slices.Contains(out, u.Source) {
 			out = append(out, u.Source)
 		}
 	}
@@ -797,49 +813,46 @@ func (m *module) behind(units []*unit) []*part {
 
 // plan finds out what changes in each module, or why that can't be patched. It
 // doesn't need the program, which a debugger may have stopped.
-func (s *Session) plan(units []*unit, res *Result) (parts []link.Part, behind [][]*part, carried carry, err error) {
-	for _, m := range s.modules() {
-		parts, behind = append(parts, link.Part{Program: m.prog}), append(behind, m.behind(units))
+func (s *Session) plan(units []*unit, res *Result) (*search, error) {
+	q := &search{Session: s, mods: s.modules(), asked: map[string]bool{}}
+	for _, m := range q.mods {
+		is := link.Part{Program: m.prog}
+		list := m.behind(units)
+		for _, p := range list {
+			is.Changes = append(is.Changes, link.Change{Source: p.unit.Source, New: p.unit.last.file})
+		}
+		q.parts, q.behind = append(q.parts, is), append(q.behind, list)
 	}
-	match := func(carry bool) []string {
-		for i, list := range behind {
-			parts[i].Changes = nil
-			for _, p := range list {
-				parts[i].Changes = append(parts[i].Changes, link.Change{Source: p.unit.Source, New: p.unit.last.file, Carry: carry})
+	if units != nil {
+		for _, u := range s.units {
+			old := s.exe.prog.Spare[u.Source]
+			if !u.lib && !s.part(u) && (slices.Contains(units, u) || old != nil && old.Compiled() != u.last.file) {
+				q.add(u, link.Change{})
 			}
 		}
-		reasons := link.Match(parts)
-		for i, list := range behind {
-			for j, p := range list {
-				p.next = p.unit.last
-				if f := parts[i].Changes[j].New; f != p.next.file {
-					p.next.file, p.next.types = f, p.next.types.Rename(f.Current)
-				}
-			}
-		}
-		return reasons
+		q.gone()
 	}
-	matched := match(false)
-	all := slices.Concat(behind...)
+	matched := q.match(false)
+	all := slices.Concat(q.behind...)
 	var first []string
 	if units != nil {
-		carried, first = s.carry(all)
-		if len(carried.types) > 0 {
-			matched = match(true) // a new layout changes the code of lambdas too
-			carried, first = s.carry(all)
+		q.carried, first = s.carry(all)
+		if len(q.carried.types) > 0 {
+			matched = q.match(true) // a new layout changes the code of lambdas too
+			q.carried, first = s.carry(all)
 		}
-		if res.carried = len(carried.names) > 0; res.carried && res.broken != nil {
-			return nil, nil, carried, res.broken
+		if res.carried = len(q.carried.names) > 0; res.carried && res.broken != nil {
+			return nil, res.broken
 		}
 	}
 	reasons := slices.Concat(res.reasons, matched)
 	for _, p := range all {
 		if p.in.prog.Unsure[p.unit.Source] == nil {
-			reasons = append(reasons, changedTypes(p.types, p.next.types, carried.types)...)
+			reasons = append(reasons, changedTypes(append(layout.Changed(p.types, p.next.types), q.back(p)...), q.carried.types)...)
 		}
 	}
 	if len(reasons)+len(first) == 0 {
-		return parts, behind, carried, nil
+		return q, nil
 	}
 	// A changed type also changes the variables and lambdas that hold it.
 	slices.Sort(reasons)
@@ -848,70 +861,54 @@ func (s *Session) plan(units []*unit, res *Result) (parts []link.Part, behind []
 	if slices.ContainsFunc(reasons, isLayout) {
 		reasons = slices.DeleteFunc(reasons, func(r string) bool { return !isLayout(r) })
 	}
-	return nil, nil, carried, &link.Restart{Reasons: demangle(append(first, reasons...))}
+	return nil, &link.Restart{Reasons: demangle(append(first, reasons...))}
 }
 
 // patch leaves the program alone if it returns an error. Without units, it is
 // about libraries that were just loaded.
 func (s *Session) patch(units []*unit, saved map[string]bool, res *Result) error {
 	t0 := time.Now()
-	parts, behind, carried, err := s.plan(units, res)
+	q, err := s.plan(units, res)
 	if err != nil {
 		return err
 	}
-	mods := s.modules()
+	q.adapt()
 	files := map[string]bool{}
 	maps.Copy(files, saved)
-	for i, m := range mods {
-		for _, p := range behind[i] {
+	for i, m := range q.mods {
+		for j, p := range q.behind[i] {
 			if m.fresh {
 				for _, f := range newer(p.unit.files(), m.built) {
 					files[f] = true
 				}
 			}
-		}
-	}
-	by := changes(parts, behind, carried)
-	for i, list := range behind {
-		for j, p := range list {
-			if err := s.setApart(mods[i], p, &parts[i].Changes[j], slices.Contains(units, p.unit)); err != nil {
+			if err := s.setApart(m, p, &q.parts[i].Changes[j], slices.Contains(units, p.unit)); err != nil {
 				return err
 			}
 		}
 	}
-	patches, err := link.Link(parts)
+	patches, err := q.link(units != nil)
+	if err == nil {
+		if r := q.strange(patches); len(r) > 0 {
+			err = &link.Restart{Reasons: r}
+		}
+	}
 	if err != nil {
 		return readable(err)
 	}
-	res.Link = time.Since(t0)
+	res.Link = time.Since(t0) - q.took
+	res.Compile += q.took
+	res.Sources += len(q.more)
 	if slices.ContainsFunc(patches, func(p *link.Patch) bool { return len(p.Redirects) > 0 }) {
 		if why := s.elsewhere(files); why != "" {
 			return &link.Restart{Reasons: []string{why}}
 		}
 	}
-	if err := s.change(mods, patches, by, res, carried, units != nil || s.joined); err != nil {
+	by := q.by(patches)
+	if err := s.change(q.mods, patches, by, res, q.carried, units != nil || s.joined, func() { q.live(patches, by, res) }); err != nil {
 		return err
 	}
-	for p := range by {
-		live := maps.Clone(p.types)
-		maps.DeleteFunc(live, func(n, _ string) bool { return carried.types[n] })
-		p.types, p.debug = layout.After(live, p.next.types), p.next.debug
-	}
-	return s.follow(mods, patches, res)
-}
-
-// changes completes what plan found. It returns the unit of each part.
-func changes(parts []link.Part, behind [][]*part, carried carry) map[*part]*unit {
-	by := map[*part]*unit{}
-	for i, list := range behind {
-		for j, p := range list {
-			c := &parts[i].Changes[j]
-			c.Keep, c.Recast = p.hooksOf(c.New), recast(p.types, p.next.types, carried.types)
-			c.Carry, c.Fresh = len(carried.types) > 0, carried.fresh[p]
-			by[p] = p.unit
-		}
-	}
-	return by
+	return s.follow(q.mods, patches, res)
 }
 
 // follow leads loops that still run old code to the new one, now that the
@@ -942,17 +939,17 @@ func readable(err error) error {
 		if slices.Contains(re.Reasons, agent.ErrClosed.Error()) {
 			return agent.ErrClosed
 		}
-		re.Reasons = demangle(re.Reasons)
+		re.Reasons = demangle(strings.Split(strings.Join(re.Reasons, "\n"), "\n"))
 	}
 	return err
 }
 
 // change makes the patches of all modules live at once, with the program's
-// hooks around it. units has what the new code of each part comes from.
-// Unless hotcraft joined the program, a thread that loads a
-// library is waiting, so no hook may run then, and nothing waits for
-// hotcraft_frame().
-func (s *Session) change(mods []*module, patches []*link.Patch, units map[*part]*unit, res *Result, carried carry, run bool) error {
+// hooks around it, and calls live as soon as they are. units has what the new
+// code of each part comes from. Unless hotcraft joined the program, a thread
+// that loads a library is waiting, so no hook may run then, and nothing waits
+// for hotcraft_frame().
+func (s *Session) change(mods []*module, patches []*link.Patch, units map[*part]*unit, res *Result, carried carry, run bool, live func()) error {
 	res.Stays, res.Why = "", nil
 	defer func() {
 		for _, f := range s.replaced {
@@ -1041,6 +1038,7 @@ func (s *Session) change(mods []*module, patches []*link.Patch, units map[*part]
 			res.Libraries = append(res.Libraries, mods[i].name())
 		}
 	}
+	live()
 	res.Patched, res.Added, res.Fresh, res.Kept = about.functions, unique(added), unique(fresh), unique(kept)
 	// A library that is closed from here on doesn't matter.
 	if err := s.arm(); err != nil && !errors.Is(err, agent.ErrClosed) {
@@ -1128,6 +1126,7 @@ func (s *Session) write(mods []*module, patches []*link.Patch, res *Result) erro
 		if len(p.Inits) > 0 {
 			s.describePatch(p) // these stay, also if nothing is patched in the end
 			s.starting = append(s.starting, starting{mods[i], p})
+			s.adopt(p)
 		}
 	}
 	return s.started()
@@ -1166,19 +1165,9 @@ func (s *Session) writeOne(p *link.Patch) error {
 	return nil
 }
 
-// recast lists the functions whose parameters or result changed.
-func recast(old, new layout.Types, carried map[string]bool) (out []string) {
-	for _, n := range layout.Changed(old, new) {
-		if v, ok := strings.CutPrefix(n, "function "); ok && !carried[n] {
-			out = append(out, symbol(v))
-		}
-	}
-	return out
-}
-
-func changedTypes(old, new layout.Types, carried map[string]bool) []string {
+func changedTypes(names []string, carried map[string]bool) []string {
 	var out []string
-	for _, n := range layout.Changed(old, new) {
+	for _, n := range names {
 		if carried[n] || strings.HasPrefix(n, "function ") {
 			continue
 		}

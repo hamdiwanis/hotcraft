@@ -53,6 +53,9 @@ func marks(src string) []int {
 // live notes what the program must have from now on.
 func (c *closures) live() {
 	main, header := c.read("main.cpp"), marks(c.read("fn.h"))
+	if b, err := os.ReadFile(filepath.Join(c.dir, "new.cpp")); err == nil {
+		main = strings.Replace(main, "// Keeps", string(b)+"// Keeps", 1)
+	}
 	at := func(from, to string) []int {
 		_, s, _ := strings.Cut(main, from)
 		s, _, _ = strings.Cut(s, to)

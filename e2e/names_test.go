@@ -119,7 +119,9 @@ func TestSameNamesWithoutDebug(t *testing.T) {
 		t.Errorf("hotcraft said %q about one of two files that look the same", said)
 	}
 	a.want(a.next(), "one", "11", "two", "11")
-	a.edit("two/calc.c", "n + 2", "n + 1")
+	if said := a.edit("two/calc.c", "n + 2", "n + 1"); strings.Contains(said, "nothing in the program uses") {
+		t.Errorf("hotcraft said %q about a file that may be in the program", said)
+	}
 
 	b := buildNames(t, "-g0", "one/calc.c", "main.c", "two.c")
 	b.start("", nil)

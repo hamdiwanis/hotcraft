@@ -269,6 +269,43 @@ func TestDebugger(t *testing.T) {
 	})
 }
 
+// A file that was in the project already, but not in the program. Then it gets
+// a global that has to be set up.
+func TestDebuggerNewFile(t *testing.T) {
+	eachDebugger(t, func(t *testing.T, name string) {
+		a := build(t, "files")
+		a.write("spare.cpp", "#include \"app.h\"\nint from_new_file(int x) {\n\tint twice = x * 2;\n\treturn twice;\n}\n")
+		a.list("spare.cpp")
+		a.sh("touch", "app")
+		a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+		a.patched(a.edit("main.cpp", oldExtra, newExtra), "extra()", "*")
+		stops := func() *debugger {
+			d := a.debug(name)
+			at := a.line("spare.cpp", "return twice;")
+			d.breakAt("spare.cpp", at)
+			d.want(d.do("continue"), "from_new_file", fmt.Sprintf("spare.cpp:%d", at), "return twice;")
+			d.want(d.do("bt"), "from_new_file", "extra", "main.cpp")
+			d.deleteAll()
+			return d
+		}
+		d := stops()
+		if x, twice := d.print("x"), d.print("twice"); x != 1 || twice != 2 {
+			t.Errorf("x and twice are %d and %d", x, twice)
+		}
+		d.detach()
+		a.next()
+
+		a.patched(a.edit("spare.cpp", "int from_new_file(int x) {\n", "#include <stdlib.h>\nstatic int later = atoi(\"40\");\nint from_new_file(int x) {\n\tx += later;\n"), "from_new_file(int)", "*")
+		a.want(a.next(), "extra", "82")
+		d = stops()
+		if x, twice, later := d.print("x"), d.print("twice"), d.print("later"); x != 41 || twice != 82 || later != 40 {
+			t.Errorf("x, twice and later are %d, %d and %d", x, twice, later)
+		}
+		d.detach()
+		a.next()
+	})
+}
+
 // ignore makes the last breakpoint count its hits without stopping.
 func (d *debugger) ignore() {
 	d.t.Helper()

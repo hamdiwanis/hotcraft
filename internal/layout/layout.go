@@ -216,6 +216,10 @@ func plain(name string) string {
 
 var nameless = regexp.MustCompile(`[(<](lambda|unnamed|anonymous (struct|class|union|enum))`)
 
+// Nameless reports whether a type is in a lambda, or made with a type that has
+// no name. Others can have the same name.
+func Nameless(name string) bool { return nameless.MatchString(name) || mangled.MatchString(name) }
+
 // add adds a layout. Templates used with several unnamed types can have the
 // same name; then each layout is on a line of its own. Lambdas' captures are
 // compared apart, so there it's enough to know which layouts there are.

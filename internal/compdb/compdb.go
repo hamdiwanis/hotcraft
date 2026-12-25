@@ -24,16 +24,21 @@ type Entry struct {
 	last []string // options that hotcraft adds for this compiler
 }
 
+// Path returns the file that Load reads.
+func Path(dir string) string {
+	if filepath.Ext(dir) == ".json" {
+		return dir
+	}
+	return filepath.Join(dir, "compile_commands.json")
+}
+
 func Load(dir string) ([]Entry, error) {
 	all, err := load(dir)
 	return slices.DeleteFunc(all, func(e Entry) bool { return Language(e.Source) != "" }), err
 }
 
 func load(dir string) ([]Entry, error) {
-	path := dir
-	if filepath.Ext(path) != ".json" {
-		path = filepath.Join(dir, "compile_commands.json")
-	}
+	path := Path(dir)
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -158,7 +163,8 @@ func (e *Entry) CommandFor(src, out string) []string {
 	return append(args, "-w", "-fpermissive", "-x", "c++-cpp-output", "-c", src, "-o", out)
 }
 
-func (e *Entry) flags() []string {
+// options is the command without the source and what it writes.
+func (e *Entry) options() []string {
 	var args []string
 	for i := 0; i < len(e.Args); i++ {
 		a := e.Args[i]
@@ -176,7 +182,11 @@ func (e *Entry) flags() []string {
 		}
 		args = append(args, a)
 	}
-	args = append(args, "-g", "-ffunction-sections", "-fdata-sections", "-fno-lto")
+	return args
+}
+
+func (e *Entry) flags() []string {
+	args := append(e.options(), "-g", "-ffunction-sections", "-fdata-sections", "-fno-lto")
 	if e.Optimised() != "" {
 		return args // anything else might change what the compiler inlines
 	}

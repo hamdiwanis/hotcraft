@@ -1,6 +1,7 @@
 package link
 
 import (
+	"bytes"
 	"cmp"
 	"errors"
 	"fmt"
@@ -119,6 +120,54 @@ int order[] = {2, 1};
 		case c.why != "" && (err == nil || !strings.Contains(err.Error(), c.why)):
 			t.Errorf("%s: %v, want %s", c.new, err, c.why)
 		}
+	}
+}
+
+// A new global was set up, but its save didn't go live.
+func TestIdleAfterSetUp(t *testing.T) {
+	eachCompiler(t, func(t *testing.T, cxx string) {
+		p := linked(builtBy(t, cxx, "int f() { return 1; }\n"))
+		c := Change{Source: "a.cpp", New: builtBy(t, cxx, "extern \"C\" int getpid();\nstatic int (*held)() = (getpid(), +[] { return 7; });\nint unused() { return 2; }\nint f() { return held(); }\n")}
+		for range 2 {
+			patch, err := p.Link([]Change{c})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(patch.Idle) != 1 || !strings.Contains(patch.Idle[0], "unused") {
+				t.Errorf("idle: %q", patch.Idle)
+			}
+			patch.Spend()
+			patch.Keep()
+		}
+	})
+}
+
+// The code that came with it is in the program, and can change again.
+func TestCodeAfterSetUp(t *testing.T) {
+	old := build(t, "int f() { return 1; }\n")
+	p := linked(old)
+	pool := p.Code
+	p.Read = func(addr, n uint64) []byte {
+		if addr >= pool {
+			return nil // the program's file doesn't have it
+		}
+		return bytes.Repeat([]byte{0x90}, int(n))
+	}
+	c := func(n int) Change {
+		return Change{Source: "a.cpp", New: build(t, fmt.Sprintf("extern \"C\" int getpid();\nstatic int now = getpid();\nint more() { return now + %d; }\nint f() { return more(); }\n", n))}
+	}
+	first, err := p.Link([]Change{c(2)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.Spend()
+	first.Keep()
+	second, err := p.Link([]Change{c(3)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(second.Inits) != 0 || len(second.Redirects) != 2 {
+		t.Errorf("%d set up, redirects %v", len(second.Inits), second.Names())
 	}
 }
 

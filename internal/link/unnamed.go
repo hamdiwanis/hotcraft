@@ -24,9 +24,10 @@ type kind struct {
 	file          *obj.File
 	all           map[string]*obj.Unnamed
 	content, code string
-	pair          *kind // its counterpart
-	twin          bool  // others are just like it, and which is which was a guess
-	removed       bool  // a lambda that isn't in the source anymore
+	pair          *kind  // its counterpart
+	twin          bool   // others are just like it, and which is which was a guess
+	removed       bool   // a lambda that isn't in the source anymore
+	taker         string // the file that has it now
 }
 
 func (k *kind) lambda() bool { return len(k.Bodies) > 0 }
@@ -298,6 +299,7 @@ type save struct {
 	read   map[*obj.File]map[string][]*kind // by scope
 	unread map[*obj.File][]string
 	carry  bool
+	files  []Change
 	shared map[string]int  // numbers of the types that several files can have, in any module
 	given  map[string]bool // types that have their number
 }
@@ -316,14 +318,17 @@ func Match(parts []Part) []string {
 		return slices.ContainsFunc(p.Changes, func(c Change) bool { return c.Carry })
 	})
 	var reasons []string
-	for _, p := range parts {
+	for i := range parts {
+		p := &parts[i]
 		s := &save{Program: p.Program, carry: carry, read: map[*obj.File]map[string][]*kind{}, unread: map[*obj.File][]string{}, shared: shared, given: map[string]bool{}}
 		for _, o := range parts {
 			if o.Program != p.Program {
 				s.others = append(s.others, o.Program)
 			}
 		}
-		for _, why := range s.all(p.Changes) {
+		p.Changes = append(p.Changes, p.takers(p.Changes)...)
+		s.files, p.paired = p.Changes, map[string]map[string]string{}
+		for _, why := range s.all() {
 			if !slices.Contains(reasons, why) {
 				reasons = append(reasons, why)
 			}
@@ -332,7 +337,7 @@ func Match(parts []Part) []string {
 	return reasons
 }
 
-func (s *save) all(changes []Change) []string {
+func (s *save) all() []string {
 	if s.carry {
 		for _, l := range s.gone {
 			for _, k := range l {
@@ -342,20 +347,53 @@ func (s *save) all(changes []Change) []string {
 			}
 		}
 	}
+	for i := range s.files {
+		c := &s.files[i]
+		if c.matched = nil; c.New != nil {
+			c.New = c.New.Compiled()
+		}
+	}
 	var reasons []string
-	for i := range changes {
-		c := &changes[i]
-		c.New, c.matched = c.New.Compiled(), nil
-		old := s.Objects[c.Source]
-		if old == nil || s.Optimised[c.Source] {
-			continue
-		} else if old.Compiled() == c.New {
-			c.New = old
-		} else if why := s.match(c); why != "" {
-			reasons = append(reasons, why)
+	for _, spare := range []bool{false, true} {
+		for i := range s.files {
+			c := &s.files[i]
+			old := s.Objects[c.Source]
+			if (old == nil) != spare || s.Optimised[c.Source] || s.Unsure[c.Source] != nil {
+				continue
+			}
+			if old != nil && old.Compiled() == c.New {
+				c.New = old
+				continue
+			}
+			why := s.match(c)
+			if spare {
+				s.doubts = with(s.doubts, c.Source, why)
+			} else if why != "" {
+				reasons = append(reasons, why)
+			}
 		}
 	}
 	return reasons
+}
+
+// takers returns the spare files that may take over functions which this save
+// takes out of others.
+func (p *Program) takers(changes []Change) (out []Change) {
+	for _, src := range slices.Sorted(maps.Keys(p.Spare)) {
+		if slices.ContainsFunc(changes, func(c Change) bool { return c.Source == src }) {
+			continue
+		}
+		f := p.Spare[src]
+		if slices.ContainsFunc(changes, func(c Change) bool {
+			old := p.Objects[c.Source]
+			return old != nil && slices.ContainsFunc(slices.Collect(maps.Keys(f.Defs)), func(n string) bool {
+				return strong(f, n) && strong(old, n) && !defines(c.New, n)
+			})
+		}) {
+			out = append(out, Change{Source: src, New: f, Stray: true, taker: true})
+		}
+	}
+	return out
 }
 
 func own(u *mangle.Unnamed) int { return u.Number }
@@ -385,6 +423,12 @@ func key(source string, shared bool, id string) string {
 func (s *save) match(c *Change) string {
 	source, f := c.Source, c.New
 	was := s.Objects[source]
+	if was == nil {
+		was = &obj.File{}
+	}
+	if f == nil {
+		f = &obj.File{}
+	}
 	old, new := s.types(was), s.types(f)
 	numbers := map[string]int{}
 	number := func(u *mangle.Unnamed) int {
@@ -399,14 +443,17 @@ func (s *save) match(c *Change) string {
 	for _, raw := range slices.SortedFunc(maps.Keys(new), func(a, b string) int { return cmp.Or(len(a)-len(b), strings.Compare(a, b)) }) {
 		list := new[raw]
 		scope := list[0].Scope(number)
-		has, elsewhere := old[scope], false
+		has, elsewhere, from := old[scope], false, source
 		known[scope] = true
 		if has == nil {
-			has = s.elsewhere(source, list, number)
+			has, from = s.moved(source, scope)
+		}
+		if has == nil {
+			has, from = s.elsewhere(source, list, number), source
 			elsewhere = true
 		}
 		for _, k := range has {
-			k.twin = s.twins[key(source, k.Shared, k.ID)]
+			k.twin = s.twins[key(from, k.Shared, k.ID)]
 		}
 		if why := match(has, list, s.carry); why != "" {
 			if !elsewhere || s.carry || slices.ContainsFunc(has, func(k *kind) bool { return k.Number != k.Compiled }) {
@@ -424,6 +471,10 @@ func (s *save) match(c *Change) string {
 			if k.pair != nil {
 				numbers[k.ID] = k.pair.Number
 				s.given[key(source, k.Shared, k.pair.ID)] = true
+				if from != source {
+					k.pair.taker = source
+					s.paired[source] = with(s.paired[source], k.pair.ID, from)
+				}
 			}
 		}
 		for _, k := range list {
@@ -451,8 +502,35 @@ func (s *save) match(c *Change) string {
 	if u := s.unread[f]; len(u) > 0 && (renumbered || !slices.Equal(u, s.unread[was])) {
 		return "a lambda was added, removed or moved, and hotcraft can't read the name " + u[0]
 	}
-	c.New, c.matched = f.Renumber(numbers), func() { s.keep(source, old, new, number) }
+	if c.New != nil {
+		c.New = f.Renumber(numbers)
+	}
+	c.matched = func() {
+		if s.Objects[source] != nil || len(old) > 0 {
+			s.keep(source, old, new, number)
+		}
+	}
 	return ""
+}
+
+// moved returns the types of a scope that is in this file now, if one other
+// file had it, and that file.
+func (s *save) moved(source, scope string) (out []*kind, from string) {
+	for _, c := range s.files {
+		old := s.Objects[c.Source]
+		if c.Source == source || old == nil || s.Optimised[c.Source] || c.New != nil && (c.New.Compiled() == old.Compiled() || s.types(c.New.Compiled())[scope] != nil) {
+			continue
+		}
+		l := s.types(old)[scope]
+		if l == nil || slices.ContainsFunc(l, func(k *kind) bool { return k.Shared || k.taker != "" }) {
+			continue
+		}
+		if out != nil {
+			return nil, ""
+		}
+		out, from = l, c.Source
+	}
+	return out, from
 }
 
 // keep remembers what the next saves need to know about types that aren't in
@@ -483,7 +561,7 @@ func (p *Program) leave(source string, types map[string][]*kind, has map[string]
 	var left []*kind
 	for _, l := range types {
 		for _, k := range l {
-			if !has[k.ID] {
+			if !has[k.ID] && p.Objects[k.taker] == nil {
 				k.what() // while those that it uses are still complete
 				left = append(left, k)
 			}
@@ -502,14 +580,18 @@ func (p *Program) leave(source string, types map[string][]*kind, has map[string]
 // live: new globals hold closures already.
 func (p *Program) arrived(c Change) {
 	s := &save{Program: p, read: map[*obj.File]map[string][]*kind{}, unread: map[*obj.File][]string{}}
-	had := map[string]bool{}
-	if old := p.Objects[c.Source]; old != nil {
-		all, _ := old.Unnamed()
+	p.leave(c.Source, s.types(c.New), types(p.Objects[c.Source]))
+}
+
+func types(f *obj.File) map[string]bool {
+	out := map[string]bool{}
+	if f != nil {
+		all, _ := f.Unnamed()
 		for id := range all {
-			had[id] = true
+			out[id] = true
 		}
 	}
-	p.leave(c.Source, s.types(c.New), had)
+	return out
 }
 
 // fresh returns a number for a type that isn't in the file's last version. If
@@ -532,9 +614,13 @@ func (s *save) fresh(source string, k *kind, has []*kind, number mangle.Numbers)
 			n = g.Number
 		}
 	}
+	other := has == nil && !k.Shared // it may have been in another file
+	if n < 0 && other {
+		n = s.homecoming(source, k, as)
+	}
 	for try := k.Number; n < 0; try++ {
 		id := k.Unnamed.Unnamed.ID(as(try))
-		if taken(id) || slices.ContainsFunc(s.gone[source], func(g *kind) bool { return g.ID == id }) {
+		if taken(id) || s.wasIn(source, id) || other && slices.ContainsFunc(slices.Collect(maps.Keys(s.gone)), func(src string) bool { return s.wasIn(src, id) }) {
 			continue
 		}
 		if !slices.ContainsFunc(k.Symbols, func(y *obj.Sym) bool {
@@ -546,6 +632,40 @@ func (s *save) fresh(source string, k *kind, has []*kind, number mangle.Numbers)
 	}
 	s.given[key(source, k.Shared, k.Unnamed.Unnamed.ID(as(n)))] = true
 	return n
+}
+
+// wasIn reports whether a type was in a file before.
+func (p *Program) wasIn(source, id string) bool {
+	return slices.ContainsFunc(p.gone[source], func(k *kind) bool { return k.ID == id })
+}
+
+// homecoming returns the number of a type that another file had before, or -1.
+// The same source can become other code in another file.
+func (s *save) homecoming(source string, k *kind, as func(int) mangle.Numbers) int {
+	for _, alike := range []func(*kind) bool{
+		func(g *kind) bool { return g.what() == k.what() },
+		func(g *kind) bool {
+			return k.Text != "" && g.Text == k.Text && g.Class == k.Class && g.Captures == k.Captures
+		},
+	} {
+		n, from := -1, ""
+		for _, src := range slices.Sorted(maps.Keys(s.gone)) {
+			for _, g := range s.gone[src] {
+				if src == source || g.Shared || !alike(g) || g.ID != k.Unnamed.Unnamed.ID(as(g.Number)) || s.given[key(source, false, g.ID)] || s.wasIn(source, g.ID) {
+					continue
+				}
+				if n >= 0 {
+					return -1 // it could be either
+				}
+				n, from = g.Number, src
+			}
+		}
+		if n >= 0 {
+			s.paired[source] = with(s.paired[source], k.Unnamed.Unnamed.ID(as(n)), from)
+			return n
+		}
+	}
+	return -1
 }
 
 // elsewhere returns the types of a scope that is new in this file, but not in

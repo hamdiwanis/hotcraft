@@ -33,7 +33,7 @@ func (s *Session) holders(patches []*link.Patch) (reasons []string, err error) {
 				name, known = m.prog.Variable(f[0])
 			}
 		}
-		if slices.ContainsFunc(into, func(m [2]uint64) bool { return f[0] >= m[0] && f[0] < m[1] }) || !known && s.pooled(f[0]) {
+		if slices.ContainsFunc(into, func(m [2]uint64) bool { return f[0] >= m[0] && f[0] < m[1] }) || !known && (s.pooled(f[0]) || s.describes(f[0])) {
 			continue
 		}
 		if !known {

@@ -26,6 +26,7 @@ type disk struct {
 	image   *image.Image
 	in      []*member
 	built   map[string]compiled // by source file
+	has     map[string]bool     // the program has something of these
 	rest    map[string]version  // files that hotcraft can't compile, and headers they may use
 }
 
@@ -63,6 +64,11 @@ var ErrRebuilt = errors.New("the program on disk was built again")
 // Then stop has to end it. An error before that leaves everything as it was;
 // a link.Restart says that the changes need a build.
 func (s *Session) Again(args []string, stop func() error) error {
+	if why, err := s.regrouped(); err != nil {
+		return err
+	} else if len(why) > 0 {
+		return &link.Restart{Reasons: why}
+	}
 	units, err := s.sources()
 	if err != nil {
 		return err
@@ -81,7 +87,11 @@ func (s *Session) Again(args []string, stop func() error) error {
 	n.fill(n.exe, s.disk.in, func(u *unit) (compiled, string) { return s.disk.built[u.Source], "" })
 	var parts []link.Unit
 	for _, u := range units {
-		parts = append(parts, link.Unit{Source: u.Source, Built: s.disk.built[u.Source].file, Latest: u.last.file, Inlined: u.Optimised() != "", Keep: n.exe.parts[u.Source].hooksOf(u.last.file)})
+		is := link.Unit{Source: u.Source, Built: s.disk.built[u.Source].file, Latest: u.last.file, Inlined: u.Optimised() != ""}
+		if n.exe.parts[u.Source].used {
+			is.Keep = hooksOf(u.last.file)
+		}
+		parts = append(parts, is)
 	}
 	if err := n.launch(args, true); err != nil {
 		return err
@@ -125,6 +135,10 @@ func (s *Session) Again(args []string, stop func() error) error {
 			u.pending, u.with = false, nil
 		}
 	}
+	n.exe.prog.Spare, n.exe.prog.Fresh = nil, s.exe.prog.Fresh
+	for src, f := range s.exe.prog.Spare {
+		n.exe.prog.Shelf(src, f.Compiled())
+	}
 	n.equip() // if it fails, the program has ended again
 	s.disconnect()
 	s.take(n)
@@ -136,6 +150,7 @@ func (s *Session) take(n *Session) {
 	s.Cmd, s.Conn, s.Done, s.pauser, s.fallback, s.sock = n.Cmd, n.Conn, n.Done, n.pauser, n.fallback, n.sock
 	s.units, s.others, s.exe, s.libs = n.units, n.others, n.exe, n.libs
 	s.loaded, s.images, s.strange, s.pools, s.held = n.loaded, n.images, n.strange, n.pools, n.held
+	s.around.gone, s.around.left, s.around.said = nil, nil, ""
 	s.replaced, s.gates, s.news, s.frames, s.hooks, s.patched = n.replaced, n.gates, n.news, n.frames, n.hooks, nil
 	s.mistaken = errors.Join(s.mistaken, n.mistaken)
 	// These use the session.
@@ -155,7 +170,32 @@ func (s *Session) outside() []string {
 	}
 	r := unread{files: s.unread.files}
 	r.saved(changed, s.units)
-	return append(s.refused(changed), r.changes...)
+	return slices.Concat(s.refused(changed), r.changes, s.around.options)
+}
+
+// regrouped says which sources only the program or only its build has.
+func (s *Session) regrouped() (why []string, err error) {
+	for _, src := range slices.Sorted(maps.Keys(s.disk.has)) {
+		p := s.exe.parts[src]
+		if !s.disk.has[src] {
+			continue
+		}
+		if p != nil {
+			gone, sure := s.vanished(p.unit)
+			if gone && !sure {
+				return nil, ErrStale
+			} else if !gone {
+				continue
+			}
+		}
+		why = append(why, filepath.Base(src)+" is gone, and the build still has it")
+	}
+	for _, src := range slices.Sorted(maps.Keys(s.exe.parts)) {
+		if !s.disk.has[src] {
+			why = append(why, filepath.Base(src)+" is new, and the build doesn't have it")
+		}
+	}
+	return why, nil
 }
 
 // sources returns the units the program is linked from, compiled as they are
@@ -166,6 +206,9 @@ func (s *Session) sources() ([]*unit, error) {
 	named := slices.ContainsFunc(s.disk.in, func(m *member) bool { return m.locals != nil })
 	for _, m := range s.disk.in {
 		u := m.of
+		if !s.disk.has[u.Source] {
+			continue
+		}
 		if unsure[u.Source] == nil && m.locals == nil && (named || !s.exe.parts[u.Source].used) {
 			continue
 		}
@@ -247,15 +290,16 @@ func (a along) redirects() (out []link.Redirect) {
 
 func (s *Session) along() (a along, err error) {
 	a.mods = s.modules()
-	parts, behind, _, err := s.plan(nil, &Result{})
+	q, err := s.plan(nil, &Result{})
 	if err != nil {
 		return a, err
 	}
-	a.units = changes(parts, behind, carry{})
-	if a.patches, err = link.Link(parts); err != nil {
+	q.adapt()
+	if a.patches, err = link.Link(q.parts); err != nil {
 		return a, readable(err)
 	}
-	var reasons []string
+	a.units = q.by(a.patches)
+	reasons := q.strange(a.patches)
 	for i, p := range a.patches {
 		m := a.mods[i]
 		for _, n := range demangle(slices.Clone(p.Kept)) {

@@ -80,3 +80,21 @@ func TestConst(t *testing.T) {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
+
+func TestIncomplete(t *testing.T) {
+	const app = "struct App { Engine *engine; const Engine *next; int n; }; App app;\n"
+	some, all := read(t, "a.cpp", "struct Engine;\n"+app), read(t, "a.cpp", "struct Engine { int power; };\n"+app)
+	if c := append(Changed(some, all), Changed(all, some)...); len(c) > 0 {
+		t.Errorf("a type that is known now changed %q", c)
+	}
+	const engine = "Engine engine;\n"
+	one, two := read(t, "a.cpp", "struct Engine { int power; };\n"+app+engine), read(t, "a.cpp", "struct Engine { int power, speed; };\n"+app+engine)
+	if c := Changed(one, two); !slices.Contains(c, "Engine") {
+		t.Errorf("a new field changed %q", c)
+	}
+	other := read(t, "a.cpp", "enum Engine : char { A }; struct App { Engine engine; int n; }; App app;\n")
+	wider := read(t, "a.cpp", "enum Engine : short { A }; struct App { Engine engine; int n; }; App app;\n")
+	if c := Changed(other, wider); !slices.Contains(c, "App") {
+		t.Errorf("a wider field changed %q", c)
+	}
+}

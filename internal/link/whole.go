@@ -811,7 +811,7 @@ func (w *whole) publish() {
 			for _, n := range w.inner[it.a] {
 				delete(w.table(u.Source, n.Global), n.Name)
 				if pl != nil {
-					w.table(u.Source, n.Global)[n.Name] = &Known{Addr: pl.addr + n.Off, FP: fp, TLS: it.a.Kind == obj.TLS}
+					w.table(u.Source, n.Global)[n.Name] = &Known{Addr: pl.addr + n.Off, FP: fp, Kind: it.a.Kind, TLS: it.a.Kind == obj.TLS}
 				}
 			}
 		}
@@ -822,7 +822,7 @@ func (w *whole) publish() {
 			t := w.table(u.Source, n.Global)
 			switch {
 			case it.state == placed && pl != nil:
-				t[n.Name] = &Known{Addr: pl.addr, Size: it.a.Size, FP: fp, TLS: it.a.Kind == obj.TLS}
+				t[n.Name] = &Known{Addr: pl.addr, Size: it.a.Size, FP: fp, Kind: it.a.Kind, TLS: it.a.Kind == obj.TLS}
 			case it.state == placed:
 				delete(t, n.Name) // nothing uses it yet
 			case t[n.Name] != nil:

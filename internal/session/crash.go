@@ -93,6 +93,9 @@ func (s *Session) functions(pcs []uint64) map[uint64]*function {
 		}
 	}
 	for at, r := range s.replaced {
+		if o := r.in.prog.Objects[r.source]; o == nil || o.Defs[r.name] == nil {
+			r.source = "" // the function may be in another file now
+		}
 		if s.pooled(r.live.at) {
 			add(function{in: r.in, name: r.name, source: r.source, at: at, from: r.live.at, to: r.live.to, patched: true, entered: r.entered()})
 		}

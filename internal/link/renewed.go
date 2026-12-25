@@ -10,7 +10,12 @@ import (
 // offset, the patch that gave something it refers to its present address.
 // Constants of the same file don't count, as the code's fingerprint has them.
 func (p *Program) Renewed(source string, a *obj.Atom) map[uint64]int {
-	return p.renewed(source, a, func(k *Known) int { return k.since })
+	return renewed(a, func(s *obj.Sym) int {
+		if k := p.present(source, s); k != nil {
+			return k.since
+		}
+		return 0
+	})
 }
 
 // Version is the fingerprint of a function, with what Renewed says.
@@ -18,7 +23,7 @@ func (p *Program) Version(source string, f *obj.File, a *obj.Atom) string {
 	return version(f.Fingerprint(a), p.Renewed(source, a))
 }
 
-func (p *Program) renewed(source string, a *obj.Atom, since func(*Known) int) map[uint64]int {
+func renewed(a *obj.Atom, since func(*obj.Sym) int) map[uint64]int {
 	var last func(r obj.Reloc, depth int) int
 	last = func(r obj.Reloc, depth int) (n int) {
 		for _, s := range []*obj.Sym{r.Sym, r.Sub} {
@@ -28,8 +33,8 @@ func (p *Program) renewed(source string, a *obj.Atom, since func(*Known) int) ma
 						n = max(n, last(r, depth+1))
 					}
 				}
-			} else if k := p.present(source, s); k != nil {
-				n = max(n, since(k))
+			} else {
+				n = max(n, since(s))
 			}
 		}
 		return n

@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -22,7 +23,7 @@ func TestOptimisedAlong(t *testing.T) {
 		t.Helper()
 		now := a.next()
 		for k, v := range first {
-			if k != "tick" && k != "counter" && k != "seen" && k != "pid" && k != but[0] && now[k] != v {
+			if k != "tick" && k != "counter" && k != "seen" && k != "pid" && !slices.Contains(but, k) && now[k] != v {
 				t.Errorf("%s is %s, and was %s", k, now[k], v)
 			}
 		}

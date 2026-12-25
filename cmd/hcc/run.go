@@ -464,6 +464,9 @@ func (r *runner) look() error {
 		if r.crashed(); r.hopeless != nil {
 			return nil
 		}
+		for _, f := range r.s.Arrived() {
+			r.seen[f], r.quiet = "", 0
+		}
 	}
 	now, changed := r.seen, map[string]bool{}
 	news := watched().News()
@@ -526,6 +529,14 @@ func (r *runner) look() error {
 		r.tell(control.Event{Event: "waiting_for_frame", Files: slices.Sorted(maps.Keys(changed))}, "·", "%v", err)
 		return nil
 	}
+	var again *session.Repeated
+	if errors.Is(err, session.ErrNothing) {
+		r.control.Emit(r.outcome(&session.Result{}, nil, changed, took))
+		return nil
+	} else if errors.As(err, &again) {
+		r.control.Emit(r.outcome(nil, again.Unwrap(), changed, took))
+		return nil
+	}
 	if r.gone(err) {
 		if errors.As(err, new(*session.HookEnded)) || errors.As(err, new(*session.SetUpEnded)) {
 			say("✗", "%v", err)
@@ -580,6 +591,9 @@ func (r *runner) others() []string {
 func (r *runner) elsewhere() bool {
 	now := stamps(r.others())
 	changed := diff(r.other[0], now)
+	if r.s.Lacks() {
+		maps.DeleteFunc(changed, func(f string, _ bool) bool { return f != r.settings.Path })
+	}
 	moving := len(diff(r.other[1], now)) > 0
 	if r.other[0] == nil || len(changed) == 0 {
 		r.other[0] = now
@@ -771,6 +785,7 @@ func (r *runner) addNew() {
 func (r *runner) rebuild(saved time.Time) error {
 	r.building, r.quiet = true, 0
 	defer func() { r.building = false }()
+	defer r.s.Built()
 	var built, read time.Duration
 	var compiled int
 	again := false

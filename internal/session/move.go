@@ -149,6 +149,25 @@ func (s *Session) fromBuild(p *part, r link.Redirect) (*move.Func, error) {
 	return nil, err
 }
 
+// partOf returns the part that a module has or had of a source, or gets with a
+// patch.
+func (s *Session) partOf(m *module, source string, units map[*part]*unit) *part {
+	if p := m.parts[source]; p != nil {
+		return p
+	}
+	for p := range units {
+		if p.in == m && p.unit.Source == source {
+			return p
+		}
+	}
+	for _, p := range slices.Backward(s.around.left) {
+		if p.in == m && p.unit.Source == source {
+			return p
+		}
+	}
+	return nil
+}
+
 // prepare describes the versions of the functions that a patch makes live. One
 // without a new body goes back to the program's own.
 func (s *Session) prepare(m *module, p *link.Patch, units map[*part]*unit) {
@@ -156,16 +175,18 @@ func (s *Session) prepare(m *module, p *link.Patch, units map[*part]*unit) {
 		s.replaced = map[uint64]*replaced{}
 	}
 	for _, r := range slices.Concat(p.Redirects, p.Originals) {
-		of := m.parts[r.Source]
+		of := s.partOf(m, r.Source, units)
 		f := s.replaced[r.At]
 		if f == nil {
+			source := cmp.Or(r.From, r.Source)
+			from := s.partOf(m, source, nil)
 			f = &replaced{in: m, at: r.At, name: r.Name, source: r.Source, to: r.At}
 			if s.pooled(r.At) { // an earlier save added it
-				was := m.prog.Objects[r.Source]
-				f.live = s.newBody(of, was, r.Name, r.Was, m.prog.Renewed(r.Source, find(was, r.Name)), r.At, r.Size)
-				f.live.optimised = m.prog.Optimised[r.Source]
+				was := m.prog.Objects[source]
+				f.live = s.newBody(from, was, r.Name, r.Was, m.prog.Renewed(source, find(was, r.Name)), r.At, r.Size)
+				f.live.optimised = m.prog.Optimised[source]
 			} else {
-				f.live = s.original(of, r, r.Was)
+				f.live = s.original(from, r, r.Was)
 			}
 			s.replaced[r.At] = f
 		}
@@ -174,7 +195,7 @@ func (s *Session) prepare(m *module, p *link.Patch, units map[*part]*unit) {
 			continue
 		}
 		if at == r.At {
-			f.next = s.original(m.parts[f.source], r, r.Is)
+			f.next = s.original(of, r, r.Is)
 			continue
 		}
 		now := m.prog.Objects[r.Source]

@@ -7,11 +7,10 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"path/filepath"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
-	"sync"
 
 	"github.com/hamdiwanis/hotcraft/internal/obj"
 )
@@ -20,9 +19,10 @@ var le = binary.LittleEndian
 
 // Known is something the program has: from its executable or from a patch.
 type Known struct {
-	Addr uint64 // in the process; for an ELF thread-local, its thread pointer offset or inBlock
-	Size uint64 // 0 if unknown
-	FP   string // fingerprint of what is live; "" if no object describes it
+	Addr uint64   // in the process; for an ELF thread-local, its thread pointer offset or inBlock
+	Size uint64   // 0 if unknown
+	FP   string   // fingerprint of what is live; "" if no object describes it
+	Kind obj.Kind // if FP isn't empty
 	TLS  bool
 
 	Picks bool   // an ifunc: the code there picks the function to use
@@ -37,12 +37,19 @@ type Known struct {
 	spans []Span // where its latest code is then
 }
 
+// fits reports whether k can be what an atom of this kind stands for.
+func (k *Known) fits(a *obj.Atom) bool {
+	return k.FP == "" || (k.Kind == obj.Text) == (a.Kind == obj.Text) && (k.Kind == obj.TLS) == (a.Kind == obj.TLS)
+}
+
 // Program is what is known about the running program, or about a library that
 // it has loaded.
 type Program struct {
 	Globals map[string]*Known
 	Locals  map[string]map[string]*Known // by source file
 	Objects map[string]*obj.File         // latest live object of each source file
+	Spare   map[string]*obj.File         // latest object of source files that the program has nothing of
+	Fresh   map[string]bool              // which of those are new since the program was built
 	Lookup  func(name string) (uint64, error)
 	Partial map[string]bool // source files of which the program may use functions that aren't found in it
 
@@ -57,15 +64,19 @@ type Program struct {
 
 	ExecStack bool // the program may run code on its stack
 
-	left   map[uint64][][2]uint64     // by destructor: abandoned objects, which it must not touch
-	anew   map[string]bool            // shared symbols that moved: the loader still finds the old ones
-	absent map[string]map[string]bool // by source file: what it had when the program was built, but isn't found
-	past   past
-	moves  int                        // patches that gave something a new address
-	ran    map[string]map[string]bool // by source file: what ran to set up its globals
+	left     map[uint64][][2]uint64     // by destructor: abandoned objects, which it must not touch
+	anew     map[string]bool            // shared symbols that moved: the loader still finds the old ones
+	absent   map[string]map[string]bool // by source file: what it had when the program was built, but isn't found
+	past     past
+	renewals int                        // patches that gave something a new address
+	ran      map[string]map[string]bool // by source file: what ran to set up its globals
+	homeless map[string]string          // functions of the program that no file defines anymore, and the last that did
+	loose    map[string]string          // what was loaded from a new file that didn't go live then, and that file
 
-	gone  map[string][]*kind // by source file: unnamed types that aren't in it anymore
-	twins map[string]bool    // unnamed types that could be another just like them
+	gone   map[string][]*kind           // by source file: unnamed types that aren't in it anymore
+	twins  map[string]bool              // unnamed types that could be another just like them
+	doubts map[string]string            // by spare file: why its unnamed types can't get their numbers
+	paired map[string]map[string]string // by source file: unnamed types that were in another file, and that file
 
 	Page            uint64
 	Code, CodeEnd   uint64 // free part of the code pool
@@ -89,7 +100,9 @@ type Unsure struct {
 
 type Change struct {
 	Source string
-	New    *obj.File
+	New    *obj.File // nil if the file is gone
+	Stray  bool      // a spare file to forget if it isn't needed
+	Old    bool      // a spare file that was there when the program was built
 	Keep   []string  // functions to load although nothing calls them
 	Recast []string  // functions whose parameters or result changed
 	Apart  *obj.File // the same with an init_priority for the Unsplit variables, or nil
@@ -105,12 +118,14 @@ type Change struct {
 	Relies func(name string) bool
 
 	matched func() // what Match found, for when it's live
+	taker   bool   // Match has added it
 }
 
 // Restart is the error for a save that can't be patched in.
 type Restart struct {
 	Reasons []string
 	Also    []string // source files that weren't saved, where a change may help
+	Missing []string // functions and variables that nothing defines, but a new file could
 }
 
 func (r *Restart) Error() string { return "needs a restart: " + strings.Join(r.Reasons, "; ") }
@@ -124,6 +139,7 @@ type Redirect struct {
 	ToSize  uint64 // its size
 	Name    string
 	Source  string // the file that the new code is from
+	From    string // the one that the old code is from, if that may be another
 	Was, Is string // fingerprints of the old code and the new
 	Old     []byte // what the function was compiled to, without addresses
 	Renewed map[uint64]int
@@ -148,6 +164,12 @@ type Patch struct {
 	Originals          []Redirect // functions that get their first bytes from the program's file back
 	Stay               []string   // functions that Deoptimize couldn't replace
 	Loaded             []*Loaded
+	Joined             []string // files that the program had nothing of
+	Moves              []Move
+	Lost               []string // functions of the program that no file defines anymore
+	Libs               []string // functions and variables found in a library
+	Idle               []string // new and changed functions that nothing in the program uses
+	Rivals             []Rival  // that the program has from elsewhere, or did without
 
 	recast []string // functions that weren't redirected: old callers need the old ones
 
@@ -191,7 +213,17 @@ type place struct {
 
 type linker struct {
 	*Program
-	objects map[string]*obj.File // latest, with this save's files
+	objects map[string]*obj.File         // latest, with this save's files
+	shelf   map[string]*obj.File         // what the program has nothing of, with this save's files
+	keep    map[string]Change            // of those
+	given   map[string]map[string]*Known // what files got from another one, by name
+	found   map[string]found
+	missing []string
+	bare    map[string]map[string]string // by source: its static symbols, by bare name
+	aliases map[uint64][]symbol          // by address
+	edited  map[*Known]bool              // what this save changes
+	idle    []*obj.Atom                  // functions that the program doesn't have
+	reset   map[*obj.Atom]bool           // what starts anew
 	patch   *Patch
 	placed  map[*obj.Atom]*place
 	order   []*place
@@ -210,10 +242,12 @@ type linker struct {
 	apart  map[*obj.File]*obj.File // from Change.Apart to New
 	inits  []*place
 	once   map[*obj.Atom]bool // code that only runs now
+	spent  map[*obj.File]map[*obj.Atom]bool
+	begins map[*obj.File]map[*obj.Atom]bool
 	blocks uint64
 	finds  map[uint64]bool // calls that find a new thread-local
 
-	changes []Change
+	changes []Change // of files that the program has; those of files that are gone have an empty one
 
 	index int                  // the loader looks into the first module first
 	peers []*linker            // for the other modules
@@ -245,7 +279,7 @@ func (p *Program) find(source string, a *obj.Atom) *Known {
 
 func (p *Program) named(source string, a *obj.Atom) *Known {
 	for _, n := range a.Names {
-		if k := p.table(source, n.Global)[n.Name]; k != nil {
+		if k := p.table(source, n.Global)[n.Name]; k != nil && k.fits(a) {
 			return k
 		}
 	}
@@ -271,9 +305,29 @@ func (p *Program) Functions(source string) (out []Function) {
 	return out
 }
 
+// was includes what a file got from another one, or from itself under another
+// name.
+func (l *linker) was(source string, a *obj.Atom) *Known {
+	if k := l.given[source][a.Name()]; k != nil {
+		return k
+	}
+	return l.Program.find(source, a)
+}
+
+func (l *linker) present(source string, s *obj.Sym) *Known {
+	if s == nil {
+		return nil
+	} else if s.Atom != nil {
+		return l.was(source, s.Atom)
+	} else if k := l.given[""][s.Name]; k != nil {
+		return k
+	}
+	return l.Globals[s.Name]
+}
+
 // find leaves out what this save moves.
 func (l *linker) find(source string, a *obj.Atom) *Known {
-	k := l.Program.find(source, a)
+	k := l.was(source, a)
 	if l.moved[k] != "" {
 		return nil
 	}
@@ -300,7 +354,7 @@ func (p *Program) Baseline(source string, f *obj.File) {
 				}
 			}
 			if k := t[n.Name]; k != nil {
-				k.FP = f.Fingerprint(a)
+				k.FP, k.Kind = f.Fingerprint(a), a.Kind
 				if k.Size == 0 && a.Kind == obj.Text && a.Size < p.JumpSize {
 					k.Size = a.Size // assembly may not say
 				}
@@ -318,6 +372,9 @@ func (l *linker) refuseUnsure() {
 		if u == nil {
 			return false
 		}
+		if c.New == nil {
+			return true
+		}
 		if u.File != nil {
 			if pairs, why := obj.Same(u.File, c.New); why == "" && len(pairs) == 0 {
 				return true
@@ -328,110 +385,137 @@ func (l *linker) refuseUnsure() {
 	})
 }
 
-func (l *linker) compare() {
-	p := l.Program
-	saved, seen := map[string]bool{}, map[*Known]bool{}
+// compareAll finds out what the program needs new versions of.
+func (l *linker) compareAll() {
+	moves, saved := l.moves(), map[string]bool{}
 	for _, c := range l.changes {
 		saved[c.Source] = true
-		if old := p.Objects[c.Source]; old != nil {
-			if l.Optimised[c.Source] {
-				l.renumbered(old, c.New)
-			}
-			had := len(l.reasons)
-			if l.checkOdd(c.Source, old, c.New); len(l.reasons) == had {
-				l.checkCollected(c.Source, old, c.New)
-			}
-			l.checkStack(old, c.New)
-		}
 		l.startup(c)
-		spent := sync.OnceValue(func() map[*obj.Atom]bool { return l.spent(c) })
+	}
+	for _, t := range moves {
+		if f := l.file(t.source); t.k.FP != f.Fingerprint(t.atom) || l.others(t) {
+			l.edit(t.k, t.from, t.source, f, t.atom)
+		}
+	}
+	if l.carry && len(l.patch.Moves) > 0 {
+		l.reason("a layout changed, and functions moved to another file in the same save")
+	}
+	for _, c := range l.changes {
+		old := l.Objects[c.Source]
+		if l.objects[c.Source] == nil {
+			l.checkGone(c.Source, old, c.New)
+			l.checkCollected(c.Source, old, c.New)
+			continue
+		}
+		if l.Optimised[c.Source] {
+			l.renumbered(old, c.New)
+		}
+		had := len(l.reasons)
+		if l.checkOdd(c.Source, old, c.New); len(l.reasons) == had {
+			l.checkCollected(c.Source, old, c.New)
+		}
+		l.checkStack(old, c.New)
 		for _, a := range c.New.Atoms {
-			if a.Name() == "" {
-				continue
-			}
-			if a.Kind == obj.Text && (obj.IsStartup(a.Name()) || obj.IsPart(a.Name())) {
-				continue
-			}
-			fp := c.New.Fingerprint(a)
-			k := p.find(c.Source, a)
-			if k == nil && a.Kind == obj.Text && p.Partial[c.Source] && p.absent[c.Source][a.Name()] && l.oldFP(c.Source, a.Name()) != fp {
-				l.reason("the program has no copy of %s that can be replaced", a.Name())
-			}
-			if l.carry && k != nil && a.Kind != obj.Text && l.moved[k] == "" {
-				l.checkSize(c.Source, a)
-			}
-			if k != nil && l.moved[k] == "" {
-				l.checkPlace(k, c.Source, a)
-			}
-			if k == nil || k.FP == fp || seen[k] || l.moved[k] != "" || l.same(c.Source, a, fp) {
-				continue
-			}
-			recast := !l.carry && slices.Contains(c.Recast, a.Name())
-			if recast && strings.TrimPrefix(a.Name(), "_") == "main" {
-				l.reason("the parameters or the result of main changed, and nothing calls it again")
-			}
-			switch {
-			case a.Kind == obj.Text && obj.IsCoroutine(a.Name()):
-				l.reason("a coroutine changed, and one that waits would go on in the new code: %s", a.Name())
-			case a.Kind == obj.Text && isThreadInit(a):
-				l.reason("the code that sets up thread-locals changed, and running threads have done that")
-			case a.Kind == obj.Text && spent()[a]:
-				l.reason("%s changed, and it only runs at startup", a.Name())
-			case a.Kind == obj.Text && recast && !l.Optimised[c.Source]:
-				l.patch.recast = append(l.patch.recast, a.Name())
-				l.moved[k] = a.Name()
-				l.load(c.New, c.Source, a)
-			case a.Kind == obj.Text:
-				if !l.replaceable(c.Source, k, c.New, a) {
-					continue
-				}
-				l.checkOnce(c.Source, c.New, a)
-				if recast {
-					l.recast(c.Source, a)
-				}
-				seen[k] = true
-				l.funcs = append(l.funcs, swap{k, l.load(c.New, c.Source, a), c.Source})
-				l.patch.commit = append(l.patch.commit, func() { k.FP = fp })
-			case obj.IsVTable(a.Name()):
-				l.reason("the virtual functions of a class changed: %s", a.Name())
-			case obj.IsTypeInfo(a.Name()):
-				l.reason("the base classes of a class changed: %s", a.Name())
-			case l.carry && a.Kind == obj.Data:
-				l.reason("the initial value of %s changed, perhaps because of the new layout", a.Name())
-			case a.Kind == obj.Data && l.labelsMoved(c.Source, a, c.New):
-				l.patch.commit = append(l.patch.commit, func() { k.FP = fp })
-			case a.Kind == obj.Data || a.Kind == obj.BSS || a.Kind == obj.TLS:
-				seen[k] = true
-				l.patch.Kept = append(l.patch.Kept, a.Name())
-				l.patch.commit = append(l.patch.commit, func() { k.FP = fp })
-			case a.Kind == obj.ROData:
-				l.moveConst(c.New, c.Source, a, k)
-			}
+			l.compare(c.Source, c.New, a)
 		}
 	}
 	for _, u := range l.users(saved) {
-		k := p.find(u.source, u.atom)
-		if seen[k] {
-			continue
-		}
-		if !l.replaceable(u.source, k, u.file, u.atom) {
-			continue
-		}
-		seen[k] = true
-		l.funcs = append(l.funcs, swap{k, l.load(u.file, u.source, u.atom), u.source})
-		fp := u.file.Fingerprint(u.atom)
-		l.patch.commit = append(l.patch.commit, func() { k.FP = fp })
+		l.change(l.was(u.source, u.atom), u.source, u.source, u.file, u.atom)
 	}
 	for _, c := range l.changes {
-		for _, n := range c.Keep {
-			if d := c.New.Defs[n]; p.table(c.Source, d.Global)[n] == nil {
-				l.load(c.New, c.Source, d.Atom)
-			}
+		l.hooks(c)
+	}
+}
+
+// compare finds out whether the program needs a new version of what a file has,
+// and whether it can have one.
+func (l *linker) compare(source string, f *obj.File, a *obj.Atom) {
+	if a.Name() == "" || a.Kind == obj.Text && (obj.IsStartup(a.Name()) || obj.IsPart(a.Name())) || l.copied(source, a) {
+		return
+	}
+	fp := f.Fingerprint(a)
+	k := l.was(source, a)
+	if k == nil {
+		k = l.inherit(source, source, a)
+	}
+	if k == nil && a.Kind == obj.Text && l.oldFP(source, a.Name()) != fp {
+		if l.Partial[source] && l.absent[source][a.Name()] {
+			l.reason("the program has no copy of %s that can be replaced", a.Name())
+		}
+		if !a.Names[0].Weak && l.objects[source] != nil && !l.setsUp(f)[a] {
+			l.idle = append(l.idle, a)
 		}
 	}
-	if len(l.order)+len(l.reasons) > 0 {
-		l.check(l.changes, l.funcs)
+	if k == nil || l.moved[k] != "" {
+		return
 	}
+	if l.carry && a.Kind != obj.Text {
+		l.checkSize(source, a)
+	}
+	l.checkPlace(k, source, a)
+	if k.FP == fp || l.edited[k] || l.same(source, a, fp) {
+		return
+	}
+	switch {
+	case a.Kind == obj.Text:
+		l.edit(k, source, source, f, a)
+	case obj.IsVTable(a.Name()):
+		l.reason("the virtual functions of a class changed: %s", a.Name())
+	case obj.IsTypeInfo(a.Name()):
+		l.reason("the base classes of a class changed: %s", a.Name())
+	case l.carry && a.Kind == obj.Data:
+		l.reason("the initial value of %s changed, perhaps because of the new layout", a.Name())
+	case a.Kind == obj.Data && l.labelsMoved(source, a, f):
+		l.patch.commit = append(l.patch.commit, func() { k.FP = fp })
+	case a.Kind == obj.Data || a.Kind == obj.BSS || a.Kind == obj.TLS:
+		l.edited[k] = true
+		l.patch.Kept = append(l.patch.Kept, a.Name())
+		l.patch.commit = append(l.patch.commit, func() { k.FP = fp })
+	case a.Kind == obj.ROData:
+		l.moveConst(f, source, a, k)
+	}
+}
+
+// edit is change for a function with other code, if that has an effect. from is
+// the file that it was in.
+func (l *linker) edit(k *Known, from, source string, f *obj.File, a *obj.Atom) {
+	recast := l.isRecast(source, a.Name())
+	if recast && strings.TrimPrefix(a.Name(), "_") == "main" {
+		l.reason("the parameters or the result of main changed, and nothing calls it again")
+	}
+	switch {
+	case obj.IsCoroutine(a.Name()):
+		l.reason("a coroutine changed, and one that waits would go on in the new code: %s", a.Name())
+	case isThreadInit(a):
+		l.reason("the code that sets up thread-locals changed, and running threads have done that")
+	case l.isSpent(f, a):
+		l.reason("%s changed, and it only runs at startup", a.Name())
+	case recast && !l.Optimised[source]:
+		l.patch.recast = append(l.patch.recast, a.Name())
+		l.moved[k] = a.Name()
+		l.load(f, source, a)
+	case l.replaceable(from, k, f, a):
+		l.checkOnce(from, f, a)
+		if recast {
+			l.recast(source, a)
+		}
+		l.change(k, from, source, f, a)
+	}
+}
+
+func (l *linker) isRecast(source, name string) bool {
+	return !l.carry && slices.ContainsFunc(append(slices.Clone(l.changes), l.keep[source]), func(c Change) bool { return c.Source == source && slices.Contains(c.Recast, name) })
+}
+
+// change lets a function of the program jump to its new version.
+func (l *linker) change(k *Known, from, source string, f *obj.File, a *obj.Atom) {
+	if l.edited[k] || !l.replaceable(from, k, f, a) {
+		return
+	}
+	l.edited[k] = true
+	fp := f.Fingerprint(a)
+	l.funcs = append(l.funcs, swap{k, l.load(f, source, a), from})
+	l.patch.commit = append(l.patch.commit, func() { k.FP = fp })
 }
 
 func (l *linker) follow() {
@@ -507,12 +591,6 @@ func (l *linker) relocate() error {
 	if err := l.unwind(); err != nil {
 		return err
 	}
-	since := func(k *Known) int {
-		if l.moved[k] != "" {
-			return l.moves + 1
-		}
-		return k.since
-	}
 	done := map[uint64]bool{}
 	for _, c := range l.funcs {
 		a, was := c.pl.atom, c.k.FP
@@ -521,9 +599,16 @@ func (l *linker) relocate() error {
 			if old := l.Objects[c.source]; old != nil && old.Defs[a.Name()] != nil {
 				was = version(was, l.Renewed(c.source, old.Defs[a.Name()].Atom))
 			}
-			renewed := l.renewed(c.source, a, since)
+			renewed := renewed(a, func(s *obj.Sym) int {
+				if k := l.present(c.pl.source, s); l.moved[k] != "" {
+					return l.renewals + 1
+				} else if k != nil {
+					return k.since
+				}
+				return 0
+			})
 			l.patch.Redirects = append(l.patch.Redirects, Redirect{At: c.k.Addr, To: l.guard(c.k, c.pl.addr), Size: c.k.Size, Body: c.pl.addr, ToSize: a.Size,
-				Name: a.Name(), Source: c.source, Was: was, Is: version(c.pl.file.Fingerprint(a), renewed), Old: l.compiled(c.source, a.Name()), Renewed: renewed})
+				Name: a.Name(), Source: c.pl.source, From: c.source, Was: was, Is: version(c.pl.file.Fingerprint(a), renewed), Old: l.compiled(c.source, a.Name()), Renewed: renewed})
 		}
 		spans := l.spans(c.pl)
 		l.patch.commit = append(l.patch.commit, func() { c.k.jumps, c.k.spans = true, spans })
@@ -568,6 +653,7 @@ func (l *linker) place(pl *place, r obj.Reloc, at uint64) error {
 
 func (l *linker) finish() {
 	defer l.record()
+	l.rest()
 	if len(l.order) == 0 {
 		return
 	}
@@ -576,9 +662,11 @@ func (l *linker) finish() {
 	for _, pl := range l.order {
 		l.publish(pl)
 	}
-	l.patch.commit = append(l.patch.commit, func() { p.written = append(p.written, written{l.patch.CodeAddr, l.patch.Code}) })
 	end, dend := l.patch.CodeAddr+uint64(len(l.patch.Code)), l.patch.DataAddr+uint64(len(l.patch.Data))
-	l.patch.spend = func() { p.Code, p.DataAt, p.blocks = end, dend, l.blocks }
+	l.patch.spend = func() {
+		p.Code, p.DataAt, p.blocks = end, dend, l.blocks
+		p.written = append(p.written, written{l.patch.CodeAddr, l.patch.Code})
+	}
 }
 
 func (l *linker) record() {
@@ -590,7 +678,21 @@ func (l *linker) record() {
 			l.note(&l.past, c)
 		}
 		for _, c := range l.changes {
-			l.Objects[c.Source] = c.New
+			if l.objects[c.Source] == nil {
+				delete(l.Objects, c.Source)
+				delete(l.plain, c.Source)
+			} else {
+				l.Objects[c.Source] = c.New
+			}
+		}
+		for src, c := range l.keep {
+			if c.New == nil {
+				delete(l.Spare, src)
+			} else if !c.Stray && !slices.Contains(l.patch.Joined, src) {
+				l.Spare = with(l.Spare, src, c.New)
+			}
+		}
+		for _, c := range append(slices.Clone(l.changes), slices.Collect(maps.Values(l.keep))...) {
 			if c.matched != nil {
 				c.matched()
 			}
@@ -613,15 +715,15 @@ func (l *linker) publish(pl *place) {
 		l.patch.Added = append(l.patch.Added, a.Name())
 	}
 	since := 0
-	if l.moved[l.Program.find(pl.source, a)] != "" {
-		since = l.moves + 1
+	if l.moved[l.was(pl.source, a)] != "" {
+		since = l.renewals + 1
 	}
 	addr := pl.addr
 	if a.Kind == obj.TLS && !isDescriptor(a) {
 		addr = pl.block | inBlock
 	}
 	l.patch.keeps = append(l.patch.keeps, func() {
-		l.moves = max(l.moves, since)
+		l.renewals = max(l.renewals, since)
 		for _, n := range a.Names {
 			if n.Global && l.moved[l.Globals[n.Name]] != "" {
 				if l.anew == nil {
@@ -629,11 +731,11 @@ func (l *linker) publish(pl *place) {
 				}
 				l.anew[n.Name] = true
 			}
-			l.table(pl.source, n.Global)[n.Name] = &Known{Addr: addr, Size: a.Size, FP: fp, TLS: a.Kind == obj.TLS, Added: !n.Hidden, since: since}
+			l.table(pl.source, n.Global)[n.Name] = &Known{Addr: addr, Size: a.Size, FP: fp, Kind: a.Kind, TLS: a.Kind == obj.TLS, Added: !n.Hidden, since: since}
 		}
 		for _, n := range pl.file.Parts(a) {
 			if n.Off > 0 {
-				l.table(pl.source, n.Global)[n.Name] = &Known{Addr: pl.addr + n.Off, FP: fp, since: since}
+				l.table(pl.source, n.Global)[n.Name] = &Known{Addr: pl.addr + n.Off, FP: fp, Kind: a.Kind, since: since}
 			}
 		}
 	})
@@ -655,10 +757,6 @@ func (l *linker) same(source string, a *obj.Atom, fp string) bool {
 		d := f.Defs[a.Name()]
 		if src == source || d == nil || !d.Global || d.Atom == nil {
 			continue
-		}
-		if !d.Weak && !a.Names[0].Weak && old == "" {
-			l.reason("%s is in %s and in %s, and only one of them can be part of the program", a.Name(), filepath.Base(src), filepath.Base(source))
-			l.also = append(l.also, src)
 		}
 		if !d.Weak || a.Names[0].Weak && old == "" && l.oldFP(src, a.Name()) == f.Fingerprint(d.Atom) {
 			return true
@@ -702,6 +800,7 @@ func (l *linker) load(f *obj.File, source string, a *obj.Atom) *place {
 		l.placed[a] = pl
 	}
 	if pl == nil {
+		l.join(source)
 		pl = &place{file: f, source: source, atom: a}
 		l.placed[a] = pl
 		l.order = append(l.order, pl)
@@ -814,9 +913,15 @@ func (l *linker) extern(s *obj.Sym, threadLocal bool) (uint64, error) {
 	if err := l.wrapped(s.Name); err != nil {
 		return 0, err
 	}
+	if k := l.given[""][s.Name]; k != nil {
+		return l.at(k, 0)
+	}
 	if k := l.Globals[s.Name]; k != nil && l.moved[k] == "" {
 		if k.Picks {
 			return 0, picked(s.Name)
+		}
+		if src := l.loose[s.Name]; src != "" {
+			l.join(src)
 		}
 		return l.at(k, 0)
 	}
@@ -826,7 +931,13 @@ func (l *linker) extern(s *obj.Sym, threadLocal bool) (uint64, error) {
 	case "tlv_bootstrap": // in the descriptor of a new thread-local
 		return l.agent()
 	}
-	if f, src, d := l.defined(s.Name); d != nil {
+	in := l.source(s.Name, threadLocal)
+	if in.err != nil {
+		return 0, in.err
+	}
+	if src := in.file; src != "" {
+		f := l.file(src)
+		d := f.Defs[s.Name]
 		if d.Picks {
 			return 0, picked(s.Name)
 		}
@@ -839,33 +950,16 @@ func (l *linker) extern(s *obj.Sym, threadLocal bool) (uint64, error) {
 		}
 		return l.load(f, src, d.Atom).addr + d.Off, nil
 	}
-	if threadLocal { // it may be in several libraries, or in none
-		if _, _, err := l.Thread(s.Name); err != nil {
-			return 0, err
-		}
-	}
-	v, err := l.lookup(s.Name)
-	if v != 0 || err != nil {
-		return v, err
+	if in.addr != 0 {
+		return in.addr, nil
 	}
 	if v, ok, err := l.beyond(s.Name, false); ok || err != nil {
 		return v, err
 	}
 	if !s.Weak {
-		return 0, fmt.Errorf("the program has no %s, nor do its libraries", s.Name)
+		return 0, l.nowhere(s.Name)
 	}
 	return 0, nil
-}
-
-// defined finds what a file of the program defines, but the program doesn't
-// have: it's new, or the linker had dropped it.
-func (l *linker) defined(name string) (*obj.File, string, *obj.Sym) {
-	for src, f := range l.objects {
-		if d := f.Defs[name]; d != nil && d.Global && d.Atom != nil {
-			return f, src, d
-		}
-	}
-	return nil, "", nil
 }
 
 func (l *linker) lookup(name string) (uint64, error) {

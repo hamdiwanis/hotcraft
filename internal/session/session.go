@@ -27,11 +27,13 @@ import (
 	"github.com/hamdiwanis/hotcraft/internal/link"
 	"github.com/hamdiwanis/hotcraft/internal/obj"
 	"github.com/hamdiwanis/hotcraft/internal/pause"
+	"github.com/hamdiwanis/hotcraft/internal/record"
 )
 
 type unit struct {
 	compdb.Entry
 	key    string // tells entries apart
+	lib    bool   // only libraries have it, not the program itself
 	deps   []string
 	used   bool // the program has functions of it
 	lost   bool // but its unexported ones and its static variables can't be found
@@ -42,6 +44,7 @@ type unit struct {
 	last    compiled           // the latest result
 	made    map[string]version // the files it was made from, or nil if they were changing
 	pending bool               // the program lacks a change in it
+	waiting bool               // that uses something the program doesn't have yet; other saves don't wait for it
 	with    []*unit            // what was refused together with it last
 	past    []compiled         // results, the latest last
 	gap     map[string]version // of the first one that was thrown away
@@ -49,7 +52,9 @@ type unit struct {
 	keep      string        // where the latest object file is, for debuggers, or ""
 	optimised *compdb.Entry // how the program was built, while the unit runs without optimisation
 	mistake   *CompileError // why the last compile failed, or nil
-	debug     []byte        // the object file that patches were made from last
+
+	like string // the source whose command it was given, if it has none of its own
+	news bool   // the command is new
 }
 
 type Session struct {
@@ -99,7 +104,8 @@ type Session struct {
 	mistaken error         // in sources of a library that was loaded
 	starting []starting    // new globals that aren't set up yet
 
-	hooks hooks
+	hooks  hooks
+	around around
 
 	loaded  []agent.Loaded          // all that the program has loaded, in that order
 	images  map[uint64]*module      // the same by number; nil if hotcraft leaves it alone
@@ -134,7 +140,16 @@ type Result struct {
 	funcs   []uint64      // that got new code
 
 	Libraries []string // that something was patched in
-	Away      []string // saved sources that the program doesn't have now
+	Away      []string // saved sources of libraries that the program hasn't loaded
+
+	New     []NewFile // files that the program had nothing of until now
+	Taken   []link.Move
+	Idle    []string // new or changed functions that nothing in the program uses
+	Unused  []string // files that were compiled, but that the program has nothing of
+	Rivals  []link.Rival
+	Listed  []string // files that are new in the list of commands, and not used
+	Dropped []string // files that aren't in it anymore, but in the program
+	Options []string // why it needs a restart, with other compiler options in the list
 
 	broken  error    // mistakes in other files than the saved ones
 	reasons []string // why the saved files can't be patched, whatever changed
@@ -205,6 +220,10 @@ type build struct {
 	disk    *disk
 
 	foreign map[string]string
+
+	db     string
+	read   version // of db
+	listed map[string][]compdb.Entry
 }
 
 // Prepare gets ready to run a program.
@@ -242,13 +261,23 @@ func (s *Session) Read(db string, exe string) (int, error) {
 			libs = append(libs, lib)
 		}
 	}
-	entries, missing, err := commands(db, im, libs, s.settings.jobs())
+	b := &build{db: db, disk: d, exe: s.program(d)}
+	if !record.Is(db) {
+		b.db = compdb.Path(db)
+	}
+	b.read = at(b.db)
+	entries, unknown, err := commands(db, im, libs, s.settings.jobs())
 	if err != nil {
 		return 0, err
 	}
 	ignorePCH(entries)
 	s.settings.change(entries)
-	b := &build{exe: s.program(d), entries: entries, unread: unread{files: missing}, disk: d}
+	b.unread, b.listed = unread{files: unknown}, bySource(entries)
+	if there := slices.DeleteFunc(slices.Clone(entries), func(e compdb.Entry) bool { return missing(e.Source) }); len(there) > 0 {
+		entries = there // the list may be older than the build
+	}
+	entries = append(entries, s.unlisted(b, im)...)
+	b.entries = entries
 	in, others := members(entries, im)
 	if bare != nil {
 		in, others = inLibrary(entries, im), nil
@@ -268,6 +297,9 @@ func (s *Session) Read(db string, exe string) (int, error) {
 	own := len(b.units)
 	for _, lib := range libs {
 		take(inLibrary(entries, lib))
+	}
+	for i, u := range b.units {
+		u.lib = i >= own
 	}
 	if len(b.units) == 0 && bare != nil {
 		return 0, bare
@@ -295,9 +327,9 @@ func (s *Session) Read(db string, exe string) (int, error) {
 	})
 	d.watch(b, s.ignored)
 	s.fill(b.exe, in, func(u *unit) (compiled, string) { return u.last, "" })
-	d.in, d.built = in, map[string]compiled{}
+	d.in, d.built, d.has = in, map[string]compiled{}, map[string]bool{}
 	for _, m := range in {
-		d.built[m.Source] = m.of.last
+		d.built[m.Source], d.has[m.Source] = m.of.last, b.exe.parts[m.Source] != nil
 	}
 	mark(b.units, []*module{b.exe})
 	for _, m := range s.libs {
@@ -313,8 +345,8 @@ func (s *Session) Read(db string, exe string) (int, error) {
 			}
 		}
 	}
-	add(exe, s.leftOut(db, missing))
-	add(exe, newer(missing, b.exe.built))
+	add(exe, s.leftOut(db, unknown))
+	add(exe, newer(unknown, b.exe.built))
 	for _, m := range append([]*module{b.exe}, s.libs...) {
 		add(m.path, m.late())
 	}
@@ -392,16 +424,18 @@ func (s *Session) Discard(files []string) {
 func (s *Session) use() {
 	gone := s.units
 	n := s.next
+	s.around.settle(n)
 	s.units, s.entries, s.others, s.unread, s.foreign, s.exe, s.disk = n.units, n.entries, n.others, n.unread, n.foreign, n.exe, n.disk
 	s.next, s.patched = nil, nil
 	for _, u := range s.units {
-		u.pending, u.with = false, nil
+		u.pending, u.waiting, u.news, u.with = false, false, false, nil
 	}
 	for _, u := range gone {
 		if !slices.Contains(s.units, u) {
 			s.drop(u)
 		}
 	}
+	s.survey()
 }
 
 func (u *unit) files() []string { return append([]string{u.Source}, u.deps...) }
@@ -668,6 +702,10 @@ func (s *Session) compile(units []*unit) ([]compiled, []error) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			if u.current() && (u.keep == "" || !missing(u.keep)) {
+				out[i] = u.last
+				return
+			}
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			out[i], errs[i] = s.compileOne(u)
@@ -810,6 +848,7 @@ func (s *Session) Files() []string {
 	add(slices.Sorted(maps.Keys(s.foreign)))
 	add(s.all.of(s.units))
 	add(s.unread.files)
+	add(slices.Sorted(maps.Keys(s.around.arrived)))
 	return append(out, s.Inputs...)
 }
 
@@ -822,23 +861,20 @@ func (s *Session) Others() []string { return s.others }
 // ErrStale means a source changed while it was compiled. Nothing was done.
 var ErrStale = errors.New("a source changed during the compile")
 
-// Patch brings the program up to date with the changed files. If current is
-// given, it reports whether they are still as they were before the call.
-//
-// Changes that didn't get into the program are tried again with the next
-// save: another file of the same save may have had a mistake.
-func (s *Session) Patch(files map[string]bool, current func() bool) (res *Result, err error) {
+// save does what Patch does for the units that the save hit, the pending ones
+// and, if waiting is set, the waiting ones.
+func (s *Session) save(files map[string]bool, hit map[*unit]bool, waiting bool, current func() bool) (res *Result, err error) {
 	t0 := time.Now()
-	var units []*unit
-	hit := map[*unit]bool{}
+	units := []*unit{}
 	for _, u := range s.units {
-		hit[u] = slices.ContainsFunc(u.files(), func(f string) bool { return files[f] })
-	}
-	s.regroup(hit)
-	for _, u := range s.units {
-		if hit[u] || u.pending {
+		if !hit[u] && !u.pending && !(u.waiting && waiting) {
+			continue
+		}
+		if gone, sure := s.vanished(u); !gone {
 			u.keep = s.object(u)
 			units = append(units, u)
+		} else if !sure {
+			return nil, ErrStale
 		}
 	}
 	was := make([]compiled, len(units))
@@ -854,16 +890,16 @@ func (s *Session) Patch(files map[string]bool, current func() bool) (res *Result
 	if current != nil && !current() {
 		return nil, ErrStale
 	}
-	s.unread.saved(files, s.units)
+	s.unread.saved(s.known(files), s.units)
 	var mistakes []error
 	for i, u := range units {
-		if errs[i] != nil && hit[u] {
+		if errs[i] != nil && (hit[u] || len(hit) == 0) {
 			mistakes = append(mistakes, errs[i])
 		}
 	}
-	if len(mistakes) > 0 {
+	if len(mistakes) > 0 && (len(hit) > 0 || len(mistakes) == len(units)) {
 		for _, u := range units {
-			u.pending = true
+			u.pending = u.pending || !u.waiting
 		}
 		return nil, errors.Join(mistakes...)
 	}
@@ -879,10 +915,15 @@ func (s *Session) Patch(files map[string]bool, current func() bool) (res *Result
 	}
 	did := &Result{Compile: time.Since(t0), broken: errors.Join(broken...), reasons: append(slices.Clone(s.unread.changes), s.refused(files)...)}
 	defer func() {
+		if errors.Is(err, ErrStale) {
+			return
+		}
 		// A carried layout must reach every file that uses it, or none.
 		keep := s.Rebuilds || did.carried || errors.Is(err, ErrWaiting)
+		var re *link.Restart
 		for _, u := range units {
 			u.pending = err != nil && keep
+			u.waiting = errors.As(err, &re) && (len(re.Missing) > 0 || len(s.starting) > 0) && !keep
 		}
 		s.together(units, err)
 	}()
@@ -896,7 +937,7 @@ func (s *Session) Patch(files map[string]bool, current func() bool) (res *Result
 	}
 	did.Sources = len(units)
 	if s.Debugged() {
-		if _, _, _, err := s.plan(units, did); err != nil {
+		if _, err := s.plan(units, did); err != nil {
 			return nil, err // before waiting for a program that is stopped
 		}
 	}
@@ -907,6 +948,11 @@ func (s *Session) Patch(files map[string]bool, current func() bool) (res *Result
 		return nil, err
 	}
 	did.Away = s.away(units, was, files, len(did.Patched) == 0)
+	for _, u := range units {
+		if files[u.Source] && !u.lib && !s.part(u) && !slices.ContainsFunc(did.Rivals, func(r link.Rival) bool { return r.Source == u.Source }) {
+			did.Unused = append(did.Unused, u.Source)
+		}
+	}
 	return did, nil
 }
 
