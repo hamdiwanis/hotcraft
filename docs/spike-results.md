@@ -462,6 +462,63 @@ This also brought up a crash in patching: gcc without `-fcf-protection` can star
 loop 4 bytes into a function. A call that was still in that loop went back into the
 middle of the 5-byte jump to the new code. Such a function isn't patched any more.
 
+## Large projects
+
+hcc used to look at every file 50 times a second. Now the system names the files
+that change, and hcc looks only at those. Both ways on generated C programs
+(Linux, gcc, 4 cores that were very busy with other work, so all times are long):
+
+| Program | | Start | Idle load | Save noticed | Save live | Memory |
+|---|---|---|---|---|---|---|
+| 5,000 sources, 5,000 headers | before | 2 min 6 s | 45 to 63% of a core | 123 to 249 ms | 356 to 493 ms | 62 MB |
+| | now | 2 min 51 s | 0 to 0.4% | 42 to 124 ms | 180 to 240 ms | 73 MB |
+| 20,000 sources, 20,000 headers | now | 20 min 48 s | 0.2% | 347 to 704 ms | 1.4 to 3.5 s | 262 MB |
+| 8 sources, 40,000 headers | before | 1 to 2 s | 44 to 64% | 344 to 511 ms | 0.8 to 1.6 s | 50 MB |
+| | now | 2 s | 0 to 0.4% | 110 to 207 ms | 0.5 to 0.8 s | 79 MB |
+
+"Noticed" is the time until hcc says that a saved file isn't part of the program,
+and "live" is until the program prints the new number. The idle load leaves out
+the first 5 s, when hcc still prepares something. What to know about these
+numbers:
+
+- Nothing else happened in the folders around the project. In a `/tmp` where other
+  programs made files all the time, the idle load was 1 to 3%.
+- The load of the machine changed between the runs, so the start times don't show
+  which way is faster. Both compile the same.
+- The old way wasn't measured with 20,000 sources.
+- The new way with 5,000 and 20,000 sources ran before the last change, which
+  has hcc look at every file once more per save. The last two rows include it.
+
+To repeat it (building 5,000 sources took 3 minutes here, before the start):
+
+```bash
+HOTCRAFT_LARGE=5000 HOTCRAFT_WAIT=30m go test ./e2e -run TestLarge -v -timeout 60m
+```
+
+- **The start is slow and stays so:** hcc compiles every source once, to compare
+  saves with.
+- **Linux** has inotify. hcc watches the folders on the way to each file, and also
+  where symbolic links lead.
+- **macOS** has kqueue. The other choice was FSEvents, which needs no open files.
+  But it calls back into the program, which takes cgo, and it tells of a change
+  only after a delay. With kqueue, each file and folder that hcc watches is an open
+  file. If the limit is reached (`ulimit -n`, `kern.maxfilesperproc`), hcc checks
+  the rest itself. *Not run on a Mac yet.*
+- **Some changes come without an event,** for example a write through a memory
+  map, or by a second name (hard link) that a file got meanwhile. So hcc still
+  looks at all files every 2 s, or less often if that takes more than 1/200 of
+  the time, but at least every 30 s. Once it finds that a save had no event, it
+  checks the files of that file system all the time and says so.
+- It also checks all the time, up to 50 times a second as before, on network drives
+  and folders shared with a virtual machine, and where the system's limit for
+  watches is reached. It says so in the last case. With many files it does that
+  less often, to use about a sixth of a core at most.
+- If more files change at once than fit in the system's queue, hcc looks at all of
+  them once and says so.
+- An event comes a moment after the change. So hcc also looks at every file itself
+  after a compile, before it patches: a save during the compile must not get in by
+  half.
+
 ## Known limits
 
 - **Recording a build** misses compilers that are linked statically (Linux) and
