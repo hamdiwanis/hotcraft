@@ -1,6 +1,9 @@
 package agent
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
 
 const slowToStop = `
 #include <dlfcn.h>
@@ -8,6 +11,7 @@ const slowToStop = `
 #include <signal.h>
 #include <stdarg.h>
 #include <stdlib.h>
+#include <sys/prctl.h>
 #include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
@@ -41,9 +45,14 @@ pid_t getpid(void) {
 static void *deaf(void *p) {
 	sigset_t all, old;
 	sigfillset(&all);
-	for (;;) {
+	for (int forks = getenv("FORKS") ? 50 : 0;; forks--) {
 		pthread_sigmask(SIG_BLOCK, &all, &old);
 		rest(1000);
+		if (forks > 0 && !fork()) {
+			prctl(PR_SET_PDEATHSIG, SIGKILL);
+			pthread_sigmask(SIG_SETMASK, &old, 0);
+			for (;;) pause();
+		}
 		pthread_sigmask(SIG_SETMASK, &old, 0);
 		rest(1000);
 	}
@@ -61,7 +70,7 @@ int main(void) {
 // A stop that fails starts again. What a slow thread still reports for the one
 // before doesn't count.
 func TestStopAgain(t *testing.T) {
-	c, _, _ := start(t, slowToStop, []string{"-rdynamic", "-pthread"})
+	c, _, _ := start(t, door(t), slowToStop, []string{"-rdynamic", "-pthread"})
 	for i := range 500 {
 		threads, err := c.Threads()
 		if err != nil {
@@ -69,6 +78,50 @@ func TestStopAgain(t *testing.T) {
 		}
 		if len(threads) != 2 || threads[0].SP == 0 || threads[1].SP == 0 || threads[0].SP == threads[1].SP {
 			t.Errorf("stop %d missed a thread", i)
+		}
+	}
+}
+
+// A fork has none of the threads that were slow in its parent.
+func TestStopFork(t *testing.T) {
+	l := door(t)
+	c, _, _ := start(t, l, slowToStop, []string{"-rdynamic", "-pthread"}, "FORKS=1")
+	done := make(chan error)
+	go func() {
+		for range 50 {
+			u, err := l.AcceptUnix()
+			if err != nil {
+				done <- err
+				return
+			}
+			_, h, _, err := ReadKnock(u)
+			if err == nil && h == nil {
+				err = errors.New("it isn't a fork")
+			}
+			if err == nil {
+				k := listen(u)
+				k.Hello = *h
+				_, err = k.Threads()
+			}
+			u.Close()
+			if err != nil {
+				done <- err
+				return
+			}
+		}
+		done <- nil
+	}()
+	for {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Error(err)
+			}
+			return
+		default:
+			if _, err := c.Threads(); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 }

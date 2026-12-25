@@ -28,7 +28,7 @@ int main(void) {
 // hold starts a program that waits before its own code runs.
 func hold(t *testing.T) (c *Conn, value uint64, end func() string) {
 	t.Helper()
-	c, exe, end := start(t, waits, nil, "HOTCRAFT_HOLD=1")
+	c, exe, end := start(t, door(t), waits, nil, "HOTCRAFT_HOLD=1")
 	im, err := image.Open(exe)
 	if err != nil {
 		t.Fatal(err)
@@ -42,7 +42,7 @@ func hold(t *testing.T) (c *Conn, value uint64, end func() string) {
 
 // start builds a program and starts it with the agent. It is killed when the
 // test ends.
-func start(t *testing.T, text string, flags []string, env ...string) (c *Conn, exe string, end func() string) {
+func start(t *testing.T, l *net.UnixListener, text string, flags []string, env ...string) (c *Conn, exe string, end func() string) {
 	t.Helper()
 	dir := t.TempDir()
 	src := filepath.Join(dir, "a.c")
@@ -61,19 +61,8 @@ func start(t *testing.T, text string, flags []string, env ...string) (c *Conn, e
 	if err != nil {
 		t.Fatal(err)
 	}
-	short, err := os.MkdirTemp("", "hc") // a socket's path can't be long
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(short) })
-	path := filepath.Join(short, "s")
-	l, err := net.Listen("unix", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
 	cmd := exec.Command(exe)
-	cmd.Env = append(os.Environ(), append(env, "HOTCRAFT_SOCKET="+path, "LD_PRELOAD="+lib, "DYLD_INSERT_LIBRARIES="+lib)...)
+	cmd.Env = append(os.Environ(), append(env, "HOTCRAFT_SOCKET="+l.Addr().String(), "LD_PRELOAD="+lib, "DYLD_INSERT_LIBRARIES="+lib)...)
 	out := make(chan string, 1)
 	go func() {
 		b, err := cmd.CombinedOutput()
@@ -88,6 +77,21 @@ func start(t *testing.T, text string, flags []string, env ...string) (c *Conn, e
 		cmd.Process.Kill()
 	})
 	return c, exe, func() string { return <-out }
+}
+
+func door(t *testing.T) *net.UnixListener {
+	t.Helper()
+	short, err := os.MkdirTemp("", "hc") // a socket's path can't be long
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(short) })
+	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: filepath.Join(short, "s"), Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	return l
 }
 
 func welcome(t *testing.T, l net.Listener) *Conn {
