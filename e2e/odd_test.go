@@ -193,3 +193,50 @@ func TestOddFiles(t *testing.T) {
 	a.waitLog("low.S is assembly, which hotcraft can't patch")
 	a.want(a.next(), "low", "1")
 }
+
+// TestEditors edits through symbolic links, and leaves the files next to a
+// source that editors do.
+func TestEditors(t *testing.T) {
+	t.Parallel()
+	a := buildFiles(t, oddFiles)
+	real := a.dir
+	link := filepath.Join(t.TempDir(), "link")
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(os.Symlink(real, link))
+	db, err := os.ReadFile(filepath.Join(real, "compile_commands.json"))
+	check(err)
+	check(os.WriteFile(filepath.Join(real, "compile_commands.json"), []byte(strings.ReplaceAll(string(db), real, link)), 0o644))
+	check(os.Rename(filepath.Join(real, "strong.c"), filepath.Join(real, "elsewhere.c")))
+	check(os.Symlink("elsewhere.c", filepath.Join(real, "strong.c")))
+	a.dir = link
+	a.start("off", nil)
+
+	a.patched(a.edit("vendor.c", "* TIMES", "* TIMES + 1"), "vendor")
+	a.dir = real
+	a.patched(a.edit("vendor.c", "* TIMES + 1", "* TIMES + 2"), "vendor")
+	a.want(a.next(), "vendor", "52")
+	a.patched(a.edit("elsewhere.c", "int strong(void) { return 2; }", "int hook(void) { return 7; }"), "hook")
+	a.want(a.next(), "hook", "7")
+
+	said := len(a.snapshot(&a.log))
+	src, err := os.ReadFile(filepath.Join(real, "pack.c"))
+	check(err)
+	for _, n := range []string{"pack.c~", ".pack.c.swp", "4913", "#pack.c#", ".pack.c.kate-swp", "pack.c.orig"} {
+		check(os.WriteFile(filepath.Join(real, n), src, 0o644))
+	}
+	check(os.Symlink("me@host.123:456", filepath.Join(real, ".#pack.c")))
+	check(os.Remove(filepath.Join(real, "4913")))
+	a.next()
+	if log := a.snapshot(&a.log)[said:]; len(log) > 0 {
+		t.Errorf("hotcraft said %q about files that aren't sources", log)
+	}
+	check(os.Rename(filepath.Join(real, "pack.c"), filepath.Join(real, "pack.c~")))
+	check(os.WriteFile(filepath.Join(real, "new"), []byte(strings.Replace(string(src), "n * SCALE", "(n + 1) * SCALE", 1)), 0o644))
+	check(os.Rename(filepath.Join(real, "new"), filepath.Join(real, "pack.c")))
+	a.poll("the renamed file", func() bool { return a.next()["pair"] == "6" })
+}
