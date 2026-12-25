@@ -375,8 +375,12 @@ func (t *test) save(p *plan, entries []compdb.Entry, dir string) error {
 	for _, e := range entries {
 		debug = debug || e.Object() == t.object.path && slices.ContainsFunc(e.Args, func(a string) bool { return strings.HasPrefix(a, "-g") && a != "-g0" })
 	}
+	others, err := compdb.Others(t.DB)
+	if err != nil {
+		return err
+	}
 	var out []entry
-	for _, e := range entries {
+	for _, e := range slices.Concat(entries, others) {
 		if needed[e.Object()] || debug && !needed[filepath.Base(e.Source)] {
 			out = append(out, entry{e.Dir, e.Source, e.Args})
 		}

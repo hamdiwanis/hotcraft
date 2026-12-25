@@ -263,6 +263,40 @@ func TestPartialSave(t *testing.T) {
 	a.want(a.next(), "area", "123")
 }
 
+func TestPartialAssembly(t *testing.T) {
+	t.Parallel()
+	a := tests(t, "ninja")
+	replace(t, a.dir+"/CMakeLists.txt", "shapes CXX", "shapes CXX ASM", "STATIC ", "STATIC lib/low.S ")
+	replace(t, a.dir+"/lib/area.cpp", "int area", "extern \"C\" int low;\nint area", "scale(w * h)", "scale(w * h) + low")
+	low := `#ifdef __APPLE__
+#define low _low
+#else
+	.section .note.GNU-stack,"",%progbits
+#endif
+	.data
+	.p2align 2
+	.globl low
+low:	.long 1
+`
+	if err := os.WriteFile(a.dir+"/lib/low.S", []byte(low), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a.sh("cmake", "--build", "build", "-j8")
+	a.touch("hold")
+	replace(t, a.dir+"/lib/area.cpp", "+ low", "+ low + 1000")
+	a.begin(os.Getenv("HOTCRAFT_FAST"), "test", "-v", a.dir+"/tests/shapes_test.cpp", "--", "shapes", "loop")
+	a.halfway()
+	replace(t, a.dir+"/lib/low.S", ".long 1", ".long 2")
+	os.Remove(a.dir + "/hold")
+	a.waitLog("watching")
+	was := a.next()
+	a.want(was, "area", "1122")
+	a.edit("lib/low.S", ".long 2", ".long 3")
+	a.waitLog("low.S is assembly, which hotcraft can't patch")
+	a.waitLog("● restarted")
+	a.poll("the new build", func() bool { return a.next()["area"] == "1123" })
+}
+
 func TestPartialMistakes(t *testing.T) {
 	t.Parallel()
 	a := tests(t, "ninja")

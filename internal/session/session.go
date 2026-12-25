@@ -345,7 +345,7 @@ func (s *Session) Saved(after time.Time) []string {
 			}
 		}
 	}
-	for _, f := range s.unread.files {
+	for _, f := range slices.Concat(s.unread.files, slices.Sorted(maps.Keys(s.foreign))) {
 		add(f)
 	}
 	return out
