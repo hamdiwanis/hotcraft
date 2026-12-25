@@ -171,13 +171,14 @@ run, or was started again in between.
 
 `hcc mcp` is a server for the [Model Context Protocol](https://modelcontextprotocol.io)
 on standard input and output. The agent starts it by itself. Once `hcc` is in your
-`PATH`, one step sets it up:
+`PATH`, add this to the agent's settings:
 
-- **Claude Code:** run `claude mcp add hotcraft -- hcc mcp` in the project.
-- **Cursor:** put this in `.cursor/mcp.json`:
-  `{"mcpServers": {"hotcraft": {"command": "hcc", "args": ["mcp"]}}}`
-- **VS Code:** put this in `.vscode/mcp.json`:
-  `{"servers": {"hotcraft": {"command": "hcc", "args": ["mcp"]}}}`
+```json
+{"mcpServers": {"hotcraft": {"command": "hcc", "args": ["mcp"]}}}
+```
+
+Clients call that setting `mcpServers` or `servers`; which file it belongs in is in the
+client's own manual.
 
 Then start your program with `hcc run` as always. The agent has these tools:
 
