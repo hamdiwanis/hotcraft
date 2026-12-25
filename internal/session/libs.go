@@ -886,7 +886,7 @@ func (s *Session) meanwhile(done <-chan struct{}) {
 
 // Loaded patches libraries that were just loaded, as their files are older than
 // the edits, and lets the program go on. n is what Loads got.
-func (s *Session) Loaded(ctx context.Context, n uint32) (*Result, error) {
+func (s *Session) Loaded(ctx context.Context, n uint32, coming bool) (*Result, error) {
 	defer s.Until(ctx)()
 	s.asked = 2
 	res := &Result{}
@@ -902,6 +902,12 @@ func (s *Session) Loaded(ctx context.Context, n uint32) (*Result, error) {
 	}
 	if s.cut(err) {
 		return res, err // the program still waits
+	}
+	if coming && errors.As(err, new(*link.Restart)) && s.ahead() {
+		if waits, _ := s.Conn.Claim(); waits {
+			s.release()
+			return res, ErrAhead
+		}
 	}
 	defer s.Conn.Go(n)
 	if errors.Is(err, ErrWaiting) {
@@ -1022,6 +1028,18 @@ func (s *Session) due(p *part, units []*unit) compiled {
 		return u.last // the save that the library was made from comes next
 	}
 	return u.live()
+}
+
+// ErrAhead means that a library was built from a save that was kept out of the
+// program so far. The program still waits.
+var ErrAhead = errors.New("a library was built from a save that isn't in the program yet")
+
+func (s *Session) ahead() bool {
+	return slices.ContainsFunc(s.libs, func(m *module) bool {
+		return m.fresh && slices.ContainsFunc(slices.Collect(maps.Values(m.parts)), func(p *part) bool {
+			return p.unit.refused() && m.prog.Objects[p.unit.Source].Compiled() == p.unit.last.file
+		})
+	})
 }
 
 func (u *unit) refused() bool { return u.was.file != nil && (u.pending || u.with != nil) }

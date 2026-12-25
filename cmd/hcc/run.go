@@ -96,6 +96,7 @@ type runner struct {
 	warned  string    // about the kind of build
 	missed  string    // the last warning about files without a command
 	brought string    // what was said about loaded libraries since the last save
+	early   time.Time // when a library came that waits for a save which others keep out
 
 	crashes  []*session.Crash // threads that wait after a crash
 	hopeless *session.Crash   // a crash that the program is ending of
@@ -1083,9 +1084,10 @@ func (r *runner) loaded(n uint32) error {
 	t0 := time.Now()
 	var res *session.Result
 	err := session.ErrStale
+	coming := r.command != "" && !r.waiting && r.team.holds(r) && (r.early.IsZero() || t0.Sub(r.early) < 4*time.Second)
 	for errors.Is(err, session.ErrStale) {
 		err = r.during(stamps(r.s.Files()), func(ctx context.Context) (err error) {
-			res, err = r.s.Loaded(ctx, n)
+			res, err = r.s.Loaded(ctx, n, coming)
 			return err
 		})
 	}
@@ -1095,6 +1097,15 @@ func (r *runner) loaded(n uint32) error {
 	} else if r.gone(err) {
 		return nil
 	}
+	if errors.Is(err, session.ErrAhead) {
+		if r.early.IsZero() {
+			r.early = t0
+		}
+		c := r.s.Conn
+		time.AfterFunc(20*time.Millisecond, func() { c.Later(n) })
+		return nil
+	}
+	r.early = time.Time{}
 	defer r.addNew()
 	if errors.Is(err, session.ErrWaiting) && len(r.hold.files) > 0 {
 		r.s.GiveUp()

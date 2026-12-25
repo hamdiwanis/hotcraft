@@ -511,6 +511,16 @@ func (t *team) waits(r *runner) bool {
 	return t.due(r.seat)
 }
 
+// holds reports whether a program can take a change that others have to take first.
+func (t *team) holds(r *runner) bool {
+	if t == nil {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return r.seat.waits
+}
+
 func (t *team) due(s *seat) bool {
 	if !s.r.alive || !s.waits && !s.blocks {
 		return false

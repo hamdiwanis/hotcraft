@@ -236,3 +236,65 @@ func TestPairLibrariesBuild(t *testing.T) {
 	a.patched(a.edit("engine.cpp", "return 1;", "return 2;"), "power() in server, client")
 	a.went(server, a.from("server"))
 }
+
+// The server loads a library that was built from a save while it still keeps
+// that save out for the client.
+func TestPairLibraryAhead(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, build string
+		frame       bool
+	}{{"soon", "sleep 1", false}, {"too late", "sleep 8", false}, {"frame", "sleep 1", true}} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			a := buildSharing(t, "server", "client")
+			if c.frame {
+				h, err := os.ReadFile("../include/hotcraft.h")
+				if err != nil {
+					t.Fatal(err)
+				}
+				a.put("hotcraft.h", string(h))
+				a.rewrite("main.cpp", `#include "shared.h"`, "#include \"shared.h\"\n#include \"hotcraft.h\"")
+				a.rewrite("main.cpp", "\t\tprint(name, n);", "\t\thotcraft_frame();\n\t\tprint(name, n);")
+				a.sh("sh", "build.sh")
+			}
+			exe := func(name string) string { return filepath.Join(a.dir, name) }
+			script, err := os.ReadFile(a.dir + "/build.sh")
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.put("build.sh", string(script)+"if [ -e late ]; then rm late; touch server.load; "+c.build+"; fi\n")
+			a.env = []string{"HOTCRAFT_RESTART=build"}
+			a.touch("client.load")
+			a.launch(os.Getenv("HOTCRAFT_FAST"), []string{"-p", a.dir, "-build", "sh '" + a.dir + "/build.sh'", "-and", "'" + exe("client") + "' '" + a.dir + "' client"}, exe("server"), a.dir, "server")
+			a.waitLog("client: watching")
+			a.poll("the plugin", func() bool { return a.from("client")["plugin"] == "41" })
+			server := a.from("server")
+
+			a.touch("late")
+			from := len(a.snapshot(&a.log))
+			a.edit("plugin.cpp", "int size;", "int size, more;", "part.size + 1", "part.size + 2")
+			if c.frame { // the server can't get this one before dlopen has returned
+				a.poll("the load", func() bool { _, err := os.Stat(a.dir + "/server.load"); return err == nil })
+				a.rewrite("engine.cpp", "return 1;", "return 2;")
+			}
+			a.waitLogFrom(from, "client: restarted")
+			if c.name != "soon" {
+				a.waitLogFrom(from, "server: a library was loaded without the latest changes, and a restart is needed")
+				a.waitLogFrom(from, "server: restarted")
+			}
+			a.poll("the server's plugin", func() bool { return a.from("server")["plugin"] == "42" })
+			if st := a.from("server"); c.name == "soon" {
+				a.went(server, st)
+			} else if st["pid"] == server["pid"] {
+				t.Errorf("the server went on with a library that doesn't fit: %v", st)
+			}
+			if c.frame {
+				return // the server's build replaced the client's library
+			}
+			a.patched(a.edit("plugin.cpp", "part.size + 2", "part.size + 3"), "plugin_value in server, client")
+			a.want(a.from("server"), "plugin", "43")
+			a.want(a.from("client"), "plugin", "43")
+		})
+	}
+}

@@ -28,6 +28,8 @@ A save goes to every program that contains the file, or to none of them. If one
 can't take it, the others keep their old code too, so that they still understand
 each other. With `-build`, only the one that needs it starts again, and then the
 others get the change. A file that several programs use is compiled once.
+If another one loads a library meanwhile that has the change already, it waits in
+`dlopen` for a few seconds, and starts again if the change isn't in by then.
 
 If a program ends, the others go on. `hcc pause`, `hcc patch` and `hcc resume`
 count for all of them. For other commands, name one with `-pid`; `hcc status`
