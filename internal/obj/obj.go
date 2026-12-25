@@ -45,6 +45,7 @@ type Sym struct {
 	Off    uint64
 	Global bool
 	Weak   bool
+	Picks  bool // an ifunc: a function that picks the one to use, at startup
 }
 
 type RelocKind uint8

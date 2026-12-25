@@ -24,6 +24,8 @@ type Known struct {
 	Size uint64 // 0 if unknown
 	FP   string // fingerprint of what is live; "" if no object describes it
 	TLS  bool   // an ELF thread-local
+
+	Picks bool // an ifunc: the code there picks the function to use
 }
 
 // Program is what is known about the running program.
@@ -559,6 +561,9 @@ func (l *linker) resolve(pl *place, s *obj.Sym, r obj.Reloc, unwind bool) (uint6
 	if t == nil {
 		return l.extern(s)
 	}
+	if s.Picks {
+		return 0, fmt.Errorf("%s is one of several functions, picked at startup (ifunc or target_clones)", s.Name)
+	}
 	k := l.find(pl.source, t)
 	switch {
 	case labels(t, pl.atom):
@@ -598,6 +603,9 @@ func (e lostError) Error() string { return "no variable " + string(e) + " in the
 
 func (l *linker) extern(s *obj.Sym) (uint64, error) {
 	if k := l.Globals[s.Name]; k != nil && l.moved[k] == "" {
+		if k.Picks {
+			return 0, fmt.Errorf("%s is one of several functions, picked at startup (ifunc or target_clones)", s.Name)
+		}
 		return k.Addr, nil
 	}
 	if strings.TrimLeft(s.Name, "_") == "dso_handle" {

@@ -76,6 +76,8 @@ func (l *linker) replaceable(k *Known, f *obj.File, a *obj.Atom) bool {
 	switch {
 	case k.Size != 0 && k.Size < l.JumpSize:
 		l.reason("%s is too small to redirect", a.Name())
+	case k.Picks || slices.ContainsFunc(a.Names, func(s *obj.Sym) bool { return s.Picks }):
+		l.reason("%s ran at startup, to pick a function (ifunc or target_clones)", a.Name())
 	case a.KeepsLabels(l.JumpSize == 4):
 		l.reason("%s may keep addresses of its labels (&&label), which are in its old code", a.Name())
 	default:

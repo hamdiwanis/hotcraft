@@ -20,6 +20,8 @@ type Sym struct {
 	TLS  bool
 	Weak bool // other files may have it too
 	Func bool
+
+	Picks bool // an ifunc: a function that picks the one to use, at startup
 }
 
 type Image struct {
@@ -113,7 +115,7 @@ func (im *Image) readELF() error {
 		if s.Section == elf.SHN_UNDEF || s.Section >= elf.SHN_LORESERVE || t == elf.STT_SECTION || s.Name == "" || obj.Mapping(e.Machine, s.Name) {
 			continue
 		}
-		v := Sym{Addr: s.Value, Size: s.Size, TLS: t == elf.STT_TLS, Weak: elf.ST_BIND(s.Info) == elf.STB_WEAK, Func: t == elf.STT_FUNC}
+		v := Sym{Addr: s.Value, Size: s.Size, TLS: t == elf.STT_TLS, Weak: elf.ST_BIND(s.Info) == elf.STB_WEAK, Func: t == elf.STT_FUNC, Picks: t == elf.STT_GNU_IFUNC}
 		vis := elf.ST_VISIBILITY(s.Other)
 		switch {
 		case elf.ST_BIND(s.Info) != elf.STB_LOCAL:

@@ -212,7 +212,7 @@ func (s *Session) Read(db string, exe string) (int, error) {
 		if y.TLS {
 			return &link.Known{Addr: y.Addr + uint64(im.TPOff), TLS: true}
 		}
-		return &link.Known{Addr: y.Addr, Size: y.Size}
+		return &link.Known{Addr: y.Addr, Size: y.Size, Picks: y.Picks}
 	}
 	for n, y := range im.Globals {
 		b.prog.Globals[n] = known(y)

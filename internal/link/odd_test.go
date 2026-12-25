@@ -72,7 +72,7 @@ func started(goos string, files map[string]*obj.File) *Program {
 				if strings.HasPrefix(n, "asm_") {
 					size = 0
 				}
-				p.table(src, d.Global)[n] = &Known{Addr: where[d.Atom] + d.Off, Size: size}
+				p.table(src, d.Global)[n] = &Known{Addr: where[d.Atom] + d.Off, Size: size, Picks: d.Picks}
 			}
 		}
 		p.Baseline(src, f)
@@ -92,6 +92,7 @@ type edit struct {
 func TestOdd(t *testing.T) {
 	const (
 		interp = "int f(int n) { static void *K ops[] = {&&a, &&b}; MORE goto *ops[n]; a: return 1; b: return 2; }\n"
+		pick   = "static int one(void) { return 1; } static int two(void) { return 2; }\nstatic void *pick(void) { return ONE; }\nint chosen(void) __attribute__((ifunc(\"pick\")));\n"
 		places = "__attribute__((section(\".text.hot\"))) int one(void) { return 1; }\n__attribute__((section(\".text.hot\"))) int two(void) { return TWO; }\n"
 		vars   = "__attribute__((section(\".data.mine\"))) int x = 1;\n__attribute__((section(\".data.mine\"))) int y = Y;\n"
 	)
@@ -107,6 +108,9 @@ func TestOdd(t *testing.T) {
 		{name: "constant labels", a: with("K", "const", "MORE", "n = !n;").Replace(interp), file: "a.c", text: with("K", "const", "MORE", "n = ~n;").Replace(interp), patched: []string{"f"}},
 		{name: "labels put into memory by code", a: "int f(int n) { static void *to; if (!to) to = n ? &&a : &&b; goto *to; a: return n; b: return 1; }", file: "a.c", text: "int f(int n) { static void *to; if (!to) to = n ? &&a : &&b; goto *to; a: return n; b: return 2; }", refused: "labels"},
 
+		{name: "ifunc", a: strings.Replace(pick, "ONE", "one", 1), file: "a.c", text: strings.Replace(pick, "ONE", "two", 1), refused: "picks|pick", elf: true},
+		{name: "calls an ifunc", a: strings.Replace(pick, "ONE", "one", 1), b: "int chosen(void); int f(void) { return chosen(); }", file: "b.c", text: "int chosen(void); int f(void) { return chosen() + 1; }", refused: "chosen is one of several", elf: true},
+		{name: "calls an ifunc of its file", a: strings.Replace(pick, "ONE", "one", 1) + "int f(void) { return chosen(); }", file: "a.c", text: strings.Replace(pick, "ONE", "one", 1) + "int f(void) { return chosen() + 1; }", refused: "chosen is one of several", elf: true},
 		{name: "second function of a section", a: strings.Replace(places, "TWO", "2", 1), file: "a.c", text: strings.Replace(places, "TWO", "3", 1), refused: "several functions", elf: true},
 		{name: "second variable of a section", a: strings.Replace(vars, "Y", "2", 1), file: "a.c", text: strings.Replace(vars, "Y", "3", 1), elf: true},
 		{name: "variable between others", a: strings.Replace(vars, "Y", "2", 1), file: "a.c", text: "__attribute__((section(\".data.mine\"))) int z = 1;\n" + strings.Replace(vars, "Y", "2", 1), refused: "several variables", elf: true},

@@ -63,6 +63,7 @@ func (f *File) readELF(b []byte) error {
 	refs[0] = &Sym{}
 	for i, s := range syms {
 		n := &Sym{Name: s.Name, Off: s.Value, Global: elf.ST_BIND(s.Info) != elf.STB_LOCAL, Weak: elf.ST_BIND(s.Info) == elf.STB_WEAK}
+		n.Picks = elf.ST_TYPE(s.Info) == elf.STT_GNU_IFUNC && s.Section != elf.SHN_UNDEF
 		refs[i+1] = n
 		if s.Section == elf.SHN_COMMON {
 			// A C tentative definition: Value is its alignment.
