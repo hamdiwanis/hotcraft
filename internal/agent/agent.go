@@ -209,7 +209,7 @@ func (a *Conn) Redirect(pairs [][2]uint64, jump uint64, p pause.Pauser, fallback
 
 // Restore does the same with the bytes in pair[1] instead of a jump there.
 func (a *Conn) Restore(pairs [][2]uint64, jump uint64, p pause.Pauser, fallback *string) (time.Duration, error) {
-	return a.replace(15, pairs, jump, p, fallback, nil)
+	return a.replace(16, pairs, jump, p, fallback, nil)
 }
 
 func (a *Conn) replace(op uint32, pairs [][2]uint64, jump uint64, p pause.Pauser, fallback *string, avoid *Avoid) (time.Duration, error) {
