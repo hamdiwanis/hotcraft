@@ -7,6 +7,114 @@ import (
 	"strings"
 )
 
+// kind describes what isn't in a class's layout, but decides how functions
+// get objects of it and how arrays of them are made: whether something has to
+// run to copy or to destroy one.
+func (d *data) kind(e *dwarf.Entry) string {
+	const byValue = int64(5)
+	how := e.Val(dwarf.AttrCalling) // clang says it
+	if how == byValue {
+		return "plain"
+	}
+	copied, destroyed := d.runs(e, 0)
+	if how != nil {
+		copied = true
+	}
+	return fmt.Sprintf("by reference %v, destroyed %v", copied || destroyed, destroyed)
+}
+
+// runs reports whether a class or a part of it has a copy or move constructor,
+// or a destructor, that isn't the compiler's.
+func (d *data) runs(e *dwarf.Entry, depth int) (copied, destroyed bool) {
+	if !e.Children || depth > 16 {
+		return false, false
+	}
+	class, _ := e.Val(dwarf.AttrName).(string)
+	class, _, _ = strings.Cut(class, "<")
+	r := d.Reader()
+	r.Seek(e.Offset)
+	r.Next()
+	for {
+		m, err := r.Next()
+		if err != nil || m == nil || m.Tag == 0 {
+			return copied, destroyed
+		}
+		switch name, _ := m.Val(dwarf.AttrName).(string); m.Tag {
+		case dwarf.TagSubprogram:
+			if m.Val(dwarf.AttrArtificial) != nil || m.Val(dwarf.AttrDefaulted) != nil || m.Val(dwarf.AttrDeleted) != nil {
+				break
+			}
+			destroyed = destroyed || strings.HasPrefix(name, "~")
+			copied = copied || name == class && d.copies(m, e.Offset)
+		case dwarf.TagInheritance, dwarf.TagMember:
+			if static, _ := m.Val(dwarf.AttrExternal).(bool); static {
+				break
+			}
+			if t := d.class(m); t != nil {
+				c, x := d.runs(t, depth+1)
+				copied, destroyed = copied || c, destroyed || x
+			}
+		}
+		if m.Children {
+			r.SkipChildren()
+		}
+	}
+}
+
+// copies reports whether a constructor's only parameter is a reference to
+// another object of the class.
+func (d *data) copies(fn *dwarf.Entry, class dwarf.Offset) bool {
+	r := d.Reader()
+	r.Seek(fn.Offset)
+	r.Next()
+	n, same := 0, false
+	for fn.Children {
+		p, err := r.Next()
+		if err != nil || p == nil || p.Tag == 0 {
+			break
+		}
+		if p.Tag != dwarf.TagFormalParameter || p.Val(dwarf.AttrArtificial) != nil {
+			continue
+		}
+		n++
+		off, _ := p.Val(dwarf.AttrType).(dwarf.Offset)
+		m := d.Reader()
+		m.Seek(off)
+		ref, err := m.Next()
+		if err != nil || ref == nil || ref.Tag != dwarf.TagReferenceType && ref.Tag != dwarf.TagRvalueReferenceType {
+			continue
+		}
+		t := d.class(ref)
+		same = t != nil && t.Offset == class
+	}
+	return n == 1 && same
+}
+
+// class returns the class that an entry's type is, or an array of, or nil.
+func (d *data) class(e *dwarf.Entry) *dwarf.Entry {
+	for range 16 {
+		off, ok := e.Val(dwarf.AttrType).(dwarf.Offset)
+		if !ok {
+			return nil
+		}
+		r := d.Reader()
+		r.Seek(off)
+		t, err := r.Next()
+		if err != nil || t == nil {
+			return nil
+		}
+		switch t.Tag {
+		case dwarf.TagStructType, dwarf.TagClassType, dwarf.TagUnionType:
+			return t
+		case dwarf.TagTypedef, dwarf.TagConstType, dwarf.TagVolatileType, dwarf.TagArrayType:
+			e = t
+		default:
+			return nil
+		}
+	}
+	return nil
+}
+
 // store notes the values of an enum that something in memory has the type of.
 func (d *data) store(e, user *dwarf.Entry) error {
 	name := d.enums[e.Offset]

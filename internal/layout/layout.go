@@ -21,6 +21,7 @@ import (
 // these or an array of them, and "carries TYPE" is there for each type in a
 // HOTCRAFT_CARRIES.
 //
+// "kind of TYPE" says how objects of a class are copied and destroyed, and
 // "enum NAME" has the values of an enum that a variable or a member has.
 type Types map[string]string
 
@@ -176,6 +177,7 @@ func walk(d *data, r *dwarf.Reader, scope string, out Types, calls *operators) e
 			}
 			if name != "" && !decl {
 				calls.describe(d, e, out, scope+name)
+				out["kind of "+scope+name] = d.kind(e)
 			}
 			if name == "" && !decl && e.Children {
 				m := d.Reader()

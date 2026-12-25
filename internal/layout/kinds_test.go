@@ -11,7 +11,8 @@ import (
 )
 
 const kinds = `
-struct Plain { int x; };
+struct Plain { int x; PLAIN };
+struct Text { char *p; ~Text(); TEXT };
 struct Row { Plain cells[2]; int n; };
 enum Color { COLORS };
 enum class Mode : unsigned char { MODES };
@@ -22,7 +23,8 @@ struct Machine { State state; } machine;
 struct Bits { unsigned a : 3; BITS };
 struct Pen { Color *color; };
 Plain plain; Row row; Pen pen; Mode mode; Bits bits;
-int use(Plain p, Row r, Unused u) { return p.x + r.n + (int)u + (int)step + (int)steps[1]; }
+Text *text;
+int use(Plain p, Text *t, Row r, Unused u) { delete[] t; return p.x + r.n + (int)u + (int)step + (int)steps[1]; }
 `
 
 func TestKinds(t *testing.T) {
@@ -33,7 +35,7 @@ func TestKinds(t *testing.T) {
 	if _, err := exec.LookPath("clang"); err == nil {
 		compilers = append(compilers, []string{"clang", "-target", "arm64-apple-macos13"}, []string{"clang", "-target", "x86_64-linux-gnu"}, []string{"clang", "-target", "x86_64-linux-gnu", "-gdwarf-4"})
 	}
-	defaults := map[string]string{"COLORS": "RED, BLUE, LAST", "MODES": "OFF, ON", "UNUSED": "NONE, ONE", "STEPS": "FIRST, SECOND, THIRD", "STATES": "IDLE, BUSY, GONE", "BITS": "unsigned b : 3, c : 4;"}
+	defaults := map[string]string{"PLAIN": "", "TEXT": "", "COLORS": "RED, BLUE, LAST", "MODES": "OFF, ON", "UNUSED": "NONE, ONE", "STEPS": "FIRST, SECOND, THIRD", "STATES": "IDLE, BUSY, GONE", "BITS": "unsigned b : 3, c : 4;"}
 	for _, c := range compilers {
 		t.Run(strings.Join(c, " "), func(t *testing.T) {
 			read := func(name, value string) Types {
@@ -62,10 +64,16 @@ func TestKinds(t *testing.T) {
 			first := read("", "")
 			gone := maps.Clone(first)
 			delete(gone, "enum Color")
+			delete(gone, "kind of Text")
 			if got := Changed(After(first, gone), read("COLORS", "BLUE, RED, LAST")); !slices.Equal(got, []string{"enum Color"}) {
 				t.Errorf("an enum that wasn't used for a while: %q", got)
 			}
 			for _, c := range []struct{ name, value, want string }{
+				{"PLAIN", "~Plain();", "kind of Plain, kind of Row"},
+				{"PLAIN", "Plain() {} Plain(const Plain &p) { x = p.x; }", "kind of Plain, kind of Row"},
+				{"PLAIN", "Plain(); ~Plain() = default; int f();", ""},
+				{"PLAIN", "Plain() {} Plain(const Plain &, int); void Copy(const Plain &);", ""},
+				{"TEXT", "Text(); Text(const Text &);", ""},
 				{"COLORS", "RED, GREEN, BLUE, LAST", "enum Color"},
 				{"COLORS", "RED, BLUE, GREEN, LAST", ""},
 				{"COLORS", "RED, BLUE, LAST, GREEN", ""},

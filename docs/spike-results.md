@@ -505,6 +505,8 @@ middle of the 5-byte jump to the new code. Such a function isn't patched any mor
 - **Linux without `-g`:** two source files with the same name can't be told
   apart, so an edit to one of them is refused.
 - **What needs a restart although only functions changed:**
+  - a class gets its first destructor or copy constructor, or loses the last:
+    functions pass and destroy its objects in another way then;
   - the names of an enum get other values, and something in memory is of it.
     Values can be added at the end, also in front of a last one that counts
     them;

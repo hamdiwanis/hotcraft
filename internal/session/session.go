@@ -829,6 +829,8 @@ func (s *Session) Patch(files map[string]bool, current func() bool) (res *Result
 			r := "the layout of " + n + " changed"
 			if v, ok := strings.CutPrefix(n, "variable "); ok {
 				r = "the type of " + v + " changed"
+			} else if v, ok := strings.CutPrefix(n, "kind of "); ok {
+				r = v + " got or lost a destructor or copy constructor, which changes how functions pass its objects"
 			} else if v, ok := strings.CutPrefix(n, "enum of "); ok {
 				r = "the values of the enum of " + v + " changed"
 			} else if v, ok := strings.CutPrefix(n, "enum "); ok {
