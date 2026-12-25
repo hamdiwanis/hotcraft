@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,7 +23,7 @@ type visitors struct {
 	more   chan int
 }
 
-// visiting opens a door for a copy of sleep.
+// visiting opens a door for a program that sleeps.
 func visiting(t *testing.T) *visitors {
 	t.Helper()
 	if runtime.GOOS != "linux" {
@@ -30,7 +31,7 @@ func visiting(t *testing.T) *visitors {
 	}
 	dir := t.TempDir()
 	v := &visitors{t: t, path: filepath.Join(dir, "app"), socket: filepath.Join(dir, "s"), more: make(chan int, 1)}
-	v.copy(v.path)
+	v.build(v.path)
 	fi, err := os.Stat(v.path)
 	if err != nil {
 		t.Fatal(err)
@@ -45,15 +46,15 @@ func visiting(t *testing.T) *visitors {
 	return v
 }
 
-func (v *visitors) copy(to string) {
+// build doesn't copy sleep: some systems have one program for it and many
+// others, which goes by its name.
+func (v *visitors) build(to string) {
 	v.t.Helper()
-	b, err := os.ReadFile("/bin/sleep")
-	if err == nil {
-		os.Remove(to)
-		err = os.WriteFile(to, b, 0o755)
-	}
-	if err != nil {
-		v.t.Fatal(err)
+	os.Remove(to)
+	cc := exec.Command("cc", "-x", "c", "-", "-o", to)
+	cc.Stdin = strings.NewReader("#include <stdlib.h>\n#include <unistd.h>\nint main(int n, char **args) { sleep(atoi(args[1])); }")
+	if b, err := cc.CombinedOutput(); err != nil {
+		v.t.Fatalf("%v\n%s", err, b)
 	}
 }
 
@@ -95,7 +96,7 @@ func TestDoor(t *testing.T) {
 	t.Parallel()
 	v := visiting(t)
 	other := filepath.Join(filepath.Dir(v.path), "other")
-	v.copy(other)
+	v.build(other)
 	if err := v.run("sh", "-c", other+" 0; true | cat; exit 0").Wait(); err != nil {
 		t.Fatal(err)
 	}
@@ -116,9 +117,11 @@ func TestDoor(t *testing.T) {
 	}
 
 	second := v.run(v.path, "0")
+	late := time.AfterFunc(30*time.Second, func() { second.Process.Kill() })
 	if err := second.Wait(); err != nil {
-		t.Errorf("the second one: %v", err)
+		t.Fatalf("the second one: %v", err)
 	}
+	late.Stop()
 	if pid := <-v.more; pid != second.Process.Pid {
 		t.Errorf("told about %d instead of %d", pid, second.Process.Pid)
 	}
@@ -129,7 +132,7 @@ func TestDoor(t *testing.T) {
 	}
 	visit.proc.Kill()
 	<-visit.over
-	v.copy(v.path)
+	v.build(v.path)
 	third := v.run(v.path, "1000")
 	if visit = v.comes(); !visit.New || visit.pid != third.Process.Pid {
 		t.Errorf("not the new build: %+v", visit)

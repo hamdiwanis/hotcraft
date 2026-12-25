@@ -3,9 +3,9 @@ package partial
 import (
 	"context"
 	"errors"
-	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -13,19 +13,13 @@ import (
 // Somebody else builds in the folder, and doesn't come to an end.
 func TestStopWaiting(t *testing.T) {
 	dir := t.TempDir()
-	sleep, err := exec.LookPath("sleep")
-	if err != nil {
-		t.Skip(err)
-	}
-	b, err := os.ReadFile(sleep)
-	if err != nil {
-		t.Fatal(err)
-	}
 	name := filepath.Join(t.TempDir(), "make")
-	if err := os.WriteFile(name, b, 0o700); err != nil {
-		t.Fatal(err)
+	cc := exec.Command("cc", "-x", "c", "-", "-o", name)
+	cc.Stdin = strings.NewReader("#include <unistd.h>\nint main() { sleep(1000); }")
+	if b, err := cc.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, b)
 	}
-	cmd := exec.Command(name, "1000")
+	cmd := exec.Command(name)
 	cmd.Dir = dir
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -34,7 +28,7 @@ func TestStopWaiting(t *testing.T) {
 	defer cmd.Process.Kill()
 	for end := time.Now().Add(10 * time.Second); !busy(dir); time.Sleep(time.Millisecond) {
 		if time.Now().After(end) {
-			t.Skip("a copy of sleep doesn't pass for make here")
+			t.Fatal("the build of somebody else isn't seen")
 		}
 	}
 
