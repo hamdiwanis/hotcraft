@@ -137,7 +137,7 @@ func (s *Session) prepare(p *link.Patch, units []*unit, objs []compiled) {
 		now := s.prog.Objects[r.Source]
 		f := s.replaced[r.At]
 		if f == nil {
-			f = &replaced{name: r.Name, live: s.original(r), to: r.At}
+			f = &replaced{name: r.Name, source: r.Source, live: s.original(r), to: r.At}
 			if r.At >= s.Conn.Pool && r.At < s.Conn.Pool+s.Conn.PoolSize { // an earlier save added it
 				f.live = s.newBody(now, r.Source, r.Name, r.Was, r.At, r.Size)
 			}
