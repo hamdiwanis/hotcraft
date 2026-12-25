@@ -1,0 +1,5 @@
+{
+  "program": "build/app",
+  "build": "cmake --build build",
+  "compile_commands": "build"
+}

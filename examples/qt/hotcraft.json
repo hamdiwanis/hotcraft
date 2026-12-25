@@ -1,0 +1,7 @@
+{
+  "program": "build/app",
+  "build": "cmake --build build",
+  "compile_commands": "build",
+  "generate": "cmake --build build --target app_autogen",
+  "generate_from": ["window.h"]
+}
