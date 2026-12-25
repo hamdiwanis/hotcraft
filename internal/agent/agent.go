@@ -533,8 +533,8 @@ var ErrBlind = errors.New("hcc can't see which functions are running (ptrace is 
 // Code is what a patch does to code that the program has. Each pair is an
 // address and something about it.
 type Code struct {
-	Jumps [][2]uint64 // where to
-	Back  [][2]uint64 // the bytes to put there; a jump's size counts
+	Jumps [][2]uint64 // where to; see Prefixed
+	Back  [][2]uint64 // the bytes to put there, up to 7, and their number in the highest byte
 	Was   [][2]uint64 // the bytes that must still be there, or else nothing changes
 
 	// Uses says for each address above where the library is that it belongs to,
@@ -546,6 +546,10 @@ type Code struct {
 	// loaded itself. Forks call it at any time.
 	Fits func(Loaded) error
 }
+
+// Prefixed is where a jump leads that begins with up to 2 bytes that change
+// nothing. Only x86-64 has them.
+func Prefixed(to uint64, n int) uint64 { return to | uint64(n)<<62 }
 
 // Outside fails if a thread is in some code, or returns to it. The program is
 // stopped by p.
@@ -594,7 +598,7 @@ func (a *Conn) Redirect(c Code, jump uint64, p pause.Pauser, fallback *string, a
 		// A thread in the middle of a jump's bytes would go on in garbage.
 		busy := func(pc uint64) bool {
 			for _, r := range c.Jumps {
-				if pc > r[0] && pc < r[0]+jump {
+				if pc > r[0] && pc < r[0]+jump+r[1]>>62 {
 					return true
 				}
 			}

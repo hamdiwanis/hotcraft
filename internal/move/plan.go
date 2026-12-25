@@ -34,6 +34,9 @@ type Jump struct {
 	// Whole means that no thread can be inside the bytes that a jump replaces:
 	// they are one instruction.
 	Whole bool
+	// Prefixes is how many bytes should come before the jump so that no
+	// instruction begins in its last byte. There is room for them.
+	Prefixes int
 }
 
 // Plan is a way to move the running calls of a function.
@@ -513,7 +516,7 @@ func (e *Edit) plan(t *Func, rows []int, check func(point) error) (*Plan, error)
 				}
 				continue
 			}
-			if found = !slices.ContainsFunc(out.Jumps, func(o Jump) bool { return o.At < j.At+e.jump && j.At < o.At+e.jump }); found {
+			if found = !slices.ContainsFunc(out.Jumps, func(o Jump) bool { return o.At < j.At+e.size(j) && j.At < o.At+e.size(o) }); found {
 				out.Jumps = append(out.Jumps, j)
 				break
 			}
@@ -555,16 +558,36 @@ func (e *Edit) at(t *Func, from, to int) (Jump, error) {
 	if j.Whole = r.ins[i].end() >= end; j.Whole {
 		return j, nil
 	}
-	if end > len(r.Code) || r.wild {
+	if !r.room(i, end) {
 		return j, errRoom
 	}
-	for n := i; n < len(r.ins) && r.ins[n].off < end; n++ {
-		if n > i && r.blocks[r.of[n]].from == n || r.ins[n].end() < end && r.ins[n].flow != next {
-			return j, errRoom
-		}
-	}
+	j.Prefixes = r.prefixes(i, end)
 	return j, nil
 }
+
+func (f *Func) prefixes(i, end int) int {
+	for n := range 3 {
+		if f.room(i, end+n) && f.index(end+n-1) < 0 {
+			return n
+		}
+	}
+	return 0
+}
+
+// room reports whether a jump can replace the code from an instruction to end.
+func (f *Func) room(i, end int) bool {
+	if end > len(f.Code) || f.wild {
+		return false
+	}
+	for n := i; n < len(f.ins) && f.ins[n].off < end; n++ {
+		if n > i && f.blocks[f.of[n]].from == n || f.ins[n].end() < end && f.ins[n].flow != next {
+			return false
+		}
+	}
+	return true
+}
+
+func (e *Edit) size(j Jump) int { return e.jump + j.Prefixes }
 
 // Reaches reports whether a call of the function that is at an offset now can
 // get to one of the jumps, and whether it is certain to get there or to return,

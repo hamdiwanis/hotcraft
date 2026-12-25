@@ -45,6 +45,25 @@ func Into(code []byte, from, to int) bool {
 	return false
 }
 
+// Prefixes returns how many bytes a jump at an offset gets in front, 0 or 1, so
+// that no instruction of the x86-64 code begins in its last byte. It returns 0
+// if neither will do. Nothing can lead to the byte that 1 adds.
+func Prefixes(code []byte, at int) int {
+	const last = x86Jump - 1
+	i := at
+	for i < at+last {
+		in, ok := x86.Decode(code[i:])
+		if !ok {
+			return 0
+		}
+		i += in.Len
+	}
+	if in, ok := x86.Decode(code[i:]); ok && i == at+last && in.Len > 1 {
+		return 1
+	}
+	return 0
+}
+
 // Breakpoint is int3 of x86-64.
 const Breakpoint = 0xcc
 

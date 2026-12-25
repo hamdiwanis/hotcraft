@@ -3,7 +3,6 @@ package session
 import (
 	"bufio"
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -54,10 +53,10 @@ static unsigned long calls[8];
 
 extern "C" int whole(), other();
 #ifdef __x86_64__
-// Their first instruction takes as many bytes as a jump, and no thread can be
-// in the middle of one.
+// Their first instruction takes as many bytes as a jump with a prefix, and no
+// thread can be in the middle of one.
 asm(".text\n"
-    ".p2align 4\n.globl whole\nwhole: movl $0x7fffffff, %eax\nret\n"
+    ".p2align 4\n.globl whole\nwhole: .byte 0x40\nmovl $0x7fffffff, %eax\nret\n"
     ".p2align 4\n.globl other\nother: movl $0x7fffffff, %eax\nret\n");
 #else
 int whole() { return 0x7fffffff; }
@@ -140,16 +139,18 @@ func (s *Session) withoutStop() error {
 	if err != nil {
 		return err
 	}
-	code, err := s.Conn.Read(from, 8)
+	size := s.exe.prog.JumpSize
+	code, err := s.Conn.Read(from, size+size%4)
 	if err != nil {
 		return err
 	}
 	fmt.Fprintln(os.Stderr, "now")
-	jump, was := [][2]uint64{{from, to}}, [][2]uint64{{from, binary.LittleEndian.Uint64(code)}}
-	for {
-		_, err := s.Conn.Redirect(agent.Code{Jumps: jump}, s.exe.prog.JumpSize, absent{}, &s.fallback, nil)
+	was := [][2]uint64{{from, word(code)}}
+	for n := 0; ; n++ {
+		jump := [][2]uint64{{from, agent.Prefixed(to, n%2*int(size%4))}}
+		_, err := s.Conn.Redirect(agent.Code{Jumps: jump}, size, absent{}, &s.fallback, nil)
 		if err == nil {
-			_, err = s.Conn.Redirect(agent.Code{Back: was}, s.exe.prog.JumpSize, absent{}, &s.fallback, nil)
+			_, err = s.Conn.Redirect(agent.Code{Back: was}, size, absent{}, &s.fallback, nil)
 		}
 		if err != nil {
 			return err

@@ -247,7 +247,7 @@ func (s *Session) unhook(list []*counted) error {
 				continue
 			}
 			h := s.gates.at[f.Addr]
-			now, err := s.Conn.Read(h.at, f.in.prog.JumpSize)
+			now, err := s.Conn.Read(h.at, h.size())
 			if err != nil {
 				return err
 			}
@@ -376,7 +376,7 @@ func (s *Session) count(f *counted, text []byte) ([]byte, error) {
 	if !first {
 		return entry.CountedJump(runtime.GOARCH, f.live, f.at, f.counter)
 	}
-	return entry.Counted(runtime.GOARCH, text, int(h.at-f.Addr+p.JumpSize), f.Addr, f.at, f.counter)
+	return entry.Counted(runtime.GOARCH, text, int(h.at-f.Addr+h.size()), f.Addr, f.at, f.counter)
 }
 
 // counters reads only the pages that have some: what is between two rooms may

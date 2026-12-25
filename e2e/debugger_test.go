@@ -657,3 +657,92 @@ func TestDebuggerRan(t *testing.T) {
 		a.want(a.button(), "pid", first["pid"], "points", "50", "lives", "3")
 	})
 }
+
+const holdingProgram = `#include <stdio.h>
+#include <unistd.h>
+
+int hooked = 0;
+int quick();
+
+void hook() {
+	return;
+}
+
+void hold(const char *path) {
+	while (access(path, F_OK) == 0) usleep(1000);
+}
+
+int main(int, char **argv) {
+	for (;;) {
+		__asm__ volatile("nop");
+		__asm__ volatile("nop"); // 1
+		__asm__ volatile("nop"); // 2
+		__asm__ volatile("nop"); // 3
+		__asm__ volatile("nop"); // 4
+		hold(argv[1]);
+		hook();
+		printf("pid=%d hooked=%d quick=%d version=1\n", (int)getpid(), hooked, quick());
+		fflush(stdout);
+		usleep(1000);
+	}
+}
+`
+
+const quickFile = `#ifdef __x86_64__
+#define FOUR_BYTES __asm__ volatile(".byte 0x0f, 0x1f, 0x40, 0")
+#else
+#define FOUR_BYTES __asm__ volatile("nop")
+#endif
+int quick() {
+	FOUR_BYTES; // 5
+	FOUR_BYTES; // 6
+	return 1;
+}
+`
+
+// Old lines can begin in the middle of a jump.
+func TestDebuggerOldLines(t *testing.T) {
+	links := []string{"-pie"}
+	if runtime.GOOS == "linux" {
+		links = append(links, "-no-pie")
+	}
+	for _, link := range links {
+		t.Run(link, func(t *testing.T) {
+			eachDebugger(t, func(t *testing.T, name string) { breakOldLines(t, name, link) })
+		})
+	}
+}
+
+func breakOldLines(t *testing.T, name, link string) {
+	a := buildFiles(t, map[string]string{"main.cpp": holdingProgram, "quick.cpp": quickFile}, func(f string) []string {
+		return map[string][]string{"": {link}, "main.cpp": {"-g", "-O0"}, "quick.cpp": {"-g", "-O2"}}[f]
+	})
+	held := filepath.Join(a.dir, "held")
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil, held)
+	a.patched(a.edit("quick.cpp", "return 1", "return 2"), "quick()")
+	if err := os.WriteFile(held, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	a.patched(a.edit("main.cpp", "return;", "hooked = 1;", "version=1", "version=2"), "hook()", "main")
+	d := a.debug(name)
+	d.breakAt("main.cpp", a.line("main.cpp", "hooked = 1;")+1)
+	d.ignore()
+	for i := range 6 {
+		file := "main.cpp"
+		if i >= 4 {
+			file = "quick.cpp"
+		}
+		d.breakAt(file, a.line(file, "// "+itoa(i+1)))
+		d.ignore()
+	}
+	d.run(func() {
+		os.Remove(held)
+		a.want(a.next(), "hooked", "1", "quick", "2", "version", "2")
+	})
+	d.deleteAll()
+	d.run(func() { a.want(a.next(), "hooked", "1", "quick", "2", "version", "2") })
+	d.detach()
+	a.patched(a.edit("main.cpp", "version=2", "version=3"), "main")
+	a.want(a.next(), "hooked", "1", "quick", "2", "version", "3")
+}

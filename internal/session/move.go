@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/agent"
+	"github.com/hamdiwanis/hotcraft/internal/entry"
 	"github.com/hamdiwanis/hotcraft/internal/link"
 	"github.com/hamdiwanis/hotcraft/internal/move"
 	"github.com/hamdiwanis/hotcraft/internal/obj"
@@ -50,9 +51,9 @@ type way struct {
 	to    *body
 	edit  *move.Edit
 	plan  *move.Plan
-	jumps span        // the code between the two copies
+	jumps []span      // the code between the two copies
 	flag  uint64      // where the program notes that a call went there
-	was   [][2]uint64 // the code in place of the jumps: an address, and bytes of which a jump's size counts
+	was   [][2]uint64 // the code in place of the jumps, as in agent.Code
 	is    [][2]uint64 // the jumps
 	taken bool
 	over  bool // no call is left that could
@@ -78,9 +79,15 @@ func (s *Session) newBody(p *part, f *obj.File, name, code string, renewed map[u
 func (v *body) spans() [][2]uint64 {
 	out := [][2]uint64{{v.from, v.to}}
 	if v.way != nil {
-		out = append(out, [2]uint64{v.way.jumps.from, v.way.jumps.to})
+		for _, j := range v.way.jumps {
+			out = append(out, [2]uint64{j.from, j.to})
+		}
 	}
 	return out
+}
+
+func (w *way) in(at []uint64) bool {
+	return slices.ContainsFunc(w.jumps, func(j span) bool { return j.in(at) })
 }
 
 func find(f *obj.File, name string) *obj.Atom {
@@ -449,7 +456,16 @@ func (s *Session) move(f *replaced, v *body, stacks []pause.Stack) error {
 	if err != nil {
 		return err
 	}
-	was, err := s.intact(f, v, run, jumps)
+	mirrors, sizes := make([]uint64, len(jumps)), make([]uint64, len(jumps))
+	for i, j := range jumps {
+		sizes[i] = f.in.prog.JumpSize
+		if !j.Whole { // a debugger can have a breakpoint in the middle later
+			to, prefixes := s.mirror(f.in, v.at+uint64(j.At), j.Prefixes)
+			mirrors[i] = to
+			sizes[i] += uint64(prefixes)
+		}
+	}
+	was, err := s.intact(f, v, run, jumps, sizes)
 	if err != nil {
 		return err
 	}
@@ -459,7 +475,8 @@ func (s *Session) move(f *replaced, v *body, stacks []pause.Stack) error {
 		return err
 	}
 	var code []byte
-	var pairs [][2]uint64
+	var pairs, is [][2]uint64
+	between := []span{{room - 1, room + uint64(size)}}
 	for i, j := range jumps {
 		here := room + uint64(i*move.TrampolineSize)
 		b, err := l.plan.Trampoline(j, run, here, to.at+uint64(j.To), flag)
@@ -467,7 +484,13 @@ func (s *Session) move(f *replaced, v *body, stacks []pause.Stack) error {
 			return err
 		}
 		code = append(code, append(b, make([]byte, move.TrampolineSize-len(b))...)...)
-		pairs = append(pairs, [2]uint64{v.at + uint64(j.At), here})
+		at := v.at + uint64(j.At)
+		if to := mirrors[i]; to != 0 {
+			between, pairs = append(between, span{to - 1, to + 5}), append(pairs, [2]uint64{to, here})
+			here = agent.Prefixed(to, int(sizes[i]-f.in.prog.JumpSize))
+		}
+		pairs = append(pairs, [2]uint64{at, here})
+		is = append(is, [2]uint64{at, jumpCode(at, here, f.in.prog.JumpSize)})
 	}
 	if err := s.Conn.Write(room, code, true); err != nil {
 		return err
@@ -486,14 +509,13 @@ func (s *Session) move(f *replaced, v *body, stacks []pause.Stack) error {
 		c.Uses[p[0]] = append([]uint64{f.in.at.From}, f.in.needs...)
 	}
 	if _, err := s.Conn.Redirect(c, f.in.prog.JumpSize, pauser, &s.fallback, nil); err != nil {
-		_, broken := s.intact(f, v, run, jumps)
+		_, broken := s.intact(f, v, run, jumps, sizes)
 		return cmp.Or(broken, err)
 	}
-	v.way = &way{to: to, edit: l.edit, plan: l.plan, jumps: span{room - 1, room + uint64(size)}, flag: flag, was: was}
-	for _, p := range pairs {
-		v.way.is = append(v.way.is, [2]uint64{p[0], jumpCode(p[0], p[1], f.in.prog.JumpSize)})
+	v.way = &way{to: to, edit: l.edit, plan: l.plan, jumps: between, flag: flag, was: was, is: is}
+	for _, j := range between {
+		f.in.prog.Extend(f.at, link.Span{From: j.from, To: j.to, Name: f.name})
 	}
-	f.in.prog.Extend(f.at, link.Span{From: v.way.jumps.from, To: v.way.jumps.to, Name: f.name})
 	if to != f.live {
 		f.in.prog.Extend(f.at, link.Span{From: to.from, To: to.to, Name: f.name})
 		f.moved = append(f.moved, to)
@@ -514,10 +536,10 @@ func (p only) Do(busy func(pc uint64) bool, f func() error) (time.Duration, erro
 
 // intact returns the code that the jumps replace. A debugger would write its
 // byte back into the middle of a jump.
-func (s *Session) intact(f *replaced, v *body, run *move.Func, jumps []move.Jump) (was [][2]uint64, err error) {
-	for _, j := range jumps {
+func (s *Session) intact(f *replaced, v *body, run *move.Func, jumps []move.Jump, sizes []uint64) (was [][2]uint64, err error) {
+	for i, j := range jumps {
 		at := v.at + uint64(j.At)
-		b, err := s.Conn.Read(at, s.exe.prog.JumpSize)
+		b, err := s.Conn.Read(at, sizes[i])
 		if err != nil {
 			return nil, err
 		}
@@ -532,19 +554,22 @@ func (s *Session) intact(f *replaced, v *body, run *move.Func, jumps []move.Jump
 // undo returns the code to put back into old copies that a patch makes live
 // again, and what must be there until then. The jump in such a loop would lead
 // new calls to the version that came after it.
-func (s *Session) undo(rs []link.Redirect) (back, was [][2]uint64, err error) {
+func (s *Session) undo(rs []link.Redirect, debugged bool) (back, was [][2]uint64, err error) {
 	for _, r := range rs {
 		f := s.replaced[r.At]
 		if f == nil || f.next == nil || f.next.way == nil {
 			continue
 		}
 		for _, is := range f.next.way.is {
-			b, err := s.Conn.Read(is[0], s.exe.prog.JumpSize)
+			b, err := s.Conn.Read(is[0], is[1]>>56)
 			if err != nil {
 				return nil, nil, err
 			}
 			if word(b) != is[1] {
 				return nil, nil, breakpointIn(f)
+			}
+			if debugged && bytes.Contains(b, []byte{entry.Breakpoint, entry.Breakpoint, entry.Breakpoint}) {
+				return nil, nil, &Debugger{fmt.Sprintf("a debugger may have a breakpoint in the loop of %s; detach it and save again", demangle([]string{f.name})[0])}
 			}
 		}
 		back, was = append(back, f.next.way.was...), append(was, f.next.way.is...)
@@ -552,16 +577,21 @@ func (s *Session) undo(rs []link.Redirect) (back, was [][2]uint64, err error) {
 	return back, was, nil
 }
 
-// word returns a jump's bytes as the agent takes them.
+// word returns up to 7 bytes as the agent takes them.
 func word(b []byte) uint64 {
-	return binary.LittleEndian.Uint64(append(bytes.Clone(b), make([]byte, 8)...))
+	w := [8]byte{7: byte(len(b))}
+	copy(w[:7], b)
+	return binary.LittleEndian.Uint64(w[:])
 }
 
+// jumpCode returns the word of a jump of agent.Code. size is without prefixes.
 func jumpCode(at, to, size uint64) uint64 {
 	if size == 4 {
-		return 0x14000000 | (to-at)>>2&0x03ffffff
+		return word(binary.LittleEndian.AppendUint32(nil, uint32(0x14000000|(to-at)>>2&0x03ffffff)))
 	}
-	return 0xe9 | uint64(uint32(to-at-size))<<8
+	prefixes := to >> 62
+	b := append(bytes.Repeat([]byte{0x48}, int(prefixes)), 0xe9)
+	return word(binary.LittleEndian.AppendUint32(b, uint32(to-at-prefixes-size)))
 }
 
 func breakpointIn(f *replaced) error {

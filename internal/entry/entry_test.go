@@ -31,6 +31,24 @@ func TestLoopAtStart(t *testing.T) {
 	}
 }
 
+func TestPrefixes(t *testing.T) {
+	for in, want := range map[string]int{
+		"b8 01 00 00 00 c3":          0,
+		"85 ff 74 02 48 89 f0":       1,
+		"48 83 ec 08 e8 00 00 00 00": 1,
+		"48 83 ec 08 53 90":          0,
+		"48 83 ec 08 53":             0,
+		"8b 07 48 01 f0 c3":          0,
+		"8d 47 01 c3 66":             0,
+		"48 83 ec 08 06":             0, // unknown
+		"48 83 ec 08 48 89":          0, // cut off
+	} {
+		if got := Prefixes(code(t, "55 "+in), 1); got != want {
+			t.Errorf("%s: %d, want %d", in, got, want)
+		}
+	}
+}
+
 func TestCounted(t *testing.T) {
 	const at, stub, counter = 0x7000001000, 0x7000101000, 0x7000201000
 	for _, c := range []struct{ arch, in, out string }{

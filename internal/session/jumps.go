@@ -35,8 +35,9 @@ type gates struct {
 	at      map[uint64]*gate
 	regions []uint64 // memory for slots
 	taken   map[uint64]bool
-	ready   map[uint64]bool // pages of slots
-	blocks  map[uint64]bool // of memory at the distance of breakpoints
+	ready   map[uint64]bool   // pages of slots
+	blocks  map[uint64]bool   // memory that a distance of breakpoints leads to
+	mirrors map[uint64]uint64 // the slots in blocks, and where the jump to each ends
 }
 
 const (
@@ -44,6 +45,8 @@ const (
 	window    = 1 << 24            // what the lower 3 bytes of a distance reach
 	backwards = 1<<32 - 0xcccccccc // how far back a distance of breakpoints leads
 	block     = 1 << 16
+	highest   = 0x3f // the last byte of a distance, in reach of all that the program reaches
+	nop       = 0x90
 )
 
 func (s *Session) gate(mods []*module, patches []*link.Patch) error {
@@ -80,11 +83,11 @@ var errLoop = errors.New("has a loop at its very start, and a call that is still
 // it takes a debugger's breakpoints.
 func (s *Session) enter(m *module, r link.Redirect, code []byte) (*gate, error) {
 	if h := &s.gates; h.at == nil {
-		h.at, h.taken, h.ready, h.blocks = map[uint64]*gate{}, map[uint64]bool{}, map[uint64]bool{}, map[uint64]bool{}
+		h.at, h.taken, h.ready, h.blocks, h.mirrors = map[uint64]*gate{}, map[uint64]bool{}, map[uint64]bool{}, map[uint64]bool{}, map[uint64]uint64{}
 	} else if h := h.at[r.At]; h != nil {
 		return h, nil
 	}
-	h := &gate{name: r.Name, at: r.At}
+	h, prefixes := &gate{name: r.Name, at: r.At}, 0
 	if m.prog.JumpSize == 4 {
 		if bytes.Equal(code[:4], brk) && len(r.Old) >= 4 {
 			copy(code, r.Old[:4])
@@ -96,25 +99,35 @@ func (s *Session) enter(m *module, r link.Redirect, code []byte) (*gate, error) 
 		case place > 0 && reaches(m.rooms.region, r.At):
 			h.at += uint64(place)
 			h.pop = 1
+			third := code[place+3]
+			if returns(code[place+3:]) || third == nop && entry.Prefixes(code, place) == 1 {
+				prefixes = 1 // or the next line could begin in the last byte of the jump
+			}
 			var err error
-			if h.to, err = s.slots(m, h.at+5, code[place+3]); err != nil {
+			if h.to, err = s.slots(m, h.at, third, prefixes); err != nil && prefixes == 1 {
+				prefixes = 0
+				h.to, err = s.slots(m, h.at, third, 0)
+			}
+			if err != nil {
 				return nil, err
 			}
 		case entry.Into(code, 1, 5):
 			return nil, errLoop
 		default:
-			h.to = s.mirror(m, h.at+5)
+			h.to[0], prefixes = s.mirror(m, h.at, entry.Prefixes(code, 0))
+			h.to[1] = h.to[0]
 		}
 	}
-	h.was = bytes.Clone(code[h.at-r.At:][:m.prog.JumpSize])
+	h.was = bytes.Clone(code[h.at-r.At:][:int(m.prog.JumpSize)+prefixes])
 	s.gates.at[r.At] = h
 	return h, nil
 }
 
-// slots returns what a jump that ends at end reaches with was and with a breakpoint in its third byte.
-func (s *Session) slots(m *module, end uint64, was byte) ([2]uint64, error) {
+// slots returns what a jump reaches with third and with a breakpoint in its byte 3. If it has a
+// prefix, byte 4 is always a breakpoint.
+func (s *Session) slots(m *module, at uint64, third byte, prefixes int) ([2]uint64, error) {
 	h := &s.gates
-	out, ok := h.free(m.rooms.region, end, was)
+	out, ok := h.free(m.rooms.region, at+5+uint64(prefixes), third, prefixes)
 	if !ok {
 		return out, &link.Restart{Reasons: []string{"the memory for the jumps to new code is full"}}
 	}
@@ -130,25 +143,46 @@ func (s *Session) slots(m *module, end uint64, was byte) ([2]uint64, error) {
 	return out, nil
 }
 
-// mirror returns the slot that a distance of breakpoints leads to, or 0 if that memory is taken
-// or too far from the new code. Rooms that come later will be in its reach.
-func (s *Session) mirror(m *module, end uint64) [2]uint64 {
-	to := end - backwards
+// mirror returns a slot that a jump reaches with breakpoints in all bytes of its distance, or else
+// in all but the last. Then it has these prefixes. It returns 0 if there is no such memory, or if
+// it is too far from the new code. Rooms that come later will be in its reach.
+func (s *Session) mirror(m *module, at uint64, prefixes int) (to uint64, used int) {
+	const breaks = 0xcccccc
+	if to = at + 5 - backwards; s.reflect(m, at+5, to) {
+		return to, 0
+	}
+	for high := uint64(highest); high > 0; high-- {
+		end := at + 5 + uint64(prefixes)
+		if to = end + high<<24 + breaks; s.reflect(m, end, to) {
+			return to, prefixes
+		}
+	}
+	return 0, 0
+}
+
+func (s *Session) reflect(m *module, end, to uint64) bool {
+	h := &s.gates
 	for _, r := range append(slices.Clone(m.rooms.all), m.rooms.spare) {
 		for _, code := range []uint64{r.code, r.codeEnd} {
 			if far := int64(code - to - 5); !r.empty() && far != int64(int32(far)) {
-				return [2]uint64{}
+				return false
 			}
 		}
 	}
-	for at := to &^ (block - 1); at < to+slotSize; at += block {
-		if !s.gates.blocks[at] && s.Conn.Map(at, block) != nil {
-			return [2]uint64{}
+	for at := to - 4; at <= to+4; at++ {
+		if other, ok := h.mirrors[at]; ok && other != end {
+			return false
 		}
-		s.gates.blocks[at] = true
 	}
+	for at := to &^ (block - 1); at < to+slotSize; at += block {
+		if !h.blocks[at] && s.Conn.Map(at, block) != nil {
+			return false
+		}
+		h.blocks[at] = true
+	}
+	h.mirrors[to] = end
 	m.rooms.slots = m.rooms.slots.with(span{to, to + slotSize})
-	return [2]uint64{to, to}
+	return true
 }
 
 // reaches reports whether a jump at an address reaches all of a region.
@@ -172,17 +206,28 @@ func (h *gates) forget(inside func(at uint64) bool, free bool) {
 		}
 		return inside(at)
 	})
+	maps.DeleteFunc(h.mirrors, func(_, end uint64) bool { return free && inside(end-1) })
 }
 
-func (h *gates) free(region, end uint64, was byte) ([2]uint64, bool) {
+func (h *gates) free(region, end uint64, was byte, prefixes int) ([2]uint64, bool) {
 	base := end + (region-end+window-1)&^(window-1)
-	for low := -base % slotSize; low < 1<<16; low += slotSize {
-		out := [2]uint64{base + uint64(was)<<16 + low, base + entry.Breakpoint<<16 + low}
+	third := 16
+	if prefixes == 1 {
+		base += entry.Breakpoint << 16
+		third = 8
+	}
+	for low := -base % slotSize; low < 1<<third; low += slotSize {
+		out := [2]uint64{base + uint64(was)<<third + low, base + entry.Breakpoint<<third + low}
 		if !h.taken[out[0]] && !h.taken[out[1]] {
 			return out, true
 		}
 	}
 	return [2]uint64{}, false
+}
+
+// returns reports whether code is what a function without variables ends with.
+func returns(code []byte) bool {
+	return len(code) > 2 && code[0] == nop && (code[1] == 0x5d || code[1] == 0xc9) && code[2] == 0xc3
 }
 
 var (
@@ -270,12 +315,12 @@ func (s *Session) jumps(pairs [][2]uint64, back []link.Redirect, debugged bool) 
 	for _, p := range pairs {
 		lead = append(lead, link.Redirect{At: p[0]})
 	}
-	if c.Back, c.Was, err = s.undo(lead); err != nil {
+	if c.Back, c.Was, err = s.undo(lead, debugged); err != nil {
 		return c, err
 	}
 	for _, r := range back {
 		h := s.gates.at[r.At]
-		now, err := s.Conn.Read(h.at, s.exe.prog.JumpSize)
+		now, err := s.Conn.Read(h.at, h.size())
 		if err != nil {
 			return c, err
 		}
@@ -301,7 +346,7 @@ func (s *Session) jumps(pairs [][2]uint64, back []link.Redirect, debugged bool) 
 		if h.set && (slotted || !debugged) {
 			continue
 		}
-		now, err := s.Conn.Read(h.at, s.exe.prog.JumpSize)
+		now, err := s.Conn.Read(h.at, h.size())
 		if err != nil {
 			return c, err
 		}
@@ -310,7 +355,7 @@ func (s *Session) jumps(pairs [][2]uint64, back []link.Redirect, debugged bool) 
 			return c, &Debugger{fmt.Sprintf("a debugger has a breakpoint at the start of %s; delete it and save again", demangle([]string{h.name})[0])}
 		}
 		if slotted {
-			c.Jumps = append(c.Jumps, [2]uint64{h.at, h.to[slot]})
+			c.Jumps = append(c.Jumps, [2]uint64{h.at, h.lead(slot)})
 		}
 		c.Was = append(c.Was, [2]uint64{h.at, word(now)})
 	}
@@ -333,6 +378,11 @@ func (s *Session) jumps(pairs [][2]uint64, back []link.Redirect, debugged bool) 
 	return c, nil
 }
 
+func (h *gate) size() uint64 { return uint64(len(h.was)) }
+
+// lead is for agent.Code. Only a jump to a slot can have a prefix.
+func (h *gate) lead(slot int) uint64 { return agent.Prefixed(h.to[slot], len(h.was)-5) }
+
 // own returns what to write in place of the jump to have the function's own code
 // back. A debugger writes the byte it found there when a breakpoint goes, and one
 // that it set after the jump can't always be told from the jump.
@@ -346,7 +396,7 @@ func (h *gate) own(now []byte, debugged bool) (code []byte, ok bool) {
 	case h.pop == 0:
 		return code, true
 	}
-	jump := binary.LittleEndian.AppendUint32([]byte{0xe9}, uint32(h.to[0]-h.at-5))
+	jump := binary.LittleEndian.AppendUint64(nil, jumpCode(h.at, h.lead(0), 5))
 	for i, b := range now {
 		switch {
 		case i == 3 && b == entry.Breakpoint && debugged:

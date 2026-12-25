@@ -318,6 +318,35 @@ func TestReaches(t *testing.T) {
 	}
 }
 
+func TestPrefixes(t *testing.T) {
+	for _, c := range []struct {
+		sizes []int
+		block int // begins with this instruction
+		want  int
+	}{
+		{[]int{3, 4, 3}, 0, 0},
+		{[]int{4, 3, 3}, 0, 1},
+		{[]int{4, 1, 3}, 0, 2},
+		{[]int{4, 1, 3}, 2, 0}, // something leads there
+		{[]int{4, 1, 1, 3}, 0, 0},
+		{[]int{1, 1, 1, 1, 1, 7}, 0, 2},
+		{[]int{4, 1}, 0, 0},
+	} {
+		f := &Func{blocks: []block{{}, {from: c.block}}}
+		for i, n := range c.sizes {
+			f.ins = append(f.ins, ins{off: len(f.Code), n: n})
+			f.Code = append(f.Code, make([]byte, n)...)
+			f.of = append(f.of, 0)
+			if c.block > 0 && i >= c.block {
+				f.of[i] = 1
+			}
+		}
+		if got := f.prefixes(0, 5); got != c.want {
+			t.Errorf("%+v: %d", c, got)
+		}
+	}
+}
+
 // Where the threads can't be looked at, the jump goes to a longer instruction.
 func TestWhole(t *testing.T) {
 	was := change(t, source, []string{"rest(total)", "total < 5"})

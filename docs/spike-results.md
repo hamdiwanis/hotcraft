@@ -932,9 +932,12 @@ globals and backtraces work in patched code.
   have that byte in its middle, and the program would jump anywhere. So the jump
   starts at the second instruction, and both values of that byte lead to a place
   that jumps to the new code. Functions that begin in another way get a jump whose
-  other 4 bytes are what a breakpoint is, so one more changes nothing.
-  Breakpoints can be set, hit and deleted before, between and after patches in any
-  order.
+  other 4 bytes are what a breakpoint is, so one more changes nothing. So does a
+  jump into a running loop, if one of its bytes is where another line of the old
+  code begins. In a `-no-pie` program such a jump would lead to below address 0. There
+  the last byte is another one, and if an instruction of the old code began in it,
+  the jump gets one or two bytes in front that do nothing. Breakpoints can be set,
+  hit and deleted before, between and after patches in any order.
 - **Otherwise it refuses:** if there is a breakpoint where the jump must go, such
   as at the first byte of an optimised function, hotcraft says so and changes
   nothing.
@@ -972,8 +975,13 @@ What doesn't work:
   work with a debugger. `hcc optimize` also wants it detached if a function
   doesn't begin with a frame pointer: a breakpoint there can't be told from the
   jump.
-- **Optimised functions of a `-no-pie` program:** a breakpoint set within the first
-  5 bytes of one after it was patched can crash the program.
+- **A breakpoint on an old line can still crash the program in rare cases.** It takes
+  one that is set after the patch, on a line that began in the last byte of a jump,
+  where hotcraft had no better jump: in a `-no-pie` program at the start of an
+  optimised function or in a loop that hasn't gone on in the new code yet, if the
+  instructions there have only one byte. Or in any program, if more than 32 patched
+  functions had only a `return;`.
+  [What you can do](restart.md#debugger)
 - **lldb 18 itself has two mistakes** that programs without hotcraft have too, if
   you interrupt them while they run into breakpoints that lldb skips. After
   `detach` the program can stay stopped, and `kill -CONT PID` wakes it up. And if

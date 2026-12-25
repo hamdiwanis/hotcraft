@@ -58,7 +58,10 @@ func TestFinish(t *testing.T) {
 			f.old[1].way = &way{to: f.old[3].body}
 		}, []uint64{3}},
 		{"it is between them", []pause.Stack{{At: []uint64{0x710}}}, func(f *replaced) {
-			f.old[1].way = &way{to: f.old[3].body, jumps: span{0x700, 0x780}, taken: true}
+			f.old[1].way = &way{to: f.old[3].body, jumps: []span{{0x700, 0x780}, {0x800, 0x805}}, taken: true}
+		}, []uint64{3}},
+		{"it is at the first jump between them", []pause.Stack{{At: []uint64{0x801}}}, func(f *replaced) {
+			f.old[1].way = &way{to: f.old[3].body, jumps: []span{{0x700, 0x780}, {0x800, 0x805}}, taken: true}
 		}, []uint64{3}},
 		{"it has gone there", []pause.Stack{{At: []uint64{0x910}}}, func(f *replaced) {
 			f.old[1].way = &way{to: f.old[3].body, taken: true}

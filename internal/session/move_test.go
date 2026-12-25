@@ -150,7 +150,7 @@ func (g *game) function(name string) *replaced {
 	return nil
 }
 
-// put writes code, a jump's size of it, as a debugger would.
+// put writes code as a debugger would.
 func (g *game) put(code ...[2]uint64) {
 	g.t.Helper()
 	if _, err := g.Conn.Redirect(agent.Code{Back: code}, g.exe.prog.JumpSize, g.pauser, &g.fallback, nil); err != nil {
@@ -219,11 +219,11 @@ func TestCodeChangedMeanwhile(t *testing.T) {
 	g := startGame(t)
 	at := g.main()
 	read := func() [2]uint64 {
-		b, err := g.Conn.Read(at, 8)
+		b, err := g.Conn.Read(at, 7)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return [2]uint64{at, binary.LittleEndian.Uint64(b)}
+		return [2]uint64{at, word(b)}
 	}
 	was := read()
 	for _, p := range []pause.Pauser{g.pauser, nil} {
@@ -284,6 +284,15 @@ func TestBackToOldCode(t *testing.T) {
 	g.put(breakpoint(jumps[0], g.exe.prog.JumpSize))
 	if _, err := g.jump(nil, again, nil); !blocked(err) {
 		t.Errorf("with a breakpoint: %v", err)
+	}
+	if g.exe.prog.JumpSize == 5 {
+		is := jumps[0]
+		jumps[0][1] = word([]byte{0xe9, 0xcc, 0xcc, 0xcc, 0x3f})
+		g.put(jumps[0])
+		if _, _, err := g.undo(again, true); !blocked(err) {
+			t.Errorf("with one that can't be seen: %v", err)
+		}
+		jumps[0] = is
 	}
 	g.put(jumps[0])
 	if _, err := g.jump(nil, again, nil); err != nil {

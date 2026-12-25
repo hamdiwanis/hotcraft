@@ -15,7 +15,7 @@ func TestSlots(t *testing.T) {
 	r := rand.New(rand.NewPCG(1, 2))
 	for i := range 20000 {
 		end, was := uint64(region+r.IntN(1<<30)-1<<29), byte(r.IntN(256))
-		out, ok := h.free(region, end, was)
+		out, ok := h.free(region, end, was, 0)
 		if !ok {
 			t.Fatalf("%d: no slot for %#x", i, end)
 		}
@@ -56,9 +56,13 @@ func TestMirrorFar(t *testing.T) {
 	for _, code := range []uint64{at + 0x55000000, at - 0xc0000000} {
 		far, near := room{code: code, codeEnd: code + 1<<25}, room{code: at - 1<<26, codeEnd: at - 1<<25}
 		for _, h := range []rooms{{all: []room{far}}, {all: []room{far, near}}, {all: []room{near}, spare: far}} {
-			s := &Session{}
-			if to := s.mirror(&module{rooms: h}, at); to[0] != 0 {
-				t.Errorf("%#x can't jump to %#x", to[0], code)
+			s := &Session{gates: gates{blocks: map[uint64]bool{}, mirrors: map[uint64]uint64{}}}
+			for b := uint64(at-backwards) &^ (block - 1); b < at+1<<30; b += block {
+				s.gates.blocks[b] = true
+			}
+			to, _ := s.mirror(&module{rooms: h}, at-5, 0)
+			if d := int64(code - to); (to != 0) != (code > at) || to != 0 && d != int64(int32(d)) {
+				t.Errorf("%#x can't jump to %#x", to, code)
 			}
 		}
 	}
@@ -87,6 +91,7 @@ func TestOwn(t *testing.T) {
 		return c
 	}
 	jump := []byte{0xe9, 0x10, 0x20, 0x8b, 0x02}
+	prefixed := &gate{at: 0x1000, was: []byte{0x48, 0x89, 0xe5, 0x90, 0x5d, 0xc3}, to: [2]uint64{0x1006 + 0x2cc9010, 0x1006 + 0x2cccc10}, pop: 1}
 	slotted := &gate{at: 0x1000, was: was, to: [2]uint64{0x1005 + 0x28b2010, 0x1005 + 0x2cc2010}, pop: 1}
 	hidden := &gate{at: 0x1000, was: was, to: [2]uint64{0x1005 + 0xcc2010, 0x1005 + 0xcc2010}, pop: 1}
 	plain, arm := &gate{was: was}, &gate{was: []byte{0xff, 0x43, 0, 0xd1}}
@@ -104,6 +109,10 @@ func TestOwn(t *testing.T) {
 		{slotted, with(jump, 1, 0xcc), true, nil},
 		{slotted, with(jump, 4, 0xcc), true, nil},
 		{hidden, []byte{0xe9, 0x10, 0x20, 0xcc, 0}, true, with(was, 3, 0xcc)},
+		{prefixed, []byte{0x48, 0xe9, 0x10, 0x90, 0xcc, 2}, false, prefixed.was},
+		{prefixed, []byte{0x48, 0xe9, 0x10, 0xcc, 0xcc, 2}, false, prefixed.was},
+		{prefixed, []byte{0x48, 0xe9, 0x10, 0x90, 0xcc, 2}, true, nil},
+		{prefixed, []byte{0x48, 0xe9, 0x10, 0x90, 0x5d, 2}, false, nil},
 		{plain, []byte{0xe9, 0xcc, 0xcc, 0xcc, 0xcc}, false, was},
 		{plain, []byte{0xe9, 0xcc, 0xcc, 0xcc, 0xcc}, true, nil},
 		{plain, with(jump, 0, 0xcc), false, nil},
@@ -124,7 +133,7 @@ func TestOwn(t *testing.T) {
 func TestReplace(t *testing.T) {
 	a, b := &body{span: span{16, 64}, at: 16}, &body{span: span{128, 256}, at: 128}
 	f := &replaced{live: a, next: b}
-	s := &Session{exe: &module{prog: &link.Program{JumpSize: 5}}, replaced: map[uint64]*replaced{16: f}, gates: gates{at: map[uint64]*gate{16: {at: 17}}}}
+	s := &Session{exe: &module{prog: &link.Program{JumpSize: 5}}, replaced: map[uint64]*replaced{16: f}, gates: gates{at: map[uint64]*gate{16: {at: 17, was: make([]byte, 5)}}}}
 	s.replace(link.Redirect{At: 16, To: 128, Body: 128}, false)
 	if f.live != b || f.to != 128 || len(f.old) != 1 || f.old[0].body != a || a.from != 22 {
 		t.Errorf("%+v", f)
@@ -179,5 +188,84 @@ func TestForget(t *testing.T) {
 	h.forget(func(at uint64) bool { return at < 0x2000 }, true)
 	if len(h.at) != 1 || h.at[0x2000] != b || !maps.Equal(h.taken, map[uint64]bool{24: true}) {
 		t.Errorf("%+v", h)
+	}
+}
+
+func TestMirror(t *testing.T) {
+	const pie, fixed = 0x555560000000, 0x401000
+	for _, c := range []struct {
+		at       uint64
+		prefixes int
+		taken    bool // the first choice
+		distance uint32
+		used     int
+	}{
+		{pie, 1, false, 0xcccccccc, 0},
+		{pie, 1, true, 0x3ecccccc, 1},
+		{fixed, 0, false, 0x3fcccccc, 0},
+		{fixed, 1, false, 0x3fcccccc, 1},
+		{fixed, 2, false, 0x3fcccccc, 2},
+		{fixed, 1, true, 0x3ecccccc, 1},
+	} {
+		end := c.at + 5
+		s, m := &Session{}, &module{rooms: rooms{all: []room{{code: c.at + 0x7e000000, codeEnd: c.at + 0x7e800000}}}}
+		if c.at == pie {
+			m.rooms.all[0] = room{code: pie + 1<<24, codeEnd: pie + 2<<24}
+		}
+		h := &s.gates
+		h.blocks, h.mirrors = map[uint64]bool{}, map[uint64]uint64{}
+		for _, to := range []uint64{end - backwards, end + 0x3ecccccc, end + 0x3fcccccc} {
+			at := to &^ (block - 1)
+			h.blocks[at], h.blocks[at+block] = true, true
+		}
+		if c.taken {
+			h.mirrors[end-backwards-4] = 1
+			h.mirrors[end+uint64(c.prefixes)+0x3fcccccc+4] = 1
+		}
+		for range 2 {
+			to, used := s.mirror(m, c.at, c.prefixes)
+			if uint32(to-end-uint64(used)) != c.distance || used != c.used {
+				t.Errorf("%+v: %#x with %d prefixes", c, to, used)
+			}
+			if h.mirrors[to] != end+uint64(used) {
+				t.Errorf("%+v: %v", c, h.mirrors)
+			}
+		}
+		n := len(h.mirrors)
+		if s.gates.forget(func(at uint64) bool { return at == end+uint64(c.used)-1 }, false); len(h.mirrors) != n {
+			t.Errorf("%+v: a process can still have the slot", c)
+		}
+		if s.gates.forget(func(at uint64) bool { return at == end+uint64(c.used)-1 }, true); len(h.mirrors) != n-1 {
+			t.Errorf("%+v: the slot is still taken", c)
+		}
+	}
+}
+
+func TestSlotsWithPrefix(t *testing.T) {
+	const region, end = 0x555540000000, 0x555560000006
+	h := &gates{taken: map[uint64]bool{}}
+	n := 0
+	for ; ; n++ {
+		out, ok := h.free(region, end, nop, 1)
+		if !ok {
+			break
+		}
+		for i, a := range out {
+			if d := uint32(a - end); byte(d>>16) != 0xcc || byte(d>>8) != []byte{nop, 0xcc}[i] || h.taken[a] || a%slotSize != 0 {
+				t.Fatalf("%d: distance %#x", n, d)
+			}
+			h.taken[a] = true
+		}
+	}
+	if n != 32 {
+		t.Errorf("%d slots", n)
+	}
+}
+
+func TestReturns(t *testing.T) {
+	for code, want := range map[string]bool{"\x90\x5d\xc3": true, "\x90\xc9\xc3U": true, "\x90\x5d": false, "\x90\x90\x5d\xc3": false, "": false} {
+		if returns([]byte(code)) != want {
+			t.Errorf("% x: want %v", code, want)
+		}
 	}
 }

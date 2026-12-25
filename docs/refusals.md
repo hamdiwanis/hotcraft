@@ -216,7 +216,7 @@ hcc stops all threads for a moment to put a patch in.
 |---|---|---|
 | `agent: the program's threads didn't stop in time` | A thread blocks all signals | [Allow ptrace](containers.md#ptrace) |
 | `agent: a thread stayed at the start of a function being replaced` | It was about to run the code where the jump has to go | Save again |
-| `a debugger has a breakpoint at the start of draw; delete it and save again`<br>`a debugger has a breakpoint in the loop of main; delete it and save again`<br>`a debugger may have a breakpoint at the start of draw; detach it and save again` | The breakpoint is where the jump has to go. Nothing is lost, and hcc doesn't restart the program for this | Do that |
+| `a debugger has a breakpoint at the start of draw; delete it and save again`<br>`a debugger has a breakpoint in the loop of main; delete it and save again`<br>`a debugger may have a breakpoint at the start of draw; detach it and save again`<br>`a debugger may have a breakpoint in the loop of main; detach it and save again` | The breakpoint is where the jump has to go. Nothing is lost, and hcc doesn't restart the program for this | Do that |
 | `the change needs a moment when none of the changed functions run, and hcc can't see which ones do while a debugger is attached; detach it and save again` | The same, for an optimised file | Do that |
 
 ## A restart that needs a build

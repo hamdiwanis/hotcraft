@@ -114,9 +114,10 @@ func (s *Session) replace(r link.Redirect, known bool) {
 	for _, o := range append([]*body{f.live}, f.moved...) {
 		if o.from = o.at; o.at == r.At {
 			if h := s.gates.at[r.At]; h != nil {
-				o.from = h.at
+				o.from = h.at + h.size()
+			} else {
+				o.from += s.exe.prog.JumpSize
 			}
-			o.from += s.exe.prog.JumpSize
 		}
 		f.old = append(f.old, &old{body: o, since: time.Now(), done: known})
 	}
@@ -198,7 +199,7 @@ func blocked(why error) bool { return errors.As(why, new(*Debugger)) }
 
 // has reports whether a thread is in one of the copies, or between two.
 func (f *replaced) has(at []uint64) bool {
-	in := func(v *body) bool { return v.in(at) || v.way != nil && v.way.jumps.in(at) }
+	in := func(v *body) bool { return v.in(at) || v.way != nil && v.way.in(at) }
 	return in(f.live) || slices.ContainsFunc(f.moved, in) || slices.ContainsFunc(f.old, func(c *old) bool { return in(c.body) })
 }
 
@@ -319,7 +320,7 @@ func (s *Session) finish(stacks []pause.Stack) {
 		for _, c := range f.old { // a way leads to a later one
 			w := c.way
 			runs := reached[c.body] || slices.ContainsFunc(stacks, func(t pause.Stack) bool {
-				return c.in(t.At) || c.in(t.Maybe) || w != nil && (w.jumps.in(t.At) || w.jumps.in(t.Maybe))
+				return c.in(t.At) || c.in(t.Maybe) || w != nil && (w.in(t.At) || w.in(t.Maybe))
 			})
 			switch {
 			case c.gone:

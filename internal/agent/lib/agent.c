@@ -95,16 +95,20 @@ static int make_jump(uint64_t at, uint64_t to, unsigned char *out) {
 	if (d < -(1ll << 27) || d >= (1ll << 27) || (d & 3)) return FAIL("jump out of range");
 	uint32_t insn = 0x14000000u | ((uint32_t)(d >> 2) & 0x03ffffffu);
 	memcpy(out, &insn, 4);
+	out[7] = 4;
 	return 0;
 }
 #elif defined(__x86_64__)
 enum { JUMP_SIZE = 5 };
 static int make_jump(uint64_t at, uint64_t to, unsigned char *out) {
-	int64_t d = (int64_t)(to - (at + 5));
+	unsigned char before = to >> 62; // how many prefixes, which change nothing
+	int64_t d = (int64_t)((to << 2 >> 2) - (at + before + 5));
 	if (d != (int32_t)d) return FAIL("jump out of range");
 	int32_t rel = (int32_t)d;
-	out[0] = 0xe9;
-	memcpy(out + 1, &rel, 4);
+	memset(out, 0x48, before);
+	out[before] = 0xe9;
+	memcpy(out + before + 1, &rel, 4);
+	out[7] = before + 5;
 	return 0;
 }
 #else
@@ -196,7 +200,7 @@ static struct {
 } avoid[65536];
 static size_t navoid;
 
-// The redirects of one save, ready to be written.
+// The redirects of one save, ready to be written. The last byte of a jump is its size.
 static struct redirect plan[3 * 8192];
 static unsigned char jumps[3 * 8192][8];
 static size_t nplan;
@@ -206,7 +210,7 @@ static size_t nplan;
 static int inside(uint64_t pc, const struct redirect *r, size_t n) {
 	if (JUMP_SIZE == 4) return 0; // one instruction: nothing is in the middle
 	for (size_t i = 0; i < n; i++)
-		if (pc > r[i].at && pc < r[i].at + JUMP_SIZE) return 1;
+		if (pc > r[i].at && pc < r[i].at + jumps[i][7]) return 1;
 	return 0;
 }
 
@@ -422,7 +426,7 @@ static int write_data(uint64_t at, const unsigned char *src, size_t n, int prot,
 
 static int write_plan(void) {
 	int rc = 0;
-	for (size_t i = 0; i < nplan && !rc; i++) rc = write_code(plan[i].at, jumps[i], JUMP_SIZE, page_size);
+	for (size_t i = 0; i < nplan && !rc; i++) rc = write_code(plan[i].at, jumps[i], jumps[i][7], page_size);
 	return rc;
 }
 
@@ -847,7 +851,7 @@ static void sync_cores(void) {
 
 static int writable(size_t i, int prot) {
 	uint64_t start = plan[i].at & ~(page_size - 1);
-	return mprotect((void *)start, plan[i].at + JUMP_SIZE - start, PROT_READ | PROT_EXEC | prot);
+	return mprotect((void *)start, plan[i].at + jumps[i][7] - start, PROT_READ | PROT_EXEC | prot);
 }
 
 // write_plan runs with every other thread stopped. But they go on at once if
@@ -864,7 +868,7 @@ static int write_plan(void) {
 	typedef uint16_t __attribute__((aligned(1), may_alias)) two;
 	for (size_t i = 0; i < nplan; i++) *(volatile two *)plan[i].at = 0xfeeb;
 	sync_cores();
-	for (size_t i = 0; i < nplan; i++) memcpy((char *)plan[i].at + 2, jumps[i] + 2, JUMP_SIZE - 2);
+	for (size_t i = 0; i < nplan; i++) memcpy((char *)plan[i].at + 2, jumps[i] + 2, jumps[i][7] - 2);
 	sync_cores();
 	for (size_t i = 0; i < nplan; i++) *(volatile two *)plan[i].at = *(two *)jumps[i];
 #else
@@ -876,7 +880,7 @@ static int write_plan(void) {
 #endif
 	for (size_t i = 0; i < nplan; i++) {
 		writable(i, 0);
-		__builtin___clear_cache((char *)plan[i].at, (char *)plan[i].at + JUMP_SIZE);
+		__builtin___clear_cache((char *)plan[i].at, (char *)plan[i].at + jumps[i][7]);
 	}
 	sync_cores();
 	return 0;
@@ -1576,13 +1580,12 @@ static int prepare(const struct redirect *r, size_t n) {
 	return 0;
 }
 
-// original adds code to put back: an address, and 8 bytes, of which those that
-// a jump takes count.
+// original adds code to put back: an address, and up to 7 bytes with their number in the 8th.
 static int original(const struct redirect *r, size_t n) {
 	if (n > sizeof plan / sizeof *plan - nplan) return FAIL("too many functions in one save");
 	for (size_t i = 0; i < n; i++, nplan++) {
 		plan[nplan] = r[i];
-		memcpy(jumps[nplan], &r[i].to, JUMP_SIZE);
+		memcpy(jumps[nplan], &r[i].to, 8);
 	}
 	return 0;
 }
@@ -1613,7 +1616,7 @@ static void leave(void) {
 static int apply(void) {
 	if (__atomic_load_n(&closing, __ATOMIC_SEQ_CST) != listed) return FAIL("a library was closed");
 	for (size_t i = 0; i < nexpected; i++)
-		if (memcmp((void *)expected[i].at, &expected[i].to, JUMP_SIZE)) return FAIL("the code changed meanwhile");
+		if (memcmp((void *)expected[i].at, &expected[i].to, expected[i].to >> 56)) return FAIL("the code changed meanwhile");
 	if (nplan && next.pending) leave();
 	int rc = write_plan();
 	if (!rc && nplan) changes++;
@@ -1997,7 +2000,7 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 		return reply(fd, prepare((struct redirect *)p, n / sizeof(struct redirect)), 0, 0);
 	case OP_ORIGINAL: // after OP_PREPARE
 		return reply(fd, original((struct redirect *)p, n / sizeof(struct redirect)), 0, 0);
-	case OP_EXPECT: // address, 8 bytes, of which those that a jump takes count
+	case OP_EXPECT: // as in OP_ORIGINAL
 		if (n > sizeof expected) return reply(fd, FAIL("too many functions in one save"), 0, 0);
 		memcpy(expected, p, n);
 		nexpected = n / sizeof *expected;
