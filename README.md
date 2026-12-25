@@ -31,6 +31,10 @@ gave `-build`, otherwise as it was built, without the patches. Ctrl-\ in hcc's
 own terminal does the same, unless the program takes over the keyboard. If
 several programs run, add `-pid N`.
 
+For VS Code there is an [extension](editors/vscode): compile errors in the editor,
+a list of what is patched, and a restart button. Other editors can use
+`hcc watch` in the same way, see [docs/protocol.md](docs/protocol.md).
+
 For a program that uses the whole terminal, `-log FILE` sends hotcraft's
 messages to a file.
 

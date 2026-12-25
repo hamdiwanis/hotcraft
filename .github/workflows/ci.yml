@@ -36,6 +36,9 @@ jobs:
       - run: lscpu | grep -E 'Model name|^CPU\(s\)' && $CXX --version | head -1 && ldd --version | head -1
       - run: test -z "$(gofmt -l .)" && go vet ./... && GOARCH=arm64 go vet ./... && GOOS=darwin GOARCH=arm64 go vet ./...
       - run: go test ./internal/... ./cmd/... -count=1 -v
+      - name: VS Code extension
+        run: npm test
+        working-directory: editors/vscode
       - name: edits
         if: always()
         run: go test ./e2e -count=1 -v -timeout 15m -skip 'Threads|Flips|Waiting|Exit|Ended|Attach'

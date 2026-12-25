@@ -35,7 +35,7 @@ version 2.11.5, on 25 December 2026.
 | Choose the moment of the patch | ✅ | ✅ with an optional header |
 | Several processes, other machines | ✅ | ❌ |
 | Unity builds | ✅ | not tried |
-| Visual Studio, Rider | ✅ | ❌ any editor, no plug-in |
+| Visual Studio, Rider | ✅ | 🟡 an extension for VS Code, and any editor without one |
 | Code in a function that never returns | ❌ | ❌ says so |
 
 ## Step 1: a first version people can use
@@ -65,7 +65,7 @@ After this, hotcraft is an honest alternative for debug builds.
 | 14 | **Optimised builds** | – | The nine test edits work at `-O2`, or are refused. Never silently without effect. | L | to do |
 | 15 | **Turn off optimisation for one file** | Hot-Deoptimize | One command makes a file easy to debug in the running program, and another puts it back. | M, after 14 | to do |
 | 16 | **Several processes** | Multi-process editing | One save patches client and server together. | M | to do |
-| 17 | **VS Code** | Visual Studio and Rider support | Errors show in the editor, with buttons for restart and "what is patched". | M | partly done: hcc sends events with compile errors to editors, and `hcc status`, `hcc restart` and Ctrl-\ work. The extension is missing |
+| 17 | **VS Code** | Visual Studio and Rider support | Errors show in the editor, with buttons for restart and "what is patched". | M | done, not published: [the extension](../editors/vscode), and [`hcc watch`](protocol.md) for other editors |
 | 18 | **Linux on ARM** | – | The test suite passes on Linux arm64. | M | partly done: written, and partly tested in emulation, see [the results](spike-results.md#linux-arm64). Missing: a pass of the whole suite with `tools/linux-arm64.sh`, and any run on a real ARM machine |
 
 ## Step 3: what Live++ doesn't have

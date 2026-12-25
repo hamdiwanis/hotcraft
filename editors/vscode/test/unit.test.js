@@ -1,0 +1,220 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { afterEach, test } = require('node:test');
+const { fake, until } = require('./fake.js');
+
+let ui;
+let dir;
+
+// begin activates the extension with a stand-in for hcc, whose events the
+// test writes.
+function begin(settings = {}) {
+  dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hc-')));
+  const hcc = path.join(dir, 'hcc');
+  fs.writeFileSync(hcc, `#!/bin/sh
+cd '${dir}'
+echo "$@" >> calls
+case $1 in
+watch) exec tail -n +1 -f events ;;
+status) cat status.json ;;
+restart) [ ! -e broken ] || { echo 'hcc ✗ the build failed (exit status 1); the program goes on' >&2; exit 1; } ;;
+esac
+`, { mode: 0o755 });
+  fs.writeFileSync(path.join(dir, 'events'), '');
+  fs.writeFileSync(path.join(dir, 'main.cpp'), '#include "a.h"\n\t\treturn nope;\n  /* é中😀 */ wrong();\n');
+  ui = fake(dir, { hcc, ...settings });
+  ui.extension.activate({ subscriptions: [] });
+}
+
+afterEach(() => {
+  ui.extension.deactivate();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+const send = (e) => fs.appendFileSync(path.join(dir, 'events'), JSON.stringify({ hcc: 7, ...e }) + '\n');
+const status = (more = {}) => ({ event: 'attached', status: { hcc: 7, pid: 8, program: '/x/app', state: 'running', files: 3, ...more } });
+const says = (text) => until(`"${text}" in the status bar, not "${ui.status()}"`, () => ui.status() === text);
+const calls = () => fs.readFileSync(path.join(dir, 'calls'), 'utf8').trim().split('\n');
+const wrong = (more = {}) => ({ file: path.join(dir, 'main.cpp'), line: 2, column: 10, severity: 'error', message: "'nope' was not declared", ...more });
+
+test('the status bar follows the program', async () => {
+  begin();
+  await until('hcc watch', () => fs.existsSync(path.join(dir, 'calls')));
+  assert.equal(calls()[0], `watch ${dir}`);
+  assert.equal(ui.status(), '');
+  assert.ok(!ui.bars['hotcraft.restart'].visible);
+
+  send(status());
+  await says('watching');
+  assert.ok(ui.bars['hotcraft.restart'].visible);
+  send({ event: 'compiling' });
+  await says('compiling');
+  send({ event: 'patched', functions: ['f()', 'g()'], text: 'patched f(), g() · 5ms', mark: '✓' });
+  await says('patched 2 functions');
+  assert.match(ui.log, /✓ patched f\(\), g\(\)/);
+  assert.match(ui.bars['hotcraft.status'].tooltip, /\/x\/app\nhcc 7, program 8\npatched f\(\)/);
+  send({ event: 'patched', functions: ['g()'] });
+  send({ event: 'still-running', functions: ['main'] });
+  await says('old code still runs');
+  send({ event: 'patched', functions: ['h()'], warning: 'main.cpp is built with -O2' });
+  await says('patched 3 functions, maybe without effect');
+  send({ event: 'something-new', text: 'from a later version' });
+  send({ event: 'building' });
+  await says('building');
+  assert.match(ui.log, /from a later version/);
+  send({ event: 'restarted', pid: 9 });
+  await says('watching');
+  send({ event: 'crashed', text: 'the program crashed (segmentation fault). The next save starts it again' });
+  await says('crashed');
+  assert.match(ui.messages.pop().text, /the program crashed/);
+  send({ event: 'ended', code: 0 });
+  await says('');
+  assert.ok(!ui.bars['hotcraft.restart'].visible);
+});
+
+test('mistakes are shown in the editor until they are gone', async () => {
+  begin();
+  send(status());
+  const other = { file: path.join(dir, 'other.cpp'), line: 5, severity: 'warning', message: 'hm' };
+  send({
+    event: 'error',
+    text: 'compile error',
+    diagnostics: [wrong(), wrong({ severity: 'note', line: 1, column: 1, message: 'declared here' }), wrong({ line: 3, column: 19, message: 'wrong' }), wrong({ line: 3, column: 0 }), other],
+  });
+  await says('3 errors');
+  assert.equal(ui.messages.length, 0);
+  const [first, second, whole] = ui.problems.get(path.join(dir, 'main.cpp'));
+  assert.deepEqual([first.range.start, first.range.end].map((p) => ({ ...p })), [{ line: 1, character: 9 }, { line: 1, character: 13 }]);
+  assert.equal(first.message, "'nope' was not declared");
+  assert.equal(first.source, 'hcc');
+  assert.equal(first.relatedInformation[0].message, 'declared here');
+  assert.deepEqual([second.range.start.character, second.range.end.character], [13, 18]);
+  assert.deepEqual([whole.range.start.character, whole.range.end.character], [2, 21]);
+  assert.equal(ui.problems.get(other.file)[0].severity, 1);
+
+  send({ event: 'patched', functions: ['f()'], diagnostics: [wrong()] });
+  await says('1 error');
+  assert.equal(ui.problems.size, 1);
+  send({ event: 'unchanged' });
+  await says('patched 1 function');
+  assert.equal(ui.problems.size, 0);
+
+  send({ event: 'error', text: 'c++: not found' });
+  await says("doesn't compile");
+});
+
+test('mistakes that were there before', async () => {
+  begin();
+  send(status({ diagnostics: [wrong()], patched: [{ name: 'f()' }], last: { event: 'error', text: 'compile error' } }));
+  await says('1 error');
+  assert.equal(ui.problems.size, 1);
+  send({ event: 'ended' });
+  await says('');
+  assert.equal(ui.problems.size, 0);
+});
+
+test('a refusal is a message, not a mistake in the code', async () => {
+  begin();
+  ui.answer = (text, actions) => actions.find((a) => a === 'Restart');
+  send(status());
+  send({ event: 'refused', reasons: ['the layout of Pair changed'], text: 'not patched' });
+  await says('restart needed');
+  assert.match(ui.messages[0].text, /not patched: the layout of Pair changed\. Build the program/);
+  assert.equal(ui.problems.size, 0);
+  await until('the restart', () => calls().includes('restart -pid 7'));
+
+  send(status({ build: 'make' }));
+  send({ event: 'refused', reasons: ['the layout of Pair changed'], text: 'a restart is needed' });
+  await says('restarting');
+  send({ event: 'building' });
+  send({ event: 'error', text: 'the build failed (exit status 2); the program goes on\nlong output' });
+  await says('the build failed');
+  assert.equal(ui.messages.length, 2);
+  assert.equal(ui.messages[1].text, 'hotcraft: the build failed (exit status 2); the program goes on');
+});
+
+test('what is patched, and restart', async () => {
+  begin();
+  send(status());
+  await says('watching');
+  fs.writeFileSync(path.join(dir, 'status.json'), '{"hcc":7}\n');
+  await ui.run('patched');
+  assert.match(ui.messages.pop().text, /nothing is patched/);
+
+  fs.writeFileSync(path.join(dir, 'status.json'), JSON.stringify({ patched: [{ name: 'f()', file: path.join(dir, 'main.cpp'), line: 3 }, { name: 'g()' }] }));
+  await ui.run('patched');
+  assert.deepEqual(ui.picks.pop().map((i) => [i.label, i.description]), [['f()', 'main.cpp:3'], ['g()', undefined]]);
+  assert.deepEqual(ui.shown.pop(), { file: path.join(dir, 'main.cpp'), line: 2 });
+  assert.equal(calls().pop(), 'status -json -pid 7');
+
+  await ui.run('restart');
+  assert.equal(calls().pop(), 'restart -pid 7');
+  assert.equal(ui.messages.length, 0);
+  fs.writeFileSync(path.join(dir, 'broken'), '');
+  await ui.run('restart');
+  assert.equal(ui.messages.pop().text, 'hotcraft: the build failed (exit status 1); the program goes on');
+
+  send({ ...status(), hcc: 17 });
+  await until('the second program', () => ui.bars['hotcraft.status'].tooltip.includes('hcc 17'));
+  fs.rmSync(path.join(dir, 'broken'));
+  await ui.run('restart');
+  assert.equal(ui.picks.pop().length, 2);
+});
+
+test('start', async () => {
+  begin();
+  ui.answer = (text, actions) => actions[0];
+  await ui.run('start');
+  assert.match(ui.messages[0].text, /set hotcraft\.program/);
+  assert.equal(ui.shown.pop(), 'workbench.action.openSettings');
+  assert.deepEqual(ui.provider.provideTasks(), []);
+  ui.extension.deactivate();
+  fs.rmSync(dir, { recursive: true });
+
+  begin({ program: 'build/app', args: ['a b', '--x'], build: 'make -C build', compileCommands: 'build', cwd: 'assets' });
+  const [task] = ui.provider.provideTasks();
+  assert.equal(task.name, 'run app');
+  assert.deepEqual(task.execution.args, ['run', '-p', `${dir}/build`, '-build', 'make -C build', '--', `${dir}/build/app`, 'a b', '--x']);
+  assert.equal(task.execution.options.cwd, `${dir}/assets`);
+  assert.ok(task.isBackground);
+
+  const definition = { type: 'hotcraft', program: '${workspaceFolder}/app' };
+  const own = ui.provider.resolveTask({ definition, scope: ui.vscode.workspace.workspaceFolders[0], name: 'mine' });
+  assert.equal(own.definition, definition);
+  assert.deepEqual(own.execution.args, ['run', '--', '${workspaceFolder}/app']);
+  assert.equal(ui.provider.resolveTask({ definition: { type: 'hotcraft' } }), undefined);
+});
+
+test('a missing hcc is only mentioned in the log', async () => {
+  begin();
+  ui.extension.deactivate();
+  ui = fake(dir, { hcc: path.join(dir, 'nothing') });
+  ui.extension.activate({ subscriptions: [] });
+  await until('the log', () => /isn't installed, or not in PATH/.test(ui.log));
+  assert.equal(ui.messages.length, 0);
+  await ui.run('restart');
+  assert.match(ui.messages[0].text, /no program of this workspace runs/);
+});
+
+test('another hcc after a change of the setting', async () => {
+  begin();
+  send(status());
+  await says('watching');
+  fs.writeFileSync(path.join(dir, 'events'), '');
+  ui.events.emit('configuration', { affectsConfiguration: (k) => k === 'hotcraft.hcc' });
+  assert.equal(ui.status(), '');
+  await until('the second watch', () => calls().filter((c) => c.startsWith('watch')).length === 2);
+  send(status());
+  await says('watching');
+});
+
+test('nothing from a workspace runs without trust', () => {
+  begin();
+  const { capabilities, contributes } = require('../package.json');
+  assert.equal(capabilities.untrustedWorkspaces.supported, false);
+  assert.equal(contributes.configuration.properties['hotcraft.hcc'].scope, 'machine');
+});
