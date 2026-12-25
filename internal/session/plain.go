@@ -61,6 +61,7 @@ func (s *Session) asBefore(p *part) error {
 	if pairs, why := obj.Same(is.Compiled(), u.last.file); why != "" || len(pairs) > 0 {
 		return fmt.Errorf("%s has changes that aren't in the program", filepath.Base(u.Source))
 	}
+	u.was = compiled{}
 	return nil
 }
 

@@ -950,7 +950,7 @@ func (r *runner) loaded(n uint32) error {
 	if len(bad) > 0 {
 		why = "compile error\n" + bad[0].Output
 	}
-	text := fmt.Sprint(res.Libraries, res.Patched, err)
+	text := fmt.Sprint(res.Libraries, res.Patched, res.Without, err)
 	again := text == r.brought // some programs load a library over and over
 	r.brought = text
 	switch {
@@ -965,6 +965,9 @@ func (r *runner) loaded(n uint32) error {
 		r.tell(e, "↻", "a library was loaded without the latest changes: build it, and start the program again\n%s", why)
 	case len(res.Patched) > 0:
 		r.tell(e, "✓", "patched %s · %dms · in %s, loaded just now", list(res.Patched, r.verbose), took.Milliseconds(), strings.Join(res.Libraries, ", "))
+	}
+	if len(res.Without) > 0 && !again {
+		say("·", "%s was loaded without the changes that didn't get into the program", strings.Join(res.Without, ", "))
 	}
 	fills(res)
 	r.wait(r.s.Describe)

@@ -42,6 +42,7 @@ type unit struct {
 	objects []string // what the project's own build makes from it
 
 	last    compiled           // the latest result
+	was     compiled           // what the program has instead, if that one didn't get in
 	made    map[string]version // the files it was made from, or nil if they were changing
 	pending bool               // the program lacks a change in it
 	waiting bool               // that uses something the program doesn't have yet; other saves don't wait for it
@@ -160,6 +161,7 @@ type Result struct {
 
 	Filling   []string // warnings that the memory for new code is getting full
 	Libraries []string // that something was patched in
+	Without   []string // libraries loaded just now that lack changes, as the program does
 	Away      []string // saved sources of libraries that the program hasn't loaded
 
 	New     []NewFile // files that the program had nothing of until now
@@ -450,7 +452,7 @@ func (s *Session) use() {
 	s.units, s.entries, s.others, s.unread, s.foreign, s.exe, s.disk = n.units, n.entries, n.others, n.unread, n.foreign, n.exe, n.disk
 	s.next, s.patched = nil, nil
 	for _, u := range s.units {
-		u.pending, u.waiting, u.news, u.with = false, false, false, nil
+		u.pending, u.waiting, u.news, u.with, u.was = false, false, false, nil, compiled{}
 	}
 	for _, u := range gone {
 		if !slices.Contains(s.units, u) {
@@ -458,6 +460,14 @@ func (s *Session) use() {
 		}
 	}
 	s.survey()
+}
+
+// live returns the latest result that the program can have.
+func (u *unit) live() compiled {
+	if u.was.file != nil {
+		return u.was
+	}
+	return u.last
 }
 
 func (u *unit) files() []string { return append([]string{u.Source}, u.deps...) }
@@ -894,7 +904,12 @@ func (s *Session) compileOne(u *unit) (c compiled, err error) {
 		}
 		object := c.object
 		u.deps, c.object = c.deps, nil
-		defer func() { u.last = c }()
+		defer func() {
+			if u.was.file == nil {
+				u.was = u.last
+			}
+			u.last = c
+		}()
 		made := unchanged(u.files(), before, began)
 		if made == nil {
 			return
@@ -1157,6 +1172,9 @@ func (s *Session) save(files map[string]bool, hit map[*unit]bool, waiting bool, 
 		for _, u := range units {
 			u.pending = err != nil && keep
 			u.waiting = errors.As(err, &re) && (len(re.Missing) > 0 || len(s.starting) > 0) && !keep
+			if err == nil {
+				u.was = compiled{}
+			}
 		}
 		s.together(units, err)
 	}()

@@ -378,6 +378,100 @@ func TestPluginChurn(t *testing.T) {
 	a.ends(0)
 }
 
+// levelled has a variable of the engine that the plugin reads as it is declared
+// in shared.h.
+func levelled(t *testing.T) *app {
+	t.Helper()
+	a := buildLibs(t)
+	a.rewrite("shared.h", "extern int engine_total;", "extern int engine_total;\nextern int level;")
+	a.rewrite("engine.cpp", "int engine_total = 1000;", "int engine_total = 1000;\nint level = 5;")
+	a.rewrite("plugin.cpp", "return part.size;", "return part.size + level + scale(100);")
+	a.sh("sh", "build.sh")
+	return a
+}
+
+// TestPluginAfterRefused loads a library after saves that didn't get into the
+// program. It has to go on with the old version of what they share.
+func TestPluginAfterRefused(t *testing.T) {
+	t.Parallel()
+	a := levelled(t)
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil, a.dir)
+	a.edit("plugin.cpp", "counter * 10 + 1", "counter * 10 + 2")
+	as := func(part string) {
+		t.Helper()
+		from := len(a.snapshot(&a.log))
+		a.want(a.loadsPatched("plugin_tick"), "plugin", "9012", "part", part)
+		a.waitLogFrom(from, library("plugin")+" was loaded without the changes that didn't get into the program")
+		a.loads(false)
+	}
+
+	if said := a.edit("shared.h", "extern int level;", "extern double level;", "x * 1", "x * 2"); !strings.Contains(said, "compile error") {
+		t.Fatalf("engine.cpp still has an int: %s", said)
+	}
+	as("109")
+	a.refused(a.edit("engine.cpp", "int level = 5;", "double level = 5;"), "the type of level changed")
+	as("109")
+	a.want(a.loads(true), "part", "109", "scaled", "7/7") // again, without a save
+	a.edit("engine.cpp", "double level = 5;", "int level = 5;")
+	a.patched(a.edit("shared.h", "extern double level;", "extern int level;"), "scale(int)")
+	a.want(a.next(), "part", "209", "scaled", "14/14")
+	a.loads(false)
+	a.want(a.loadsPatched("scale(int)", "plugin_tick"), "part", "209", "scaled", "14/14")
+}
+
+// TestPluginAfterRefusedAgain is about a script that starts the program again as
+// it was built.
+func TestPluginAfterRefusedAgain(t *testing.T) {
+	t.Parallel()
+	a := levelled(t)
+	program := "./app '" + a.dir + "'\n"
+	a.launch(os.Getenv("HOTCRAFT_FAST"), []string{"-p", a.dir, "-exe", filepath.Join(a.dir, "app")}, a.script(program+program))
+	a.watched(0, "watching")
+	a.edit("shared.h", "extern int level;", "extern double level;", "x * 1", "x * 2")
+	a.refused(a.edit("engine.cpp", "int level = 5;", "double level = 5;"), "the type of level changed")
+	from := len(a.snapshot(&a.log))
+	syscall.Kill(a.next().num("pid"), syscall.SIGTERM)
+	a.watched(from, "started the program again")
+	a.waitLogFrom(from, "the type of level changed")
+	a.want(a.loads(true), "part", "109", "scaled", "7/7")
+	a.waitLogFrom(from, library("plugin")+" was loaded without the changes that didn't get into the program")
+	a.want(a.next(), "part", "109", "scaled", "7/7")
+}
+
+// A library that is loaded while hcc is paused doesn't get what waits.
+func TestPluginPaused(t *testing.T) {
+	t.Parallel()
+	a := startLibs(t)
+	a.patched(a.edit("shared.h", "x * 1", "x * 2"), "scale(int)")
+	a.says("pause", "paused")
+	a.change("plugin.cpp", "counter * 10 + 1", "counter * 10 + 2", "return engine_scaled();", "return engine_scaled() + scale(100);")
+	a.waits("plugin.cpp")
+	a.want(a.loads(true), "plugin", "9011", "prisky", "-2/14")
+	a.next()
+	if st := a.next(); st.num("plugin")%10 != 1 {
+		t.Errorf("patched while paused: %v", st)
+	}
+	a.waits("plugin.cpp")
+	a.says("patch", "plugin_tick")
+	if st := a.next(); st.num("plugin")%10 != 2 || st["prisky"] != "-2/214" {
+		t.Errorf("not patched: %v", st)
+	}
+}
+
+// TestPluginSavedMeanwhile saves a file of the library while the program doesn't
+// run.
+func TestPluginSavedMeanwhile(t *testing.T) {
+	t.Parallel()
+	const heap = "int extra() { free((void *)8); return 0; }"
+	a := buildLibs(t)
+	a.start(os.Getenv("HOTCRAFT_FAST"), []string{"-build", "sh '" + a.dir + "/build.sh'"}, a.dir)
+	a.saves("The next save starts it again", "main.cpp", "int extra() { return 0; }", heap)
+	a.change("plugin.cpp", "counter * 10 + 1", "counter * 10 + 2")
+	a.change("main.cpp", heap, "int extra() { return 1; }")
+	a.waitLog("restarted · pid ")
+	a.want(a.loadsPatched("plugin_tick"), "plugin", "9012", "extra", "1")
+}
+
 func TestLibraryAlone(t *testing.T) {
 	t.Parallel()
 	a := startLibs(t)

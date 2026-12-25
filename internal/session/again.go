@@ -126,6 +126,10 @@ func (s *Session) Again(ctx context.Context, args []string, stop func() error) (
 			u.pending, u.with = false, nil
 		}
 	}
+	for _, u := range n.units {
+		u.was = compiled{}
+		u.pending = u.pending && !(u.lib && u.current())
+	}
 	n.exe.prog.Spare, n.exe.prog.Fresh = nil, s.exe.prog.Fresh
 	for src, f := range s.exe.prog.Spare {
 		n.exe.prog.Shelf(src, f.Compiled())
@@ -259,8 +263,17 @@ func (s *Session) unpatch() {
 	s.exe, s.patched, n.left, n.said = s.asBuilt(), nil, nil, ""
 	s.exe.prog.Fresh = fresh
 	for _, u := range s.units {
-		if !u.lib && !u.waiting {
-			u.pending, u.with = u.last.file != s.disk.built[u.Source].file || !u.current(), nil
+		built := s.disk.built[u.Source]
+		if u.lib {
+			built, _ = u.asOf(s.exe.built)
+		}
+		if u.was = (compiled{}); built.file != u.last.file {
+			u.was = built
+		}
+		if u.lib {
+			u.pending = u.pending || u.was.file != nil
+		} else if !u.waiting {
+			u.pending, u.with = u.last.file != built.file || !u.current(), nil
 		}
 	}
 }
@@ -269,7 +282,7 @@ func (s *Session) unpatch() {
 func (s *Session) Behind() bool {
 	return len(s.around.gone) > 0 ||
 		slices.ContainsFunc(s.units, func(u *unit) bool { return u.pending }) ||
-		slices.ContainsFunc(s.libs, func(m *module) bool { return len(m.behind(nil)) > 0 })
+		slices.ContainsFunc(s.libs, func(m *module) bool { return len(s.behind(m, nil)) > 0 })
 }
 
 // outside says which changes since the build only a build can bring.
@@ -330,11 +343,19 @@ func (s *Session) sources() ([]*unit, error) {
 			u.pending = true // if there is no restart, the next save takes it
 		}
 	}
+	n := len(late)
+	for _, u := range s.units {
+		if u.lib && !u.current() && !missing(u.Source) {
+			u.keep, u.pending = s.object(u), true
+			late = append(late, u)
+		}
+	}
 	if _, errs := s.compile(late); s.ctx.Err() != nil {
 		return nil, context.Cause(s.ctx)
-	} else if errors.Join(errs...) != nil {
+	} else if errs = errs[:n]; errors.Join(errs...) != nil {
 		return nil, join(errs)
 	}
+	late = late[:n]
 	if slices.ContainsFunc(late, func(u *unit) bool { return !u.current() }) {
 		return nil, ErrStale
 	}

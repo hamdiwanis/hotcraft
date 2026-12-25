@@ -994,7 +994,11 @@ in all three.
   tables instead of working it out again.
 - **A library that is loaded later** has the code of its last build. hotcraft
   knows the saves since then. The thread that called `dlopen` waits until they
-  are in, 5 seconds at most, and nothing waits before the first save.
+  are in, 5 seconds at most, and nothing waits before the first save. It gets
+  the versions that the program runs, not what is on disk: with a declaration
+  from a save that was refused or didn't compile, it read an `int` of the
+  program as a `double`, and hcc called that patched. Now hcc says that the
+  library lacks those changes too, and the next good save brings both.
 - **After `dlclose`** the library's variables and patches are gone, as without
   hotcraft. A patch is dropped and made again if a library was closed while it
   was prepared, so no jump is written into memory that something else uses now.

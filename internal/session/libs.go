@@ -811,11 +811,27 @@ func (s *Session) steady(do func() error) error {
 	}
 }
 
-func (m *module) behind(units []*unit) []*part {
+// due returns the result that a part gets with a save of units. The program
+// and its libraries have to agree, so one that was just loaded gets no change
+// that didn't get into the program.
+func (s *Session) due(p *part, units []*unit) compiled {
+	u := p.unit
+	switch {
+	case s.still || slices.Contains(units, u):
+		return u.last
+	case !u.refused() && p.in.prog.Objects[u.Source].Compiled() == u.last.file:
+		return u.last // the save that the library was made from comes next
+	}
+	return u.live()
+}
+
+func (u *unit) refused() bool { return u.was.file != nil && (u.pending || u.with != nil) }
+
+func (s *Session) behind(m *module, units []*unit) []*part {
 	var out []*part
 	for src, p := range m.parts {
 		u := m.prog.Unsure[src]
-		if slices.Contains(units, p.unit) || m.fresh && (u == nil || u.File != nil) && m.prog.Objects[src].Compiled() != p.unit.last.file {
+		if slices.Contains(units, p.unit) || m.fresh && (u == nil || u.File != nil) && m.prog.Objects[src].Compiled() != s.due(p, units).file {
 			out = append(out, p)
 		}
 	}
@@ -826,12 +842,12 @@ func (m *module) behind(units []*unit) []*part {
 // plan finds out what changes in each module, or why that can't be patched. It
 // doesn't need the program, which a debugger may have stopped.
 func (s *Session) plan(units []*unit, res *Result) (*search, error) {
-	q := &search{Session: s, mods: s.modules(), asked: map[string]bool{}}
+	q := &search{Session: s, saved: units, mods: s.modules(), asked: map[string]bool{}}
 	for _, m := range q.mods {
 		is := link.Part{Program: m.prog}
-		list := m.behind(units)
+		list := s.behind(m, units)
 		for _, p := range list {
-			is.Changes = append(is.Changes, link.Change{Source: p.unit.Source, New: p.unit.last.file})
+			is.Changes = append(is.Changes, link.Change{Source: p.unit.Source, New: s.due(p, units).file})
 		}
 		q.parts, q.behind = append(q.parts, is), append(q.behind, list)
 	}
@@ -888,6 +904,11 @@ func (s *Session) patch(units []*unit, saved map[string]bool, res *Result) error
 	files := map[string]bool{}
 	maps.Copy(files, saved)
 	for i, m := range q.mods {
+		if m.fresh && slices.ContainsFunc(slices.Collect(maps.Values(m.parts)), func(p *part) bool {
+			return p.unit.refused() && !slices.Contains(units, p.unit) && unlike(p.unit.was.file, p.unit.last.file)
+		}) {
+			res.Without = append(res.Without, m.name())
+		}
 		for j, p := range q.behind[i] {
 			if m.fresh {
 				for _, f := range newer(p.unit.files(), m.built) {

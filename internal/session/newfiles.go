@@ -354,7 +354,7 @@ func (s *Session) reload() {
 			if u.optimised != nil {
 				v = u.as(e.Unoptimised(), &e)
 			}
-			v.last, v.pending, v.like, v.objects, v.news = u.last, u.pending, "", objects(list), true
+			v.last, v.was, v.pending, v.like, v.objects, v.news = u.last, u.was, u.pending, "", objects(list), true
 			s.exchange(u, v)
 		}
 	}
@@ -457,6 +457,7 @@ func (s *Session) Patch(ctx context.Context, files map[string]bool, current func
 // A search looks for new files that have what the changed ones need.
 type search struct {
 	*Session
+	saved   []*unit
 	mods    []*module   // the first is the program itself
 	parts   []link.Part // of the same; the files that a module has nothing of come last
 	behind  [][]*part   // the others
@@ -492,7 +493,7 @@ func (q *search) match(carry bool) []string {
 	reasons := link.Match(q.parts)
 	for i, list := range q.behind {
 		for j, p := range list {
-			p.next = p.unit.last
+			p.next = q.due(p, q.saved)
 			if f := q.parts[i].Changes[j].New; f != p.next.file {
 				p.next.file, p.next.types = f, p.next.types.Rename(f.Current)
 			}
@@ -557,7 +558,7 @@ func (q *search) recast(m int, source string, old, now layout.Types) (out []stri
 		if c := q.change(src); m == 0 && c != nil && c.New == nil {
 			lost(p.types, nil)
 		} else if src != source {
-			lost(p.types, p.unit.last.types)
+			lost(p.types, q.due(p, q.saved).types)
 		}
 	}
 	for _, t := range q.mods[m].past {
@@ -945,7 +946,7 @@ func (q *search) back(p *part) (out []string) {
 	past := slices.Collect(maps.Values(p.in.past))
 	for _, o := range p.in.parts {
 		if o != p {
-			gone, now := maps.Clone(o.types), o.unit.last.types
+			gone, now := maps.Clone(o.types), q.due(o, q.saved).types
 			maps.DeleteFunc(gone, func(n, _ string) bool { return now[n] != "" })
 			past = append(past, gone)
 		}
@@ -1035,7 +1036,7 @@ func (q *search) live(patches []*link.Patch, by map[*part]*unit, res *Result) {
 		if exe.parts[u.Source] != nil || p.in != exe {
 			continue
 		}
-		exe.parts[u.Source], u.edited = p, true
+		exe.parts[u.Source], u.edited, u.was = p, true, compiled{}
 		res.New = append(res.New, NewFile{u.Source, u.like})
 		q.speedUp(u)
 	}

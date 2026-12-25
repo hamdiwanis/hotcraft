@@ -51,7 +51,8 @@ If your build writes a new `compile_commands.json`, hcc reads it again.
 ## Shared libraries
 
 The libraries of your project are patched like the program. An edit to one that isn't
-loaded goes live when it is. A new file can't join a library while the program
+loaded goes live when it is. If hcc refused an edit, or it doesn't compile, a library that
+is loaded later doesn't get it either. A new file can't join a library while the program
 runs.
 
 ## Optimised builds
