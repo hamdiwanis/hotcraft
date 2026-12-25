@@ -80,6 +80,55 @@ int main() {
 	}
 }
 
+// The entries of these tables are offsets, so what the object file says about
+// them has their own places in it.
+func TestRelativeTables(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "darwin" || runtime.GOARCH != "amd64" {
+		t.Skip("the assembly is for Linux x86-64")
+	}
+	files := map[string]string{
+		"rel.cpp": `struct Shape { virtual int zero() { return 0; } virtual int one() { return 5; } virtual int two() { return 5; } };
+int sum(Shape *s) { return s->one() * 10 + s->two(); }
+extern "C" int first() { return 5; }
+extern "C" int second() { return 5; }
+int made() { Shape s; return sum(&s); }
+int offsets() { return 0; }
+`,
+		"main.cpp": `#include <cstdio>
+#include <unistd.h>
+int made(), offsets();
+int main() {
+	for (int tick = 1;; tick++) {
+		printf("tick=%d made=%d offsets=%d\n", tick, made(), offsets());
+		fflush(stdout);
+		usleep(5000);
+	}
+}
+`}
+	a := buildFiles(t, files, func(string) []string {
+		if clang(t) {
+			return []string{"-g", "-O0", "-fno-rtti", "-fexperimental-relative-c++-abi-vtables"}
+		}
+		return []string{"-g", "-O0"}
+	})
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+	a.want(a.next(), "made", "55", "offsets", "0")
+	contains(t, a.edit("rel.cpp", "one() { return 5;", "one() { return 6;", "two() { return 5;", "two() { return 6;",
+		"int made() { Shape s;", "struct Round : Shape { int zero() override { return 1; } };\nint made() { Round s;",
+		"first() { return 5;", "first() { return 6;", "second() { return 5;", "second() { return 6;",
+		"int offsets() { return 0; }", `asm(".pushsection .rodata.offsets,\"a\"\noffsets_: .long first - .\n.long second - .\n.long first - offsets_\n.long second - offsets_\n.popsection");
+extern "C" const int offsets_[4];
+int offsets() {
+	auto call = [](const void *base, int off) { return ((int (*)())((const char *)base + off))(); };
+	return call(offsets_, offsets_[0]) * 1000 + call(offsets_ + 1, offsets_[1]) * 100 + call(offsets_, offsets_[2]) * 10 + call(offsets_, offsets_[3]);
+}`), "✓ patched")
+	a.want(a.next(), "made", "66", "offsets", "6666")
+	contains(t, a.edit("rel.cpp", "one() { return 6;", "one() { return 7;", "two() { return 6;", "two() { return 7;",
+		"first() { return 6;", "first() { return 7;", "second() { return 6;", "second() { return 7;"), "✓ patched")
+	a.want(a.next(), "made", "77", "offsets", "7777")
+}
+
 // Lambdas are numbered within their function. An existing std::function
 // must never end up running another lambda's body.
 func TestLambdas(t *testing.T) {

@@ -1,9 +1,11 @@
 package obj
 
-// At returns where in its atom a reference to a symbol leads. The addend on x86
-// is relative to the end of the instruction, and a pointer to the symbol always
-// is to its start.
-func (r Reloc) At(s *Sym) int64 {
+import "slices"
+
+// at returns where in its atom a reference from code to a symbol leads. The
+// addend on x86 is relative to the end of the instruction, and a pointer to the
+// symbol always is to its start.
+func (r Reloc) at(s *Sym) int64 {
 	switch r.Kind {
 	case PCRel32, Call32:
 		return int64(s.Off) + r.Add + 4 + int64(r.Tail)
@@ -13,8 +15,58 @@ func (r Reloc) At(s *Sym) int64 {
 	return int64(s.Off) + r.Add
 }
 
-// start reports whether r stands for the first address of its symbol's atom.
-func (r *Reloc) start() bool { return r.At(r.Sym) == 0 }
+// At returns where in its atom a reference to a symbol leads. In data, an
+// offset may count from the start of a table.
+func (f *File) At(from *Atom, r Reloc, s *Sym) int64 {
+	if from.Kind == Text {
+		return r.at(s)
+	}
+	at := int64(s.Off) + r.Add
+	switch r.Kind {
+	case Diff32, Diff64:
+		if r.Sub.Atom != from {
+			return at
+		}
+		at += int64(r.Off) - int64(r.Sub.Off)
+	case PCRel32, PCRel64, Call32, Offset32:
+	default:
+		return r.at(s)
+	}
+	if slices.ContainsFunc(from.Names, func(n *Sym) bool { return IsVTable(n.Name) }) {
+		return 0
+	}
+	if in := at - int64(r.Off) + f.base(from, int64(r.Off)); at != 0 && in >= 0 { // else from the entry itself
+		return in
+	}
+	return at
+}
+
+// base returns where the table around a place in data begins, as far as the
+// file refers to it.
+func (f *File) base(a *Atom, off int64) int64 {
+	if f.bases == nil {
+		f.bases = map[*Atom][]int64{}
+		for _, b := range f.Atoms {
+			for _, r := range b.Relocs {
+				if t := r.Sym.Atom; t != nil && t.Kind != Text && b.Kind == Text {
+					f.bases[t] = append(f.bases[t], f.At(b, r, r.Sym))
+				}
+			}
+		}
+		for _, s := range f.Defs {
+			if t := s.Atom; t != nil && t.Kind != Text {
+				f.bases[t] = append(f.bases[t], int64(s.Off))
+			}
+		}
+	}
+	base := int64(0)
+	for _, b := range f.bases[a] {
+		if b <= off {
+			base = max(base, b)
+		}
+	}
+	return base
+}
 
 // direct reports whether a function calls or jumps to what r names, and
 // doesn't take its address.
@@ -43,7 +95,7 @@ func Calls(a *Atom) []*Atom {
 			if !IsPart(a.Name()) {
 				out = append(out, Calls(t)...)
 			}
-		case a.direct(r) && r.start():
+		case a.direct(r) && r.at(r.Sym) == 0:
 			out = append(out, t)
 		}
 	}
@@ -63,7 +115,7 @@ func (f *File) Pointed() map[string]bool {
 			if t == nil || t.Kind != Text || a.Kind == Text && a.direct(r) || a.Kind == ROData && r.Kind == PCRel32 {
 				continue // a jump table is relative to itself
 			}
-			if r.start() {
+			if f.At(a, r, r.Sym) == 0 {
 				for _, n := range t.Names {
 					out[n.Name] = true
 				}

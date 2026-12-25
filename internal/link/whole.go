@@ -736,7 +736,7 @@ func (w *whole) resolve(pl *place, s *obj.Sym, r obj.Reloc, unwind bool) (uint64
 		return w.load(w.units[it.unit].Latest, w.units[it.unit].Source, it.a).addr + off, nil
 	}
 	if it.a.Kind == obj.Text {
-		if c := w.placed[it.a]; c != nil && r.At(&obj.Sym{Off: off}) != 0 {
+		if c := w.placed[it.a]; c != nil && pl.file.At(pl.atom, r, &obj.Sym{Off: off}) != 0 {
 			return c.addr + off, nil
 		}
 	}

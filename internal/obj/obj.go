@@ -147,6 +147,7 @@ type File struct {
 	starts   map[*Atom][]int64 // where constants begin in shared sections
 	parts    map[*Atom][]*Sym
 	excepts  map[*Atom][]int64 // where exception tables begin
+	bases    map[*Atom][]int64 // where tables in data begin
 	fps      map[*Atom]string
 	lines    *dwarf.Data // only line numbers
 	raw      []byte      // the whole file, or nil

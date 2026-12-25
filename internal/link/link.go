@@ -885,7 +885,7 @@ func (l *linker) resolve(pl *place, s *obj.Sym, r obj.Reloc, unwind bool) (uint6
 	if s.Picks {
 		return 0, picked(s.Name)
 	}
-	from := pl.atom
+	from, f := pl.atom, pl.file
 	pl, t = l.origin(pl, t)
 	k := l.find(pl.source, t)
 	switch {
@@ -893,7 +893,7 @@ func (l *linker) resolve(pl *place, s *obj.Sym, r obj.Reloc, unwind bool) (uint6
 	case obj.IsPart(t.Name()):
 	case t.Kind == obj.Text && l.once[from] && from.Calls(r) && l.placed[t] != nil && !destructor.MatchString(t.Name()):
 	case t.Kind == obj.Text:
-		off := r.At(s)
+		off := f.At(from, r, s)
 		// A place inside a function, or its unwind information, means this
 		// very copy. The function itself means whichever copy is current:
 		// its first address, which jumps there.

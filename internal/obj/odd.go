@@ -84,7 +84,7 @@ func (f *File) Enters(fn *Atom) *Atom {
 			if r.Sym == nil || r.Sym.Atom != fn {
 				return false
 			}
-			at := r.At(r.Sym)
+			at := f.At(a, r, r.Sym)
 			return at > 0 && at < int64(fn.Size) && !slices.ContainsFunc(f.Parts(fn), func(s *Sym) bool { return int64(s.Off) == at })
 		}) {
 			return a
