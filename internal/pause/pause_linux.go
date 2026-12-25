@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -45,7 +46,12 @@ type thread struct {
 	stopped bool
 	gone    bool
 	signal  int // to deliver when it goes on
+	repeat
 }
+
+// atCall is the signal a thread seems to have stopped with when it is about to
+// make a system call.
+const atCall = int(syscall.SIGTRAP) | 0x80
 
 // New returns a Pauser for a child process. It leaves the thread except
 // alone. The process must be waited for with Wait.
@@ -113,7 +119,9 @@ func (t *tracer) do(busy func(pc uint64) bool, f func() error) (time.Duration, e
 		}
 		t.resume(threads)
 		if !again {
-			return time.Since(start), err
+			d := time.Since(start)
+			t.repeat()
+			return d, err
 		}
 	}
 	return 0, err
@@ -137,7 +145,7 @@ func (t *tracer) stop() ([]*thread, error) {
 			if seen[tid] {
 				continue
 			}
-			if e := ptrace(ptraceSeize, tid, 0); e != 0 {
+			if e := ptrace(ptraceSeize, tid, syscall.PTRACE_O_TRACESYSGOOD); e != 0 {
 				if e == syscall.ESRCH || ended(t.pid, tid) {
 					continue // it ended just now; not seen, as the number may come back
 				}
@@ -145,6 +153,7 @@ func (t *tracer) stop() ([]*thread, error) {
 			}
 			seen[tid] = true
 			th := &thread{tid: tid}
+			th.look(t.pid, tid)
 			ptrace(ptraceInterrupt, tid, 0)
 			all = append(all, th)
 			fresh = append(fresh, th)
@@ -253,10 +262,22 @@ func (t *tracer) resume(threads []*thread) {
 	}
 }
 
+// repeat sees threads off that make their system call again.
+func (t *tracer) repeat() {
+	for n := 0; n < 1000 && slices.ContainsFunc(t.late, func(th *thread) bool { return th.underway() }); n++ {
+		if n < 100 {
+			runtime.Gosched()
+		} else {
+			time.Sleep(20 * time.Microsecond)
+		}
+		t.settle()
+	}
+}
+
 func (t *tracer) release(th *thread) bool {
-	var r syscall.PtraceRegs
-	if syscall.PtraceGetRegs(th.tid, &r) == nil && restart(&r) {
-		syscall.PtraceSetRegs(th.tid, &r)
+	if t.restart(th) {
+		th.stopped = false
+		return false
 	}
 	if e := ptrace(syscall.PTRACE_DETACH, th.tid, uintptr(th.signal)); e != 0 {
 		th.stopped = false // killed: poll will see it end

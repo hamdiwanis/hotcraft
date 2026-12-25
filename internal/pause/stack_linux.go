@@ -25,7 +25,7 @@ func (t *tracer) Stacks(pool uint64) (out []uint64, err error) {
 			if th.gone || syscall.PtraceGetRegs(th.tid, &r) != nil {
 				continue
 			}
-			pc, sp, fp := where(&r)
+			pc, sp, fp, link := where(&r)
 			for _, s := range stacks {
 				if sp >= s.from && sp < s.to {
 					// A deep stack is cut off: 1 MiB holds thousands of calls.
@@ -33,6 +33,9 @@ func (t *tracer) Stacks(pool uint64) (out []uint64, err error) {
 					n, _ := mem.ReadAt(b, int64(sp))
 					w := walker{mem: mem, text: text, code: code, sp: sp, stack: b[:n&^7]}
 					out = append(out, w.walk(pc, fp)...)
+					if w.returns(w.text, link) {
+						out = append(out, link) // a function that calls nothing has no frame
+					}
 				}
 			}
 		}
@@ -74,6 +77,8 @@ type walker struct {
 
 func (w *walker) at(i int) uint64 { return binary.LittleEndian.Uint64(w.stack[i:]) }
 
+func (w *walker) address(i int) uint64 { return unsigned(w.at(i)) }
+
 // frame reports whether a caller's frame can be at v, above the word at i.
 func (w *walker) frame(v uint64, i int) bool {
 	return v%8 == 0 && v > w.sp+uint64(i) && v+16 <= w.sp+uint64(len(w.stack))
@@ -98,7 +103,7 @@ func (w *walker) returns(spans []span, v uint64) bool {
 func (w *walker) chain(fp uint64, i int) (out []uint64) {
 	for w.frame(fp, i) {
 		i = int(fp - w.sp)
-		if v := w.at(i + 8); len(out) > 0 || w.returns(w.code, v) {
+		if v := w.address(i + 8); len(out) > 0 || w.returns(w.code, v) {
 			out = append(out, v)
 			fp = w.at(i)
 			continue
@@ -117,7 +122,7 @@ func (w *walker) walk(pc, fp uint64) []uint64 {
 		out := []uint64{pc}
 		for i := -8; w.frame(fp, i); fp = w.at(i) {
 			i = int(fp - w.sp)
-			out = append(out, w.at(i+8))
+			out = append(out, w.address(i+8))
 		}
 		return out
 	}
@@ -129,7 +134,7 @@ func (w *walker) walk(pc, fp uint64) []uint64 {
 		// fp is the frame of the function that called the library. Its own
 		// address is further down, where the library returns to.
 		for i := 0; i < int(fp-w.sp); i += 8 {
-			if v := w.at(i); w.returns(w.text, v) {
+			if v := w.address(i); w.returns(w.text, v) {
 				return append(out, v)
 			}
 		}
@@ -139,7 +144,7 @@ func (w *walker) walk(pc, fp uint64) []uint64 {
 	// frame pointer below the return address.
 	var first []uint64
 	for i := 0; i < len(w.stack); i += 8 {
-		v := w.at(i)
+		v := w.address(i)
 		if !w.returns(w.text, v) {
 			continue
 		}
