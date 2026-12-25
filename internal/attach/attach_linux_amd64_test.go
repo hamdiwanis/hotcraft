@@ -167,7 +167,7 @@ func TestEveryThread(t *testing.T) {
 	for range 5 {
 		for _, task := range tasks {
 			gone := errors.New("it has ended")
-			fn, end := "", time.Now().Add(time.Second)
+			fn, busy := "", error(nil)
 			_, err := pause.Borrow(cmd.Process.Pid, 0, func(threads []pause.Stopped) (int, uint64, error) {
 				if err := p.look(); err != nil {
 					return 0, 0, err
@@ -176,10 +176,8 @@ func TestEveryThread(t *testing.T) {
 				if i < 0 {
 					return 0, 0, gone
 				}
-				if err := p.ready(&threads[i].Regs); err != nil && time.Now().After(end) {
-					return 0, 0, err
-				} else if err != nil {
-					return 0, 0, pause.ErrBusy
+				if busy = p.ready(&threads[i].Regs); busy != nil {
+					return 0, 0, pause.ErrBusy // hcc attach tries for as long as this too
 				}
 				calls, _ := p.calls(&threads[i].Regs)
 				fn = strings.Join(calls[0].mod.names(calls[0].pc), "/")
@@ -195,7 +193,7 @@ func TestEveryThread(t *testing.T) {
 			if err == nil {
 				borrowed[fn]++
 			} else if err != gone {
-				t.Errorf("thread %s: %v", task.Name(), err)
+				t.Errorf("thread %s: %v (%v)", task.Name(), err, busy)
 			}
 		}
 	}
