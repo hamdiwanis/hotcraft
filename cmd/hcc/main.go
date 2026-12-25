@@ -23,6 +23,7 @@ const usage = `hcc runs a C or C++ program and patches it on every save.
   hcc attach [-p DIR] [-log FILE] [-v] PID
   hcc status [-pid N]
   hcc restart [-pid N]
+  hcc ran [-seconds N] [-edit] [-pid N]
   hcc try [NAME] [-dir DIR] [-log FILE] [-v]
   hcc version
 
@@ -42,6 +43,12 @@ From another terminal, status shows what runs and what is patched, and restart
 starts the program again: a new build of it if hcc has -build, otherwise the one
 from before, without the patches. Ctrl-\ in hcc's own terminal does that too.
 A program that hcc has attached to isn't restarted.
+
+ran lists which of the program's functions run while you do something in it,
+such as press a button. It leaves out those that run all the time.
+
+  -seconds N watch for N seconds, instead of until you press Enter
+  -edit      open one of the functions in $VISUAL or $EDITOR
 
   -pid N     the program to use, if several run under hcc
 

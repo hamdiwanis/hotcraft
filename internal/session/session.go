@@ -82,6 +82,7 @@ type replaced struct {
 	name string
 	old  []span
 	live span
+	to   uint64 // where its first bytes jump to
 }
 
 type span struct{ from, to uint64 }
@@ -926,7 +927,7 @@ func (s *Session) load(p *link.Patch, res *Result, old *oldCode) (err error) {
 			s.replaced[r.At] = f
 		}
 		f.old = append(f.old, f.live)
-		f.live = span{r.Body, r.Body + r.ToSize}
+		f.live, f.to = span{r.Body, r.Body + r.ToSize}, r.To
 		res.funcs = append(res.funcs, r.At)
 	}
 	return nil

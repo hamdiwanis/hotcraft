@@ -31,7 +31,7 @@ type Request struct {
 func (q Request) Args(v any) error { return json.Unmarshal(q.line, v) }
 
 // Event tells watchers what happened. Its kinds are building, patched,
-// unchanged, refused, error, restarted, crashed, still-running, ended, and
+// unchanged, refused, error, restarted, crashed, still-running, ran, ended, and
 // message for everything else that hcc says.
 type Event struct {
 	Event        string       `json:"event"`
@@ -48,6 +48,16 @@ type Event struct {
 	PID          int          `json:"pid,omitempty"`
 	Signal       string       `json:"signal,omitempty"`
 	Code         *int         `json:"code,omitempty"` // exit status of hcc
+	Ran          []Function   `json:"ran,omitempty"`
+	Idle         int          `json:"idle,omitempty"` // functions left out of Ran because they run all the time
+}
+
+// Function is one of the program's own, and where its source is.
+type Function struct {
+	Name  string `json:"name"`
+	File  string `json:"file"`
+	Line  int    `json:"line"`
+	Count uint64 `json:"count,omitempty"` // of calls
 }
 
 // Status is the reply to "status" and to "watch".

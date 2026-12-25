@@ -12,8 +12,8 @@ import (
 	"github.com/hamdiwanis/hotcraft/internal/obj"
 )
 
-// Function is one of the program's own, and how often it was called.
-type Function struct {
+// Called is one of the program's own functions, and how often it was called.
+type Called struct {
 	Name  string
 	File  string
 	Line  int
@@ -22,11 +22,11 @@ type Function struct {
 
 // Ran says what ran between Quiet and Ran.
 type Ran struct {
-	Functions []Function // by file and line
-	Idle      int        // how many aren't in it because they ran before Quiet too
-	Blind     []string   // functions that can't be watched
-	Unfit     *Unfit     // where functions may have no code of their own, or nil
-	Cut       bool       // a save ended it early
+	Functions []Called // by file and line
+	Idle      int      // how many aren't in it because they ran before Quiet too
+	Blind     []string // functions that can't be watched
+	Unfit     *Unfit   // where functions may have no code of their own, or nil
+	Cut       bool     // a save ended it early
 }
 
 // calls counts calls. The first bytes of each function become a jump to a stub
@@ -35,6 +35,7 @@ type Ran struct {
 // program can go on like that.
 type calls struct {
 	stubs map[[2]uint64]stub // by the address of a function and that of its live code
+	code  []span             // where they are
 	now   []*counted         // the functions that are watched, or nil
 	blind []string
 	cut   bool
@@ -46,7 +47,7 @@ type stub struct {
 }
 
 type counted struct {
-	Function
+	Called
 	stub
 	addr, live, size uint64
 	start            uint64 // the counter then
@@ -105,6 +106,9 @@ func (s *Session) Quiet() error {
 	list := s.calls.now
 	if list == nil {
 		return errNotWatched
+	} else if s.calls.cut {
+		s.calls.now = nil
+		return errors.New("a file was saved meanwhile; start again")
 	}
 	now, err := s.counters(list)
 	if err != nil {
@@ -131,12 +135,12 @@ func (s *Session) Ran() (*Ran, error) {
 	}
 	r := &Ran{Blind: demangle(c.blind), Cut: c.cut}
 	// Each file has its own copy of a static function in a header.
-	idle, ran := map[Function]bool{}, map[Function]uint64{}
+	idle, ran := map[Called]bool{}, map[Called]uint64{}
 	for i, f := range c.now {
 		if f.idle {
-			idle[f.Function] = true
+			idle[f.Called] = true
 		} else if now[i] != f.start {
-			ran[f.Function] += now[i] - f.start
+			ran[f.Called] += now[i] - f.start
 		}
 	}
 	r.Idle = len(idle)
@@ -151,7 +155,7 @@ func (s *Session) Ran() (*Ran, error) {
 	for i, n := range demangle(names) {
 		r.Functions[i].Name = n
 	}
-	slices.SortFunc(r.Functions, func(a, b Function) int {
+	slices.SortFunc(r.Functions, func(a, b Called) int {
 		return cmp.Or(cmp.Compare(a.File, b.File), cmp.Compare(a.Line, b.Line), cmp.Compare(a.Name, b.Name))
 	})
 	if u := s.Unfit(); u != nil && len(u.Optimised) > 0 {
@@ -209,9 +213,9 @@ func (s *Session) own() []*counted {
 				continue
 			}
 			seen[f.Addr] = true
-			c := &counted{Function: Function{Name: name, File: p.File, Line: p.Line}, addr: f.Addr, live: f.Addr, size: f.Size}
+			c := &counted{Called: Called{Name: name, File: p.File, Line: p.Line}, addr: f.Addr, live: f.Addr, size: f.Size}
 			if r := s.replaced[f.Addr]; r != nil {
-				c.live = r.live.from
+				c.live = r.to
 			}
 			out = append(out, c)
 		}
@@ -263,6 +267,7 @@ func (s *Session) stubs(list []*counted) ([]*counted, error) {
 		return nil, err
 	}
 	p.Code, p.DataAt = end, dataEnd
+	c.code = append(c.code, span{base - 1, end})
 	for _, f := range fresh {
 		c.stubs[[2]uint64{f.addr, f.live}] = f.stub
 	}

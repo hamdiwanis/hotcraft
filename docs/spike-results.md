@@ -381,18 +381,26 @@ and their headers don't count as the program's own.
 - **How it counts:** the first bytes of each function become a jump to a small
   piece of code near the program. That adds 1 to a counter, does what those bytes
   did, and goes on in the function. The program's threads are stopped to write
-  the jumps, 256 functions at a time, as for a patch.
+  the jumps, as for a patch, but only for 256 functions at a time.
 - **Why not breakpoints:** a function with one ends the program if its thread
   blocks the breakpoint's signal, and signal handlers often block all of them.
   Breakpoints also clash with a debugger. This way needs no signal, and if hcc is
   killed meanwhile, the program just goes on.
 - **Quiet first:** functions that run in the first second, while you do nothing,
   aren't watched any longer. They run at full speed again.
-- **All functions can be watched in a debug build:** the 6,053 of Redis, the 1,818
-  of Doom and the 12,604 of btop. In Redis, `SET a b` ran 313 of them, from
-  reading the socket to `setCommand`. A function that can't be watched is named,
-  so that it doesn't look as if it hadn't run.
+- **Debug builds:** all 6,053 functions of Redis and all 1,685 of Doom could be
+  watched, and none of btop's 12,604 starts with something that can't be moved. A
+  function that can't be watched is named, so that it doesn't look as if it hadn't
+  run.
 - **A save ends it early,** and hcc says so. What ran before the save is listed.
+- **For editors:** `{"cmd":"ran-start"}` answers with an `id` when the quiet second
+  is over, and `{"cmd":"ran-stop","id":N}` with the list. Those that watch get it as
+  the event `ran`.
+
+In Doom, a shot ran 59 functions, from `I_HandleKeyboardEvent` to `P_LineAttack`
+and `S_StartSound`. In Redis, `SET a b` ran 313, from reading the socket to
+`setCommand`. Changing 256 functions stopped Redis for 6 to 16 ms on average and
+60 ms at most, on a test machine that had far too much to do.
 
 This also brought up a crash in patching: gcc without `-fcf-protection` can start a
 loop 4 bytes into a function. A call that was still in that loop went back into the

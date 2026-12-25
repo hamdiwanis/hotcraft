@@ -50,6 +50,10 @@ type runner struct {
 	building bool          // a new build, to restart with
 	quitAt   time.Time     // when Ctrl-\ was pressed for the running program
 
+	asked *control.Call    // waits until the program was left alone for a moment
+	calm  <-chan time.Time // when it was
+	turn  turn
+
 	noticed time.Time       // when a save was first seen
 	last    *session.Result // the last patch, until its old code was looked for
 	check   time.Time       // when to do that
@@ -180,6 +184,8 @@ func (r *runner) watch() error {
 			if err := r.answer(c); err != nil {
 				return err
 			}
+		case <-r.calm:
+			r.calmed(nil)
 		case <-tick.C:
 			if err := r.look(); err != nil {
 				return err

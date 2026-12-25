@@ -238,6 +238,9 @@ func (s *Session) oldCode(p *link.Patch, c carry) (*oldCode, error) {
 			add(f.name, o)
 		}
 	}
+	for _, o := range s.calls.code {
+		add("a function that was watched", o) // about to go on in it
+	}
 	for _, r := range p.Redirects {
 		if f := s.replaced[r.At]; f != nil {
 			add(r.Name, f.live)

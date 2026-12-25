@@ -21,6 +21,7 @@ import (
 var clients = map[string]func(args []string) error{
 	"status":  showStatus,
 	"restart": askRestart,
+	"ran":     askRan,
 }
 
 // fatal is an error of a request that also ends the run.
@@ -45,12 +46,18 @@ func (r *runner) request(q control.Request) (any, error) {
 			return nil, errors.New(r.latest.Text)
 		}
 		return r.latest, nil
+	case "ran-stop":
+		return r.ran(q)
 	}
 	return nil, fmt.Errorf("this hcc has no command %q", q.Cmd)
 }
 
 // answer returns an error if the run is over.
 func (r *runner) answer(c *control.Call) error {
+	if c.Cmd == "ran-start" {
+		r.watchCalls(c)
+		return nil
+	}
 	reply, err := r.request(c.Request)
 	var f fatal
 	if errors.As(err, &f) {
@@ -199,7 +206,11 @@ func (r *runner) pressed() bool {
 // sessions returns the running ones, or only the one that pid belongs to: the
 // program or its hcc. The error is about others that may count too.
 func sessions(pid int) (found []control.Session, states []control.Status, err error) {
-	for _, s := range control.Sessions() {
+	all := control.Sessions()
+	if i := slices.IndexFunc(all, func(s control.Session) bool { return s.PID == pid }); i >= 0 {
+		all = all[i : i+1] // the others may be slow to answer
+	}
+	for _, s := range all {
 		var st control.Status
 		switch e := s.Call("status", nil, &st, 10*time.Second); {
 		case errors.Is(e, control.ErrGone):
@@ -220,20 +231,20 @@ func sessions(pid int) (found []control.Session, states []control.Status, err er
 	return found, states, err
 }
 
-// ask sends a request to the one hcc that runs, or to the one of pid.
-func ask(pid int, cmd string, args map[string]any, reply any) error {
+// choose returns the one hcc that runs, or the one of pid.
+func choose(pid int) (control.Session, error) {
 	found, states, err := sessions(pid)
 	if err != nil {
-		return err
+		return control.Session{}, err
 	}
 	if len(found) > 1 {
 		text := "several programs run under hcc; choose one with -pid:"
 		for _, st := range states {
 			text += "\n" + title(st)
 		}
-		return errors.New(text)
+		return control.Session{}, errors.New(text)
 	}
-	return found[0].Call(cmd, args, reply, 0)
+	return found[0], nil
 }
 
 func title(st control.Status) string {
@@ -283,8 +294,12 @@ func describe(st control.Status) string {
 }
 
 func askRestart(args []string) error {
+	s, err := choose(pidFlag("restart", args))
+	if err != nil {
+		return err
+	}
 	var e control.Event
-	if err := ask(pidFlag("restart", args), "restart", nil, &e); err != nil {
+	if err := s.Call("restart", nil, &e, 0); err != nil {
 		return err
 	}
 	fmt.Println(e.Text)
