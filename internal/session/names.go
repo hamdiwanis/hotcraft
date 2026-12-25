@@ -112,11 +112,12 @@ func (s *Session) writeMap(pid uint64) error {
 		return err
 	}
 	defer f.Close()
-	if err = os.WriteFile(filepath.Join(s.tmp, mapName(pid)), s.naming.text, 0o600); err == nil && there == 0 {
+	more := s.naming.text[there:]
+	if err = extend(filepath.Join(s.tmp, mapName(pid)), more); err == nil && there == 0 {
 		err = give(f, pid)
 	}
 	if err == nil {
-		_, err = f.Write(s.naming.text[there:])
+		_, err = f.Write(more)
 	}
 	if err != nil {
 		os.Remove(path)
@@ -124,6 +125,17 @@ func (s *Session) writeMap(pid uint64) error {
 	}
 	s.naming.maps[pid] = len(s.naming.text)
 	return nil
+}
+
+// extend adds to the copy, which is never shorter than the map: hcc can be
+// killed at any moment.
+func extend(path string, text []byte) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(text)
+	return errors.Join(err, f.Close())
 }
 
 // give makes a file belong to the user that a process runs as: perf takes no

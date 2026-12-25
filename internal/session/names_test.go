@@ -179,3 +179,43 @@ func TestLabel(t *testing.T) {
 		}
 	}
 }
+
+// TestPerfMapCopy: hcc can be killed at any moment, and the next one removes
+// only a map that the copy has all of.
+func TestPerfMapCopy(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("only perf reads these")
+	}
+	s, add := mapping(t)
+	self := uint64(os.Getpid())
+	size := func(dir string) int64 {
+		st, err := os.Stat(filepath.Join(dir, mapName(self)))
+		if err != nil {
+			return 0
+		}
+		return st.Size()
+	}
+	done, short := make(chan bool), make(chan bool)
+	go func() {
+		was := false
+		for {
+			select {
+			case <-done:
+				short <- was
+				return
+			default:
+				there := size(perfMaps)
+				was = was || size(s.tmp) < there
+			}
+		}
+	}()
+	for range 200 {
+		if why := add(self); why != "" {
+			t.Fatal(why)
+		}
+	}
+	close(done)
+	if <-short {
+		t.Error("the copy was shorter than the map")
+	}
+}
