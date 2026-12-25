@@ -305,3 +305,27 @@ func TestStatusWhileBusy(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// Something can keep a program that crashed from ending, such as a large core file.
+func TestCrashThenKilled(t *testing.T) {
+	r := quietRunner(t, true)
+	r.args, r.ordered, r.hopeless = []string{""}, true, &session.Crash{Signal: syscall.SIGSEGV, Hopeless: "it was told to end"}
+	r.s.Cmd.Process.Kill()
+	if err := r.over(r.s.Cmd.Wait()); err != (ended{139}) {
+		t.Errorf("got %v", err)
+	}
+	if r.latest.Event != "crashed" || r.latest.Signal != "segmentation fault" {
+		t.Errorf("got %+v", r.latest)
+	}
+}
+
+func TestDebuggerLetsGo(t *testing.T) {
+	r := quietRunner(t, true)
+	r.held = true
+	if r.overdue(); r.killed || r.held || r.kill == nil {
+		t.Errorf("the program got no time to end: %+v", r.death)
+	}
+	if r.overdue(); !r.killed {
+		t.Error("it can go on for good")
+	}
+}

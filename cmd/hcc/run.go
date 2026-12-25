@@ -279,8 +279,8 @@ func (r *runner) attend() error {
 		}
 		tick.Reset(r.pace())
 		look, learned := r.look, r.s.Learned()
-		if r.ordered {
-			look, learned = func() error { return nil }, nil // it could start the program again
+		if r.ordered { // a save could start the program again
+			look, learned = r.farewell, nil
 		}
 		select {
 		case err := <-r.done():
@@ -360,6 +360,16 @@ func (r *runner) attend() error {
 			}
 		}
 	}
+}
+
+// farewell has a program that was told to end not wait for hcc.
+func (r *runner) farewell() error {
+	r.team.retire(r)
+	if r.alive {
+		r.crashed()
+		r.wait(r.s.GiveUp)
+	}
+	return nil
 }
 
 // learn takes over what hcc found out about the program while that ran.
@@ -681,7 +691,7 @@ func (r *runner) over(err error) error {
 	var ee *exec.ExitError
 	if errors.Is(err, pause.ErrHeld) {
 		r.say("·", "%v", err)
-		return ended{exitCode(err)}
+		return ended{128 + int(syscall.SIGKILL)}
 	} else if !errors.As(err, &ee) {
 		if err != nil {
 			return err
@@ -698,6 +708,9 @@ func (r *runner) over(err error) error {
 	}
 	if sig < 0 {
 		return ended{ee.ExitCode()}
+	}
+	if sig == syscall.SIGKILL && hopeless != nil {
+		sig = hopeless.Signal // it had that long to die of the crash
 	}
 	r.tty.restore() // it had no chance to
 	starts := r.command != "" && !r.ordered
@@ -1191,6 +1204,9 @@ func (r *runner) rebuild(saved time.Time) error {
 		}
 		r.noticed = time.Time{}
 		read = time.Since(t)
+		if errors.Is(err, errStopped) && r.signalled() {
+			return nil
+		}
 		// What was saved meanwhile may be in the build or not.
 		now := fresh(r.s.Files())
 		if changed := diff(r.seen, now); len(changed) > 0 {
@@ -1213,9 +1229,6 @@ func (r *runner) rebuild(saved time.Time) error {
 			}
 		}
 		if errors.Is(err, errStopped) {
-			if r.signalled() {
-				return nil
-			}
 			continue // the program crashed
 		}
 		var old *session.Outdated
@@ -1265,7 +1278,7 @@ func (r *runner) stop() error {
 	}
 	select {
 	case err := <-r.s.Done:
-		if r.team == nil {
+		if r.team == nil || r.ordered {
 			return r.over(err)
 		}
 		r.started, r.alive, r.late, r.crashes, r.hopeless = false, false, nil, nil, nil // most likely because another one was stopped
@@ -1274,7 +1287,7 @@ func (r *runner) stop() error {
 	default:
 	}
 	if err := r.end(syscall.SIGTERM); r.ordered {
-		return ended{exitCode(err)}
+		return r.over(err)
 	}
 	return nil
 }
@@ -1303,6 +1316,10 @@ func (r *runner) overdue() {
 		r.held, r.kill = true, time.After(time.Second)
 		return
 	}
+	if r.held { // it can only end from now on
+		r.held, r.kill = false, time.After(patience)
+		return
+	}
 	if !r.killed {
 		r.say("·", "the program didn't end within %v, so it was killed", patience)
 	}
@@ -1317,7 +1334,9 @@ func (r *runner) end(sig os.Signal) (err error) {
 		r.s.Drop(r.crashes[0]) // it listens to nothing else
 		r.crashes = nil
 	}
-	r.order(sig)
+	if r.kill == nil {
+		r.order(sig)
+	}
 	tick := time.NewTicker(20 * time.Millisecond)
 	defer tick.Stop()
 	for {
@@ -1327,11 +1346,9 @@ func (r *runner) end(sig os.Signal) (err error) {
 			r.death = death{}
 			return err
 		case <-tick.C:
-			r.wait(func() {
-				if c := r.s.Crashed(); c != nil {
-					r.s.Drop(c)
-				}
-			})
+			r.wait(r.s.LetEnd)
+		case n := <-r.loads():
+			r.wait(func() { r.s.Pass(n) })
 		case c := <-r.control.Asks():
 			c.Answer(r.status(c.Request, r.facts()))
 		case sig := <-r.term:
@@ -1424,7 +1441,8 @@ func (r *runner) until(done <-chan struct{}, live bool, cancel func()) error {
 			if len(r.crashes) > 0 {
 				return r.leave(sig.(syscall.Signal))
 			}
-			return ended{exitCode(r.end(sig))}
+			r.obey(sig)
+			return errStopped
 		case <-r.intr:
 			if !r.started {
 				cancel()
@@ -1447,22 +1465,6 @@ func (r *runner) until(done <-chan struct{}, live bool, cancel func()) error {
 			}
 		}
 	}
-}
-
-// exitCode is what a shell would report.
-func exitCode(err error) int {
-	var ee *exec.ExitError
-	if err == nil {
-		return 0
-	} else if errors.Is(err, pause.ErrHeld) {
-		return 128 + int(syscall.SIGKILL)
-	} else if !errors.As(err, &ee) {
-		return 1
-	}
-	if ws, ok := ee.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
-		return 128 + int(ws.Signal())
-	}
-	return ee.ExitCode()
 }
 
 // tail returns the last lines of a text.

@@ -174,6 +174,32 @@ func TestSaveOfOneThatStops(t *testing.T) {
 	<-over
 }
 
+// One that was told to end takes part in nothing more, and doesn't start again.
+func TestSaveWhenOneIsToEnd(t *testing.T) {
+	tm, rs := testTeam("server", "client")
+	now := map[string]string{"a.h": "1"}
+	tm.join(rs[1], now, true)
+	if !tm.join(rs[0], now, true) {
+		t.Fatal("they don't start")
+	}
+	over := make(chan bool)
+	go func() { over <- tm.finish(rs[0], nil) }()
+	r := rs[1]
+	r.alive, r.ordered = false, true
+	r.farewell()
+	select {
+	case <-over:
+	case <-time.After(10 * time.Second):
+		t.Error("the server waits for the client")
+	}
+
+	r.started, r.s.Done = true, make(chan error, 1)
+	r.s.Done <- nil
+	if err := r.stop(); err != (ended{0}) {
+		t.Errorf("got %v", err)
+	}
+}
+
 func TestOneBuildAtATime(t *testing.T) {
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "compile_commands.json"), []byte("[]"), 0o644)

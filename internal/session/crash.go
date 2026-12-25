@@ -165,13 +165,29 @@ func (s *Session) Crashed() *Crash {
 	return s.describe(raw)
 }
 
+// LetEnd has threads not wait for hotcraft: those that crashed, and one in
+// hotcraft_frame().
+func (s *Session) LetEnd() {
+	if s.Conn == nil {
+		return
+	}
+	for _, c := range s.early {
+		s.Drop(c)
+	}
+	s.early = nil
+	for c := s.Conn.Crashed(); c != nil; c = s.Conn.Crashed() {
+		s.Conn.Drop(c)
+	}
+	s.release()
+}
+
 // Early returns how many threads crashed while the last patch was prepared.
 // Crashed returns them first.
 func (s *Session) Early() int { return len(s.early) }
 
 // describe says where a thread crashed, by the code that the program has now.
 func (s *Session) describe(raw *agent.Crash) *Crash {
-	s.Learn() // without it, there is less to say
+	unknown := s.cut(s.Learn()) // without it, there is less to say
 	s.names = map[uint64]string{}
 	for _, m := range s.modules() {
 		for n, k := range m.prog.Globals {
@@ -220,7 +236,9 @@ func (s *Session) describe(raw *agent.Crash) *Crash {
 			c.Hopeless = "it wasn't in a function of the program, or its stack is damaged"
 		}
 	}
-	s.place(c, d)
+	if !unknown || len(c.calls) > 0 && c.calls[0].fn != nil { // or it could be a static function
+		s.place(c, d)
+	}
 	if s.stopped == nil {
 		s.stopped = map[*Crash]bool{}
 	}

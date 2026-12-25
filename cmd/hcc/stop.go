@@ -51,7 +51,7 @@ func (r *runner) during(files map[string]string, work func(ctx context.Context) 
 	for {
 		select {
 		case err := <-done:
-			if err != nil && (!r.started || r.pid != 0) && r.signalled() {
+			if err != nil && (!r.started || r.pid != 0) && r.signalled() && !errors.As(err, &ended{}) {
 				return r.stopped()
 			}
 			return err

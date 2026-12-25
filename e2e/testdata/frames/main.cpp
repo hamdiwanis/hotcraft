@@ -1,6 +1,7 @@
 #include "frames.h"
 #include "hotcraft.h"
 #include <pthread.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -41,6 +42,13 @@ HOTCRAFT_AFTER_PATCH(k) { say("k:%d:%d,", patch->failed, first()); stay("after")
 HOTCRAFT_AFTER_PATCH(l) { say("l:%d:%d;", patch->failed, first()); }
 #endif
 
+static volatile sig_atomic_t asked;
+
+static void on_term(int) {
+	asked = 1;
+	unlink("pause");
+}
+
 static double now() {
 	timespec t;
 	clock_gettime(CLOCK_MONOTONIC, &t);
@@ -78,6 +86,7 @@ static void *busy(void *) {
 int main(int argc, char **argv) {
 	if (argc > 1 && chdir(argv[1])) _exit(1);
 	looper = pthread_self();
+	signal(SIGTERM, on_term);
 	pthread_t t;
 	pthread_create(&t, 0, busy, 0);
 	int last = getenv("TICKS") ? atoi(getenv("TICKS")) : 0;
@@ -88,6 +97,7 @@ int main(int argc, char **argv) {
 		inside = true;
 		hotcraft_frame();
 		inside = false;
+		if (asked) _exit(3);
 #endif
 	}
 	_exit(0);

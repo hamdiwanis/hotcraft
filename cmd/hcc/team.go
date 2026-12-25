@@ -242,6 +242,15 @@ func (t *team) resign(s *seat) {
 	}
 }
 
+// retire takes a program that was told to end out of the current save.
+func (t *team) retire(r *runner) {
+	if t != nil {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		t.resign(r.seat)
+	}
+}
+
 func (v *save) part(s *seat) *part {
 	if v != nil {
 		for _, p := range v.parts {

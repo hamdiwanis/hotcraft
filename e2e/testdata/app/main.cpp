@@ -66,12 +66,15 @@ void slow_quit(int sig) {
 	raise(sig);
 }
 
+void on_term(int) { unlink(getenv("ASKS")); }
+
 int main(int argc, char **argv) {
 	int workers = argc > 1 ? atoi(argv[1]) : 0;
 	std::vector<std::thread> ts;
 	for (int i = 0; i < workers; i++) ts.emplace_back(worker);
 	if (getenv("DEAF")) ts.emplace_back(deaf);
 	if (getenv("STUBBORN")) signal(SIGTERM, SIG_IGN);
+	if (getenv("ASKS")) signal(SIGTERM, on_term);
 	if (getenv("SLOWQUIT")) signal(SIGQUIT, slow_quit);
 	Shape *shape = new Square;
 	std::function<int(int)> callback = make_callback(600);

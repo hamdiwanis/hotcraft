@@ -263,6 +263,27 @@ func TestStopOrders(t *testing.T) {
 	}
 }
 
+// hcc has asked the old program to end, and waits for that.
+func TestStopRestart(t *testing.T) {
+	t.Parallel()
+	for name, env := range map[string]string{"without a build": "HOTCRAFT_RESTART=", "with a build": "HOTCRAFT_RESTART=build"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := build(t, "app")
+			a.env = []string{"ASKS=" + a.dir + "/asks", env}
+			a.put("asks", "")
+			a.ready("off", []string{"-build", "sh '" + a.dir + "/build.sh'"})
+			go a.hcc("restart")
+			a.poll("the restart", func() bool { return !a.has("asks") })
+			a.cmd.Process.Signal(syscall.SIGTERM)
+			a.ends(137)
+			if a.logged("restarted") > 0 {
+				t.Error("the program started again")
+			}
+		})
+	}
+}
+
 func TestStopPatch(t *testing.T) {
 	t.Parallel()
 	for sig, code := range map[syscall.Signal]int{syscall.SIGINT: 130, syscall.SIGTERM: 143} {

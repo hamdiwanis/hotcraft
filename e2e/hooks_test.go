@@ -170,6 +170,31 @@ func TestNoFrame(t *testing.T) {
 	a.patched(a.edit("other.cpp", "return 3;", "return 4;"), "second()")
 }
 
+// Neither does a program that ends wait in hotcraft_frame().
+func TestEndsHolding(t *testing.T) {
+	t.Parallel()
+	a := buildWith(t, "frames", framesOptions(t))
+	a.env = []string{"HOTCRAFT_RESTART=build"}
+	a.startBuild(a.dir)
+	for _, end := range []string{"restart", "signal"} {
+		a.touch("pause")
+		a.next()
+		b, _ := os.ReadFile(filepath.Join(a.dir, "main.cpp"))
+		from := len(a.snapshot(&a.log))
+		a.save(filepath.Join(a.dir, "main.cpp"), strings.Replace(string(b), "int first() { return ", "int first() { return 1", 1))
+		a.waitLogFrom(from, "waiting for hotcraft_frame()")
+		if end == "restart" {
+			a.restart()
+		} else {
+			a.cmd.Process.Signal(syscall.SIGTERM)
+			a.ends(3)
+		}
+	}
+	if log := strings.Join(a.snapshot(&a.log), "\n"); strings.Contains(log, "killed") {
+		t.Errorf("it waited:\n%s", log)
+	}
+}
+
 // A program goes on when hotcraft is killed while it waits for a frame.
 func TestKilledHolding(t *testing.T) {
 	t.Parallel()

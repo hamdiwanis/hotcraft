@@ -439,6 +439,32 @@ func TestCrashWhileEnding(t *testing.T) {
 	}
 	a.cmd.Process.Signal(syscall.SIGTERM)
 	a.ends(139)
+	a.waitLog("✗ the program crashed (segmentation fault) in on_term")
+}
+
+// To describe such a crash can need a compile, and a build may be under way.
+func TestCrashWhileBuilding(t *testing.T) {
+	t.Parallel()
+	a := build(t, "crash")
+	a.slowDown()
+	a.env = []string{"CLUMSY=1", "HOTCRAFT_RESTART=build"}
+	a.ready("off", []string{"-build", "sh '" + a.dir + "/build.sh'"})
+	a.says("pause", "paused")
+	a.hang("main.cpp")
+	replace(t, a.dir+"/main.cpp", "seven!!", "seven??")
+	a.restart()
+	if log := strings.Join(a.snapshot(&a.log), "\n"); strings.Contains(log, "killed") {
+		t.Errorf("it waited while it was restarted:\n%s", log)
+	}
+	a.hung()
+	a.put("build.sh", "cd '"+a.dir+"'; sleep 1000 & echo $$ $! > ready; mv ready hung; wait")
+	os.Remove(filepath.Join(a.dir, "hung"))
+	go a.hcc("restart")
+	a.stops(syscall.SIGTERM, 139)
+	// Nothing is compiled any more to find out where that was.
+	if said := a.waitLog("✗ the program crashed"); !strings.HasSuffix(said, "(segmentation fault)") {
+		t.Error(said)
+	}
 }
 
 // The program's own handler comes first, a crash that somebody sends is

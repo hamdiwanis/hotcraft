@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/control"
 	"github.com/hamdiwanis/hotcraft/internal/session"
@@ -26,7 +27,9 @@ func (r *runner) waits(c *session.Crash) {
 	if c.Hopeless != "" {
 		// It ends now, and over says the rest.
 		r.hopeless = c
-		r.s.Drop(c)
+		if r.s.Drop(c); r.kill != nil {
+			r.kill = time.After(patience) // the system may write a core file first
+		}
 		return
 	}
 	if len(r.crashes) == 0 {
