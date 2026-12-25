@@ -2,6 +2,8 @@ package obj
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"fmt"
 	"regexp"
 	"slices"
 	"strconv"
@@ -103,3 +105,33 @@ func Static(name string) (shared string, ok bool) {
 }
 
 var another = regexp.MustCompile(`^(_\d|__\d+_)$`)
+
+// Once describes the code that sets up a function's static variables when it
+// is reached first, by the variable's guard.
+func (f *File) Once(fn *Atom) map[string]string {
+	rs := slices.Clone(fn.Relocs)
+	slices.SortStableFunc(rs, func(a, b Reloc) int { return cmp.Compare(a.Off, b.Off) })
+	out := map[string]string{}
+	guard, last, from, first := "", "", uint64(0), 0
+	for i, r := range rs {
+		name := r.Sym.Name
+		if r.Sym.Atom != nil {
+			name = r.Sym.Atom.Name()
+		}
+		switch n := strings.TrimLeft(name, "_"); {
+		case strings.HasPrefix(n, "ZGV"):
+			last = name
+		case n == "cxa_guard_acquire":
+			guard, from, first = last, r.Off, i+1
+		case n == "cxa_guard_release" && guard != "":
+			h := sha256.New()
+			h.Write(fn.Data[from:r.Off])
+			for _, r := range rs[first:i] {
+				fmt.Fprintf(h, "\n%d %d ", r.Off-from, r.Kind)
+				f.target(h, fn, r, r.Sym)
+			}
+			out[guard], guard = string(h.Sum(nil)), ""
+		}
+	}
+	return out
+}

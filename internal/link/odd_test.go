@@ -190,3 +190,28 @@ func (e edit) check(t *testing.T, goos string, cc []string) {
 		}
 	}
 }
+
+func TestOnce(t *testing.T) {
+	const f = "struct T { T(int); int n; }; int start(int); int f() { static int a = start(1); static T t(START); static int plain = 3; return a + t.n + plain MORE; }"
+	for goos, cc := range compilers() {
+		for _, cc := range cc {
+			t.Run(cc[0]+" "+goos, func(t *testing.T) {
+				cc = append(cc, "-x", "c++")
+				make := func(start, more string) *obj.File {
+					return object(t, cc, strings.NewReplacer("START", start, "MORE", more).Replace(f))
+				}
+				p := started(goos, map[string]*obj.File{"a.c": make("1", ""), "b.c": object(t, cc, "struct T { T(int); int n; }; T::T(int n) : n(n) {} int start(int n) { return n; } namespace __cxxabiv1 { extern \"C\" { int __cxa_guard_acquire(long *) { return 1; } void __cxa_guard_release(long *) {} void __cxa_guard_abort(long *) {} int __gxx_personality_v0() { return 0; } } } extern \"C\" void _Unwind_Resume() {}")})
+				for _, c := range []struct{ start, more, kept string }{{"1", "+ 1", ""}, {"2", "+ 1", "_ZZ1fvE1t"}, {"2", "", ""}, {"start(2)", "", "_ZZ1fvE1t"}} {
+					l, err := p.Link([]Change{{Source: "a.c", New: make(c.start, c.more)}})
+					if err != nil {
+						t.Fatal(err)
+					}
+					l.Commit()
+					if got := strings.Join(l.Kept, " "); (got == "") != (c.kept == "") || !strings.Contains(got, c.kept) {
+						t.Errorf("%s %s: kept %q, want %q", c.start, c.more, got, c.kept)
+					}
+				}
+			})
+		}
+	}
+}

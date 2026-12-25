@@ -295,6 +295,7 @@ func (p *Program) Link(changes []Change) (*Patch, error) {
 				if !l.replaceable(k, c.New, a) {
 					continue
 				}
+				l.checkOnce(c.Source, c.New, a)
 				seen[k] = true
 				funcs = append(funcs, changed{k, l.load(c.New, c.Source, a)})
 				l.patch.commit = append(l.patch.commit, func() { k.FP = fp })

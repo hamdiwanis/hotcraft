@@ -183,3 +183,18 @@ func (l *linker) labelsMoved(source string, t *obj.Atom, f *obj.File) bool {
 		return fn != nil && labels(t, fn) && l.oldFP(source, fn.Name()) != f.Fingerprint(fn)
 	})
 }
+
+// checkOnce notes the static variables of a changed function that are set up
+// in another way now. The program has them already.
+func (l *linker) checkOnce(source string, f *obj.File, fn *obj.Atom) {
+	old := l.Objects[source]
+	if old == nil || old.Defs[fn.Name()] == nil || old.Defs[fn.Name()].Atom == nil {
+		return
+	}
+	was, is := old.Once(old.Defs[fn.Name()].Atom), f.Once(fn)
+	for _, g := range slices.Sorted(maps.Keys(is)) {
+		if n := strings.Replace(g, "_ZGV", "_Z", 1); was[g] != "" && was[g] != is[g] && !slices.Contains(l.patch.Kept, n) {
+			l.patch.Kept = append(l.patch.Kept, n)
+		}
+	}
+}
