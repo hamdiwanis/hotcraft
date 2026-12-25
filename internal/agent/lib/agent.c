@@ -67,7 +67,7 @@ static int make_jump(uint64_t at, uint64_t to, unsigned char *out) {
 #endif
 
 // What stop_threads returns when it can't stop a thread.
-enum { DEAF = -2 };
+enum { DEAF = -2, UNLISTED = -3 };
 
 // Code that no thread may be in, or return to, when the next jumps are
 // written. On Linux, hotcraft looks from outside.
@@ -419,7 +419,7 @@ static int deaf(pid_t tid) {
 	while (n) *o++ = digits[--n];
 	for (const char *c = "/status"; (*o++ = *c++);) {}
 	int fd = (int)syscall(SYS_openat, AT_FDCWD, path, O_RDONLY);
-	if (fd < 0) return ENDED;
+	if (fd < 0) return errno == ENOENT || errno == ESRCH ? ENDED : UNLISTED;
 	long got = syscall(SYS_read, fd, buf, sizeof buf - 1);
 	close(fd);
 	if (got <= 0) return ENDED;
@@ -454,7 +454,7 @@ static int stop_threads(const struct redirect *r, size_t n) {
 	do {
 		found = 0;
 		int fd = open_tasks();
-		if (fd < 0) return -1;
+		if (fd < 0) return UNLISTED;
 		static char buf[32768];
 		long got;
 		while ((got = syscall(SYS_getdents64, fd, buf, sizeof buf)) > 0) {
@@ -471,7 +471,7 @@ static int stop_threads(const struct redirect *r, size_t n) {
 				if (no == ENDED) continue;
 				if (no) {
 					close(fd);
-					return DEAF;
+					return no == UNLISTED ? no : DEAF;
 				}
 				siginfo_t si;
 				memset(&si, 0, sizeof si);
@@ -589,7 +589,8 @@ static int commit(uint64_t *ns) {
 		if (!busy) return rc;
 		usleep(1000);
 	}
-	return busy < 0 ? FAIL("the program's threads didn't stop in time")
+	return busy == UNLISTED ? FAIL("the program's threads can't be listed: it has no free file descriptor, or can't see /proc")
+			: busy < 0 ? FAIL("the program's threads didn't stop in time")
 			: FAIL("a thread stayed at the start of a function being replaced");
 }
 
