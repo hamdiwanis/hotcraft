@@ -453,3 +453,28 @@ func attacher(mode string) {
 	fmt.Println(err)
 	os.Exit(1)
 }
+
+// TestShadowStack uses the text that the kernel writes: few machines have
+// shadow stacks yet.
+func TestShadowStack(t *testing.T) {
+	own, err := os.ReadFile("/proc/self/status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rest []string
+	for l := range strings.Lines(string(own)) {
+		if !strings.HasPrefix(l, "x86_Thread_features:") {
+			rest = append(rest, l)
+		}
+	}
+	path := filepath.Join(t.TempDir(), "status")
+	for features, want := range map[string]string{"": "", "shstk ": "shadow stack", "shstk wrss ": "shadow stack"} {
+		text := strings.Join(rest, "") + "x86_Thread_features:\t" + features + "\nx86_Thread_features_locked:\tshstk wrss \n"
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := borrowable(path); (err != nil) != (want != "") || err != nil && !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: %v, want %q", features, err, want)
+		}
+	}
+}

@@ -75,7 +75,10 @@ After this, hotcraft is an honest alternative for debug builds.
 - *Partly done: works on Linux x86-64. Missing: a first run on macOS, and Linux arm64,
   where hcc refuses. That needs more than another stub: the kernel decides earlier how an
   interrupted call goes on, a thread can only restore itself through a signal frame, and
-  return addresses may be signed.*
+  return addresses may be signed. To test together once they are there: attached programs
+  with 9 (a crash, and hcc ending while the program waits for the fix), 10 and 16 (hcc must
+  not restart a program that it didn't start) and 6 (attaching again only compares the
+  program's own code, so it doesn't notice a patched library).*
   **`hcc attach PID`** for programs that are already running. Live++ needs its
   agent in the program, so this isn't needed to match it.
 - *To do.* **"What ran?"** Press a button in your program, see which of your functions

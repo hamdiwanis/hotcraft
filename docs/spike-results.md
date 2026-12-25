@@ -389,12 +389,14 @@ real machine, and so do pages of 16 and 64 KiB.
   forbids `ptrace`, hotcraft pauses threads with a signal and says so. Waiting
   calls then return early, a thread that blocks all signals makes the patch
   fail, and changed structs need a restart in spite of [hooks](hooks.md).
-- **`hcc attach` refuses** programs that are statically linked, stopped or held by
-  a debugger, that restrict their own system calls (seccomp), that use musl or
-  ThreadSanitizer, that were patched before, or whose file was built again since
-  they started. It needs Linux 5.6 and glibc 2.34. With an older glibc, a program
-  linked with `-pthread -ldl` should do too, but that hasn't been tried. Linux
-  arm64 is refused.
+- **`hcc attach` refuses** programs that are statically linked, stopped or held
+  by a debugger, that restrict their own system calls (seccomp), that run with a
+  shadow stack (CET), that use musl or ThreadSanitizer, that were patched
+  before, or whose file was built again since they started. No machine with a
+  shadow stack was there to try: that check is only tested on the text the
+  kernel writes. It needs Linux 5.6 and glibc 2.34. With an older glibc, a
+  program linked with `-pthread -ldl` should do too, but that hasn't been tried.
+  Linux arm64 is refused.
 - **Attaching leaves a little behind:** one open file and one copy of the agent
   stay in the program each time.
 - **If hotcraft is killed while it attaches,** calls such as `epoll_wait` in other

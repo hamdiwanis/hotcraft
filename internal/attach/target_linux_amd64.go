@@ -161,9 +161,9 @@ func (t *Target) edited() bool {
 	})
 }
 
-// filtered fails if a thread may be killed for a system call that it doesn't
-// usually make. Filters that hcc has too are the container's.
-func (p *process) filtered(tid int) error {
+// borrowable fails if a thread may be killed for running the loader. path is
+// the thread's status. Filters that hcc has too are the container's.
+func borrowable(path string) error {
 	count := func(path string) int {
 		if status(path, "Seccomp") == "0" {
 			return 0
@@ -174,8 +174,11 @@ func (p *process) filtered(tid int) error {
 		}
 		return n
 	}
-	if count(p.proc(fmt.Sprintf("task/%d/status", tid))) > count("/proc/self/status") {
+	if count(path) > count("/proc/self/status") {
 		return errors.New("the program restricts its own system calls (seccomp) and could be killed for loading the agent")
+	}
+	if strings.Contains(status(path, "x86_Thread_features"), "shstk") {
+		return errors.New("the program runs with a shadow stack (CET), which could end it for loading the agent. Start it with hcc run")
 	}
 	return nil
 }

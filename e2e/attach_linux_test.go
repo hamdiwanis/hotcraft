@@ -180,6 +180,22 @@ func TestAttachHooks(t *testing.T) {
 	}
 }
 
+// TestAttachCarry changes a struct in a program that carries its objects over.
+func TestAttachCarry(t *testing.T) {
+	t.Parallel()
+	a := buildWith(t, "carry", framesOptions(t))
+	a.attach(a.alone(a.dir))
+	a.waitLog("watching")
+	first := a.next()
+	a.carried(first, 16)
+	if a.unseen(first) {
+		return
+	}
+	a.patched(a.edit("carry.h", "// NEW", "// NEW\n\tint hats[3] = {4, 5, 6};"), "round(int)", "*")
+	a.carried(first, 32)
+	a.want(a.next(), "hooks", "1", "failed", "0")
+}
+
 // TestAttachEnd edits a program until it ends. hotcraft must end too, and the
 // program's own parent hears of it.
 func TestAttachEnd(t *testing.T) {
