@@ -108,14 +108,11 @@ func (f *File) readELF(b []byte, optimised bool) error {
 			n.Name = ""
 			continue
 		}
-		if s.Name == "" || strings.HasPrefix(s.Name, ".L") || strings.HasPrefix(s.Name, "GCC_except_table") || Mapping(e.Machine, s.Name) {
+		if s.Name == "" || strings.HasPrefix(s.Name, ".L") || strings.HasPrefix(s.Name, "GCC_except_table") || literal.MatchString(s.Name) || Mapping(e.Machine, s.Name) {
 			n.Name = ""
 			continue
 		}
 		f.Defs[s.Name] = n
-		if s.Value == 0 {
-			n.Atom.Names = append(n.Atom.Names, n)
-		}
 	}
 	f.Sections = func() ([]DebugSection, error) {
 		e, err := elf.Open(f.Path)
@@ -125,6 +122,7 @@ func (f *File) readELF(b []byte, optimised bool) error {
 		defer e.Close()
 		return debugELF(e, syms, refs)
 	}
+	name(refs)
 	for _, s := range e.Sections {
 		if s.Type != elf.SHT_RELA || int(s.Info) >= len(atoms) {
 			continue
@@ -214,10 +212,12 @@ func (f *File) readELF(b []byte, optimised bool) error {
 			continue
 		}
 		a := atoms[s.Info]
-		for i, r := range rs {
+		for i := range rs {
+			r := &rs[i]
+			r.Off -= uint64(len(a.Lead))
 			// For a static function gas writes a call like any other reference.
 			if a.Kind == Text && r.Kind == PCRel32 && r.Off > 0 && r.Off <= uint64(len(a.Data)) && (a.Data[r.Off-1] == 0xe8 || a.Data[r.Off-1] == 0xe9) {
-				rs[i].Kind = Call32
+				r.Kind = Call32
 			}
 		}
 		a.Relocs = append(a.Relocs, rs...)
@@ -234,6 +234,28 @@ func (f *File) readELF(b []byte, optimised bool) error {
 		}
 	}
 	return nil
+}
+
+func name(refs []*Sym) {
+	first := map[*Atom]uint64{}
+	for _, n := range refs {
+		if a := n.Atom; a != nil && a.Kind == Text && n.Name != "" {
+			if off, ok := first[a]; !ok || n.Off < off {
+				first[a] = n.Off
+			}
+		}
+	}
+	for a, off := range first {
+		a.Lead, a.Data, a.Size, a.Addr = a.Data[:off], a.Data[off:], a.Size-off, a.Addr+off
+	}
+	for _, n := range refs {
+		if n.Atom == nil {
+			continue
+		}
+		if n.Off -= first[n.Atom]; n.Off == 0 && n.Name != "" {
+			n.Atom.Names = append(n.Atom.Names, n)
+		}
+	}
 }
 
 // readEHFrame splits an .eh_frame section into its records.

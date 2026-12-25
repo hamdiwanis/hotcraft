@@ -426,7 +426,7 @@ This is what can't move:
 - a function that gets its first array, if clang checks the stack
   (`-fstack-protector`), and lambdas that capture something else
 - functions with `setjmp`, `vfork`, a computed `goto`, `alloca` or arrays of
-  variable length, and those built with a sanitizer
+  variable length, and those built with the address or thread sanitizer
 - a new variable, if the frame of the call would grow beyond 128 KB, or if
   hotcraft can't tell a temporary C++ object from the end of the variable
   before it
@@ -1152,6 +1152,13 @@ save took 3.0 s with gcc and 3.1 s with clang. The project's own compile of the
 file took 2.7 s and 3.0 s, its build with the link 3.7 s and 2.9 s. hotcraft's
 own part was under 0.1 s, so splitting the file up again isn't worth it.
 
+**Sanitizers.** gcc's AddressSanitizer insists on being the first library in the
+program, and ended it because of hotcraft's. hotcraft turns off that check
+alone (`verify_asan_link_order=0`): its library replaces nothing, and mistakes
+in patched code are still found, also those that only the replaced `malloc` and
+`strcpy` can see. If a program ends before hotcraft has connected to it,
+hotcraft says so.
+
 ## Known limits
 
 - **A header saved in the first seconds may be refused** if hotcraft hadn't
@@ -1162,6 +1169,13 @@ own part was under 0.1 s, so splitting the file up again isn't worth it.
   the system's own shells, so hotcraft refuses scripts for them.
 - **If a start script runs the program several times at once,** hotcraft edits
   the first one and names the others.
+- **Sanitizers:** reports of AddressSanitizer and ThreadSanitizer have no name
+  for a patched function (`<unknown module>` or `<null>`). Its callers have
+  theirs. AddressSanitizer doesn't notice when code goes past the end of a
+  global that came with a patch. It keeps the address of each global, so
+  most new values of constants with a name need a restart. With clang and the
+  address or thread sanitizer, so does a new global that code has to set up,
+  such as a `std::string`.
 - **Recording a build** misses compilers that are linked statically (Linux) and
   builds that throw away the environment. On macOS it also misses a compiler that
   is called by its path, as CMake does, and one from a folder that the build

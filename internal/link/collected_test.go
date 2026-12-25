@@ -29,6 +29,7 @@ func TestCollected(t *testing.T) {
 		{"a new entry", file(entry{"f", ".text"}, entry{"one.12", "list"}, entry{"two", "list"}, entry{"three", "list"}), false},
 		{"another order", file(entry{"f", ".text"}, entry{"two", "list"}, entry{"one.12", "list"}), false},
 		{"one less", file(entry{"f", ".text"}, entry{"two", "list"}), false},
+		{"what only AddressSanitizer collects", file(entry{"f", ".text"}, entry{"one.12", "list"}, entry{"two", "list"}, entry{"x", "asan_globals"}), true},
 		{"another list", file(entry{"f", ".text"}, entry{"one.12", "list"}, entry{"two", "other"}), false},
 	} {
 		if same := slices.Equal(collected(was), collected(c.is)); same != c.same {

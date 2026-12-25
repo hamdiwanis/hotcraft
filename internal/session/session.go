@@ -598,7 +598,8 @@ func (s *Session) launch(args []string, held bool) error {
 	}
 	s.Cmd = exec.Command(args[0], args[1:]...)
 	s.Cmd.Stdin, s.Cmd.Stdout, s.Cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	s.Cmd.Env = append(os.Environ(), "HOTCRAFT_SOCKET="+path, Preload()+"="+lib)
+	// AddressSanitizer insists on being first, but the agent replaces nothing.
+	s.Cmd.Env = append(os.Environ(), "HOTCRAFT_SOCKET="+path, Preload()+"="+lib, record.Join("ASAN_OPTIONS", "verify_asan_link_order=0"))
 	if held {
 		s.Cmd.Env = append(s.Cmd.Env, "HOTCRAFT_HOLD=1")
 	}

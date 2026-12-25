@@ -9,7 +9,7 @@ import (
 )
 
 func custom(section string) bool {
-	return section != "" && section != "COMMON" && section[0] != '.' && !strings.HasPrefix(section, "__")
+	return section != "" && section != "asan_globals" && section != "COMMON" && section[0] != '.' && !strings.HasPrefix(section, "__")
 }
 
 // checkCollected finds changes in the sections that a program can walk

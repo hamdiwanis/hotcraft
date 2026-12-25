@@ -46,7 +46,7 @@ func single(a *Atom) bool {
 func (f *File) hooks() (out []*Atom, ok bool) {
 	ok = true
 	for _, s := range f.startup() {
-		if s.Atom != nil && !registers(s.Atom) {
+		if s.Atom != nil && !registers(s.Atom) && !instruments(s.Atom.Name()) {
 			ok = ok && s.Off == 0
 			out = append(out, s.Atom)
 		}

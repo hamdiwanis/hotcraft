@@ -575,6 +575,7 @@ func (l *linker) layout() error {
 		} else {
 			l.patch.Data = pad(l.patch.Data, a.Align)
 		}
+		*buf = append(*buf, a.Lead...)
 		pl.addr = base + uint64(len(*buf))
 		b := make([]byte, a.Size)
 		copy(b, a.Data)

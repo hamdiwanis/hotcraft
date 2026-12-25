@@ -117,7 +117,7 @@ func (p Pair) apply(fp string) (string, bool) {
 func (f *File) Startup() []string {
 	var out []string
 	for _, a := range f.Atoms {
-		if a.Kind == Text && IsStartup(a.Name()) {
+		if a.Kind == Text && IsStartup(a.Name()) && !instruments(a.Name()) {
 			out = append(out, f.Fingerprint(a))
 		}
 	}

@@ -98,5 +98,6 @@ it compiles.
 
 ## Other set-ups
 
-Precompiled headers and unity builds work as in your own build. What doesn't is in
+Precompiled headers, unity builds and the address, undefined behaviour and
+thread sanitizers work as in your own build. What doesn't is in
 [the known limits](spike-results.md#known-limits).

@@ -31,6 +31,7 @@ type Atom struct {
 	Section string
 	Kind    Kind
 	Align   uint64
+	Lead    []byte // what a function has before it, and finds from its address
 	Data    []byte // nil for BSS
 	Size    uint64
 	Relocs  []Reloc
@@ -220,6 +221,9 @@ func open(path string, optimised bool) (*File, error) {
 	return f, nil
 }
 
+// AddressSanitizer's strings have such a name in clang. Without it they have none.
+var literal = regexp.MustCompile(`^_?\.str(\.\d+)?$`)
+
 var numbered = regexp.MustCompile(`^(.+)\.\d+$`)
 
 // nameStatics gives the statics inside C functions names that don't depend
@@ -303,11 +307,16 @@ func IsCoroutine(name string) bool {
 	return strings.HasPrefix(strings.TrimLeft(of, "_"), "Z")
 }
 
+// Sanitizers and coverage tell their libraries about a file's variables with these.
+func instruments(name string) bool { return instrumentation.MatchString(name) }
+
+var instrumentation = regexp.MustCompile(`^_sub_[ID]_\d+_\d+$|^_*[a-z]+san\.module_[cd]tor$`)
+
 // IsStartup reports whether a function only runs at startup, to construct
 // globals, or at exit, to destroy an array. The compiler numbers them.
 func IsStartup(name string) bool {
 	n := strings.TrimLeft(name, "_")
-	return strings.HasPrefix(n, "GLOBAL__") || strings.HasPrefix(n, "cxx_global_var_init") ||
+	return instruments(name) || strings.HasPrefix(n, "GLOBAL__") || strings.HasPrefix(n, "cxx_global_var_init") ||
 		strings.HasPrefix(n, "cxx_global_array_dtor") || strings.Contains(n, "__static_initialization_and_destruction_") ||
 		arrayDtor.MatchString(name)
 }

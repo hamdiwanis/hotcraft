@@ -198,7 +198,11 @@ func (l *linker) users(saved map[string]bool) (out []user) {
 				if slices.Contains(l.patch.recast, what) {
 					l.reason("the parameters or the result of %s changed, and %s points to it", what, a.Name())
 				} else {
-					l.reason("%s holds the address of %s, which moves", a.Name(), what)
+					by := a.Name()
+					if by == "" && strings.Contains(strings.ToLower(a.Section), "asan") {
+						by = "AddressSanitizer"
+					}
+					l.reason("%s holds the address of %s, which moves", by, what)
 				}
 			}
 		}

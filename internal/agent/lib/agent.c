@@ -1653,6 +1653,9 @@ static void *own_thread(void *arg) {
 	sigdelset(&some, stop_sig);
 #endif
 	pthread_sigmask(SIG_SETMASK, &some, 0);
+	// To the thread sanitizer, a global that is set up here never reaches the other threads.
+	void *f = dlsym(RTLD_DEFAULT, "__tsan_ignore_thread_begin");
+	if (f) ((void (*)(void))f)();
 	pthread_mutex_lock(&safe.lock);
 	run_hooks(0);
 	return 0;
@@ -1850,6 +1853,12 @@ static int list_images(int fd) {
 	return rc;
 }
 
+// To ThreadSanitizer, memcpy would be a write by the program.
+static void put(void *to, const void *from, size_t n) {
+	volatile unsigned char *t = to;
+	for (const unsigned char *f = from; n--;) *t++ = *f++;
+}
+
 static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 	uint64_t a = 0, b = 0;
 	if (n >= 8) memcpy(&a, p, 8);
@@ -1866,11 +1875,11 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 		if (b == 2) {
 			pthread_mutex_lock(&closing_lock);
 			int same = __atomic_load_n(&closing, __ATOMIC_SEQ_CST) == listed;
-			if (same) memcpy((void *)a, p + 16, n - 16);
+			if (same) put((void *)a, p + 16, n - 16);
 			pthread_mutex_unlock(&closing_lock);
 			return reply(fd, same ? 0 : FAIL("a library was closed"), 0, 0);
 		}
-		memcpy((void *)a, p + 16, n - 16);
+		put((void *)a, p + 16, n - 16);
 		return reply(fd, b ? make_exec(a, (n - 16 + page_size - 1) & ~(page_size - 1)) : 0, 0, 0);
 	case OP_EHREG: // address, length of a list of CIEs and FDEs ending in a zero word, a pc
 #ifdef __APPLE__

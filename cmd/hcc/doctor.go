@@ -196,8 +196,6 @@ func (d *doctor) program() string {
 		d.wrong(d.again("Link it without -s, don't run strip on it, and build it again"), "%s has no symbols, so hcc can't find its functions", name)
 	case locked(exe):
 		d.wrong("Sign the debug build without it, for example with codesign -f -s - "+name+". In Xcode, turn Hardened Runtime off for Debug", "%s is signed with the hardened runtime, and macOS then keeps hcc's library out", name)
-	case slices.ContainsFunc(f.Libraries, isASan) && runtime.GOOS == "linux" && !strings.Contains(os.Getenv("ASAN_OPTIONS"), "verify_asan_link_order=0"):
-		d.wrong("Start hcc with ASAN_OPTIONS=verify_asan_link_order=0", "%s is built with AddressSanitizer, which ends the program at once if another library is loaded before its own", name)
 	default:
 		if f.Bare {
 			d.doubt(d.again("Compile and link it with -g"), "%s has no debug information. hcc then can't tell files with the same name apart, and debuggers show little", name)
@@ -207,11 +205,6 @@ func (d *doctor) program() string {
 		return exe
 	}
 	return ""
-}
-
-func isASan(library string) bool {
-	b := filepath.Base(library)
-	return strings.HasPrefix(b, "libasan.") || strings.HasPrefix(b, "libclang_rt.asan")
 }
 
 func locked(exe string) bool {

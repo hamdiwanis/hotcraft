@@ -90,10 +90,10 @@ func (r *Recorder) Begin() ([]string, error) {
 		return r.links(env)
 	}
 	// It insists on being first, but this library replaces nothing.
-	return append(env, join("LD_PRELOAD", r.lib), join("ASAN_OPTIONS", "verify_asan_link_order=0")), nil
+	return append(env, Join("LD_PRELOAD", r.lib), Join("ASAN_OPTIONS", "verify_asan_link_order=0")), nil
 }
 
-func join(name, entry string) string {
+func Join(name, entry string) string {
 	if old := os.Getenv(name); old != "" {
 		entry += ":" + old
 	}

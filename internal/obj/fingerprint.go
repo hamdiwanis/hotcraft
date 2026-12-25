@@ -34,6 +34,7 @@ func (f *File) Fingerprint(a *Atom) string {
 		h.Write(bytes.TrimRight(a.Data, "\x00"))
 	default:
 		fmt.Fprintf(h, "%d %d ", a.Kind, a.Size)
+		h.Write(a.Lead)
 		h.Write(a.Data)
 	}
 	for _, r := range a.Relocs {

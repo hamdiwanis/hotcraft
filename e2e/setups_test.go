@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -191,6 +192,227 @@ func (a *app) files(folder string) string {
 		return nil
 	})
 	return out.String()
+}
+
+const checked = `#include <climits>
+#include <cstdio>
+#include <cstring>
+#include <pthread.h>
+#include <unistd.h>
+// LINES
+struct Log { Log() : lines(new int(0)) {} ~Log() { delete lines; } int *lines; };
+Log journal;
+int most = INT_MAX;
+static const char *label() { return "v1"; }
+static const int kinds[] = {0, 1};
+int kind(int n) { return kinds[n > 0]; }
+int work(int n) {
+  int *p = new int[4]();
+  int r = p[n % 4] + (most < 0);
+  delete[] p;
+  return r + n;
+}
+void tick() {}
+static void *other(void *) { for (;;) { usleep(1000); tick(); } }
+int main() {
+  pthread_t t;
+  pthread_create(&t, 0, other, 0);
+  for (int n = 1;; n++) {
+    ++*journal.lines;
+    std::printf("n=%d label=%s work=%d kind=%d\n", n, label(), work(n) - n, kind(n));
+    std::fflush(stdout);
+    usleep(20000);
+  }
+}
+`
+
+func TestSanitizers(t *testing.T) {
+	t.Parallel()
+	type bug struct{ old, new, report string }
+	for name, bugs := range map[string][]bug{
+		"address": {
+			{"p[n % 4]", "p[4]", "AddressSanitizer: heap-buffer-overflow"},
+			{"int r = ", "std::strcpy((char *)p, label()); int r = ", "AddressSanitizer: heap-buffer-overflow"},
+			{"return r + n;", "return p[0] + n;", "AddressSanitizer: heap-use-after-free"},
+		},
+		"undefined": {{"return r + n;", "return r + n + most;", "runtime error: signed integer overflow"}},
+		"thread":    {{"tick() {}", "tick() { most++; }", "ThreadSanitizer: data race"}},
+	} {
+		for i, b := range bugs {
+			t.Run(name+itoa(i), func(t *testing.T) {
+				t.Parallel()
+				a := scratch(t, map[string]string{"main.cpp": checked, "try.cpp": "int main() {}\n"})
+				with := "CXX -g -O0 -pthread -fsanitize=" + name
+				a.library(strings.Fields(strings.Replace(with, "CXX", env("CXX", "c++"), 1)))
+				a.made("", with+" -o main.o -c main.cpp", with+" -o app main.o")
+				a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+				a.want(a.next(), "label", "v1", "work", "0")
+				a.patched(a.edit("main.cpp", `"v1"`, `"a_much_longer_label"`), "label()")
+				a.want(a.next(), "label", "a_much_longer_label")
+				a.edit("main.cpp", "// LINES", "// LINES\n// another")
+				a.next()
+				for _, l := range a.snapshot(&a.log) {
+					if strings.Contains(l, "Sanitizer") || strings.Contains(l, "not patched") {
+						t.Errorf("before the mistake: %s", l)
+					}
+				}
+				if said := a.edit("main.cpp", "{0, 1}", "{0, 2}"); name == "address" {
+					a.refused(said, "AddressSanitizer holds the address of kinds")
+					a.edit("main.cpp", "{0, 2}", "{0, 1}")
+				} else {
+					a.patched(said, "kind(int)")
+					a.want(a.next(), "kind", "2")
+				}
+				a.tryEdit("main.cpp", b.old, b.new)
+				a.waitLog(b.report)
+			})
+		}
+	}
+}
+
+func TestSanitizersAlong(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"address", "undefined", "thread"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := scratch(t, map[string]string{"try.cpp": "int main() {}\n", "part.cpp": `static int calls;
+int part() { return ++calls * 0 + 1; }
+`, "main.cpp": `#include <cstdio>
+#include <string>
+#include <unistd.h>
+int part();
+int size(int n) { return n; }
+int main() {
+  for (int n = 1;; n++) {
+    std::printf("n=%d part=%d size=%d\n", n, part(), size(1));
+    std::fflush(stdout);
+    usleep(20000);
+  }
+}
+`})
+			with := "CXX -g -O0 -fPIC -fsanitize=" + name
+			a.library(strings.Fields(strings.Replace(with, "CXX", env("CXX", "c++"), 1)))
+			a.made("", with+" -o main.o -c main.cpp", with+" -o part.o -c part.cpp", with+" -shared -o libpart.so part.o", with+" -o app main.o DIR/libpart.so")
+			a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+			first := a.next()
+			a.want(first, "part", "1", "size", "1")
+			a.patched(a.edit("part.cpp", "* 0 + 1", "* 0 + 2"), "part()")
+			a.want(a.next(), "part", "2")
+			a.patched(a.edit("part.cpp", "static int calls;", "static int calls, more;", "* 0 + 2", "* 0 + 3 + more"), "part()", "*")
+			a.want(a.next(), "part", "3")
+			new := []string{"int size(int n) { return n; }", "static std::string four(\"four\");\nint size(int n) { return n * (int)four.size(); }"}
+			if said := a.edit("main.cpp", new...); name != "undefined" && clang(t) {
+				a.refused(said, "code that runs at startup changed")
+				a.edit("main.cpp", new[1], new[0])
+			} else {
+				a.patched(said, "size(int)", "*")
+				a.want(a.next(), "size", "4", "pid", first["pid"])
+			}
+			loop := []string{"usleep(20000);", `usleep(20000); std::printf("moved=%d ", n > 0);`}
+			if name == "undefined" {
+				a.moves("main.cpp", loop...)
+				a.want(a.next(), "moved", "1", "part", "3", "pid", first["pid"])
+			} else if said := a.edit("main.cpp", loop...); !strings.Contains(said, "main keeps its old code") {
+				t.Errorf("hcc said %q", said)
+			}
+			for _, l := range a.snapshot(&a.log) {
+				if strings.Contains(l, "Sanitizer") {
+					t.Errorf("before the mistake: %s", l)
+				}
+			}
+			a.tryEdit("part.cpp", "* 0 + 3 + more", "* 0 + *(volatile int *)8")
+			if name == "undefined" && !clang(t) { // it leaves crashes alone
+				a.waitLog("It waits")
+				a.patched(a.edit("part.cpp", "* 0 + *(volatile int *)8", "* 0 + 4"), "part()")
+				a.want(a.next(), "part", "4", "pid", first["pid"])
+				return
+			}
+			a.waitLog("SEGV on unknown address 0x000000000008")
+		})
+	}
+}
+
+func (a *app) library(compiler []string) {
+	a.t.Helper()
+	cmd := exec.Command(compiler[0], append(compiler[1:], "-o", "try", "try.cpp")...)
+	cmd.Dir = a.dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		if os.Getenv("CI") != "" {
+			a.t.Fatalf("%s", out)
+		}
+		a.t.Skipf("%s", out)
+	}
+}
+
+func TestEndsBeforeConnecting(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("nothing of the program runs before the agent there")
+	}
+	t.Parallel()
+	for code, mark := range map[string]string{"0": "·", "3": "✗"} {
+		a := scratch(t, map[string]string{"main.cpp": "#include <unistd.h>\nstatic void end() { _exit(" + code + "); }\n" +
+			"__attribute__((section(\".preinit_array\"), used)) static void (*first)() = end;\nint main() {}\n"})
+		a.made("", "CXX -g -o main.o -c main.cpp", "CXX -g -o app main.o")
+		out, _ := a.hccArgs("run", "-p", a.dir, "--", a.dir+"/app")
+		if want := "hcc " + mark + " the program ended before hcc could connect to it: exit status " + code; !strings.Contains(out, want) {
+			t.Errorf("hcc said %q, want %q", out, want)
+		}
+	}
+}
+
+func TestBeforeFunctions(t *testing.T) {
+	t.Parallel()
+	all := []string{"-O0 -fpatchable-function-entry=16,8", "-O2 -fpatchable-function-entry=16,8"}
+	if clang(t) { // checks what it finds before a function that is called through a pointer
+		all = append(all, "-O0 -fsanitize=function", "-O2 -fsanitize=function")
+	}
+	for _, options := range all {
+		t.Run(options, func(t *testing.T) {
+			t.Parallel()
+			a := scratch(t, map[string]string{"main.cpp": `#include <cstdio>
+#include <unistd.h>
+#define KEPT __attribute__((noinline))
+KEPT int next(int n) { return n + 1; }
+KEPT static int twice(int n) { return n * 2; }
+int (*volatile call)(int) = twice;
+KEPT int called(int n) { return call(n); }
+KEPT void show(int n) {
+  std::printf("n=%d called=%d next=%d\n", n, called(1), next(1));
+  std::fflush(stdout);
+}
+int main() {
+  for (int n = 1;; n++) {
+    show(n);
+    usleep(20000);
+  }
+}
+`})
+			with := "CXX -g " + options
+			a.made("", with+" -o main.o -c main.cpp", with+" -o app main.o")
+			a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+			first := a.next()
+			a.want(first, "called", "2", "next", "2")
+			a.patched(a.edit("main.cpp", "n * 2", "next(n) * 20"), "twice(int)")
+			a.want(a.next(), "called", "40", "next", "2")
+			a.patched(a.edit("main.cpp", "n + 1", "n + 2"), "next(int)")
+			a.want(a.next(), "called", "60", "next", "3")
+			a.patched(a.edit("main.cpp", "KEPT int called(int n) { return", "KEPT static int thrice(int n) { return n * 3; }\nKEPT int called(int n) { call = thrice; return"), "called(int)", "*")
+			a.next()
+			a.want(a.next(), "called", "3", "next", "3")
+			if options == "-O0 -fsanitize=function" {
+				a.moves("main.cpp", "usleep(20000);", `usleep(20000); std::printf("moved=%d ", n > 0);`)
+				a.want(a.next(), "moved", "1", "called", "3")
+			}
+			if now := a.next(); now["pid"] != first["pid"] {
+				t.Errorf("another process: %v", now)
+			}
+			for _, l := range a.snapshot(&a.log) {
+				if strings.Contains(l, "runtime error") {
+					t.Error(l)
+				}
+			}
+		})
+	}
 }
 
 func TestUnity(t *testing.T) {

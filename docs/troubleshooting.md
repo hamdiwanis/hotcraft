@@ -10,9 +10,9 @@ Put `doctor` in place of `run` and leave the rest:
 hcc doctor -p build -build "cmake --build build" -- build/app
 ```
 
-It checks the compiler, the compile commands, debug information, optimisation and
-sanitizers, and patches a small test program. Each problem comes with what to do
-about it. Without a program, it only checks the computer.
+It checks the compiler, the compile commands, debug information and optimisation,
+and patches a small test program. Each problem comes with what to do about it.
+Without a program, it only checks the computer.
 
 ## A save has no effect
 

@@ -467,7 +467,15 @@ func (r *runner) start(came func()) error {
 	r.quitAt, r.waiting, r.ordered, r.after = time.Time{}, false, false, after{}
 	err := r.during(nil, func(ctx context.Context) error { return r.s.Start(ctx, r.args) })
 	if errors.Is(err, session.ErrEnded) {
-		return r.over(<-r.s.Done)
+		err := <-r.s.Done
+		if p := r.s.Cmd.ProcessState; p != nil && p.Exited() {
+			mark := "✗"
+			if p.Success() {
+				mark = "·"
+			}
+			say(mark, "the program ended before hcc could connect to it: %v", p)
+		}
+		return r.over(err)
 	} else if err != nil {
 		return err
 	}

@@ -27,6 +27,8 @@ const (
 	nSect    = 0x0e
 	nWeakDef = 0x80
 	nWeakRef = 0x40
+
+	typeHash = 0xc105cafe // clang's -fsanitize=function puts this and a hash before functions
 )
 
 type machoSection struct {
@@ -46,7 +48,7 @@ func (s *machoSection) at(addr uint64) (*Atom, uint64) {
 
 // private reports whether a symbol is one the compiler numbers per file.
 func private(name string) bool {
-	return strings.HasPrefix(name, "l") || strings.HasPrefix(name, "L") || strings.HasPrefix(name, "GCC_except_table")
+	return strings.HasPrefix(name, "l") || strings.HasPrefix(name, "L") || strings.HasPrefix(name, "GCC_except_table") || literal.MatchString(name)
 }
 
 // readMachO splits each section into atoms at its symbols, as the linker
@@ -112,10 +114,16 @@ func (f *File) readMachO(b []byte) error {
 			}
 		}
 		sort.Slice(s.addrs, func(i, j int) bool { return s.addrs[i] < s.addrs[j] })
+		lead := func(a uint64) uint64 {
+			if off := a - s.Addr; kind == Text && off >= 8 && le.Uint32(data[off-8:]) == typeHash {
+				return 8
+			}
+			return 0
+		}
 		for j, a := range s.addrs {
 			end := s.Addr + s.Size
 			if j+1 < len(s.addrs) {
-				end = s.addrs[j+1]
+				end = s.addrs[j+1] - lead(s.addrs[j+1])
 			}
 			at := &Atom{Section: s.Name, Kind: kind, Size: end - a, Addr: a}
 			// The section's alignment, or less if the address shows less.
@@ -124,6 +132,7 @@ func (f *File) readMachO(b []byte) error {
 				at.Align /= 2
 			}
 			if data != nil {
+				at.Lead = bytes.Clone(data[a-s.Addr-lead(a) : a-s.Addr])
 				at.Data = bytes.Clone(data[a-s.Addr : end-s.Addr])
 			}
 			at.at = func(off uint64) (*Atom, uint64) { return s.at(a + off) }
