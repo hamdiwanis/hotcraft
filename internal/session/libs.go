@@ -848,7 +848,7 @@ func (s *Session) plan(units []*unit, res *Result) (*search, error) {
 	reasons := slices.Concat(res.reasons, matched)
 	for _, p := range all {
 		if p.in.prog.Unsure[p.unit.Source] == nil {
-			reasons = append(reasons, changedTypes(append(layout.Changed(p.types, p.next.types), q.back(p)...), q.carried.types)...)
+			reasons = append(reasons, changedTypes(append(layout.Changed(p.types, p.next.types), q.back(p)...), p.types, p.next.types, q.carried.types)...)
 		}
 	}
 	if len(reasons)+len(first) == 0 {
@@ -1165,8 +1165,14 @@ func (s *Session) writeOne(p *link.Patch) error {
 	return nil
 }
 
-func changedTypes(names []string, carried map[string]bool) []string {
+func changedTypes(names []string, old, new layout.Types, carried map[string]bool) []string {
 	var out []string
+	moved := func(n string) string {
+		if why := layout.Renumbered(old[n], new[n], true); why != "" {
+			return ": " + why
+		}
+		return ""
+	}
 	for _, n := range names {
 		if carried[n] || strings.HasPrefix(n, "function ") {
 			continue
@@ -1177,9 +1183,9 @@ func changedTypes(names []string, carried map[string]bool) []string {
 		} else if v, ok := strings.CutPrefix(n, "kind of "); ok {
 			r = v + " got or lost a destructor or copy constructor, which changes how functions pass its objects"
 		} else if v, ok := strings.CutPrefix(n, "enum of "); ok {
-			r = "the values of the enum of " + v + " changed: " + layout.Renumbered(old[n], new[n], true)
+			r = "the values of the enum of " + v + " changed" + moved(n)
 		} else if v, ok := strings.CutPrefix(n, "enum "); ok {
-			r = "the program has variables of enum " + v + ", and its values changed: " + layout.Renumbered(old[n], new[n], true)
+			r = "the program has variables of enum " + v + ", and its values changed" + moved(n)
 		} else if v, ok := strings.CutPrefix(n, "lambda "); ok {
 			if runtime.GOOS == "darwin" && strings.HasPrefix(v, "_Z") {
 				v = "_" + v // c++filt expects the symbol, not the C++ name

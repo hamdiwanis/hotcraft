@@ -480,6 +480,9 @@ func (l *linker) writable(source string, old, new *obj.File) {
 			continue
 		}
 		data := func(k obj.Kind) bool { return k == obj.Data || k == obj.BSS }
+		if k := l.find(source, s.Atom); k != nil && k.FP != "" && data(k.Kind) == data(s.Atom.Kind) && !l.Optimised[source] {
+			continue // the program had a variable all along
+		}
 		switch {
 		case was.Atom.Kind == obj.ROData && data(s.Atom.Kind):
 			l.reason("the variable %s is a constant in the program, and the new code changes it", n)

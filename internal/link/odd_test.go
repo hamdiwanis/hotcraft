@@ -3,6 +3,7 @@ package link
 import (
 	"cmp"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -210,6 +211,50 @@ func TestMerged(t *testing.T) {
 			_, err := p.Link([]Change{{Source: "a.c", New: f("2")}})
 			if got := err != nil && strings.Contains(err.Error(), "have the same code in the program"); got != refused || err != nil && !refused {
 				t.Errorf("%s, with %q: %v", goos, also, err)
+			}
+		}
+	}
+}
+
+func TestKind(t *testing.T) {
+	const (
+		variable = "static int x = 6; int f(void) { return ++x; }"
+		constant = "static const int x = 6; const int *g(const int *p) { return p; } int f(void) { return *g(&x); }"
+		thread   = "static __thread int x = 6; int f(void) { return ++x; }"
+		function = "static int x(void) { return 6; } int f(void) { return x(); }"
+		none     = "int f(void) { return 6; }"
+	)
+	for goos, ccs := range compilers() {
+		for _, cc := range ccs {
+			cc = append(slices.Clone(cc), "-ftls-model=initial-exec")
+			c := func(src string) *obj.File { return object(t, cc, src) }
+			for _, s := range []struct{ was, is, want string }{
+				{constant, variable, "was a constant in the program, and is a variable now"},
+				{variable, constant, ""},
+				{variable, thread, "was a variable in the program, and is thread-local now"},
+				{thread, variable, "was thread-local in the program, and is a variable now"},
+				{variable, function, ""},
+				{function, variable, ""},
+			} {
+				for _, steps := range [][]string{{s.is}, {none, s.is}} {
+					p := started(goos, map[string]*obj.File{"a.c": c(s.was)})
+					var err error
+					for _, src := range steps {
+						var patch *Patch
+						if patch, err = p.Link([]Change{{Source: "a.c", New: c(src)}}); err == nil {
+							patch.Commit()
+						}
+					}
+					if got := fmt.Sprint(err); s.want == "" && err != nil || !strings.Contains(got, s.want) {
+						t.Errorf("%s: %s: %s, want %q", cc[0], steps, got, s.want)
+					}
+					if s.want != "" || err != nil {
+						continue
+					}
+					if _, err := p.Link([]Change{{Source: "a.c", New: c(s.was)}}); err != nil {
+						t.Errorf("%s: back: %v", cc[0], err)
+					}
+				}
 			}
 		}
 	}

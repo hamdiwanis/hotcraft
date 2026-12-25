@@ -433,6 +433,7 @@ func (l *linker) compare(source string, f *obj.File, a *obj.Atom) {
 	if a.Name() == "" || a.Kind == obj.Text && (obj.IsStartup(a.Name()) || obj.IsPart(a.Name())) || l.copied(source, a) {
 		return
 	}
+	l.checkKind(source, a)
 	fp := f.Fingerprint(a)
 	k := l.was(source, a)
 	if k == nil {
@@ -714,6 +715,10 @@ func (l *linker) publish(pl *place) {
 	if a.Kind == obj.Text && !slices.Contains(l.patch.recast, a.Name()) {
 		l.patch.Added = append(l.patch.Added, a.Name())
 	}
+	kind := a.Kind
+	if kind == obj.ROData {
+		kind = obj.Data // the memory of patches can be written
+	}
 	since := 0
 	if l.moved[l.was(pl.source, a)] != "" {
 		since = l.renewals + 1
@@ -731,11 +736,11 @@ func (l *linker) publish(pl *place) {
 				}
 				l.anew[n.Name] = true
 			}
-			l.table(pl.source, n.Global)[n.Name] = &Known{Addr: addr, Size: a.Size, FP: fp, Kind: a.Kind, TLS: a.Kind == obj.TLS, Added: !n.Hidden, since: since}
+			l.table(pl.source, n.Global)[n.Name] = &Known{Addr: addr, Size: a.Size, FP: fp, Kind: kind, TLS: a.Kind == obj.TLS, Added: !n.Hidden, since: since}
 		}
 		for _, n := range pl.file.Parts(a) {
 			if n.Off > 0 {
-				l.table(pl.source, n.Global)[n.Name] = &Known{Addr: pl.addr + n.Off, FP: fp, Kind: a.Kind, since: since}
+				l.table(pl.source, n.Global)[n.Name] = &Known{Addr: pl.addr + n.Off, FP: fp, Kind: kind, since: since}
 			}
 		}
 	})

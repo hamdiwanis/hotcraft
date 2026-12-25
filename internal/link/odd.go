@@ -256,6 +256,24 @@ func constructor(f *obj.File, fn *obj.Atom) bool {
 	})
 }
 
+var kinds = map[obj.Kind]string{obj.ROData: "a constant", obj.Data: "a variable", obj.BSS: "a variable", obj.TLS: "thread-local"}
+
+// checkKind refuses a variable whose memory is of another kind now, so that its
+// value would be lost. A variable can become a constant.
+func (l *linker) checkKind(source string, a *obj.Atom) {
+	for _, n := range a.Names {
+		k := l.table(source, n.Global)[n.Name]
+		if k == nil || k.FP == "" {
+			continue
+		}
+		was, is := kinds[k.Kind], kinds[a.Kind]
+		if was != is && was != "" && is != "" && (was != "a variable" || is != "a constant") {
+			l.reason("%s was %s in the program, and is %s now", a.Name(), was, is)
+			return
+		}
+	}
+}
+
 // checkPlace refuses a variable that doesn't fit where it is. The debug
 // information doesn't have those that compilers make.
 func (l *linker) checkPlace(k *Known, source string, a *obj.Atom) {
