@@ -154,13 +154,16 @@ func targetsX86(b []byte, addr uint64, hit func(uint64)) {
 		switch {
 		case op == 0xe8 || op == 0xe9 || i > 1 && b[i-2] == 0x0f && op&0xf0 == 0x80: // call, jmp, jcc
 			hit(to)
-		case op&0xc7 == 0x05: // [rip+d], and up to 4 more bytes in the instruction
+		case op&0xc7 != 0x05: // not [rip+d]
+		case i > 1 && b[i-2] == 0x8d: // lea
+			hit(to)
+		case oneMore(b[:i-1]):
 			hit(to + 1)
-			if !oneMore(b[:i-1]) {
-				hit(to)
-				hit(to + 2)
-				hit(to + 4)
-			}
+		default: // up to 4 more bytes in the instruction
+			hit(to)
+			hit(to + 1)
+			hit(to + 2)
+			hit(to + 4)
 		}
 	}
 }

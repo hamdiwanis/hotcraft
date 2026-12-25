@@ -67,26 +67,29 @@ func TestTargets(t *testing.T) {
 }
 
 // Next to a variable that moves there may be one that code uses.
-func TestOneMore(t *testing.T) {
+func TestMoreBytes(t *testing.T) {
+	const pie = 1 << 32
+	one, any := []uint64{1}, []uint64{0, 1, 2, 4}
 	for _, c := range []struct {
 		name string
 		code []byte
-		all  bool
+		more []uint64
 	}{
-		{"cmpb $0, d(%rip)", []byte{0xf3, 0x0f, 0x1e, 0xfa, 0x80, 0x3d}, false},
-		{"add $1, d(%rip)", []byte{0x90, 0x90, 0x90, 0x48, 0x83, 0x05}, false},
-		{"cmp d(%rip), %eax", []byte{0x90, 0x90, 0x90, 0x90, 0x3b, 0x05}, true},
-		{"cmpl $1, d(%rip)", []byte{0x90, 0x90, 0x90, 0x90, 0x81, 0x3d}, true},
-		{"lock xadd %eax, d(%rip)", []byte{0x90, 0x90, 0xf0, 0x0f, 0xc1, 0x05}, true},
-		{"vpackssdw d(%rip), %xmm0, %xmm0", []byte{0x90, 0x90, 0xc5, 0xf9, 0x6b, 0x05}, true},
-		{"vpackssdw d(%rip), %xmm8, %xmm0", []byte{0x90, 0xc4, 0xe1, 0x39, 0x6b, 0x05}, true},
-		{"vpackssdw d(%rip), %zmm0, %zmm0", []byte{0x62, 0xf1, 0x7d, 0x48, 0x6b, 0x05}, true},
+		{"lea d(%rip), %rdi", []byte{0x90, 0x90, 0x90, 0x48, 0x8d, 0x3d}, []uint64{0}},
+		{"cmpb $0, d(%rip)", []byte{0xf3, 0x0f, 0x1e, 0xfa, 0x80, 0x3d}, one},
+		{"add $1, d(%rip)", []byte{0x90, 0x90, 0x90, 0x48, 0x83, 0x05}, one},
+		{"cmp d(%rip), %eax", []byte{0x90, 0x90, 0x90, 0x90, 0x3b, 0x05}, any},
+		{"cmpl $1, d(%rip)", []byte{0x90, 0x90, 0x90, 0x90, 0x81, 0x3d}, any},
+		{"lock xadd %eax, d(%rip)", []byte{0x90, 0x90, 0xf0, 0x0f, 0xc1, 0x05}, any},
+		{"vpackssdw d(%rip), %xmm0, %xmm0", []byte{0x90, 0x90, 0xc5, 0xf9, 0x6b, 0x05}, any},
+		{"vpackssdw d(%rip), %xmm8, %xmm0", []byte{0x90, 0xc4, 0xe1, 0x39, 0x6b, 0x05}, any},
+		{"vpackssdw d(%rip), %zmm0, %zmm0", []byte{0x62, 0xf1, 0x7d, 0x48, 0x6b, 0x05}, any},
 	} {
 		var got []uint64
-		targetsX86(append(c.code, 0, 1, 0, 0, 0, 0, 0, 0), 0, func(a uint64) { got = append(got, a) })
-		end := uint64(len(c.code)) + 4 + 0x100
-		if !slices.Contains(got, end+1) || slices.Contains(got, end) != c.all || slices.Contains(got, end+4) != c.all {
-			t.Errorf("%s: %#x after %#x", c.name, got, end)
+		end := pie + uint64(len(c.code)) + 4 + 0x100
+		targetsX86(append(c.code, 0, 1, 0, 0), pie, func(a uint64) { got = append(got, a-end) })
+		if !slices.Equal(got, c.more) {
+			t.Errorf("%s: %d after the end, want %d", c.name, got, c.more)
 		}
 	}
 }
