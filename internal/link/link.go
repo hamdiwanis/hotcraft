@@ -605,6 +605,9 @@ type lostError string
 func (e lostError) Error() string { return "no variable " + string(e) + " in the program" }
 
 func (l *linker) extern(s *obj.Sym) (uint64, error) {
+	if err := l.wrapped(s.Name); err != nil {
+		return 0, err
+	}
 	if k := l.Globals[s.Name]; k != nil && l.moved[k] == "" {
 		if k.Picks {
 			return 0, fmt.Errorf("%s is one of several functions, picked at startup (ifunc or target_clones)", s.Name)

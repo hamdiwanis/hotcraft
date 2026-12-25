@@ -167,6 +167,14 @@ func (l *linker) checkPlace(k *Known, source string, a *obj.Atom) {
 // Each version of the function needs its own.
 func labels(t, fn *obj.Atom) bool { return fn.Kind == obj.Text && t.Labels(fn) }
 
+// wrapped is the error for a function that calls may go around.
+func (l *linker) wrapped(name string) error {
+	if k := l.Globals["__wrap_"+name]; k != nil {
+		return fmt.Errorf("the program has __wrap_%s, so the linker may have calls of %s go there (--wrap)", name, name)
+	}
+	return nil
+}
+
 // labelsMoved reports whether a variable is the table of labels of a function
 // that changed, which gets a new table.
 func (l *linker) labelsMoved(source string, t *obj.Atom, f *obj.File) bool {

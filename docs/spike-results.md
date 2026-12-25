@@ -514,7 +514,7 @@ middle of the 5-byte jump to the new code. Such a function isn't patched any mor
     then (`ifunc`, `target_clones`), and functions that call those;
   - one of several functions in a section with a name, and a new, larger or
     moved variable in such a section;
-  - an alias that names another function;
+  - an alias that names another function, and calls that `--wrap` redirects;
   - a new function that a library has too, or that was only declared `weak`,
     if older code calls it;
   - one more or one fewer of several static variables with the same name in
