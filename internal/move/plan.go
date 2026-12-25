@@ -98,7 +98,7 @@ func NewEdit(run, old, new *Func) (*Edit, error) {
 		}
 	}
 	if new.vars == nil && slices.Equal(old.Code, new.Code) {
-		new.vars = old.vars // its file wasn't saved, only a constant in another one
+		new.vars, new.inlined = old.vars, old.inlined // its file wasn't saved, only a constant in another one
 	}
 	if old.special() || new.special() {
 		return nil, errors.New("it does something that hotcraft can't follow, such as setjmp or a computed goto")

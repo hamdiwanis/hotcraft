@@ -22,10 +22,11 @@ import (
 
 // body is one copy of a function.
 type body struct {
-	span          // without the jump at its start, if there is one
-	at     uint64 // its start
-	code   string // the fingerprint of the version it is from
-	source string // the file
+	span                  // without the jump at its start, if there is one
+	at     uint64         // its start
+	code   string         // the fingerprint of the version it is from
+	source string         // the file
+	since  map[uint64]int // what link.Program.Renewed says
 	run    func() (*move.Func, error)
 	like   func() (*move.Func, error) // the same version, compiled as a save is
 	loose  func() (loose, error)      // and for move.Arrange
@@ -62,7 +63,7 @@ func (s *Session) newBody(f *obj.File, source, name, code string, renewed map[ui
 		}
 		return nil, errors.New("its code is unknown")
 	})
-	v := &body{span: span{at, at + size}, at: at, code: code, source: source, run: get, like: get}
+	v := &body{span: span{at, at + size}, at: at, code: code, source: source, since: renewed, run: get, like: get}
 	v.loose = sync.OnceValues(func() (loose, error) { return s.compileLoose(v, name) })
 	return v
 }
@@ -494,7 +495,7 @@ func (s *Session) compileLoose(v *body, name string) (l loose, err error) {
 	}
 	stale, failed := errors.New("its source changed again"), errors.New("its file didn't compile in the way that this needs")
 	last := find(u.last.file, name)
-	if !u.current() || last == nil || s.prog.Version(v.source, u.last.file, last) != v.code {
+	if !u.current() || last == nil || link.Version(u.last.file.Fingerprint(last), v.since) != v.code {
 		return l, stale
 	}
 	dir, err := os.MkdirTemp(s.tmp, "l")
@@ -525,8 +526,6 @@ func (s *Session) compileLoose(v *body, name string) (l loose, err error) {
 	if l.atom = find(l.file, name); l.atom == nil {
 		return l, errors.New("its code is unknown")
 	}
-	if l.fn, err = move.FromObject(l.file, l.atom); err == nil {
-		l.fn.Renew(s.prog.Renewed(v.source, l.atom))
-	}
+	l.fn, err = move.FromObject(l.file, l.atom)
 	return l, err
 }

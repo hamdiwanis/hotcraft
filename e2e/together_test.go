@@ -7,7 +7,7 @@ import (
 )
 
 var levels = map[string]string{
-	"level.h": "struct level { int size; int (*open)(int); };\nextern const struct level levels[2];\nextern const int limits[2];\n",
+	"level.h": "struct level { int size; int (*open)(int); };\nextern const struct level levels[2];\nextern const int limits[];\n",
 	"level.c": `#include "level.h"
 static int one(int n) { return n + 1; }
 static int two(int n) { return n + 2; }
@@ -67,6 +67,43 @@ func TestLoopConst(t *testing.T) {
 	a.poll("the new loop", func() bool { return a.next()["Enter"] == "1" })
 	a.want(a.next(), "limit", "3", "pid", before["pid"])
 	a.ticks()
+}
+
+// The loop's variables have to stay where they are, and the constant changes
+// before and after that.
+func TestLoopConstGrows(t *testing.T) {
+	t.Parallel()
+	a := startLevels(t, false, "held[1]", "limits[1]", "\tconst int *held = limits;\n", "", "\tint tick = 0;\n", "", "\t\ttick++;\n", "",
+		"for (;;)", "for (int tick = 1; tick < 1000000; tick++)")
+	before := a.next()
+	a.moves("level.c", "limits[2] = {1, 2}", "limits[2] = {1, 3}")
+	a.poll("the new constant", func() bool { return a.next()["limit"] == "3" })
+	last := a.next().num("tick")
+	a.moves("main.c", "usleep(3000);", "int more[40] = {tick};\n\t\tusleep(3000 + more[1]);", "enter=%d", "Enter=%d")
+	a.poll("the new loop", func() bool { return a.next()["Enter"] == "1" })
+	if now := a.next().num("tick"); now < last || now > last+10000 {
+		t.Errorf("tick is %d after %d", now, last)
+	}
+	a.want(a.next(), "limit", "3", "pid", before["pid"])
+	a.moves("level.c", "limits[2] = {1, 3}", "limits[2] = {1, 4}")
+	a.poll("the next constant", func() bool { return a.next()["limit"] == "4" })
+	a.want(a.next(), "Enter", "1", "pid", before["pid"])
+	a.ticks()
+}
+
+// After a restart gave main the constant's new place, nothing knows its
+// variables, as its file was never saved: the next edit needs a restart too.
+func TestLoopConstAlong(t *testing.T) {
+	t.Parallel()
+	a := startLevels(t, true, "held[1]", "limits[1]", "\tconst int *held = limits;\n", "", "\tint tick = 0;\n", "", "\t\ttick++;\n", "",
+		"for (;;)", "for (int tick = 1; tick < 1000000; tick++)")
+	after := a.takenAlong(a.next(), "level.c", "limits[2] = {1, 2}", "limits[9] = {1, 3}")
+	a.want(after, "limit", "3")
+	after = a.takenAlong(after, "main.c", "usleep(3000);", "int more[40] = {tick};\n\t\tusleep(3000 + more[1]);")
+	a.want(after, "limit", "3")
+	a.moves("main.c", "enter=%d", "Enter=%d")
+	a.poll("the new loop", func() bool { return a.next()["Enter"] == "1" })
+	a.want(a.next(), "limit", "3", "pid", after["pid"])
 }
 
 func TestConstAlong(t *testing.T) {

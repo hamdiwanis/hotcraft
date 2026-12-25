@@ -354,11 +354,11 @@ func (p *Program) Link(changes []Change) (*Patch, error) {
 	for _, c := range funcs {
 		a, was := c.pl.atom, c.k.FP
 		if old := p.Objects[c.pl.source]; old != nil && old.Defs[a.Name()] != nil {
-			was = version(was, p.Renewed(c.pl.source, old.Defs[a.Name()].Atom))
+			was = Version(was, p.Renewed(c.pl.source, old.Defs[a.Name()].Atom))
 		}
 		renewed := p.renewed(c.pl.source, a, since)
 		l.patch.Redirects = append(l.patch.Redirects, Redirect{At: c.k.Addr, To: l.guard(c.k, c.pl.addr), Size: c.k.Size, Body: c.pl.addr, ToSize: a.Size, Name: a.Name(), Source: c.pl.source,
-			Was: was, Is: version(c.pl.file.Fingerprint(a), renewed), Renewed: renewed})
+			Was: was, Is: Version(c.pl.file.Fingerprint(a), renewed), Renewed: renewed})
 	}
 	if !l.room() {
 		return nil, errFull
