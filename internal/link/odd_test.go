@@ -125,6 +125,7 @@ func TestOdd(t *testing.T) {
 		{name: "second variable of a section", a: strings.Replace(vars, "Y", "2", 1), file: "a.c", text: strings.Replace(vars, "Y", "3", 1), elf: true},
 		{name: "variable between others", a: strings.Replace(vars, "Y", "2", 1), file: "a.c", text: "__attribute__((section(\".data.mine\"))) int z = 1;\n" + strings.Replace(vars, "Y", "2", 1), refused: "several variables", elf: true},
 		{name: "small assembly", a: "__asm__(\".globl asm_f\\nasm_f: nop\\nret\\n\");", file: "a.c", text: "__asm__(\".globl asm_f\\nasm_f: ret\\nnop\\n\");", refused: "too small", elf: true},
+		{name: "alignment", a: "int x = 3;", file: "a.c", text: "__attribute__((aligned(256))) int x = 3;", refused: "multiple of 256", elf: true},
 	} {
 		for goos, cc := range compilers() {
 			if goos == "darwin" && e.elf {

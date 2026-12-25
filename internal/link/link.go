@@ -284,6 +284,9 @@ func (p *Program) Link(changes []Change) (*Patch, error) {
 			if carry && k != nil && a.Kind != obj.Text && l.moved[k] == "" {
 				l.checkSize(c.Source, a)
 			}
+			if k != nil && l.moved[k] == "" {
+				l.checkPlace(k, c.Source, a)
+			}
 			if k == nil || k.FP == fp || seen[k] || l.moved[k] != "" || l.same(c.Source, a, fp) {
 				continue
 			}

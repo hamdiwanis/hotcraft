@@ -151,6 +151,18 @@ func constructor(f *obj.File, fn *obj.Atom) bool {
 	})
 }
 
+// checkPlace refuses a variable that doesn't fit where it is. The debug
+// information doesn't have those that compilers make.
+func (l *linker) checkPlace(k *Known, source string, a *obj.Atom) {
+	if l.JumpSize != 5 || a.Kind == obj.Text || a.Kind == obj.ROData {
+		return // Mach-O doesn't say how large and how aligned they are
+	}
+	l.checkSize(source, a)
+	if d := l.Objects[source].Defs[a.Name()]; a.Kind != obj.TLS && d != nil && d.Atom != nil && d.Atom.Align < a.Align && k.Addr%a.Align != 0 {
+		l.reason("%s has to be at a multiple of %d now", a.Name(), a.Align)
+	}
+}
+
 // labels reports whether data is the table of labels that a function jumps to.
 // Each version of the function needs its own.
 func labels(t, fn *obj.Atom) bool { return fn.Kind == obj.Text && t.Labels(fn) }
