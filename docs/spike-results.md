@@ -1067,6 +1067,10 @@ where threads have them. On Linux, libstdc++ has one for `std::call_once`, which
     Values can be added at the end, also in front of a last one that counts
     them. hotcraft goes by its name: COUNT, MAX, LAST or NUM as a word, such as
     `STATE_COUNT`;
+  - a struct gets another `alignas`: the program's objects may be at an address
+    that doesn't fit;
+  - a variable becomes thread-local or stops being so, and a constant that can be
+    written now, since one of its members is `mutable` for example;
   - a function that ran at startup (`constructor`), or that picks another one
     then (`ifunc`, `target_clones`), and functions that call those;
   - a function that the linker made one with others, since their code was the
