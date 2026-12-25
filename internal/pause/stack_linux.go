@@ -32,10 +32,7 @@ func (t *tracer) Stacks(pool uint64) (out []uint64, err error) {
 					b := make([]byte, min(s.to-sp, 1<<20)&^7)
 					n, _ := mem.ReadAt(b, int64(sp))
 					w := walker{mem: mem, text: text, code: code, sp: sp, stack: b[:n&^7]}
-					out = append(out, w.walk(pc, fp)...)
-					if w.returns(w.text, link) {
-						out = append(out, link) // a function that calls nothing has no frame
-					}
+					out = append(out, w.walk(pc, fp, link)...)
 				}
 			}
 		}
@@ -113,11 +110,20 @@ func (w *walker) chain(fp uint64, i int) (out []uint64) {
 	return out
 }
 
-// walk returns the return addresses on one stack, and pc. The program is a
+// walk returns where a thread is: pc, and the addresses it will return to.
+func (w *walker) walk(pc, fp, link uint64) []uint64 {
+	out := w.frames(pc, fp)
+	if w.returns(w.text, link) {
+		out = append(out, link) // arm64: a function that calls nothing has no frame
+	}
+	return out
+}
+
+// frames returns the return addresses on one stack, and pc. The program is a
 // debug build, so its own functions keep frame pointers. Libraries may or may
 // not. Old return addresses lie around in memory that isn't used yet, so an
 // address alone doesn't prove a call.
-func (w *walker) walk(pc, fp uint64) []uint64 {
+func (w *walker) frames(pc, fp uint64) []uint64 {
 	if in(w.text, pc) {
 		out := []uint64{pc}
 		for i := -8; w.frame(fp, i); fp = w.at(i) {
