@@ -197,10 +197,7 @@ func TestPairLibraries(t *testing.T) {
 
 	// The client can't take a change, so the server doesn't get it either when
 	// it loads the plugin.
-	said = a.edit("plugin.cpp", "int size;", "int size, more;", "part.size + 3", "part.size + 4")
-	if !strings.Contains(said, "client: not patched") || !strings.Contains(said, "server: the old code stays until client has the change too") {
-		t.Errorf("want a refusal: %s", said)
-	}
+	a.refusedBy("client: not patched", "plugin.cpp", "int size;", "int size, more;", "part.size + 3", "part.size + 4")
 	loaded("server", "43")
 	a.waitLog("server: " + library("plugin") + " was loaded without the changes that didn't get into the program")
 	time.Sleep(100 * time.Millisecond)

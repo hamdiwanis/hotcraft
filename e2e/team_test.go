@@ -178,6 +178,16 @@ func TestPair(t *testing.T) {
 	a.went(third, a.from("third"))
 }
 
+// refusedBy is edit for a save that the client refuses. Each program has its say, the
+// server maybe twice.
+func (a *app) refusedBy(refusal, file string, pairs ...string) string {
+	a.t.Helper()
+	from := len(a.snapshot(&a.log))
+	a.edit(file, pairs...)
+	a.waitLogFrom(a.after(from, refusal), "server: the old code stays until client has the change too")
+	return strings.Join(a.snapshot(&a.log)[from:], "\n")
+}
+
 // A change that only one of the programs can't take reaches none of them.
 func TestPairRefused(t *testing.T) {
 	t.Parallel()
@@ -200,8 +210,8 @@ func TestPairRefused(t *testing.T) {
 		a.want(st, "version", "1")
 		a.want(now, "disagreed", "0")
 	}
-	stays(a.edit("proto.h", "int width;", "int width, height;", "return 1;", "return 2;"))
-	stays(a.edit("server.c", "answered++;", "answered += 2;"))
+	stays(a.refusedBy("client: not patched", "proto.h", "int width;", "int width, height;", "return 1;", "return 2;"))
+	stays(a.refusedBy("client: not patched", "server.c", "answered++;", "answered += 2;"))
 
 	said := a.edit("proto.h", "int width, height;", "int width;")
 	a.patched(said, "answer, version in server; version in client")
@@ -247,8 +257,8 @@ func TestPairOlderHeader(t *testing.T) {
 		_, st := a.agree("client")
 		a.want(st, "version", "1", "twice", "42")
 	}
-	stays(a.edit("proto.h", "int width;", "int wide;", "return 1;", "return 2;"))
-	stays(a.edit("shared.c", "x * 2", "x * 3"))
+	stays(a.refusedBy("client: ", "proto.h", "int width;", "int wide;", "return 1;", "return 2;"))
+	stays(a.refusedBy("client: ", "shared.c", "x * 2", "x * 3"))
 	a.patched(a.edit("proto.h", "int wide;", "int width;", "return 2;", "return 1;"), "twice in server, client")
 	_, st := a.agree("client")
 	a.want(st, "version", "1", "twice", "63")
