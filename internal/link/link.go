@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -149,6 +150,25 @@ func (p *Program) Baseline(source string, f *obj.File) {
 			p.absent[source][a.Name()] = true
 		}
 	}
+}
+
+// Clone returns a copy that patches don't change.
+func (p *Program) Clone() *Program {
+	table := func(t map[string]*Known) map[string]*Known {
+		out := make(map[string]*Known, len(t))
+		for n, k := range t {
+			c := *k
+			out[n] = &c
+		}
+		return out
+	}
+	q := *p
+	q.Globals, q.Objects = table(p.Globals), maps.Clone(p.Objects)
+	q.Locals = make(map[string]map[string]*Known, len(p.Locals))
+	for s, t := range p.Locals {
+		q.Locals[s] = table(t)
+	}
+	return &q
 }
 
 // Link prepares one save. It returns a nil patch if nothing changed.

@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -54,6 +55,8 @@ type app struct {
 	notes []string // hotcraft's hints about functions that still run old code
 	fast  []string // about precompiled headers
 	mode  string
+	env   []string // more of it for hotcraft
+	group bool     // hotcraft and the program get a process group, as in a terminal
 	done  chan error
 }
 
@@ -185,7 +188,8 @@ func (a *app) launch(mode string, flags []string, program ...string) {
 		t.FailNow()
 	}
 	a.cmd = exec.Command(bin, append(append(append([]string{"run", "-v"}, flags...), "--"), program...)...)
-	a.cmd.Env = append(os.Environ(), "HOTCRAFT_FAST="+mode)
+	a.cmd.Env = append(append(os.Environ(), "HOTCRAFT_FAST="+mode), a.env...)
+	a.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: a.group}
 	stdout, _ := a.cmd.StdoutPipe()
 	stderr, _ := a.cmd.StderrPipe()
 	if err := a.cmd.Start(); err != nil {

@@ -65,7 +65,7 @@ After this, hotcraft is an honest alternative for debug builds.
 | 14 | **Optimised builds** | – | The nine test edits work at `-O2`, or are refused. Never silently without effect. | L | to do |
 | 15 | **Turn off optimisation for one file** | Hot-Deoptimize | One command makes a file easy to debug in the running program, and another puts it back. | M, after 14 | to do |
 | 16 | **Several processes** | Multi-process editing | One save patches client and server together. | M | to do |
-| 17 | **VS Code** | Visual Studio and Rider support | Errors show in the editor, with buttons for restart and "what is patched". | M | to do |
+| 17 | **VS Code** | Visual Studio and Rider support | Errors show in the editor, with buttons for restart and "what is patched". | M | partly done: hcc sends events with compile errors to editors, and `hcc status`, `hcc restart` and Ctrl-\ work. The extension is missing |
 | 18 | **Linux on ARM** | – | The test suite passes on Linux arm64. | M | to do |
 
 ## Step 3: what Live++ doesn't have

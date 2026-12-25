@@ -40,6 +40,7 @@ type unit struct {
 	last    compiled           // the latest result
 	made    map[string]version // the files it was made from, or nil if they were changing
 	pending bool               // the program lacks a change in it
+	first   layout.Types       // the types in the build, without patches
 }
 
 type Session struct {
@@ -60,6 +61,9 @@ type Session struct {
 	next   *build
 	tmp    string
 	sock   net.Listener
+
+	built *link.Program // prog before the program started
+	exe   version
 
 	replaced map[uint64]*replaced // by the address of the program's own copy
 
@@ -94,7 +98,10 @@ type Result struct {
 }
 
 // CompileError is a save that doesn't compile. The program keeps running.
-type CompileError struct{ Output string }
+type CompileError struct {
+	Output string
+	Dir    string // where the compiler ran
+}
 
 func (e *CompileError) Error() string { return e.Output }
 
@@ -153,6 +160,7 @@ type build struct {
 	units  []*unit
 	others []string
 	prog   *link.Program
+	exe    version
 }
 
 // Prepare gets ready to run a program.
@@ -275,6 +283,7 @@ func (s *Session) Read(db string, exe string) (int, error) {
 	if len(late) > 0 {
 		return 0, &Outdated{late, exe}
 	}
+	b.exe = version{built.Size(), built.ModTime().UnixNano()}
 	s.next = b
 	return len(stale), nil
 }
@@ -314,9 +323,9 @@ func (s *Session) Discard(files []string) {
 // use makes the build that was read the current one.
 func (s *Session) use() {
 	gone := s.units
-	s.units, s.others, s.prog, s.next, s.replaced = s.next.units, s.next.others, s.next.prog, nil, nil
+	s.units, s.others, s.prog, s.built, s.exe, s.next = s.next.units, s.next.others, s.next.prog, s.next.prog, s.next.exe, nil
 	for _, u := range s.units {
-		u.types, u.pending = u.last.types, false
+		u.first, u.pending = u.last.types, false
 	}
 	for _, u := range gone {
 		if !slices.Contains(s.units, u) {
@@ -416,14 +425,16 @@ func (s *Session) disconnect() {
 // Done has the reason.
 var ErrEnded = errors.New("the program ended at once")
 
-// Start runs the program with the agent preloaded: the build read last, if it
-// hasn't been started. The one before must have ended. If Start fails, the
-// program isn't running. ErrEnded means that it ran and ended at once.
+// Start runs the program with the agent preloaded: the build read last. If that
+// was started before, it starts again as it was built, without the patches. The
+// one before must have ended. If Start fails, the program isn't running.
+// ErrEnded means that it ran and ended at once.
 func (s *Session) Start(args []string) error {
 	s.disconnect()
 	if s.next != nil {
 		s.use()
 	}
+	s.unpatch()
 	lib, err := agent.Library()
 	if err != nil {
 		return err

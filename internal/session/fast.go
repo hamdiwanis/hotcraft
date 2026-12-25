@@ -349,7 +349,7 @@ func (s *Session) exec(ctx context.Context, dir string, args []string) (string, 
 	if err != nil && len(b) == 0 {
 		return "", fmt.Errorf("%s: %w", args[0], err)
 	} else if err != nil {
-		return "", &CompileError{strings.TrimSpace(string(b))}
+		return "", &CompileError{strings.TrimSpace(string(b)), dir}
 	}
 	return string(b), nil
 }

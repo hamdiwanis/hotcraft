@@ -1,0 +1,40 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/hamdiwanis/hotcraft/internal/link"
+	"github.com/hamdiwanis/hotcraft/internal/session"
+)
+
+func TestOutcome(t *testing.T) {
+	r := &runner{}
+	changed := map[string]bool{"/src/b.h": true, "/src/a.c": true}
+	shared := "/src/b.h:1:2: error: expected ';'"
+	for _, c := range []struct {
+		res  *session.Result
+		err  error
+		want string
+	}{
+		{&session.Result{Patched: []string{"f()"}, Kept: []string{"n"}}, nil, "patched [f()] [n] [] []"},
+		{&session.Result{Patched: []string{"f()"}, Unfit: &session.Unfit{Of: 1, Optimised: []string{"/src/a.c"}, Options: []string{"-O2"}}}, nil,
+			"patched [f()] [] [] [] a.c is built with -O2, so the program may still use old code"},
+		{&session.Result{Kept: []string{"n"}}, nil, "unchanged [] [n] [] []"},
+		{nil, &link.Restart{Reasons: []string{"one", "two"}}, "refused [] [] [one two] []"},
+		{nil, errors.New("no memory"), "refused [] [] [no memory] []"},
+		{nil, errors.Join(&session.CompileError{Output: shared}, &session.CompileError{Output: shared + "\n/src/a.c:3: error: no"}), "error [] [] [] [{/src/b.h 1 2 error expected ';'} {/src/a.c 3 0 error no}]"},
+	} {
+		e := r.outcome(c.res, c.err, changed, 5*time.Millisecond)
+		got := strings.TrimSpace(fmt.Sprintf("%s %v %v %v %v %s", e.Event, e.Functions, e.Kept, e.Reasons, e.Diagnostics, e.Warning))
+		if got != c.want {
+			t.Errorf("got  %s\nwant %s", got, c.want)
+		}
+		if strings.Join(e.Files, " ") != "/src/a.c /src/b.h" || e.Milliseconds != 5 {
+			t.Errorf("%+v", e)
+		}
+	}
+}

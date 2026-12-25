@@ -25,6 +25,12 @@ what the program had in memory is gone. After a crash, your next save builds
 and starts it again. Without `-build`, hotcraft tells you when a restart is
 needed and leaves it to you.
 
+From another terminal, `hcc status` shows what runs and which functions are
+patched, and `hcc restart` starts the program again: from a new build if you
+gave `-build`, otherwise as it was built, without the patches. Ctrl-\ in hcc's
+own terminal does the same, unless the program takes over the keyboard. If
+several programs run, add `-pid N`.
+
 For a program that uses the whole terminal, `-log FILE` sends hotcraft's
 messages to a file.
 

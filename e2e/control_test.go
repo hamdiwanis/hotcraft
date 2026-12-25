@@ -1,0 +1,308 @@
+package e2e
+
+import (
+	"encoding/json"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/hamdiwanis/hotcraft/internal/control"
+)
+
+// hcc runs a command from another terminal, for this program.
+func (a *app) hcc(cmd string) (string, error) {
+	a.t.Helper()
+	return a.hccArgs(cmd, "-pid", itoa(a.cmd.Process.Pid))
+}
+
+func (a *app) hccArgs(args ...string) (string, error) {
+	c := exec.Command(bin, args...)
+	c.Env = append(os.Environ(), a.env...)
+	b, err := c.CombinedOutput()
+	return string(b), err
+}
+
+func (a *app) says(cmd string, texts ...string) {
+	a.t.Helper()
+	out, err := a.hcc(cmd)
+	if err != nil {
+		a.t.Errorf("hcc %s: %v", cmd, err)
+	}
+	for _, s := range texts {
+		if !strings.Contains(out, s) {
+			a.t.Errorf("hcc %s doesn't say %q: %s", cmd, s, out)
+		}
+	}
+}
+
+// restart restarts the program from another terminal, and waits until its own
+// has the message too.
+func (a *app) restart(texts ...string) {
+	a.t.Helper()
+	from := len(a.snapshot(&a.log))
+	a.says("restart", append(texts, "restarted · pid ")...)
+	a.waitLogFrom(from, "● restarted")
+}
+
+// watch returns a function that waits for the next event of a kind.
+func (a *app) watch() func(kind string) control.Event {
+	a.t.Helper()
+	found, _ := filepath.Glob(filepath.Join(os.TempDir(), "hotcraft-"+itoa(a.cmd.Process.Pid)+"-*", "control"))
+	if len(found) != 1 {
+		a.t.Fatalf("sockets: %v", found)
+	}
+	c, err := net.Dial("unix", found[0])
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	a.t.Cleanup(func() { c.Close() })
+	c.Write([]byte("{\"cmd\":\"watch\"}\n"))
+	in := json.NewDecoder(c)
+	c.SetReadDeadline(time.Now().Add(wait()))
+	var st control.Status
+	if err := in.Decode(&st); err != nil || st.State != "running" {
+		a.t.Fatalf("status %+v: %v", st, err)
+	}
+	return func(kind string) control.Event {
+		a.t.Helper()
+		c.SetReadDeadline(time.Now().Add(wait()))
+		for {
+			var e control.Event
+			if err := in.Decode(&e); err != nil {
+				a.t.Fatalf("waiting for %q: %v", kind, err)
+			}
+			if e.Event == kind {
+				return e
+			}
+			if e.Event != "message" {
+				a.t.Errorf("event %+v before %q", e, kind)
+			}
+		}
+	}
+}
+
+func TestWatchEvents(t *testing.T) {
+	t.Parallel()
+	a := start(t)
+	main := filepath.Join(a.dir, "main.cpp")
+	next := a.watch()
+
+	a.edit("main.cpp", `"v1"`, `"v2"`, "int total = 1000;", "int total = 5;")
+	e := next("patched")
+	if strings.Join(e.Functions, " ") != "label()" || strings.Join(e.Kept, " ") != "total" || strings.Join(e.Files, " ") != main || e.Milliseconds == 0 || !strings.HasPrefix(e.Text, "patched label()") {
+		t.Errorf("event %+v", e)
+	}
+
+	a.edit("main.cpp", `return "v2";`, `return nothing;`)
+	e = next("error")
+	b, _ := os.ReadFile(main)
+	before, _, _ := strings.Cut(string(b), "return nothing;")
+	if len(e.Diagnostics) == 0 {
+		t.Fatalf("no diagnostics: %+v", e)
+	}
+	if d := e.Diagnostics[0]; d.File != main || d.Line != strings.Count(before, "\n")+1 || d.Column == 0 || d.Severity != "error" || !strings.Contains(d.Message, "nothing") {
+		t.Errorf("diagnostic %+v", d)
+	}
+	a.says("status", "last: compile error")
+
+	a.edit("main.cpp", `return nothing;`, `return "v2";`)
+	next("unchanged")
+
+	a.edit("app.h", "int a, b;", "int a, b, c;")
+	if e = next("refused"); strings.Join(e.Reasons, " ") != "the layout of Pair changed" {
+		t.Errorf("event %+v", e)
+	}
+
+	a.cmd.Process.Signal(syscall.SIGTERM)
+	if e = next("ended"); e.Code == nil || *e.Code != 143 {
+		t.Errorf("event %+v", e)
+	}
+}
+
+func TestStatus(t *testing.T) {
+	t.Parallel()
+	tmp, err := os.MkdirTemp("", "hc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(tmp) })
+	a, b := build(t, "app"), build(t, "app")
+	a.env, b.env = []string{"TMPDIR=" + tmp}, []string{"TMPDIR=" + tmp}
+	if out, err := a.hccArgs("status"); err == nil || !strings.Contains(out, "no program runs under hcc") {
+		t.Errorf("without a program: %v %s", err, out)
+	}
+
+	a.start("", nil)
+	pid := a.next()["pid"]
+	out, err := a.hccArgs("status")
+	if err != nil || !strings.Contains(out, pid+"  "+filepath.Join(a.dir, "app")) || !strings.Contains(out, "patched since it started: nothing") {
+		t.Errorf("one program: %v %s", err, out)
+	}
+	a.patched(a.edit("main.cpp", `"v1"`, `"v2"`), "label()")
+	a.patched(a.edit("main.cpp", `"v2"`, `"v3"`, "x * 2", "x * 3"), "label()", "*")
+	a.says("status", "running", "patched since it started: label(), twice(int)")
+
+	b.start("", nil)
+	out, err = a.hccArgs("restart")
+	if err == nil || !strings.Contains(out, "choose one with -pid") || !strings.Contains(out, a.dir) || !strings.Contains(out, b.dir) {
+		t.Errorf("two programs: %v %s", err, out)
+	}
+	if out, _ = a.hccArgs("status"); !strings.Contains(out, a.dir) || !strings.Contains(out, b.dir) {
+		t.Errorf("status of two programs: %s", out)
+	}
+	if out, err = a.hccArgs("status", "-pid", pid); err != nil || strings.Contains(out, b.dir) {
+		t.Errorf("status by the program's pid: %v %s", err, out)
+	}
+	if out, err = a.hccArgs("restart", "-pid", "1"); err == nil || !strings.Contains(out, "no program with pid 1 runs under hcc") {
+		t.Errorf("a wrong pid: %v %s", err, out)
+	}
+	a.want(a.next(), "pid", pid)
+}
+
+func TestRestartOnDemand(t *testing.T) {
+	t.Parallel()
+	a := start(t)
+	first := a.next()
+	a.patched(a.edit("main.cpp", `"v1"`, `"v2"`, "total += x;", "total += x * 3;"), "step(int)", "label()")
+	a.restart("What it had in memory is gone, and so are the patches")
+	second := a.next()
+	a.want(second, "label", "v1")
+	if second["pid"] == first["pid"] || second.num("total") != 1000+second.num("tick") {
+		t.Errorf("before %v, after %v", first, second)
+	}
+	a.says("status", second["pid"], "patched since it started: nothing")
+
+	// The next save has the lost patches too, on top of the original code.
+	said := a.edit("util.c", "n++;", "n++; n += 100000;")
+	a.patched(said, "label()", "step(int)", "c_next", "*")
+	third := a.next()
+	a.want(third, "label", "v2", "pid", second["pid"])
+	c, _, _ := strings.Cut(third["c"], "/")
+	if n, _ := strconv.Atoi(c); third.num("calls") != third.num("tick") || n%100000 != 7000+third.num("tick") {
+		t.Errorf("state was lost: %v", third)
+	}
+
+	// A refused change doesn't keep other files from being patched.
+	if said := a.edit("main.cpp", "int total = 1000;", "int total = atoi(\"5000\");"); !strings.Contains(said, "not patched") {
+		t.Errorf("not refused: %s", said)
+	}
+	a.restart()
+	a.patched(a.edit("other.cpp", "return scale(7);", "return scale(8);"), "c_next", "other_scaled()", "*")
+	a.want(a.next(), "label", "v1", "scaled", "8")
+}
+
+// A program that was built by hand meanwhile is a new one.
+func TestRestartOtherBuild(t *testing.T) {
+	t.Parallel()
+	a := start(t)
+	a.patched(a.edit("main.cpp", `"v1"`, `"v2"`), "label()")
+	a.sh("sh", "build.sh")
+	a.restart()
+	st := a.next()
+	a.want(st, "label", "v2")
+	a.patched(a.edit("util.c", "n++;", "n++; n += 100000;"), "c_next")
+	a.want(a.next(), "label", "v2", "pid", st["pid"])
+}
+
+func TestRestartWithBuild(t *testing.T) {
+	t.Parallel()
+	a := build(t, "app")
+	hold := filepath.Join(a.dir, "hold")
+	a.start(os.Getenv("HOTCRAFT_FAST"), []string{"-build", "while [ -e '" + hold + "' ]; do sleep 0.05; done; sh '" + a.dir + "/build.sh'"})
+	first := a.next()
+	a.patched(a.edit("main.cpp", `"v1"`, `"v2"`), "label()")
+	a.restart()
+	second := a.next()
+	a.want(second, "label", "v2")
+	if second["pid"] == first["pid"] {
+		t.Errorf("still the old process: %v", second)
+	}
+
+	a.touch("broken")
+	if out, err := a.hcc("restart"); err == nil || !strings.Contains(out, "the build failed (exit status 3); the program goes on") {
+		t.Errorf("a broken build: %v %s", err, out)
+	}
+	a.want(a.next(), "pid", second["pid"])
+	os.Remove(filepath.Join(a.dir, "broken"))
+
+	// Requests are answered during a build.
+	a.touch("hold")
+	from := len(a.snapshot(&a.log))
+	done := make(chan string)
+	go func() {
+		out, _ := a.hcc("restart")
+		done <- out
+	}()
+	a.waitLogFrom(from, "building")
+	a.says("status", "building, then it restarts", second["pid"])
+	if out, err := a.hcc("restart"); err == nil || !strings.Contains(out, "under way") {
+		t.Errorf("a second restart: %v %s", err, out)
+	}
+	os.Remove(hold)
+	if out := <-done; !strings.Contains(out, "restarted") {
+		t.Errorf("the first restart: %s", out)
+	}
+	if third := a.next(); third["pid"] == second["pid"] {
+		t.Errorf("still the old process: %v", third)
+	}
+
+	const crash = `*(volatile int *)8 = 1; return "v2";`
+	from = len(a.snapshot(&a.log))
+	a.edit("main.cpp", `return "v2";`, crash)
+	a.waitLogFrom(from, "the program crashed (")
+	a.says("status", "not running", "last: the program crashed")
+}
+
+// The program ignores SIGTERM here, to show that the key itself ends it.
+func TestQuitKey(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"without a build", "with a build"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := build(t, "app")
+			a.group, a.env = true, []string{"STUBBORN=1"}
+			press := func() { syscall.Kill(-a.cmd.Process.Pid, syscall.SIGQUIT) }
+			var flags []string
+			if name == "with a build" {
+				flags = []string{"-build", "sh '" + a.dir + "/build.sh'"}
+			}
+			a.start(os.Getenv("HOTCRAFT_FAST"), flags)
+			st := a.next()
+			for range 3 {
+				from := len(a.snapshot(&a.log))
+				press()
+				a.waitLogFrom(from, "● restarted")
+				now := a.next()
+				if now["pid"] == st["pid"] || now.num("counter") != now.num("tick") {
+					t.Errorf("before %v, after %v", st, now)
+				}
+				st = now
+			}
+			if flags != nil {
+				a.touch("broken")
+				from := len(a.snapshot(&a.log))
+				press()
+				a.waitLogFrom(from, "the build failed (exit status 3)")
+				a.says("status", "not running")
+				os.Remove(filepath.Join(a.dir, "broken"))
+				from = len(a.snapshot(&a.log))
+				press()
+				a.waitLogFrom(from, "● restarted")
+				st = a.next()
+			}
+			for _, l := range a.snapshot(&a.log) {
+				if strings.Contains(l, "stopped by") || strings.Contains(l, "crashed") || strings.Contains(l, "didn't end") {
+					t.Errorf("hotcraft complains: %s", l)
+				}
+			}
+			syscall.Kill(st.num("pid"), syscall.SIGQUIT)
+			a.ends(131)
+		})
+	}
+}

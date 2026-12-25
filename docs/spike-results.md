@@ -214,6 +214,17 @@ The restart tests also pass on real Linux x86-64 with gcc 15 and clang 21. There
 stopping the old test program and starting the new one takes about 5 ms; on the
 Mac it's 0.2 to 0.3 s. btop hasn't been restarted on Linux.
 
+**On demand.** `hcc restart` and Ctrl-\ restart without a save. Without
+`-build`, the same program starts again without its patches. The next save brings
+them back, except those of a file with a change that was refused.
+
+`hcc status` and `hcc restart` reach the running hcc through a Unix socket, one
+JSON object per line, in a folder that only the user can enter. Editors can use
+it too: `{"cmd":"watch"}` gives the status and then an event for everything that
+happens, with the file, line and column of compile errors.
+[internal/control](../internal/control/server.go) has the fields. A request waits
+while a save compiles, but not during a build.
+
 **A build can miss a save.** If a file is saved while the build compiles it, its
 object file is newer than the save but has the old code, and `make` leaves it at
 that. The `make` that comes with macOS also misses a save in the same second as

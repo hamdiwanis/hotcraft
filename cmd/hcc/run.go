@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/hamdiwanis/hotcraft/internal/control"
 	"github.com/hamdiwanis/hotcraft/internal/link"
 	"github.com/hamdiwanis/hotcraft/internal/session"
 )
@@ -34,7 +35,14 @@ type runner struct {
 	other [2]map[string]string // files of other programs: as last mentioned, and a moment ago
 	term  chan os.Signal
 	intr  chan os.Signal
+	quit  chan os.Signal // Ctrl-\
 	tty   *terminal
+
+	control  *control.Server
+	latest   control.Event // the last one that isn't only a message
+	patched  []string      // since the program started
+	building bool          // a new build, to restart with
+	quitAt   time.Time     // when Ctrl-\ was pressed for the running program
 
 	noticed time.Time       // when a save was first seen
 	last    *session.Result // the last patch, until its old code was looked for
@@ -51,10 +59,16 @@ func (e ended) Error() string { return fmt.Sprintf("exit status %d", e.code) }
 
 func (r *runner) run() (int, error) {
 	err := r.watch()
+	var e ended
+	over := control.Event{Event: "ended", Code: &e.code}
+	if !errors.As(err, &e) && err != nil {
+		e.code, over.Text = 1, err.Error()
+	}
+	r.control.Emit(over)
+	r.control.Close()
 	if r.s != nil {
 		r.s.Close()
 	}
-	var e ended
 	if errors.As(err, &e) {
 		return e.code, nil
 	}
@@ -67,6 +81,8 @@ func (r *runner) watch() error {
 	r.intr, r.term = make(chan os.Signal, 1), make(chan os.Signal, 1)
 	signal.Notify(r.intr, os.Interrupt)
 	signal.Notify(r.term, syscall.SIGTERM, syscall.SIGHUP)
+	r.quit = make(chan os.Signal, 1)
+	signal.Notify(r.quit, syscall.SIGQUIT)
 	r.tty = openTerminal()
 
 	if r.command != "" {
@@ -92,6 +108,10 @@ func (r *runner) watch() error {
 	if r.verbose {
 		r.s.Notice = func(text string) { say("·", "%s", text) }
 	}
+	if r.control, err = control.Listen(r.s.Dir()); err != nil {
+		say("!", "hcc status and hcc restart can't reach this program: %v", err)
+	}
+	heard = func(mark, text string) { r.control.Emit(control.Event{Event: "message", Mark: mark, Text: text}) }
 	r.seen = stamps(r.s.Files())
 	if err := r.start(); err != nil {
 		return err
@@ -117,6 +137,15 @@ func (r *runner) watch() error {
 		case <-r.intr:
 			if !r.alive {
 				return ended{128 + int(syscall.SIGINT)}
+			}
+		case <-r.quit:
+			r.quitAt = time.Now()
+			if err := r.restart(); err != nil {
+				return err
+			}
+		case c := <-r.control.Calls():
+			if err := r.answer(c); err != nil {
+				return err
 			}
 		case <-tick.C:
 			if err := r.look(); err != nil {
@@ -172,10 +201,7 @@ func built(o *session.Unfit, whole bool) string {
 
 // debugBuild says how to get a build that hotcraft can work with.
 func debugBuild(db string, o *session.Unfit) string {
-	dir := db
-	if filepath.Ext(dir) == ".json" {
-		dir = filepath.Dir(dir)
-	}
+	dir := folder(db)
 	cache, err := os.ReadFile(filepath.Join(dir, "CMakeCache.txt"))
 	switch {
 	case err == nil && !bytes.Contains(cache, []byte("\nCMAKE_BUILD_TYPE:STRING=Debug\n")):
@@ -186,6 +212,14 @@ func debugBuild(db string, o *session.Unfit) string {
 		return "Build with -g, and without -flto"
 	}
 	return "Build with -g -O0, and without -flto"
+}
+
+// folder is the one that the -p option means.
+func folder(db string) string {
+	if filepath.Ext(db) == ".json" {
+		return filepath.Dir(db)
+	}
+	return db
 }
 
 // done gets a value when the running program ends.
@@ -200,6 +234,7 @@ func (r *runner) done() chan error {
 // the run is over.
 func (r *runner) start() error {
 	r.tty.restore()
+	r.patched, r.quitAt = nil, time.Time{}
 	err := r.s.Start(r.args)
 	if errors.Is(err, session.ErrEnded) {
 		return r.over(<-r.s.Done)
@@ -224,8 +259,11 @@ func (r *runner) over(err error) error {
 		return ended{ee.ExitCode()}
 	}
 	r.tty.restore() // it had no chance to
+	if ws.Signal() == syscall.SIGQUIT && r.pressed() {
+		return nil
+	}
 	if r.command != "" && crash(ws.Signal()) {
-		say("✗", "the program crashed (%v). The next save builds and starts it again", ws.Signal())
+		r.tell(control.Event{Event: "crashed", Signal: ws.Signal().String()}, "✗", "the program crashed (%v). The next save builds and starts it again", ws.Signal())
 		return nil
 	}
 	say("✗", "the program was stopped by %v", ws.Signal())
@@ -248,7 +286,7 @@ func (r *runner) look() error {
 		r.elsewhere()
 		if r.last != nil && time.Now().After(r.check) {
 			if names := r.s.Running(r.last); len(names) > 0 && len(r.s.Done) == 0 {
-				say("·", "still running its old code: %s. It gets the new code when it is called again", list(names, r.verbose))
+				r.tell(control.Event{Event: "still-running", Functions: names}, "·", "still running its old code: %s. It gets the new code when it is called again", list(names, r.verbose))
 			}
 			r.last = nil
 		}
@@ -261,6 +299,9 @@ func (r *runner) look() error {
 	saved := r.noticed
 	now, changed = r.settle(now, changed)
 	if !r.alive {
+		if r.command == "" {
+			return nil // it was Ctrl-\, and the restart comes next
+		}
 		r.seen, r.noticed = now, time.Time{}
 		return r.rebuild(saved)
 	}
@@ -286,22 +327,23 @@ func (r *runner) look() error {
 	}
 	var ce *session.CompileError
 	if err != nil && !errors.As(err, &ce) && r.command != "" {
-		why := err.Error()
-		var re *link.Restart
-		if errors.As(err, &re) {
-			why = strings.Join(re.Reasons, "\n")
-		}
-		say("↻", "not patched, a restart is needed\n%s", why)
+		e := r.outcome(nil, err, changed, took)
+		r.tell(e, "↻", "not patched, a restart is needed\n%s", strings.Join(e.Reasons, "\n"))
 		r.addNew()
 		return r.rebuild(saved)
 	}
-	report(res, err, waited, took, r.verbose)
+	r.report(res, err, changed, waited, took)
 	if err != nil && !r.advised && !errors.As(err, &ce) {
 		r.advised = true
 		say("·", "hcc can do that itself with -build CMD, where CMD builds the program")
 	}
 	if res != nil && len(res.Patched) > 0 {
 		r.last, r.check = res, time.Now().Add(time.Second)
+		for _, n := range res.Patched {
+			if !slices.Contains(r.patched, n) {
+				r.patched = append(r.patched, n)
+			}
+		}
 	}
 	if res != nil && res.Signals != "" && !r.told {
 		r.told = true
@@ -350,6 +392,8 @@ func (r *runner) addNew() {
 // new one is ready, and goes on if the build fails. saved is when the save
 // was first seen.
 func (r *runner) rebuild(saved time.Time) error {
+	r.building = true
+	defer func() { r.building = false }()
 	still := func() string {
 		if r.alive {
 			return "the program goes on with its old code"
@@ -360,7 +404,7 @@ func (r *runner) rebuild(saved time.Time) error {
 	var compiled int
 	again := false
 	for {
-		say("›", "building: %s", r.command)
+		r.tell(control.Event{Event: "building"}, "›", "building: %s", r.command)
 		t := time.Now()
 		refreshed := r.s.Refresh()
 		out, err := r.build(false)
@@ -390,13 +434,15 @@ func (r *runner) rebuild(saved time.Time) error {
 			r.s.Discard(old.Files)
 			continue
 		case errors.As(err, &old):
-			say("✗", "the build command ended well but didn't bring %s up to date: %s is newer; %s", old.Program, old.Files[0], still())
+			r.tell(control.Event{Event: "error"}, "✗", "the build command ended well but didn't bring %s up to date: %s is newer; %s", old.Program, old.Files[0], still())
 			return nil
 		case err != nil && out != "":
-			say("✗", "the build failed (%v); %s\n%s", err, still(), out)
+			r.tell(control.Event{Event: "error", Diagnostics: control.Diagnostics(out, ".", folder(r.db))}, "✗", "the build failed (%v); %s\n%s", err, still(), out)
 			return nil
 		case err != nil:
-			say("✗", "%v; %s", err, still())
+			e := r.outcome(nil, err, nil, 0)
+			e.Event = "error"
+			r.tell(e, "✗", "%v; %s", err, still())
 			return nil
 		}
 		break
@@ -410,7 +456,7 @@ func (r *runner) rebuild(saved time.Time) error {
 	if err := r.start(); errors.As(err, &ended{}) {
 		return err
 	} else if err != nil {
-		say("✗", "%v; %s", err, still())
+		r.tell(control.Event{Event: "error"}, "✗", "%v; %s", err, still())
 		return nil
 	}
 	r.addNew()
@@ -421,7 +467,7 @@ func (r *runner) rebuild(saved time.Time) error {
 	if was {
 		state = ". What it had in memory is gone"
 	}
-	say("●", "restarted · pid %d · %.1fs%s", r.s.Conn.PID, time.Since(saved).Seconds(), state)
+	r.restarted(saved, state)
 	r.warn()
 	if r.verbose {
 		say("·", "build %v, read the new build %v (%d files compiled again), stop and start %v", built.Round(time.Millisecond), read.Round(time.Millisecond), compiled, time.Since(stopped).Round(time.Millisecond))
@@ -510,6 +556,17 @@ func (r *runner) build(live bool) (string, error) {
 			if !r.alive {
 				cancel()
 				return "", ended{128 + int(syscall.SIGINT)}
+			}
+		case <-r.quit:
+			if live {
+				cancel()
+				return "", ended{128 + int(syscall.SIGQUIT)}
+			}
+			r.quitAt = time.Now()
+		case c := <-r.control.Calls():
+			if err := r.answer(c); err != nil {
+				cancel()
+				return "", err
 			}
 		}
 	}

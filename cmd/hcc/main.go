@@ -18,6 +18,8 @@ import (
 const usage = `hcc runs a C or C++ program and patches it on every save.
 
   hcc run [-p DIR] [-build CMD] [-log FILE] [-v] -- PROGRAM [ARGS...]
+  hcc status [-pid N]
+  hcc restart [-pid N]
 
   -p DIR     the folder with compile_commands.json (default: the program's folder)
   -build CMD the command that builds the program, such as "cmake --build build".
@@ -26,12 +28,28 @@ const usage = `hcc runs a C or C++ program and patches it on every save.
   -log FILE  write hcc's messages to a file, for a program that uses the
              whole terminal; read them in another one with tail -f FILE
   -v         print timings
+
+From another terminal, status shows what runs and what is patched, and restart
+starts the program again: a new build of it if hcc has -build, otherwise the one
+from before, without the patches. Ctrl-\ in hcc's own terminal does that too.
+
+  -pid N     the program to use, if several run under hcc
 `
+
+// heard gets what say says, if it isn't nil.
+var heard func(mark, text string)
 
 // messages is where say writes.
 var messages io.Writer = os.Stderr
 
 func main() {
+	if len(os.Args) > 1 && clients[os.Args[1]] != nil {
+		if err := clients[os.Args[1]](os.Args[2:]); err != nil {
+			say("✗", "%v", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) < 2 || os.Args[1] != "run" {
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
@@ -68,42 +86,58 @@ func main() {
 }
 
 func say(mark, format string, args ...any) {
-	text := strings.ReplaceAll(fmt.Sprintf(format, args...), "\n", "\n      ")
-	fmt.Fprintf(messages, "hcc %s %s\n", mark, text)
+	text := fmt.Sprintf(format, args...)
+	write(mark, text)
+	if heard != nil {
+		heard(mark, text)
+	}
 }
 
-func report(r *session.Result, err error, waited, took time.Duration, verbose bool) {
+func write(mark, text string) {
+	fmt.Fprintf(messages, "hcc %s %s\n", mark, strings.ReplaceAll(text, "\n", "\n      "))
+}
+
+func (h *runner) report(r *session.Result, err error, changed map[string]bool, waited, took time.Duration) {
+	e := h.outcome(r, err, changed, took)
 	var re *link.Restart
 	var ce *session.CompileError
 	switch {
 	case errors.As(err, &re):
-		say("↻", "not patched: build and start the program again\n%s", strings.Join(re.Reasons, "\n"))
+		h.tell(e, "↻", "not patched: build and start the program again\n%s", strings.Join(re.Reasons, "\n"))
 		return
 	case errors.As(err, &ce):
-		say("✗", "compile error\n%s", ce.Output)
+		h.tell(e, "✗", "compile error\n%s", ce.Output)
 		return
 	case err != nil:
-		say("✗", "%v", err)
+		h.tell(e, "✗", "%v", err)
 		return
 	}
 	if len(r.Patched) == 0 {
-		say("·", "no function changed")
+		h.tell(e, "·", "no function changed")
 	} else {
-		say("✓", "patched %s · %dms", list(r.Patched, verbose), took.Milliseconds())
+		h.tell(e, "✓", "patched %s · %dms", list(r.Patched, h.verbose), took.Milliseconds())
 	}
-	if r.Unfit != nil && len(r.Unfit.Optimised) > 0 {
-		say("!", "%s, so the program may still use old code", built(r.Unfit, false))
+	if text := unsure(r); text != "" {
+		say("!", "%s", text)
 	}
 	if len(r.Kept) > 0 {
 		say("·", "kept the current value of %s; the new initial value applies after a restart", strings.Join(r.Kept, ", "))
 	}
-	if verbose {
+	if h.verbose {
 		how := ""
 		if r.Fast > 0 {
 			how = fmt.Sprintf(" (%d of %d with precompiled headers)", r.Fast, r.Sources)
 		}
 		say("·", "waited %v for the save, compile %v%s, link %v, load %v, program stopped for %v", waited.Round(time.Millisecond), r.Compile.Round(time.Millisecond), how, r.Link.Round(10*time.Microsecond), r.Load.Round(10*time.Microsecond), r.Stopped.Round(time.Microsecond))
 	}
+}
+
+// unsure says why a patch may have no effect, if it may.
+func unsure(r *session.Result) string {
+	if r.Unfit == nil || len(r.Unfit.Optimised) == 0 {
+		return ""
+	}
+	return built(r.Unfit, false) + ", so the program may still use old code"
 }
 
 // list names functions. Without -v it leaves out their parameters, and all
