@@ -29,7 +29,10 @@ int calls(void) {
 int other(void) { return maybe ? maybe() : 0; }
 
 int whole = 5;
-int even(void) { return (uintptr_t)&whole % 1024 == 0; }
+int even(void) {
+	uintptr_t at = (uintptr_t)&whole;
+	return at % 1024 == 0;
+}
 
 int interp(int n) {
 	static const void *const steps[] = {&&add, &&twice, &&done};

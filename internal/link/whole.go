@@ -468,6 +468,9 @@ func (w *whole) compare() {
 				w.stale(it)
 			}
 		}
+		if it.a.Kind != obj.Text && it.was != nil && it.was.Align < it.a.Align && slices.ContainsFunc(it.homes, func(k *Known) bool { return k.Addr%it.a.Align != 0 }) {
+			w.stale(it)
+		}
 	}
 }
 
