@@ -471,7 +471,7 @@ func TestMovesToOthersOfTheName(t *testing.T) {
 					changes = changes[1:]
 				}
 				l := p.live(t, changes...)
-				if got := names(l.Names()); got != c.patched {
+				if got := symbols(l.Names()); got != c.patched {
 					t.Errorf("patched %q, want %q", got, c.patched)
 				}
 				if now := known("b.c", c.unlike); c.unlike != "" && (now == nil || now == unlike) {
