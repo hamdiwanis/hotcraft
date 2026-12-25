@@ -226,7 +226,8 @@ func TestAttachRan(t *testing.T) {
 	a.waitLog("watching")
 	a.ran()
 	a.cmd.Process.Kill()
-	a.done <- <-a.done
+	<-a.done
+	a.done = make(chan error, 1) // the program goes on
 	a.want(a.button(), "pid", strconv.Itoa(cmd.Process.Pid), "lives", "3")
 	a.attach(cmd)
 	a.turnedAway("hcc has edited it before")
