@@ -108,7 +108,7 @@ func (f *File) readELF(b []byte, optimised bool) error {
 			n.Name = ""
 			continue
 		}
-		if s.Name == "" || strings.HasPrefix(s.Name, ".L") || Mapping(e.Machine, s.Name) {
+		if s.Name == "" || strings.HasPrefix(s.Name, ".L") || strings.HasPrefix(s.Name, "GCC_except_table") || Mapping(e.Machine, s.Name) {
 			n.Name = ""
 			continue
 		}
