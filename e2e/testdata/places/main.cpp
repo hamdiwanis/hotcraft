@@ -23,6 +23,9 @@ static const Config config = {6};
 static int hits = 40;
 static thread_local int depth = 50;
 
+static int call(int n) { return n; }
+static int (*held)(int) = call;
+
 static int check() { return 0; }
 static int bump() { return 0; }
 static int sum(const int *p) { return p[0] + p[1]; }
@@ -30,7 +33,7 @@ static int sum(const int *p) { return p[0] + p[1]; }
 int main() {
   vec = make<Vec>();
   for (int tick = 1;; tick++) {
-    std::printf("tick=%d check=%d bump=%d gone=%d limit=%d hits=%d depth=%d sum=%d\n", tick, check(), bump(), state == GONE, config.limit, hits, depth, sum(Shared::table));
+    std::printf("tick=%d check=%d bump=%d gone=%d limit=%d hits=%d depth=%d sum=%d called=%d\n", tick, check(), bump(), state == GONE, config.limit, hits, depth, sum(Shared::table), held(8));
     std::fflush(stdout);
     usleep(5000);
   }

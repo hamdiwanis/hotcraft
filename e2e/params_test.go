@@ -34,7 +34,8 @@ func TestParameters(t *testing.T) {
 		why   string
 		pairs []string
 	}{
-		{"the parameters or the result of twice changed, and handler points to it", []string{"twice(int n) { return 2 * n; }", "twice(long n) { return 3 * n; }", "(*handler)(int)", "(*handler)(long)"}},
+		{"the type of handler changed", []string{"twice(int n) { return 2 * n; }", "twice(long n) { return 3 * n; }", "(*handler)(int)", "(*handler)(long)"}},
+		{"the parameters or the result of twice changed, and handler points to it", []string{"twice(int n) { return 2 * n; }", "twice(long n) { return 3 * n; }", "= twice;", "= (int (*)(int))twice;"}},
 		{"the parameters or the result of half changed, and outer takes its address", []string{"half(int n) { return n / 2; }", "half(long n) { return n / 3; }", "(*f)(int)", "(*f)(long)"}},
 	} {
 		if said := a.edit("main.c", c.pairs...); !strings.Contains(said, c.why) {

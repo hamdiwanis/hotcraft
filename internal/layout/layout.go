@@ -467,28 +467,40 @@ func function(d *data, e *dwarf.Entry, symbol string, out Types) error {
 	if name == "" {
 		return nil
 	}
-	// An enum that is only passed on isn't in memory.
-	quiet := *d
-	d, quiet.stored = &quiet, map[string]string{}
-	how, err := passed(d, decl)
+	how, err := signature(d, decl, e, 0)
 	if err != nil {
 		return err
 	}
+	out["function "+name] = how
+	return nil
+}
+
+// signature describes how a function is called. decl has its result, and e its
+// parameters.
+func signature(d *data, decl, e *dwarf.Entry, depth int) (string, error) {
+	// An enum that is only passed on isn't in memory.
+	quiet := *d
+	d, quiet.stored, quiet.found = &quiet, map[string]string{}, nil
+	how, err := passed(d, decl, depth)
+	if err != nil {
+		return "", err
+	}
+	r := d.Reader()
 	r.Seek(e.Offset)
 	r.Next()
 	for e.Children {
 		c, err := r.Next()
 		if err != nil {
-			return err
+			return "", err
 		}
 		if c == nil || c.Tag == 0 {
 			break
 		}
 		switch c.Tag {
 		case dwarf.TagFormalParameter:
-			t, err := passed(d, c)
+			t, err := passed(d, c, depth)
 			if err != nil {
-				return err
+				return "", err
 			}
 			how += ", " + t
 		case dwarf.TagUnspecifiedParameters:
@@ -498,8 +510,7 @@ func function(d *data, e *dwarf.Entry, symbol string, out Types) error {
 			r.SkipChildren()
 		}
 	}
-	out["function "+name] = how
-	return nil
+	return how, nil
 }
 
 // static reports whether a variable's location is a fixed address or a
@@ -585,8 +596,8 @@ func unnamed(d *data, e *dwarf.Entry) (*dwarf.Entry, error) {
 
 // passed names the type of a parameter or result. A signed integer is passed in
 // the same way as an unsigned one, unless it's smaller than a register.
-func passed(d *data, e *dwarf.Entry) (string, error) {
-	n, err := typeName(d, e, true, 0)
+func passed(d *data, e *dwarf.Entry, depth int) (string, error) {
+	n, err := typeName(d, e, true, depth)
 	name, size, _ := strings.Cut(n, "/")
 	word := func(w string) bool { return w == "int" || w == "long" || w == "unsigned" || w == "signed" }
 	if words := strings.Fields(name); (size == "4" || size == "8") && !slices.ContainsFunc(words, func(w string) bool { return !word(w) }) {
@@ -645,6 +656,9 @@ func typeName(d *data, e *dwarf.Entry, behind bool, depth int) (string, error) {
 			el += fmt.Sprintf("[%v,%v]", c.Val(dwarf.AttrCount), c.Val(dwarf.AttrUpperBound))
 		}
 		return el, nil
+	case dwarf.TagSubroutineType:
+		how, err := signature(d, t, t, depth+1)
+		return fmt.Sprintf("%v(%s)", t.Tag, how), err
 	}
 	behind = behind || t.Tag == dwarf.TagPointerType || t.Tag == dwarf.TagReferenceType || t.Tag == dwarf.TagRvalueReferenceType
 	in, err := typeName(d, t, behind, depth+1)

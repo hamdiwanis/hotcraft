@@ -81,6 +81,27 @@ func TestPassedAlike(t *testing.T) {
 	}
 }
 
+// The program goes on calling old functions through its pointers.
+func TestPointersToFunctions(t *testing.T) {
+	const old = "enum M { A }; struct S { int (*one)(int n, char *s); int (*two)(enum M); int (*three)(struct S *); } s; int (*four)(int);"
+	for _, c := range []struct{ old, new, want string }{
+		{"int (*one)(int n", "int (*one)(double n", "S"},
+		{"char *s)", "char *s, int m)", "S"},
+		{"char *s)", "char *s, ...)", "S"},
+		{"(*four)(int)", "(*four)(long)", "variable four"},
+		{"int n, char *s", "unsigned m, const char *t", ""},
+		{"{ A }", "{ B, A }", ""},
+	} {
+		if got := strings.Join(Changed(read(t, "a.c", old), read(t, "a.c", strings.Replace(old, c.old, c.new, 1))), " "); got != c.want {
+			t.Errorf("%s: %q changed, want %q", c.new, got, c.want)
+		}
+	}
+	const member = "struct A { int f(int); }; int (A::*m)(int);"
+	if got := Changed(read(t, "a.cpp", member), read(t, "a.cpp", strings.ReplaceAll(member, "(int)", "(float)"))); !slices.Equal(got, []string{"variable m"}) {
+		t.Errorf("%q changed", got)
+	}
+}
+
 func TestConst(t *testing.T) {
 	old := read(t, "a.c", "struct A { char *s; void *p; } a; int i; int f(char *s, void *p) { return 1; }")
 	new := read(t, "a.c", "struct A { const char *s; const void *p; } a; const int i; int f(const char *restrict s, const void *p) { return 1; }")

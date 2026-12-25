@@ -1114,7 +1114,8 @@ where threads have them. On Linux, libstdc++ has one for `std::call_once`, which
 - **New parameters or another result type are refused** for a function that is
   passed around as a pointer: something may still call it the old way. The same
   goes for one that code without a known source uses, and for one that a library
-  or `dlsym` may have found by its name.
+  or `dlsym` may have found by its name. A variable or member that points to
+  functions can't get another type: the program has old functions in it.
 - **A constant can't change while the program keeps a pointer to it** in a
   variable, on the heap, or in a call that lasts as long as its thread, such as
   `main`: that pointer would lead to the old one. hotcraft looks through the

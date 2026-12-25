@@ -23,11 +23,12 @@ func TestPlaces(t *testing.T) {
 		{[]string{"static constexpr int table", "static inline int table", bump, "static int bump() { return ++Shared::table[0]; }"}, "table"},
 		{[]string{"static int hits", "static thread_local int hits", bump, "static int bump() { return ++hits; }"}, "hits was a variable in the program, and is thread-local now"},
 		{[]string{"static thread_local int depth", "static int depth", bump, "static int bump() { return ++depth; }"}, "depth was thread-local in the program, and is a variable now"},
+		{[]string{"call(int n)", "call(double n)", "(*held)(int)", "(*held)(double)"}, "the type of held changed"},
 	} {
 		if said := a.edit("main.cpp", c.edit...); !strings.Contains(said, "not patched") || !strings.Contains(said, c.says) {
 			t.Errorf("%q: hcc said %q, want %q", c.edit[1], said, c.says)
 		}
-		a.want(a.next(), "check", "0", "bump", "0", "gone", "1", "limit", "6", "hits", "40", "depth", "50", "sum", "3")
+		a.want(a.next(), "check", "0", "bump", "0", "gone", "1", "limit", "6", "hits", "40", "depth", "50", "sum", "3", "called", "8")
 		var back []string
 		for i := len(c.edit) - 2; i >= 0; i -= 2 {
 			back = append(back, c.edit[i+1], c.edit[i])
