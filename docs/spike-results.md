@@ -1178,6 +1178,10 @@ hotcraft says so.
 - **A header saved in the first seconds may be refused** if hotcraft hadn't
   compiled a file that uses it, and only the compiler can tell that it does: the
   name comes from a macro. The old text is gone then. `-build` helps.
+- **A new header that hides another one** of the same name, because its folder
+  comes first, goes into all files that include that name. If only a macro names
+  it, hotcraft doesn't notice, and such a file keeps the old header until you save
+  it.
 - **A start script** (`-exe`) reaches the program only if the program inherits
   the environment: `sudo` and `env -i` don't pass it on. On macOS, neither do
   the system's own shells, so hotcraft refuses scripts for them.

@@ -70,3 +70,39 @@ func TestOlderFiles(t *testing.T) {
 	write("a.h", "int j();\n", -time.Minute)
 	is("unknown, from before the build", "a.h", false)
 }
+
+func TestFoundHeaders(t *testing.T) {
+	dir := t.TempDir()
+	path := func(n string) string { return filepath.Join(dir, n) }
+	write := func(name, text string) {
+		os.MkdirAll(filepath.Dir(path(name)), 0o755)
+		if err := os.WriteFile(path(name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := &Session{}
+	e := &compdb.Entry{Source: path("a.cpp"), Dir: dir, Args: []string{"c++", "-Iover", "-Iinc", "-c", "a.cpp"}}
+	write("a.cpp", "#include <x.h>\n")
+	write("inc/x.h", "#include \"y.h\"\n#if __has_include(<z.h>)\n#endif\n")
+	write("inc/y.h", "")
+	files := []string{e.Source, path("inc/x.h"), path("inc/y.h")}
+	time.Sleep(2 * coarse)
+	first, ok := s.found(e, files, time.Now())
+	if !ok {
+		t.Error("nothing is new")
+	}
+	is := func(name string, want bool) {
+		t.Helper()
+		began := time.Now()
+		write(name, "")
+		if sum, ok := s.found(e, files, began); (sum != first) != want || ok == want {
+			t.Errorf("%s: changed %v, seen by a compile from before: %v", name, sum != first, ok)
+		}
+		os.Remove(path(name))
+	}
+	is("over/x.h", true)
+	is("over/y.h", true)
+	is("inc/z.h", true)
+	is("over/other.h", false)
+	is("y.h", false)
+}

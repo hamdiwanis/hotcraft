@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"os/exec"
@@ -132,6 +133,37 @@ func (v *view) of(u *unit, deps, all []string) (sum [sha256.Size]byte, ok bool) 
 			fmt.Fprintln(h, p, versions([]string{p})[p])
 		}
 	}
+	own := map[string]bool{u.Source: true}
+	for _, d := range deps {
+		own[d] = true
+	}
+	v.places(h, &u.Entry, own, all)
+	for _, f := range all {
+		t := v.text(f)
+		fmt.Fprintf(h, "%s %x\n", f, t.is)
+		if own[f] && !t.whole {
+			return sum, false
+		}
+	}
+	h.Sum(sum[:0])
+	v.sums[&all[0]] = sum
+	return sum, true
+}
+
+// found tells apart which of the places have a file where the headers could be
+// that these files include. It reports false if one of them got its file later,
+// which a compile that began then may not have seen.
+func (s *Session) found(e *compdb.Entry, files []string, began time.Time) (sum [sha256.Size]byte, ok bool) {
+	v, own, h := s.view(), map[string]bool{}, sha256.New()
+	for _, f := range files {
+		own[f] = true
+	}
+	v.places(h, e, own, files)
+	h.Sum(sum[:0])
+	return sum, v.latest <= began.Add(-coarse).UnixNano()
+}
+
+func (v *view) places(h io.Writer, e *compdb.Entry, own map[string]bool, all []string) {
 	seen, used := map[string]bool{}, map[string]bool{}
 	for _, f := range all {
 		used[f] = true
@@ -147,7 +179,7 @@ func (v *view) of(u *unit, deps, all []string) (sum [sha256.Size]byte, ok bool) 
 			}
 		}
 	}
-	folders, forced := u.Search()
+	folders, forced := e.Search()
 	find := func(name string) {
 		if !seen[name] {
 			seen[name] = true
@@ -157,29 +189,17 @@ func (v *view) of(u *unit, deps, all []string) (sum [sha256.Size]byte, ok bool) 
 		}
 	}
 	for _, n := range forced {
-		look(filepath.Join(u.Dir, n[1:]))
+		look(filepath.Join(e.Dir, n[1:]))
 		find(n)
 	}
-	own := map[string]bool{u.Source: true}
-	for _, d := range deps {
-		own[d] = true
-	}
 	for _, f := range all {
-		t := v.text(f)
-		fmt.Fprintf(h, "%s %x\n", f, t.is)
-		if own[f] && !t.whole {
-			return sum, false
-		}
-		for _, n := range t.names {
+		for _, n := range v.text(f).names {
 			if own[f] && n[0] == '"' {
 				look(filepath.Join(filepath.Dir(f), n[1:]))
 			}
 			find(n)
 		}
 	}
-	h.Sum(sum[:0])
-	v.sums[&all[0]] = sum
-	return sum, true
 }
 
 // recall returns the result of an earlier compile of the same. The object file

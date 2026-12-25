@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"maps"
@@ -35,6 +36,7 @@ type fast struct {
 	deps     []string // headers in it
 	all      []string // also the system's
 	stamp    string
+	found    [sha256.Size]byte   // of the places for headers
 	pairs    map[string]obj.Pair // functions that come out differently this way
 	missing  layout.Types        // types that the compiler leaves out this way
 	size     int64
@@ -137,7 +139,8 @@ func (s *Session) usable(u *unit) (*fast, string) {
 		return nil, ""
 	}
 	b, err := os.ReadFile(u.Source)
-	if err != nil || compdb.Preamble(string(b)) != f.preamble || stamp(f.deps) != f.stamp {
+	found, _ := s.found(&u.Entry, append([]string{u.Source}, f.deps...), time.Now())
+	if err != nil || compdb.Preamble(string(b)) != f.preamble || stamp(f.deps) != f.stamp || found != f.found {
 		s.forget(u, f)
 		return nil, ""
 	}
@@ -290,6 +293,10 @@ func (s *Session) precompile(u *unit) (done bool, err error) {
 			if _, ok := c.types[n]; !ok {
 				f.missing[n] = l
 			}
+		}
+		var ok bool
+		if f.found, ok = s.found(&u.Entry, append([]string{u.Source}, f.deps...), began); !ok {
+			return false, nil
 		}
 		f.used = time.Now()
 		if fi, err := os.Stat(out); err == nil {

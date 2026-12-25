@@ -46,7 +46,7 @@ func (s *Session) imported(ctx context.Context, e *compdb.Entry) (uses []used, e
 		if m.From == nil {
 			continue
 		}
-		p, err := s.shared().current(ctx, m.From.SameModule(), func(known []string) (*pch, error) {
+		p, err := s.shared().current(ctx, m.From.SameModule(), s.finds(m.From), func(known []string) (*pch, error) {
 			return s.compileModule(ctx, m.From, append(known, m.From.Source))
 		})
 		if err != nil {
@@ -107,6 +107,6 @@ func (s *Session) compileModule(ctx context.Context, e *compdb.Entry, known []st
 	for _, m := range p.uses {
 		p.deps = merge(p.deps, m.deps)
 	}
-	p.made = unchanged(p.deps, before, began)
+	s.date(p, e, before, began)
 	return p, nil
 }

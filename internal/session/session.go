@@ -554,6 +554,15 @@ func (u *unit) saved() (t time.Time) {
 	return t
 }
 
+// Outdated reports whether a file was compiled last in another version than it has.
+func (s *Session) Outdated(file string) bool {
+	now := versions([]string{file})[file]
+	return slices.ContainsFunc(s.units, func(u *unit) bool {
+		was, ok := u.made[file]
+		return ok && was != now
+	})
+}
+
 // Clean removes the temporary files of this run.
 func Clean() { clean(true) }
 
@@ -955,6 +964,9 @@ func (s *Session) compileWhile(units []*unit, meanwhile func(done <-chan struct{
 			defer func() { <-sem }()
 			if errs[i] = context.Cause(ctx); errs[i] == nil {
 				out[i], take[i], errs[i] = s.attempt(ctx, u)
+				if errs[i] == nil && out[i].made == nil { // a header that is new here may have been saved meanwhile
+					out[i], take[i], errs[i] = s.attempt(ctx, u, out[i].deps...)
+				}
 			}
 		}()
 	}
@@ -993,12 +1005,13 @@ func (s *Session) compileOne(u *unit) (compiled, error) {
 	return c, err
 }
 
-// attempt compiles a unit and leaves it as it is. take gives it the result.
-func (s *Session) attempt(ctx context.Context, u *unit) (c compiled, take func(), err error) {
+// attempt compiles a unit and leaves it as it is. take gives it the result. more
+// are files that it uses as well.
+func (s *Session) attempt(ctx context.Context, u *unit, more ...string) (c compiled, take func(), err error) {
 	if u.pending && u.current() {
 		return u.last, func() {}, nil
 	}
-	began, before := time.Now(), versions(u.files())
+	began, before := time.Now(), versions(append(u.files(), more...))
 	keep := u.keep
 	if keep != "" {
 		keep += ".new"
@@ -1265,18 +1278,29 @@ func (s *Session) save(files map[string]bool, hit map[*unit]bool, waiting bool, 
 		}
 	}()
 	objs, errs := s.compileWhile(units, s.meanwhile)
-	own := units
-	for more := s.beside(units, errs); len(more) > 0 && s.ctx.Err() == nil; more = s.beside(units, errs) {
-		for _, u := range more {
-			was = append(was, u.live())
+	own, seen := slices.Clone(units), map[*unit]bool{}
+	for more := s.beside(units, errs, seen); len(more) > 0 && s.ctx.Err() == nil; more = s.beside(units, errs, seen) {
+		before := make([]compiled, len(more))
+		for i, u := range more {
+			before[i] = u.live()
 		}
 		o, e := s.compileWhile(more, s.meanwhile)
-		units, objs, errs = slices.Concat(units, more), append(objs, o...), append(errs, e...)
+		for i, u := range more {
+			if at := slices.Index(units, u); at >= 0 {
+				objs[at], errs[at] = o[i], e[i]
+				continue
+			}
+			units, was, objs, errs = append(units, u), append(was, before[i]), append(objs, o[i]), append(errs, e[i])
+		}
 	}
 	if err := context.Cause(s.ctx); err != nil {
 		return nil, err
 	}
-	if current != nil && !current() {
+	stale := current != nil && !current()
+	for i, u := range units {
+		stale = stale || current != nil && errs[i] == nil && u.made == nil
+	}
+	if stale {
 		return nil, ErrStale
 	}
 	s.unread.saved(s.known(files), s.units)

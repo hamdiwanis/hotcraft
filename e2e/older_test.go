@@ -1,6 +1,11 @@
 package e2e
 
-import "testing"
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+)
 
 // A save can't go in if it was compiled with a header that the program has an
 // older version of in another file.
@@ -45,4 +50,64 @@ func TestOlderHeader(t *testing.T) {
 	contains(t, a.edit("prog.cpp", "double speed", "int speed"), "compile error")
 	contains(t, a.edit("api.h", "double speed", "int speed"), "✓ patched", "fresh.cpp is new in the program")
 	is("143", "204")
+}
+
+// A new header comes before the one that the program was built with.
+func TestHidingHeader(t *testing.T) {
+	t.Parallel()
+	a := buildFiles(t, map[string]string{
+		"inc/speed.h": "extern int speed;\n",
+		"prog.h":      "#include <speed.h>\n",
+		"prog.cpp":    "#include \"prog.h\"\nint speed = 3;\n",
+		"user.cpp":    "#include <speed.h>\nint user() { return speed + 100; }\n",
+		"main.cpp": `#include <cstdio>
+#include <unistd.h>
+int user();
+int main() {
+	for (int tick = 1;; tick++) {
+		printf("tick=%d user=%d\n", tick, user());
+		fflush(stdout);
+		usleep(5000);
+	}
+}
+`}, func(string) []string { return []string{"-g", "-O0", "-Iover", "-Iinc"} })
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+	a.want(a.next(), "user", "103")
+	contains(t, a.edit("prog.cpp", "int speed = 3;", "int speed = 3; // m/s"), "no function changed")
+
+	a.write("over/speed.h", "extern double speed;\n")
+	contains(t, a.edit("user.cpp", "+ 100", "+ 110"), "not patched: speed.h changed, and prog.cpp, which uses it, doesn't compile")
+	a.refused(a.edit("prog.cpp", "int speed", "double speed"), "the type of speed changed")
+	a.want(a.next(), "user", "103")
+	a.remove("over/speed.h")
+	a.patched(a.edit("prog.cpp", "double speed", "int speed"), "user()")
+	a.want(a.next(), "user", "113")
+}
+
+// A file gets a header that is saved again during the compile, and another one
+// that is saved again after it.
+func TestNewHeaderAgain(t *testing.T) {
+	t.Parallel()
+	a := build(t, "versions")
+	a.wrap(`"$@"; code=$?; [ ! -e next ] || { cat next > late.h; rm next; }; exit $code`)
+	tool, err := exec.LookPath("c++filt")
+	if err != nil {
+		t.Skip(err)
+	}
+	a.write("bin/c++filt", "#!/bin/sh\n[ ! -e '"+a.dir+"/soon' ] || { cat '"+a.dir+"/soon' > '"+a.dir+"/later.h'; rm '"+a.dir+"/soon'; }\nexec "+tool+" \"$@\"\n")
+	if err := os.Chmod(filepath.Join(a.dir, "bin/c++filt"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	a.env = append(a.env, "PATH="+a.dir+"/bin:"+os.Getenv("PATH"))
+	a.ready(os.Getenv("HOTCRAFT_FAST"), nil)
+
+	a.put("late.h", "enum { LATE = 5 };\n")
+	a.put("next", "enum { LATE = 2 };\n")
+	a.patched(a.edit("other.cpp", "int other() { return 1; }", "#include \"late.h\"\nint other() { return LATE; }"), "other()")
+	a.want(a.next(), "other", "2")
+
+	a.put("later.h", "enum { LATER = 10 };\n")
+	a.put("soon", "enum { LATER = 20 };\n")
+	a.patched(a.edit("other.cpp", "\"late.h\"", "\"late.h\"\n#include \"later.h\"", "LATE;", "LATE + LATER;"), "other()")
+	a.see("other", "22")
 }

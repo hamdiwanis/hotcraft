@@ -71,7 +71,7 @@ func (q *search) fitting(units []*unit, joined []string) func(agent.Loaded) erro
 			if fi, err := os.Stat(e.Made()); err == nil {
 				built = min(built, fi.ModTime().UnixNano())
 			}
-			for _, f := range v.named(e.Source, now) {
+			for _, f := range v.named([]string{e.Source}, now) {
 				if is, ok := now[f]; ok && !v.had(f, built, is) {
 					return fmt.Errorf("it loaded %s itself, which was built with another %s", filepath.Base(l.Path), filepath.Base(f))
 				}

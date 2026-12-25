@@ -2,12 +2,15 @@ package session
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"maps"
 	"os"
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/hamdiwanis/hotcraft/internal/compdb"
 )
 
 // maxPCH is how much disk space these may take while nothing uses them.
@@ -32,6 +35,7 @@ type pch struct {
 	deps  []string
 	all   []string           // also the system's
 	made  map[string]version // the versions of deps, or nil if they were changing
+	found [sha256.Size]byte  // of the places for headers
 	uses  []used
 	size  int64
 	used  time.Time
@@ -67,8 +71,9 @@ func (q *pchs) clean(p *pch) {
 	}
 }
 
-// What current returns has to be released.
-func (q *pchs) current(ctx context.Context, key string, build func(known []string) (*pch, error)) (*pch, error) {
+// current returns the latest one, if found still says the same of its files. It
+// has to be released.
+func (q *pchs) current(ctx context.Context, key string, found func([]string) [sha256.Size]byte, build func(known []string) (*pch, error)) (*pch, error) {
 	q.mu.Lock()
 	if q.all == nil {
 		q.all = map[string]*making{}
@@ -88,7 +93,7 @@ func (q *pchs) current(ctx context.Context, key string, build func(known []strin
 		return nil, context.Cause(ctx)
 	}
 	old := q.take(h)
-	if old != nil && old.made != nil && maps.Equal(old.made, versions(old.deps)) {
+	if old != nil && old.made != nil && maps.Equal(old.made, versions(old.deps)) && found(old.deps) == old.found {
 		return old, nil
 	}
 	var known []string
@@ -166,9 +171,24 @@ func (s *Session) withHeader(ctx context.Context, u *unit, args []string) (_ []s
 }
 
 func (s *Session) header(ctx context.Context, u *unit) (*pch, error) {
-	return s.shared().current(ctx, u.SamePCH(), func(known []string) (*pch, error) {
+	return s.shared().current(ctx, u.SamePCH(), s.finds(&u.Entry), func(known []string) (*pch, error) {
 		return s.precompilePCH(ctx, u, append(known, u.PCH))
 	})
+}
+
+func (s *Session) finds(e *compdb.Entry) func([]string) [sha256.Size]byte {
+	return func(files []string) [sha256.Size]byte {
+		sum, _ := s.found(e, files, time.Now())
+		return sum
+	}
+}
+
+// date notes what a compile that began then was made from.
+func (s *Session) date(p *pch, e *compdb.Entry, before map[string]version, began time.Time) {
+	var ok bool
+	if p.found, ok = s.found(e, p.deps, began); ok {
+		p.made = unchanged(p.deps, before, began)
+	}
 }
 
 func (s *Session) precompilePCH(ctx context.Context, u *unit, known []string) (p *pch, err error) {
@@ -199,7 +219,7 @@ func (s *Session) precompilePCH(ctx context.Context, u *unit, known []string) (p
 	}
 	p.deps, p.all = s.deps(deps, &u.Entry)
 	p.deps = merge(p.deps, []string{u.PCH})
-	p.made = unchanged(p.deps, before, began)
+	s.date(p, &u.Entry, before, began)
 	if fi, err := os.Stat(out); err == nil {
 		p.size = fi.Size()
 	}

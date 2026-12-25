@@ -7,7 +7,6 @@ import (
 	"maps"
 	"path/filepath"
 	"slices"
-	"strings"
 
 	"github.com/hamdiwanis/hotcraft/internal/link"
 )
@@ -57,7 +56,7 @@ func (s *Session) older(u *unit, now map[string]version) (out []string) {
 		}
 		deps := u.files()
 		if u.made == nil {
-			deps = append(deps, v.named(u.Source, now)...)
+			deps = append(deps, v.named(deps, now)...)
 		}
 		for f, is := range now {
 			was, ok := made[f]
@@ -70,17 +69,20 @@ func (s *Session) older(u *unit, now map[string]version) (out []string) {
 	return slices.Compact(out)
 }
 
-// named returns those of the files that a source includes by their names. What
-// doesn't compile doesn't say it.
-func (v *view) named(source string, files map[string]version) []string {
-	out := []string{source}
+// named adds those of the files that these include by their names. What doesn't
+// compile doesn't say it.
+func (v *view) named(from []string, files map[string]version) []string {
+	out, by := slices.Clone(from), map[string][]string{}
+	for f := range files {
+		if !slices.Contains(from, f) {
+			by[filepath.Base(f)] = append(by[filepath.Base(f)], f)
+		}
+	}
 	for i := 0; i < len(out); i++ {
 		for _, n := range v.text(out[i]).names {
-			for f := range files {
-				if strings.HasSuffix(f, "/"+filepath.Base(n[1:])) && !slices.Contains(out, f) {
-					out = append(out, f)
-				}
-			}
+			n = filepath.Base(n[1:])
+			out = append(out, by[n]...)
+			delete(by, n)
 		}
 	}
 	return out
@@ -134,20 +136,57 @@ func (r *recent) note(path string, at version, sum [sha256.Size]byte) {
 	r.sums[path][at] = sum
 }
 
-// beside returns the units that have to come along with these: the program has
-// older code of them, from a file that one of these uses too.
-func (s *Session) beside(units []*unit, errs []error) (out []*unit) {
+// beside returns the units that have to be compiled along with these: the
+// program has older code of them, from a file that one of these uses too, or
+// they may get a header now that hides another one. seen has those of before.
+func (s *Session) beside(units []*unit, errs []error, seen map[*unit]bool) (out []*unit) {
 	in, now := map[*unit]bool{}, madeFrom(units, errs)
 	for _, u := range units {
 		in[u] = true
 	}
+	came, by := s.came(units, errs), map[string][]string{}
 	for _, u := range s.units {
-		if !in[u] && s.lags(u) && !missing(u.Source) && len(s.older(u, now)) > 0 {
+		if missing(u.Source) {
+			continue
+		}
+		hidden := len(came) > 0 && !seen[u] && s.view().hidden(u, came, by)
+		if hidden {
+			u.made, seen[u] = nil, true
+		}
+		if hidden || !in[u] && s.lags(u) && len(s.older(u, now)) > 0 {
 			u.keep = s.object(u)
 			out = append(out, u)
 		}
 	}
 	return out
+}
+
+// came returns the files that these use, and that their code in the program
+// doesn't.
+func (s *Session) came(units []*unit, errs []error) map[string]version {
+	out := map[string]version{}
+	for i, u := range units {
+		if errs[i] == nil && u.live().made != nil {
+			for f, is := range u.last.made {
+				if _, ok := u.live().made[f]; !ok {
+					out[f] = is
+				}
+			}
+		}
+	}
+	return out
+}
+
+// hidden reports whether a unit may now get one of these in place of a header
+// of the same name. by remembers which of them a file names.
+func (v *view) hidden(u *unit, came map[string]version, by map[string][]string) bool {
+	its := u.files()
+	return slices.ContainsFunc(its, func(f string) bool {
+		if _, ok := by[f]; !ok {
+			by[f] = v.named([]string{f}, came)[1:]
+		}
+		return slices.ContainsFunc(by[f], func(c string) bool { return !slices.Contains(its, c) })
+	})
 }
 
 // lags reports whether the program may lack something of a unit.

@@ -1220,6 +1220,9 @@ func (r *runner) addNew() {
 	r.quiet = 0
 	for f, st := range stamps(r.s.Files()) {
 		if _, ok := r.seen[f]; !ok {
+			if r.s.Outdated(f) {
+				st = "" // it was saved again since its compile
+			}
 			r.seen[f] = st
 		}
 	}
