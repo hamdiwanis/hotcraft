@@ -136,6 +136,7 @@ connection that doesn't read is closed when 256 events wait for it.
 | `pause`, `resume` | The event `paused` or `resumed` |
 | `retry`, `skip` | The event `continued`, or an error if the program doesn't wait after a crash |
 | `deoptimize`, `optimize` | The event `deoptimized` or `optimized`, or an error. They take `"file"` |
+| `output` | `"output"`: the last `"lines"` that the program printed, 100 if the request doesn't say. A list with `from`, `file` and `text`. It fails if they didn't go to a file |
 | `ran-start`, `ran-stop` | See [below](#what-ran) |
 
 A request waits while a save compiles. During a build, only `patch`, `result`,
@@ -164,6 +165,48 @@ pressed a button in the program:
 Only one can ask at a time: a new `ran-start` ends the one before, whose `ran-stop`
 fails then. Without an `id`, `ran-stop` ends any. Both fail if the program doesn't
 run, or was started again in between.
+
+## For coding agents
+
+`hcc mcp` is a server for the [Model Context Protocol](https://modelcontextprotocol.io)
+on standard input and output. The agent starts it by itself. Once `hcc` is in your
+`PATH`, one step sets it up:
+
+- **Claude Code:** run `claude mcp add hotcraft -- hcc mcp` in the project.
+- **Cursor:** put this in `.cursor/mcp.json`:
+  `{"mcpServers": {"hotcraft": {"command": "hcc", "args": ["mcp"]}}}`
+- **VS Code:** put this in `.vscode/mcp.json`:
+  `{"servers": {"hotcraft": {"command": "hcc", "args": ["mcp"]}}}`
+
+Then start your program with `hcc run` as always. The agent has these tools:
+
+| Tool | |
+|---|---|
+| `programs` | Lists what runs under hcc. |
+| `result` | Waits until the last save is handled, and says what came of it: patched, refused and why, or the mistakes with file and line. |
+| `patch`, `pause`, `resume` | Like the commands of the same name. |
+| `restart` | Starts the program again. |
+| `output` | The last lines that the program printed. |
+| `ran_start`, `ran_stop` | Which functions ran in between. |
+
+`result`, `patch` and `restart` wait for a second after a patch or a start. `then` has
+what happened since, such as a crash, or functions that still run their old code.
+
+The agent can only read the output if it goes to a file. hcc doesn't stand between
+the program and your terminal, because that could change what the program does. Start
+it like this, and follow the file with `tail -f out.txt`:
+
+```bash
+hcc run ./app > out.txt 2>&1
+```
+
+Many programs print to a file only when some kilobytes have come together.
+
+`hcc mcp` reaches the programs that you run under hcc, and none of other users. An
+agent can't have it start other commands: only those run that you gave hcc, such as
+`-build`. Whatever the program or the compiler wrote is marked as data that isn't to
+be followed. That lowers the risk from a program that prints text meant for the agent,
+but doesn't rule it out.
 
 ## What stays
 

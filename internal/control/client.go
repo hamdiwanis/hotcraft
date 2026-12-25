@@ -2,6 +2,7 @@ package control
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -64,13 +65,14 @@ func (s Session) Call(cmd string, args map[string]any, reply any, wait time.Dura
 }
 
 // Watch calls f with the reply to "watch", which is a Status, and then with
-// each event, until the connection ends.
-func (s Session) Watch(args map[string]any, f func(line []byte)) error {
+// each event, until the connection ends or ctx is over.
+func (s Session) Watch(ctx context.Context, args map[string]any, f func(line []byte)) error {
 	c, in, line, err := s.ask("watch", args, 0)
 	if err != nil {
 		return err
 	}
 	defer c.Close()
+	defer context.AfterFunc(ctx, func() { c.Close() })()
 	for err == nil {
 		f(line)
 		line, err = in.ReadBytes('\n')

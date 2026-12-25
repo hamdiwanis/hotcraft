@@ -300,7 +300,7 @@ func TestResult(t *testing.T) {
 	if e := ask("result", "patched"); !slices.Contains(e.Functions, "label()") {
 		t.Errorf("patched %q", e.Functions)
 	}
-	const crash = `static int calls; return ++calls > 20 && *(volatile char *)8 ? "" : "v2";`
+	const crash = `static int calls; return ++calls > 200 && *(volatile char *)8 ? "" : "v2";`
 	a.change("main.cpp", `return "v2";`, crash)
 	ask("result", "patched")
 	a.waitLog("It waits")

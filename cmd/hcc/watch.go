@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -63,7 +64,7 @@ func follow(s control.Session, in []string, print func(string, ...any)) {
 	}
 	for {
 		first := true
-		err := s.Watch(map[string]any{"in": in}, func(line []byte) {
+		err := s.Watch(context.Background(), map[string]any{"in": in}, func(line []byte) {
 			rest := bytes.TrimPrefix(bytes.TrimSpace(line), []byte("{"))
 			if first {
 				first, attached = false, true

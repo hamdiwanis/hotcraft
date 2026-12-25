@@ -30,6 +30,7 @@ var clients = map[string]func(args []string) error{
 	"optimize":   askOptimize,
 	"ran":        askRan,
 	"watch":      askWatch,
+	"mcp":        askMCP,
 }
 
 // fatal is an error of a request that also ends the run.
@@ -86,6 +87,13 @@ func (r *runner) request(q control.Request) (any, error) {
 			return nil, err
 		}
 		return r.latest, nil
+	case "output":
+		var args struct{ Lines int }
+		if err := q.Args(&args); err != nil {
+			return nil, err
+		}
+		text, err := r.output(args.Lines)
+		return map[string]any{"output": text}, err
 	case "patch", "result", "pause", "resume":
 		return r.saves(q.Cmd)
 	}

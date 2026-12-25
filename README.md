@@ -55,6 +55,9 @@ For VS Code there is an [extension](editors/vscode): compile errors in the edito
 a list of what is patched, and a restart button. Other editors can use
 `hcc watch` in the same way, see [docs/protocol.md](docs/protocol.md).
 
+Coding agents can use `hcc mcp`: patch, get the result of a save, restart, and read
+what the program prints. [This](docs/protocol.md#for-coding-agents) sets it up.
+
 For a program that uses the whole terminal, `-log FILE` sends hotcraft's
 messages to a file.
 

@@ -38,6 +38,7 @@ const usage = `hcc runs a C or C++ program and patches it on every save.
   hcc report [the same as for hcc run]
   hcc try [NAME] [-dir DIR] [-log FILE] [-v]
   hcc watch [DIR...]
+  hcc mcp
   hcc version
   hcc deoptimize [-pid N] FILE
   hcc optimize [-pid N] FILE
@@ -104,6 +105,10 @@ name it lists them.
 For editors, watch prints what happens in every running hcc, one JSON object per
 line, until it is stopped. With folders, only programs from there count.
 docs/protocol.md describes it.
+
+For coding agents, mcp is a server for the Model Context Protocol on standard
+input and output. An agent can patch, get the result of a save, restart, and read
+what the program prints. docs/protocol.md says how to set it up.
 `
 
 // heard gets what say says, if it isn't nil.
