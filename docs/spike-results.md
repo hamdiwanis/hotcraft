@@ -1365,6 +1365,8 @@ reports have no names. `-v` says why.
   functions elsewhere change with it. If they were saved too, or only functions in
   the header change, the edit goes in and hcc names the file. If nothing but that
   file uses what changed, hcc says "no function changed".
+- **`__FILE__` in a header that the project precompiles by a relative name** is the
+  full path in patched functions. hcc often can't see how the build named it.
 - **Constants that come with a patch can be written,** unlike those of a build. A
   program that writes to a new string literal goes on, and crashes once it is
   built and started again.

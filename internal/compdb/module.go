@@ -259,9 +259,9 @@ func (e *Entry) CompileModule(dir, deps string, clang bool) (args []string, out 
 	args = append(e.flags(), "-MD", "-MF", deps)
 	if clang {
 		out = filepath.Join(dir, "module.pcm")
-		return append(args, "--precompile", e.Source, "-o", out), out
+		return append(args, "--precompile", e.source(), "-o", out), out
 	}
-	return append(args, "-fmodule-only", "-c", e.Source, "-o", filepath.Join(dir, "module.o")), filepath.Join(dir, "module.gcm")
+	return append(args, "-fmodule-only", "-c", e.source(), "-o", filepath.Join(dir, "module.o")), filepath.Join(dir, "module.gcm")
 }
 
 // gcc reads from a file where modules are, and writes the entry's own to out.

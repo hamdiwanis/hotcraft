@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -78,5 +79,32 @@ exec `+cxx+` "$@"
 	}
 	if p := s.faster.ready[u.key].pairs; len(p) > 0 {
 		t.Errorf("another version of the source counts as the same: %v", p)
+	}
+}
+
+func TestFullNames(t *testing.T) {
+	dir := t.TempDir()
+	os.Mkdir(filepath.Join(dir, "src"), 0o755)
+	for _, f := range []string{"src/a.cpp", "src/b c.h"} {
+		os.WriteFile(filepath.Join(dir, f), nil, 0o644)
+	}
+	got := full(`In file included from src/b c.h:2,
+                 from src/a.cpp:1:
+src/a.cpp: In function 'int f()':
+src/a.cpp:3:4: error: no
+    3 | src/a.cpp:3
+gone.h:1:1: error: no
+/usr/include/x.h:1:1: note: here
+cc1plus: all warnings being treated as errors`, dir)
+	want := strings.ReplaceAll(`In file included from @src/b c.h:2,
+                 from @src/a.cpp:1:
+@src/a.cpp: In function 'int f()':
+@src/a.cpp:3:4: error: no
+    3 | src/a.cpp:3
+gone.h:1:1: error: no
+/usr/include/x.h:1:1: note: here
+cc1plus: all warnings being treated as errors`, "@", dir+"/")
+	if got != want {
+		t.Errorf("%s\nwant\n%s", got, want)
 	}
 }

@@ -3,6 +3,7 @@ package e2e
 import (
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -163,6 +164,37 @@ int main() {
 	a.want(a.next(), "prog", "273", "strange", "73", "other", "2")
 	contains(t, a.edit("prog.cpp", "SCALE +", "SCALE + 1 +"), "✓ patched prog()")
 	a.want(a.next(), "prog", "274", "strange", "73")
+}
+
+// __FILE__ is the name that the build gave the compiler, also in new code.
+func TestFileNames(t *testing.T) {
+	t.Parallel()
+	a := buildFiles(t, map[string]string{
+		"where.h": "inline const char *header() { return __FILE__; }\n",
+		"where.cpp": `#include "where.h"
+const char *own() { return __FILE__; }
+const char *other() { return header(); }
+`,
+		"main.cpp": `#include <cstdio>
+#include <unistd.h>
+const char *own(), *other();
+int main() {
+	for (int tick = 1;; tick++) {
+		printf("tick=%d own=%s other=%s\n", tick, own(), other());
+		fflush(stdout);
+		usleep(5000);
+	}
+}
+`}, func(string) []string { return []string{"-g", "-O0"} })
+	a.start("all", nil)
+	st := a.next()
+	a.want(st, "own", "where.cpp")
+	a.poll("the faster compile", func() bool {
+		return slices.ContainsFunc(a.snapshot(&a.fast), func(l string) bool { return strings.Contains(l, " where.cpp are faster now") })
+	})
+	contains(t, a.edit("where.cpp", "own() { return", "own() { static int calls; calls++; return", "return header();", "static int calls; calls++; return header();"), "✓ patched", "with precompiled headers")
+	contains(t, a.edit("where.h", "{ return", "{ static int calls; calls++; return"), "✓ patched")
+	a.want(a.next(), "own", st["own"], "other", st["other"])
 }
 
 // Lambdas are numbered within their function. An existing std::function

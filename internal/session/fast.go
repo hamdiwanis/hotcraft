@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -371,7 +372,21 @@ func (s *Session) exec(ctx context.Context, dir string, args []string) (string, 
 	case out == "":
 		return "", fmt.Errorf("%s: %w", args[0], err)
 	}
-	return "", &CompileError{Output: strings.TrimSpace(out), Dir: dir}
+	return "", &CompileError{Output: full(strings.TrimSpace(out), dir), Dir: dir}
+}
+
+var inFile = regexp.MustCompile(`(?m)^(In file included from | +from |)([^\s/:][^:\n]*)(:)`)
+
+// full gives the files that a compiler's message names their full names.
+func full(out, dir string) string {
+	return inFile.ReplaceAllStringFunc(out, func(l string) string {
+		m := inFile.FindStringSubmatch(l)
+		path := filepath.Join(dir, m[2])
+		if fi, err := os.Stat(path); err != nil || fi.IsDir() {
+			return l
+		}
+		return m[1] + path + m[3]
+	})
 }
 
 // first returns the first line of an error.

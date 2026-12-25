@@ -179,7 +179,7 @@ func TestReport(t *testing.T) {
 // shown returns the commands for a file.
 func (a *app) shown(from int, file string) (out []string) {
 	for _, c := range a.snapshot(&a.cc)[from:] {
-		if strings.Contains(c, " -c "+filepath.Join(a.dir, file)+" ") {
+		if strings.Contains(c, " -c "+file+" ") {
 			out = append(out, strings.TrimPrefix(c, "hcc $ "))
 		}
 	}

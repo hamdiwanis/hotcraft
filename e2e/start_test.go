@@ -577,7 +577,7 @@ func TestNoObjects(t *testing.T) {
 func TestFirstCompileFails(t *testing.T) {
 	t.Parallel()
 	a := build(t, "app")
-	a.write("only.sh", "#!/bin/sh\ncase \"$*\" in *'-c "+a.dir+"/util.c '*) [ -e fixed ] || { echo 'util.c:1:1: error: not today' >&2; exit 1; };; esac\nexec \"$@\"\n")
+	a.write("only.sh", "#!/bin/sh\ncase \"$*\" in *'-c util.c '*) [ -e fixed ] || { echo 'util.c:1:1: error: not today' >&2; exit 1; };; esac\nexec \"$@\"\n")
 	os.Chmod(filepath.Join(a.dir, "only.sh"), 0o755)
 	a.commands(func(db []command) []command {
 		for i := range db {

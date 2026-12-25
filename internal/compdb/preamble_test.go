@@ -1,6 +1,12 @@
 package compdb
 
 import (
+	"cmp"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -37,11 +43,74 @@ func TestPreamble(t *testing.T) {
 func TestRest(t *testing.T) {
 	e := Entry{Dir: "/p/build", Source: `/p/a "b".cpp`, Args: []string{"ccache", "g++", "-O0", "-gsplit-dwarf", "-c", `../a "b".cpp`, "-o", "x.o"}}
 	src := "#include <a>\n#include <b>\nint x;\n"
-	if got, want := e.Rest(src, Preamble(src)), "#line 1 \"/p/a \\\"b\\\".cpp\"\n\n\nint x;\n"; got != want {
+	if got, want := e.Rest(src, Preamble(src)), "#line 1 \"../a \\\"b\\\".cpp\"\n\n\nint x;\n"; got != want {
 		t.Errorf("%q, want %q", got, want)
 	}
 	got := strings.Join(e.CommandWith("/t/h.hpp", "/t/s.cpp", "/t/o", "/t/d", false), " ")
-	if !strings.HasPrefix(got, "ccache g++ -iquote /p -O0 -g ") || !strings.HasSuffix(got, " -include /t/h.hpp -fdebug-prefix-map=/t=/p -MD -MF /t/d -c /t/s.cpp -o /t/o") {
+	if !strings.HasPrefix(got, "ccache g++ -iquote .. -O0 -g ") || !strings.HasSuffix(got, " -include /t/h.hpp -fdebug-prefix-map=/t=/p -MD -MF /t/d -c /t/s.cpp -o /t/o") {
 		t.Error(got)
+	}
+}
+
+// Files that a compiler sees in another way still have the names that they
+// would have in the build.
+func TestFileNames(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cxx := cmp.Or(os.Getenv("CXX"), "c++")
+	says, _ := exec.Command(cxx, "--version").CombinedOutput()
+	clang := strings.Contains(string(says), "clang")
+	const src = "#include \"near.h\"\n#include <far.h>\n\nconst char *own() { return \"@\" __FILE__; }\nconst char *all(int n) { return n ? near() : far(); }\n"
+	for path, text := range map[string]string{
+		"src/a.cpp": src, "src/near.h": "inline const char *near() { return \"@\" __FILE__; }\n", "inc/far.h": "inline const char *far() { return \"@\" __FILE__; }\n",
+	} {
+		os.MkdirAll(filepath.Join(dir, filepath.Dir(path)), 0o755)
+		os.WriteFile(filepath.Join(dir, path), []byte(text), 0o644)
+	}
+	os.Mkdir(filepath.Join(dir, "build"), 0o755)
+	os.Mkdir(filepath.Join(dir, "tmp"), 0o755)
+	names := regexp.MustCompile(`@[\w./]+\x00`)
+	for _, c := range [][]string{{"src", "a.cpp"}, {"build", "../src/a.cpp"}, {".", "src/a.cpp"}, {"src", dir + "/src/a.cpp"},
+		{"src", "a.cpp", "-fmacro-prefix-map=../inc=own"}, {"src", "a.cpp", "-ffile-prefix-map=./="}, {"build", dir + "/src/a.cpp", "-ffile-prefix-map=" + dir + "/=/"}} {
+		in := filepath.Join(dir, c[0])
+		inc, _ := filepath.Rel(in, filepath.Join(dir, "inc"))
+		e := Entry{Dir: in, Source: filepath.Join(dir, "src/a.cpp"), Args: append([]string{cxx, "-I" + inc, "-c", c[1]}, c[2:]...)}
+		run := func(args []string) {
+			t.Helper()
+			cmd := exec.Command(args[0], args[1:]...)
+			cmd.Dir = in
+			if b, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("%v\n%s", err, b)
+			}
+		}
+		strs := func(o string) []string {
+			b, _ := os.ReadFile(o)
+			var out []string
+			for _, m := range names.FindAll(b, -1) {
+				out = append(out, string(m[:len(m)-1]))
+			}
+			slices.Sort(out)
+			return slices.Compact(out)
+		}
+		at := func(n string) string { return filepath.Join(dir, "tmp", n) }
+		run(append([]string{cxx, "-I" + inc, "-c", c[1], "-o", at("build.o")}, c[2:]...))
+		run(e.Command(at("normal.o"), at("d")))
+		pre := Preamble(src)
+		os.WriteFile(at("h.hpp"), []byte(e.Header(pre)), 0o644)
+		args, _ := e.Precompile(at("h.hpp"), at("d"), clang)
+		run(args)
+		os.WriteFile(at("rest.cpp"), []byte(e.Rest(src, pre)), 0o644)
+		run(e.CommandWith(at("h.hpp"), at("rest.cpp"), at("fast.o"), at("d"), clang))
+		want := strs(at("build.o"))
+		if len(want) != 3 {
+			t.Fatalf("the build has %q", want)
+		}
+		for _, o := range []string{"normal.o", "fast.o"} {
+			if got := strs(at(o)); !slices.Equal(got, want) {
+				t.Errorf("%q: %s has %q, want %q", c, o, got, want)
+			}
+		}
 	}
 }

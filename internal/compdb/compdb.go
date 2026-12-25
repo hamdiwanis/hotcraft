@@ -141,7 +141,7 @@ func (e Entry) Unoptimised() Entry {
 // Command returns the command that compiles the entry's file to out and
 // writes its header list to deps.
 func (e *Entry) Command(out, deps string) []string {
-	return append(e.flags(), "-MD", "-MF", deps, "-c", e.Source, "-o", out)
+	return append(e.flags(), "-MD", "-MF", deps, "-c", e.source(), "-o", out)
 }
 
 // Alone returns a command for people to run, which needs none of hotcraft's own files.
@@ -155,13 +155,13 @@ func (e *Entry) Alone(clang bool) string {
 	case !clang && !e.Part:
 		first = []string{"-include", os.DevNull}
 	}
-	args := append(e.flags(), "-c", e.Source, "-o", os.DevNull)
+	args := append(e.flags(), "-c", e.source(), "-o", os.DevNull)
 	return "cd " + Quote(e.Dir) + " && " + Quote(slices.Insert(args, len(e.Compiler()), first...)...)
 }
 
 // List returns the command that only writes the header list.
 func (e *Entry) List(deps string) []string {
-	return append(e.flags(), "-M", "-MF", deps, e.Source)
+	return append(e.flags(), "-M", "-MF", deps, e.source())
 }
 
 func (e *Entry) Options() string { return "cd " + Quote(e.Dir) + " && " + Quote(e.flags()...) }
@@ -170,7 +170,7 @@ func (e *Entry) Options() string { return "cd " + Quote(e.Dir) + " && " + Quote(
 // assembly for package move. gcc's functions save no registers then, and
 // nothing but their variables decides where these are.
 func (e *Entry) Assembly(out string, gcc bool) []string {
-	args := append(e.flags(), "-w", "-fno-stack-protector", "-fno-stack-clash-protection", "-S", e.Source, "-o", out)
+	args := append(e.flags(), "-w", "-fno-stack-protector", "-fno-stack-clash-protection", "-S", e.source(), "-o", out)
 	if gcc {
 		args = append(args, "-fstack-reuse=none", "-ffixed-rbx", "-ffixed-r12", "-ffixed-r13", "-ffixed-r14", "-ffixed-r15")
 	}
@@ -179,7 +179,7 @@ func (e *Entry) Assembly(out string, gcc bool) []string {
 
 // Preprocess returns the command that only preprocesses the file.
 func (e *Entry) Preprocess(out string) []string {
-	return append(e.flags(), "-E", e.Source, "-o", out)
+	return append(e.flags(), "-E", e.source(), "-o", out)
 }
 
 // CommandFor returns the command for a changed copy of a preprocessed C++
@@ -239,6 +239,16 @@ func (e *Entry) flags() []string {
 		}
 	}
 	return args
+}
+
+// source is the file's name as the build gives it: __FILE__ has it.
+func (e *Entry) source() string {
+	for i, a := range e.Args {
+		if i > 0 && !strings.HasPrefix(a, "-") && e.isSource(a) && filepath.Join(e.Dir, a) == e.Source {
+			return a
+		}
+	}
+	return e.Source
 }
 
 func (e *Entry) isSource(a string) bool {

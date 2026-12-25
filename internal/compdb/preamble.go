@@ -88,7 +88,7 @@ func (e *Entry) Rest(src, preamble string) string {
 	return e.line() + strings.Repeat("\n", strings.Count(preamble, "\n")) + src[len(preamble):]
 }
 
-func (e *Entry) line() string { return "#line 1 " + strconv.Quote(e.Source) + "\n" }
+func (e *Entry) line() string { return "#line 1 " + strconv.Quote(e.source()) + "\n" }
 
 // Precompilable reports whether the entry's command leaves room for a
 // precompiled header: there can be only one, and it comes first.
@@ -116,7 +116,7 @@ func (e *Entry) HeaderName() string {
 // Precompile returns the command that precompiles header, and the file it
 // makes.
 func (e *Entry) Precompile(header, deps string, clang bool) (args []string, out string) {
-	return e.precompile(e.quote(e.flags()), header, deps, clang)
+	return e.precompile(e.quote(e.flags(), clang), header, deps, clang)
 }
 
 func (e *Entry) precompile(args []string, header, deps string, clang bool) ([]string, string) {
@@ -131,7 +131,7 @@ func (e *Entry) precompile(args []string, header, deps string, clang bool) ([]st
 // CommandWith is Command for src, the rest of the entry's file, with a
 // precompiled header.
 func (e *Entry) CommandWith(header, src, out, deps string, clang bool) []string {
-	args := e.quote(e.flags())
+	args := e.quote(e.flags(), clang)
 	if clang {
 		args = append(args, "-include-pch", header+".pch")
 	} else {
@@ -143,6 +143,11 @@ func (e *Entry) CommandWith(header, src, out, deps string, clang bool) []string 
 
 // quote makes includes with quotes work from another folder. They look in the
 // source's own folder first.
-func (e *Entry) quote(args []string) []string {
-	return slices.Insert(args, len(e.Compiler()), "-iquote", filepath.Dir(e.Source))
+func (e *Entry) quote(args []string, clang bool) []string {
+	dir := filepath.Dir(e.source())
+	more := []string{"-iquote", dir}
+	if dir == "." && !clang {
+		more = append(more, "-fmacro-prefix-map=./=") // __FILE__ has no ./ then
+	}
+	return slices.Insert(args, len(e.Compiler()), more...)
 }
