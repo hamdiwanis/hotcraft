@@ -13,6 +13,7 @@ type Edit struct {
 	old, new *Func // the last version and the one just saved, compiled alike
 	to, from []int
 	rows     []int     // of the old version, in the code that runs
+	was, is  []*loop   // the loops of the old and the new version, outer ones first
 	points   [][]point // by loop, outer ones first; the best first
 	whys     []error   // why other places in each loop are none
 	jump     int
@@ -244,7 +245,8 @@ func (e *Edit) find() {
 			first[i] = r
 		}
 	}
-	for _, l := range e.old.loops() {
+	e.was, e.is = e.old.loops(), e.new.loops()
+	for _, l := range e.was {
 		if e.old.blocks[l.head].from < e.old.setup {
 			continue
 		}
@@ -288,7 +290,7 @@ func (e *Edit) point(i, r int) (point, error) {
 
 // same checks that a statement of the new version begins at instruction j,
 // that nothing changed that ran before it, and that everything that changed
-// comes after it.
+// comes after it, in another round if need be.
 func (e *Edit) same(i, r, j int) (point, error) {
 	if j < 0 || j >= len(e.new.ins) {
 		return point{}, fmt.Errorf("line %d changed", e.old.line(i))
@@ -301,6 +303,9 @@ func (e *Edit) same(i, r, j int) (point, error) {
 	afterOld, afterNew := e.old.after(i), e.new.after(j)
 	early := func(f *Func, i int) error {
 		return fmt.Errorf("line %d changed, and its loop doesn't come back there", f.line(i))
+	}
+	if !e.inside(i, j) {
+		return point{}, early(e.new, j)
 	}
 	for k, m := range e.from {
 		switch {
@@ -316,6 +321,34 @@ func (e *Edit) same(i, r, j int) (point, error) {
 		}
 	}
 	return point{r, n}, nil
+}
+
+// inside reports whether instruction j is as deep in the loops of the new
+// version as instruction i is in those of the old one. A new statement before
+// the loop may begin with the same instruction as the first one in it.
+func (e *Edit) inside(i, j int) bool {
+	var l *loop
+	for _, o := range e.was {
+		if o.blocks[e.old.of[i]] {
+			l = o
+		}
+	}
+	var home *loop // the smallest one with the most of its instructions
+	most := 0
+	for _, n := range e.is {
+		count := 0
+		for b := range l.blocks {
+			for k := e.old.blocks[b].from; k < e.old.blocks[b].to; k++ {
+				if k != i && e.to[k] >= 0 && n.blocks[e.new.of[e.to[k]]] {
+					count++
+				}
+			}
+		}
+		if count >= most {
+			home, most = n, count
+		}
+	}
+	return home != nil && home.blocks[e.new.of[j]]
 }
 
 // instead returns where the new version goes on when the old one gets to

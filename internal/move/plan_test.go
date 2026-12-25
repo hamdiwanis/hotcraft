@@ -294,6 +294,27 @@ func testPlanAtTheEnd(t *testing.T, cc compiler) {
 	}
 }
 
+// A statement that is new before a loop, and begins like it, must not run in the
+// middle of that loop.
+func TestPlanSameStart(t *testing.T) {
+	const loop = "for (;;) {\n\t\tcalls = n;\n\t\tif (rest(1)) break;\n\t}\n"
+	const text = "extern int rest(int);\nint calls, last;\nint run(int n) {\n\t"
+	inner := text + "for (;;) {\n\trest(9);\n\t" + loop + "\t}\n}\n"
+	for format, cc := range compilers(t) {
+		cc.t = t
+		p, old, err := cc.plan(text+loop+"}\n", text+"last = n;\n\t"+loop+"}\n")
+		if err == nil || !strings.Contains(err.Error(), "its loop doesn't come back there") {
+			t.Errorf("%s: plan %v, error %v", format, p, err)
+		}
+		if p, old, err = cc.plan(inner, strings.Replace(inner, "rest(9);\n", "rest(9);\n\tlast = n;\n", 1)); err != nil {
+			t.Fatal(err)
+		}
+		if from, to := p.lines(old); slices.Contains(from, 7) || slices.Contains(to, 6) {
+			t.Errorf("%s: from lines %v to %v", format, from, to)
+		}
+	}
+}
+
 func TestReaches(t *testing.T) {
 	was := change(t, source, []string{"\treturn total", "\trest(100);\n\treturn total"})
 	for _, c := range []struct {
