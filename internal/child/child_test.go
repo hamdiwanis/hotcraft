@@ -146,7 +146,7 @@ func TestServer(t *testing.T) {
 }
 
 func TestFamily(t *testing.T) {
-	all := []process{{9, 7, 9, "c"}, {5, 1, 5, "a"}, {7, 5, 7, "b"}, {6, 1, 5, "a"}, {8, 1, 8, "d"}, {4, 1, 4, "e"}}
+	all := []process{{9, 7, 9, "c", 0}, {5, 1, 5, "a", 0}, {7, 5, 7, "b", 0}, {6, 1, 5, "a", 0}, {8, 1, 8, "d", 0}, {4, 1, 4, "e", 0}}
 	got := family(all, 5, map[id]bool{{8, "d"}: true, {4, "before"}: true})
 	if want := "[{5 a} {7 b} {6 a} {8 d} {9 c}]"; fmt.Sprint(got) != want {
 		t.Errorf("got %v, want %s", got, want)
@@ -163,7 +163,7 @@ func TestPS(t *testing.T) {
 		found := false
 		for _, p := range all {
 			if p.pid == me.pid {
-				me.began, found = p.began, true
+				me.began, me.used, found = p.began, p.used, true
 				if p != me || p.began == "" {
 					t.Errorf("got %v, want %v", p, me)
 				}
@@ -171,6 +171,70 @@ func TestPS(t *testing.T) {
 		}
 		if !found {
 			t.Errorf("not among %d processes", len(all))
+		}
+	}
+}
+
+func TestPatient(t *testing.T) {
+	t.Parallel()
+	hurry := make(chan struct{})
+	sh := func(script string) *exec.Cmd {
+		cmd := Alone(exec.Command("sh", "-c", script))
+		cmd.Dir = t.TempDir()
+		return cmd
+	}
+	if out, err := Patient(context.Background(), sh("sleep 1.5; echo done"), hurry); err != nil || out != "done\n" {
+		t.Errorf("nobody waits: %q, %v", out, err)
+	}
+	close(hurry)
+	if out, err := Patient(context.Background(), sh("echo done"), hurry); err != nil || out != "done\n" {
+		t.Errorf("quick enough: %q, %v", out, err)
+	}
+	cmd := sh("sleep 1000 & echo $! > pid; wait")
+	start := time.Now()
+	if _, err := Patient(context.Background(), cmd, hurry); err != ErrStarved {
+		t.Errorf("it got no time: %v", err)
+	}
+	if d := time.Since(start); d > 20*time.Second {
+		t.Errorf("it took %v", d)
+	}
+	b, err := os.ReadFile(filepath.Join(cmd.Dir, "pid"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+	for end := time.Now().Add(20 * time.Second); running(pid); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			syscall.Kill(pid, syscall.SIGKILL)
+			t.Fatal("what it started still runs")
+		}
+	}
+}
+
+func TestUsed(t *testing.T) {
+	t.Parallel()
+	cmd := Alone(exec.Command("sh", "-c", "sh -c 'while :; do :; done'; true"))
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer cmd.Wait()
+	defer kill(cmd.Process.Pid)
+	for end := time.Now().Add(time.Minute); used(cmd.Process.Pid) < 50*time.Millisecond; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("a loop uses no time")
+		}
+	}
+	for s, want := range map[string]time.Duration{"0:00.03": 30 * time.Millisecond, "00:01:02": 62 * time.Second, "12:03.50": 723500 * time.Millisecond, "1-02:03:04": 26*time.Hour + 3*time.Minute + 4*time.Second} {
+		if got := clock(s); got != want {
+			t.Errorf("%s is %v", s, got)
+		}
+	}
+	for _, c := range []struct {
+		got, in time.Duration
+		want    bool
+	}{{0, time.Second, true}, {200 * time.Millisecond, time.Second, true}, {time.Second / 2, time.Second, false}, {time.Second / 2, 4 * time.Second, true}, {-time.Second, time.Second, false}} {
+		if starved(c.got, c.in) != c.want {
+			t.Errorf("%v in %v", c.got, c.in)
 		}
 	}
 }

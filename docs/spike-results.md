@@ -259,7 +259,9 @@ How it works:
   itself, which takes far less time than a preprocessor, and takes every one for
   true. It keeps the text of all these files in memory.
 - **In the background** it compiles them at a low priority, the one that changed
-  last first.
+  last first. If a save has to wait for one that hardly gets any processor time,
+  because something else is being built, that compile begins anew at the normal
+  priority.
 - **A save that only changes what functions do** needs only its own file, which is
   compiled before all others, as it was and as it is now. It goes in at once if
   each of these functions is in the program once.
@@ -284,7 +286,9 @@ These early saves wait, because the other files can matter:
   file may use it, or have one of that name.
 - An inline function, a template or a weak function: other files have copies.
 - A source that another one includes.
-- A function that a thread stays in, such as a main loop.
+- A function that a thread stays in, such as a main loop. Any function, if hotcraft
+  can't look at the threads: it has to use signals, and the thread sanitizer holds
+  them back.
 - Anything in a program with optimised files, with libraries of its own, with
   [hooks](hooks.md), with a debugger attached, that has forked, or that
   [shares hcc](processes.md) with another one.

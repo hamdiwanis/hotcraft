@@ -373,8 +373,9 @@ func (s *Session) isClang(ctx context.Context, u *compdb.Entry) (bool, error) {
 // exec runs a compiler until ctx ends. If nobody waits for it, it has a low
 // priority, not to slow down a save or the program.
 func (s *Session) exec(ctx context.Context, dir string, args []string) (string, error) {
-	if ctx.Value(inFront{}) == nil {
-		args = append([]string{"nice", "-n", "10"}, args...)
+	var wanted <-chan struct{}
+	if !isInFront(ctx) {
+		args, wanted = append([]string{"nice", "-n", "10"}, args...), rushOf(ctx).wanted()
 	}
 	if limit := s.settings.CompileLimit; limit > 0 {
 		var cancel func()
@@ -384,11 +385,13 @@ func (s *Session) exec(ctx context.Context, dir string, args []string) (string, 
 	cmd := child.Alone(exec.Command(args[0], args[1:]...))
 	cmd.Dir = dir
 	cmd.Env = append(plain(cmd.Environ()), "TMPDIR="+s.tmp) // it doesn't clean up when it's stopped
-	out, err := child.Output(ctx, cmd)
+	out, err := child.Patient(ctx, cmd, wanted)
 	switch {
 	case err == nil:
 		return out, nil
-	case ctx.Err() != nil && errors.Is(err, context.Cause(ctx)):
+	case wanted != nil && errors.Is(err, errSlow):
+		return "", child.ErrStarved // or it hangs, which the next try finds out
+	case ctx.Err() != nil && errors.Is(err, context.Cause(ctx)), errors.Is(err, child.ErrStarved):
 		return "", err
 	case out == "":
 		return "", fmt.Errorf("%s: %w", args[0], err)

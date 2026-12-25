@@ -46,7 +46,7 @@ func (s *Session) imported(ctx context.Context, e *compdb.Entry) (uses []used, e
 		if m.From == nil {
 			continue
 		}
-		p, err := s.shared().current(ctx, m.From.SameModule(), s.finds(m.From), func(known []string) (*pch, error) {
+		p, err := s.shared().current(ctx, m.From.SameModule(), s.finds(m.From), func(ctx context.Context, known []string) (*pch, error) {
 			return s.compileModule(ctx, m.From, append(known, m.From.Source))
 		})
 		if err != nil {

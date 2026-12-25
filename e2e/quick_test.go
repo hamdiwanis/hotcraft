@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -55,7 +56,7 @@ func TestQuickSave(t *testing.T) {
 func TestQuickNot(t *testing.T) {
 	t.Parallel()
 	for name, edit := range map[string][]string{
-		"a header":        {"app.h", "x * 1", "x * 3", "scale(int)"},
+		"a header":        {"app.h", "x * 1", "x * 3", "scale(int)"}, // util.c may not have had its turn
 		"a new function":  {"util.c", "int c_next(void) {", "int more(void) { return 0; }\nint c_next(void) {\n\tcounter += more();", "c_next"},
 		"a changed value": {"util.c", "next_id = 7", "next_id = 8", ""},
 	} {
@@ -66,7 +67,10 @@ func TestQuickNot(t *testing.T) {
 			a.start("off", nil)
 			said := make(chan string)
 			go func() { said <- a.edit(edit[0], edit[1], edit[2]) }()
-			a.waitLogNote(waits + ": 3 to go")
+			a.waitLogNote(waits)
+			if left := strings.Join(a.snapshot(&a.fast), "\n"); !strings.Contains(left, waits+": 3 to go") && (name != "a header" || !strings.Contains(left, waits+": 4 to go")) {
+				t.Errorf("it waits for too many: %s", left)
+			}
 			if log := strings.Join(a.snapshot(&a.log), "\n"); strings.Contains(log, "patched") {
 				t.Errorf("it didn't wait: %s", log)
 			}
@@ -111,6 +115,35 @@ func TestQuickPair(t *testing.T) {
 	a.patched(a.early("shared.c", "x * 2", "x * 3"), "twice in server, client")
 	_, st := a.agree("client")
 	a.want(st, "twice", "63")
+}
+
+// The compiles in the background get no processor time, as if other programs
+// took it all.
+func TestSaveInFront(t *testing.T) {
+	t.Parallel()
+	now, err := exec.Command("nice").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := build(t, "app")
+	a.wrap(`[ "$(nice)" -le ` + strings.TrimSpace(string(now)) + ` ] || exec sleep 1000`)
+	a.start("off", nil)
+	first := a.next()
+	a.patched(a.edit("util.c", `"c1"`, `"c2"`), "c_name")
+	a.patched(a.edit("app.h", "x * 1", "x * 3"), "scale(int)")
+	a.want(a.next(), "scaled", "21", "pid", first["pid"])
+}
+
+// The background compile of the saved file hangs, so it is dropped.
+func TestQuickHangs(t *testing.T) {
+	t.Parallel()
+	a := buildSlow(t)
+	a.hang("main.cpp")
+	a.start("off", nil)
+	first, pids := a.next(), a.hung()
+	a.patched(a.edit("main.cpp", `"v1"`, `"v2"`), "label()")
+	a.want(a.next(), "label", "v2", "pid", first["pid"])
+	a.gone(pids)
 }
 
 // A mistake keeps nothing back but the files that have to do with it.
@@ -172,7 +205,16 @@ func TestQuickSanitizers(t *testing.T) {
 			a.stalledBut("part.cpp")
 			a.start("off", nil)
 			first := a.next()
-			a.patched(a.edit("part.cpp", "* 0 + 1", "* 0 + 2"), "part(int)")
+			if name == "thread" { // it blocks signals, so without ptrace the save waits
+				time.AfterFunc(3*time.Second, a.release)
+			}
+			said := a.edit("part.cpp", "* 0 + 1", "* 0 + 2")
+			if name == "thread" && a.signals() {
+				contains(t, said, "blocks signals")
+				a.want(a.next(), "part", "1")
+				return
+			}
+			a.patched(said, "part(int)")
 			a.want(a.next(), "part", "2")
 			if said := strings.Join(a.snapshot(&a.fast), "\n"); strings.Contains(said, waits) {
 				t.Errorf("it waited: %s", said)

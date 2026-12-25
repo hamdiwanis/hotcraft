@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/agent"
+	"github.com/hamdiwanis/hotcraft/internal/child"
 	"github.com/hamdiwanis/hotcraft/internal/compdb"
 	"github.com/hamdiwanis/hotcraft/internal/image"
 	"github.com/hamdiwanis/hotcraft/internal/link"
@@ -256,7 +257,7 @@ func (s *Session) compileOnce(ctx context.Context, t *basis, u *unit) {
 			ctx = j.ctx
 		}
 	}
-	c, err := s.compileFirst(ctx, t, u)
+	c, err := promptly(ctx, func(ctx context.Context) (compiled, error) { return s.compileFirst(ctx, t, u) })
 	c.object = nil
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -273,6 +274,7 @@ func (s *Session) compileOnce(ctx context.Context, t *basis, u *unit) {
 }
 
 type attempt struct {
+	*rush
 	ctx  context.Context
 	stop func()
 	done chan struct{} // closed at its end
@@ -281,6 +283,7 @@ type attempt struct {
 func (t *basis) begin(ctx context.Context, u *unit) {
 	j := &attempt{done: make(chan struct{})}
 	j.ctx, j.stop = context.WithCancel(ctx)
+	j.ctx, j.rush = withRush(j.ctx)
 	t.busy[u] = j
 }
 
@@ -289,6 +292,9 @@ func (t *basis) begin(ctx context.Context, u *unit) {
 func (t *basis) halt(ctx context.Context) error {
 	t.mu.Lock()
 	t.hurry = true
+	for _, j := range t.busy {
+		j.rush.begin()
+	}
 	t.mu.Unlock()
 	if t.done == nil {
 		return nil
@@ -360,7 +366,7 @@ func (s *Session) compileFirst(ctx context.Context, t *basis, u *unit) (compiled
 		}
 		v := m.unit(u)
 		c, err := s.compileWith(ctx, v, nil, "", "")
-		if hung(err) {
+		if hung(err) || errors.Is(err, child.ErrStarved) {
 			return compiled{deps: files}, err
 		} else if err != nil {
 			break

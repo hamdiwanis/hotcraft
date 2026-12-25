@@ -23,7 +23,7 @@ type pchs struct {
 }
 
 type making struct {
-	turn   chan struct{} // to precompile its header
+	*turn  // to precompile its header
 	now    *pch
 	err    error
 	failed int // the round
@@ -73,25 +73,24 @@ func (q *pchs) clean(p *pch) {
 
 // current returns the latest one, if found still says the same of its files. It
 // has to be released.
-func (q *pchs) current(ctx context.Context, key string, found func([]string) [sha256.Size]byte, build func(known []string) (*pch, error)) (*pch, error) {
+func (q *pchs) current(ctx context.Context, key string, found func([]string) [sha256.Size]byte, build func(ctx context.Context, known []string) (*pch, error)) (*pch, error) {
 	q.mu.Lock()
 	if q.all == nil {
 		q.all = map[string]*making{}
 	}
 	h := q.all[key]
 	if h == nil {
-		h = &making{turn: make(chan struct{}, 1)}
+		h = &making{turn: newTurn()}
 		q.all[key] = h
 	}
 	round := q.round
 	q.mu.Unlock()
 
-	select {
-	case h.turn <- struct{}{}:
-		defer func() { <-h.turn }()
-	case <-ctx.Done():
-		return nil, context.Cause(ctx)
+	ctx, err := h.take(ctx)
+	if err != nil {
+		return nil, err
 	}
+	defer h.leave()
 	old := q.take(h)
 	if old != nil && old.made != nil && maps.Equal(old.made, versions(old.deps)) && found(old.deps) == old.found {
 		return old, nil
@@ -104,8 +103,8 @@ func (q *pchs) current(ctx context.Context, key string, found func([]string) [sh
 	if h.err != nil && h.failed == round {
 		return nil, h.err
 	}
-	p, err := build(known)
-	if ctx.Err() == nil {
+	p, err := promptly(ctx, func(ctx context.Context) (*pch, error) { return build(ctx, known) })
+	if final(ctx, err) {
 		h.err, h.failed = err, round
 	}
 	if err != nil {
@@ -171,7 +170,7 @@ func (s *Session) withHeader(ctx context.Context, u *unit, args []string) (_ []s
 }
 
 func (s *Session) header(ctx context.Context, u *unit) (*pch, error) {
-	return s.shared().current(ctx, u.SamePCH(), s.finds(&u.Entry), func(known []string) (*pch, error) {
+	return s.shared().current(ctx, u.SamePCH(), s.finds(&u.Entry), func(ctx context.Context, known []string) (*pch, error) {
 		return s.precompilePCH(ctx, u, append(known, u.PCH))
 	})
 }

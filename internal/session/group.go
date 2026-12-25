@@ -23,7 +23,7 @@ type Group struct {
 // product is what the compiler made for the first program that needed it. Each
 // one reads it for itself: a session changes what it has read.
 type product struct {
-	turn     chan struct{} // to compile
+	*turn    // to compile
 	mu       sync.RWMutex
 	files    map[string]version // what it was made from; nil if they were changing
 	object   string
@@ -87,23 +87,21 @@ func (g *Group) compile(ctx context.Context, s *Session, u *unit, keep string, d
 	g.mu.Lock()
 	p := g.made[u.key]
 	if p == nil {
-		p = &product{turn: make(chan struct{}, 1)}
+		p = &product{turn: newTurn()}
 		g.made[u.key] = p
 	}
 	g.mu.Unlock()
-	select {
-	case p.turn <- struct{}{}:
-	case <-ctx.Done():
-		return compiled{}, context.Cause(ctx)
+	if _, err := p.take(ctx); err != nil {
+		return compiled{}, err
 	}
 	p.mu.RLock()
 	if p.current() {
-		<-p.turn
+		p.leave()
 		defer p.mu.RUnlock()
 		return p.read(s, u, keep)
 	}
 	p.mu.RUnlock()
-	defer func() { <-p.turn }()
+	defer p.leave()
 	p.clear()
 	began, files := time.Now(), u.files()
 	before := versions(files)
@@ -113,7 +111,7 @@ func (g *Group) compile(ctx context.Context, s *Session, u *unit, keep string, d
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if made := unchanged(files, before, began); ctx.Err() == nil && (err != nil || p.store(s, c)) {
+	if made := unchanged(files, before, began); final(ctx, err) && (err != nil || p.store(s, c)) {
 		p.files, p.err = made, err
 	}
 	return c, err

@@ -75,14 +75,14 @@ func TestGroupHeader(t *testing.T) {
 		t.Error("the header was compiled again")
 	}
 	h := first.shared().all[u.SamePCH()]
-	h.turn <- struct{}{}
+	h.take(t.Context())
 	stopped := errors.New("stopped")
 	ctx, end := context.WithTimeoutCause(context.Background(), 10*time.Millisecond, stopped)
 	defer end()
 	if _, err := second.header(ctx, u); err != stopped {
 		t.Errorf("while another program compiles it: %v", err)
 	}
-	<-h.turn
+	h.leave()
 }
 
 // Each program of a group gets its faster compiles, not only the first.
