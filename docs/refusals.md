@@ -275,6 +275,7 @@ the program again when that matters.
 | `a constant changed, and hcc only knows what points to it in the program itself` | It may have kept a pointer to the old one | |
 | `it lacks libplug.so, which the new code uses`<br>`it has a libplug.so of its own`<br>`it may lack a library that the new code uses` | One of the two loaded the library after the `fork` | Load it before |
 | `it loaded libplug.so itself, which was built with another api.h` | The library is from the last build, and the new code has the new `api.h`. One could take a type or a function of the other for something else | Load it before the `fork` |
+| `the memory for new code is in use` | New code has to be at the same address in each of them, and the other process has something of its own there. It is rare: hcc looks for a place that forks don't use | |
 | `it isn't connected to hcc` | It has only just started, wasn't made with the C library's `fork`, or hcc's library is missing in it | |
 | `it is in a PID namespace of its own` | hcc can't find it by its number | |
 | `it doesn't answer`<br>`it was slow to connect to hcc, which can't tell any more what it lacks` | It is stopped, or the computer is very busy | |
