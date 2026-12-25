@@ -22,6 +22,11 @@ func TestOptimisedBuild(t *testing.T) {
 	a.want(first, "label", "v2")
 
 	// A debug build from here on.
+	objs, _ := filepath.Glob(filepath.Join(a.dir, "*.o"))
+	for _, o := range objs {
+		os.Remove(o)
+	}
+	from := len(a.snapshot(&a.log))
 	for _, f := range []string{"build.sh", "compile_commands.json"} {
 		p := filepath.Join(a.dir, f)
 		b, err := os.ReadFile(p)
@@ -32,11 +37,10 @@ func TestOptimisedBuild(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	objs, _ := filepath.Glob(filepath.Join(a.dir, "*.o"))
-	for _, o := range objs {
-		os.Remove(o)
-	}
-	from := len(a.snapshot(&a.log))
+	a.waitLogFrom(from, "the compiler options of 4 files changed")
+	a.waitLogFrom(from, "● restarted")
+	first = a.next()
+	a.want(first, "label", "v2")
 	a.want(a.restarted(first, "app.h", "int a, b;", "int a, b, c;"), "label", "v2")
 	a.patched(a.edit("main.cpp", `"v2"`, `"v3"`), "label()")
 	a.want(a.next(), "label", "v3")

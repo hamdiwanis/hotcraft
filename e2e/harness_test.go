@@ -205,6 +205,9 @@ func (a *app) start(mode string, flags []string, args ...string) {
 
 var aside = regexp.MustCompile(`still running its old code|^hcc · (moved the running|.* goes on in the new code)`)
 
+// late matches a warning about the build, and what follows a patch.
+var late = regexp.MustCompile(`^(hcc !|      |hcc · (waited|pausing threads) )`)
+
 // launch runs hotcraft with flags on a program with arguments.
 func (a *app) launch(mode string, flags []string, program ...string) {
 	a.t.Helper()
@@ -393,8 +396,8 @@ func (a *app) edit(file string, pairs ...string) string {
 	var said string
 	a.poll("hotcraft to handle the save", func() bool {
 		log := a.snapshot(&a.log)
-		for from < len(log) && (strings.HasPrefix(log[from], "hcc !") || strings.HasPrefix(log[from], "      ")) {
-			from++ // a warning about the build, from the start
+		for from < len(log) && late.MatchString(log[from]) {
+			from++
 		}
 		if len(log) == from {
 			return false
