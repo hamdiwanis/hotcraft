@@ -558,6 +558,13 @@ What doesn't work:
   jump.
 - **Optimised functions of a `-no-pie` program:** a breakpoint set within the first
   5 bytes of one after it was patched can crash the program.
+- **lldb 18 itself has two mistakes** that programs without hotcraft have too, if
+  you interrupt them while they run into breakpoints that lldb skips. After
+  `detach` the program can stay stopped, and `kill -CONT PID` wakes it up. And if
+  you delete a breakpoint while the program runs, it can stay in the code, and the
+  program dies from it after `detach`. In a small program without hotcraft, 12 of
+  96 detaches left it stopped and 2 killed it. Deleting 1084 breakpoints while it
+  ran left 15 in the code. So wait until lldb says "stopped" before you delete one.
 
 ## Shared libraries
 

@@ -150,6 +150,17 @@ func (d *debugger) run(f func()) string {
 	return d.answer(from, mark)
 }
 
+// editBeside is for a debugger that may hold the program for a while to read new code.
+func (a *app) editBeside(file string, pairs ...string) string {
+	a.t.Helper()
+	from := len(a.snapshot(&a.log))
+	said := a.edit(file, pairs...)
+	if strings.Contains(said, "a debugger has stopped the program") {
+		said = a.waitLogFrom(from+1, "hcc ")
+	}
+	return said
+}
+
 func (d *debugger) detach() {
 	d.t.Helper()
 	d.do("detach")
@@ -236,7 +247,7 @@ func TestDebugger(t *testing.T) {
 			d.want(said, "step (x=", "int doubled = x * 2;")
 		}
 
-		d.run(func() { a.patched(a.edit("other.cpp", "counter += 1;", "counter += 20;"), "other_bump()") })
+		d.run(func() { a.patched(a.editBeside("other.cpp", "counter += 1;", "counter += 20;"), "other_bump()") })
 		said := d.breakIn("other_bump")
 		if n := strings.Count(said, "other"); n == 0 {
 			t.Errorf("no breakpoint: %s", said)
@@ -298,7 +309,7 @@ func TestDebuggerOrders(t *testing.T) {
 				d.ignore()
 				was := "v" + itoa(i+1)
 				said := d.run(func() {
-					a.patched(a.edit("main.cpp", `"`+was+`"`, `"`+version+`"`, "return x * "+itoa(i+2), "return x * "+itoa(i+3), []string{"counter += 1;", "x > 1000", "x > 2000"}[i], []string{"counter += 1; if (x > 1000) calls = 0;", "x > 2000", "x > 3000"}[i]), "step(int)", "label()", "twice(int)")
+					a.patched(a.editBeside("main.cpp", `"`+was+`"`, `"`+version+`"`, "return x * "+itoa(i+2), "return x * "+itoa(i+3), []string{"counter += 1;", "x > 1000", "x > 2000"}[i], []string{"counter += 1; if (x > 1000) calls = 0;", "x > 2000", "x > 3000"}[i]), "step(int)", "label()", "twice(int)")
 					a.shows("label", version)
 					a.shows("twice", itoa(5*(i+3)))
 				})
@@ -335,14 +346,14 @@ func TestDebuggerNoFrames(t *testing.T) {
 		d.want(d.do("continue"), "label")
 		d.ignore()
 		d.run(func() {
-			if said := a.edit("main.cpp", `"v1"`, `"v2"`); !strings.Contains(said, "a debugger has a breakpoint at the start of label()") {
+			if said := a.editBeside("main.cpp", `"v1"`, `"v2"`); !strings.Contains(said, "a debugger has a breakpoint at the start of label()") {
 				t.Errorf("not refused: %s", said)
 			}
 			a.want(a.next(), "label", "v1")
 		})
 		d.deleteAll()
 		d.run(func() {
-			a.patched(a.edit("main.cpp", `"v2"`, `"v3"`), "label()")
+			a.patched(a.editBeside("main.cpp", `"v2"`, `"v3"`), "label()")
 			a.want(a.next(), "label", "v3")
 		})
 		if runtime.GOARCH == "amd64" {
