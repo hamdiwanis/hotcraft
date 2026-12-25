@@ -1,0 +1,102 @@
+package e2e
+
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+func TestNewThreadLocals(t *testing.T) {
+	t.Parallel()
+	a := startProgram(t, "threadlocals")
+	pid := a.waitLog("watching")
+	work := func(from, to, globals string) {
+		t.Helper()
+		a.patched(a.edit("main.cpp", "work(int id) { "+from+" }", "work(int id) { "+to+" }", "// GLOBALS", globals+"\n// GLOBALS"), "work(int)")
+	}
+	first := "if (!who) who = id + 1; return base + who;"
+	work("return id;", first, "static thread_local int who;\nthread_local long base = 500;")
+	for range 3 {
+		a.want(a.next(), "a", "501", "b", "502", "c", "503")
+	}
+	// The next patch finds the same ones, with their values.
+	grow := "if (id < 2) base += 1000; return base + who;"
+	work(first, grow, "")
+	st := a.next()
+	if n := st.num("a"); n < 1501 || n%1000 != 501 || st.num("b")%1000 != 502 {
+		t.Errorf("a=%s b=%s", st["a"], st["b"])
+	}
+	a.want(st, "c", "500") // a new thread, where who is still 0
+	work(grow, first, "")
+	last := a.next()
+	if last.num("a") < st.num("a") {
+		t.Errorf("a went from %s to %s", st["a"], last["a"])
+	}
+	a.want(a.next(), "a", last["a"], "b", last["b"], "c", "503")
+
+	// With a constructor and a destructor, for each thread.
+	work(first, "held.text += 'y'; return held.text.size() - 100 + id * 1000000;", "static thread_local Held held(77);")
+	st = a.next()
+	if a, b := st.num("a"), st.num("b"); a < 3 || a > 100000 || b < 1000003 || st["c"] != "2000004" {
+		t.Errorf("a=%s b=%s c=%s", st["a"], st["b"], st["c"])
+	}
+	if st = a.next(); st.num("gone") < 2 || st.num("built") < st.num("gone")+2 {
+		t.Errorf("built=%s gone=%s", st["built"], st["gone"])
+	}
+	// More of these in the same file: threads that have made the first ones
+	// would never make them.
+	a.refused(a.edit("main.cpp", "// GLOBALS", "static thread_local Held more(1);\nint use() { return more.text.size(); }\n// GLOBALS"), "the code that sets up thread-locals changed")
+	a.edit("main.cpp", "static thread_local Held more(1);\nint use() { return more.text.size(); }\n", "")
+
+	// In functions, in C, and in a header for two files.
+	a.patched(a.edit("other.cpp", "return 0;", "static thread_local int from = computed(30); static thread_local Held in(1); return from++ + in.text.size();"), "from_other()")
+	if n := a.next().num("other"); n < 131 {
+		t.Errorf("other=%d", n)
+	}
+	a.patched(a.edit("plain.c", "return 0;", "static _Thread_local int n = 3; return n++;"), "from_c")
+	if n := a.next().num("c_file"); n < 3 {
+		t.Errorf("c_file=%d", n)
+	}
+	h := filepath.Join(a.dir, "held.h")
+	b, err := os.ReadFile(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.save(h, strings.Replace(string(b), "// HEADER", "inline thread_local int both = 7;\n// HEADER", 1))
+	a.waitLog("no function changed")
+	a.patched(a.edit("other.cpp", "return from++ + in.text.size();", "return both;"), "from_other()")
+	a.want(a.next(), "other", "7")
+	a.patched(a.edit("main.cpp", "return ++existing + calls;", "return both = 9;"), "next()")
+	a.want(a.next(), "other", "9", "next", "9")
+
+	// Defined in another file.
+	a.patched(a.edit("other.cpp", "int from_other()", "__thread int there = 40;\nthread_local int made = computed(50);\nint from_other()", "return both;", "return there++;"), "from_other()")
+	a.patched(a.edit("main.cpp", "int next() {", "extern __thread int there;\nextern thread_local int made;\nint next() {", "return both = 9;", "return there + made;"), "next()", "*")
+	st = a.next()
+	if other, next := st.num("other"), st.num("next"); other < 40 || next-50-other < 0 || next-50-other > 1 {
+		t.Errorf("other=%d next=%d", other, next)
+	}
+	if now := a.waitLog("watching"); now != pid {
+		t.Error("the program was restarted")
+	}
+}
+
+func TestRefusedThreadLocals(t *testing.T) {
+	t.Parallel()
+	a := startProgram(t, "threadlocals")
+	cases := []struct{ old, new, why string }{
+		{"existing = 5;", "existing = computed(5);", "uses existing, which the program has already"},
+		{"static int calls = 0;", "static int calls = computed(1);", "the initial value of next()::calls has to be computed now"},
+		{"long work(int id) { return id; }", "static thread_local char big[300000];\nlong work(int id) { return id + big[id]; }", "no room for more thread-locals"},
+		{"long work(int id) { return id; }", "alignas(8192) static thread_local char big[1];\nlong work(int id) { return id + big[0]; }", "alignment"},
+	}
+	if runtime.GOOS == "linux" { // libstdc++ has a thread-local for this
+		cases = append(cases, struct{ old, new, why string }{"long work(int id) { return id; }", "#include <mutex>\nstatic void set() {}\nlong work(int id) { static std::once_flag once; std::call_once(once, set); return id; }", "the thread-local variable std::__once_call"})
+	}
+	for _, c := range cases {
+		a.refused(a.edit("main.cpp", c.old, c.new), c.why)
+		a.edit("main.cpp", c.new, c.old)
+	}
+}

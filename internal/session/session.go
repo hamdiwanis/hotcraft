@@ -81,7 +81,8 @@ type Session struct {
 	objects  []object      // what debuggers know
 	news     []*link.Patch // what they don't know yet
 	gates    gates
-	quieted  bool // threads are stopped with a signal that debuggers ignore
+	quieted  bool       // threads are stopped with a signal that debuggers ignore
+	starting []starting // new globals that aren't set up yet
 
 	hooks hooks
 
@@ -115,6 +116,7 @@ func (f *replaced) use(now span) {
 type Result struct {
 	Patched []string // demangled
 	Added   []string
+	Fresh   []string // new variables that needed code to set them up
 	Kept    []string // variables that keep their value although their initial value changed
 	Stay    []string // functions that Deoptimize had to leave as they are
 	Compile time.Duration
@@ -481,7 +483,7 @@ func (s *Session) disconnect() {
 		s.sock.Close()
 	}
 	s.pauser, s.Conn, s.sock, s.fallback, s.hooks, s.calls = nil, nil, nil, "", hooks{}, calls{}
-	s.libs, s.loaded, s.images, s.strange, s.pools, s.held, s.joined = nil, nil, nil, nil, nil, false, false
+	s.libs, s.loaded, s.images, s.strange, s.pools, s.starting, s.held, s.joined = nil, nil, nil, nil, nil, nil, false, false
 }
 
 // ErrEnded means that the program ended before hotcraft could connect to it.
@@ -635,6 +637,8 @@ type compiled struct {
 	deps  []string
 	fast  bool
 	made  map[string]version // the files it was made from
+
+	globals map[string]layout.Global // if one function sets them all up
 }
 
 // compile returns the results and errors of the units.
@@ -734,6 +738,9 @@ func (s *Session) compileWith(ctx context.Context, u *unit, f *fast, src, keep s
 		c.file, err = obj.Open(o)
 	}
 	wg.Wait()
+	if err == nil && u.Optimised() == "" && c.file.Merged() {
+		c.globals, err = layout.Globals(o)
+	}
 	if err == nil && keep != "" && os.Rename(o, keep) == nil {
 		c.file.Path = keep
 	} else if err == nil {

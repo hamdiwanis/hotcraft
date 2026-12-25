@@ -92,10 +92,10 @@ func TestMakefile(t *testing.T) {
 			a.want(a.next(), "area", "54", "pid", second["pid"])
 
 			// A new file.
-			a.write("extra.cpp", "int more() { return 7; }\n")
+			a.write("extra.cpp", "#include <cstdlib>\nstatic int seven = std::getenv(\"NONE\") ? 0 : 7;\nint more() { return seven; }\n")
 			third := a.restarted(second, "main.cpp", "static int extra() { return 0; }", "int more();\nstatic int extra() { return more(); }")
 			a.want(third, "extra", "7", "label", "v2")
-			a.patched(a.edit("extra.cpp", "return 7;", "return 8;"), "more()")
+			a.patched(a.edit("extra.cpp", "int more() { return seven;", "static int eight = std::getenv(\"NONE\") ? 0 : 8;\nint more() { return eight;"), "more()")
 			a.want(a.next(), "extra", "8", "pid", third["pid"])
 			a.silent()
 		})

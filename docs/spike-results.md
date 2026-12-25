@@ -603,6 +603,56 @@ in all three.
   and patches. One that hcc edited before, or that was built again since it was
   loaded, isn't patched.
 
+## New globals and thread-locals
+
+A new global is set up before the first function that uses it goes live, and
+destroyed at exit like the others. Only its own startup code runs, once.
+
+- clang makes a function for each global. gcc makes one for the whole file, so
+  hotcraft compiles the file again with an `init_priority` for the new globals,
+  and checks that what is left is exactly what ran at the start. That doubles
+  the time of such a save, and needs gcc 13 or newer. References, `auto` with a
+  lambda and several variables in one declaration are refused, and so is a new
+  `const` number that another new global uses: gcc would take it for 0 there.
+- The startup code runs while the program goes on: in `hotcraft_frame()`, or on a
+  thread of its own if the program doesn't call that. So hotcraft follows
+  everything it can call, and refuses the change if that gets to a variable of
+  the program: another thread could be using it. New globals that need each
+  other are fine.
+- If it crashes or throws, the program ends, as it would at the start. If it
+  takes more than 10 seconds, nothing is patched; the next save looks again.
+- A changed initial value still needs a restart, and so does a change to a lambda
+  or a static function that only computes one: it has run already. So does
+  removing a global with gcc, unless that undoes a change.
+- A function with the attribute `constructor` or `destructor` can't be added: it
+  would never run. A removed `destructor` function is refused too, as it still
+  runs at exit.
+
+The loader can't add thread-locals to threads that run. Each thread gets a block
+of memory for the new ones when it first uses one. On x86-64, patched code calls
+the agent for them instead of `__tls_get_addr`. On macOS, the variable's
+descriptor names the agent's function instead of dyld's. There is room for
+256 KiB. New thread-locals are still refused on Linux arm64, in libraries, and on
+Linux in optimised files and with a `tls_model` of their own.
+
+A file has one function that sets up all its thread-locals with a constructor,
+and each thread runs it once. So the first such variable of a file can be added,
+and a second one can't. Those inside functions and inline ones have no limit.
+
+Patched code can use the thread-locals of your libraries. Those of other
+libraries only work if the program used them before, as hotcraft doesn't know
+where threads have them. On Linux, libstdc++ has one for `std::call_once`, which
+`std::async` and `std::promise` use too.
+
+- **In a library,** a new global is destroyed by `dlclose`, like the others. A
+  library that the program loads later has the code of its last build: if a new
+  global was added since, its edits are refused until the next save of the file.
+- **In an optimised file,** a new global with gcc must be the first one that
+  needs code to set it up, because that code can't be compiled apart. clang has
+  one function for all of them too then.
+- **`hcc optimize`** is refused after a new global was set up while its file ran
+  without optimisation.
+
 ## Known limits
 
 - **Recording a build** misses compilers that are linked statically (Linux) and

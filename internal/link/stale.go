@@ -23,7 +23,7 @@ func (l *linker) stale(source string, replaced map[*Known]bool) {
 	for more := true; more; {
 		more = false
 		for _, a := range funcs {
-			is := replaced[l.find(source, a)]
+			is := replaced[l.named(source, a)]
 			for _, t := range obj.Calls(a) {
 				is = is || changed[t]
 			}
@@ -36,7 +36,7 @@ func (l *linker) stale(source string, replaced map[*Known]bool) {
 		return
 	}
 	for _, a := range funcs {
-		k := l.find(source, a)
+		k := l.named(source, a)
 		if k == nil || replaced[k] {
 			continue
 		}

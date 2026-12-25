@@ -17,6 +17,7 @@ type plain struct {
 	globals map[string]*Known
 	half    map[string]bool // variables that the program never read, so what was written to them is lost
 	fixed   map[string]bool // variables that nothing wrote; true if they are in read-only memory
+	ran     map[string]bool // what ran to set up its globals
 	unnamed []string        // the lambdas and other types without a name in the unoptimised file
 }
 
@@ -68,7 +69,7 @@ func (l *linker) deoptimize(c Change) (show func()) {
 			l.reason("the compiler gives the lambda %s another number without optimisation", n)
 		}
 	}
-	was := &plain{unnamed: unnamed(f), object: old, locals: maps.Clone(p.Locals[source]), globals: map[string]*Known{}, half: map[string]bool{}, fixed: map[string]bool{}}
+	was := &plain{unnamed: unnamed(f), object: old, ran: p.ran[source], locals: maps.Clone(p.Locals[source]), globals: map[string]*Known{}, half: map[string]bool{}, fixed: map[string]bool{}}
 	l.exposed(old, f, was)
 
 	own := map[string]*Known{}
@@ -145,7 +146,7 @@ func (l *linker) deoptimize(c Change) (show func()) {
 		if p.plain == nil {
 			p.plain = map[string]*plain{}
 		}
-		p.plain[source] = was
+		p.plain[source], p.ran[source] = was, runs(f)
 	})
 	hide()
 	return func() { maps.Copy(p.Locals[source], own) }
@@ -241,6 +242,9 @@ func Optimize(parts []Part) ([]*Patch, error) {
 		return nil, err
 	}
 	for i, f := range was {
+		if len(out[i].Inits) > 0 {
+			return nil, &Restart{Reasons: []string{startupChanged}}
+		}
 		if f != nil {
 			f.back(out[i])
 		}
@@ -288,8 +292,8 @@ func (p *Program) former(source string) *former {
 		}
 	}
 
-	state := func(o *obj.File, l map[string]*Known, optimised bool, pl *plain, old []retired) {
-		p.Objects[source], p.Locals[source], p.Optimised[source], p.old = o, l, optimised, old
+	state := func(o *obj.File, l map[string]*Known, ran map[string]bool, optimised bool, pl *plain, old []retired) {
+		p.Objects[source], p.Locals[source], p.ran[source], p.Optimised[source], p.old = o, l, ran, optimised, old
 		if p.plain[source] = pl; pl == nil {
 			delete(p.plain, source)
 		}
@@ -297,11 +301,11 @@ func (p *Program) former(source string) *former {
 			globals[n], p.Globals[n] = p.Globals[n], k
 		}
 	}
-	before, old := p.Locals[source], p.old
+	before, ran, old := p.Locals[source], p.ran[source], p.old
 	then := slices.DeleteFunc(slices.Clone(old), func(o retired) bool { return o.plain && o.source == source })
 	return &former{
-		set:   func() { state(&object, locals, true, nil, then) },
-		unset: func() { state(now, before, false, was, old) },
+		set:   func() { state(&object, locals, was.ran, true, nil, then) },
+		unset: func() { state(now, before, ran, false, was, old) },
 		jumps: jumps,
 	}
 }

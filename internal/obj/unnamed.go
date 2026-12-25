@@ -187,6 +187,10 @@ func (f *File) Renumber(to map[string]int) *File {
 
 func isTypeName(name string) bool { return strings.HasPrefix(strings.TrimLeft(name, "_"), "ZTS") }
 
+// Follow gives them the numbers that they have in another object of the same
+// source.
+func (f *File) Follow(o *File) *File { return f.Renumber(o.numbers) }
+
 func (f *File) number(u *mangle.Unnamed) int {
 	if n, ok := f.numbers[u.ID(own)]; ok {
 		return n

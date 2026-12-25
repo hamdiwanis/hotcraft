@@ -62,9 +62,27 @@ func (f *File) handlers(w *text, fr *Frame) {
 		if r.Off == 8 || t == nil { // where the function is
 			continue
 		}
-		fmt.Fprintf(w, "\nhandlers %d ", int64(r.Sym.Off)+r.Add)
-		w.Write(t.Data)
+		from := int64(r.Sym.Off) + r.Add
+		end := int64(len(t.Data))
+		for _, other := range f.tables(t) {
+			if other > from {
+				end = min(end, other)
+			}
+		}
+		if from < 0 || from > end {
+			continue
+		}
+		// Its data also says which calls may throw. After a change to a function
+		// that code called at startup, that alone makes no difference.
+		ran := IsStartup(fr.Func.Name())
+		fmt.Fprint(w, "\nhandlers ")
+		if !ran {
+			w.Write(bytes.TrimRight(t.Data[from:end], "\x00"))
+		}
 		for _, r := range t.Relocs {
+			if int64(r.Off) < from || int64(r.Off) >= end {
+				continue
+			}
 			s := r.Sym
 			if s.Atom != nil && s.Atom.Name() == "" { // a pointer to the type, one of many in a section
 				for _, p := range s.Atom.Relocs {
@@ -74,10 +92,29 @@ func (f *File) handlers(w *text, fr *Frame) {
 					}
 				}
 			}
-			fmt.Fprintf(w, "\n%d ", r.Off)
+			if fmt.Fprintln(w); !ran {
+				fmt.Fprint(w, int64(r.Off)-from, " ")
+			}
 			f.target(w, t, r, s)
 		}
 	}
+}
+
+// tables returns where exception tables begin in a section.
+func (f *File) tables(t *Atom) []int64 {
+	if f.excepts == nil {
+		f.excepts = map[*Atom][]int64{}
+		for _, fs := range f.Frames {
+			for _, fr := range fs {
+				for _, r := range fr.FDE.Relocs {
+					if r.Off != 8 && r.Sym.Atom != nil {
+						f.excepts[r.Sym.Atom] = append(f.excepts[r.Sym.Atom], int64(r.Sym.Off)+r.Add)
+					}
+				}
+			}
+		}
+	}
+	return f.excepts[t]
 }
 
 func (f *File) target(w *text, from *Atom, r Reloc, s *Sym) {

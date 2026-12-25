@@ -88,6 +88,8 @@ type Reloc struct {
 	Sub  *Sym
 	Add  int64
 	Tail uint8 // x86-64: bytes of the instruction after a PC-relative place
+
+	ThreadLocal bool // S is one, and its address won't do
 }
 
 // A Frame is the unwind information of one function: a DWARF FDE, and the
@@ -137,6 +139,7 @@ type File struct {
 	compiled map[string]int    // by the new ID: the compiler's number
 	starts   map[*Atom][]int64 // where constants begin in shared sections
 	parts    map[*Atom][]*Sym
+	excepts  map[*Atom][]int64 // where exception tables begin
 	fps      map[*Atom]string
 }
 
@@ -293,9 +296,12 @@ func IsCoroutine(name string) bool {
 }
 
 // IsStartup reports whether a function only runs at startup, to construct
-// globals.
+// globals, or at exit, to destroy an array. The compiler numbers them.
 func IsStartup(name string) bool {
 	n := strings.TrimLeft(name, "_")
 	return strings.HasPrefix(n, "GLOBAL__") || strings.HasPrefix(n, "cxx_global_var_init") ||
-		strings.HasPrefix(n, "cxx_global_array_dtor") || strings.Contains(n, "__static_initialization_and_destruction_")
+		strings.HasPrefix(n, "cxx_global_array_dtor") || strings.Contains(n, "__static_initialization_and_destruction_") ||
+		arrayDtor.MatchString(name)
 }
+
+var arrayDtor = regexp.MustCompile(`^__tcf_\d+$`)

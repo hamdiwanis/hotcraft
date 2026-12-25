@@ -263,6 +263,7 @@ func (s *Session) look() error {
 // gone uses only the free part of the code pool again: something may still
 // point to the rest. Another library can be loaded where this one was.
 func (s *Session) gone(m *module) {
+	s.starting = slices.DeleteFunc(s.starting, func(n starting) bool { return n.in == m })
 	inside := func(at uint64) bool { return at >= m.at.From && at < m.at.To }
 	if end := m.prog.CodeEnd; end != 0 {
 		s.pools = append(s.pools, pool{m.prog.Code, end, m.prog.DataAt, m.prog.DataEnd})
@@ -462,6 +463,7 @@ func (s *Session) open(l agent.Loaded) (*module, error) {
 	}
 
 	p := m.prog
+	p.Library = true
 	p.ExecStack = p.ExecStack || s.exe.prog.ExecStack
 	p.TLSModule, p.Late = l.TLSModule, !im.Library.StaticTLS && (s.images != nil || s.joined || l.TLSOffset == 0)
 	if runtime.GOOS == "darwin" {
@@ -744,7 +746,10 @@ func unlike(a, b *obj.File) bool {
 // update brings all modules up to date, or none.
 func (s *Session) update(units []*unit, saved map[string]bool, res *Result) error {
 	return s.steady(func() error {
-		err := s.arm()
+		err := s.started()
+		if err == nil {
+			err = s.arm()
+		}
 		if err == nil {
 			err = s.patch(units, saved, res)
 		}
@@ -859,6 +864,9 @@ func (s *Session) patch(units []*unit, saved map[string]bool, res *Result) error
 			if p.used {
 				c.Keep = append(hooksIn(c.New, before), hooksIn(c.New, after)...)
 			}
+			if err := s.setApart(m, p, c, slices.Contains(units, p.unit)); err != nil {
+				return err
+			}
 		}
 	}
 	patches, err := link.Link(parts)
@@ -899,10 +907,10 @@ func readable(err error) error {
 // library is waiting, so no hook may run then, and nothing waits for
 // hotcraft_frame().
 func (s *Session) change(mods []*module, patches []*link.Patch, res *Result, carried carry, run bool) error {
-	var names, added, kept []string
+	var names, added, fresh, kept []string
 	avoid := false
 	for _, p := range patches {
-		names, added, kept = append(names, p.Names()...), append(added, p.Added...), append(kept, p.Kept...)
+		names, added, fresh, kept = append(names, p.Names()...), append(added, p.Added...), append(fresh, p.Fresh...), append(kept, p.Kept...)
 		avoid = avoid || len(p.Avoid) > 0
 	}
 	if avoid {
@@ -924,16 +932,24 @@ func (s *Session) change(mods []*module, patches []*link.Patch, res *Result, car
 		slices.Sort(names)
 		return demangle(slices.Compact(names))
 	}
+	if len(fresh) > 0 && !run {
+		return &link.Restart{Reasons: []string{"the new global " + strings.Join(unique(fresh), ", ") + " can't be set up while a library is loaded"}}
+	}
 	about := about{functions: unique(names), types: carried.names}
 	hooked := run && len(names)+len(carried.names) > 0
 	was, err := s.live()
 	if err != nil {
 		return err
 	}
-	if hooked {
+	if hooked || len(fresh) > 0 {
 		if err := s.wait(); err != nil {
 			return err
 		}
+	}
+	if err := s.write(mods, patches, res); err != nil {
+		return err
+	}
+	if hooked {
 		if about.old, err = s.oldCode(patches, carried); err != nil {
 			return err
 		}
@@ -956,7 +972,7 @@ func (s *Session) change(mods []*module, patches []*link.Patch, res *Result, car
 			res.Libraries = append(res.Libraries, mods[i].name())
 		}
 	}
-	res.Patched, res.Added, res.Kept = about.functions, unique(added), unique(kept)
+	res.Patched, res.Added, res.Fresh, res.Kept = about.functions, unique(added), unique(fresh), unique(kept)
 	// A library that is closed from here on doesn't matter.
 	if err := s.arm(); err != nil && !errors.Is(err, agent.ErrClosed) {
 		return err
@@ -977,17 +993,17 @@ func (s *Session) change(mods []*module, patches []*link.Patch, res *Result, car
 	return nil
 }
 
-// load writes patches into the program and lets the old functions jump to them,
-// all in one stop.
+// load lets the old functions jump to those of the patches, all in one stop.
 func (s *Session) load(patches []*link.Patch, res *Result, old *oldCode) (err error) {
 	t0 := time.Now()
-	defer func() { res.Load = time.Since(t0) }()
+	defer func() { res.Load += time.Since(t0) }()
 	var jumps, back []link.Redirect
 	var pairs [][2]uint64
 	var avoid []link.Span
+	var news []*link.Patch
 	for _, p := range patches {
-		if err := s.write(p); err != nil {
-			return err
+		if len(p.Fresh) == 0 {
+			news = append(news, p)
 		}
 		for _, r := range p.Redirects {
 			jumps, pairs = append(jumps, r), append(pairs, [2]uint64{r.At, r.To})
@@ -995,7 +1011,7 @@ func (s *Session) load(patches []*link.Patch, res *Result, old *oldCode) (err er
 		back, avoid = append(back, p.Originals...), append(avoid, p.Avoid...)
 	}
 	known := len(s.objects)
-	s.news = patches
+	s.news = news
 	if len(pairs)+len(back) == 0 {
 		return nil
 	}
@@ -1042,7 +1058,23 @@ func (s *Session) load(patches []*link.Patch, res *Result, old *oldCode) (err er
 	return nil
 }
 
-func (s *Session) write(p *link.Patch) error {
+// write puts patches into the program's memory and sets up their new globals.
+func (s *Session) write(mods []*module, patches []*link.Patch, res *Result) error {
+	t0 := time.Now()
+	defer func() { res.Load = time.Since(t0) }()
+	for i, p := range patches {
+		if err := s.writeOne(p); err != nil {
+			return err
+		}
+		if len(p.Inits) > 0 {
+			s.describe(p) // these stay, also if nothing is patched in the end
+			s.starting = append(s.starting, starting{mods[i], p})
+		}
+	}
+	return s.started()
+}
+
+func (s *Session) writeOne(p *link.Patch) error {
 	p.Spend()
 	if len(p.Data) > 0 {
 		if err := s.Conn.Write(p.DataAddr, p.Data, false); err != nil {
@@ -1065,6 +1097,11 @@ func (s *Session) write(p *link.Patch) error {
 			frames = append(frames, pause.Frame{From: f.From, To: f.To, Record: f.Record})
 		}
 		s.pauser.Learn(frames)
+	}
+	for _, t := range p.ThreadLocals {
+		if err := s.Conn.ThreadLocal(t.Offset, t.Addr, t.Size); err != nil {
+			return err
+		}
 	}
 	return nil
 }

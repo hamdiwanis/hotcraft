@@ -3,6 +3,7 @@ package e2e
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -159,6 +160,28 @@ func TestDeoptimizeErrors(t *testing.T) {
 	}
 	a.switched("deoptimize", "work.cpp")
 	a.want(a.next(), "how", "plain/plain")
+}
+
+// What needs code to set it up can be added to a file that runs without
+// optimisation. The optimised code would set it up again.
+func TestDeoptimizeNewGlobals(t *testing.T) {
+	t.Parallel()
+	a := buildWith(t, "opt", func(string) []string { return []string{"-g", "-O2", "-DFLAG=bool"} })
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+	const before = "NOINLINE static int range(int x) { return x & 3; }"
+	added := func(global, use string) []string {
+		return []string{before, global + "\n" + strings.Replace(before, "x & 3", use, 1)}
+	}
+	if runtime.GOOS == "linux" {
+		a.refused(a.edit("work.cpp", added("static thread_local int each = 4;", "x * each++")...), "new thread-local variable in an optimised file: each")
+		a.edit("work.cpp", "static thread_local int each = 4;\nNOINLINE static int range(int x) { return x * each++; }", before)
+	}
+	a.switched("deoptimize", "work.cpp")
+	a.patched(a.edit("work.cpp", added("static std::string fresh = std::to_string(getpid() * 0 + 1234567);\nstatic thread_local int each = 4;", "(int)fresh.size() + each * 0")...), "range(int)")
+	a.want(a.next(), "range", "1000", "how", "plain/plain")
+	a.notSwitched("optimize", "work.cpp", "runs at startup changed")
+	a.patched(a.edit("work.cpp", "(int)fresh.size() + each * 0", "(int)fresh.size() - 7 + each * 0"), "range(int)")
+	a.want(a.next(), "range", "1", "how", "plain/plain")
 }
 
 // Such a switch waits for the program's safe moment, and its hooks run.

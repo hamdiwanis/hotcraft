@@ -206,6 +206,46 @@ func TestLibraryNewThings(t *testing.T) {
 	a.want(a.next(), "extra", "50")
 }
 
+// TestLibraryNewGlobals adds globals with a constructor to libraries. The code
+// that sets them up can touch the variables of any module.
+func TestLibraryNewGlobals(t *testing.T) {
+	t.Parallel()
+	a := startLibs(t)
+	a.loads(true)
+	before := a.next()
+	a.patched(a.edit("engine.cpp", "int engine_press() { return 1; }", "int engine_press() { return 1; }\nstatic std::string label = \"label \" + std::to_string(engine_press());",
+		"counter * 1;", "counter * 1 + 100000 * (int)label.size();"), "engine_tick()")
+	st := a.next()
+	a.want(st, "engine", itoa(700500+st.num("tick")), "pid", before["pid"])
+
+	// The program and the library share an inline one.
+	a.edit("shared.h", "int engine_tick();", "int engine_tick();\ninline std::string both = std::to_string(12345);")
+	a.patched(a.edit("engine.cpp", "return scale(7);", "return scale(7) + 100 * (int)both.size();"), "engine_scaled()")
+	a.patched(a.edit("main.cpp", "int extra() { return 0; }", "int extra() { both.resize(9); return (int)both.size(); }"), "extra()")
+	a.next()
+	a.want(a.next(), "extra", "9", "scaled", "7/907")
+
+	for _, c := range []struct{ file, old, new, why string }{
+		{"main.cpp", "int extra() {", "static int early = engine_tick();\nint extra() {", "the new global early can't be set up while the program runs: it uses "},
+		{"engine.cpp", "int engine_press() {", "static thread_local int each;\nint engine_press() { each++;", "new thread-local variable in a library: each"},
+	} {
+		if said := a.edit(c.file, c.old, c.new); !strings.Contains(said, "not patched") || !strings.Contains(said, c.why) {
+			t.Errorf("%s: want %q, got %s", c.new, c.why, said)
+		}
+		a.edit(c.file, c.new, c.old)
+	}
+
+	// dlclose destroys the new one, with code from the patch.
+	a.patched(a.edit("plugin.cpp", "extern \"C\" int plugin_part() { return part.size; }", "static Named more{std::to_string(90)};\nextern \"C\" int plugin_part() { return part.size + (int)more.text.size(); }"), "plugin_part")
+	a.want(a.next(), "part", "6")
+	a.loads(false)
+	from := len(a.snapshot(&a.log))
+	a.want(a.loads(true), "part", "4")
+	a.waitLogFrom(from, "the new global more can't be set up while a library is loaded")
+	a.patched(a.edit("plugin.cpp", "return part.size +", "return part.size + 1 +"), "plugin_part")
+	a.want(a.next(), "part", "7", "pid", before["pid"], "extra", "9", "scaled", "7/907")
+}
+
 func TestPlugin(t *testing.T) {
 	t.Parallel()
 	a := startLibs(t)

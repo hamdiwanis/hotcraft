@@ -20,7 +20,7 @@ var le = binary.LittleEndian
 
 // Known is something the program has: from its executable or from a patch.
 type Known struct {
-	Addr uint64 // in the process; for an ELF thread-local, its thread pointer offset
+	Addr uint64 // in the process; for an ELF thread-local, its thread pointer offset or inBlock
 	Size uint64 // 0 if unknown
 	FP   string // fingerprint of what is live; "" if no object describes it
 	TLS  bool
@@ -59,6 +59,7 @@ type Program struct {
 	left   map[uint64][][2]uint64     // by destructor: abandoned objects, which it must not touch
 	anew   map[string]bool            // shared symbols that moved: the loader still finds the old ones
 	absent map[string]map[string]bool // by source file: what it had when the program was built, but isn't found
+	ran    map[string]map[string]bool // by source file: what ran to set up its globals
 
 	gone  map[string][]*kind // by source file: unnamed types that aren't in it anymore
 	twins map[string]bool    // unnamed types that could be another just like them
@@ -66,6 +67,7 @@ type Program struct {
 	Page            uint64
 	Code, CodeEnd   uint64 // free part of the code pool
 	DataAt, DataEnd uint64 // free part of the data pool
+	blocks          uint64 // used part of the block for new thread-locals
 	JumpSize        uint64 // of the jump written over an old function
 
 	Module // what matters only if there are several
@@ -85,7 +87,9 @@ type Unsure struct {
 type Change struct {
 	Source string
 	New    *obj.File
-	Keep   []string // functions to load although nothing calls them
+	Keep   []string  // functions to load although nothing calls them
+	Apart  *obj.File // the same with an init_priority for the Unsplit variables, or nil
+	Why    string    // there is none
 
 	// The program carries its objects over to a new layout. These variables
 	// and vtables, which are objects of it or belong to it, start anew.
@@ -121,8 +125,11 @@ type Patch struct {
 	Code, Data         []byte
 	Unwind             uint64 // address of the unwind records in Data, 0 if none
 	UnwindLen          uint64
+	ThreadLocals       []ThreadLocal
+	Inits              []uint64 // functions that set up new globals: to run once, before the redirects
 	Redirects          []Redirect
 	Added              []string // new functions
+	Fresh              []string // new variables that are set up
 	Kept               []string // variables whose new initial value was not applied
 	Avoid              []Span   // old code that no thread may be in, or return to, meanwhile
 	Frames             []Frame
@@ -130,8 +137,16 @@ type Patch struct {
 	Stay               []string   // functions that Deoptimize couldn't replace
 	Loaded             []*Loaded
 
-	spend  func()
-	commit []func()
+	spend         func()
+	keeps, commit []func()
+}
+
+// Keep records that Inits ran, so the program has the new code and variables
+// even if nothing is redirected in the end.
+func (p *Patch) Keep() {
+	for _, f := range p.keeps {
+		f()
+	}
 }
 
 // Spend records that the patch was written to the program's memory. A part of
@@ -157,6 +172,7 @@ type place struct {
 	source string
 	atom   *obj.Atom
 	addr   uint64
+	block  uint64 // of a thread-local: its place in the block of each thread
 }
 
 type linker struct {
@@ -175,6 +191,13 @@ type linker struct {
 	leave   map[uint64][][2]uint64 // new entries for Program.left
 	carry   bool                   // the program carries objects over
 	externs map[string]uint64
+	several map[string]*place // what several files may have, by name
+
+	apart  map[*obj.File]*obj.File // from Change.Apart to New
+	inits  []*place
+	once   map[*obj.Atom]bool // code that only runs now
+	blocks uint64
+	finds  map[uint64]bool // calls that find a new thread-local
 
 	changes []Change
 
@@ -199,6 +222,13 @@ func (p *Program) table(source string, global bool) map[string]*Known {
 }
 
 func (p *Program) find(source string, a *obj.Atom) *Known {
+	if a.Kind == obj.Text && obj.IsStartup(a.Name()) {
+		return nil // the name only says how many come before it
+	}
+	return p.named(source, a)
+}
+
+func (p *Program) named(source string, a *obj.Atom) *Known {
 	for _, n := range a.Names {
 		if k := p.table(source, n.Global)[n.Name]; k != nil {
 			return k
@@ -240,8 +270,9 @@ func (l *linker) find(source string, a *obj.Atom) *Known {
 func (p *Program) Baseline(source string, f *obj.File) {
 	p.Objects[source] = f
 	if p.absent == nil {
-		p.absent = map[string]map[string]bool{}
+		p.absent, p.ran = map[string]map[string]bool{}, map[string]map[string]bool{}
 	}
+	p.ran[source] = runs(f)
 	p.absent[source] = map[string]bool{}
 	if p.names == nil {
 		p.names = map[string]bool{}
@@ -290,6 +321,10 @@ func (p *Program) Clone() *Program {
 	for s, t := range p.Locals {
 		q.Locals[s] = table(t)
 	}
+	q.ran = make(map[string]map[string]bool, len(p.ran))
+	for s, ran := range p.ran {
+		q.ran[s] = maps.Clone(ran)
+	}
 	q.Optimised, q.names, q.old = maps.Clone(p.Optimised), maps.Clone(p.names), slices.Clone(p.old)
 	q.written = slices.Clone(p.written)
 	q.taken = make(map[string]map[string]bool, len(p.taken))
@@ -327,10 +362,9 @@ func (l *linker) compare() {
 			if c.New.ExecStack && !old.ExecStack && !p.ExecStack {
 				l.reason("the address of a nested function is used, and the program can't run code on its stack")
 			}
-			if !slices.Equal(old.Startup(), c.New.Startup()) {
-				l.reason("code that runs at startup changed (a global's constructor or initial value)")
-			}
 		}
+		l.startup(c)
+		var spent map[*obj.Atom]bool
 		for _, a := range c.New.Atoms {
 			if a.Name() == "" {
 				continue
@@ -357,6 +391,17 @@ func (l *linker) compare() {
 				l.reason("a coroutine changed, and one that waits would go on in the new code: %s", a.Name())
 			case a.Kind == obj.Text:
 				if !l.replaceable(c.Source, k, c.New, a) {
+					continue
+				}
+				if isThreadInit(a) {
+					l.reason("the code that sets up thread-locals changed, and running threads have done that")
+					continue
+				}
+				if spent == nil {
+					spent = l.spent(c)
+				}
+				if spent[a] {
+					l.reason("%s changed, and it only runs at startup", a.Name())
 					continue
 				}
 				l.checkOnce(c.Source, c.New, a)
@@ -406,6 +451,7 @@ func (l *linker) compare() {
 func (l *linker) follow() {
 	for ; l.seen < len(l.order); l.seen++ {
 		pl := l.order[l.seen]
+		l.checkFirstUse(pl)
 		for _, r := range pl.atom.Relocs {
 			l.visit(pl, r, false)
 		}
@@ -448,6 +494,8 @@ func (l *linker) layout() error {
 		if a.Kind == obj.Text {
 			buf, base = &l.patch.Code, l.patch.CodeAddr
 			l.patch.Code = padCode(l.patch.Code, max(a.Align, 16))
+		} else if isDescriptor(a) {
+			l.patch.Data = pad(l.patch.Data, max(a.Align, 8)) // clang leaves that to the linker
 		} else {
 			l.patch.Data = pad(l.patch.Data, a.Align)
 		}
@@ -455,6 +503,9 @@ func (l *linker) layout() error {
 		b := make([]byte, a.Size)
 		copy(b, a.Data)
 		*buf = append(*buf, b...)
+		if a.Kind == obj.TLS && !isDescriptor(a) {
+			l.inBlocks(pl)
+		}
 	}
 	return nil
 }
@@ -494,6 +545,12 @@ func (l *linker) relocate() error {
 	if l.patch.CodeAddr+uint64(len(l.patch.Code)) > p.CodeEnd || l.patch.DataAddr+uint64(len(l.patch.Data)) > p.DataEnd {
 		return &Restart{Reasons: []string{"the memory for patched code is full"}}
 	}
+	if l.blocks > ThreadLocals {
+		return &Restart{Reasons: []string{"there is no room for more thread-locals"}}
+	}
+	for _, pl := range l.inits {
+		l.patch.Inits = append(l.patch.Inits, pl.addr)
+	}
 	return nil
 }
 
@@ -509,10 +566,13 @@ func (l *linker) finish() {
 	}
 	l.patch.commit = append(l.patch.commit, func() { p.written = append(p.written, written{l.patch.CodeAddr, l.patch.Code}) })
 	end, dend := l.patch.CodeAddr+uint64(len(l.patch.Code)), l.patch.DataAddr+uint64(len(l.patch.Data))
-	l.patch.spend = func() { p.Code, p.DataAt = end, dend }
+	l.patch.spend = func() { p.Code, p.DataAt, p.blocks = end, dend, l.blocks }
 }
 
 func (l *linker) record() {
+	if len(l.patch.Inits) == 0 {
+		l.patch.commit, l.patch.keeps = append(l.patch.commit, l.patch.keeps...), nil
+	}
 	l.patch.commit = append(l.patch.commit, func() {
 		for _, c := range l.changes {
 			l.Objects[c.Source] = c.New
@@ -527,7 +587,7 @@ func (l *linker) record() {
 // that later patches use the same copy.
 func (l *linker) publish(pl *place) {
 	a, fp := pl.atom, pl.file.Fingerprint(pl.atom)
-	if a.Name() == "" || obj.IsPart(a.Name()) {
+	if a.Name() == "" || obj.IsPart(a.Name()) || l.apart[pl.file] != nil || a.Kind == obj.Text && obj.IsStartup(a.Name()) {
 		return
 	}
 	k := l.find(pl.source, a)
@@ -537,7 +597,11 @@ func (l *linker) publish(pl *place) {
 	if a.Kind == obj.Text {
 		l.patch.Added = append(l.patch.Added, a.Name())
 	}
-	l.patch.commit = append(l.patch.commit, func() {
+	addr := pl.addr
+	if a.Kind == obj.TLS && !isDescriptor(a) {
+		addr = pl.block | inBlock
+	}
+	l.patch.keeps = append(l.patch.keeps, func() {
 		for _, n := range a.Names {
 			if n.Global && l.moved[l.Globals[n.Name]] != "" {
 				if l.anew == nil {
@@ -545,7 +609,7 @@ func (l *linker) publish(pl *place) {
 				}
 				l.anew[n.Name] = true
 			}
-			l.table(pl.source, n.Global)[n.Name] = &Known{Addr: pl.addr, Size: a.Size, FP: fp, Added: !n.Hidden}
+			l.table(pl.source, n.Global)[n.Name] = &Known{Addr: addr, Size: a.Size, FP: fp, TLS: a.Kind == obj.TLS, Added: !n.Hidden}
 		}
 		for _, n := range pl.file.Parts(a) {
 			if n.Off > 0 {
@@ -613,10 +677,17 @@ func (l *linker) reason(format string, args ...any) {
 
 func (l *linker) load(f *obj.File, source string, a *obj.Atom) *place {
 	pl := l.placed[a]
+	if pl == nil && len(a.Names) > 0 && a.Names[0].Global {
+		pl = l.several[a.Name()] // from another file of this save
+		l.placed[a] = pl
+	}
 	if pl == nil {
 		pl = &place{file: f, source: source, atom: a}
 		l.placed[a] = pl
 		l.order = append(l.order, pl)
+		if len(a.Names) > 0 && a.Names[0].Global {
+			l.several[a.Name()] = pl
+		}
 	}
 	return pl
 }
@@ -636,6 +707,9 @@ func (l *linker) visit(pl *place, r obj.Reloc, unwind bool) {
 		} else {
 			_, err = l.target(pl, s, r, unwind)
 		}
+		if err == nil && r.ThreadLocal {
+			err = l.checkAccess(pl, r)
+		}
 		var lost lostError
 		if errors.As(err, &lost) {
 			if !slices.Contains(l.lost, string(lost)) {
@@ -653,15 +727,18 @@ func (l *linker) visit(pl *place, r obj.Reloc, unwind bool) {
 func (l *linker) resolve(pl *place, s *obj.Sym, r obj.Reloc, unwind bool) (uint64, error) {
 	t := s.Atom
 	if t == nil {
-		return l.extern(s)
+		return l.extern(s, r.ThreadLocal)
 	}
 	if s.Picks {
 		return 0, picked(s.Name)
 	}
+	from := pl.atom
+	pl, t = l.origin(pl, t)
 	k := l.find(pl.source, t)
 	switch {
-	case labels(t, pl.atom):
+	case labels(t, from):
 	case obj.IsPart(t.Name()):
+	case t.Kind == obj.Text && l.once[from] && from.Calls(r) && l.placed[t] != nil && !destructor.MatchString(t.Name()):
 	case t.Kind == obj.Text:
 		off := int64(s.Off) + r.Add
 		if r.Kind == obj.PCRel32 || r.Kind == obj.Call32 {
@@ -670,20 +747,18 @@ func (l *linker) resolve(pl *place, s *obj.Sym, r obj.Reloc, unwind bool) (uint6
 		// A place inside a function, or its unwind information, means this
 		// very copy. The function itself means whichever copy is current:
 		// its first address, which jumps there.
-		if k != nil && !unwind && (off == 0 || t != pl.atom && l.placed[t] == nil) {
+		if k != nil && !unwind && (off == 0 || t != from && l.placed[t] == nil) {
 			return l.at(k, s.Off)
 		}
-	case t.Kind == obj.TLS:
-		if k == nil {
-			return 0, fmt.Errorf("new thread-local variable: %s", t.Name())
-		}
-		return l.at(k, s.Off)
 	case t.Kind == obj.ROData:
 		if n := t.Name(); k != nil && (obj.IsVTable(n) || obj.IsTypeInfo(n) || k.FP == pl.file.Fingerprint(t)) {
 			return l.at(k, s.Off)
 		}
 	case k != nil:
 		return l.at(k, s.Off)
+	case t.Kind == obj.TLS:
+		v, err := l.newThreadLocal(pl.file, pl.source, t)
+		return v + s.Off, err
 	default:
 		if len(t.Names) > 0 && l.moved[l.Program.find(pl.source, t)] == "" {
 			if v, ok, err := l.common(t.Names[0]); ok || err != nil {
@@ -712,7 +787,7 @@ func picked(name string) error {
 	return fmt.Errorf("%s is one of several functions, picked at startup (ifunc or target_clones)", name)
 }
 
-func (l *linker) extern(s *obj.Sym) (uint64, error) {
+func (l *linker) extern(s *obj.Sym, threadLocal bool) (uint64, error) {
 	if err := l.wrapped(s.Name); err != nil {
 		return 0, err
 	}
@@ -722,20 +797,28 @@ func (l *linker) extern(s *obj.Sym) (uint64, error) {
 		}
 		return l.at(k, 0)
 	}
-	if strings.TrimLeft(s.Name, "_") == "dso_handle" {
+	switch strings.TrimLeft(s.Name, "_") {
+	case "dso_handle":
 		return l.dsoHandle()
+	case "tlv_bootstrap": // in the descriptor of a new thread-local
+		return l.agent()
 	}
-	// Defined in a file of the program, but not in the program: it's new, or
-	// the linker had dropped it.
-	for src, f := range l.objects {
-		if d := f.Defs[s.Name]; d != nil && d.Global && d.Atom != nil {
-			if d.Picks {
-				return 0, picked(s.Name)
-			}
-			if (d.Atom.Kind == obj.Data || d.Atom.Kind == obj.BSS) && l.absent[src][d.Atom.Name()] {
-				return 0, lostError(d.Atom.Name())
-			}
-			return l.load(f, src, d.Atom).addr + d.Off, nil
+	if f, src, d := l.defined(s.Name); d != nil {
+		if d.Picks {
+			return 0, picked(s.Name)
+		}
+		if d.Atom.Kind == obj.TLS {
+			v, err := l.newThreadLocal(f, src, d.Atom)
+			return v + d.Off, err
+		}
+		if (d.Atom.Kind == obj.Data || d.Atom.Kind == obj.BSS) && l.absent[src][d.Atom.Name()] {
+			return 0, lostError(d.Atom.Name())
+		}
+		return l.load(f, src, d.Atom).addr + d.Off, nil
+	}
+	if threadLocal { // it may be in several libraries, or in none
+		if _, _, err := l.Thread(s.Name); err != nil {
+			return 0, err
 		}
 	}
 	v, err := l.lookup(s.Name)
@@ -749,6 +832,17 @@ func (l *linker) extern(s *obj.Sym) (uint64, error) {
 		return 0, fmt.Errorf("the program has no %s, nor do its libraries", s.Name)
 	}
 	return 0, nil
+}
+
+// defined finds what a file of the program defines, but the program doesn't
+// have: it's new, or the linker had dropped it.
+func (l *linker) defined(name string) (*obj.File, string, *obj.Sym) {
+	for src, f := range l.objects {
+		if d := f.Defs[name]; d != nil && d.Global && d.Atom != nil {
+			return f, src, d
+		}
+	}
+	return nil, "", nil
 }
 
 func (l *linker) lookup(name string) (uint64, error) {
@@ -782,10 +876,16 @@ func (l *linker) apply(pl *place, r obj.Reloc, base uint64, unwind bool) error {
 		return l.applyPair(pl, r, at)
 	}
 	s, err := l.target(pl, r.Sym, r, unwind)
+	if l.finds[at] {
+		s, err = l.agent()
+	}
 	if err != nil {
 		return err
 	}
 	v := s + uint64(r.Add)
+	if offset, ok := blockOffset(s); ok { // in a descriptor
+		v = offset + uint64(r.Add)
+	}
 	switch r.Kind {
 	case obj.Diff32, obj.Diff64:
 		sub, err := l.resolve(pl, r.Sub, obj.Reloc{}, unwind)

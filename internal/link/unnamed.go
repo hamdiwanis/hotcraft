@@ -459,7 +459,7 @@ func (s *save) match(c *Change) string {
 // the source anymore, or can't be told apart for sure.
 func (s *save) keep(source string, old, new map[string][]*kind, number mangle.Numbers) {
 	if s.twins == nil {
-		s.twins, s.gone = map[string]bool{}, map[string][]*kind{}
+		s.twins = map[string]bool{}
 	}
 	has := map[string]bool{}
 	for _, l := range new {
@@ -471,17 +471,45 @@ func (s *save) keep(source string, old, new map[string][]*kind, number mangle.Nu
 			}
 		}
 	}
-	s.gone[source] = slices.DeleteFunc(s.gone[source], func(k *kind) bool { return has[k.ID] })
-	for _, l := range old {
+	s.leave(source, old, has)
+}
+
+// leave remembers the types of a file that the program has, but not the source:
+// all but those in has.
+func (p *Program) leave(source string, types map[string][]*kind, has map[string]bool) {
+	if p.gone == nil {
+		p.gone = map[string][]*kind{}
+	}
+	var left []*kind
+	for _, l := range types {
 		for _, k := range l {
 			if !has[k.ID] {
-				k.what()
-				k.removed = k.lambda()
-				k.file, k.all, k.pair, k.Bodies, k.Symbols = nil, nil, nil, nil, nil
-				s.gone[source] = append(s.gone[source], k)
+				k.what() // while those that it uses are still complete
+				left = append(left, k)
 			}
 		}
 	}
+	for _, k := range left {
+		k.removed = k.lambda()
+		k.file, k.all, k.pair, k.Bodies, k.Symbols = nil, nil, nil, nil, nil
+	}
+	p.gone[source] = append(slices.DeleteFunc(p.gone[source], func(k *kind) bool {
+		return has[k.ID] || slices.ContainsFunc(left, func(l *kind) bool { return l.ID == k.ID })
+	}), left...)
+}
+
+// arrived remembers the new types of a file that is loaded, in case it can't go
+// live: new globals hold closures already.
+func (p *Program) arrived(c Change) {
+	s := &save{Program: p, read: map[*obj.File]map[string][]*kind{}, unread: map[*obj.File][]string{}}
+	had := map[string]bool{}
+	if old := p.Objects[c.Source]; old != nil {
+		all, _ := old.Unnamed()
+		for id := range all {
+			had[id] = true
+		}
+	}
+	p.leave(c.Source, s.types(c.New), had)
 }
 
 // fresh returns a number for a type that isn't in the file's last version. If

@@ -444,7 +444,7 @@ func (r *runner) look() error {
 		return nil
 	}
 	if r.gone(err) {
-		if errors.As(err, new(*session.HookEnded)) {
+		if errors.As(err, new(*session.HookEnded)) || errors.As(err, new(*session.SetUpEnded)) {
 			say("✗", "%v", err)
 		}
 		return nil

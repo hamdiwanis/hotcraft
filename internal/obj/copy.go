@@ -17,7 +17,7 @@ func (f *File) copy(name func(string) string) *File {
 	c := &copier{name: name, atoms: map[*Atom]*Atom{}, syms: map[*Sym]*Sym{}}
 	g := *f
 	g.Atoms, g.Defs, g.Frames, g.memory, g.fps = make([]*Atom, len(f.Atoms)), map[string]*Sym{}, map[*Atom][]*Frame{}, map[string]*Sym{}, map[*Atom]string{}
-	g.symbols, g.starts, g.parts = maps.Clone(f.symbols), nil, nil
+	g.symbols, g.starts, g.parts, g.excepts = maps.Clone(f.symbols), nil, nil, nil
 	for i, a := range f.Atoms {
 		g.Atoms[i] = c.atom(a)
 	}

@@ -147,7 +147,6 @@ func TestRestart(t *testing.T) {
 		{"app.h", "virtual int area() const { return 0; }", "virtual int grow() { return 1; }\n\tvirtual int area() const { return 0; }", "the virtual functions of a class changed"},
 		{"main.cpp", "static int counter = 0;", "static long counter = 0;", "the type of counter changed"},
 		{"main.cpp", "Pair pair = {1, 2};", "Pair pair = {atoi(\"1\"), 2};", "runs at startup"},
-		{"main.cpp", "int extra() { return 0; }", "static thread_local int fresh;\nint extra() { return ++fresh; }", "new thread-local"},
 	} {
 		said := a.edit(c.file, c.old, c.new)
 		if !strings.Contains(said, "not patched") || !strings.Contains(said, c.why) {

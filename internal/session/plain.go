@@ -145,6 +145,9 @@ func (s *Session) switchTo(to map[*unit]*unit, relies map[*unit]func(string) boo
 	}
 	defer s.release()
 	err = s.steady(func() error {
+		if err := s.started(); err != nil {
+			return err
+		}
 		t0 := time.Now()
 		switched, res = nil, &Result{}
 		mods := s.modules()

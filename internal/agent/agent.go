@@ -236,6 +236,13 @@ func (a *Conn) Signal(sig int) error {
 	return err
 }
 
+// ThreadLocal gives a thread-local that a patch adds its place in the memory
+// that each thread has for them. Its initial value is at addr.
+func (a *Conn) ThreadLocal(offset, addr, n uint64) error {
+	_, err := a.request(15, le.AppendUint64(le.AppendUint64(le.AppendUint64(nil, offset), addr), n))
+	return err
+}
+
 // Thread returns the id of the agent's thread (Linux).
 func (a *Conn) Thread() (int, error) {
 	b, err := a.request(9, nil)

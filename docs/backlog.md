@@ -31,7 +31,7 @@ version 2.11.5, on 25 December 2026.
 | Optimised builds | ✅ | 🟡 refuses more saves than in a debug build |
 | Turn optimisation off for one file | ✅ | ✅ |
 | Changed structs | 🟡 with hooks you write | 🟡 with hooks you write |
-| New globals with a constructor | 🟡 not with Clang | ❌ restarts |
+| New globals with a constructor | 🟡 not with Clang | 🟡 restarts if they use the program's other variables |
 | Choose the moment of the patch | ✅ | ✅ with an optional header |
 | Several processes, other machines | ✅ | ❌ |
 | Unity builds | ✅ | not tried |
@@ -59,7 +59,7 @@ After this, hotcraft is an honest alternative for debug builds.
 |---|---|---|---|---|---|
 | 9 | **Crash, fix, continue** | Hot-Fix | The crashed program waits. You save the fix, and it goes on by running the function again or leaving it. | L, a small experiment first | to do |
 | 10 | **Fast restart** | Hot-Restart | A restart takes the patches along and skips the build. A key restarts on demand. | M | to do |
-| 11 | **Fewer refusals** | – | New globals with a constructor, new thread-locals, safe lambda changes and new source files go live. | L, one at a time | lambda changes: done |
+| 11 | **Fewer refusals** | – | New globals with a constructor, new thread-locals, safe lambda changes and new source files go live. | L, one at a time | New globals with a constructor: done, except those that use variables the program has, and with gcc before 13. New thread-locals: done on x86-64, except in libraries, in optimised files, and a second one with a constructor in the same file; macOS is written, not run. Lambda changes: done. |
 | 12 | **Hooks and a safe moment** | Hooks, synchronized agent | A small optional header: run code before and after a patch, and patch only between two frames. | M | done |
 | 13 | **Changed structs** | Structural changes | With hooks from 12, a program can carry its objects over to a new layout. | M | done |
 | 14 | **Optimised builds** | – | The nine test edits work at `-O2`, or are refused. Never silently without effect. | L | done on Linux x86-64; not run on macOS. An edit that gets into `main()` is refused, and so are `-flto` builds |

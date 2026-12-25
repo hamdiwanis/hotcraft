@@ -24,8 +24,10 @@ type closures struct {
 
 var mark = regexp.MustCompile(`\b7\d\d\d\b`)
 
-func startClosures(t *testing.T) *closures {
-	c := &closures{app: startProgram(t, "closures"), now: map[int]int{}}
+func startClosures(t *testing.T) *closures { return newClosures(startProgram(t, "closures")) }
+
+func newClosures(a *app) *closures {
+	c := &closures{app: a, now: map[int]int{}}
 	c.live()
 	c.check("at the start")
 	return c

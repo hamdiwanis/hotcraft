@@ -160,7 +160,9 @@ func TestCarryImpossible(t *testing.T) {
 	}
 	a.refused(a.edit("carry.h", "// NEW", "int hats[4] = {4};"), "pointer holds the address of constant", "the objects in spare are destroyed at exit")
 	a.carried(first, 16)
-	a.refused(a.edit("carry.h", "int hats[4] = {4};", "// NEW", "int hp;", "int hp;\n\tint more = 5;"), "game::Slime changed, and mine can't be moved")
+	const global = "\ninline std::vector<int> more{1};"
+	a.refused(a.edit("carry.h", "*hero);", "*hero);"+global), "the new global more can't be set up together with a new layout")
+	a.refused(a.edit("carry.h", global, "", "int hats[4] = {4};", "// NEW", "int hp;", "int hp;\n\tint more = 5;"), "game::Slime changed, and mine can't be moved")
 	if said := a.edit("carry.h", "\n\tint more = 5;", ""); !strings.Contains(said, "no function changed") {
 		t.Errorf("back to the old layout: %s", said)
 	}

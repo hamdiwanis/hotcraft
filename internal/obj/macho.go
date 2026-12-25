@@ -250,6 +250,7 @@ func (f *File) readMachO(b []byte) error {
 			default:
 				return fmt.Errorf("unsupported relocation type %d in %s", r.Type, s.Name)
 			}
+			out.ThreadLocal = r.Type == 8 || r.Type == 9
 			a.Relocs = append(a.Relocs, out)
 		}
 	}

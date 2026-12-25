@@ -43,7 +43,7 @@ func (f *File) readELF(b []byte, optimised bool) error {
 			a.Kind = TLS
 		case s.Type == elf.SHT_NOBITS:
 			a.Kind = BSS
-		case s.Type == elf.SHT_INIT_ARRAY || strings.HasPrefix(s.Name, ".ctors") || s.Type == elf.SHT_FINI_ARRAY:
+		case s.Type == elf.SHT_INIT_ARRAY || s.Type == elf.SHT_PREINIT_ARRAY || strings.HasPrefix(s.Name, ".ctors") || s.Type == elf.SHT_FINI_ARRAY:
 			a.Kind = Init
 		case s.Flags&elf.SHF_EXECINSTR != 0:
 			a.Kind = Text
@@ -142,7 +142,7 @@ func (f *File) readELF(b []byte, optimised bool) error {
 				t := elf.R_AARCH64(uint32(info))
 				k, ok := aarch64[t]
 				if ok {
-					r.Kind = k
+					r.Kind, r.ThreadLocal = k, k == TPPage21 || k == TPPageOff12
 					rs = append(rs, r)
 				} else if t != elf.R_AARCH64_NONE {
 					return fmt.Errorf("unsupported relocation %v in %s", t, e.Sections[s.Info].Name)
@@ -164,19 +164,19 @@ func (f *File) readELF(b []byte, optimised bool) error {
 			case elf.R_X86_64_GOTPCREL, elf.R_X86_64_GOTPCRELX, elf.R_X86_64_REX_GOTPCRELX:
 				r.Kind = GOTPCRel32
 			case elf.R_X86_64_GOTTPOFF:
-				r.Kind = TPOffGOT32
+				r.Kind, r.ThreadLocal = TPOffGOT32, true
 			case elf.R_X86_64_32:
 				r.Kind = Abs32
 			case elf.R_X86_64_32S:
 				r.Kind = Abs32S
 			case elf.R_X86_64_TPOFF32:
-				r.Kind = TPOff32
+				r.Kind, r.ThreadLocal = TPOff32, true
 			case elf.R_X86_64_TLSGD:
-				r.Kind = TLSPair32
+				r.Kind, r.ThreadLocal = TLSPair32, true
 			case elf.R_X86_64_TLSLD:
-				r.Kind = TLSModule32
+				r.Kind, r.ThreadLocal = TLSModule32, true
 			case elf.R_X86_64_DTPOFF32:
-				r.Kind = TLSOff32
+				r.Kind, r.ThreadLocal = TLSOff32, true
 			default:
 				if !optimised {
 					return fmt.Errorf("unsupported relocation %v in %s", t, e.Sections[s.Info].Name)
@@ -201,6 +201,11 @@ func (f *File) readELF(b []byte, optimised bool) error {
 		slices.SortStableFunc(a.Relocs, func(a, b Reloc) int { return cmp.Compare(a.Off, b.Off) })
 		if a.Kind == Text {
 			a.tails()
+		}
+	}
+	for _, a := range atoms {
+		if a != nil && a.Section == ".text.startup" {
+			f.splitStartup(a)
 		}
 	}
 	return nil

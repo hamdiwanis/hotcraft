@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -124,6 +125,33 @@ func TestAttach(t *testing.T) {
 	a.waitLog("can't restart it")
 	a.patched(a.edit("other.cpp", "side * side", "side * side + 1"), "Square::area() const", "*")
 	a.want(a.next(), "area", "10", "pid", strconv.Itoa(cmd.Process.Pid), "bad", "0")
+}
+
+// TestAttachNew adds globals and thread-locals to a program that hotcraft
+// didn't start.
+func TestAttachNew(t *testing.T) {
+	t.Parallel()
+	a, cmd := alone(t, "globals")
+	a.attach(cmd)
+	a.waitLog("watching")
+	a.patched(a.edit("main.cpp", "// GLOBALS", "static Track fresh(\"fresh\", 42);\nstatic thread_local int uses = 5;\n// GLOBALS", "value() { return 0; }", "value() { return fresh.n * 10 + (++uses > 5); }"), "value()", "*")
+	a.want(a.next(), "value", "421", "pid", strconv.Itoa(cmd.Process.Pid))
+	a.patched(a.edit("main.cpp", "// GLOBALS", "static Track more(\"more\", [] { return fresh.n; }());\n// GLOBALS", "fresh.n * 10", "more.n * 100"), "value()", "*")
+	a.want(a.next(), "value", "4201", "pid", strconv.Itoa(cmd.Process.Pid))
+	if got := a.builtAndDestroyed(); !slices.Equal(got, []string{"built fresh", "built more"}) {
+		t.Errorf("%q", got)
+	}
+}
+
+func TestAttachClosures(t *testing.T) {
+	t.Parallel()
+	a, cmd := alone(t, "closures")
+	a.attach(cmd)
+	a.waitLog("watching")
+	c := newClosures(a)
+	const one = "\t*to++ = [a](int x) { return x + a + 7001; };\n"
+	c.save("one before, in the first save", one, "\t*to++ = [a](int x) { return x - a * 2 + 7005; };\n"+one)
+	c.save("one less, and a change", one, "", "x * a + 7002", "x * a * 3 + 7102")
 }
 
 // TestAttachBlocked attaches to a program whose threads wait in system calls,
