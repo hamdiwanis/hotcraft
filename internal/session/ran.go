@@ -27,6 +27,7 @@ type Ran struct {
 	Blind     []string // functions that can't be watched
 	Unfit     *Unfit   // where functions may have no code of their own, or nil
 	Cut       bool     // a save ended it early
+	Unknown   []string // files that hotcraft can't compile, so it doesn't know their functions
 }
 
 // calls counts calls. The first bytes of each function become a jump to a stub
@@ -133,7 +134,7 @@ func (s *Session) Ran() (*Ran, error) {
 	if err != nil {
 		return nil, err
 	}
-	r := &Ran{Blind: demangle(c.blind), Cut: c.cut}
+	r := &Ran{Blind: demangle(c.blind), Cut: c.cut, Unknown: s.unread.files}
 	// Each file has its own copy of a static function in a header.
 	idle, ran := map[Called]bool{}, map[Called]uint64{}
 	for i, f := range c.now {

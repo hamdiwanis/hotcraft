@@ -230,6 +230,9 @@ func TestBuiltBefore(t *testing.T) {
 	first := a.running("make")
 	a.waitLog("how to compile 3 of 5 files")
 	a.waitLog("lib/part.c, shape.cpp, util.c")
+	if out, err := a.hccArgs("ran", "-seconds", "0.2", "-pid", itoa(a.cmd.Process.Pid)); err != nil || !strings.Contains(out, "what ran in them isn't listed: lib/part.c, shape.cpp, util.c") {
+		t.Errorf("hcc ran: %v\n%s", err, out)
+	}
 	a.patched(a.edit("main.cpp", `"v1"`, `"v2"`), "label()")
 
 	second := a.restarted(first, "shape.cpp", "side * side", "side + 50")

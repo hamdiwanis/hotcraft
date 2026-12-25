@@ -96,6 +96,13 @@ func missing(r *session.Ran) string {
 	if len(r.Blind) > 0 {
 		lines = append(lines, "hcc can't see whether these ran: "+list(r.Blind, false))
 	}
+	if len(r.Unknown) > 0 {
+		var names []string
+		for _, f := range r.Unknown {
+			names = append(names, here(f))
+		}
+		lines = append(lines, "hcc doesn't know how these are compiled, so what ran in them isn't listed: "+list(names, false))
+	}
 	if r.Unfit != nil {
 		lines = append(lines, built(r.Unfit, true)+". Functions that the compiler copied into their callers aren't listed")
 	}
