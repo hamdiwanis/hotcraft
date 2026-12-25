@@ -1367,6 +1367,9 @@ reports have no names. `-v` says why.
   only such files use isn't watched.
 - **`__FILE__` in a header that the project precompiles by a relative name** is the
   full path in patched functions. hcc often can't see how the build named it.
+- **`#ifdef __PIC__` and `__PIE__`** in files built without optimisation: hcc
+  compiles patches with `-fPIC`, so patched functions always see `__PIC__` and
+  never `__PIE__`, whatever the build has.
 - **Constants that come with a patch can be written,** unlike those of a build. A
   program that writes to a new string literal goes on, and crashes once it is
   built and started again.
