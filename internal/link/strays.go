@@ -1,6 +1,7 @@
 package link
 
 import (
+	"bytes"
 	"cmp"
 	"fmt"
 	"slices"
@@ -162,12 +163,24 @@ func targetsX86(b []byte, addr uint64, hit func(uint64)) {
 		case op == 0xe8 || op == 0xe9 || i > 1 && b[i-2] == 0x0f && op&0xf0 == 0x80: // call, jmp, jcc
 			hit(to)
 		case op&0xc7 == 0x05: // [rip+d], and up to 4 more bytes in the instruction
-			hit(to)
 			hit(to + 1)
-			hit(to + 2)
-			hit(to + 4)
+			if !oneMore(b[:i-1]) {
+				hit(to)
+				hit(to + 2)
+				hit(to + 4)
+			}
 		}
 	}
+}
+
+// oneMore reports whether code ends with an opcode that has a single byte
+// after its address, whatever comes before it. If one of these bytes may
+// belong to the opcode, it can mean something else.
+func oneMore(b []byte) bool {
+	n := len(b) - 1
+	return n >= 4 && bytes.IndexByte([]byte{0x6b, 0x80, 0x83, 0xc0, 0xc1, 0xc6}, b[n]) >= 0 &&
+		b[n-1] != 0x0f && b[n-1] != 0x38 && b[n-1] != 0x3a && // more opcodes
+		b[n-2] != 0xc5 && b[n-3] != 0xc4 && b[n-3] != 0x8f && b[n-4] != 0x62 && b[n-2] != 0xd5 // vex, xop, evex, rex2
 }
 
 // offsetsX86 does the same for thread-locals: fs:[d].
