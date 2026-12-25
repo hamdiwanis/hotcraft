@@ -19,6 +19,7 @@ import (
 type debugger struct {
 	t    *testing.T
 	name string
+	pid  int // of the program
 	cmd  *exec.Cmd
 	in   io.Writer
 	mu   sync.Mutex
@@ -46,6 +47,9 @@ func (a *app) debug(name string) *debugger {
 		args = []string{"--no-lldbinit"}
 	}
 	d := &debugger{t: a.t, name: name, cmd: exec.Command(name, args...)}
+	if _, err := fmt.Sscan(a.pid(), &d.pid); err != nil {
+		a.t.Fatal(err)
+	}
 	d.in, _ = d.cmd.StdinPipe()
 	r, _ := d.cmd.StdoutPipe()
 	d.cmd.Stderr = d.cmd.Stdout
@@ -77,7 +81,7 @@ func (a *app) debug(name string) *debugger {
 	}
 	said := ""
 	for range 10 { // hotcraft may just be pausing the program with ptrace
-		said = d.do("attach " + map[string]string{"gdb": "", "lldb": "-p "}[name] + a.pid())
+		said = d.do("attach " + map[string]string{"gdb": "", "lldb": "-p "}[name] + itoa(d.pid))
 		if !strings.Contains(said, "attach failed") && !strings.Contains(said, "Could not attach") {
 			return d
 		}
@@ -139,19 +143,19 @@ func (d *debugger) do(command string) string {
 // run lets the program go on while f runs.
 func (d *debugger) run(f func()) string {
 	d.t.Helper()
-	if d.name == "lldb" {
-		d.do("script lldb.debugger.SetAsync(True)")
-		said := d.do("continue")
-		f()
-		said += d.do("process interrupt")
-		d.do("script lldb.debugger.SetAsync(False)")
-		return said
-	}
 	from, mark := d.send("continue")
 	time.Sleep(100 * time.Millisecond)
 	f()
-	d.cmd.Process.Signal(syscall.SIGINT)
+	syscall.Kill(d.pid, syscall.SIGINT)
 	return d.answer(from, mark)
+}
+
+func (d *debugger) detach() {
+	d.t.Helper()
+	d.do("detach")
+	if d.name == "lldb" { // it can leave a SIGSTOP behind, in any program
+		syscall.Kill(d.pid, syscall.SIGCONT)
+	}
 }
 
 func (d *debugger) want(said string, texts ...string) {
@@ -245,7 +249,7 @@ func TestDebugger(t *testing.T) {
 		}
 		d.want(said, fmt.Sprintf("other.cpp:%d", at))
 		d.deleteAll()
-		d.do("detach")
+		d.detach()
 		was := a.next()
 		a.patched(a.edit("main.cpp", "both.a - doubled + 1", "both.a - doubled + 2"), "step(int)")
 		if now := a.next(); now.num("calls") != now.num("tick") || now.num("tls")-was.num("tls") <= now.num("tick")-was.num("tick") {
@@ -312,7 +316,7 @@ func TestDebuggerOrders(t *testing.T) {
 			d.deleteAll()
 			d.breakIn("twice")
 			d.ignore()
-			d.do("detach")
+			d.detach()
 			a.want(a.next(), "label", "v4", "twice", "25", "bad", "0")
 			a.patched(a.edit("main.cpp", `"v4"`, `"v5"`), "label()")
 			if st := a.next(); st["label"] != "v5" || st["twice"] != "25" || st["calls"] != st["tick"] {
@@ -348,7 +352,7 @@ func TestDebuggerNoFrames(t *testing.T) {
 			}
 			d.run(func() { a.want(a.next(), "label", "v3") })
 		}
-		d.do("detach")
+		d.detach()
 		a.want(a.next(), "label", "v3")
 	})
 }
@@ -374,7 +378,7 @@ func TestDebuggerHolds(t *testing.T) {
 		if now := a.pid(); now != pid || !strings.Contains(d.do(map[string]string{"gdb": "info threads", "lldb": "thread list"}[name]), "app") {
 			t.Error("the program didn't wait")
 		}
-		d.do("detach")
+		d.detach()
 		a.waitLog("● restarted")
 		if st := a.next(); st["pid"] == pid {
 			t.Errorf("still the old program: %v", st)
