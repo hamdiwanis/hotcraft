@@ -161,9 +161,13 @@ func TestStopStuck(t *testing.T) {
 				}
 				if name == "during" {
 					<-r.term // or it wouldn't start
-					go func() { r.term <- syscall.SIGTERM }()
 				}
-				wait(r, func() { r.s.Cmd.Wait() })
+				wait(r, func() {
+					if name == "during" {
+						r.term <- syscall.SIGTERM
+					}
+					r.s.Cmd.Wait()
+				})
 				if d := time.Since(start); !r.ordered || (d < patience) != twice {
 					t.Errorf("ordered %v, and it took %v", r.ordered, d)
 				}
@@ -262,6 +266,7 @@ func TestStopBuild(t *testing.T) {
 		if _, err := r.build(live); err != (ended{143}) {
 			t.Errorf("live %v: %v", live, err)
 		}
+		r.unlock()
 		b, _ := os.ReadFile(filepath.Join(dir, "pid"))
 		if out, _ := os.ReadFile("/proc/" + strings.TrimSpace(string(b)) + "/cmdline"); len(out) > 0 {
 			t.Errorf("live %v: it still runs: %q", live, out)
