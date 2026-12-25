@@ -1000,6 +1000,9 @@ func (s *Session) compileWith(ctx context.Context, u *unit, f *fast, src, keep s
 	}()
 	c.file, err = u.open(o)
 	wg.Wait()
+	if err == nil {
+		c.file.Root = u.Root
+	}
 	if err == nil && u.Optimised() == "" && c.file.Merged() {
 		c.globals, err = layout.Globals(o)
 	}

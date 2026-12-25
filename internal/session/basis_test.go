@@ -196,6 +196,30 @@ func TestJustSaved(t *testing.T) {
 	}
 }
 
+func TestReplicaSanitizers(t *testing.T) {
+	for i, name := range []string{"address", "undefined", "undefined", "thread"} { // clang's names of types have the path, and are aligned
+		dir, s, write := project(t)
+		s.tmp += strings.Repeat("x", i)
+		os.MkdirAll(s.tmp, 0o700)
+		s.units[0].Args = append(s.units[0].Args, "-fsanitize="+name)
+		want, err := s.learn(t, func() {})
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := os.ReadFile(filepath.Join(dir, "src/next.h"))
+		got, err := s.learn(t, func() { write("src/next.h", strings.Replace(string(b), "x + 1", "x + 2", 1)) })
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		alike(t, name, want, got)
+		for n, a := range want.file.Defs {
+			if b := got.file.Defs[n]; b != nil && want.file.Fingerprint(a.Atom) != got.file.Fingerprint(b.Atom) {
+				t.Errorf("%s: other code in %s", name, n)
+			}
+		}
+	}
+}
+
 func TestReplicaModules(t *testing.T) {
 	for file, change := range map[string][2]string{
 		"main.cpp":  {"two()", "two() + 1"},

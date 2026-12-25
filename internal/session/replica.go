@@ -32,6 +32,7 @@ func (t *basis) reflect(tmp string) (*replica, error) {
 	if err != nil {
 		return nil, err
 	}
+	root += "/" + strings.Repeat("m", 64-(len(root)+1)%64) // what comes after a string with it stays as aligned as it was
 	m := &replica{root: root, folders: map[string]bool{}, copies: map[string]bool{}, changed: changed}
 	t.replicas = append(t.replicas, m)
 	within := func(dir string) {

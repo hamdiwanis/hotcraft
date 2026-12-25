@@ -34,9 +34,10 @@ func (f *File) Fingerprint(a *Atom) string {
 		fmt.Fprintf(h, "%d ", a.Kind)
 		h.Write(bytes.TrimRight(a.Data, "\x00"))
 	default:
-		fmt.Fprintf(h, "%d %d ", a.Kind, a.Size)
+		b := f.unrooted(a.Data)
+		fmt.Fprintf(h, "%d %d ", a.Kind, a.Size-uint64(len(a.Data)-len(b)))
 		h.Write(a.Lead)
-		h.Write(a.Data)
+		h.Write(b)
 	}
 	for _, r := range a.Relocs {
 		fmt.Fprintf(h, "\n%d %d ", r.Off, r.Kind)
@@ -52,6 +53,13 @@ func (f *File) Fingerprint(a *Atom) string {
 	s := h.sum()
 	f.fps[a] = s
 	return s
+}
+
+func (f *File) unrooted(b []byte) []byte {
+	if f.Root == "" {
+		return b
+	}
+	return bytes.ReplaceAll(b, []byte(f.Root), nil)
 }
 
 func (f *File) target(w *text, from *Atom, r Reloc, s *Sym) {
@@ -81,7 +89,7 @@ func (f *File) target(w *text, from *Atom, r Reloc, s *Sym) {
 		// reference points at.
 		at := constant(r, s)
 		b := f.piece(t, at)
-		w.Write(bytes.TrimRight(b, "\x00"))
+		w.Write(bytes.TrimRight(f.unrooted(b), "\x00"))
 		for _, r := range t.Relocs {
 			if off := int64(r.Off) - at; off >= 0 && off < int64(len(b)) && r.Sym.Atom != t {
 				fmt.Fprintf(w, "\n%d %d ", off, r.Kind)

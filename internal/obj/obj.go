@@ -122,6 +122,8 @@ type File struct {
 
 	ExecStack bool // it puts code on the stack
 
+	Root string // set for a copy of the project's folders: strings for sanitizers have it
+
 	// Vars and Funcs are what the debug information says about an optimised
 	// file: where each variable is, by its name in the source, which functions
 	// the source has, and which of them have no result.

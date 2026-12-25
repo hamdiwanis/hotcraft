@@ -381,7 +381,7 @@ func (t *basis) close() {
 	t.stop()
 	t.halt(context.Background())
 	for _, m := range t.replicas {
-		os.RemoveAll(m.root)
+		os.RemoveAll(filepath.Dir(m.root))
 	}
 }
 
