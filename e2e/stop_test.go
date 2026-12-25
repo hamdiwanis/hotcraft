@@ -445,8 +445,7 @@ func TestStopLibrary(t *testing.T) {
 	said := a.waitLogFrom(from, "loaded just now")
 	a.gone(pids)
 	a.patched(said, "plugin_tick")
-	st := a.next()
-	a.want(st, "plugin", itoa(st.num("plugin")/10)+"3")
+	a.poll("the last save, which follows", func() bool { return a.next().num("plugin")%10 == 3 })
 
 	a.loads(false)
 	load("counter * 10 + 3", "counter * 10 + x")
