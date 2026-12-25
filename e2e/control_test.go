@@ -312,7 +312,7 @@ func TestRestartEvents(t *testing.T) {
 	next("restarting")
 	next("building")
 	next("error")
-	const crash = `static int calls; if (++calls > 200) free((void *)8); return "v2";` // in the heap, so it can't go on
+	const crash = `static int calls; if (++calls > 200) free((char *)calloc(8, 8) + 8); return "v2";` // in the heap, so it can't go on
 	a.edit("main.cpp", `return "v1";`, crash)
 	next("patched")
 	if e := next("crashed"); e.Signal != "aborted" {
@@ -378,7 +378,7 @@ func TestRestartEventsAlong(t *testing.T) {
 	if e := want("compiling", "compile_error"); len(e.Errors) == 0 || a.status().State != "crashed" {
 		t.Errorf("event %+v", e)
 	}
-	const damage = `static int calls; if (++calls > 200) free((void *)8); return "v3";`
+	const damage = `static int again; if (++again > 200) free((char *)calloc(8, 8) + 8); return "v3";`
 	a.edit("main.cpp", `return nothing;`, damage)
 	if e := want("compiling", "patched", "continued"); len(e.Functions) != 1 || a.status().State != "running" {
 		t.Errorf("event %+v", e)
