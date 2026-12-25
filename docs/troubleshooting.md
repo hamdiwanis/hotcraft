@@ -37,7 +37,11 @@ about it. Without a program, it only checks the computer.
 | `main.c was changed after app was built; build it again first` | Give hcc the build command with `-build`, or build first. Some builds don't link again if only a comment changed; add `&& touch app` to the command |
 | `hcc doesn't know how app is compiled, because the build had no reason to do it now.` | Make a clean build once. See [Makefile](build-systems.md#makefile) |
 | `the program ended at once` | Does it run without hcc, from the same folder? |
-| `the program didn't load hotcraft's agent (is it statically linked, or signed with the hardened runtime?)` | Give hcc the program itself, not a script that starts it |
+| `run.sh is a script. Name the program that it starts with -exe` | [Do that](commands.md#a-script-that-starts-the-program) |
+| `./run.sh hasn't started build/app yet, or it did so without LD_PRELOAD and HOTCRAFT_SOCKET, which hcc has set for it` | The script has to pass on the environment. `sudo` and `env -i` don't |
+| `macOS doesn't let /bin/sh pass hotcraft on to what it starts. Use a shell from another place, such as Homebrew's, or start the program itself` | Do that |
+| `app is statically linked, so it can't load hotcraft's agent. Link it without -static` | Do that |
+| `the program didn't load hotcraft's agent (is it signed with the hardened runtime?)` | On a Mac, sign your debug build without it |
 
 ## It is slow
 
@@ -62,7 +66,8 @@ waits for that.
 | `pid 42 isn't a program that can be edited: it isn't a 64-bit program, or it hasn't begun yet` | A process of the system, or a 32-bit program |
 | `app isn't the file that the program was started from any more, most likely because it was built again. Start the program again` | Do that |
 | `its code isn't the same as in its file any more: hcc has edited it before, or a debugger has set breakpoints. Start it again` | Do that |
-| `hcc is already editing this program` | End the other hcc first |
+| `hcc is already editing this program (pid 4711)`<br>`hcc is already editing this program` | End the other hcc first |
+| `an hcc that has ended (pid 4711) patched it at 14:05: draw(). Only that one knew what the program runs now, so start the program again` | Do that |
 | `the program is statically linked, so it can't load hotcraft's agent. Link it without -static` | Do that |
 | `the program is built for another kind of CPU than hcc` | hcc and the program must be for the same |
 | `the program uses musl; hotcraft's agent needs glibc` | Start the program with `hcc run`, which works with musl |

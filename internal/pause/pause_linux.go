@@ -218,6 +218,7 @@ func (t *tracer) poll(th *thread) error {
 		// on when the thread is let go.
 		th.signal = int(ws.StopSignal())
 	}
+	repeatable(th.tid)
 	return nil
 }
 

@@ -38,6 +38,8 @@ func (r *repeat) look(pid, tid int) {
 	}
 }
 
+func repeatable(tid int) {}
+
 // restart makes a thread repeat the system call that stopping it
 // interrupted. The kernel does so on its own for most calls, such as poll
 // and nanosleep, with the time that was left. A few return EINTR instead

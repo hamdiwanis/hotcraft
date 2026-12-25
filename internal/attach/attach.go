@@ -3,9 +3,12 @@ package attach
 
 import (
 	"errors"
+	"fmt"
 	"net"
 	"os"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/hamdiwanis/hotcraft/internal/agent"
 )
@@ -14,15 +17,56 @@ import (
 const agentName = "hotcraft"
 
 var (
-	errEdited  = errors.New("hcc is already editing this program")
 	errPatched = errors.New("its code isn't the same as in its file any more: hcc has edited it before, or a debugger has set breakpoints. Start it again")
 )
+
+// edited says that another hcc is editing the program.
+func edited(n *agent.Note) error {
+	if n == nil {
+		return errors.New("hcc is already editing this program")
+	}
+	return fmt.Errorf("hcc is already editing this program (pid %d)", n.PID)
+}
+
+// last chooses between a note and one that may be in some memory.
+func last(n *agent.Note, memory []byte) *agent.Note {
+	if m, ok := agent.FindNote(memory); ok && (n == nil || !n.Changed() && (m.Changed() || m.At.After(n.At))) {
+		return &m
+	}
+	return n
+}
+
+// left fails if an hcc that has ended left the program changed.
+func left(n *agent.Note) error {
+	if n == nil || !n.Changed() {
+		return nil
+	}
+	at := agent.When(n.At)
+	did := "counted calls in it for hcc ran at " + at
+	if all := len(n.Patched) + n.More; all > 0 {
+		did = "patched it at " + at
+		if some := n.Patched[:min(len(n.Patched), 5)]; len(some) > 0 {
+			did += ": " + strings.Join(some, ", ")
+			if more := all - len(some); more > 0 {
+				did += fmt.Sprintf(" and %d more", more)
+			}
+		}
+	}
+	did = strings.Map(func(r rune) rune {
+		if unicode.IsPrint(r) {
+			return r
+		}
+		return '?'
+	}, did)
+	return fmt.Errorf("an hcc that has ended (pid %d) %s. Only that one knew what the program runs now, so start the program again", n.PID, did)
+}
 
 // Target is a running program that hotcraft didn't start.
 type Target struct {
 	PID     int
 	Exe     string        // the file it was started from
 	Stopped time.Duration // how long it stood still to load the agent
+	Note    *agent.Note   // what an earlier hcc has left there; may be nil
 
 	target
 }

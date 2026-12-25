@@ -200,6 +200,20 @@ func (s *Session) steps(p *link.Patch, to uint64) []uint64 {
 
 // jump makes functions lead to new code, and puts the start of others back.
 func (s *Session) jump(pairs [][2]uint64, back []link.Redirect, old *agent.Avoid, empty ...pause.Code) (time.Duration, error) {
+	memo := s.memo
+	s.memo.Counting = s.counts(pairs, back)
+	err := s.mark(false, s.hooks.later, false)
+	took := time.Duration(0)
+	if err == nil {
+		took, err = s.redirect(pairs, back, old, empty...)
+	}
+	if err != nil {
+		s.memo = memo
+	}
+	return took, err
+}
+
+func (s *Session) redirect(pairs [][2]uint64, back []link.Redirect, old *agent.Avoid, empty ...pause.Code) (time.Duration, error) {
 	for n := 1; ; n++ {
 		debugged := s.Debugged()
 		s.quiet(debugged)

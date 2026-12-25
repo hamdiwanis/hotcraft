@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/hamdiwanis/hotcraft/internal/agent"
 	"github.com/hamdiwanis/hotcraft/internal/pause"
 )
 
@@ -98,8 +99,12 @@ func (t *Target) check() error {
 	// The thread of an hcc that has just ended may need a moment to end too.
 	for end := time.Now().Add(500 * time.Millisecond); t.edited(); time.Sleep(time.Millisecond) {
 		if time.Now().After(end) {
-			return errEdited
+			return edited(t.p.note())
 		}
+	}
+	t.Note = t.p.note()
+	if err := left(t.Note); err != nil {
+		return err
 	}
 
 	there, err := os.Stat(t.proc("exe"))
@@ -150,6 +155,23 @@ func (t *Target) unchanged(e *elf.File) error {
 		}
 	}
 	return nil
+}
+
+// note returns what the last hcc has left in the program about itself, or nil.
+func (p *process) note() (n *agent.Note) {
+	maps, _ := os.ReadFile(p.proc("maps"))
+	for l := range strings.Lines(string(maps)) {
+		f := strings.SplitN(l, " ", 6) // range, permissions, offset, device, file number, path
+		if len(f) < 6 || !strings.HasPrefix(f[1], "rw") || !strings.Contains(f[5], "/memfd:"+agentName) && !strings.Contains(f[5], "/hotcraft/agent-") {
+			continue
+		}
+		var from, to uint64
+		fmt.Sscanf(f[0], "%x-%x", &from, &to)
+		b := make([]byte, min(to-from, 1<<20))
+		p.mem.ReadAt(b, int64(from))
+		n = last(n, b)
+	}
+	return n
 }
 
 // edited reports whether the agent has a connection: its thread ends with it.

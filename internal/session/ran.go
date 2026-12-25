@@ -207,6 +207,26 @@ func (s *Session) Ran() (*Ran, error) {
 	return r, nil
 }
 
+// counts reports whether some calls are counted once these jumps are there.
+func (s *Session) counts(pairs [][2]uint64, back []link.Redirect) bool {
+	done := map[uint64]bool{}
+	for _, r := range back {
+		done[r.At] = true
+	}
+	for _, p := range pairs {
+		done[p[0]] = true
+		if slices.ContainsFunc(s.calls.code, func(o span) bool { return o.in(p[1:]) }) {
+			return true
+		}
+	}
+	for f := range s.calls.on {
+		if !done[f.Addr] {
+			return true
+		}
+	}
+	return false
+}
+
 // unwatch is for whoever changes the start of functions next.
 func (s *Session) unwatch() error {
 	s.calls.cut = s.calls.now != nil

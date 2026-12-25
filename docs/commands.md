@@ -88,10 +88,11 @@ process number. Without `-p`, hcc looks for `compile_commands.json` next to the
 program, and otherwise uses the commands that it learned from an earlier `-build`.
 The sources must be the ones the program was built from.
 
-When hcc ends, the program goes on with the code it has. hcc can attach again if
-it hasn't patched anything. After a patch, start the program again first. hcc
-never restarts a program that it didn't start, and such a program doesn't wait after a
-crash.
+When hcc ends, or is killed, the program goes on with the code it has. Another hcc
+can attach if nothing was patched. After a patch it refuses, and says which
+functions were patched and when: start the program again first. If only your
+libraries were patched, it attaches and leaves those alone. hcc never restarts a
+program that it didn't start, and such a program doesn't wait after a crash.
 
 It works on Linux x86-64 with a dynamically linked program. Many systems let only
 root look into a program that is already running: use `sudo hcc attach`, or start

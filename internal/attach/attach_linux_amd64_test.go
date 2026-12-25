@@ -204,6 +204,12 @@ func TestEveryThread(t *testing.T) {
 	if from < 5 {
 		t.Errorf("only %d kinds of waiting threads were borrowed", from)
 	}
+	unnoticed(t, cmd, lines)
+}
+
+// unnoticed ends a blocked.c and checks that no call returned early.
+func unnoticed(t *testing.T, cmd *exec.Cmd, lines *bufio.Scanner) {
+	t.Helper()
 	time.Sleep(300 * time.Millisecond)
 	cmd.Process.Kill()
 	last := ""
@@ -224,8 +230,12 @@ func TestEveryThread(t *testing.T) {
 // thread must find its own way back.
 func TestKilled(t *testing.T) {
 	cmd, _ := start(t, build(t, "testdata/spin.c"))
+	waits, out := start(t, build(t, "../../e2e/testdata/blocked/blocked.c"))
+	waiting := bufio.NewScanner(out)
+	waiting.Scan()
+	time.Sleep(100 * time.Millisecond)
 	lib := library(t)
-	run := func(mode string) (*exec.Cmd, *bufio.Scanner) {
+	run := func(mode string, cmd *exec.Cmd) (*exec.Cmd, *bufio.Scanner) {
 		c := exec.Command(os.Args[0])
 		c.Env = append(os.Environ(), fmt.Sprintf("ATTACH_TEST_PROGRAM=%s:%d", mode, cmd.Process.Pid))
 		out, _ := c.StdoutPipe()
@@ -244,14 +254,17 @@ func TestKilled(t *testing.T) {
 		}
 	}
 	for i := range 5 {
-		c, _ := run("hold")
-		c.Process.Kill()
-		c.Wait()
+		for _, cmd := range []*exec.Cmd{cmd, waits} {
+			c, _ := run("hold", cmd)
+			c.Process.Kill()
+			c.Wait()
+		}
 		time.Sleep(20 * time.Millisecond)
 		check("hold", i)
 	}
+	unnoticed(t, waits, waiting)
 	for i := range 30 {
-		c, _ := run("load")
+		c, _ := run("load", cmd)
 		time.Sleep(time.Duration(rand.IntN(20000)) * time.Microsecond)
 		c.Process.Kill()
 		c.Wait()

@@ -1,5 +1,6 @@
 # lldb runs this in a program that it has just attached to: it loads hotcraft's
 # agent there, on a thread that can do it safely.
+import json
 import os
 import time
 
@@ -35,16 +36,29 @@ def call(frame, expression):
     return frame.EvaluateExpression(expression, options)
 
 
+def notes(target):
+    """What each hcc has left in the program about itself."""
+    for found in target.FindSymbols("hotcraft_note"):
+        at = found.GetSymbol().GetStartAddress().GetLoadAddress(target)
+        text = target.GetProcess().ReadCStringFromMemory(at, 4096, lldb.SBError())
+        if text.startswith("hotcraft was here:{"):
+            yield text
+
+
 def load(debugger):
     target = debugger.GetSelectedTarget()
     process = target.GetProcess()
     program = target.GetExecutable().GetFilename()
     if not process.IsValid() or process.GetState() != lldb.eStateStopped:
         return None
+    left = [json.loads(n.partition(":")[2]) for n in notes(target)]
+    print("".join("\n" + n for n in notes(target)))
     end = time.time() + 10
     while True:
         if any(t.GetName() == "hotcraft" for t in process.threads):
             return "edited"
+        if any(n["Patched"] or n["More"] or n["Counting"] for n in left):
+            return "patched"
         thread = next((t for t in process.threads if ready(t, program)), None)
         if thread:
             break

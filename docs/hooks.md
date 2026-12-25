@@ -54,6 +54,8 @@ HOTCRAFT_AFTER_PATCH(sound) {
 - If something goes wrong between the two, such as a thread that can't be
   stopped, the "after" hooks run too, with the old code and with `patch->failed`
   set.
+- If hcc ends between the two, even by `kill -9`, the "after" hooks still run.
+  `patch->failed` says whether the patch got in.
 - A hook has 5 seconds. If one before the patch takes longer, nothing is
   patched. An exception that leaves a hook ends the program, and so does a crash
   in one.

@@ -46,11 +46,7 @@ func connect(t *testing.T, text string, options ...string) *Conn {
 		cmd.Wait()
 	})
 	l.(*net.UnixListener).SetDeadline(time.Now().Add(30 * time.Second))
-	a, err := Accept(l)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return a
+	return welcome(t, l)
 }
 
 // TestNewPool takes pools until no more is in reach.

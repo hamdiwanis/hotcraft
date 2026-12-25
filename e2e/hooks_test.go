@@ -187,6 +187,33 @@ func TestKilledHolding(t *testing.T) {
 	syscall.Kill(pid, syscall.SIGKILL)
 }
 
+// The hooks after a patch run although hotcraft is killed while a hook runs.
+func TestKilledInHook(t *testing.T) {
+	t.Parallel()
+	for option, place := range map[string]string{"-DFRAMES": "frame", "-DNO_FRAMES": "own"} {
+		for hook, want := range map[string]string{
+			"before": "b_main:1:" + place + ",k,b_main:1:1:first(),c_other:1:" + place + ";k:1:1,l:1:1;",
+			"after":  "b_main:1:" + place + ",k,b_main:2:1:first(),c_other:1:" + place + ";k:0:2,l:0:2;",
+		} {
+			a := startFrames(t, option, "-DSLOW")
+			pid := a.next().num("pid")
+			t.Cleanup(func() { syscall.Kill(pid, syscall.SIGKILL) })
+			a.touch(hook)
+			b, _ := os.ReadFile(filepath.Join(a.dir, "main.cpp"))
+			a.save(filepath.Join(a.dir, "main.cpp"), strings.Replace(string(b), "return 1;", "return 2;", 1))
+			running := filepath.Join(a.dir, "running")
+			a.poll("the hook to run", func() bool { _, err := os.Stat(running); return err == nil })
+			a.cmd.Process.Kill()
+			os.Remove(running)
+			a.poll("the other hooks to run", func() bool {
+				return strings.HasSuffix(a.next()["trace"], ";") && strings.Contains(a.next()["trace"], "l:")
+			})
+			a.trace(want)
+			a.next()
+		}
+	}
+}
+
 func TestHookHangs(t *testing.T) {
 	t.Parallel()
 	a := startFrames(t)

@@ -28,7 +28,7 @@ const (
 const (
 	frameTime = time.Second
 	hookTime  = 5 * time.Second
-	hookRoom  = 1 << 20 // for what the hooks are told
+	hookRoom  = 1 << 20 // for what the hooks are told: one half if the patch got in, one if not
 )
 
 // ErrWaiting means that the program didn't call hotcraft_frame() in time. The
@@ -41,8 +41,9 @@ type HookEnded struct{ Hook string }
 func (e *HookEnded) Error() string { return "the program ended in the hook " + e.Hook }
 
 type hooks struct {
-	holding bool   // or trying to
-	stuck   string // the hook that hasn't returned
+	holding bool            // or trying to
+	stuck   string          // the hook that hasn't returned
+	later   map[hook]uint64 // to run after the patch under way, even if hotcraft is killed
 	moment  agent.Moment
 }
 
@@ -189,32 +190,63 @@ func (s *Session) release() {
 	}
 }
 
-// runHooks runs the hooks of one kind, in the order of their names.
-// If the program closed a library, the error is agent.ErrClosed, and only the
-// hooks of that library didn't run.
-func (s *Session) runHooks(kind string, live map[hook]uint64, a about, failed bool) error {
-	var run []hook
+// told returns the address of what the hooks are told.
+func (s *Session) told(failed bool) uint64 {
+	if failed {
+		return s.hookAt + hookRoom/2
+	}
+	return s.hookAt
+}
+
+// tell writes what the hooks are told.
+func (s *Session) tell(a about) error {
+	for _, failed := range []bool{false, true} {
+		at := s.told(failed)
+		if err := s.Conn.Write(at, patchInfo(at, a, failed), false); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// kindOf returns the hooks of one kind, in the order of their names.
+func kindOf(live map[hook]uint64, kind string) (out []hook) {
 	for h := range live {
 		if strings.HasPrefix(h.name, symbol(kind)) {
-			run = append(run, h)
+			out = append(out, h)
 		}
 	}
-	if len(run) == 0 {
-		return nil
+	slices.SortFunc(out, func(a, b hook) int { return cmp.Or(cmp.Compare(a.name, b.name), cmp.Compare(a.in.path, b.in.path)) })
+	return out
+}
+
+// library returns where a hook's library is, or 0 if it is one of the program.
+func (s *Session) library(h hook) uint64 {
+	if h.in == s.exe {
+		return 0
 	}
-	slices.SortFunc(run, func(a, b hook) int { return cmp.Or(cmp.Compare(a.name, b.name), cmp.Compare(a.in.path, b.in.path)) })
-	arg := s.hookAt
-	if err := s.Conn.Write(arg, patchInfo(arg, a, failed), false); err != nil {
-		return err
+	return h.in.at.From
+}
+
+// mark says which hooks still have to run, even if hotcraft is killed: those
+// after a patch. It counts from now on, or from the next jump that is written.
+func (s *Session) mark(now bool, live map[hook]uint64, failed bool) error {
+	var hooks [][3]uint64
+	for _, h := range kindOf(live, after) {
+		hooks = append(hooks, [3]uint64{live[h], s.told(failed), s.library(h)})
 	}
+	return s.Conn.Mark(now, hooks, s.memo)
+}
+
+// runHooks runs the hooks of one kind. If the program closed a library, the
+// error is agent.ErrClosed, and only the hooks of that library didn't run.
+func (s *Session) runHooks(kind string, live map[hook]uint64, failed bool) error {
+	arg := s.told(failed)
 	var gone error
-	for _, h := range run {
-		done, err, in := true, error(nil), uint64(0)
-		if h.in != s.exe {
-			in = h.in.at.From
-		}
+	for _, h := range kindOf(live, kind) {
+		done, err := true, error(nil)
 		for slices.Contains(s.modules(), h.in) {
-			if done, err = s.Conn.Call(live[h], arg, hookTime, in); !errors.Is(err, agent.ErrClosed) {
+			if done, err = s.Conn.Call(live[h], arg, hookTime, s.library(h)); !errors.Is(err, agent.ErrClosed) {
 				break
 			}
 			gone, done = err, true
@@ -253,7 +285,7 @@ func patchInfo(at uint64, a about, failed bool) []byte {
 		b = le.AppendUint64(b, v)
 	}
 	for _, n := range names {
-		if text+uint64(len(chars)+len(n)) >= at+hookRoom-uint64(len(names)) {
+		if text+uint64(len(chars)+len(n)) >= at+hookRoom/2-uint64(len(names)) {
 			n = ""
 		}
 		b = le.AppendUint64(b, text+uint64(len(chars)))

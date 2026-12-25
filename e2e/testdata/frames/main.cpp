@@ -30,6 +30,17 @@ HOTCRAFT_AFTER_PATCH(b_main) { say("b_main:%d:%d:%s,", first(), patch->count, pa
 
 // EXTRA
 
+#ifdef SLOW
+static void stay(const char *hook) {
+	if (rename(hook, "running")) return;
+	while (access("running", F_OK) == 0) usleep(1000);
+}
+
+HOTCRAFT_BEFORE_PATCH(k) { stay("before"); say("k,"); }
+HOTCRAFT_AFTER_PATCH(k) { say("k:%d:%d,", patch->failed, first()); stay("after"); }
+HOTCRAFT_AFTER_PATCH(l) { say("l:%d:%d;", patch->failed, first()); }
+#endif
+
 static double now() {
 	timespec t;
 	clock_gettime(CLOCK_MONOTONIC, &t);

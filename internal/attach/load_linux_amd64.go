@@ -154,7 +154,7 @@ func (t *Target) Load(lib string) (*agent.Conn, error) {
 	why, begun := "", time.Now()
 	pick := func(threads []pause.Stopped) (int, uint64, error) {
 		if t.edited() {
-			return 0, 0, errEdited
+			return 0, 0, edited(p.note())
 		}
 		if err := p.look(); err == errNoLibrary && time.Since(begun) < 2*time.Second {
 			return 0, 0, pause.ErrBusy // the program is still loading it

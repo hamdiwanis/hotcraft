@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -610,6 +611,35 @@ func TestLibraryHooks(t *testing.T) {
 	// The plugin that wasn't patched has the only hero that is still destroyed.
 	if n := strings.Count(strings.Join(a.snapshot(&a.out), "\n"), "destroyed"); n != 1 {
 		t.Errorf("%d heroes were destroyed", n)
+	}
+}
+
+// The hooks after a patch run in every library although hotcraft is killed
+// while one of them runs.
+func TestLibraryHooksKilled(t *testing.T) {
+	t.Parallel()
+	a := startHeroes(t)
+	pid := a.next().num("pid")
+	t.Cleanup(func() { syscall.Kill(pid, syscall.SIGKILL) })
+	hang, running := filepath.Join(a.dir, "hang"), filepath.Join(a.dir, "running")
+	a.patched(a.edit("shared.h", "#include <cstdio>", "#include <cstdio>\n#include <unistd.h>",
+		"	hooks++;", fmt.Sprintf("	hooks++;\n	if (!access(%q, F_OK)) fclose(fopen(%q, \"w\"));\n	while (!access(%q, F_OK)) usleep(1000);", hang, running, hang)), "*")
+	before := a.next()
+	a.touch("hang")
+	p := filepath.Join(a.dir, "shared.h")
+	a.save(p, strings.Replace(a.text("shared.h"), "pace() { return 1;", "pace() { return 2;", 1))
+	a.poll("the hook to run", func() bool { _, err := os.Stat(running); return err == nil })
+	a.cmd.Process.Kill()
+	from := len(a.snapshot(&a.out))
+	os.Remove(hang)
+	a.poll("the program to go on", func() bool { return len(a.snapshot(&a.out)) > from+2 })
+	st := a.next()
+	a.want(st, "pace", "2", "torn", "0")
+	for _, m := range []string{"app", "engine", "tools", "plugin"} {
+		was, now := strings.Split(before[m], ","), strings.Split(st[m], ",")
+		if n, _ := strconv.Atoi(was[2]); now[2] != itoa(n+1) {
+			t.Errorf("%s: %s, then %s", m, before[m], st[m])
+		}
 	}
 }
 

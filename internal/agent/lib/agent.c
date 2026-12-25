@@ -34,7 +34,7 @@
 #define POOL_SIZE (32u << 20) // half code, half data
 #endif
 
-enum { OP_DLSYM = 2, OP_WRITE = 3, OP_EHREG = 4, OP_COMMIT = 5, OP_READ = 6, OP_PREPARE = 7, OP_APPLY = 8, OP_THREAD = 9, OP_STACKS = 10, OP_HOLD = 11, OP_CALL = 12, OP_RELEASE = 13, OP_AVOID = 14, OP_TLS = 15, OP_RESTORE = 16, OP_RESUME = 20, OP_SETTLE = 21, OP_THAW = 35, OP_ORIGINAL = 40, OP_POINTERS = 41, OP_THREADS = 42, OP_BEGIN = 50, OP_SPARE = 51 };
+enum { OP_DLSYM = 2, OP_WRITE = 3, OP_EHREG = 4, OP_COMMIT = 5, OP_READ = 6, OP_PREPARE = 7, OP_APPLY = 8, OP_THREAD = 9, OP_STACKS = 10, OP_HOLD = 11, OP_CALL = 12, OP_RELEASE = 13, OP_AVOID = 14, OP_TLS = 15, OP_RESTORE = 16, OP_RESUME = 20, OP_SETTLE = 21, OP_MARK = 30, OP_THAW = 35, OP_ORIGINAL = 40, OP_POINTERS = 41, OP_THREADS = 42, OP_BEGIN = 50, OP_SPARE = 51 };
 enum { OP_IMAGES = 60, OP_DLSYM_IN = 61, OP_POOL = 62, OP_HOLD_LOADS = 63, OP_GO = 64, OP_KEEP = 65, OP_DEBUG = 70, OP_FORGET = 71, OP_EXPECT = 72, OP_SIGNAL = 73, OP_MAP = 74 };
 
 struct hello {
@@ -174,6 +174,11 @@ static struct {
 	uint64_t from, to;
 } avoid[65536];
 static size_t navoid;
+
+// The redirects of one save, ready to be written.
+static struct redirect plan[3 * 8192];
+static unsigned char jumps[3 * 8192][8];
+static size_t nplan;
 
 // inside reports whether a thread stopped at pc would resume in the middle
 // of a jump, after its first byte.
@@ -394,6 +399,12 @@ static int write_data(uint64_t at, const unsigned char *src, size_t n, int prot,
 	return 0;
 }
 
+static int write_plan(void) {
+	int rc = 0;
+	for (size_t i = 0; i < nplan && !rc; i++) rc = write_code(plan[i].at, jumps[i], JUMP_SIZE, page_size);
+	return rc;
+}
+
 static thread_act_t stopped[4096];
 static size_t nstopped;
 
@@ -611,7 +622,6 @@ static long in_use(void) {
 	return navoid && (unseen || crashes()) ? (long)navoid : -1;
 }
 
-static void sync_cores(void) {}
 static int use_signal(int sig) { return (void)sig, 0; }
 static void agent_init(void) {
 	if (loaded) return;
@@ -791,13 +801,47 @@ static int make_exec(uint64_t addr, uint64_t len) {
 	return 0;
 }
 
-// write_code runs with every other thread stopped.
-static int write_code(uint64_t at, const unsigned char *src, size_t n, uint64_t page) {
-	uint64_t start = at & ~(page - 1), end = (at + n + page - 1) & ~(page - 1);
-	if (mprotect((void *)start, end - start, PROT_READ | PROT_WRITE | PROT_EXEC)) return FAIL("mprotect rwx: %d", errno);
-	memcpy((void *)at, src, n);
-	mprotect((void *)start, end - start, PROT_READ | PROT_EXEC);
-	__builtin___clear_cache((char *)at, (char *)at + n);
+// x86 requires every core to serialize before it runs code another core wrote.
+static void sync_cores(void) {
+#ifdef MEMBARRIER_CMD_PRIVATE_EXPEDITED_SYNC_CORE
+	syscall(SYS_membarrier, MEMBARRIER_CMD_PRIVATE_EXPEDITED_SYNC_CORE, 0, 0);
+#endif
+}
+
+static int writable(size_t i, int prot) {
+	uint64_t start = plan[i].at & ~(page_size - 1);
+	return mprotect((void *)start, plan[i].at + JUMP_SIZE - start, PROT_READ | PROT_EXEC | prot);
+}
+
+// write_plan runs with every other thread stopped. But they go on at once if
+// hotcraft has stopped them and is killed now. So on x86, a function whose jump
+// isn't complete yet begins with a jump to itself, which holds them.
+static int write_plan(void) {
+	for (size_t i = 0; i < nplan; i++) {
+		if (!writable(i, PROT_WRITE)) continue;
+		(void)FAIL("mprotect rwx: %d", errno);
+		while (i--) writable(i, 0);
+		return -1;
+	}
+#ifdef __x86_64__
+	typedef uint16_t __attribute__((aligned(1), may_alias)) two;
+	for (size_t i = 0; i < nplan; i++) *(volatile two *)plan[i].at = 0xfeeb;
+	sync_cores();
+	for (size_t i = 0; i < nplan; i++) memcpy((char *)plan[i].at + 2, jumps[i] + 2, JUMP_SIZE - 2);
+	sync_cores();
+	for (size_t i = 0; i < nplan; i++) *(volatile two *)plan[i].at = *(two *)jumps[i];
+#else
+	for (size_t i = 0; i < nplan; i++) {
+		uint32_t jump;
+		memcpy(&jump, jumps[i], JUMP_SIZE);
+		*(volatile uint32_t *)plan[i].at = jump;
+	}
+#endif
+	for (size_t i = 0; i < nplan; i++) {
+		writable(i, 0);
+		__builtin___clear_cache((char *)plan[i].at, (char *)plan[i].at + JUMP_SIZE);
+	}
+	sync_cores();
 	return 0;
 }
 
@@ -999,13 +1043,6 @@ static int expose(int fd) {
 	if (!rc && !failed) rc = read_full(fd, head, sizeof head);
 	resume_threads();
 	return rc || failed ? rc : reply(fd, 0, 0, 0);
-}
-
-// x86 requires every core to serialize before it runs code another core wrote.
-static void sync_cores(void) {
-#ifdef MEMBARRIER_CMD_PRIVATE_EXPEDITED_SYNC_CORE
-	syscall(SYS_membarrier, MEMBARRIER_CMD_PRIVATE_EXPEDITED_SYNC_CORE, 0, 0);
-#endif
 }
 
 static int unused(int sig) {
@@ -1448,11 +1485,6 @@ __attribute__((visibility("default"))) void *dlopen(const char *file, int mode) 
 __attribute__((visibility("default"))) int dlclose(void *handle) { return close_library(handle); }
 #endif
 
-// The redirects of one save, ready to be written.
-static struct redirect plan[3 * 8192];
-static unsigned char jumps[3 * 8192][8];
-static size_t nplan;
-
 // What must still be there, or else a debugger has just set a breakpoint.
 static struct redirect expected[3 * 8192];
 static size_t nexpected;
@@ -1478,17 +1510,36 @@ static int original(const struct redirect *r, size_t n) {
 	}
 	return 0;
 }
+
 static volatile uint64_t applied; // how often
+
+// What stays when hotcraft ends: a note for one that comes later and reads it
+// from outside, and hooks that still have to run.
+#define NOTE "hotcraft was here:"
+__attribute__((visibility("default"))) char hotcraft_note[4096] = NOTE;
+static struct mark {
+	uint64_t pending; // it counts from the next jump on
+	uint64_t n;
+	struct {
+		uint64_t hook, arg, in;
+	} later[1024];
+	char note[4096 - 64];
+} left, next;
+
+static void leave(void) {
+	left = next;
+	next.pending = 0;
+	memcpy(hotcraft_note + sizeof NOTE - 1, left.note, sizeof left.note);
+}
 
 // apply writes the jumps. Every other thread is stopped, so it must not take
 // a lock: no malloc, no stdio.
 static int apply(void) {
-	int rc = 0;
 	if (__atomic_load_n(&closing, __ATOMIC_SEQ_CST) != listed) return FAIL("a library was closed");
 	for (size_t i = 0; i < nexpected; i++)
 		if (memcmp((void *)expected[i].at, &expected[i].to, JUMP_SIZE)) return FAIL("the code changed meanwhile");
-	for (size_t i = 0; i < nplan && !rc; i++) rc = write_code(plan[i].at, jumps[i], JUMP_SIZE, page_size);
-	sync_cores();
+	if (nplan && next.pending) leave();
+	int rc = write_plan();
 	applied++;
 	return rc;
 }
@@ -1623,6 +1674,8 @@ static int hold(int want, uint64_t ms) {
 
 // call runs a hook. It returns 0 if the hook takes longer than ms.
 static int call(uint64_t hook, uint64_t arg, uint64_t ms) {
+	for (size_t i = 0; i < left.n; i++)
+		if (left.later[i].hook == hook) left.later[i].hook = 0;
 	pthread_mutex_lock(&safe.lock);
 	if (!safe.held && !safe.own) {
 		pthread_t t;
@@ -1641,11 +1694,32 @@ static int call(uint64_t hook, uint64_t arg, uint64_t ms) {
 	return hold(0, ms);
 }
 
+// call_in does the same for a hook of the library that is at in, unless that is 0.
+static int call_in(uint64_t in, uint64_t hook, uint64_t arg, uint64_t ms) {
+	void *lib = in ? keep(in) : 0;
+	if (in && (!lib || __atomic_load_n(&closing, __ATOMIC_SEQ_CST) != listed)) {
+		if (lib) unload(lib);
+		return FAIL("a library was closed");
+	}
+	int rc = call(hook, arg, ms);
+	if (lib && rc == 1) unload(lib); // it stays loaded if the hook is still running
+	return rc;
+}
+
 static void release(void) {
 	pthread_mutex_lock(&safe.lock);
 	__atomic_store_n(&safe.want, 0, __ATOMIC_RELEASE);
 	pthread_cond_broadcast(&safe.wake);
 	pthread_mutex_unlock(&safe.lock);
+}
+
+// finish does what hotcraft would have done if it hadn't ended.
+static void finish(void) {
+	const uint64_t long_enough = 1u << 30;
+	hold(0, long_enough); // one may still be running
+	for (size_t i = 0; i < left.n; i++)
+		if (left.later[i].hook) call_in(left.later[i].in, left.later[i].hook, left.later[i].arg, long_enough);
+	release();
 }
 
 // The JIT interface of gdb and lldb, whose names are fixed.
@@ -1705,6 +1779,7 @@ static int begin(const unsigned char *p, size_t n) {
 		if (write_data(w[0], p + at, w[1], (int)w[2], page_size)) return -1;
 	}
 	listed = __atomic_load_n(&closing, __ATOMIC_SEQ_CST); // this is about the program itself, which nothing closes
+	if (next.pending) leave();
 	return apply();
 }
 
@@ -1875,14 +1950,8 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 	case OP_CALL: { // function, argument, milliseconds, where its library is or 0
 		uint64_t ms = 0, in = 0;
 		if (n >= 32) memcpy(&ms, p + 16, 8), memcpy(&in, p + 24, 8);
-		void *lib = in ? keep(in) : 0;
-		if (in && (!lib || __atomic_load_n(&closing, __ATOMIC_SEQ_CST) != listed)) {
-			if (lib) unload(lib);
-			return reply(fd, FAIL("a library was closed"), 0, 0);
-		}
-		int rc = call(a, b, ms);
+		int rc = call_in(in, a, b, ms);
 		uint64_t v = rc == 1;
-		if (lib && v) unload(lib); // it stays loaded if the hook is still running
 		return reply(fd, rc < 0, &v, 8);
 	}
 	case OP_AVOID: // first and last address of each piece of code
@@ -1890,6 +1959,17 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 		memcpy(avoid, p, n);
 		navoid = n / sizeof *avoid;
 		return reply(fd, 0, 0, 0);
+	case OP_MARK: { // 1 = from the next jump on, how many hooks, those with their arguments, a note
+		uint64_t hooks = b * sizeof *next.later;
+		if (b > sizeof next.later / sizeof *next.later || n < 16 + hooks || n - 16 - hooks > sizeof next.note)
+			return reply(fd, FAIL("the program has too many hooks"), 0, 0);
+		memset(&next, 0, sizeof next);
+		next.pending = a, next.n = b;
+		memcpy(next.later, p + 16, hooks);
+		memcpy(next.note, p + 16 + hooks, n - 16 - hooks);
+		if (!a) leave();
+		return reply(fd, 0, 0, 0);
+	}
 	case OP_RELEASE:
 		release();
 		return reply(fd, 0, 0, 0);
@@ -1999,7 +2079,7 @@ static int requests(int fd) {
 	__atomic_store_n(&holding, 0, __ATOMIC_SEQ_CST);
 	crash_end();
 	close(fd); // hotcraft is gone; the program goes on with the code it has
-	release();
+	finish();
 	return 0;
 }
 

@@ -781,6 +781,38 @@ repository. An edit in `db.c` and one in `server.c` went live, with the same
 process and its data. The same worked in a second run, in which `make` had only
 those two files to compile.
 
+## When hotcraft is killed
+
+With `kill -9` hotcraft can't clean up, so the program must be able to go on from
+any moment. These were tried on Linux x86-64:
+
+| Killed while | What happens |
+|---|---|
+| nothing is going on | The program goes on with the code it has. |
+| it attaches | The borrowed thread finds its own way back. |
+| the threads stand still (`ptrace`) | The kernel lets them go. Calls such as `epoll_wait` used to return early then. Now each thread is prepared as soon as it stops. |
+| it waits for `hotcraft_frame()`, or holds a thread there | The agent lets the thread go. |
+| a hook runs, or between the hooks and the patch | The hooks after the patch used to be left out, so whatever a "before" hook had locked stayed locked. Now the agent knows them beforehand and runs them. |
+| the agent writes the jumps | They all get in. The threads may be running again by then, so on x86 a function first gets a jump to itself, which holds them until the real one is complete. |
+| the agent stops the threads itself (signals) | The agent finishes the patch and lets them go. |
+| it leads a running loop to its new code | The loop goes on in the old code or in the new one. |
+| a crashed thread waits for a fix | The program ends with its crash. |
+| a restart without a build prepares the new process | Both go on: the old one, and the new one as it was built. |
+| `hcc ran` counts | The jumps to the counters stay, and work. |
+
+Two gaps are left on x86, each a few microseconds long. No test has hit them, but
+the program could crash:
+
+- The threads go on between hotcraft's last request and the first jump, and one of
+  them is inside the first 5 bytes of a function that is replaced for the first
+  time.
+- A function begins in the last byte of a cache line, so the jump to itself can't
+  get in as a whole.
+
+The agent keeps a note in the program: which hcc it was, and when it patched what.
+`hcc attach` reads it from outside, before it touches anything. A library that was
+patched can't be edited any more, but the program and other libraries can.
+
 ## Linux arm64
 
 There was no ARM machine to test on. These ran in emulation:
@@ -1103,8 +1135,8 @@ where threads have them. On Linux, libstdc++ has one for `std::call_once`, which
 - **Attaching leaves a little behind:** one open file and one copy of the agent
   stay in the program each time, and `dlclose` doesn't unload your libraries any
   more.
-- **If hotcraft is killed while it attaches,** calls such as `epoll_wait` in other
-  threads can return early.
+- **If hotcraft is killed while threads stand still,** calls such as `epoll_wait`
+  return early on Linux arm64. On x86-64 they go on waiting.
 - **New parameters or another result type of `main` need a restart:** nothing calls
   it again.
 - **Lambdas:** adding, removing, moving and changing them goes live. A closure

@@ -1,7 +1,9 @@
 package pause
 
 import (
+	"bufio"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,6 +11,7 @@ import (
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -21,6 +24,14 @@ const counters = 8
 func TestMain(m *testing.M) {
 	if f := os.Getenv("PAUSE_TEST_CHILD"); f != "" {
 		child(f)
+	}
+	if pid, _ := strconv.Atoi(os.Getenv("PAUSE_TEST_STOP")); pid != 0 {
+		_, err := New(pid, 0).Do(never, func() error {
+			fmt.Println("stopped")
+			select {}
+		})
+		fmt.Println(err)
+		os.Exit(0)
 	}
 	os.Exit(m.Run())
 }
@@ -230,6 +241,11 @@ func TestWaits(t *testing.T) {
 		}
 		time.Sleep(2 * time.Millisecond)
 	}
+	early(t, c)
+}
+
+func early(t *testing.T, c *[counters + 1]atomic.Uint64) {
+	t.Helper()
 	for i, call := range []string{"epoll_pwait", "recv", "sigtimedwait", "semtimedop", "nanosleep"} {
 		if n := c[i].Load(); n != 0 {
 			t.Errorf("%s returned early %d times", call, n)
@@ -290,6 +306,67 @@ func TestStandsStill(t *testing.T) {
 		}
 	}
 	t.Logf("%d pauses, %v on average, %v at worst", n, total/time.Duration(n), worst)
+}
+
+// killWhileStopped kills another hotcraft at the moment when it has stopped the
+// program.
+func killWhileStopped(t *testing.T, pid int) {
+	t.Helper()
+	other := exec.Command(os.Args[0])
+	other.Env = append(os.Environ(), fmt.Sprintf("PAUSE_TEST_STOP=%d", pid), "PAUSE_TEST_CHILD=")
+	out, err := other.StdoutPipe()
+	if err == nil {
+		err = other.Start()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	line, _ := bufio.NewReader(out).ReadString('\n')
+	other.Process.Kill()
+	other.Wait()
+	if strings.Contains(line, ErrUnavailable.Error()) {
+		t.Skip(line)
+	} else if line != "stopped\n" {
+		t.Fatalf("the other process says %q", line)
+	}
+}
+
+// TestKilled kills hotcraft while the program stands still. All its threads
+// must go on, and none may notice.
+func TestKilled(t *testing.T) {
+	t.Run("running", func(t *testing.T) {
+		cmd, c, p := startChild(t, 60000)
+		p.Close()
+		defer Wait(cmd)
+		defer cmd.Process.Kill()
+		for n := range 20 {
+			killWhileStopped(t, cmd.Process.Pid)
+			for i := range counters {
+				v := c[i].Load()
+				for end := time.Now().Add(patience()); c[i].Load() == v; time.Sleep(time.Millisecond) {
+					if time.Now().After(end) {
+						t.Fatalf("after %d times, thread %d doesn't run any more", n+1, i)
+					}
+				}
+			}
+		}
+	})
+	t.Run("waiting", func(t *testing.T) {
+		if runtime.GOARCH == "arm64" {
+			t.Skip("the kernel has decided by then that these calls return EINTR")
+		}
+		t.Setenv("PAUSE_TEST_WAITS", "1")
+		cmd, c, p := startChild(t, 0)
+		p.Close()
+		defer Wait(cmd)
+		defer cmd.Process.Kill()
+		defer func() { syscall.Syscall(syscall.SYS_SEMCTL, uintptr(c[counters].Load()), 0, 0) }()
+		for range 20 {
+			killWhileStopped(t, cmd.Process.Pid)
+			time.Sleep(2 * time.Millisecond)
+		}
+		early(t, c)
+	})
 }
 
 // TestEnds pauses programs until they end. Their exit status must arrive,

@@ -172,7 +172,7 @@ func (s *Session) take(n *Session) {
 	s.loaded, s.images, s.strange, s.closed, s.free, s.held = n.loaded, n.images, n.strange, n.closed, n.free, n.held
 	s.hookAt, s.roomSize = n.hookAt, n.roomSize
 	s.around.gone, s.around.left, s.around.said = nil, nil, ""
-	s.replaced, s.gates, s.news, s.frames, s.hooks, s.patched, s.old = n.replaced, n.gates, n.news, n.frames, n.hooks, nil, olds{}
+	s.replaced, s.gates, s.news, s.frames, s.hooks, s.memo, s.patched, s.old = n.replaced, n.gates, n.news, n.frames, n.hooks, n.memo, nil, olds{}
 	s.mistaken = errors.Join(s.mistaken, n.mistaken)
 	// These use the session.
 	s.connections()
@@ -509,6 +509,15 @@ func (s *Session) begin(p *link.Patch, libs along, d *disk) error {
 		return err
 	}
 	if err := s.hold(); err != nil {
+		return err
+	}
+	if s.remember(s.exe, p); len(p.Redirects) == 0 && len(writes) > 0 {
+		s.memo.More = 1
+	}
+	for i, m := range libs.mods {
+		s.remember(m, libs.patches[i])
+	}
+	if err := s.mark(false, nil, false); err != nil {
 		return err
 	}
 	if err := s.Conn.Begin(c.Jumps, writes); err != nil {

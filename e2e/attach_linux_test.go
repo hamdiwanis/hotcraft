@@ -2,11 +2,13 @@ package e2e
 
 import (
 	"bufio"
+	"bytes"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -73,12 +75,13 @@ func (a *app) attach(cmd *exec.Cmd) {
 }
 
 // turnedAway checks that hotcraft doesn't start, and says why.
-func (a *app) turnedAway(want string) {
+func (a *app) turnedAway(want ...string) {
 	a.t.Helper()
 	select {
 	case err := <-a.done:
 		a.done <- err
-		if said := strings.Join(a.snapshot(&a.log), "\n"); err == nil || !strings.Contains(said, want) {
+		said := strings.Join(a.snapshot(&a.log), "\n")
+		if err == nil || slices.ContainsFunc(want, func(w string) bool { return !strings.Contains(said, w) }) {
 			a.t.Errorf("hotcraft ended with %v and said %q, want %q", err, said, want)
 		}
 		a.done = make(chan error, 1) // the program goes on
@@ -97,6 +100,12 @@ func (a *app) detach() {
 		a.t.Errorf("hotcraft ended with %v", err)
 	}
 	a.done = make(chan error, 1) // the program goes on
+}
+
+// kill ends hotcraft in a way that it can't notice. The program goes on.
+func (a *app) kill() {
+	a.done = make(chan error, 1)
+	a.cmd.Process.Kill()
 }
 
 func TestAttach(t *testing.T) {
@@ -253,12 +262,17 @@ func TestAttachAgain(t *testing.T) {
 	}
 	a.attach(cmd)
 	a.waitLog("watching")
+	pid := a.cmd.Process.Pid
+	if out, err := exec.Command(bin, "attach", "-p", a.dir, strconv.Itoa(cmd.Process.Pid)).CombinedOutput(); err == nil ||
+		!strings.Contains(string(out), fmt.Sprintf("hcc is already editing this program (pid %d)", pid)) {
+		t.Errorf("a second hcc: %v, %s", err, out)
+	}
 	a.patched(a.edit("main.cpp", `return "v1"`, `return "v2"`), "label()", "*")
 	a.detach()
 	st := a.next()
 	a.want(st, "label", "v2", "calls", st["tick"], "pid", strconv.Itoa(cmd.Process.Pid))
 	a.attach(cmd)
-	a.turnedAway("hcc has edited it before")
+	a.turnedAway(fmt.Sprintf("an hcc that has ended (pid %d) patched it at ", pid), "label()", "start the program again")
 	a.want(a.next(), "label", "v2")
 }
 
@@ -276,7 +290,7 @@ func TestAttachHooks(t *testing.T) {
 		a.detach()
 		a.want(a.next(), "first", "2", "pid", strconv.Itoa(cmd.Process.Pid))
 		a.attach(cmd)
-		a.turnedAway("hcc has edited it before")
+		a.turnedAway("patched it at ", "first()")
 	}
 }
 
@@ -310,14 +324,14 @@ func TestAttachLibrary(t *testing.T) {
 	cmd := a.alone(a.dir)
 	a.attach(cmd)
 	a.waitLog("watching")
-	first := a.next()
+	first, before := a.cmd.Process.Pid, a.next()
 	if said := a.edit("engine.cpp", "struct Square : Shape {", "struct Square : Shape {\n\tint more = 1;"); !strings.Contains(said, "not patched") || !strings.Contains(said, "the layout of Square changed") {
 		t.Errorf("a new field in the first save: %s", said)
 	}
 	a.edit("engine.cpp", "struct Square : Shape {\n\tint more = 1;", "struct Square : Shape {")
 	a.patched(a.edit("engine.cpp", "side * side", "side * side + 1", "counter * 1", "counter * 1 + 100000"), "engine_tick()", "Square::area() const")
 	now := a.next()
-	a.want(now, "area", "10", "engine", itoa(100500+now.num("tick")), "pid", first["pid"])
+	a.want(now, "area", "10", "engine", itoa(100500+now.num("tick")), "pid", before["pid"])
 
 	if said := a.edit("plugin.cpp", "counter * 10 + 1", "counter * 10 + 2"); !strings.Contains(said, "not in the running program now: plugin.cpp") {
 		t.Errorf("the plugin isn't loaded: %s", said)
@@ -345,13 +359,45 @@ func TestAttachLibrary(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.attach(cmd)
-	const why = "the code of libengine.so isn't what its file has: hcc has edited it before"
+	why := fmt.Sprintf("an hcc that has ended (pid %d) patched libengine.so at ", first)
 	a.waitLog(why)
 	if said := a.edit("engine.cpp", "side * side", "side * side + 2"); !strings.Contains(said, "not patched") || !strings.Contains(said, why) {
 		t.Errorf("a library that was edited before: %s", said)
 	}
 	a.patched(a.edit("main.cpp", "int extra() { return 0; }", "int extra() { return 1; }"), "extra()")
-	a.want(a.next(), "extra", "1", "area", "10", "pid", first["pid"])
+	a.want(a.next(), "extra", "1", "area", "10", "pid", before["pid"])
+}
+
+// Something else than hcc has changed the code of a library.
+func TestAttachOtherCode(t *testing.T) {
+	t.Parallel()
+	a := buildLibs(t)
+	cmd := a.alone(a.dir)
+	a.next()
+	proc := fmt.Sprintf("/proc/%d/", cmd.Process.Pid)
+	maps, _ := os.ReadFile(proc + "maps")
+	var from, to int64
+	fmt.Sscanf(regexp.MustCompile(`(?m)^\S+ r-xp .*/libengine\.so$`).FindString(string(maps)), "%x-%x", &from, &to)
+	mem, err := os.OpenFile(proc+"mem", os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mem.Close()
+	code := make([]byte, to-from)
+	mem.ReadAt(code, from)
+	padding := []byte("\x0f\x1f\x80\x00\x00\x00\x00")
+	if i := bytes.Index(code, padding); i < 0 {
+		t.Fatal("no byte that doesn't matter")
+	} else if _, err := mem.WriteAt([]byte{1}, from+int64(i+3)); err != nil {
+		t.Fatal(err)
+	}
+	a.attach(cmd)
+	const why = "the code of libengine.so isn't what its file has"
+	a.waitLog(why)
+	if said := a.edit("engine.cpp", "side * side", "side * side + 1"); !strings.Contains(said, "not patched") || !strings.Contains(said, why) {
+		t.Errorf("a library with other code: %s", said)
+	}
+	a.want(a.next(), "area", "9")
 }
 
 // TestAttachLibraryHooks has hooks in the libraries of a program that hotcraft
@@ -431,7 +477,7 @@ func TestAttachLoop(t *testing.T) {
 		t.Errorf("without hcc: %v", st)
 	}
 	a.attach(cmd)
-	a.turnedAway("hcc has edited it before")
+	a.turnedAway("patched it at ", ": main")
 }
 
 // TestAttachRan asks what runs in a program that hotcraft didn't start, and
@@ -464,7 +510,137 @@ func TestAttachRan(t *testing.T) {
 	a.done = make(chan error, 1) // the program goes on
 	a.want(a.button(), "pid", strconv.Itoa(cmd.Process.Pid), "lives", "3")
 	a.attach(cmd)
-	a.turnedAway("hcc has edited it before")
+	a.turnedAway("counted calls in it for hcc ran at ")
+}
+
+// TestAttachKilled kills the hcc that started a program, before and after a
+// patch, and attaches another one.
+func TestAttachKilled(t *testing.T) {
+	t.Parallel()
+	onlyX86(t)
+	a := build(t, "app")
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+	pid := a.next().num("pid")
+	program, _ := os.FindProcess(pid)
+	t.Cleanup(func() { program.Kill() })
+	first := a.cmd.Process.Pid
+	a.kill()
+	a.next()
+
+	a.attach(&exec.Cmd{Process: program})
+	a.waitLog("watching")
+	second := a.cmd.Process.Pid
+	if a.patched(a.edit("main.cpp", `return "v1"`, `return "v2"`), "label()", "*"); first == second {
+		t.Fatal("the same hcc")
+	}
+	a.kill()
+	a.want(a.next(), "label", "v2", "pid", strconv.Itoa(pid))
+	a.attach(&exec.Cmd{Process: program})
+	a.turnedAway(fmt.Sprintf("an hcc that has ended (pid %d) patched it at ", second), "label()")
+	a.want(a.next(), "label", "v2")
+
+	b := build(t, "app")
+	b.start(os.Getenv("HOTCRAFT_FAST"), nil)
+	pid = b.next().num("pid")
+	t.Cleanup(func() { syscall.Kill(pid, syscall.SIGKILL) })
+	b.patched(b.edit("main.cpp", `return "v1"`, `return "v2"`), "label()", "*")
+	b.kill()
+	killed := b.cmd.Process.Pid
+	program, _ = os.FindProcess(pid)
+	b.attach(&exec.Cmd{Process: program})
+	b.turnedAway(fmt.Sprintf("an hcc that has ended (pid %d) patched it at ", killed), "label()")
+	b.want(b.next(), "label", "v2")
+}
+
+// Whatever hcc changed, the program goes on without it, and the next hcc knows.
+func TestKilledAfter(t *testing.T) {
+	t.Parallel()
+	onlyX86(t)
+	plain := func(t *testing.T) *app { return start(t) }
+	ball := func(t *testing.T) *app { return startSource(t, "main.c", ballC) }
+	optimised := func(t *testing.T) *app {
+		a := buildWith(t, "opt", func(string) []string { return []string{"-g", "-O2", "-DFLAG=bool"} })
+		a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+		return a
+	}
+	for _, c := range []struct {
+		name     string
+		start    func(t *testing.T) *app
+		do       func(a *app)
+		function string // "" if another hcc can take over
+		library  string // that it leaves alone then
+		is       []string
+	}{
+		{"restart", plain, func(a *app) { a.restart() }, "", "", []string{"label", "v1"}},
+		{"changes", plain, func(a *app) {
+			a.patched(a.edit("main.cpp", `"v1"`, `"v2"`), "label()")
+			a.restart()
+		}, "label()", "", []string{"label", "v2"}},
+		{"loop", ball, func(a *app) { a.moves("main.c", "ball.y += 1.0f", "ball.y = 5") }, "main", "", []string{"y", "5"}},
+		{"stays", ball, func(a *app) { a.edit("main.c", "lives = 3", "lives = 4") }, "main", "", []string{"lives", "3"}},
+		{"crash", func(t *testing.T) *app { return startProgram(t, "crash") }, func(a *app) {
+			a.crashes("a / b", "a / (b - 2)")
+			a.goesOn("a / (b - 2)", "a / b")
+		}, "ratio(", "", nil},
+		{"library", func(t *testing.T) *app { return startLibs(t) }, func(a *app) {
+			a.patched(a.edit("engine.cpp", "side * side", "side * side + 1"), "Square::area() const")
+		}, "", "libengine.so", []string{"area", "10"}},
+		{"closed library", func(t *testing.T) *app { return startLibs(t) }, func(a *app) {
+			a.loads(true)
+			a.patched(a.edit("plugin.cpp", "counter * 10 + 1", "counter * 10 + 2"), "plugin_tick")
+			a.loads(false)
+		}, "", "libplugin.so", []string{"area", "9"}},
+		{"loaded later", func(t *testing.T) *app { return startLibs(t) }, func(a *app) {
+			a.edit("plugin.cpp", "counter * 10 + 1", "counter * 10 + 2")
+			a.loadsPatched("plugin_tick")
+		}, "", "libplugin.so", []string{"area", "9"}},
+		{"put back library", optimisedLibs, func(a *app) {
+			a.switched("deoptimize", "engine.cpp")
+			a.switched("optimize", "engine.cpp")
+		}, "", "libengine.so", []string{"area", "9"}},
+		{"new file", func(t *testing.T) *app { return startProgram(t, "files") }, func(a *app) {
+			a.quiet(func() {
+				a.write("new.h", newHeader)
+				a.write("new.cpp", newFile)
+			})
+			a.patched(a.edit("main.cpp", oldExtra, newExtra), "extra()", "*")
+		}, "extra()", "", nil},
+		{"put back", optimised, func(a *app) {
+			a.switched("deoptimize", "work.cpp")
+			a.switched("optimize", "work.cpp")
+		}, "Rect::area()", "", []string{"how", "fast/fast"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			a := c.start(t)
+			a.next()
+			c.do(a)
+			pid := a.next().num("pid")
+			program, _ := os.FindProcess(pid)
+			t.Cleanup(func() { program.Kill() })
+			killed := a.cmd.Process.Pid
+			a.kill()
+			time.Sleep(50 * time.Millisecond)
+			is := append(c.is, "pid", itoa(pid))
+			a.want(a.next(), is...)
+			a.attach(&exec.Cmd{Process: program})
+			if c.function == "" {
+				a.waitLog("watching")
+				why := fmt.Sprintf("an hcc that has ended (pid %d) patched %s at ", killed, c.library)
+				if c.name == "closed library" {
+					a.loads(true)
+					if said := a.edit("plugin.cpp", "counter * 10 + 2", "counter * 10 + 3"); !strings.Contains(said, "not patched") || !strings.Contains(said, why) {
+						t.Errorf("a library that was edited before: %s", said)
+					}
+				} else if c.library != "" {
+					a.waitLog(why)
+				}
+			} else {
+				a.turnedAway(fmt.Sprintf("an hcc that has ended (pid %d) patched it at ", killed), c.function)
+			}
+			a.want(a.next(), is...)
+		})
+	}
 }
 
 // TestAttachOptimised edits an optimised program that hotcraft didn't start.

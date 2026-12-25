@@ -416,7 +416,12 @@ func (s *Session) open(l agent.Loaded) (*module, error) {
 			return nil, err
 		}
 		if !same && why == "" {
-			why = "the code of " + m.name() + " isn't what its file has: hcc has edited it before, or it was built again"
+			why = "the code of " + m.name() + " isn't what its file has: a debugger has set breakpoints in it, or it was built again"
+		}
+		for _, n := range s.memo.Libraries {
+			if n.Path == m.path && n.PID != s.memo.PID {
+				why = fmt.Sprintf("an hcc that has ended (pid %d) patched %s at %s, and only that one knew what it runs now", n.PID, m.name(), agent.When(n.At))
+			}
 		}
 	}
 
@@ -1022,16 +1027,24 @@ func (s *Session) change(mods []*module, patches []*link.Patch, units map[*part]
 		if about.old, err = s.oldCode(patches, carried); err != nil {
 			return err
 		}
-		err = s.runHooks(before, was, about, false)
+		defer func() {
+			s.hooks.later = nil
+			s.mark(true, nil, false)
+		}()
+		if err := errors.Join(s.tell(about), s.mark(true, was, true)); err != nil {
+			return err
+		}
+		err = s.runHooks(before, was, false)
+		s.hooks.later = was
 	}
 	if err == nil {
-		err = s.load(patches, res, about.old)
+		err = s.load(mods, patches, res, about.old)
 	} else if !errors.Is(err, agent.ErrClosed) {
 		return err
 	}
 	if err != nil {
 		if hooked {
-			err = errors.Join(err, s.runHooks(after, was, about, true))
+			err = errors.Join(err, s.runHooks(after, was, true))
 		}
 		return err
 	}
@@ -1055,7 +1068,8 @@ func (s *Session) change(mods []*module, patches []*link.Patch, units map[*part]
 	}
 	res.Notes = append(changedHooks(was, is), carried.notes...)
 	if hooked {
-		err := s.runHooks(after, is, about, false)
+		s.mark(true, is, false) // if this fails, the program has ended
+		err := s.runHooks(after, is, false)
 		if errors.As(err, new(*HookEnded)) {
 			return err
 		} else if err != nil && !errors.Is(err, agent.ErrClosed) {
@@ -1065,8 +1079,19 @@ func (s *Session) change(mods []*module, patches []*link.Patch, units map[*part]
 	return nil
 }
 
+// remember notes for the next hcc what has new code.
+func (s *Session) remember(m *module, p *link.Patch) {
+	if names := p.Names(); len(names) == 0 {
+		return
+	} else if m == s.exe {
+		s.memo.Add(demangle(names))
+	} else {
+		s.memo.AddLibrary(m.path)
+	}
+}
+
 // load lets the old functions jump to those of the patches, all in one stop.
-func (s *Session) load(patches []*link.Patch, res *Result, old *oldCode) (err error) {
+func (s *Session) load(mods []*module, patches []*link.Patch, res *Result, old *oldCode) (err error) {
 	t0 := time.Now()
 	defer func() { res.Load += time.Since(t0) }()
 	var jumps, back []link.Redirect
@@ -1098,12 +1123,17 @@ func (s *Session) load(patches []*link.Patch, res *Result, old *oldCode) (err er
 	replace := func(old *agent.Avoid) (time.Duration, error) {
 		return s.jump(pairs, back, old, empty...)
 	}
+	memo := s.memo
+	for i, p := range patches {
+		s.remember(mods[i], p)
+	}
 	if old != nil {
 		res.Stopped, err = without(old, replace)
 	} else {
 		res.Stopped, err = replace(nil)
 	}
 	if err != nil {
+		s.memo = memo
 		s.retract(known)
 		return inUse(avoid, err)
 	}

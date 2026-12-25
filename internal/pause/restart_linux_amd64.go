@@ -13,7 +13,7 @@ func (repeat) look(pid, tid int) {}
 func (repeat) underway() bool    { return false }
 func (repeat) inside() bool      { return false }
 
-// restart makes a thread repeat the system call that stopping it
+// repeatable makes a stopped thread repeat the system call that stopping it
 // interrupted. The kernel does so on its own for most calls, such as poll
 // and nanosleep, with the time that was left. A few return EINTR instead
 // (see signal(7)); a timeout given to one of those starts anew.
@@ -21,14 +21,16 @@ func (repeat) inside() bool      { return false }
 // ERESTARTNOHAND is what the kernel uses inside for a call that must return
 // EINTR if a signal handler runs and be repeated otherwise. A stopped thread
 // hasn't made that choice yet. Leaving it to the kernel means that a signal
-// arriving at any moment still ends the call, as the program expects.
-func (t *tracer) restart(th *thread) bool {
+// arriving at any moment still ends the call, as the program expects. And it
+// repeats the call if hotcraft is killed while the thread stands still.
+func repeatable(tid int) {
 	var r syscall.PtraceRegs
-	if syscall.PtraceGetRegs(th.tid, &r) == nil && again(&r) {
-		syscall.PtraceSetRegs(th.tid, &r)
+	if syscall.PtraceGetRegs(tid, &r) == nil && again(&r) {
+		syscall.PtraceSetRegs(tid, &r)
 	}
-	return false
 }
+
+func (t *tracer) restart(*thread) bool { return false }
 
 // again changes the registers so that the call is repeated, if it can be.
 func again(r *syscall.PtraceRegs) bool {

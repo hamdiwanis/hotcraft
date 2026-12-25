@@ -184,7 +184,8 @@ running program.
 | Message | Why | What helps |
 |---|---|---|
 | `part.cpp was changed after libplug.so was built. Its edits are refused` | hcc doesn't know what the library has | Build before you start the program, or use `-build` |
-| `libplug.so was replaced after the program had loaded it`<br>`the code of libplug.so isn't what its file has: hcc has edited it before, or it was built again` | The program and the file don't fit any more | Start the program again |
+| `libplug.so was replaced after the program had loaded it`<br>`the code of libplug.so isn't what its file has: a debugger has set breakpoints in it, or it was built again` | The program and the file don't fit any more | Start the program again |
+| `an hcc that has ended (pid 4711) patched libplug.so at 14:05, and only that one knew what it runs now` | After [`hcc attach`](commands.md#hcc-attach). The rest of the program can still be patched | Start the program again |
 | `clear would be destroyed by code of another library`<br>`it needs its own copy of clear` | Two libraries share something that would be in two places | |
 
 ## hcc can't be sure

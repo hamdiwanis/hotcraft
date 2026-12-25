@@ -112,6 +112,7 @@ type Session struct {
 	hookAt   uint64 // memory for what they are told
 	roomSize uint64 // of the program's
 	around   around
+	memo     agent.Note // what the program knows about it
 
 	basis *basis // nil if the program's code is known
 	left  atomic.Int64
@@ -670,7 +671,7 @@ func (s *Session) connect(v *Visit) error {
 	if err != nil {
 		return err
 	}
-	return s.connected(c)
+	return s.connected(c, nil)
 }
 
 // begun gets ready for saves once the program runs.
@@ -726,14 +727,20 @@ func (s *Session) Attach(t *attach.Target) error {
 		return err
 	}
 	s.joined = true
-	if err := s.connected(c); err != nil {
+	var patched []agent.Edited
+	if t.Note != nil {
+		patched = t.Note.Libraries
+	}
+	if err := s.connected(c, patched); err != nil {
 		return err
 	}
 	return s.begun()
 }
 
-func (s *Session) connected(c *agent.Conn) error {
-	s.Conn = c
+// connected gets to know a program, of which another hcc has patched these
+// libraries.
+func (s *Session) connected(c *agent.Conn, patched []agent.Edited) error {
+	s.Conn, s.memo = c, agent.Note{PID: os.Getpid(), At: time.Now(), Libraries: patched}
 	s.connections()
 	p := s.exe.prog
 	p.Page = c.Page
@@ -776,6 +783,9 @@ func (s *Session) equip() error {
 		} else {
 			s.pauser.Learn(s.frames)
 		}
+	}
+	if err := s.mark(true, nil, false); err != nil {
+		return err
 	}
 	if err := s.arm(); err != nil && !errors.Is(err, agent.ErrClosed) {
 		return err

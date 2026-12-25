@@ -455,6 +455,9 @@ func (s *Session) move(f *replaced, v *body, stacks []pause.Stack) error {
 	if err := s.Conn.Write(room, code, true); err != nil {
 		return err
 	}
+	if err := s.mark(false, nil, false); err != nil {
+		return err
+	}
 	pauser := s.pauser
 	if s.traces() {
 		pauser = only{pauser.Deep()}

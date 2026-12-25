@@ -109,6 +109,8 @@ func (t *Target) Load(lib string) (*agent.Conn, error) {
 	for line := range strings.Lines(string(out)) {
 		if s, ok := strings.CutPrefix(line, "hotcraft: "); ok {
 			said = strings.TrimSpace(s)
+		} else {
+			t.Note = last(t.Note, []byte(line))
 		}
 	}
 	switch said {
@@ -116,7 +118,9 @@ func (t *Target) Load(lib string) (*agent.Conn, error) {
 	case "":
 		return nil, fmt.Errorf("lldb can't look into the program. A program that is signed with the hardened runtime can't be edited; for others, macOS asks for your permission once\n%s", bytes.TrimSpace(out))
 	case "edited":
-		return nil, errEdited
+		return nil, edited(t.Note)
+	case "patched":
+		return nil, left(t.Note)
 	default:
 		return nil, errors.New(said)
 	}

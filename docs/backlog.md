@@ -80,6 +80,17 @@ After this, hotcraft is an honest alternative for debug builds.
   it. To test together once it is there: attached programs with 16.*
   **`hcc attach PID`** for programs that are already running. Live++ needs its
   agent in the program, so this isn't needed to match it.
+- *Not started, and only worth it if someone misses it.* **Go on after hcc was killed.**
+  Today a new hcc refuses a program that another one patched. It could take over with a
+  journal: before each change, hcc writes down the object files, what went into the patch,
+  the place in the pool, and each answer of the agent. A new hcc does the same work again
+  from that instead of asking the compiler and the program, then compares every jump and
+  all code in the pool byte by byte, and refuses if anything differs, the last entry isn't
+  finished, or hcc or the build is another one. The price: the object files of the whole
+  program stay on disk, linking must give the same result twice (`resolve` and `same` in
+  `internal/link` walk maps in random order today), and every feature that keeps something
+  in hcc's memory needs its own entries. Untried: attaching while a thread runs patched
+  code, and macOS.
 - *Done on Linux x86-64, not run on macOS.* **"What ran?"** Press a button in your
   program, see which of your functions ran, and edit one.
 - *Done on Linux x86-64, not run on macOS.* **Start before the build ends:** run one
@@ -115,3 +126,4 @@ What other tools have too, found when hotcraft was compared with them.
 | **Long sessions** | After 1,000 saves, hcc uses no more memory and disk than after 100. When the program's memory for new code is full, hcc takes more of it, also for a library. It warns at 80%, and `hcc status` shows the use. | done on Linux x86-64, not run on a Mac. A jump only reaches 128 MiB there |
 | **Quick undo** | An undo, or a switch back to another branch, goes live without a compile. | done on Linux, not run on a Mac |
 | **Start scripts** | `hcc run -exe PROGRAM -- SCRIPT` edits the program that a script starts, and again each time that the script starts it. All else that the script runs stays alone. | done on Linux x86-64, not run on a Mac yet. A restart runs the whole script again |
+| **hcc is killed** | From any moment, the program goes on, and no patch is there by half. The next hcc says what was patched. | done on Linux x86-64, not run on a Mac yet. [Moment by moment](spike-results.md#when-hotcraft-is-killed), with two short gaps that are left |
