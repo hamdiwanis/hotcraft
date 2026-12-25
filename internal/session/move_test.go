@@ -242,9 +242,11 @@ func TestBackToOldCode(t *testing.T) {
 		t.Error("another version was taken for it")
 	}
 	g.write("main.c", rounds)
-	if _, errs := g.compile(g.units); errs[0] != nil {
+	now, errs := g.compile(g.units)
+	if errs[0] != nil {
 		t.Fatal(errs[0])
 	}
+	g.exe.parts[g.units[0].Source].next = now[0]
 	g.put(breakpoint(jumps[0], g.exe.prog.JumpSize))
 	if _, err := g.jump(nil, again, nil); !blocked(err) {
 		t.Errorf("with a breakpoint: %v", err)
