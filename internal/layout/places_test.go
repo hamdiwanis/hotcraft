@@ -148,6 +148,9 @@ int moved() {
 		if runtime.GOOS == "darwin" {
 			c.symbol = "_" + c.symbol
 		}
+		if since15 := strings.Replace(c.symbol, "N_1", "N_1L", 1); got[since15].Line != 0 { // gcc 15 marks it as static, too
+			c.symbol = since15
+		}
 		if p := got[c.symbol]; p != c.want {
 			t.Errorf("%s is at %v, want %v", c.symbol, p, c.want)
 		}

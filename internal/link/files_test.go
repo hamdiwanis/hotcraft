@@ -257,8 +257,8 @@ func find(table map[string]*Known, name string) string {
 
 func TestPlain(t *testing.T) {
 	for _, same := range [][]string{
-		{"counter", "_counter", "_ZL7counter", "__ZL7counter", "_ZN12_GLOBAL__N_17counterE"},
-		{"_ZN2ns7counterE", "_ZN2nsL7counterE", "_ZN2ns12_GLOBAL__N_17counterE"},
+		{"counter", "_counter", "_ZL7counter", "__ZL7counter", "_ZN12_GLOBAL__N_17counterE", "_ZN12_GLOBAL__N_1L7counterE"},
+		{"_ZN2ns7counterE", "_ZN2nsL7counterE", "_ZN2ns12_GLOBAL__N_17counterE", "_ZN2ns12_GLOBAL__N_1L7counterE"},
 		{"_ZL6helperv", "_Z6helperv"},
 		{"_ZZL6helpervE1n", "_ZZ6helpervE1n"},
 	} {
