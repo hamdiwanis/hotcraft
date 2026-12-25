@@ -45,76 +45,11 @@ func (f *File) Fingerprint(a *Atom) string {
 		}
 	}
 	if a.Kind == Text {
-		for _, fr := range f.Frames[a] {
-			f.handlers(h, fr)
-		}
+		f.handlers(h, a)
 	}
 	s := h.sum()
 	f.fps[a] = s
 	return s
-}
-
-// handlers adds which exceptions a function catches. Its code only has numbers
-// for their types.
-func (f *File) handlers(w *text, fr *Frame) {
-	for _, r := range fr.FDE.Relocs {
-		t := r.Sym.Atom
-		if r.Off == 8 || t == nil { // where the function is
-			continue
-		}
-		from := int64(r.Sym.Off) + r.Add
-		end := int64(len(t.Data))
-		for _, other := range f.tables(t) {
-			if other > from {
-				end = min(end, other)
-			}
-		}
-		if from < 0 || from > end {
-			continue
-		}
-		// Its data also says which calls may throw. After a change to a function
-		// that code called at startup, that alone makes no difference.
-		ran := IsStartup(fr.Func.Name())
-		fmt.Fprint(w, "\nhandlers ")
-		if !ran {
-			w.Write(bytes.TrimRight(t.Data[from:end], "\x00"))
-		}
-		for _, r := range t.Relocs {
-			if int64(r.Off) < from || int64(r.Off) >= end {
-				continue
-			}
-			s := r.Sym
-			if s.Atom != nil && s.Atom.Name() == "" { // a pointer to the type, one of many in a section
-				for _, p := range s.Atom.Relocs {
-					if int64(p.Off) == int64(s.Off)+r.Add {
-						s, r.Add = p.Sym, p.Add
-						break
-					}
-				}
-			}
-			if fmt.Fprintln(w); !ran {
-				fmt.Fprint(w, int64(r.Off)-from, " ")
-			}
-			f.target(w, t, r, s)
-		}
-	}
-}
-
-// tables returns where exception tables begin in a section.
-func (f *File) tables(t *Atom) []int64 {
-	if f.excepts == nil {
-		f.excepts = map[*Atom][]int64{}
-		for _, fs := range f.Frames {
-			for _, fr := range fs {
-				for _, r := range fr.FDE.Relocs {
-					if r.Off != 8 && r.Sym.Atom != nil {
-						f.excepts[r.Sym.Atom] = append(f.excepts[r.Sym.Atom], int64(r.Sym.Off)+r.Add)
-					}
-				}
-			}
-		}
-	}
-	return f.excepts[t]
 }
 
 func (f *File) target(w *text, from *Atom, r Reloc, s *Sym) {
@@ -137,10 +72,18 @@ func (f *File) target(w *text, from *Atom, r Reloc, s *Sym) {
 		fmt.Fprintf(w, "name %s %d", f.neutral(w, name), off)
 	case name != "":
 		fmt.Fprintf(w, "const %s %d %s", f.neutral(w, name), off, w.part(f.Fingerprint(t)))
-	case t.Kind == ROData && len(t.Relocs) == 0 && len(t.Data) > 0 && t.shared():
+	case t.Kind == ROData && len(t.Data) > 0 && t.shared():
 		// ELF keeps all strings of a file in one section. Hash what the
 		// reference points at.
-		w.Write(f.piece(t, constant(r, s)))
+		at := constant(r, s)
+		b := f.piece(t, at)
+		w.Write(bytes.TrimRight(b, "\x00"))
+		for _, r := range t.Relocs {
+			if off := int64(r.Off) - at; off >= 0 && off < int64(len(b)) && r.Sym.Atom != t {
+				fmt.Fprintf(w, "\n%d %d ", off, r.Kind)
+				f.target(w, from, r, r.Sym)
+			}
+		}
 	default:
 		fmt.Fprintf(w, "private %d %s", off, w.part(f.Fingerprint(t)))
 	}
@@ -157,7 +100,7 @@ var constants = regexp.MustCompile(`^\.rodata\.(.+\.)?(str\d+\.|cst)\d+$`)
 
 // piece returns the constant at off: up to its NUL if it's a string, and up to
 // the next constant that something refers to. Zeros at the end may be padding,
-// which depends on what follows, so they don't count.
+// which depends on what follows.
 func (f *File) piece(a *Atom, off int64) []byte {
 	if off < 0 || off >= int64(len(a.Data)) {
 		return []byte(fmt.Sprint("outside ", off))
@@ -184,8 +127,81 @@ func (f *File) piece(a *Atom, off int64) []byte {
 	if end <= off {
 		end = next
 	}
-	b := a.Data[off:max(end, next)]
-	return bytes.TrimRight(b, "\x00")
+	return a.Data[off:max(end, next)]
+}
+
+// handlers writes what a function catches. The code only has numbers for it.
+func (f *File) handlers(w *text, a *Atom) {
+	for _, fr := range f.Frames[a] {
+		for _, r := range fr.FDE.Relocs {
+			t := r.Sym.Atom
+			if r.Off == 8 || t == nil || len(t.Data) == 0 {
+				continue
+			}
+			from := int64(r.Sym.Off) + r.Add
+			end := int64(len(t.Data))
+			if from < 0 || from > end {
+				continue
+			}
+			for _, other := range f.tables(t) {
+				if other > from {
+					end = min(end, other)
+				}
+			}
+			// The table also says which calls may throw. After a change to a function
+			// that code called at startup, that alone makes no difference.
+			ran := IsStartup(fr.Func.Name())
+			fmt.Fprint(w, "\ncatches ")
+			if !ran {
+				fmt.Fprintf(w, "%x", bytes.TrimRight(t.Data[from:end], "\x00"))
+			}
+			for _, r := range t.Relocs {
+				off := int64(r.Off)
+				if off < from || off >= end {
+					continue
+				}
+				if fmt.Fprintln(w); !ran {
+					fmt.Fprint(w, off-from, " ")
+				}
+				io.WriteString(w, f.caught(w, r))
+			}
+		}
+	}
+}
+
+func (f *File) tables(t *Atom) []int64 {
+	if f.excepts == nil {
+		f.excepts = map[*Atom][]int64{}
+		for _, fs := range f.Frames {
+			for _, fr := range fs {
+				for _, r := range fr.FDE.Relocs {
+					if r.Off != 8 && r.Sym.Atom != nil {
+						f.excepts[r.Sym.Atom] = append(f.excepts[r.Sym.Atom], int64(r.Sym.Off)+r.Add)
+					}
+				}
+			}
+		}
+	}
+	return f.excepts[t]
+}
+
+// An exception table refers to a type mostly through a pointer.
+func (f *File) caught(w *text, r Reloc) string {
+	t, off := r.Sym.Atom, int64(r.Sym.Off)+r.Add
+	if t == nil {
+		return f.neutral(w, r.Sym.Name)
+	}
+	if !IsTypeInfo(t.Name()) {
+		for _, p := range t.Relocs {
+			if int64(p.Off) == off {
+				return f.caught(w, p)
+			}
+		}
+	}
+	if t.Name() == "" {
+		return fmt.Sprint(t.Section, " ", off)
+	}
+	return fmt.Sprint(f.neutral(w, t.Name()), " ", off)
 }
 
 // constant returns where in its section a reference points. An x86 addend is
