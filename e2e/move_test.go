@@ -407,3 +407,71 @@ int main(int argc, char **argv) {
 		})
 	}
 }
+
+// counting is a loop that notices if its variable isn't where it was.
+const counting = `	for (;;) {
+		int left = 1000;
+		while (left--) {
+			state = left == 999 - spins++ % 1000 ? 1 : -1;
+			usleep(1000);
+		}
+	}
+`
+
+// grows gives the loop an array before that variable, and then another value.
+func (a *app) grows(file, key string) {
+	a.t.Helper()
+	pid := a.see(key, "1")["pid"]
+	a.edit(file, "\t\tint left = 1000;\n", "\t\tint more[40];\n\t\tint left = 1000;\n",
+		"\t\t\tstate = left == 999 - spins++ % 1000 ? 1 : -1;\n", "\t\t\tmore[1] = 2;\n\t\t\tstate = left == 999 - spins++ % 1000 ? more[1] : -1;\n")
+	a.see(key, "2")
+	a.edit(file, "more[1] = 2;", "more[1] = 3;")
+	a.want(a.see(key, "3"), "pid", pid)
+	for _, line := range a.snapshot(&a.out) {
+		if st := parse(line); st[key] == "-1" {
+			a.t.Fatalf("the loop lost its variable: %s", line)
+		}
+	}
+	if n := strings.Join(a.snapshot(&a.notes), "\n"); strings.Contains(n, "old code") {
+		a.t.Errorf("hotcraft said %q", n)
+	}
+	a.ticks()
+}
+
+// The loop is in a lambda, and a new one before it takes its number.
+func TestLoopInLambda(t *testing.T) {
+	t.Parallel()
+	a := startSource(t, "main.cpp", `#include <cstdio>
+#include <thread>
+#include <unistd.h>
+
+static int state, spins;
+
+static void begin() {
+	std::thread([] {
+`+counting+`	}).detach();
+}
+
+int main() {
+	begin();
+	for (int tick = 1; tick < 1000000; tick++) {
+		usleep(3000);
+		std::printf("tick=%d pid=%d state=%d\n", tick, (int)getpid(), state);
+		std::fflush(stdout);
+	}
+}
+`)
+	a.patched(a.edit("main.cpp", "\tstd::thread([] {\n", "\t[] { spins++; }();\n\tstd::thread([] {\n"), "begin()", "*")
+	a.grows("main.cpp", "state")
+}
+
+func TestLoopInLibrary(t *testing.T) {
+	t.Parallel()
+	a := buildLibs(t)
+	a.rewrite("engine.cpp", "#include <stdexcept>\n", "#include <stdexcept>\n#include <unistd.h>\n\nint state, spins;\n\nvoid engine_spin() {\n"+counting+"}\n")
+	a.rewrite("main.cpp", "int extra() { return 0; }", "extern int state;\nvoid engine_spin();\nint extra() { return state; }")
+	a.rewrite("main.cpp", "\tint pressed = 0;", "\tstd::thread(engine_spin).detach();\n\tint pressed = 0;")
+	a.sh("sh", "build.sh")
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil, a.dir)
+	a.grows("engine.cpp", "extra")
+}

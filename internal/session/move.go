@@ -68,7 +68,7 @@ func (s *Session) newBody(p *part, f *obj.File, name, code string, renewed map[u
 		return nil, errors.New("its code is unknown")
 	})
 	v := &body{span: span{at, at + size}, at: at, code: code, of: p, since: renewed, run: get, like: get}
-	v.loose = sync.OnceValues(func() (loose, error) { return s.compileLoose(v, name) })
+	v.loose = sync.OnceValues(func() (loose, error) { return s.compileLoose(v, f, name) })
 	return v
 }
 
@@ -572,24 +572,24 @@ func (s *Session) copy(l *lead) (*body, error) {
 
 // compileLoose compiles a version of a function so that its variables can be
 // moved in its stack frame.
-func (s *Session) compileLoose(v *body, name string) (l loose, err error) {
+func (s *Session) compileLoose(v *body, live *obj.File, name string) (l loose, err error) {
 	u := v.of.unit
 	fn, err := v.like()
 	if err != nil {
 		return l, err
 	}
 	stale, failed := errors.New("its source changed again"), errors.New("its file didn't compile in the way that this needs")
-	live := v.of.in.prog.Objects[u.Source] // with the module's numbers for lambdas
-	if n := v.of.next.file; n != nil && n.Compiled() == u.last.file {
-		live = n // this save's, which isn't in the program yet
+	if !u.current() {
+		return l, stale
 	}
-	last := find(live, name)
-	if !u.current() || last == nil || live.Compiled() != u.last.file || link.Version(live.Fingerprint(last), v.since) != v.code {
+	last := u.last.file.Follow(live)
+	a := find(last, name)
+	if a == nil || link.Version(last.Fingerprint(a), v.since) != v.code {
 		return l, stale
 	}
 	own := name
 	for n := range u.last.file.Defs {
-		if live.Current(n) == name {
+		if last.Current(n) == name {
 			own = n
 		}
 	}

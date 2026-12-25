@@ -30,7 +30,17 @@ static void play(void) {
 }
 
 int main(int argc, char **argv) {
+	int tick = 0;
 	if (chdir(argv[1])) return 1;
+	if (argc > 3) {
+		for (;;) {
+			int left = 1000;
+			while (left--) {
+				gate();
+				say(left == 999 - tick++ ? "inner one" : "lost its place");
+			}
+		}
+	}
 	if (argc > 2) play();
 	switch (argc) { // a table in the program, but not in patches
 	case 11: return 1;
@@ -97,9 +107,9 @@ func (g *game) write(name, text string) {
 	}
 }
 
-func (g *game) save(old, new string) *Result {
+func (g *game) save(pairs ...string) *Result {
 	g.t.Helper()
-	g.write("main.c", strings.Replace(rounds, old, new, 1))
+	g.write("main.c", strings.NewReplacer(pairs...).Replace(rounds))
 	r, err := g.Patch(map[string]bool{filepath.Join(g.dir, "main.c"): true}, nil)
 	if err != nil {
 		g.t.Fatal(err)
@@ -220,6 +230,25 @@ func TestCodeChangedMeanwhile(t *testing.T) {
 	g.round("main one")
 }
 
+// The new variable comes before one that is in use, so that every compiler
+// gives that another place. What the running loop needs is compiled for it
+// before the save is live.
+func TestVariablesStay(t *testing.T) {
+	g := startGame(t, "2", "3")
+	g.round("inner one")
+	r := g.save("\t\t\tint left = 1000;\n", "\t\t\tint more[40];\n\t\t\tint left = 1000;\n",
+		"tick++ ? \"inner one\"", "(more[1] = tick++) ? \"inner two\"")
+	if r.Stays != "" {
+		t.Fatalf("it stays: %v", r.Why)
+	}
+	g.round("inner one")
+	g.round("inner two")
+	g.round("inner two")
+	if f := g.function("main"); f.old[0].way == nil || f.old[0].way.to == f.live {
+		t.Error("the new code was used as it is, which doesn't test anything")
+	}
+}
+
 // The program's own copy is used again. The jump in its loop has to go, or it
 // would lead back to the code that was given up.
 func TestBackToOldCode(t *testing.T) {
@@ -238,7 +267,7 @@ func TestBackToOldCode(t *testing.T) {
 	if f.next != own {
 		t.Fatalf("%+v isn't the program's own copy", f.next)
 	}
-	if _, err := g.compileLoose(own, f.name); err == nil {
+	if _, err := g.compileLoose(own, own.of.built, f.name); err == nil {
 		t.Error("another version was taken for it")
 	}
 	g.write("main.c", rounds)
