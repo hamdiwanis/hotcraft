@@ -89,8 +89,13 @@ func (r *Recorder) Begin() ([]string, error) {
 	if r.lib == "" {
 		return r.links(env)
 	}
+	lib, err := agent.Preload(r.lib, tmp)
+	if err != nil {
+		os.RemoveAll(tmp)
+		return nil, err
+	}
 	// It insists on being first, but this library replaces nothing.
-	return append(env, Join("LD_PRELOAD", r.lib), Join("ASAN_OPTIONS", "verify_asan_link_order=0")), nil
+	return append(env, Join("LD_PRELOAD", lib), Join("ASAN_OPTIONS", "verify_asan_link_order=0")), nil
 }
 
 func Join(name, entry string) string {

@@ -577,6 +577,9 @@ func (s *Session) launch(args []string, held bool) error {
 	if err != nil {
 		return err
 	}
+	if lib, err = agent.Preload(lib, s.tmp); err != nil {
+		return err
+	}
 	exe, err := os.Stat(s.disk.path)
 	if err != nil {
 		return err

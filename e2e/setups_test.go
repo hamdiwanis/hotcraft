@@ -631,3 +631,24 @@ func TestNewModule(t *testing.T) {
 		})
 	}
 }
+
+func TestSpaces(t *testing.T) {
+	t.Parallel()
+	a := build(t, "app")
+	a.env = []string{"CC=env A=1 " + env("CC", "cc"), "XDG_CACHE_HOME=" + filepath.Join(a.dir, "a cache")}
+	if runtime.GOOS == "darwin" {
+		a.env[1] = "HOME=" + filepath.Join(a.dir, "a cache")
+	}
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+	first := a.next()
+	if a.next()["pid"] != first["pid"] {
+		t.Error("another program")
+	}
+	made, err := filepath.Glob(filepath.Join(a.dir, "a cache", "*", "agent-*"))
+	if runtime.GOOS == "darwin" {
+		made, err = filepath.Glob(filepath.Join(a.dir, "a cache", "Library", "Caches", "*", "agent-*"))
+	}
+	if len(made) != 1 {
+		t.Errorf("libraries: %v, %v", made, err)
+	}
+}

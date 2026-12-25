@@ -75,7 +75,11 @@ func Compile(ctx context.Context, name string, source []byte) (string, error) {
 	}
 	tmp := fmt.Sprintf("%s.%d", path, os.Getpid())
 	defer os.Remove(tmp)
-	cmd := child.Alone(exec.Command(cc, append(args, "-o", tmp)...))
+	command := []string{cc}
+	if _, err := exec.LookPath(cc); err != nil && strings.TrimSpace(cc) != "" {
+		command = strings.Fields(cc) // "ccache gcc"
+	}
+	cmd := child.Alone(exec.Command(command[0], append(command[1:], append(args, "-o", tmp)...)...))
 	cmd.Stdin = bytes.NewReader(source)
 	if out, err := child.Output(ctx, cmd); errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
 		return "", fmt.Errorf("there is no C compiler %q, which hcc needs once to build a small library; install gcc or clang (on a Mac: xcode-select --install), or name yours in CC", cc)
@@ -83,6 +87,25 @@ func Compile(ctx context.Context, name string, source []byte) (string, error) {
 		return "", fmt.Errorf("compiling the %s with %s: %w\n%s", name, cc, err, out)
 	}
 	return path, os.Rename(tmp, path)
+}
+
+// Spaces and colons separate paths in the variable that preloads a library.
+func Preload(lib, tmp string) (string, error) {
+	separators := " :"
+	if runtime.GOOS == "darwin" {
+		separators = ":"
+	}
+	if !strings.ContainsAny(lib, separators) {
+		return lib, nil
+	}
+	link := filepath.Join(tmp, filepath.Base(lib))
+	if strings.ContainsAny(link, separators) {
+		return "", fmt.Errorf("%s can't be loaded into a program because of the space or colon in its path; set TMPDIR to a folder without one", lib)
+	}
+	if err := os.Symlink(lib, link); err != nil && !errors.Is(err, os.ErrExist) {
+		return "", err
+	}
+	return link, nil
 }
 
 type Hello struct {

@@ -3,8 +3,10 @@ package agent
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -22,6 +24,10 @@ func TestNoCompiler(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "install gcc or clang") {
 			t.Errorf("CC=%s: %v", cc, err)
 		}
+	}
+	t.Setenv("CC", "ccache-99 gcc")
+	if _, err := Library(t.Context()); err == nil || !strings.Contains(err.Error(), `no C compiler "ccache-99 gcc"`) {
+		t.Error(err)
 	}
 	t.Setenv("CC", filepath.Join(dir, "broken"))
 	if err := os.WriteFile(filepath.Join(dir, "broken"), []byte("#!/bin/sh\necho no headers; exit 1\n"), 0o755); err != nil {
@@ -45,6 +51,47 @@ func TestStacks(t *testing.T) {
 	for _, n := range []int{8, 32, len(b) - 8} {
 		if got, err := stacks(b[:n]); err == nil {
 			t.Errorf("%d bytes: %v", n, got)
+		}
+	}
+}
+
+func TestCompilerOfWords(t *testing.T) {
+	cc := os.Getenv("CC")
+	if cc == "" {
+		cc = "cc"
+	}
+	real, err := exec.LookPath(cc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "my tools")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, filepath.Join(dir, "cc")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CACHE_HOME", dir)
+	for _, cc := range []string{"env A=1 " + cc, filepath.Join(dir, "cc")} {
+		t.Setenv("CC", cc)
+		lib, err := Library(t.Context())
+		if err != nil {
+			t.Fatalf("CC=%s: %v", cc, err)
+		}
+		tmp := t.TempDir()
+		path, err := Preload(lib, tmp)
+		if runtime.GOOS == "darwin" {
+			tmp = filepath.Dir(lib)
+		}
+		if err != nil || filepath.Dir(path) != tmp {
+			t.Errorf("%s, %v", path, err)
+		}
+		if _, err := os.Stat(path); err != nil {
+			t.Error(err)
+		}
+		if _, err := Preload(lib+":", dir); err == nil {
+			t.Error("a colon in both paths is fine?")
 		}
 	}
 }
