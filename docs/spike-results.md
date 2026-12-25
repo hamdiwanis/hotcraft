@@ -396,8 +396,9 @@ the call that runs over to the new code:
 
 At `-O0`, every variable is in memory between two statements. hotcraft looks
 for a statement that every round of the loop passes, and puts a jump there that
-leads to the same statement of the new version. Each thread and each recursive
-call moves when it gets there, and later edits move it again.
+leads to the same place of the new version, before any statement that is new
+there. Each thread and each recursive call moves when it gets there, and later
+edits move it again.
 
 It does so only if it can show that the new code finds everything in the
 place it expects. It compares the machine code of the two versions, their line
@@ -417,6 +418,8 @@ This is what can't move:
   type, other values for the names of an enum that a variable has, and variables
   declared in another order
 - functions of optimised files
+- a function that gets its first array, if clang checks the stack
+  (`-fstack-protector`), and lambdas that capture something else
 - functions with `setjmp`, `vfork`, a computed `goto`, `alloca` or arrays of
   variable length, and those built with a sanitizer
 - a new variable, if the frame of the call would grow beyond 128 KB, or if
@@ -881,6 +884,10 @@ What doesn't work:
   program: after `step` at the call, two more lead to the first line.
 - **gdb stops twice** at `break FUNCTION` if gcc built the program: first in front
   of the jump, where the parameters have no values yet, then in the new code.
+- **Some variables of a loop that moved,** if gcc built the program: when a
+  variable's place needs more bytes than the debug information has for it, gdb
+  says "Asked for position 0 of stack" and lldb "Stack empty after evaluation"
+  instead of its value. The next call of the function shows them all.
 - **Thread-local variables** in patched code show their values in gdb, but not
   those declared inside a function, and none in lldb.
 - **lldb can leave a program stopped** when it detaches, also one that runs without
