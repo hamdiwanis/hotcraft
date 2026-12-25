@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -240,6 +241,32 @@ func TestPlugin(t *testing.T) {
 	a.ends(0)
 	if out := a.snapshot(&a.out); out[len(out)-1] != "bye" {
 		t.Errorf("the program ended with %q", out[len(out)-1])
+	}
+}
+
+// TestPluginAgain loads a library where the one before was, with none of its jumps.
+func TestPluginAgain(t *testing.T) {
+	t.Parallel()
+	a := startLibs(t)
+	a.touch("leave")
+	st := a.loads(true)
+	place := func() string {
+		b, _ := os.ReadFile("/proc/" + st["pid"] + "/maps") // empty on macOS
+		return regexp.MustCompile(`\S*-.*/libplugin.so\n`).FindString(string(b))
+	}
+	for i, was := range []string{"counter * 10 + 1", "counter * 10 + 3", "counter * 10 + 5"} {
+		now := fmt.Sprintf("counter * 10 + %d", 2*i+2)
+		a.patched(a.edit("plugin.cpp", was, now), "plugin_tick")
+		at := place()
+		a.loads(false)
+		a.want(a.loadsPatched("plugin_tick"), "plugin", itoa(9012+2*i))
+		if place() != at {
+			t.Errorf("the library was at %s, and this only tests something if it is there again: %s", at, place())
+		}
+		a.patched(a.edit("plugin.cpp", now, fmt.Sprintf("counter * 10 + %d", 2*i+3)), "plugin_tick")
+		if st := a.next(); st.num("plugin")%10 != 2*i+3 {
+			t.Errorf("the edit after load %d has no effect: %v", i+2, st)
+		}
 	}
 }
 

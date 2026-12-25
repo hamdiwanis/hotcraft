@@ -61,6 +61,7 @@ struct Plugin {
 		dladdr((void *)tick, &info);
 		dlclose(handle);
 		handle = nullptr;
+		if (exists("leave")) return nullptr;
 		void *p = mmap(info.dli_fbase, 65536, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
 		if (p != info.dli_fbase) printf("the plugin is still there\n");
 		return (const long *)p;

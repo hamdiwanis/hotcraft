@@ -858,6 +858,11 @@ func (s *Session) Patch(files map[string]bool, current func() bool) (res *Result
 		}
 	}
 	did.Sources = len(units)
+	if s.Debugged() {
+		if _, _, err := s.plan(units, did); err != nil {
+			return nil, err // before waiting for a program that is stopped
+		}
+	}
 	if err := s.hold(); err != nil {
 		return nil, err
 	}

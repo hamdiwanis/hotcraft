@@ -779,58 +779,66 @@ func (m *module) behind(units []*unit) []*part {
 	return out
 }
 
+// plan finds out what changes in each module, or why that can't be patched. It
+// doesn't need the program, which a debugger may have stopped.
+func (s *Session) plan(units []*unit, res *Result) (behind [][]*part, carried carry, err error) {
+	var first []string
+	reasons := slices.Clone(res.reasons)
+	for _, m := range s.modules() {
+		behind = append(behind, m.behind(units))
+	}
+	all := slices.Concat(behind...)
+	if units != nil {
+		carried, first = s.carry(all)
+		if res.carried = len(carried.names) > 0; res.carried && res.broken != nil {
+			return nil, carried, res.broken
+		}
+	}
+	for _, p := range all {
+		if p.in.prog.Unsure[p.unit.Source] == nil {
+			reasons = append(reasons, changedTypes(p.types, p.unit.last.types, carried.types)...)
+		}
+	}
+	if len(reasons)+len(first) == 0 {
+		return behind, carried, nil
+	}
+	// A changed type also changes the variables and lambdas that hold it.
+	slices.Sort(reasons)
+	reasons = slices.Compact(reasons)
+	isLayout := func(r string) bool { return strings.HasPrefix(r, "the layout of ") }
+	if slices.ContainsFunc(reasons, isLayout) {
+		reasons = slices.DeleteFunc(reasons, func(r string) bool { return !isLayout(r) })
+	}
+	return nil, carried, &link.Restart{Reasons: demangle(append(first, reasons...))}
+}
+
 // patch leaves the program alone if it returns an error. Without units, it is
 // about libraries that were just loaded.
 func (s *Session) patch(units []*unit, saved map[string]bool, res *Result) error {
 	t0 := time.Now()
+	behind, carried, err := s.plan(units, res)
+	if err != nil {
+		return err
+	}
 	mods := s.modules()
-	behind := make([][]*part, len(mods))
 	files := map[string]bool{}
 	maps.Copy(files, saved)
-	for i, m := range mods {
-		if behind[i] = m.behind(units); !m.fresh {
-			continue
-		}
-		for _, p := range behind[i] {
-			for _, f := range newer(p.unit.files(), m.built) {
-				files[f] = true
-			}
-		}
-	}
-	var carried carry
-	var first []string
-	reasons := slices.Clone(res.reasons)
-	if units != nil {
-		carried, first = s.carry(slices.Concat(behind...))
-		if res.carried = len(carried.names) > 0; res.carried && res.broken != nil {
-			return res.broken
-		}
-	}
 	var parts []link.Part
 	for i, m := range mods {
 		lp := link.Part{Program: m.prog}
 		for _, p := range behind[i] {
-			now := p.unit.last
-			if m.prog.Unsure[p.unit.Source] == nil {
-				reasons = append(reasons, changedTypes(p.types, now.types, carried.types)...)
+			if m.fresh {
+				for _, f := range newer(p.unit.files(), m.built) {
+					files[f] = true
+				}
 			}
-			c := link.Change{Source: p.unit.Source, New: now.file, Carry: len(carried.types) > 0, Fresh: carried.fresh[p]}
+			c := link.Change{Source: p.unit.Source, New: p.unit.last.file, Carry: len(carried.types) > 0, Fresh: carried.fresh[p]}
 			if p.used {
 				c.Keep = append(hooksIn(c.New, before), hooksIn(c.New, after)...)
 			}
 			lp.Changes = append(lp.Changes, c)
 		}
 		parts = append(parts, lp)
-	}
-	if len(reasons)+len(first) > 0 {
-		// A changed type also changes the variables and lambdas that hold it.
-		slices.Sort(reasons)
-		reasons = slices.Compact(reasons)
-		isLayout := func(r string) bool { return strings.HasPrefix(r, "the layout of ") }
-		if slices.ContainsFunc(reasons, isLayout) {
-			reasons = slices.DeleteFunc(reasons, func(r string) bool { return !isLayout(r) })
-		}
-		return &link.Restart{Reasons: demangle(append(first, reasons...))}
 	}
 	patches, err := link.Link(parts)
 	if err != nil {
