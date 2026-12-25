@@ -32,6 +32,7 @@ type fast struct {
 	header   string
 	clang    bool
 	deps     []string // headers in it
+	all      []string // also the system's
 	stamp    string
 	pairs    map[string]obj.Pair // functions that come out differently this way
 	missing  layout.Types        // types that the compiler leaves out this way
@@ -161,6 +162,7 @@ func (s *Session) drop(u *unit) {
 	f := s.faster.ready[u]
 	delete(s.faster.refused, u)
 	s.faster.mu.Unlock()
+	s.lose(func(r *result) bool { return r.u == u })
 	if f != nil {
 		s.forget(u, f)
 	}
@@ -239,7 +241,7 @@ func (s *Session) precompile(u *unit) (done bool, err error) {
 	args, out := u.Precompile(f.header, deps, f.clang)
 	_, perr := s.exec(q.ctx, u.Dir, args)
 	wg.Wait()
-	f.deps = s.deps(deps, u)
+	f.deps, f.all = s.deps(deps, u)
 	f.stamp = stamp(f.deps)
 	changing := func() bool {
 		return stamp(f.deps) != f.stamp || slices.ContainsFunc(f.deps, func(d string) bool {

@@ -27,6 +27,9 @@ Three things surprise people at first:
   `8`, new code counts to 8, but memory from `malloc(SLOTS)` is still as small as it
   was. Restart after such a change.
 
+Undoing a save, or switching back to another branch, goes live without a compile: hcc keeps
+the last 20 results of each file.
+
 ## A loop that never ends
 
 A call that is running goes on with its old code, and the next call gets the new one.

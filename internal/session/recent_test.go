@@ -1,0 +1,294 @@
+package session
+
+import (
+	"cmp"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/hamdiwanis/hotcraft/internal/compdb"
+)
+
+type trial struct {
+	*testing.T
+	*Session
+	u    *unit
+	dir  string
+	runs int
+	last compiled
+}
+
+func newTrial(t *testing.T, args ...string) *trial {
+	dir := t.TempDir()
+	p := &trial{T: t, Session: &Session{tmp: t.TempDir()}, dir: dir}
+	cc := filepath.Join(dir, "cc")
+	p.write("cc", "#!/bin/sh\necho >> "+dir+"/runs\nexec "+cmp.Or(os.Getenv("CXX"), "c++")+" \"$@\"\n")
+	os.Chmod(cc, 0o755)
+	p.u = &unit{Entry: compdb.Entry{Dir: dir, Source: filepath.Join(dir, "a.cpp"), Args: append(append([]string{cc}, args...), "-c", "a.cpp")}}
+	return p
+}
+
+func (p *trial) write(name, text string) {
+	p.Helper()
+	os.MkdirAll(filepath.Dir(filepath.Join(p.dir, name)), 0o755)
+	if err := os.WriteFile(filepath.Join(p.dir, name), []byte(text), 0o644); err != nil {
+		p.Fatal(err)
+	}
+	time.Sleep(60 * time.Millisecond) // a header that is new must be older than the compile
+}
+
+// compiles checks whether the compiler runs, and what value() is then.
+func (p *trial) compiles(want bool, value int) time.Duration {
+	p.Helper()
+	began := time.Now()
+	c, err := p.compileOne(p.u)
+	took := time.Since(began)
+	if err != nil {
+		p.Fatal(err)
+	}
+	b, _ := os.ReadFile(filepath.Join(p.dir, "runs"))
+	ran := len(b) > p.runs
+	p.runs = len(b)
+	if ran != want || c.again == want {
+		p.Fatalf("the compiler ran: %v, from before: %v", ran, c.again)
+	}
+	if c.file == p.last.file {
+		p.Error("the same object again, which may have been changed since")
+	}
+	p.last = c
+	if !p.u.current() {
+		p.Error("the result isn't current")
+	}
+	d := c.file.Defs["_Z5valuev"]
+	if d == nil {
+		d = c.file.Defs["__Z5valuev"]
+	}
+	p.write("want.cpp", fmt.Sprintf("int value() { return %d; }\n", value))
+	w := &unit{Entry: compdb.Entry{Dir: p.dir, Source: filepath.Join(p.dir, "want.cpp"), Args: slices.Clone(p.u.Args)}}
+	w.Args[slices.Index(w.Args, "a.cpp")] = "want.cpp"
+	is, err := p.compileWith(p.Context(), w, nil, "", "")
+	if err != nil {
+		p.Fatal(err)
+	}
+	b, _ = os.ReadFile(filepath.Join(p.dir, "runs"))
+	p.runs = len(b)
+	if got, want := c.file.Fingerprint(d.Atom), is.file.Fingerprint(is.file.Defs[d.Name].Atom); got != want {
+		p.Errorf("value() isn't %d", value)
+	}
+	return took
+}
+
+func (p *trial) kept() int {
+	n, _ := filepath.Glob(filepath.Join(p.tmp, "*"))
+	return len(n)
+}
+
+func TestRecent(t *testing.T) {
+	p := newTrial(t, "-Ifirst", "-Isecond")
+	source := func(n int) string {
+		return fmt.Sprintf("#include <vector>\n#include <map>\n#include <string>\n#include <iostream>\n#include \"n.h\"\nint value() { return N + %d; }\nstd::map<std::string, std::vector<int>> all; void add() { all[\"a\"].push_back(N); std::cout << N; }\n", n)
+	}
+	p.write("second/n.h", "#define N 10\n")
+	p.write("a.cpp", source(1))
+	first := p.compiles(true, 11)
+	p.write("a.cpp", source(2))
+	p.compiles(true, 12)
+	p.write("a.cpp", source(1))
+	t.Logf("a compile takes %v, and the same text later %v", first, p.compiles(false, 11))
+
+	header := filepath.Join(p.dir, "second/n.h")
+	fi, _ := os.Stat(header)
+	p.write("second/n.h", "#define N 20\n")
+	os.Chtimes(header, fi.ModTime(), fi.ModTime())
+	p.compiles(true, 21)
+	p.write("second/n.h", "#define N 10\n")
+	p.compiles(false, 11)
+
+	p.write("first/n.h", "#define N 30\n")
+	p.compiles(true, 31)
+	os.RemoveAll(filepath.Join(p.dir, "first"))
+	p.compiles(false, 11)
+	p.write("n.h", "#define N 40\n")
+	p.compiles(true, 41)
+	os.Remove(filepath.Join(p.dir, "n.h"))
+	p.compiles(false, 11)
+
+	p.write("cc", "#!/bin/sh\necho >> "+p.dir+"/runs\nexec "+cmp.Or(os.Getenv("CXX"), "c++")+" -DOTHER \"$@\"\n")
+	p.compiles(true, 11)
+	p.u.Args = append(p.u.Args, "-DMORE")
+	p.compiles(true, 11)
+	p.drop(p.u)
+	if n := p.kept(); n > 0 {
+		t.Errorf("%d files of a source that is gone", n)
+	}
+}
+
+func TestRecentLooks(t *testing.T) {
+	p := newTrial(t, "-I.")
+	p.write("a.cpp", "#if __has_include(<opt.h>)\n#include <opt.h>\n#else\n#define N 1\n#endif\nint value() { return N; }\n")
+	p.compiles(true, 1)
+	p.write("opt.h", "#define N 2\n")
+	p.compiles(true, 2)
+	os.Remove(filepath.Join(p.dir, "opt.h"))
+	p.compiles(false, 1)
+
+	p.write("n.h", "#define N 3\n")
+	const plain, macro = "int value() { return 4; }\n", "#define H \"n.h\"\n#include H\nint value() { return N; }\n"
+	p.write("a.cpp", plain)
+	p.compiles(true, 4)
+	p.write("a.cpp", macro)
+	p.compiles(true, 3)
+	p.write("a.cpp", plain)
+	p.compiles(false, 4)
+	p.write("a.cpp", macro)
+	p.compiles(true, 3)
+}
+
+// Debuggers read the object file of the code that runs now.
+func TestRecentDebug(t *testing.T) {
+	p := newTrial(t, "-g", "-O2")
+	p.u.keep = filepath.Join(t.TempDir(), "keep.o")
+	for i, c := range []struct {
+		value int
+		again bool
+	}{{1, false}, {2, false}, {1, true}, {3, false}, {1, true}, {2, true}} {
+		p.write("a.cpp", fmt.Sprintf("int seen; int value() { return %d; }\n", c.value))
+		p.compiles(!c.again, c.value)
+		f := p.last.file
+		if f.Path != p.u.keep {
+			t.Fatalf("%d: the object is at %s", i, f.Path)
+		}
+		if d, err := f.Sections(); err != nil || len(d) == 0 {
+			t.Errorf("%d: %d debug sections, %v", i, len(d), err)
+		}
+		if f.Keep(p.last.debug); len(p.last.debug) == 0 {
+			t.Errorf("%d: loops can't go on without the debug information", i)
+		} else if _, err := f.Debug(); err != nil {
+			t.Errorf("%d: %v", i, err)
+		}
+		if len(f.Vars) == 0 {
+			t.Errorf("%d: it wasn't read as optimised code", i)
+		}
+	}
+	p.u.keep = ""
+	p.write("a.cpp", "int seen; int value() { return 1; }\n")
+	if p.compiles(false, 1); p.last.file.Sections != nil {
+		t.Error("nothing keeps the object file for debuggers")
+	}
+}
+
+// Lambdas and new globals are matched with what the compile said about them.
+func TestRecentFacts(t *testing.T) {
+	p := newTrial(t, "-g")
+	source := func(n int) string {
+		return fmt.Sprintf("extern \"C\" int getpid();\nstruct Set { int v; Set(int n) : v(n + getpid()) {} };\nstatic Set one(1), two(2);\nint value() { return %d; }\nint lambda() { return [](int n) { return n + one.v + two.v; }(3); }\n", n)
+	}
+	var first compiled
+	for i, again := range []bool{false, false, true} {
+		p.write("a.cpp", source(i%2))
+		p.compiles(!again, i%2)
+		if c := p.last; len(c.file.Lambdas) != 1 || len(c.file.Places) < 3 {
+			t.Fatalf("%d: %d lambdas, %d places", i, len(c.file.Lambdas), len(c.file.Places))
+		}
+		if i == 0 {
+			first = p.last
+		}
+	}
+	if c := p.last; !reflect.DeepEqual(c.file.Lambdas, first.file.Lambdas) || !reflect.DeepEqual(c.file.Places, first.file.Places) ||
+		!reflect.DeepEqual(c.globals, first.globals) || !reflect.DeepEqual(c.types, first.types) {
+		t.Errorf("%+v\n%+v", c, first)
+	}
+}
+
+func TestRecentLimit(t *testing.T) {
+	p := newTrial(t)
+	for n := range maxRecent + 3 {
+		p.write("a.cpp", fmt.Sprintf("int value() { return %d; }\n", n))
+		p.compiles(true, n)
+	}
+	if n := p.kept(); n != maxRecent {
+		t.Errorf("%d results are kept, want %d", n, maxRecent)
+	}
+	p.write("a.cpp", "int value() { return 5; }\n")
+	p.compiles(false, 5)
+	p.write("a.cpp", "int value() { return 1; }\n")
+	p.compiles(true, 1)
+
+	last := p.recent.all[maxRecent-1]
+	last.size = maxRecentSize - last.size/2
+	p.write("a.cpp", "int value() { return 6; }\n")
+	p.compiles(false, 6)
+	p.write("a.cpp", "int value() { return 100; }\n")
+	p.compiles(true, 100)
+	if _, err := os.Stat(last.object); err == nil {
+		t.Error("more is kept than may be")
+	}
+	for _, r := range p.recent.all {
+		if _, err := os.Stat(r.object); err != nil {
+			t.Error(err)
+		}
+	}
+	p.write("a.cpp", "int value() { return 1; }\n")
+	p.compiles(true, 1)
+}
+
+// The first results come from the background, and undoing the first save needs one.
+func TestRecentFirst(t *testing.T) {
+	for _, saved := range []bool{false, true} {
+		p := newTrial(t)
+		p.units = []*unit{p.u}
+		p.write("a.cpp", "int value() { return 1; }\n")
+		b := newBasis()
+		b.add(p.units)
+		if saved { // before hcc has compiled it
+			p.write("a.cpp", "int value() { return 2; }\n")
+		}
+		p.run(t.Context(), b)
+		c := b.found[p.u]
+		if c.file == nil || c.object != nil || len(p.recent.all) != map[bool]int{false: 1}[saved] {
+			t.Fatalf("saved %v: %v; %d bytes in memory, %d kept", saved, b.errs[p.u], len(c.object), len(p.recent.all))
+		}
+		b.close()
+		runs, _ := os.ReadFile(filepath.Join(p.dir, "runs"))
+		p.runs = len(runs)
+		p.write("a.cpp", "int value() { return 2; }\n")
+		p.compiles(true, 2)
+		p.write("a.cpp", "int value() { return 1; }\n")
+		p.compiles(saved, 1)
+	}
+}
+
+func TestRecentOrder(t *testing.T) {
+	p := newTrial(t)
+	p.write("a.cpp", "int value() { return 1; }\n")
+	p.compiles(true, 1)
+	made := versions([]string{p.u.Source})
+	for n, first := range []bool{true, true, false} {
+		u := *p.u
+		c := p.last
+		c.made, c.all = made, []string{p.u.Source}
+		p.store(&u, c, make([]byte, maxRecentSize/3), first)
+		if n == 0 {
+			p.lose(func(a *result) bool { return a.u == p.u })
+		}
+	}
+	if len(p.recent.all) != 3 {
+		t.Fatalf("%d are kept", len(p.recent.all))
+	}
+	kept := slices.Clone(p.recent.all)
+	u := *p.u
+	c := p.last
+	c.made, c.all = made, []string{p.u.Source}
+	p.store(&u, c, make([]byte, maxRecentSize/3), true)
+	if !slices.Equal(p.recent.all, kept) {
+		t.Error("one that is less likely to be needed took the place of another")
+	}
+	p.store(&u, c, make([]byte, maxRecentSize/3), false)
+	if !slices.Equal(p.recent.all[:2], kept[1:]) {
+		t.Error("the least likely one wasn't dropped")
+	}
+}

@@ -447,7 +447,7 @@ func (s *Session) Patch(files map[string]bool, current func() bool) (*Result, er
 		return slices.ContainsFunc(res.Taken, func(m link.Move) bool { return m.From == src })
 	})
 	n.added, n.dropped, n.options, n.gone = nil, nil, nil, nil
-	if len(hit) == 0 && len(res.Patched)+len(res.New)+len(res.Taken)+len(res.Listed)+len(res.Dropped)+len(res.Options)+len(res.Notes) == 0 {
+	if len(hit) == 0 && len(res.Patched)+len(res.New)+len(res.Taken)+len(res.Listed)+len(res.Dropped)+len(res.Options)+len(res.Notes)+len(res.Filling) == 0 {
 		return nil, ErrNothing
 	}
 	return res, nil

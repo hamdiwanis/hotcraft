@@ -125,6 +125,7 @@ func (s *Session) run(ctx context.Context, t *basis) {
 			defer wg.Done()
 			for u := s.fetch(ctx, t); u != nil; u = s.fetch(ctx, t) {
 				c, err := s.compileFirst(ctx, t, u)
+				c.object = nil
 				t.mu.Lock()
 				if t.found[u] = c; err != nil {
 					t.errs[u] = err
@@ -173,6 +174,9 @@ func (s *Session) compileFirst(ctx context.Context, t *basis, u *unit) (compiled
 		}
 		if len(t.changed(files)) == 0 {
 			c.made = t.versions(files)
+			if err == nil {
+				s.store(u, c, c.object, true) // an undo brings it back
+			}
 			return c, err
 		}
 	}
@@ -455,5 +459,6 @@ func (s *Session) headers(u *unit) []string {
 	if _, err := s.exec(context.Background(), u.Dir, u.List(f.Name())); err != nil {
 		return u.deps
 	}
-	return s.deps(f.Name(), u)
+	deps, _ := s.deps(f.Name(), u)
+	return deps
 }

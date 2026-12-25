@@ -283,7 +283,9 @@ func (h *runner) report(r *session.Result, err error, changed map[string]bool, w
 	}
 	if h.verbose {
 		how := ""
-		if r.Fast > 0 {
+		if r.Again > 0 {
+			how = fmt.Sprintf(" (%d of %d done before)", r.Again, r.Sources)
+		} else if r.Fast > 0 {
 			how = fmt.Sprintf(" (%d of %d with precompiled headers)", r.Fast, r.Sources)
 		}
 		say("·", "waited %v for the save, compile %v%s, link %v, load %v, program stopped for %v", waited.Round(time.Millisecond), r.Compile.Round(time.Millisecond), how, r.Link.Round(10*time.Microsecond), r.Load.Round(10*time.Microsecond), r.Stopped.Round(time.Microsecond))

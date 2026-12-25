@@ -256,6 +256,45 @@ func TestRunning(t *testing.T) {
 	}
 }
 
+// TestUndo saves texts that the files had before.
+func TestUndo(t *testing.T) {
+	a := start(t)
+	edit := func(again bool, file string, pairs ...string) string {
+		t.Helper()
+		said := a.edit(file, pairs...)
+		if strings.Contains(said, " done before)") != again {
+			t.Errorf("compiled before should be %v: %s", again, said)
+		}
+		return said
+	}
+	a.patched(edit(false, "main.cpp", `"v1"`, `"v2"`), "label()")
+	a.patched(edit(false, "main.cpp", `"v2"`, `"v3"`), "label()")
+	said := edit(true, "main.cpp", `"v3"`, `"v2"`)
+	a.patched(said, "label()")
+	t.Log(said)
+	a.want(a.next(), "label", "v2")
+	a.patched(edit(false, "main.cpp", "x * 2", "x * 7"), "twice(int)")
+	a.patched(edit(true, "main.cpp", `"v2"`, `"v3"`, "x * 7", "x * 2"), "label()", "twice(int)")
+	a.want(a.next(), "label", "v3", "twice", "10")
+
+	a.patched(edit(false, "app.h", "x * 1", "x * 3"), "scale(int)")
+	a.patched(edit(false, "main.cpp", `"v3"`, `"v2"`), "label()")
+	a.patched(edit(true, "main.cpp", `"v2"`, `"v3"`), "label()")
+	a.patched(edit(true, "app.h", "x * 3", "x * 1"), "scale(int)")
+	if st := a.next(); st["label"] != "v3" || st["scaled"] == "" {
+		t.Error(st)
+	}
+
+	if said := edit(false, "app.h", "int a, b;", "int a, b, c;"); !strings.Contains(said, "not patched") {
+		t.Error(said)
+	}
+	if said := edit(true, "app.h", "int a, b, c;", "int a, b;"); !strings.Contains(said, "no function changed") {
+		t.Error(said)
+	}
+	a.patched(edit(true, "main.cpp", `"v3"`, `"v2"`), "label()")
+	a.want(a.next(), "label", "v2", "bad", "0")
+}
+
 func TestPrecompiled(t *testing.T) {
 	t.Parallel()
 	a := startMode(t, "startup", "all")

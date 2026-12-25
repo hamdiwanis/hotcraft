@@ -467,7 +467,7 @@ func TestStatus(t *testing.T) {
 	}
 	a.patched(a.edit("main.cpp", `"v1"`, `"v2"`), "label()")
 	a.patched(a.edit("main.cpp", `"v2"`, `"v3"`, "x * 2", "x * 3"), "label()", "*")
-	a.says("status", "running", "patched since it started: label(), twice(int)")
+	a.says("status", "running", "patched since it started: label(), twice(int)", "memory for patches: 0.0 of 16 MiB for code, 0.0 of 1")
 
 	b.start("", nil)
 	out, err = a.hccArgs("restart")

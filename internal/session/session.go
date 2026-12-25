@@ -125,6 +125,7 @@ type Session struct {
 	joined  bool                    // the program was running before
 
 	faster faster
+	recent recent
 	Notice func(string) // told about faster compiles; may be called at any time
 }
 
@@ -139,6 +140,7 @@ type Result struct {
 	Compile time.Duration
 	Sources int // how many were compiled
 	Fast    int // how many of them with precompiled headers
+	Again   int // and how many weren't, as they had been compiled before
 	Link    time.Duration
 	Load    time.Duration
 	Stopped time.Duration // how long the program stood still
@@ -699,6 +701,11 @@ type compiled struct {
 	debug []byte             // the whole object file, if it may be patched in
 
 	globals map[string]layout.Global // if one function sets them all up
+
+	all    []string // deps, and the system's headers
+	object []byte
+	by     *fast // the faster compile that it's from
+	again  bool  // it's the result of an earlier compile
 }
 
 // compile returns the results and errors of the units.
@@ -735,7 +742,8 @@ func (s *Session) compileOne(u *unit) (c compiled, err error) {
 		if err != nil {
 			return
 		}
-		u.deps = c.deps
+		object := c.object
+		u.deps, c.object = c.deps, nil
 		defer func() { u.last = c }()
 		made := versions(u.files())
 		for f, v := range made {
@@ -747,7 +755,13 @@ func (s *Session) compileOne(u *unit) (c compiled, err error) {
 		u.made = made
 		c.made = made
 		u.remember(c)
+		if !c.again {
+			s.store(u, c, object, false)
+		}
 	}()
+	if c, ok := s.recall(u); ok {
+		return c, nil
+	}
 	if f, src := s.usable(u); f != nil {
 		if c, err = s.compileWith(context.Background(), u, f, src, u.keep); err == nil {
 			return c, nil
@@ -783,7 +797,8 @@ func (s *Session) compileWith(ctx context.Context, u *unit, f *fast, src, keep s
 	if _, err := s.exec(ctx, u.Dir, args); err != nil {
 		return c, err
 	}
-	c.deps = s.deps(deps, u)
+	c.deps, c.all = s.deps(deps, u)
+	c.object, _ = os.ReadFile(o)
 	var wg sync.WaitGroup
 	var terr error
 	var lambdas layout.Lambdas
@@ -797,17 +812,13 @@ func (s *Session) compileWith(ctx context.Context, u *unit, f *fast, src, keep s
 		defer wg.Done()
 		places, _ = layout.Places(o) // without them, only "what ran?" has less to say
 	}()
-	if u.Optimised() != "" || u.optimised != nil {
-		c.file, err = obj.OpenOptimised(o)
-	} else {
-		c.file, err = obj.Open(o)
-	}
+	c.file, err = u.open(o)
 	wg.Wait()
 	if err == nil && u.Optimised() == "" && c.file.Merged() {
 		c.globals, err = layout.Globals(o)
 	}
 	if keep != "" {
-		c.debug, _ = os.ReadFile(o)
+		c.debug = c.object
 	}
 	if err == nil && keep != "" && os.Rename(o, keep) == nil {
 		c.file.Path = keep
@@ -818,7 +829,7 @@ func (s *Session) compileWith(ctx context.Context, u *unit, f *fast, src, keep s
 		c.file.Lambdas, c.file.Places = lambdas, places
 	}
 	if err == nil && f != nil {
-		c.fast = true
+		c.fast, c.by = true, f
 		c.file.Equate(f.pairs)
 		for n, l := range f.missing {
 			if _, ok := c.types[n]; !ok {
@@ -830,18 +841,27 @@ func (s *Session) compileWith(ctx context.Context, u *unit, f *fast, src, keep s
 				c.deps = append(c.deps, d)
 			}
 		}
+		c.all = append(append(c.all, u.Source), f.all...)
 	}
 	return c, err
 }
 
-// deps reads a header list, without hotcraft's own files.
-func (s *Session) deps(path string, u *unit) []string {
-	deps, binaries := compdb.Deps(path, u.Dir), u.Binaries()
-	if r := u.in; r != nil {
-		deps, binaries, u = r.names(deps), r.names(binaries), r.of
+func (u *unit) open(object string) (*obj.File, error) {
+	if u.Optimised() != "" || u.optimised != nil {
+		return obj.OpenOptimised(object)
 	}
-	deps = slices.DeleteFunc(deps, func(d string) bool { return strings.HasPrefix(d, s.tmp+"/") })
-	return append(u.Watch(deps), binaries...)
+	return obj.Open(object)
+}
+
+// deps reads a header list, without hotcraft's own files. The first result is
+// without the system's headers too.
+func (s *Session) deps(path string, u *unit) (watch, all []string) {
+	all, binaries := compdb.Deps(path, u.Dir), u.Binaries()
+	if r := u.in; r != nil {
+		all, binaries, u = r.names(all), r.names(binaries), r.of
+	}
+	all = slices.DeleteFunc(all, func(d string) bool { return strings.HasPrefix(d, s.tmp+"/") })
+	return append(u.Watch(slices.Clone(all)), binaries...), append(all, binaries...)
 }
 
 // Files lists the files whose change matters.
@@ -950,7 +970,10 @@ func (s *Session) save(files map[string]bool, hit map[*unit]bool, waiting bool, 
 		u.edited = u.edited || files[u.Source]
 		if objs[i].fast {
 			did.Fast++
-		} else if u.edited {
+		}
+		if objs[i].again {
+			did.Again++
+		} else if !objs[i].fast && u.edited {
 			defer s.speedUp(u)
 		}
 	}

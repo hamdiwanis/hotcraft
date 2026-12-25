@@ -51,7 +51,7 @@ func (s *Session) differs(p *part, c compiled) string {
 	n := differs(c.file)
 	if n != "" && c.fast && c.file == u.last.file && u.current() {
 		if c, err := s.compileWith(context.Background(), u, nil, "", ""); err == nil {
-			c.made = u.made
+			c.made, c.object = u.made, nil
 			u.last, u.past[len(u.past)-1] = c, c
 			m.prog.Baseline(u.Source, c.file)
 			n = differs(c.file)

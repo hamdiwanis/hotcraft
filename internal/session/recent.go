@@ -1,0 +1,283 @@
+package session
+
+import (
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/hamdiwanis/hotcraft/internal/compdb"
+	"github.com/hamdiwanis/hotcraft/internal/layout"
+	"github.com/hamdiwanis/hotcraft/internal/obj"
+)
+
+// A text that a file had not long ago comes back with an undo or another
+// branch. Its object file is kept, to patch without a compile. It is read anew
+// then, as linking may change what was read, and compared with what the program
+// has now.
+
+const (
+	maxRecent     = 20 // for each source
+	maxRecentSize = 200 << 20
+)
+
+type recent struct {
+	mu    sync.Mutex
+	all   []*result // the one used last is at the end
+	texts map[string]*text
+}
+
+type result struct {
+	u          *unit
+	object     string
+	size       int64
+	compiled   compiled // without the contents
+	lambdas    layout.Lambdas
+	places     map[string]obj.Place
+	source, is [sha256.Size]byte // what the source and everything together were
+}
+
+// text is what a file has in it.
+type text struct {
+	at    [2]version // the second one can't be set by hand
+	is    [sha256.Size]byte
+	names []string // of the files that it includes or looks for
+	whole bool
+}
+
+// view is the files at one moment.
+type view struct {
+	s       *Session
+	texts   map[string]*text
+	folders map[string]map[string]bool
+	sums    map[*string][sha256.Size]byte // by list: most results have the same one
+}
+
+func (s *Session) view() *view {
+	return &view{s, map[string]*text{}, map[string]map[string]bool{}, map[*string][sha256.Size]byte{}}
+}
+
+func (v *view) text(path string) *text {
+	if t := v.texts[path]; t != nil {
+		return t
+	}
+	r := &v.s.recent
+	var at [2]version
+	if fi, err := os.Stat(path); err == nil {
+		at = [2]version{{fi.Size(), fi.ModTime().UnixNano()}, inode(fi.Sys().(*syscall.Stat_t))}
+	}
+	r.mu.Lock()
+	t := r.texts[path]
+	r.mu.Unlock()
+	if t == nil || t.at != at {
+		b, _ := os.ReadFile(path)
+		t = &text{at: at, is: sha256.Sum256(b)}
+		t.names, t.whole = compdb.Named(b)
+		if time.Since(time.Unix(0, at[1].changed)) > 50*time.Millisecond { // or it may change again at the same time
+			r.mu.Lock()
+			if r.texts == nil {
+				r.texts = map[string]*text{}
+			}
+			r.texts[path] = t
+			r.mu.Unlock()
+		}
+	}
+	v.texts[path] = t
+	return t
+}
+
+func (v *view) has(path string) bool {
+	dir, name := filepath.Split(path)
+	in, ok := v.folders[dir]
+	if !ok {
+		in = map[string]bool{}
+		if d, err := os.Open(dir); err == nil {
+			names, _ := d.Readdirnames(-1)
+			d.Close()
+			for _, n := range names {
+				in[n] = true
+			}
+		}
+		v.folders[dir] = in
+	}
+	return in[name]
+}
+
+// of tells two compiles of a unit apart that may have different results: by
+// the contents of all files, the command, the compiler, and which of the places where a
+// header could be found have one. It reports false if there may be more to it.
+func (v *view) of(u *unit, deps, all []string) (sum [sha256.Size]byte, ok bool) {
+	if sum, ok = v.sums[&all[0]]; ok {
+		return sum, true
+	}
+	h := sha256.New()
+	fmt.Fprintf(h, "%q\n", u.Command("", ""))
+	for _, c := range u.Compiler() {
+		if strings.Contains(c, "/") && !filepath.IsAbs(c) {
+			c = filepath.Join(u.Dir, c)
+		}
+		if p, err := exec.LookPath(c); err == nil {
+			fmt.Fprintln(h, p, versions([]string{p})[p])
+		}
+	}
+	seen := map[string]bool{}
+	look := func(path string) {
+		if !seen[path] {
+			seen[path] = true
+			if v.has(path) {
+				fmt.Fprintln(h, "has", path)
+			}
+		}
+	}
+	folders, forced := u.Search()
+	find := func(name string) {
+		if !seen[name] {
+			seen[name] = true
+			for _, d := range folders {
+				look(filepath.Join(d, name[1:]))
+			}
+		}
+	}
+	for _, n := range forced {
+		look(filepath.Join(u.Dir, n[1:]))
+		find(n)
+	}
+	own := map[string]bool{u.Source: true}
+	for _, d := range deps {
+		own[d] = true
+	}
+	for _, f := range all {
+		t := v.text(f)
+		fmt.Fprintf(h, "%s %x\n", f, t.is)
+		if own[f] && !t.whole {
+			return sum, false
+		}
+		for _, n := range t.names {
+			if own[f] && n[0] == '"' {
+				look(filepath.Join(filepath.Dir(f), n[1:]))
+			}
+			find(n)
+		}
+	}
+	h.Sum(sum[:0])
+	v.sums[&all[0]] = sum
+	return sum, true
+}
+
+// recall returns the result of an earlier compile of the same.
+func (s *Session) recall(u *unit) (compiled, bool) {
+	r := &s.recent
+	r.mu.Lock()
+	var mine []*result
+	for _, a := range slices.Backward(r.all) {
+		if a.u == u {
+			mine = append(mine, a)
+		}
+	}
+	r.mu.Unlock()
+	v := s.view()
+	for _, a := range mine {
+		if v.text(u.Source).is != a.source {
+			continue
+		}
+		if is, ok := v.of(u, a.compiled.deps, a.compiled.all); !ok || is != a.is {
+			continue
+		}
+		c := a.compiled
+		var err error
+		if c.file, err = u.open(a.object); err != nil {
+			s.lose(func(b *result) bool { return b == a })
+			return c, false
+		}
+		if u.keep != "" {
+			c.debug, _ = os.ReadFile(a.object)
+		}
+		if os.Remove(u.keep); u.keep != "" && os.Link(a.object, u.keep) == nil {
+			c.file.Path = u.keep
+		} else {
+			c.file.Sections = nil
+		}
+		c.file.Lambdas, c.file.Places = a.lambdas, a.places
+		if c.by != nil {
+			c.file.Equate(c.by.pairs)
+		}
+		c.again = true
+		r.mu.Lock()
+		if i := slices.Index(r.all, a); i >= 0 {
+			r.all = append(slices.Delete(r.all, i, i+1), a)
+		}
+		r.mu.Unlock()
+		return c, true
+	}
+	return compiled{}, false
+}
+
+// store keeps a result that is up to date. The first ones come in the order in
+// which they are likely to be needed, so there the later ones go first.
+func (s *Session) store(u *unit, c compiled, object []byte, first bool) {
+	if len(c.all) == 0 || !u.Plain() {
+		return
+	}
+	v := s.view()
+	a := &result{u: u, size: int64(len(object)), compiled: c, lambdas: c.file.Lambdas, places: c.file.Places, source: v.text(u.Source).is}
+	a.compiled.file, a.compiled.debug = nil, nil
+	var ok bool
+	if a.is, ok = v.of(u, c.deps, c.all); !ok || !maps.Equal(c.made, versions(slices.Collect(maps.Keys(c.made)))) {
+		return
+	}
+	r := &s.recent
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, b := range r.all {
+		if b.u == u && slices.Equal(b.compiled.all, c.all) && slices.Equal(b.compiled.deps, c.deps) {
+			a.compiled.all, a.compiled.deps = b.compiled.all, b.compiled.deps
+		}
+	}
+	f, err := os.CreateTemp(s.tmp, "r*.o")
+	if err != nil {
+		return
+	}
+	a.object = f.Name()
+	if _, err := f.Write(object); errors.Join(err, f.Close()) != nil {
+		os.Remove(a.object)
+		return
+	}
+	if first {
+		r.all = slices.Insert(r.all, 0, a)
+	} else {
+		r.all = append(r.all, a)
+	}
+	mine, size := 0, int64(0)
+	for i := len(r.all) - 1; i >= 0; i-- {
+		b := r.all[i]
+		if b.u == u {
+			mine++
+		}
+		if size += b.size; size > maxRecentSize || b.u == u && mine > maxRecent {
+			size -= b.size
+			r.all = slices.Delete(r.all, i, i+1)
+			os.Remove(b.object)
+		}
+	}
+}
+
+func (s *Session) lose(which func(*result) bool) {
+	r := &s.recent
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.all = slices.DeleteFunc(r.all, func(a *result) bool {
+		if which(a) {
+			os.Remove(a.object)
+			return true
+		}
+		return false
+	})
+}

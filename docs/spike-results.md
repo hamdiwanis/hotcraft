@@ -264,6 +264,20 @@ What it brought up: changing only what a function catches, such as `catch (A &)`
 to `catch (B &)`, ended in "no function changed". The code is the same at `-O0`;
 only the exception table differs. That counts now.
 
+**The same text again.** An undo, `git stash` or a switch back to another branch
+brings back a text that hcc has compiled before. It keeps the last 20 object
+files of each source, at most 200 MB in all, in its temporary folder, and takes
+one if everything is as it was then: the compiler, the source and all headers,
+also the system's, by what is in them and not by their dates. A new header that
+the compiler would find first also counts, and so does one that
+`__has_include` asks for. A file that includes a name from a macro always
+compiles. What comes back is compared with what the program has now, like any
+other save.
+
+On a busy Linux machine, a small file with five of the standard library's
+headers took 0.7 s to compile and 12 ms to find again. With a 3.6 MB object
+file it was 50 ms.
+
 ## Restart with the changes
 
 A change that can't be patched goes in with a restart, without a build. With
@@ -317,9 +331,9 @@ It still needs a build, or is refused without `-build`, when:
 - a library that the program starts with has another initial value, or runs code
   while it is loaded and has any change: that has happened before hotcraft can
   change it. Other changes of such libraries come along.
-- code that runs at the end changed, or there is no room left: 16 MiB for code,
-  and 2 KB for each thread's new thread-locals. On macOS, new thread-locals always
-  need a build.
+- code that runs at the end changed, or there is no room left: near the program
+  for code, or in the 2 KB for each thread's new thread-locals. On macOS, new
+  thread-locals always need a build.
 
 `HOTCRAFT_RESTART=build` turns this off, and every restart builds.
 
