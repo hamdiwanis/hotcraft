@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hamdiwanis/hotcraft/internal/agent"
 	"github.com/hamdiwanis/hotcraft/internal/compdb"
 	"github.com/hamdiwanis/hotcraft/internal/image"
 )
@@ -269,6 +270,9 @@ func TestStopStart(t *testing.T) {
 	}
 	d, err := openDisk(exe)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := agent.Library(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	s := &Session{tmp: dir, exe: newModule("", &image.Image{}), disk: d, visit: &Visit{}}
