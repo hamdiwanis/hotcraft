@@ -136,12 +136,18 @@ func TestSlowGlobal(t *testing.T) {
 
 func TestThrowingGlobal(t *testing.T) {
 	t.Parallel()
-	a := startBuild(t, "globals")
-	a.edit("main.cpp", "// GLOBALS", `static Track bad("bad", std::stoi("none"));`)
-	a.waitLog("the program ended while the new global bad was set up")
-	a.waitLog("the program crashed (")
-	a.edit("main.cpp", `static Track bad("bad", std::stoi("none"));`, "// GLOBALS", "value() { return 0; }", "value() { return 5; }")
-	a.want(a.next(), "value", "5")
+	for name, arg := range map[string]string{"throws": `std::stoi("none")`, "crashes": "*(volatile int *)8"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := startBuild(t, "globals")
+			bad := `static Track bad("bad", ` + arg + ");"
+			a.edit("main.cpp", "// GLOBALS", bad)
+			a.waitLog("the program ended while the new global bad was set up")
+			a.waitLog("the program crashed (")
+			a.edit("main.cpp", bad, "// GLOBALS", "value() { return 0; }", "value() { return 5; }")
+			a.want(a.next(), "value", "5")
+		})
+	}
 }
 
 // TestGlobalInFrame checks which thread sets up a new global.
