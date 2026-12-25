@@ -258,6 +258,29 @@ func TestPlan(t *testing.T) {
 }
 
 // A call may stay in a loop that has no jump, or be past the last one that has.
+// The step of the loop is shorter than a jump, and the function ends after it.
+func TestPlanAtTheEnd(t *testing.T) {
+	const text = "extern \"C\" int rest(int);\nextern \"C\" int wide(void *, long);\nextern \"C\" int run() {\n\tstruct { int x, y; } p = {3, 4};\n\tfor (int n = 1;; n++) {\n\t\twide(&p, n);\n\t\trest(20000);\n\t}\n}\n"
+	cc := compilers(t)["host"]
+	old, err := cc.compile(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := cc.compile(change(t, text, []string{"rest(20000);", "rest(20000);\n\t\tlong more[2] = {n, 1};\n\t\tp.x = more[1];"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := NewEdit(old, old, next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for r := range e.rows {
+		if j, err := e.at(old, r, r); err == nil && j.At+e.jump > len(old.Code) {
+			t.Errorf("a jump at %d in %d bytes", j.At, len(old.Code))
+		}
+	}
+}
+
 func TestReaches(t *testing.T) {
 	was := change(t, source, []string{"\treturn total", "\trest(100);\n\treturn total"})
 	for _, c := range []struct {

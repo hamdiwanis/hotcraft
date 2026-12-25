@@ -558,7 +558,7 @@ func (e *Edit) at(t *Func, from, to int) (Jump, error) {
 	if end > len(r.Code) || r.wild {
 		return j, errRoom
 	}
-	for n := i; r.ins[n].off < end; n++ {
+	for n := i; n < len(r.ins) && r.ins[n].off < end; n++ {
 		if n > i && r.blocks[r.of[n]].from == n || r.ins[n].end() < end && r.ins[n].flow != next {
 			return j, errRoom
 		}
