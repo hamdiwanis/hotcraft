@@ -393,6 +393,9 @@ func (a *app) edit(file string, pairs ...string) string {
 	var said string
 	a.poll("hotcraft to handle the save", func() bool {
 		log := a.snapshot(&a.log)
+		for from < len(log) && (strings.HasPrefix(log[from], "hcc !") || strings.HasPrefix(log[from], "      ")) {
+			from++ // a warning about the build, from the start
+		}
 		if len(log) == from {
 			return false
 		}

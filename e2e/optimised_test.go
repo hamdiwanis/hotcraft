@@ -79,9 +79,9 @@ func TestPartlyOptimisedBuild(t *testing.T) {
 
 	a.start(os.Getenv("HOTCRAFT_FAST"), nil)
 	a.waitLog("! other.cpp is built with -O2")
-	said := a.edit("main.cpp", `"v1"`, `"v2"`)
-	a.patched(said, "label()")
-	if strings.Contains(said, "hcc !") {
+	from := len(a.snapshot(&a.log))
+	a.patched(a.edit("main.cpp", `"v1"`, `"v2"`), "label()")
+	if said := strings.Join(a.snapshot(&a.log)[from:], "\n"); strings.Contains(said, "hcc !") {
 		t.Errorf("a warning about a file that isn't optimised: %s", said)
 	}
 	a.want(a.next(), "label", "v2")
