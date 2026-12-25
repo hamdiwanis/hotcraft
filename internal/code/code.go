@@ -76,6 +76,7 @@ type insn struct {
 	sp    int64 // added to the stack pointer
 	lost  bool  // the stack pointer can't be followed any more
 	frame bool  // the frame pointer becomes the stack pointer + off
+	upper bool  // it clears all vector registers but their first 16 bytes
 	flow  flow
 	back  bool // a jump to code before it
 	ret   bool
@@ -240,7 +241,7 @@ func (r *reader) step(in insn, pc uint64) error {
 	}
 
 	for _, g := range in.reads {
-		if err := r.use(g, 16); err != nil {
+		if err := r.use(g, max(16, in.n)); err != nil {
 			return err
 		}
 		r.escapes(g)
@@ -297,6 +298,13 @@ func (r *reader) step(in insn, pc uint64) error {
 		}
 	}
 
+	if in.upper {
+		for g, v := range r.regs {
+			if g >= Vec {
+				r.regs[g] = value{v.reg, min(v.size, 16)}
+			}
+		}
+	}
 	if in.frame {
 		r.fp, r.hasFP = r.sp+in.off, r.hasSP
 	}

@@ -57,6 +57,8 @@ func TestRead(t *testing.T) {
 		"array":    {[]int{7}, []int{0}, false},
 		"early":    {[]int{7}, []int{0}, false},
 		"variadic": {nil, nil, true},
+		"convert":  {[]int{7, Vec, Vec + 1}, []int{0, Vec, Vec + 1}, false},
+		"row":      {[]int{Vec, Vec + 1}, nil, true},
 	}
 	type compiler struct {
 		arch string
@@ -67,13 +69,25 @@ func TestRead(t *testing.T) {
 		cxx = "c++"
 	}
 	all := []compiler{{runtime.GOARCH, []string{cxx}}}
+	levels := []string{"-march=x86-64", "-march=x86-64-v3", "-march=x86-64-v4"}
+	if runtime.GOARCH == "amd64" {
+		for _, l := range levels {
+			all = append(all, compiler{"amd64", []string{cxx, l}})
+		}
+	}
 	if _, err := exec.LookPath("clang++"); err == nil {
-		all = append(all, compiler{"arm64", []string{"clang++", "--target=arm64-apple-macos11"}}, compiler{"amd64", []string{"clang++", "--target=x86_64-linux-gnu"}})
+		all = append(all, compiler{"arm64", []string{"clang++", "--target=arm64-apple-macos11"}})
+		for _, l := range levels {
+			all = append(all, compiler{"amd64", []string{"clang++", "--target=x86_64-linux-gnu", l}})
+		}
 	}
 	for _, c := range all {
 		t.Run(fmt.Sprint(c.args), func(t *testing.T) {
 			fns := compile(t, c.args...)
 			for name, w := range wants {
+				if fns[name] == nil && name == "row" {
+					continue // it takes AVX
+				}
 				f, err := Read(c.arch, fns[name], nil)
 				if err != nil {
 					t.Errorf("%s: %v", name, err)
@@ -89,7 +103,7 @@ func TestRead(t *testing.T) {
 				if got := slices.Sorted(maps.Keys(f.Used)); regs != nil && !slices.Equal(got, regs) {
 					t.Errorf("%s: arguments in %v, want %v", name, got, regs)
 				}
-				if name != "store" && name != "variadic" && f.Writes && c.arch == "amd64" {
+				if name != "store" && name != "variadic" && name != "row" && f.Writes && c.arch == "amd64" {
 					t.Errorf("%s writes elsewhere", name)
 				}
 			}
@@ -130,6 +144,43 @@ func TestUnusual(t *testing.T) {
 	} {
 		if f, err := Read(c.arch, []byte(c.code), nil); err == nil {
 			t.Errorf("read % x: %+v", c.code, f)
+		}
+	}
+}
+
+func TestVectors(t *testing.T) {
+	const start, end = "\x55\x48\x89\xe5", "\x5d\xc3"
+	for _, c := range []struct {
+		name, code  string
+		used, stack int // bytes of xmm0 and of the stack, or -1 if it's refused
+	}{
+		{"vmovups %ymm0,-0x30(%rbp)", "\xc5\xfc\x11\x45\xd0", 32, 0},
+		{"vzeroupper; vmovups %ymm0,-0x30(%rbp)", "\xc5\xf8\x77\xc5\xfc\x11\x45\xd0", 16, 0},
+		{"vzeroall", "\xc5\xfc\x77", -1, 0},
+		{"vaddps %ymm1,%ymm0,%ymm2", "\xc5\xfc\x58\xd1", 32, 0},
+		{"vaddps %xmm1,%xmm0,%xmm2", "\xc5\xf8\x58\xd1", 16, 0},
+		{"vmovss %xmm2,%xmm0,%xmm1", "\xc5\xfa\x10\xca", 16, 0},
+		{"vcvtsi2sd %rax,%xmm0,%xmm1", "\xc4\xe1\xfb\x2a\xc8", 0, 0},
+		{"vpxor %xmm0,%xmm0,%xmm0; vmovaps %xmm0,-0x10(%rbp)", "\xc5\xf9\xef\xc0\xc5\xf8\x29\x45\xf0", 0, 0},
+		{"vpxor %xmm0,%xmm1,%xmm0", "\xc5\xf1\xef\xc0", 16, 0},
+		{"vmovdqu64 0x40(%rbp),%zmm1", "\x62\xf1\xfe\x48\x6f\x4d\x01", 0, 112},
+		{"vmovdqu8 %zmm0,-0x40(%rbp)", "\x62\xf1\x7f\x48\x7f\x45\xff", 32, 0},
+		{"vmovss %xmm2,%xmm1,%xmm0{%k1}", "\x62\xf1\x76\x09\x10\xc2", -1, 0},
+		{"vmovdqa64 %xmm16,%xmm1", "\x62\xb1\xfd\x08\x6f\xc8", -1, 0},
+		{"vmovdqa64 %xmm1,%xmm16", "\x62\xe1\xfd\x08\x6f\xc1", -1, 0},
+		{"vpcmpeqb %ymm1,%ymm0,%k0", "\x62\xf1\x7d\x28\x74\xc1", -1, 0},
+		{"blsr %eax,%ecx", "\xc4\xe2\x70\xf3\xc8", -1, 0},
+	} {
+		f, err := Read("amd64", []byte(start+c.code+end), nil)
+		switch {
+		case err != nil:
+			if c.used >= 0 {
+				t.Errorf("%s: %v", c.name, err)
+			}
+		case c.used < 0:
+			t.Errorf("%s: %+v", c.name, f)
+		case f.Used[Vec] != c.used || f.Stack != int64(c.stack):
+			t.Errorf("%s: uses %d bytes of xmm0 and %d of the stack, want %d and %d", c.name, f.Used[Vec], f.Stack, c.used, c.stack)
 		}
 	}
 }

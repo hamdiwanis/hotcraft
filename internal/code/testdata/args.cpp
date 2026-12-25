@@ -2,6 +2,7 @@ struct Point { float x, y; float len() const { return x * x + y * y; } };
 struct Big { long a, b, c; };
 struct Two { long a; double b; };
 struct Four { int v[4]; };
+using Row = double __attribute__((vector_size(32)));
 extern "C" {
 int sink(...);
 int plain(int a, char b, short c, long d, bool e, unsigned char f) { return a + b + c + d + e + f; }
@@ -22,4 +23,8 @@ int array(int a) { int b[4]; for (int i = 0; i < 4; i++) b[i] = a; return b[a & 
 int early(int a) { if (a) return sink(a); sink(1, 2); return a; }
 Big result(int a) { Big r; r.a = a; return r; }
 int variadic(const char *f, ...) { __builtin_va_list l; __builtin_va_start(l, f); int r = __builtin_va_arg(l, int); __builtin_va_end(l); return r; }
+double convert(float a, double b, int n) { return a * b + n + __builtin_sqrt(b) + (a < b ? 1 : 0); }
+#ifdef __AVX__
+double row(Row r, double b) { return r[3] + b; }
+#endif
 }

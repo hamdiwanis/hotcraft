@@ -29,6 +29,7 @@ func x86(b []byte) (in insn, err error) {
 	}
 	var rex, pre byte
 	wide16, far, vex := false, false, false
+	third, unit := 0, 1
 	op := 0
 prefixes:
 	for {
@@ -55,7 +56,7 @@ prefixes:
 			return in, err
 		}
 	}
-	long := false // a 32-byte vector
+	vector := 16
 	switch {
 	case op == 0x0f:
 		op = 0x0f00 | int(at(1)[0])
@@ -72,14 +73,33 @@ prefixes:
 			p = at(1)[0]
 			rex |= p >> 7 << 3
 		}
-		long = p&4 != 0
+		third = int(^p >> 3 & 15)
+		vector <<= p >> 2 & 1
 		wide16, pre = p&3 == 1, [4]byte{0, 0, 0xf3, 0xf2}[p&3]
 		op = map[int]int{1: 0x0f00, 2: 0x0f3800, 3: 0x0f3a00}[m] | int(at(1)[0])
 		if m < 1 || m > 3 {
 			return in, errUnusual
 		}
 	case op == 0x62:
-		return in, errUnusual
+		vex = true
+		p := at(3)
+		m := int(p[0] & 7)
+		rex = ^p[0]>>5&7 | p[1]>>7<<3
+		third = int(^p[1] >> 3 & 15)
+		// No masks, rounding, or registers above 15.
+		if p[0]&0x18 != 0x10 || p[1]&4 == 0 || p[2]&0x9f != 8 || p[2]>>5 == 3 || m < 1 || m > 3 {
+			return in, errUnusual
+		}
+		vector <<= p[2] >> 5
+		wide16, pre = p[1]&3 == 1, [4]byte{0, 0, 0xf3, 0xf2}[p[1]&3]
+		op = map[int]int{1: 0x0f00, 2: 0x0f3800, 3: 0x0f3a00}[m] | int(at(1)[0])
+		w := 4
+		if rex&8 != 0 {
+			w = 8
+		}
+		if unit = spread(op, pre, wide16, w, vector); unit == 0 {
+			return in, errUnusual
+		}
 	}
 
 	size := 4
@@ -157,6 +177,9 @@ prefixes:
 		digit = int(c >> 3 & 7)
 		reg, rm = digit|int(rex&4)<<1, int(c&7)|int(rex&1)<<3
 		direct = mod == 3
+		if direct && unit > 1 && rex&2 != 0 { // a register above 15
+			return in, errUnusual
+		}
 		if !direct {
 			in.base = rm
 			if c&7 == 4 {
@@ -175,7 +198,7 @@ prefixes:
 			}
 			switch mod {
 			case 1:
-				in.off = signed(at(1))
+				in.off = signed(at(1)) * int64(unit)
 			case 2:
 				in.off = signed(at(4))
 			}
@@ -245,10 +268,11 @@ prefixes:
 			return 4
 		case pre == 0xf2:
 			return 8
-		case long:
-			return 32
 		}
-		return 16
+		return vector
+	}
+	if vex && pre != 0 && direct && (op == 0x0f10 || op == 0x0f11) && third != reg && third != rm { // the upper part
+		in.reads = append(in.reads, Vec+third)
 	}
 	switch {
 	case op == 0x88 || op == 0x89:
@@ -279,19 +303,13 @@ prefixes:
 		return in, nil
 	case op == 0x0f10 || op == 0x0f11 || op == 0x0f28 || op == 0x0f29:
 		if op&0xf0 == 0x20 {
-			in.n = 16
-			if long {
-				in.n = 32
-			}
+			in.n = vector
 		} else {
 			in.n = vecSize()
 		}
 		return move(Vec+reg, Vec+rm, op&1 == 1), nil
-	case (op == 0x0f6f || op == 0x0f7f) && (wide16 || pre == 0xf3):
-		in.n = 16
-		if long {
-			in.n = 32
-		}
+	case (op == 0x0f6f || op == 0x0f7f) && (wide16 || pre != 0):
+		in.n = vector
 		return move(Vec+reg, Vec+rm, op == 0x0f7f), nil
 	case op == 0x0fd6 && wide16:
 		in.n = 8
@@ -305,6 +323,11 @@ prefixes:
 	case (op == 0x0f7e || op == 0x0f6e) && wide16:
 		in.n = max(size, 4)
 		return move(Vec+reg, rm, op == 0x0f7e), nil
+	}
+
+	if vex {
+		in.n = vector
+		return avx(in, op, pre, direct, reg, rm, third, digit, value)
 	}
 
 	switch {
@@ -381,13 +404,10 @@ prefixes:
 			}
 		case 0x0f2c, 0x0f2d, 0x0f50, 0x0fd7, 0x0fc5:
 			bank = 0
-		case 0x0fc4:
+		case 0x0fc4, 0x0f3a14, 0x0f3a15, 0x0f3a16, 0x0f3a17, 0x0f3a20, 0x0f3a22:
 			other = 0
 		}
 		in.n = 16
-		if long {
-			in.n = 32
-		}
 	}
 	alone := one && (low == 0x80 || low == 0x81 || low == 0x83 || low == 0x8f || low >= 0xc0 && low <= 0xc7 || low >= 0xd0 || low == 0xfe || low == 0xff) ||
 		op == 0x0fba || op == 0x0f00 || op == 0x0f01 || op == 0x0fae || op == 0x0fc7 || two && low >= 0x90 && low < 0xa0 || two && low >= 0x71 && low <= 0x73
@@ -395,10 +415,6 @@ prefixes:
 	x87 := one && low >= 0xd8 && low < 0xe0
 	if !alone && !same && !overwrites(op) {
 		in.reads = append(in.reads, bank+reg)
-	}
-	if vex && !same {
-		// The third operand isn't decoded.
-		return in, errUnusual
 	}
 	readsOnly := op == 0x38 || op == 0x39 || op == 0x3a || op == 0x3b || op == 0x84 || op == 0x85 || op == 0x0f2e || op == 0x0f2f || op == 0x0fa3
 	if !alone && !readsOnly {
