@@ -284,6 +284,8 @@ and its variables keep their values.
   does a function or variable that isn't `static` anymore, or is now. A global
   with a constructor isn't set up again. gcc has one function that sets up all of
   a file's globals, so there only the whole file can move, not some of these.
+  If both files have a static variable or function of the same name, the moved
+  function uses that of its new file, as in a new build.
 - **A copy in a second file** is refused until the first one is gone. Then it
   takes effect without another save.
 - **A struct that no file uses anymore** is remembered, because the program may

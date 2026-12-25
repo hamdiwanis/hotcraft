@@ -402,7 +402,7 @@ func (l *linker) compareAll() {
 		l.startup(c)
 	}
 	for _, t := range moves {
-		if f := l.file(t.source); t.k.FP != f.Fingerprint(t.atom) {
+		if f := l.file(t.source); t.k.FP != f.Fingerprint(t.atom) || l.others(t) {
 			l.edit(t.k, t.from, t.source, f, t.atom)
 		}
 	}

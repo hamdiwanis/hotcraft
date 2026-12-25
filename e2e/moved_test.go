@@ -93,6 +93,21 @@ func TestMovedAndChanged(t *testing.T) {
 	a.patched(a.edit("other.cpp", "calls + 1000000", "calls + 2000000"), "step(int)")
 }
 
+// A function moves unchanged, and its new file has a variable of the same name.
+func TestMovedToOtherVariable(t *testing.T) {
+	t.Parallel()
+	a := startProgram(t, "files")
+	const bump = "int other_bump() {\n\tcounter += 1;\n\treturn counter;\n}\n"
+	a.patched(a.both(map[string]string{"other.cpp": a.read("other.cpp", bump, ""), "main.cpp": a.read("main.cpp") + bump}), "other_bump()", "*")
+	if st := a.next(); max(st.num("other")-st.num("counter"), st.num("counter")-st.num("other")) > 1 {
+		t.Errorf("it still counts with the variable of other.cpp: %v", st)
+	}
+	a.patched(a.edit("main.cpp", "counter += 1;\n\treturn counter;", "return counter + 1000000;"), "other_bump()")
+	if st := a.next(); st.num("other")-1000000 > st.num("counter") || st.num("other") < 1000000 {
+		t.Errorf("%v", st)
+	}
+}
+
 // A changed copy in another file does nothing until the first one is gone.
 func TestCopiedThenCut(t *testing.T) {
 	t.Parallel()

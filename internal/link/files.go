@@ -310,17 +310,24 @@ func (l *linker) moves() []transfer {
 		}
 	}
 	var out []transfer
-	done := map[*Known]bool{}
+	done, constants := map[*Known]bool{}, map[*obj.Atom]bool{}
 	var move func(k *Known, from, to string, a *obj.Atom)
 	var follow func(from, to string, a *obj.Atom)
 	follow = func(from, to string, a *obj.Atom) {
 		for _, r := range a.Relocs {
 			for _, s := range []*obj.Sym{r.Sym, r.Sub} {
-				if s == nil || s.Atom == nil || s.Atom == a || s.Atom.Name() == "" || l.find(to, s.Atom) != nil {
+				if s == nil || s.Atom == nil || s.Atom == a || s.Atom.Kind == obj.Text && obj.IsStartup(s.Atom.Name()) {
 					continue
 				}
 				t := s.Atom
-				if t.Kind == obj.Text && obj.IsStartup(t.Name()) {
+				if !named(t) {
+					if !constants[t] {
+						constants[t] = true
+						follow(from, to, t)
+					}
+					continue
+				}
+				if l.find(to, t) != nil {
 					continue
 				}
 				if was := l.inherit(from, to, t); was != nil && t.Kind == obj.Text {
@@ -382,6 +389,54 @@ func (l *linker) moves() []transfer {
 		l.join(t.source)
 	}
 	return out
+}
+
+// others reports whether a function that moved uses something of its new file
+// that isn't what had the same name in the old one. Its fingerprint only has
+// the name.
+func (l *linker) others(t transfer) bool {
+	if t.from == t.source {
+		return false
+	}
+	had := map[*Known]bool{}
+	for _, k := range l.Locals[t.from] {
+		had[k] = true
+	}
+	seen := map[*obj.Atom]bool{t.atom: true}
+	var uses func(a *obj.Atom) bool
+	uses = func(a *obj.Atom) bool {
+		for _, r := range a.Relocs {
+			for _, s := range []*obj.Sym{r.Sym, r.Sub} {
+				if s == nil || s.Atom == nil || seen[s.Atom] {
+					continue
+				}
+				a := s.Atom
+				seen[a] = true
+				if !named(a) {
+					if uses(a) {
+						return true
+					}
+					continue
+				}
+				k := l.find(t.source, a)
+				if a.Names[0].Global {
+					if was := l.Locals[t.from][a.Name()]; was != nil && was != k {
+						return true
+					}
+				} else if !had[k] {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return uses(t.atom)
+}
+
+// named reports whether a fingerprint has only the name of this, not what's in it.
+func named(a *obj.Atom) bool {
+	n := a.Name()
+	return n != "" && !obj.IsStartup(n) && (a.Kind != obj.ROData || obj.IsVTable(n) || obj.IsTypeInfo(n))
 }
 
 // ranIn returns the startup functions of a file that ran in the one that

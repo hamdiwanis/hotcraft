@@ -421,3 +421,66 @@ func TestMoves(t *testing.T) {
 		})
 	}
 }
+
+// A function that moves unchanged uses what its new file calls by a name.
+func TestMovesToOthersOfTheName(t *testing.T) {
+	const helper, other = "static int helper(void) { return 21; }\n", "static int helper(void) { return 90; }\n"
+	const f, keep = "int f(void) { return helper(); }\n", "int kept(void) { return helper(); }\n"
+	const table = "static int (*const table[])(void) = {helper, helper};\n"
+	const byTable = "int f(void) { return table[1](); }\n"
+	const inside = "int f(void) { int (*const all[])(void) = {helper, helper, helper, helper, helper}; int r = 0; for (int i = 0; i < 5; i++) r += all[i](); return r; }\n"
+	const number, count = "static int n = 5;\n", "int f(void) { return ++n; }\n"
+	for _, c := range []struct {
+		name, a, b      string
+		left, now       string
+		patched, unlike string // f, and what each file has its own of
+		like            string // what the new file has from the old one
+	}{
+		{"a function", helper + keep + f, other + "int g(void) { return helper(); }\n", helper + keep, other + "int g(void) { return helper(); }\n" + f, "f", "helper", ""},
+		{"the same function", helper + keep + f, helper + "int g(void) { return helper(); }\n", helper + keep, helper + "int g(void) { return helper(); }\n" + f, "f", "helper", ""},
+		{"a new one", helper + keep + f, "int b;\n", helper + keep, "int b;\n" + other + f, "f", "helper", ""},
+		{"a variable", number + "int kept(void) { return n; }\n" + count, "int b;\n", number + "int kept(void) { return n; }\n", "int b;\n" + strings.Replace(number, "5", "6", 1) + count, "f", "n", ""},
+		{"in a table", helper + keep + table + byTable, other + "int g(void) { return helper(); }\n", helper + keep, other + "int g(void) { return helper(); }\n" + table + byTable, "f", "helper", ""},
+		{"in a constant without a name", helper + keep + inside, other + "int g(void) { return helper(); }\n", helper + keep, other + "int g(void) { return helper(); }\n" + inside, "f", "helper", ""},
+		{"one that isn't static", helper + keep + f, "int helper(void) { return 90; }\n", helper + keep, "int helper(void) { return 90; }\n" + f, "f", "helper", ""},
+		{"one that was static only here", "int helper(void) { return 21; }\n" + f, other + "int g(void) { return helper(); }\n", "int helper(void) { return 21; }\n", other + "int g(void) { return helper(); }\n" + f, "f", "helper", ""},
+		{"all of it", helper + f, "int b;\n", "int a;\n", "int b;\n" + helper + f, "", "", "helper"},
+		{"all of it, with a table", helper + table + byTable, "int b;\n", "int a;\n", "int b;\n" + helper + table + byTable, "", "", "helper"},
+		{"a global one", "int helper(void) { return 21; }\n" + f, "int b;\n", "int helper(void) { return 21; }\n", "int b; int helper(void);\n" + f, "f", "", ""},
+		{"itself", "int f(void) { static int n; return n++ ? n : f(); }\n", "int b;\n", "int a;\n", "int b;\nint f(void) { static int n; return n++ ? n : f(); }\n", "", "", ""},
+	} {
+		for _, order := range []string{"together", "the old file first"} {
+			t.Run(c.name+", "+order, func(t *testing.T) {
+				p := running(t, map[string]string{"main.c": mainC, "a.c": c.a, "b.c": c.b})
+				p.Lookup = func(name string) (uint64, error) {
+					if strings.Contains(name, "mem") || strings.Contains(name, "stack_chk") {
+						return 9 << 20, nil
+					}
+					return 0, nil
+				}
+				known := func(source, name string) *Known {
+					if k := p.Locals[source][find(p.Locals[source], name)]; k != nil {
+						return k
+					}
+					return p.Globals[find(p.Globals, name)]
+				}
+				unlike, like := known("a.c", c.unlike), known("a.c", c.like)
+				changes := []Change{{Source: "a.c", New: cfile(t, c.left)}, {Source: "b.c", New: cfile(t, c.now)}}
+				if order != "together" {
+					p.live(t, changes[0])
+					changes = changes[1:]
+				}
+				l := p.live(t, changes...)
+				if got := names(l.Names()); got != c.patched {
+					t.Errorf("patched %q, want %q", got, c.patched)
+				}
+				if now := known("b.c", c.unlike); c.unlike != "" && (now == nil || now == unlike) {
+					t.Errorf("%s is %+v in both files", c.unlike, now)
+				}
+				if now := known("b.c", c.like); now != like {
+					t.Errorf("%s is %+v now and was %+v", c.like, now, like)
+				}
+			})
+		}
+	}
+}
