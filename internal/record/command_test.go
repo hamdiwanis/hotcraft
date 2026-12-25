@@ -32,6 +32,9 @@ func TestProducts(t *testing.T) {
 		"ld -r -m elf_x86_64 -o x.o a.o b.o":      "/b/x.o <-  + /b/a.o /b/b.o",
 		"mycc -c a.c -o a.o":                      "/b/a.o <- /b/a.c (/bin/mycc -c a.c -o a.o)",
 		"python3 wrap.py -c a.c -o a.o":           "/b/a.o <- /b/a.c (/bin/python3 wrap.py -c a.c -o a.o)",
+		"gcc -x c++-header a.hxx.cxx -o a.gch":    "/b/a.gch <- /b/a.hxx.cxx",
+		"clang++ -Ix ../a.hpp":                    "/a.hpp.gch <- /a.hpp",
+		"cc --new-option a.h -c a.c":              "/b/a.o <- /b/a.c (/bin/cc --new-option a.h -c a.c -o a.o)",
 		"own a.c -o p":                            "/b/p <- /b/a.c (/bin/own -c a.c)",
 
 		"gcc -E a.c -o a.o":                  "",
@@ -41,7 +44,6 @@ func TestProducts(t *testing.T) {
 		"clang -cc1 -emit-obj -o a.o a.c":    "",
 		"clang --analyze a.c":                "",
 		"gcc -c a.S -o a.o":                  "",
-		"gcc -x c++-header a.h -o a.h.gch":   "",
 		"gcc -c -x c /dev/null -o /dev/null": "",
 		"mycc a.c -o a.o":                    "",
 		"cp -c a.c a.o":                      "",
@@ -58,7 +60,7 @@ func TestProducts(t *testing.T) {
 			for _, c := range p.Compiles {
 				from = append(from, fmt.Sprintf("%s (%s)", c.Source, strings.Join(c.Args, " ")))
 			}
-			s := p.path + " <- " + strings.Join(from, ", ")
+			s := p.path + " <- " + p.Header + strings.Join(from, ", ")
 			if len(p.In) > 0 {
 				s += " + " + strings.Join(p.In, " ")
 			}

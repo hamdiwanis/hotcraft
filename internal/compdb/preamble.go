@@ -2,7 +2,6 @@ package compdb
 
 import (
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -88,7 +87,7 @@ func (e *Entry) line() string { return "#line 1 " + strconv.Quote(e.Source) + "\
 // Precompilable reports whether the entry's command leaves room for a
 // precompiled header: there can be only one, and it comes first.
 func (e *Entry) Precompilable() bool {
-	return !slices.ContainsFunc(e.Args, func(a string) bool {
+	return e.PCH == "" && !slices.ContainsFunc(e.Args, func(a string) bool {
 		return a == "-x" || a == "-Xclang" || strings.HasPrefix(a, "-include") || strings.HasPrefix(a, "-imacros") || strings.HasPrefix(a, "-fmodule")
 	})
 }
@@ -111,17 +110,16 @@ func (e *Entry) HeaderName() string {
 // Precompile returns the command that precompiles header, and the file it
 // makes.
 func (e *Entry) Precompile(header, deps string, clang bool) (args []string, out string) {
-	args = e.quote(e.flags())
-	lang := "c++-header"
-	if filepath.Ext(header) == ".h" {
-		lang = "c-header"
-	}
-	out = header + ".gch"
+	return e.precompile(e.quote(e.flags()), header, deps, clang)
+}
+
+func (e *Entry) precompile(args []string, header, deps string, clang bool) ([]string, string) {
+	out := header + ".gch"
 	if clang {
 		out = header + ".pch"
 		args = append(args, "-fpch-instantiate-templates")
 	}
-	return append(args, "-MD", "-MF", deps, "-x", lang, header, "-o", out), out
+	return append(args, "-MD", "-MF", deps, "-x", e.headerLanguage(), header, "-o", out), out
 }
 
 // CommandWith is Command for src, the rest of the entry's file, with a
@@ -141,24 +139,4 @@ func (e *Entry) CommandWith(header, src, out, deps string, clang bool) []string 
 // source's own folder first.
 func (e *Entry) quote(args []string) []string {
 	return slices.Insert(args, len(e.Compiler()), "-iquote", filepath.Dir(e.Source))
-}
-
-// IgnorePCH has the compiler read the project's headers instead of precompiled
-// ones. Those are as old as the last build, and gcc doesn't say so.
-func (e *Entry) IgnorePCH(clang bool) {
-	e.last = []string{"-Wno-invalid-pch"}
-	if !clang && runtime.GOARCH == "amd64" {
-		e.last = append(e.last, "-mlarge-data-threshold=65534") // no effect, but gcc takes none made without it
-	}
-	at := func(a string) int {
-		for i := 0; i+3 < len(e.Args); i++ {
-			if e.Args[i] == "-Xclang" && e.Args[i+1] == a && e.Args[i+2] == "-Xclang" {
-				return i
-			}
-		}
-		return -1
-	}
-	if i := at("-include-pch"); i >= 0 && at("-include") >= 0 { // CMake gives both
-		e.Args = slices.Delete(slices.Clone(e.Args), i, i+4)
-	}
 }

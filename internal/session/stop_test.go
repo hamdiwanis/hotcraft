@@ -87,7 +87,7 @@ func ended(t *testing.T, s *Session, dir string) {
 		}
 	}
 	left, _ := filepath.Glob(filepath.Join(s.tmp, "*"))
-	if left = slices.DeleteFunc(left, func(f string) bool { return strings.HasSuffix(f, ".o") }); len(left) > 0 { // results are kept
+	if left = slices.DeleteFunc(left, func(f string) bool { return strings.HasSuffix(f, ".o") || filepath.Base(f) == "empty.h" }); len(left) > 0 { // results are kept
 		t.Errorf("left behind: %v", left)
 	}
 }
@@ -219,6 +219,35 @@ func TestCompileLimit(t *testing.T) {
 	s.settings.CompileLimit = time.Hour
 	if _, errs = s.compile(s.units); errs[0] != nil {
 		t.Error(errs[0])
+	}
+}
+
+func TestStopHeader(t *testing.T) {
+	s, dir := slowly(t, 0, "a.c")
+	u := s.units[0]
+	u.PCH, u.Args = filepath.Join(dir, "all.h"), append(u.Args, "-I"+dir+"/slow")
+	write(t, u.PCH, "int g(void);\n")
+	ctx, cancel := context.WithCancelCause(t.Context())
+	go func() {
+		appears(t, filepath.Join(dir, "pids"))
+		cancel(errStop)
+	}()
+	if _, err := s.header(ctx, u); err != errStop {
+		t.Errorf("got %v, want %v", err, errStop)
+	}
+	ended(t, s, dir)
+
+	s.settings.CompileLimit = 300 * time.Millisecond
+	var ce *CompileError
+	if _, err := s.header(t.Context(), u); !errors.As(err, &ce) || !ce.Slow || !strings.HasPrefix(ce.Output, "all.h: ") {
+		t.Errorf("got %v", err)
+	}
+
+	os.Remove(filepath.Join(dir, "hang"))
+	s.settings.CompileLimit = 0
+	s.pchs.again()
+	if _, err := s.header(t.Context(), u); err != nil {
+		t.Error(err)
 	}
 }
 

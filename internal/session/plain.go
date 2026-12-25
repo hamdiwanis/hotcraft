@@ -249,7 +249,7 @@ func (s *Session) switchTo(to map[*unit]*unit, relies map[*unit]func(string) boo
 // registers that the ones they call leave alone, or to how those use the stack.
 // gcc does that. Without it, the others come out the same.
 func (s *Session) relies(u *unit) (func(string) bool, error) {
-	if clang, err := isClang(s.ctx, u.Entry); err != nil || clang {
+	if clang, err := s.isClang(s.ctx, &u.Entry); err != nil || clang {
 		return func(string) bool { return false }, err
 	}
 	v := &unit{Entry: u.Entry}

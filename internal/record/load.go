@@ -110,6 +110,16 @@ func Load(path, exe string, sources []string, jobs int, run func(dir string, arg
 		entries = append(entries, e)
 	}
 	slices.SortFunc(entries, func(a, b compdb.Entry) int { return cmp.Compare(a.Source, b.Source) })
+	headers := compdb.Headers{}
+	for path, p := range all {
+		if p.Header != "" {
+			headers[path] = p.Header
+		}
+	}
+	for i := range entries {
+		entries[i].Respond()
+	}
+	compdb.Resolve(entries, headers)
 	return entries, slices.Sorted(maps.Keys(lost)), nil
 }
 

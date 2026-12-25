@@ -20,8 +20,8 @@ type Entry struct {
 	Args   []string
 
 	Product string // what the build made from the source, if it was recorded
-
-	last []string // options that hotcraft adds for this compiler
+	PCH     string // a header that the project precompiles and includes first
+	Root    string // set for a copy of the project's folders
 }
 
 // Path returns the file that Load reads.
@@ -33,11 +33,15 @@ func Path(dir string) string {
 }
 
 func Load(dir string) ([]Entry, error) {
-	all, err := load(dir)
-	return slices.DeleteFunc(all, func(e Entry) bool { return Language(e.Source) != "" }), err
+	all, err := All(dir)
+	headers := Headers{}
+	all = slices.DeleteFunc(all, func(e Entry) bool { return headers.add(e) || Language(e.Source) != "" })
+	Resolve(all, headers)
+	return all, err
 }
 
-func load(dir string) ([]Entry, error) {
+// All returns the commands as the project has them.
+func All(dir string) ([]Entry, error) {
 	path := Path(dir)
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -117,7 +121,7 @@ func (e *Entry) Optimised() string {
 
 // Alike reports whether two entries compile the same file in the same way.
 func (e *Entry) Alike(o Entry) bool {
-	return e.Source == o.Source && e.Dir == o.Dir && slices.Equal(e.flags(), o.flags())
+	return e.Source == o.Source && e.Dir == o.Dir && e.PCH == o.PCH && slices.Equal(e.flags(), o.flags())
 }
 
 // Unoptimised returns an entry that compiles the same file without
@@ -215,7 +219,7 @@ func (e *Entry) flags() []string {
 			args = append(args, "-mno-outline-atomics")
 		}
 	}
-	return append(args, e.last...)
+	return args
 }
 
 func (e *Entry) isSource(a string) bool {

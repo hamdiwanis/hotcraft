@@ -42,11 +42,10 @@ type fast struct {
 }
 
 type faster struct {
-	ctx   context.Context
-	stop  func()
-	wg    sync.WaitGroup
-	next  chan *unit
-	clang map[string]bool // by compiler; only the worker uses it
+	ctx  context.Context
+	stop func()
+	wg   sync.WaitGroup
+	next chan *unit
 
 	mu      sync.Mutex
 	ready   map[*unit]*fast
@@ -65,7 +64,7 @@ func (s *Session) startFaster() {
 	f := &s.faster
 	f.ctx, f.stop = context.WithCancel(context.Background())
 	f.next = make(chan *unit, len(s.units))
-	f.clang, f.ready, f.queued, f.refused = map[string]bool{}, map[*unit]*fast{}, map[*unit]bool{}, map[*unit]refusal{}
+	f.ready, f.queued, f.refused = map[*unit]*fast{}, map[*unit]bool{}, map[*unit]refusal{}
 	f.wg.Add(1)
 	go func() {
 		defer f.wg.Done()
@@ -223,10 +222,10 @@ func (s *Session) precompile(u *unit) (done bool, err error) {
 	}()
 	began := time.Now()
 	f := &fast{preamble: pre, header: filepath.Join(dir, u.HeaderName())}
-	if f.clang, err = q.isClang(u); err != nil {
+	if f.clang, err = s.isClang(q.ctx, &u.Entry); err != nil {
 		return refuse("%v", err)
 	}
-	if err := os.WriteFile(f.header, []byte(u.Header(pre)), 0o600); err != nil {
+	if err := os.WriteFile(f.header, []byte(s.first()+u.Header(pre)), 0o600); err != nil {
 		return false, err
 	}
 
@@ -242,7 +241,7 @@ func (s *Session) precompile(u *unit) (done bool, err error) {
 	args, out := u.Precompile(f.header, deps, f.clang)
 	_, perr := s.exec(q.ctx, u.Dir, args)
 	wg.Wait()
-	f.deps, f.all = s.deps(deps, u)
+	f.deps, f.all = s.deps(deps, &u.Entry)
 	f.stamp = stamp(f.deps)
 	changing := func() bool {
 		return stamp(f.deps) != f.stamp || slices.ContainsFunc(f.deps, func(d string) bool {
@@ -325,27 +324,21 @@ func (s *Session) keep(u *unit, f *fast) {
 	}
 }
 
-func (q *faster) isClang(u *unit) (bool, error) {
-	k := strings.Join(u.Compiler(), " ")
-	if is, ok := q.clang[k]; ok {
-		return is, nil
+func (s *Session) isClang(ctx context.Context, u *compdb.Entry) (bool, error) {
+	c := u.Compiler()
+	k := strings.Join(c, " ")
+	if is, ok := s.clang.Load(k); ok {
+		return is.(bool), nil
 	}
-	is, err := isClang(q.ctx, u.Entry)
-	if err == nil {
-		q.clang[k] = is
-	}
-	return is, err
-}
-
-func isClang(ctx context.Context, e compdb.Entry) (bool, error) {
-	c := e.Compiler()
 	cmd := child.Alone(exec.Command(c[0], append(slices.Clone(c[1:]), "--version")...))
 	var out strings.Builder
-	cmd.Dir, cmd.Stdout = e.Dir, &out
+	cmd.Dir, cmd.Stdout = u.Dir, &out
 	if err := child.Run(ctx, cmd); err != nil {
 		return false, fmt.Errorf("%s --version: %w", strings.Join(c, " "), err)
 	}
-	return strings.Contains(out.String(), "clang"), nil
+	is := strings.Contains(out.String(), "clang")
+	s.clang.Store(k, is)
+	return is, nil
 }
 
 // exec runs a compiler until ctx ends. If nobody waits for it, it has a low

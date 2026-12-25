@@ -606,7 +606,12 @@ func (s *Session) compileLoose(v *body, live *obj.File, name string) (l loose, e
 	}
 	defer os.RemoveAll(dir)
 	asm, o := filepath.Join(dir, "a.s"), filepath.Join(dir, "a.o")
-	if _, err := s.exec(s.ctx, u.Dir, u.Assembly(asm, fn.GCC())); err != nil {
+	args, p, err := s.withHeader(s.ctx, u, u.Assembly(asm, fn.GCC()))
+	if err != nil {
+		return l, failed
+	}
+	defer s.pchs.release(p)
+	if _, err := s.exec(s.ctx, u.Dir, args); err != nil {
 		return l, failed
 	}
 	if !u.current() {

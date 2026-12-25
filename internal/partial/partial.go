@@ -98,7 +98,7 @@ func Build(ctx context.Context, o Options) error {
 			}
 			if out == "" {
 				t.report(p)
-				return t.save(p, entries, dir)
+				return t.save(p, dir)
 			}
 			if todo = t.guess(p, out); len(todo) == 0 {
 				return fmt.Errorf("linking failed\n%s", demangle(out))
@@ -366,7 +366,7 @@ func (t *test) report(p *plan) {
 }
 
 // save leaves out files that could be taken for one of the program. Without -g, all could.
-func (t *test) save(p *plan, entries []compdb.Entry, dir string) error {
+func (t *test) save(p *plan, dir string) error {
 	type entry struct {
 		Directory string   `json:"directory"`
 		File      string   `json:"file"`
@@ -376,16 +376,16 @@ func (t *test) save(p *plan, entries []compdb.Entry, dir string) error {
 	for _, o := range p.need {
 		needed[o.path], needed[filepath.Base(o.source)] = true, true
 	}
-	for _, e := range entries {
-		debug = debug || e.Object() == t.object.path && slices.ContainsFunc(e.Args, func(a string) bool { return strings.HasPrefix(a, "-g") && a != "-g0" })
-	}
-	others, err := compdb.Others(t.DB)
+	all, err := compdb.All(t.DB)
 	if err != nil {
 		return err
 	}
+	for _, e := range all {
+		debug = debug || e.Object() == t.object.path && slices.ContainsFunc(e.Args, func(a string) bool { return strings.HasPrefix(a, "-g") && a != "-g0" })
+	}
 	var out []entry
-	for _, e := range slices.Concat(entries, others) {
-		if needed[e.Object()] || debug && !needed[filepath.Base(e.Source)] {
+	for _, e := range all {
+		if needed[e.Object()] || e.Precompiles() || debug && !needed[filepath.Base(e.Source)] {
 			out = append(out, entry{e.Dir, e.Source, e.Args})
 		}
 	}

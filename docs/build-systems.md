@@ -95,3 +95,8 @@ This was tried with Bazel 9 on Linux, on a small project with one library.
 If your build makes sources from other files, such as `.proto` files or Qt's
 headers, tell hcc how with [`generate`](settings.md). It then runs that before
 it compiles.
+
+## Other set-ups
+
+Precompiled headers of your project work as in your own build. What doesn't is in
+[the known limits](spike-results.md#known-limits).

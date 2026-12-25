@@ -53,8 +53,8 @@ func (s *Session) cut(err error) bool {
 
 var errSlow = errors.New("the compiler took too long")
 
-func (s *Session) tooSlow(u *unit) error {
-	return &CompileError{Output: fmt.Sprintf("%s: the compiler wasn't done after %s, so hcc stopped it. compile_limit in hotcraft.json sets how long it may take", filepath.Base(u.Source), inWords(s.settings.CompileLimit)), Dir: u.Dir, Slow: true}
+func (s *Session) tooSlow(file, dir string) error {
+	return &CompileError{Output: fmt.Sprintf("%s: the compiler wasn't done after %s, so hcc stopped it. compile_limit in hotcraft.json sets how long it may take", filepath.Base(file), inWords(s.settings.CompileLimit)), Dir: dir, Slow: true}
 }
 
 func hung(err error) bool {

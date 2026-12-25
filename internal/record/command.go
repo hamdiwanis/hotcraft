@@ -1,12 +1,15 @@
 package record
 
 import (
+	"cmp"
 	"encoding/binary"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/hamdiwanis/hotcraft/internal/compdb"
 )
 
 type command struct {
@@ -149,6 +152,7 @@ type product struct {
 	In       []string  `json:",omitempty"` // the objects and libraries in it
 	Linked   bool      `json:",omitempty"` // not an object file
 	Shared   bool      `json:",omitempty"`
+	Header   string    `json:",omitempty"` // that was precompiled
 
 	// If the file isn't like this any more, another build made it again.
 	Size, Changed int64
@@ -265,7 +269,7 @@ func compiled(dir string, compiler, args []string, rank int) []*product {
 	type input struct{ path, lang string }
 	var sources []input
 	var flags, in, dirs, libs []string
-	out, lang := "", ""
+	out, lang, header := "", "", ""
 	only, shared := false, false
 	for i := 0; i < len(args); i++ {
 		a, value := args[i], ""
@@ -319,6 +323,8 @@ func compiled(dir string, compiler, args []string, rank int) []*product {
 			strings.HasPrefix(a, "-Wp,-M"), strings.HasPrefix(a, "-save-temps"), strings.HasPrefix(a, "-T"):
 		case strings.HasPrefix(a, "-") || strings.HasPrefix(a, "@"):
 			flags = append(flags, a)
+		case strings.HasSuffix(lang, "-header") || lang == "" && compdb.IsHeader(a):
+			header, flags = a, append(flags, a)
 		case lang == "c" || lang == "c++" || lang == "" && isSource(a):
 			sources = append(sources, input{a, lang})
 		case linkable(a):
@@ -326,6 +332,9 @@ func compiled(dir string, compiler, args []string, rank int) []*product {
 		case lang == "":
 			flags = append(flags, a) // most likely the value of an option that isn't in the table
 		}
+	}
+	if header != "" && len(sources) == 0 {
+		return []*product{{path: abs(dir, cmp.Or(out, header+".gch")), Header: abs(dir, header), rank: rank}}
 	}
 	if len(sources)+len(in) == 0 || only && len(sources) == 0 || out == os.DevNull {
 		return nil

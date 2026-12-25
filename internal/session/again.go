@@ -333,7 +333,7 @@ func (s *Session) sources() ([]*unit, error) {
 	if _, errs := s.compile(late); s.ctx.Err() != nil {
 		return nil, context.Cause(s.ctx)
 	} else if errors.Join(errs...) != nil {
-		return nil, errors.Join(errs...)
+		return nil, join(errs)
 	}
 	if slices.ContainsFunc(late, func(u *unit) bool { return !u.current() }) {
 		return nil, ErrStale

@@ -57,6 +57,9 @@ func (s *Scan) Headers(e *Entry) (files, absent []string) {
 			}
 		}
 	}
+	if e.PCH != "" {
+		add(headers{files: []string{e.PCH}})
+	}
 	for _, f := range e.values("-include", "-imacros") {
 		add(s.find(g, include{path: f, quoted: true}, e.Dir))
 	}
@@ -278,7 +281,10 @@ func (e *Entry) Under(root string, copied func(path string) bool) Entry {
 		}
 		return path
 	}
-	out := Entry{Dir: root + e.Dir, Source: root + e.Source, last: e.last}
+	out := Entry{Dir: root + e.Dir, Source: root + e.Source, Root: root}
+	if e.PCH != "" {
+		out.PCH = to(e.PCH)
+	}
 	out.Args = e.arguments(func(_, v string) string { return to(v) })
 	names := []string{"-ffile-prefix-map=" + root + "="}
 	for i, a := range out.Args {

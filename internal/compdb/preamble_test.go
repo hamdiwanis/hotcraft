@@ -43,16 +43,3 @@ func TestRest(t *testing.T) {
 		t.Error(got)
 	}
 }
-
-func TestIgnorePCH(t *testing.T) {
-	made := Entry{Dir: "/p", Source: "/p/a.cpp", Args: strings.Fields("clang++ -Winvalid-pch -Xclang -include-pch -Xclang /p/h.pch -Xclang -include -Xclang /p/h.hxx -c a.cpp")}
-	alone := Entry{Dir: "/p", Source: "/p/a.cpp", Args: strings.Fields("clang++ -Xclang -include-pch -Xclang /p/h.pch -c a.cpp")}
-	made.IgnorePCH(true)
-	alone.IgnorePCH(true)
-	if got := strings.Join(made.Command("o", "d"), " "); strings.Contains(got, "h.pch") || !strings.Contains(got, "-Xclang -include -Xclang /p/h.hxx") || !strings.Contains(got, " -Wno-invalid-pch ") {
-		t.Error(got)
-	}
-	if got := strings.Join(alone.Command("o", "d"), " "); !strings.Contains(got, "-Xclang -include-pch -Xclang /p/h.pch") {
-		t.Error(got)
-	}
-}

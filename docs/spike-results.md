@@ -1126,6 +1126,26 @@ where threads have them. On Linux, libstdc++ has one for `std::call_once`, which
 - **`hcc optimize`** is refused after a new global was set up while its file ran
   without optimisation.
 
+## How projects are set up
+
+hotcraft compiles with the project's own options and adds a few. That isn't
+enough for everything that a build system sets up. It never writes into the
+build folder.
+
+**Precompiled headers** of the project are of no use to hotcraft: they are made
+with other options, and still hold the old text of a header that was saved. It
+makes its own, one for all sources with the same options, and makes it again
+when a header in it changes. gcc also takes a `.gch` without a word when a
+source includes that header first. hotcraft keeps it from doing so.
+
+A small CMake project whose precompiled header has large standard headers, the
+middle of three saves, on a busy machine:
+
+| Edit | hotcraft, gcc | own build, gcc | hotcraft, clang | own build, clang |
+|---|---|---|---|---|
+| a function in a source | 0.4 s | 1.5 s | 0.2 s | 1.0 s |
+| a header inside the precompiled one | 7.9 s | 8.5 s | 3.9 s | 6.5 s |
+
 ## Known limits
 
 - **A header saved in the first seconds may be refused** if hotcraft hadn't

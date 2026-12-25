@@ -209,7 +209,6 @@ func (s *Session) Arrived() []string {
 	if v := at(n.db); v != n.read && v != (version{}) && !record.Is(n.db) {
 		// A list that can't be read is still being written.
 		if entries, err := compdb.Load(n.db); err == nil && len(entries) > 0 {
-			ignorePCH(s.ctx, entries)
 			s.settings.change(entries)
 			n.read = v
 			if now := bySource(entries); len(now) != len(n.listed) || slices.ContainsFunc(entries, func(e compdb.Entry) bool {

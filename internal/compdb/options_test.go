@@ -17,7 +17,11 @@ func TestFor(t *testing.T) {
 		{"x86-a.o", "/p/src/b.cpp", ""},
 	} {
 		e := entry("/p/build", "/p/src/a.cpp", "ccache g++ -DX=1 -I ../inc -std=c++17 -MD -MT a.o -MF a.d -o "+c[0]+" -c ../src/a.cpp")
+		e.PCH = "/p/inc/all.hpp"
 		n := e.For(c[1])
+		if n.PCH != e.PCH {
+			t.Errorf("another precompiled header: %q", n.PCH)
+		}
 		if o := n.Object(); o != c[2] {
 			t.Errorf("%s of %s: %q, want %q", c[0], c[1], o, c[2])
 		}
@@ -30,8 +34,7 @@ func TestFor(t *testing.T) {
 		}
 
 		listed := entry("/p/build", c[1], "ccache g++ -DX=1 -I ../inc -std=c++17 -c "+c[1])
-		e.IgnorePCH(false)
-		listed.IgnorePCH(false)
+		listed.PCH = e.PCH
 		if n := e.For(c[1]); !n.Alike(listed) {
 			t.Errorf("%v isn't like %v", n.Command("o", "d"), listed.Command("o", "d"))
 		}

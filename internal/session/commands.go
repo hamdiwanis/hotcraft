@@ -1,12 +1,10 @@
 package session
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
-	"strings"
 
 	"github.com/hamdiwanis/hotcraft/internal/compdb"
 	"github.com/hamdiwanis/hotcraft/internal/image"
@@ -35,7 +33,6 @@ func (s *Session) commands(db string, im *image.Image, libs []*image.Image) (ent
 		for _, e := range some {
 			if key := fmt.Sprintf("%q", e); !have[key] {
 				have[key] = true
-				e.Respond()
 				entries = append(entries, e)
 			}
 		}
@@ -48,19 +45,6 @@ func (s *Session) commands(db string, im *image.Image, libs []*image.Image) (ent
 		return nil, missing, ErrUnknown
 	}
 	return entries, missing, nil
-}
-
-func ignorePCH(ctx context.Context, entries []compdb.Entry) {
-	clang := map[string]bool{}
-	for i := range entries {
-		e := &entries[i]
-		k := strings.Join(e.Compiler(), " ")
-		if _, ok := clang[k]; !ok {
-			is, err := isClang(ctx, *e)
-			clang[k] = is || err != nil
-		}
-		e.IgnorePCH(clang[k])
-	}
 }
 
 // unread are the program's sources that hotcraft has no command for.

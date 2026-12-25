@@ -201,6 +201,7 @@ func (s *Session) explore() {
 }
 
 func (s *Session) run(ctx context.Context, t *basis) {
+	s.pchs.again()
 	var wg sync.WaitGroup
 	for range s.settings.jobs() {
 		wg.Add(1)
@@ -352,7 +353,7 @@ func (s *Session) Learn() error {
 		}
 		clear(t.errs)
 		t.next, t.hurry, t.done = 0, false, nil
-		return errors.Join(errs...)
+		return join(errs)
 	}
 	s.basis = nil
 	defer t.close()
@@ -560,9 +561,18 @@ func (s *Session) headers(u *unit) []string {
 	}
 	f.Close()
 	defer os.Remove(f.Name())
-	if _, err := s.exec(s.ctx, u.Dir, u.List(f.Name())); err != nil {
+	args := u.List(f.Name())
+	if u.PCH != "" {
+		h := f.Name() + ".h"
+		defer os.Remove(h)
+		if err := os.WriteFile(h, []byte(s.first()+include(u.PCH)), 0o600); err != nil {
+			return u.deps
+		}
+		args = u.WithPCH(args, h, false)
+	}
+	if _, err := s.exec(s.ctx, u.Dir, args); err != nil {
 		return u.deps
 	}
-	deps, _ := s.deps(f.Name(), u)
+	deps, _ := s.deps(f.Name(), &u.Entry)
 	return deps
 }

@@ -128,6 +128,8 @@ type Session struct {
 	held    bool                    // the program waits when it loads a library
 	joined  bool                    // the program was running before
 
+	pchs   pchs
+	clang  sync.Map // by compiler
 	faster faster
 	recent recent
 	Notice func(string) // told about faster compiles; may be called at any time
@@ -301,7 +303,6 @@ func (s *Session) Read(ctx context.Context, db, exe string) (int, error) {
 	if err = cmp.Or(context.Cause(ctx), err); err != nil {
 		return 0, err
 	}
-	ignorePCH(ctx, entries)
 	s.settings.change(entries)
 	b.unread, b.listed = unread{files: unknown}, bySource(entries)
 	if there := slices.DeleteFunc(slices.Clone(entries), func(e compdb.Entry) bool { return missing(e.Source) }); len(there) > 0 {
@@ -840,6 +841,7 @@ type compiled struct {
 
 // compile returns the results and errors of the units.
 func (s *Session) compile(units []*unit) ([]compiled, []error) {
+	s.pchs.again()
 	out := make([]compiled, len(units))
 	errs := make([]error, len(units))
 	sem := make(chan struct{}, s.settings.jobs())
@@ -863,6 +865,18 @@ func (s *Session) compile(units []*unit) ([]compiled, []error) {
 	return out, errs
 }
 
+// Sources can share a header with a mistake.
+func join(errs []error) error {
+	seen := map[string]bool{}
+	return errors.Join(slices.DeleteFunc(slices.Clone(errs), func(e error) bool {
+		if e == nil || seen[e.Error()] {
+			return true
+		}
+		seen[e.Error()] = true
+		return false
+	})...)
+}
+
 func (s *Session) compileOne(u *unit) (c compiled, err error) {
 	if u.pending && u.current() {
 		return u.last, nil
@@ -877,15 +891,11 @@ func (s *Session) compileOne(u *unit) (c compiled, err error) {
 		object := c.object
 		u.deps, c.object = c.deps, nil
 		defer func() { u.last = c }()
-		made := versions(u.files())
-		for f, v := range made {
-			// A header that is new here must be older than the compile.
-			if was, ok := before[f]; ok && was != v || !ok && v.changed > began.Add(-50*time.Millisecond).UnixNano() {
-				return
-			}
+		made := unchanged(u.files(), before, began)
+		if made == nil {
+			return
 		}
-		u.made = made
-		c.made = made
+		u.made, c.made = made, made
 		u.remember(c)
 		if !c.again {
 			s.store(u, c, object, began, false)
@@ -912,6 +922,18 @@ func (s *Session) compileOne(u *unit) (c compiled, err error) {
 	return s.compileWith(s.ctx, u, nil, "", u.keep)
 }
 
+// unchanged returns nil if a compile that began then may have read other versions.
+func unchanged(files []string, before map[string]version, began time.Time) map[string]version {
+	made := versions(files)
+	for f, v := range made {
+		// A header that is new here must be older than the compile.
+		if was, ok := before[f]; ok && was != v || !ok && v.changed > began.Add(-50*time.Millisecond).UnixNano() {
+			return nil
+		}
+	}
+	return made
+}
+
 // compileWith compiles a unit, the fast way if f isn't nil. src is the source
 // then. The object file is moved to keep, or deleted if that is "".
 func (s *Session) compileWith(ctx context.Context, u *unit, f *fast, src, keep string) (c compiled, err error) {
@@ -920,6 +942,9 @@ func (s *Session) compileWith(ctx context.Context, u *unit, f *fast, src, keep s
 		return c, err
 	}
 	defer os.RemoveAll(dir)
+	if u.in != nil {
+		defer func() { c.deps, c.all = u.in.names(c.deps), u.in.names(c.all) }()
+	}
 	o, deps := filepath.Join(dir, "a.o"), filepath.Join(dir, "a.d")
 	args := u.Command(o, deps)
 	if f != nil {
@@ -928,13 +953,22 @@ func (s *Session) compileWith(ctx context.Context, u *unit, f *fast, src, keep s
 			return c, err
 		}
 		args = u.CommandWith(f.header, rest, o, deps, f.clang)
+	} else {
+		var p *pch
+		if args, p, err = s.withHeader(ctx, u, args); err != nil {
+			return c, err
+		}
+		defer s.pchs.release(p)
+		if p != nil {
+			defer func() { c.deps, c.all = merge(c.deps, p.deps), append(c.all, p.all...) }()
+		}
 	}
 	if _, err := s.exec(ctx, u.Dir, args); errors.Is(err, errSlow) {
-		return c, s.tooSlow(u)
+		return c, s.tooSlow(u.Source, u.Dir)
 	} else if err != nil {
 		return c, err
 	}
-	c.deps, c.all = s.deps(deps, u)
+	c.deps, c.all = s.deps(deps, &u.Entry)
 	c.object, _ = os.ReadFile(o)
 	var wg sync.WaitGroup
 	var terr error
@@ -974,14 +1008,18 @@ func (s *Session) compileWith(ctx context.Context, u *unit, f *fast, src, keep s
 				c.types[n] = l
 			}
 		}
-		for _, d := range f.deps {
-			if !slices.Contains(c.deps, d) {
-				c.deps = append(c.deps, d)
-			}
-		}
-		c.all = append(append(c.all, u.Source), f.all...)
+		c.deps, c.all = merge(c.deps, f.deps), append(append(c.all, u.Source), f.all...)
 	}
 	return c, err
+}
+
+func merge(a, b []string) []string {
+	for _, d := range b {
+		if !slices.Contains(a, d) {
+			a = append(a, d)
+		}
+	}
+	return a
 }
 
 func (u *unit) open(object string) (*obj.File, error) {
@@ -993,13 +1031,11 @@ func (u *unit) open(object string) (*obj.File, error) {
 
 // deps reads a header list, without hotcraft's own files. The first result is
 // without the system's headers too.
-func (s *Session) deps(path string, u *unit) (watch, all []string) {
-	all, binaries := compdb.Deps(path, u.Dir), u.Binaries()
-	if r := u.in; r != nil {
-		all, binaries, u = r.names(all), r.names(binaries), r.of
-	}
-	all = slices.DeleteFunc(all, func(d string) bool { return strings.HasPrefix(d, s.tmp+"/") })
-	return append(u.Watch(slices.Clone(all)), binaries...), append(all, binaries...)
+func (s *Session) deps(path string, e *compdb.Entry) (watch, all []string) {
+	all, binaries := slices.DeleteFunc(compdb.Deps(path, e.Dir), func(d string) bool {
+		return strings.HasPrefix(d, s.tmp+"/") && (e.Root == "" || !strings.HasPrefix(d, e.Root+"/"))
+	}), e.Binaries()
+	return append(e.Watch(slices.Clone(all)), binaries...), append(all, binaries...)
 }
 
 // Files lists the files whose change matters.
@@ -1081,7 +1117,7 @@ func (s *Session) save(files map[string]bool, hit map[*unit]bool, waiting bool, 
 		for _, u := range units {
 			u.pending = u.pending || !u.waiting
 		}
-		return nil, errors.Join(mistakes...)
+		return nil, join(mistakes)
 	}
 	// A mistake in a file that this save didn't touch was reported before.
 	var broken []error
@@ -1093,7 +1129,7 @@ func (s *Session) save(files map[string]bool, hit map[*unit]bool, waiting bool, 
 			units, objs, was = slices.Delete(units, i, i+1), slices.Delete(objs, i, i+1), slices.Delete(was, i, i+1)
 		}
 	}
-	did := &Result{Compile: time.Since(t0), broken: errors.Join(broken...), reasons: append(slices.Clone(s.unread.changes), s.refused(files)...)}
+	did := &Result{Compile: time.Since(t0), broken: join(broken), reasons: append(slices.Clone(s.unread.changes), s.refused(files)...)}
 	defer func() {
 		if s.cut(err) {
 			return

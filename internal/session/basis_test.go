@@ -40,7 +40,9 @@ func project(t *testing.T) (dir string, s *Session, write func(name, text string
 	write("over/other.h", "")
 	write("inc/named.h", "inline int named() { return 3; }\n")
 	write("src/a.cpp", "#include <cstdio>\n#include \"deep/own.h\"\n#include <lib/lib.h>\n#include \""+dir+"/inc/abs.h\"\n#define NAMED \"named.h\"\n#include NAMED\n#include <pairs.h>\n#if __has_include(\"some.h\") || __has_include(<deep/some.h>)\nstruct Found { int n; } found;\n#endif\n"+
-		"Own own{1, 2};\nint f(int x) { return next(x) + own.b + (int)half; }\nvoid g() { std::printf(\"%s %s %d\", where(), __FILE__, named()); }\nconst char *when() { return __TIMESTAMP__; }\nint p(const Pair &v) { return pick(0)(v) - pick(1)(v); }\nint h(int x) { return [x](int y) { return x + y; }(2); }\n")
+		"Own own{1, 2};\nint f(int x) { return next(x) + own.b + (int)half; }\nvoid g() { std::printf(\"%s %s %d\", where(), __FILE__, named()); }\nconst char *when() { return __TIMESTAMP__; }\nint p(const Pair &v) { return pick(0)(v) - pick(1)(v); }\nint h(int x) { return [x](int y) { return x + y; }(2); }\n"+
+		"#ifdef PRE\nint pre() { return PRE; }\n#endif\n")
+	write("inc/pre.h", "#pragma once\n#include \"abs.h\"\n#include \"../src/next.h\"\n#define PRE 1\n")
 	cxx := os.Getenv("CXX")
 	if cxx == "" {
 		cxx = "c++"
@@ -60,76 +62,93 @@ func (s *Session) learn(t *testing.T, change func()) (compiled, error) {
 	return s.compileFirst(context.Background(), b, s.units[0])
 }
 
+func alike(t *testing.T, file string, want, got compiled) {
+	t.Helper()
+	if n := layout.Changed(want.types, got.types); len(n) > 0 {
+		t.Errorf("%s: other types: %v", file, n)
+	}
+	if !maps.EqualFunc(want.file.Defs, got.file.Defs, func(a, b *obj.Sym) bool { return want.file.Fingerprint(a.Atom) == got.file.Fingerprint(b.Atom) }) {
+		t.Errorf("%s: other code", file)
+	}
+	if !maps.Equal(want.file.Places, got.file.Places) {
+		t.Errorf("%s: functions at %v, want %v", file, got.file.Places, want.file.Places)
+	}
+	if !maps.Equal(want.file.Lambdas, got.file.Lambdas) {
+		t.Errorf("%s: lambdas %v, want %v", file, got.file.Lambdas, want.file.Lambdas)
+	}
+	slices.Sort(want.deps)
+	slices.Sort(got.deps)
+	if !slices.Equal(want.deps, got.deps) {
+		t.Errorf("%s: headers %v, want %v", file, got.deps, want.deps)
+	}
+	if !maps.Equal(want.made, got.made) {
+		t.Errorf("%s: made from %v, want %v", file, got.made, want.made)
+	}
+}
+
 // What is compiled in a replica is what the project had.
 func TestReplica(t *testing.T) {
 	const one, two = "\tif (n) return [](const Pair &p) { return p.a; };\n", "\treturn [](const Pair &p) { return p.b; };\n"
-	for _, c := range []struct{ file, was, is string }{
-		{"src/a.cpp", "next(x)", "next(x +\n\n5)"},
-		{"src/a.cpp", "return [x](int y) { return x + y; }(2);", "int more = [x](int y) { return x - y; }(2);\nreturn more + [x](int y) { return x + y; }(2);"},
-		{"src/next.h", "x + 1", "x + 2"},
-		{"inc/abs.h", "0.5", "1.5"},
-		{"inc/lib/lib.h", "__FILE__", "\"here\""},
-		{"inc/pairs.h", "int a, b;", "\nint b, a;\nint c;"},
-		{"inc/pairs.h", one + two, "\tif (!n) return [](const Pair &p) { return p.b; };\n\treturn [](const Pair &p) { return p.a; };\n"},
-		{"src/some.h", "", "// new\n"},
-		{"over/deep/some.h", "", "// new\n"},
-		{"over/pairs.h", "", "// new\n"},
-		{"over/named.h", "", "inline int named() { return 5; } // only the compiler knows of it\n"},
-	} {
-		name := fmt.Sprintf("%s: %q", c.file, c.is)
-		dir, s, write := project(t)
-		want, err := s.learn(t, func() {})
-		if err != nil {
-			t.Fatal(err)
-		}
-		got, err := s.learn(t, func() {
-			if c.was != "" {
-				b, _ := os.ReadFile(filepath.Join(dir, c.file))
-				if !strings.Contains(string(b), c.was) {
-					t.Fatalf("%s has no %q", c.file, c.was)
+	for _, pre := range []bool{false, true} {
+		for _, c := range []struct{ file, was, is string }{
+			{"src/a.cpp", "next(x)", "next(x +\n\n5)"},
+			{"src/a.cpp", "return [x](int y) { return x + y; }(2);", "int more = [x](int y) { return x - y; }(2);\nreturn more + [x](int y) { return x + y; }(2);"},
+			{"src/next.h", "x + 1", "x + 2"},
+			{"inc/abs.h", "0.5", "1.5"},
+			{"inc/lib/lib.h", "__FILE__", "\"here\""},
+			{"inc/pairs.h", "int a, b;", "\nint b, a;\nint c;"},
+			{"inc/pairs.h", one + two, "\tif (!n) return [](const Pair &p) { return p.b; };\n\treturn [](const Pair &p) { return p.a; };\n"},
+			{"inc/pre.h", "PRE 1", "PRE 2"},
+			{"src/some.h", "", "// new\n"},
+			{"over/deep/some.h", "", "// new\n"},
+			{"over/pairs.h", "", "// new\n"},
+			{"over/named.h", "", "inline int named() { return 5; } // only the compiler knows of it\n"},
+		} {
+			name := fmt.Sprintf("%s: %q, precompiled %v", c.file, c.is, pre)
+			dir, s, write := project(t)
+			if pre {
+				s.units[0].PCH = filepath.Join(dir, "inc/pre.h")
+			}
+			want, err := s.learn(t, func() {})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := s.learn(t, func() {
+				if c.was != "" {
+					b, _ := os.ReadFile(filepath.Join(dir, c.file))
+					if !strings.Contains(string(b), c.was) {
+						t.Fatalf("%s has no %q", c.file, c.was)
+					}
+					write(c.file, strings.Replace(string(b), c.was, c.is, 1))
+					return
 				}
-				write(c.file, strings.Replace(string(b), c.was, c.is, 1))
-				return
+				write("aside", c.is)
+				old, top := time.Now().Add(-time.Hour), filepath.Join(dir, strings.Split(c.file, "/")[0])
+				fi, _ := os.Stat(top)
+				os.Chtimes(filepath.Join(dir, "aside"), old, old)
+				os.MkdirAll(filepath.Dir(filepath.Join(dir, c.file)), 0o755)
+				os.Rename(filepath.Join(dir, "aside"), filepath.Join(dir, c.file))
+				os.Chtimes(top, fi.ModTime(), fi.ModTime()) // as rsync does
+			})
+			if c.file == "over/named.h" {
+				if err == nil {
+					t.Errorf("%s: no doubt about it", name)
+				}
+				continue
 			}
-			write("aside", c.is)
-			old, top := time.Now().Add(-time.Hour), filepath.Join(dir, strings.Split(c.file, "/")[0])
-			fi, _ := os.Stat(top)
-			os.Chtimes(filepath.Join(dir, "aside"), old, old)
-			os.MkdirAll(filepath.Dir(filepath.Join(dir, c.file)), 0o755)
-			os.Rename(filepath.Join(dir, "aside"), filepath.Join(dir, c.file))
-			os.Chtimes(top, fi.ModTime(), fi.ModTime()) // as rsync does
-		})
-		if c.file == "over/named.h" {
-			if err == nil {
-				t.Errorf("%s: no doubt about it", name)
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
 			}
-			continue
-		}
-		if err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		if n := layout.Changed(want.types, got.types); len(n) > 0 {
-			t.Errorf("%s: other types: %v", name, n)
-		}
-		if !maps.EqualFunc(want.file.Defs, got.file.Defs, func(a, b *obj.Sym) bool { return want.file.Fingerprint(a.Atom) == got.file.Fingerprint(b.Atom) }) {
-			t.Errorf("%s: other code", name)
-		}
-		if !maps.Equal(want.file.Places, got.file.Places) {
-			t.Errorf("%s: functions at %v, want %v", name, got.file.Places, want.file.Places)
-		}
-		if len(want.file.Lambdas) == 0 || !maps.Equal(want.file.Lambdas, got.file.Lambdas) {
-			t.Errorf("%s: lambdas %v, want %v", name, got.file.Lambdas, want.file.Lambdas)
-		}
-		slices.Sort(want.deps)
-		slices.Sort(got.deps)
-		if !slices.Equal(want.deps, got.deps) {
-			t.Errorf("%s: headers %v, want %v", name, got.deps, want.deps)
-		}
-		if !maps.Equal(want.made, got.made) {
-			t.Errorf("%s: made from %v, want %v", name, got.made, want.made)
-		}
-		if left, _ := os.ReadDir(s.tmp); len(left) > 0 {
-			t.Errorf("%s: %v is left", name, left[0])
+			if alike(t, name, want, got); len(want.file.Lambdas) == 0 {
+				t.Errorf("%s: no lambdas", name)
+			}
+			for _, h := range s.pchs.all {
+				s.pchs.clean(h.now)
+			}
+			os.Remove(s.empty())
+			if left, _ := os.ReadDir(s.tmp); len(left) > 0 {
+				t.Errorf("%s: %v is left", name, left[0])
+			}
 		}
 	}
 }

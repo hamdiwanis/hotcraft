@@ -84,6 +84,7 @@ func (p *trial) compiles(want bool, value int) time.Duration {
 }
 
 func (p *trial) kept() int {
+	os.Remove(p.empty())
 	n, _ := filepath.Glob(filepath.Join(p.tmp, "*"))
 	return len(n)
 }
@@ -155,7 +156,7 @@ func TestRecentMeanwhile(t *testing.T) {
 	p := newTrial(t, "-I.")
 	p.write("a.cpp", "#if __has_include(<opt.h>)\n#include <opt.h>\n#else\n#define N 1\n#endif\nint value() { return N; }\n")
 	p.write("new.h", "#define N 2\n")
-	p.write("cc", "#!/bin/sh\necho >> "+p.dir+"/runs\n"+cmp.Or(os.Getenv("CXX"), "c++")+" \"$@\" && mv -f new.h opt.h 2>/dev/null; true\n")
+	p.write("cc", "#!/bin/sh\necho >> "+p.dir+"/runs\n"+cmp.Or(os.Getenv("CXX"), "c++")+" \"$@\"\n[ \"$1\" = --version ] || mv -f new.h opt.h 2>/dev/null; true\n")
 	p.compiles(true, 1)
 	p.compiles(true, 2)
 	p.compiles(false, 2)
@@ -214,6 +215,23 @@ func TestRecentFacts(t *testing.T) {
 		!reflect.DeepEqual(c.globals, first.globals) || !reflect.DeepEqual(c.types, first.types) {
 		t.Errorf("%+v\n%+v", c, first)
 	}
+}
+
+func TestRecentPCH(t *testing.T) {
+	p := newTrial(t)
+	p.write("all.h", "#include \"deep.h\"\n")
+	p.write("deep.h", "#define VALUE 1\n")
+	p.write("a.cpp", "int value() { return VALUE; }\n")
+	p.u.PCH = filepath.Join(p.dir, "all.h")
+	p.compiles(true, 1)
+	p.write("deep.h", "#define VALUE 2\n")
+	p.compiles(true, 2)
+	p.write("deep.h", "#define VALUE 1\n")
+	p.compiles(false, 1)
+	p.write("all.h", "#include \"deep.h\"\n#undef VALUE\n#define VALUE 3\n")
+	p.compiles(true, 3)
+	p.write("all.h", "#include \"deep.h\"\n")
+	p.compiles(false, 1)
 }
 
 func TestRecentLimit(t *testing.T) {

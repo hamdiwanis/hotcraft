@@ -99,7 +99,12 @@ func (s *Session) apart(u *unit, c compiled, names []string) (*obj.File, error) 
 	}
 	defer os.RemoveAll(dir)
 	src, o := filepath.Join(dir, "a.ii"), filepath.Join(dir, "a.o")
-	if _, err := s.exec(s.ctx, u.Dir, u.Preprocess(src)); err != nil {
+	args, p, err := s.withHeader(s.ctx, u, u.Preprocess(src))
+	if err != nil {
+		return nil, err
+	}
+	defer s.pchs.release(p)
+	if _, err := s.exec(s.ctx, u.Dir, args); err != nil {
 		return nil, err
 	}
 	b, err := os.ReadFile(src)

@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/hamdiwanis/hotcraft/internal/compdb"
 )
 
 func TestSteps(t *testing.T) {
@@ -280,5 +282,27 @@ func TestGuess(t *testing.T) {
 	}
 	if n := len(p.unsure); n != 4 {
 		t.Errorf("%d unsure", n)
+	}
+}
+
+func TestSave(t *testing.T) {
+	dir, to := t.TempDir(), t.TempDir()
+	db := `[
+ {"directory": "DIR", "file": "all.hpp", "arguments": ["g++", "-x", "c++-header", "all.hpp", "-o", "all.hpp.gch"]},
+ {"directory": "DIR", "file": "a.cppm", "arguments": ["g++", "-include", "all.hpp", "-fmodule-mapper=a.map", "-c", "a.cppm", "-o", "a.o"]},
+ {"directory": "DIR", "file": "b.cpp", "arguments": ["g++", "-include", "all.hpp", "-c", "b.cpp", "-o", "b.o"]}
+]`
+	for name, text := range map[string]string{"compile_commands.json": strings.ReplaceAll(db, "DIR", dir), "all.hpp": "", "all.hpp.gch": "", "a.cppm": "", "b.cpp": ""} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := &object{path: filepath.Join(dir, "a.o"), source: filepath.Join(dir, "a.cppm")}
+	if err := (&test{Options: Options{DB: dir}, object: a}).save(&plan{need: []*object{a}}, to); err != nil {
+		t.Fatal(err)
+	}
+	all, err := compdb.All(to)
+	if err != nil || len(all) != 2 || !all[0].Precompiles() || strings.Join(all[1].Args, " ") != "g++ -include all.hpp -fmodule-mapper=a.map -c a.cppm -o a.o" {
+		t.Errorf("%+v, %v", all, err)
 	}
 }

@@ -84,12 +84,12 @@ func TestScanAbsent(t *testing.T) {
 }
 
 func TestUnder(t *testing.T) {
-	e := &Entry{Dir: "/p/build", Source: "/p/src/a.c", Args: []string{"/p/cc", "-I/p/src/", "-I../inc", "-isystem", "/usr/x", "-Xclang", "-include", "-Xclang", "/p/build/pch.h", "-DFILE=\"/p/src/x\"", "-ffile-prefix-map=/p/=", "-c", "/p/src/a.c"}}
+	e := &Entry{Dir: "/p/build", Source: "/p/src/a.c", Args: []string{"/p/cc", "-I/p/src/", "-I../inc", "-isystem", "/usr/x", "-Xclang", "-include", "-Xclang", "/p/build/pch.h", "-DFILE=\"/p/src/x\"", "-ffile-prefix-map=/p/=", "-c", "/p/src/a.c"}, PCH: "/p/build/all.h"}
 	in := func(path string) bool { return path == "/p" || path == "/p/src" || path == "/p/build" }
 	got := e.Under("/m", in)
 	want := []string{"/p/cc", "-I/m/p/src", "-I../inc", "-isystem", "/usr/x", "-Xclang", "-include", "-Xclang", "/m/p/build/pch.h", "-DFILE=\"/p/src/x\"", "-ffile-prefix-map=/p/=", "-c", "/m/p/src/a.c", "-ffile-prefix-map=/m=", "-ffile-prefix-map=/m/p/="}
-	if got.Dir != "/m/p/build" || got.Source != "/m/p/src/a.c" || !slices.Equal(got.Args, want) {
-		t.Errorf("%s %s %q", got.Dir, got.Source, got.Args)
+	if got.Dir != "/m/p/build" || got.Source != "/m/p/src/a.c" || got.PCH != "/m/p/build/all.h" || !slices.Equal(got.Args, want) {
+		t.Errorf("%s %s %s %q", got.Dir, got.Source, got.PCH, got.Args)
 	}
 	if e.Args[1] != "-I/p/src/" {
 		t.Error("the entry itself was changed")
