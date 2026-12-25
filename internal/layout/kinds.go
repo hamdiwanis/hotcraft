@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"debug/dwarf"
 	"fmt"
+	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -149,9 +151,9 @@ func (d *data) store(e, user *dwarf.Entry) error {
 	return nil
 }
 
-// renumbered reports whether a name of an enum has another value than before.
-// If count is true, the last one may: it often says how many there are.
-func renumbered(old, new string, count bool) bool {
+// Renumbered says which name of an enum has another value than before, or
+// returns "". If count is true, a last one that says how many there are may.
+func Renumbered(old, new string, count bool) string {
 	was, is := strings.Fields(old), strings.Fields(new)
 	values := map[string]string{}
 	for _, v := range was {
@@ -160,9 +162,31 @@ func renumbered(old, new string, count bool) bool {
 	}
 	for i, v := range is {
 		n, v, _ := strings.Cut(v, "=")
-		if o, ok := values[n]; ok && o != v && (!count || i < len(is)-1 || !strings.HasPrefix(was[len(was)-1], n+"=")) {
-			return true
+		if o, ok := values[n]; ok && o != v && (!count || i < len(is)-1 || !strings.HasPrefix(was[len(was)-1], n+"=") || !counts(n, is)) {
+			return fmt.Sprintf("%s was %s and is %s now", n, o, v)
 		}
+	}
+	return ""
+}
+
+var camel = regexp.MustCompile(`([a-z0-9])([A-Z])`)
+
+// counts reports whether an enum's name says that it is no value of its own.
+// END and SIZE don't: they may be a state or a column.
+func counts(name string, all []string) bool {
+	words := func(n string) string { return "_" + strings.ToUpper(camel.ReplaceAllString(n, "${1}_${2}")) + "_" }
+	has := func(w string) bool {
+		return slices.ContainsFunc(all, func(n string) bool { n, _, _ = strings.Cut(n, "="); return strings.Contains(words(n), w) })
+	}
+	switch n := words(name); {
+	case strings.Contains(n, "_COUNT_"):
+		return !has("_SUM_")
+	case strings.Contains(n, "_MAX_"):
+		return !has("_MIN_")
+	case strings.Contains(n, "_LAST_"):
+		return !has("_FIRST_")
+	case strings.Contains(n, "_NUM_"):
+		return !strings.HasSuffix(n, "_NUM_") && !has("_NUM_LOCK_") // a number, or a key
 	}
 	return false
 }

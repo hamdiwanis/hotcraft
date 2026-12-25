@@ -161,8 +161,8 @@ func TestOddFiles(t *testing.T) {
 
 	a.edit("pack.c", steps, "")
 	a.edit("pack.c", "#include", strings.Replace(steps, "FIRST", "ZEROTH, FIRST", 1)+"#include")
-	a.waitLog("the values of the enum of step changed")
-	a.refusedEvent("the values of the enum of step changed")
+	a.waitLog("the values of the enum of step changed: FIRST was 0 and is 1 now")
+	a.refusedEvent("the values of the enum of step changed: FIRST was 0 and is 1 now")
 
 	if said := a.edit("blob.txt", "one", "two"); strings.Contains(said, "✓") {
 		a.want(a.next(), "blob", "two")

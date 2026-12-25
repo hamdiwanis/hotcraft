@@ -273,7 +273,7 @@ func same(old, new string) bool {
 func Changed(old, new Types) []string {
 	var out []string
 	for n, l := range new {
-		if o, ok := old[n]; ok && !same(o, l) && !strings.HasPrefix(n, "object ") && (!strings.HasPrefix(n, "enum ") || renumbered(o, l, true)) {
+		if o, ok := old[n]; ok && !same(o, l) && !strings.HasPrefix(n, "object ") && (!strings.HasPrefix(n, "enum ") || Renumbered(o, l, true) != "") {
 			out = append(out, n)
 		}
 	}
@@ -638,7 +638,7 @@ type Type struct {
 
 // Same reports whether a value of one means the same as the other.
 func (t Type) Same(o Type) bool {
-	return t.Name == o.Name && t.Size == o.Size && slices.EqualFunc(t.enums, o.enums, func(a, b string) bool { return !renumbered(a, b, false) })
+	return t.Name == o.Name && t.Size == o.Size && slices.EqualFunc(t.enums, o.enums, func(a, b string) bool { return Renumbered(a, b, false) == "" })
 }
 
 func TypeOf(d *dwarf.Data, e *dwarf.Entry) (t Type, err error) {

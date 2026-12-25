@@ -1065,7 +1065,8 @@ where threads have them. On Linux, libstdc++ has one for `std::call_once`, which
     functions pass and destroy its objects in another way then;
   - the names of an enum get other values, and something in memory is of it.
     Values can be added at the end, also in front of a last one that counts
-    them;
+    them. hotcraft goes by its name: COUNT, MAX, LAST or NUM as a word, such as
+    `STATE_COUNT`;
   - a function that ran at startup (`constructor`), or that picks another one
     then (`ifunc`, `target_clones`), and functions that call those;
   - a function that the linker made one with others, since their code was the

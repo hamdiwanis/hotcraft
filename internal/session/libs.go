@@ -1177,9 +1177,9 @@ func changedTypes(names []string, carried map[string]bool) []string {
 		} else if v, ok := strings.CutPrefix(n, "kind of "); ok {
 			r = v + " got or lost a destructor or copy constructor, which changes how functions pass its objects"
 		} else if v, ok := strings.CutPrefix(n, "enum of "); ok {
-			r = "the values of the enum of " + v + " changed"
+			r = "the values of the enum of " + v + " changed: " + layout.Renumbered(old[n], new[n], true)
 		} else if v, ok := strings.CutPrefix(n, "enum "); ok {
-			r = "the values of enum " + v + " changed, and the program has variables of it"
+			r = "the program has variables of enum " + v + ", and its values changed: " + layout.Renumbered(old[n], new[n], true)
 		} else if v, ok := strings.CutPrefix(n, "lambda "); ok {
 			if runtime.GOOS == "darwin" && strings.HasPrefix(v, "_Z") {
 				v = "_" + v // c++filt expects the symbol, not the C++ name

@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -26,6 +27,40 @@ Plain plain; Row row; Pen pen; Mode mode; Bits bits;
 Text *text;
 int use(Plain p, Text *t, Row r, Unused u) { delete[] t; return p.x + r.n + (int)u + (int)step + (int)steps[1]; }
 `
+
+func TestRenumbered(t *testing.T) {
+	enum := func(names string) string {
+		var out []string
+		for i, n := range strings.Fields(names) {
+			out = append(out, n+"="+strconv.Itoa(i))
+		}
+		return strings.Join(out, " ")
+	}
+	for _, c := range []struct{ was, is, want string }{
+		{"IDLE BUSY", "IDLE WARM BUSY", "BUSY was 1 and is 2 now"},
+		{"IDLE BUSY", "IDLE BUSY WARM", ""},
+		{"IDLE BUSY STATE_COUNT", "IDLE BUSY WARM STATE_COUNT", ""},
+		{"IDLE BUSY STATE_COUNT", "IDLE WARM BUSY STATE_COUNT", "BUSY was 1 and is 2 now"},
+		{"IDLE BUSY STATE_COUNT", "IDLE STATE_COUNT WARM", "STATE_COUNT was 2 and is 1 now"},
+		{"A B kNumStates", "A B C kNumStates", ""},
+		{"A B NUM_STATES", "A B C NUM_STATES", ""},
+		{"A B Last", "A B C Last", ""},
+		{"A B __A_MAX", "A B C __A_MAX", ""},
+		{"FIRST SECOND LAST", "FIRST SECOND THIRD LAST", "LAST was 2 and is 3 now"},
+		{"MIN MEAN MAX", "MIN MEAN MEDIAN MAX", "MAX was 2 and is 3 now"},
+		{"SUM COUNT", "SUM MEAN COUNT", "COUNT was 1 and is 2 now"},
+		{"TOKEN_STR TOKEN_NUM", "TOKEN_STR TOKEN_ID TOKEN_NUM", "TOKEN_NUM was 1 and is 2 now"},
+		{"CAPS NUM_LOCK", "CAPS SHIFT NUM_LOCK", "NUM_LOCK was 1 and is 2 now"},
+		{"BODY END", "BODY TAIL END", "END was 1 and is 2 now"},
+		{"NAME SIZE", "NAME DATE SIZE", "SIZE was 1 and is 2 now"},
+		{"A CLIMAX", "A B CLIMAX", "CLIMAX was 1 and is 2 now"},
+		{"A Account", "A B Account", "Account was 1 and is 2 now"},
+	} {
+		if got := Renumbered(enum(c.was), enum(c.is), true); got != c.want {
+			t.Errorf("%s to %s: %q, want %q", c.was, c.is, got, c.want)
+		}
+	}
+}
 
 func TestKinds(t *testing.T) {
 	compilers := [][]string{{"c++"}, {"c++", "-gdwarf-4"}}
@@ -78,6 +113,7 @@ func TestKinds(t *testing.T) {
 				{"COLORS", "RED, BLUE, GREEN, LAST", ""},
 				{"COLORS", "RED, BLUE, LAST, GREEN", ""},
 				{"MODES", "ON, OFF", "enum Mode"},
+				{"MODES", "OFF, WARM, ON", "enum Mode"},
 				{"UNUSED", "ONE, NONE", ""},
 				{"STEPS", "SECOND, FIRST, THIRD", "enum of an array, enum of step"},
 				{"STATES", "BUSY, IDLE, GONE", "enum State"},
