@@ -150,4 +150,45 @@ func TestNestedFunction(t *testing.T) {
 		t.Errorf("not refused: %s", said)
 	}
 	a.next()
+
+	b := buildFiles(t, map[string]string{
+		"pick.c": `int run(int n) {
+	__label__ one, two;
+	void *pick(int n) { return n == 1 ? &&one : &&two; }
+	goto *pick(n);
+one:
+	return 1;
+two:
+	return 2;
+}
+int leave(int n) {
+	__label__ out;
+	int r = 1;
+	void inner(void) { if (n > 1) goto out; }
+	inner();
+	r = 3;
+out:
+	return r * 10;
+}
+`,
+		"main.cpp": `#include <cstdio>
+#include <unistd.h>
+extern "C" int run(int), leave(int);
+int main() {
+	for (int tick = 1;; tick++) {
+		printf("tick=%d run=%d leave=%d\n", tick, run(2), leave(2));
+		fflush(stdout);
+		usleep(5000);
+	}
+}
+`}, func(string) []string { return []string{"-g", "-O0"} })
+	b.start(os.Getenv("HOTCRAFT_FAST"), nil)
+	b.want(b.next(), "run", "2", "leave", "10")
+	b.refused(b.edit("pick.c", "return 2;", "return 5;"), "goes to a label of run, which is in its old code")
+	b.want(b.next(), "run", "2")
+	b.edit("pick.c", "return 5;", "return 2;")
+	b.refused(b.edit("pick.c", "r * 10", "r * 20"), "goes to a label of leave, which is in its old code")
+	b.want(b.next(), "leave", "10")
+	b.patched(b.edit("pick.c", "r * 20", "r * 10", "n == 1", "n == 2"), "pick.0")
+	b.want(b.next(), "run", "1", "leave", "10")
 }

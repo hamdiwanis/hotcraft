@@ -232,6 +232,7 @@ func (l *linker) unused(k *Known, source string, a *obj.Atom) bool {
 // replaceable reports whether a function can jump to its new version.
 func (l *linker) replaceable(source string, k *Known, f *obj.File, a *obj.Atom) bool {
 	why := l.Entry(source, k, a.Name())
+	inner := f.Enters(a)
 	switch {
 	case l.unused(k, source, a):
 		l.reason("another library or the program itself has %s too, and the loader took that one", a.Name())
@@ -243,6 +244,8 @@ func (l *linker) replaceable(source string, k *Known, f *obj.File, a *obj.Atom) 
 		l.reason("%s ran at startup (a constructor function), and changed", a.Name())
 	case a.KeepsLabels(l.JumpSize == 4):
 		l.reason("%s may keep addresses of its labels (&&label), which are in its old code", a.Name())
+	case inner != nil:
+		l.reason("%s goes to a label of %s, which is in its old code", inner.Name(), a.Name())
 	default:
 		return true
 	}

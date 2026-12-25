@@ -176,6 +176,7 @@ running program.
 | `first and second have the same code in the program, and only one of them changed` | The compiler or linker made one of the two | Link the debug build without `--icf` |
 | `the program has no copy of size() that can be replaced` | The compiler or the linker left nothing that could lead to the new one | Build with `-O0` |
 | `run may keep addresses of its labels (&&label), which are in its old code` | A jump to one of them would mix old and new code | |
+| `pick goes to a label of run, which is in its old code` | `pick` is a nested function (gcc) that uses a label of the function around it, and that one changed | Use a normal function |
 | `the address of a nested function is used, and the program can't run code on its stack` | gcc makes code on the stack for this | Use a normal function |
 | `the section commands has several functions, and one of them changed`<br>`the section commands has several variables, and they changed` | You placed them there by name, and the program may go through them one by one | |
 | `copy.S is assembly, which hotcraft can't patch` | It only knows C and C++. The same goes for Objective-C and others | |

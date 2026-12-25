@@ -1343,6 +1343,7 @@ reports have no names. `-v` says why.
     one function;
   - a function that puts addresses of its labels (`&&label`) into memory
     itself. A static table of them is fine;
+  - a function in which a nested one (gcc) returns or goes to a label of it;
   - an inline function or a method that two files have under the same name, as
     with two classes `Timer`, each in its own `.cpp`. The program has one of the
     two, for both files. hotcraft doesn't see it for the constructors and

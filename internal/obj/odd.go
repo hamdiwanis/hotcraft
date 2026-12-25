@@ -76,6 +76,23 @@ func (a *Atom) KeepsLabels(arm bool) bool {
 	return a.Kind == Text && jumps && takes
 }
 
+// Enters returns a function that has the address of a place inside another one:
+// gcc's nested functions can return a label of the one around them, or go to it.
+func (f *File) Enters(fn *Atom) *Atom {
+	for _, a := range f.Atoms {
+		if a.Kind == Text && a != fn && a.Name() != "" && !IsPart(a.Name()) && slices.ContainsFunc(a.Relocs, func(r Reloc) bool {
+			if r.Sym == nil || r.Sym.Atom != fn {
+				return false
+			}
+			at := r.At(r.Sym)
+			return at > 0 && at < int64(fn.Size) && !slices.ContainsFunc(f.Parts(fn), func(s *Sym) bool { return int64(s.Off) == at })
+		}) {
+			return a
+		}
+	}
+	return nil
+}
+
 var nested = regexp.MustCompile(`E\d`)
 
 // Static returns the name that a function's static variable shares with others
