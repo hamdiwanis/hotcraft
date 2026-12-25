@@ -178,7 +178,7 @@ func TestDeoptimizeNewGlobals(t *testing.T) {
 		a.edit("work.cpp", "static thread_local int each = 4;\nNOINLINE static int range(int x) { return x * each++; }", before)
 	}
 	a.switched("deoptimize", "work.cpp")
-	a.patched(a.edit("work.cpp", added("static std::string fresh = std::to_string(getpid() * 0 + 1234567);\nstatic thread_local int each = 4;", "(int)fresh.size() + each * 0")...), "range(int)", "*")
+	a.patched(a.edit("work.cpp", added("static std::string fresh(getpid() * 0 + 7, 'x');\nstatic thread_local int each = 4;", "(int)fresh.size() + each * 0")...), "range(int)", "*")
 	a.want(a.next(), "range", "1000", "how", "plain/plain")
 	a.notSwitched("optimize", "work.cpp", "runs at startup changed")
 	a.patched(a.edit("work.cpp", "(int)fresh.size() + each * 0", "(int)fresh.size() - 7 + each * 0"), "range(int)", "*")
