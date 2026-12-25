@@ -1,0 +1,76 @@
+# lldb runs this in a program that it has just attached to: it loads hotcraft's
+# agent there, on a thread that can do it safely.
+import os
+import time
+
+import lldb
+
+# Code that takes the locks that loading a library needs too.
+LOCKS = ("libsystem_malloc.dylib", "dyld", "libdyld.dylib")
+
+
+def module(frame):
+    return frame.GetModule().GetFileSpec().GetFilename()
+
+
+def ready(thread, program):
+    """Whether a thread waits for the system or runs the program's own code,
+    and nothing on its stack was interrupted while it held a lock."""
+    frames = [f for f in thread.frames if not f.IsInlined()]
+    if not frames or module(frames[0]) not in (program, "libsystem_kernel.dylib"):
+        return False
+    if module(frames[-1]) == "dyld":
+        frames.pop()  # it called main
+    return not any(module(f) in LOCKS or f.GetFunctionName() == "_sigtramp" or not f.IsValid() for f in frames)
+
+
+def call(frame, expression):
+    options = lldb.SBExpressionOptions()
+    options.SetLanguage(lldb.eLanguageTypeC)
+    options.SetIgnoreBreakpoints(True)
+    options.SetUnwindOnError(True)
+    options.SetStopOthers(False)
+    options.SetTryAllThreads(True)
+    options.SetTimeoutInMicroSeconds(20000000)
+    return frame.EvaluateExpression(expression, options)
+
+
+def load(debugger):
+    target = debugger.GetSelectedTarget()
+    process = target.GetProcess()
+    program = target.GetExecutable().GetFilename()
+    if not process.IsValid() or process.GetState() != lldb.eStateStopped:
+        return None
+    end = time.time() + 10
+    while True:
+        if any(t.GetName() == "hotcraft" for t in process.threads):
+            return "edited"
+        thread = next((t for t in process.threads if ready(t, program)), None)
+        if thread:
+            break
+        if time.time() > end:
+            return "found no moment when the program could safely load the agent"
+        debugger.SetAsync(True)
+        process.Continue()
+        time.sleep(0.005)
+        process.Stop()
+        debugger.SetAsync(False)
+    frame = thread.GetFrameAtIndex(0)
+    lib = os.environ["HOTCRAFT_ATTACH_LIB"]
+    handle = call(frame, '((void *(*)(const char *, int))dlopen)("%s", 2)' % lib)
+    if not handle.GetValueAsUnsigned():
+        why = call(frame, "((const char *(*)(void))dlerror)()")
+        return "the program can't load the agent: %s" % (why.GetSummary() or handle.GetError())
+    connect = call(frame, '((void *(*)(void *, const char *))dlsym)((void *)%d, "hotcraft_connect")' % handle.GetValueAsUnsigned())
+    sock = os.environ["HOTCRAFT_ATTACH_SOCKET"]
+    result = call(frame, '((int (*)(const char *))%d)("%s")' % (connect.GetValueAsUnsigned(), sock))
+    if result.GetError().Fail() or result.GetValueAsSigned():
+        return "the agent can't reach hcc: %s" % (result.GetError() if result.GetError().Fail() else "it doesn't connect")
+    return "loaded"
+
+
+def __lldb_init_module(debugger, _):
+    said = load(debugger)
+    debugger.GetSelectedTarget().GetProcess().Detach()
+    if said:
+        print("\nhotcraft: " + " ".join(said.split()), flush=True)

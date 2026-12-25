@@ -80,6 +80,11 @@ func Accept(l net.Listener) (*Conn, error) {
 	if err != nil {
 		return nil, err
 	}
+	return Greet(c)
+}
+
+// Greet waits for the first message of an agent.
+func Greet(c net.Conn) (*Conn, error) {
 	a := &Conn{c: c}
 	b, err := a.reply()
 	if err != nil {
@@ -100,6 +105,10 @@ func (a *Conn) reply() ([]byte, error) {
 	var head [8]byte
 	if _, err := io.ReadFull(a.c, head[:]); err != nil {
 		return nil, err
+	}
+	if le.Uint32(head[:]) > 1 { // instead of the agent, the reason why it couldn't be loaded
+		text, _ := io.ReadAll(a.c)
+		return nil, fmt.Errorf("the program can't load the agent: %s%s", head, text)
 	}
 	b := make([]byte, le.Uint32(head[4:]))
 	if _, err := io.ReadFull(a.c, b); err != nil {

@@ -136,6 +136,11 @@ func mistakes(err error) []*session.CompileError {
 // restart starts the program again because the user asked for it: a new build
 // of it with -build, and the same one without.
 func (r *runner) restart() error {
+	if r.pid != 0 {
+		why := "hcc didn't start this program, so it can't restart it"
+		r.tell(control.Event{Event: "refused", Reasons: []string{why}}, "✗", "%s", why)
+		return nil
+	}
 	if r.command != "" {
 		now := stamps(r.s.Files())
 		r.seen, _ = r.settle(now, diff(r.seen, now))

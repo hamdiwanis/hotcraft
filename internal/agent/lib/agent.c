@@ -450,6 +450,7 @@ static int stop_threads(const struct redirect *r, size_t n) {
 	pid_t pid = getpid(), me = (pid_t)syscall(SYS_gettid);
 	__atomic_store_n(&parked, 0, __ATOMIC_SEQ_CST);
 	int found, bad = 0;
+	if (!stop_sig) return DEAF;
 	do {
 		found = 0;
 		int fd = open_tasks();
@@ -511,8 +512,13 @@ static void agent_init(void) {
 #ifdef MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED_SYNC_CORE
 	syscall(SYS_membarrier, MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED_SYNC_CORE, 0, 0);
 #endif
-	stop_sig = SIGRTMAX - 3;
 	struct sigaction sa;
+	// A program that runs already may use some of them.
+	for (stop_sig = SIGRTMAX - 3; sigaction(stop_sig, 0, &sa) || sa.sa_handler != SIG_DFL; stop_sig--)
+		if (stop_sig == SIGRTMIN) {
+			stop_sig = 0;
+			return;
+		}
 	memset(&sa, 0, sizeof sa);
 	sa.sa_sigaction = on_stop;
 	sa.sa_flags = SA_SIGINFO | SA_RESTART;
@@ -634,8 +640,17 @@ static void at_frame(void) {
 	errno = saved;
 }
 
+static void name_thread(const char *name) {
+#ifdef __APPLE__
+	pthread_setname_np(name);
+#else
+	pthread_setname_np(pthread_self(), name);
+#endif
+}
+
 static void *own_thread(void *arg) {
 	(void)arg;
+	name_thread("hotcraft-hooks"); // "hotcraft" means that hcc is there
 	// Like the agent's other thread, but it can be stopped, and a crash in a
 	// hook looks like any other.
 	sigset_t some;
@@ -796,6 +811,7 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 static void *serve(void *arg) {
 	int fd = (int)(intptr_t)arg;
 	uint32_t head[2];
+	name_thread("hotcraft");
 	while (!read_full(fd, head, sizeof head)) {
 		// OP_APPLY comes while the other threads are stopped. One of them may
 		// hold malloc's lock.
@@ -812,9 +828,7 @@ static void *serve(void *arg) {
 	return 0;
 }
 
-// hotcraft_connect is also what a debugger calls after loading the agent
-// into a program that is already running.
-__attribute__((visibility("default"))) int hotcraft_connect(const char *path) {
+static int greet(int fd) {
 	struct hello h = {0};
 	page_size = h.page = (uint64_t)sysconf(_SC_PAGESIZE);
 	h.pid = (uint64_t)getpid();
@@ -823,7 +837,14 @@ __attribute__((visibility("default"))) int hotcraft_connect(const char *path) {
 	safe.pid = getpid();
 	agent_init();
 	int failed = find_program(&h) || make_pool(&h);
+	if (!reply(fd, failed, &h, sizeof h) && !failed) return 0;
+	close(fd);
+	return -1;
+}
 
+// hotcraft_connect is also what a debugger calls after loading the agent
+// into a program that is already running.
+__attribute__((visibility("default"))) int hotcraft_connect(const char *path) {
 	struct sockaddr_un sa = {.sun_family = AF_UNIX};
 	snprintf(sa.sun_path, sizeof sa.sun_path, "%s", path);
 	int fd = socket(AF_UNIX, SOCK_STREAM, 0);
@@ -831,10 +852,7 @@ __attribute__((visibility("default"))) int hotcraft_connect(const char *path) {
 		if (fd >= 0) close(fd);
 		return -1;
 	}
-	if (reply(fd, failed, &h, sizeof h) || failed) {
-		close(fd);
-		return -1;
-	}
+	if (greet(fd)) return -1;
 	// The agent's thread takes no signals, so the program's handlers run
 	// where they always did.
 	sigset_t all, old;
@@ -847,6 +865,25 @@ __attribute__((visibility("default"))) int hotcraft_connect(const char *path) {
 	else pthread_detach(t);
 	return rc;
 }
+
+#ifdef __linux__
+struct attached {
+	int fd, file; // file is this library
+	void *mem;
+	size_t size;
+};
+
+// hotcraft_attach is the rest of a thread that hotcraft started in a program
+// that is already running.
+__attribute__((visibility("default"))) void *hotcraft_attach(const struct attached *p) {
+	struct attached a = *p;
+	char c;
+	if (greet(a.fd)) return 0;
+	// The first request comes when hotcraft is done with the memory it used.
+	if (recv(a.fd, &c, 1, MSG_PEEK) == 1) munmap(a.mem, a.size);
+	return serve((void *)(intptr_t)a.fd);
+}
+#endif
 
 __attribute__((constructor)) static void start(void) {
 	const char *p = getenv("HOTCRAFT_SOCKET");

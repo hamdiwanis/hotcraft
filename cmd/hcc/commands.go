@@ -48,7 +48,11 @@ func (r *runner) advise(err error) error {
 	case errors.Is(err, session.ErrUnknown):
 		return fmt.Errorf("hcc doesn't know how %s is compiled, because the build had no reason to do it now.\nTo show it once, %s", filepath.Base(r.args[0]), r.howToRecord())
 	case errors.Is(err, fs.ErrNotExist) && r.command == "" && !r.hasDatabase():
-		return fmt.Errorf("%w\nhcc needs to know how the program is compiled. Give it the folder with compile_commands.json with -p, or the command that builds the program with -build", err)
+		or := ", or the command that builds the program with -build"
+		if r.pid != 0 {
+			or = ""
+		}
+		return fmt.Errorf("%w\nhcc needs to know how the program is compiled. Give it the folder with compile_commands.json with -p%s", err, or)
 	}
 	return err
 }

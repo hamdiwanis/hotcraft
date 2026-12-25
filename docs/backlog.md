@@ -72,7 +72,11 @@ After this, hotcraft is an honest alternative for debug builds.
 
 - *To do.* **Change a loop while it runs,** without a restart. Live++ says its way of
   patching can't do this.
-- *To do.* **`hcc attach PID`** for programs that are already running. Live++ needs its
+- *Partly done: works on Linux x86-64. Missing: a first run on macOS, and Linux arm64,
+  where hcc refuses. That needs more than another stub: the kernel decides earlier how an
+  interrupted call goes on, a thread can only restore itself through a signal frame, and
+  return addresses may be signed.*
+  **`hcc attach PID`** for programs that are already running. Live++ needs its
   agent in the program, so this isn't needed to match it.
 - *To do.* **"What ran?"** Press a button in your program, see which of your functions
   ran, and edit one.

@@ -1,0 +1,258 @@
+package attach
+
+import (
+	"bufio"
+	"bytes"
+	"debug/elf"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/hamdiwanis/hotcraft/internal/pause"
+)
+
+// process is what can be seen of a program from outside.
+type process struct {
+	pid    int
+	mem    *os.File
+	entry  uint64    // where the program begins
+	known  []*module // all that were ever seen, to read their files only once
+	mods   []*module // that are loaded now
+	exe    *module
+	libc   *module
+	agents int // how often hotcraft's agent was loaded before
+}
+
+// module is the program or one of its libraries.
+type module struct {
+	path     string
+	from, to uint64
+	base     uint64 // what to add to the addresses in the file
+	unwind   table
+	tail     uint64     // the end of its code, if some of the last page is left
+	funcs    []function // that it exports
+	// A thread inside it may hold a lock that loading the agent needs: it has
+	// malloc, starts threads or loads libraries, or nothing is known about it.
+	core bool
+}
+
+type function struct {
+	from, to uint64
+	name     string
+	old      bool // kept for programs that were built long ago
+}
+
+var errNoLibrary = errors.New("the program's C library isn't known, or its file was replaced since the program started. Start the program again")
+
+func openProcess(pid int) (*process, error) {
+	p := &process{pid: pid}
+	for end := time.Now().Add(time.Second); p.entry == 0; time.Sleep(time.Millisecond) {
+		aux, err := os.ReadFile(p.proc("auxv"))
+		if err != nil {
+			return nil, err
+		}
+		for ; len(aux) >= 16; aux = aux[16:] {
+			if le.Uint64(aux) == 9 { // AT_ENTRY
+				p.entry = le.Uint64(aux[8:])
+			}
+		}
+		if time.Now().After(end) {
+			return nil, errors.New("it isn't a 64-bit program, or it hasn't begun yet")
+		}
+	}
+	var err error
+	p.mem, err = os.Open(p.proc("mem"))
+	return p, err
+}
+
+func (p *process) proc(name string) string { return fmt.Sprintf("/proc/%d/%s", p.pid, name) }
+
+// look finds out what is loaded.
+func (p *process) look() error {
+	b, err := os.ReadFile(p.proc("maps"))
+	if err != nil {
+		return err
+	}
+	p.mods, p.agents, p.exe, p.libc = nil, 0, nil, nil
+	for l := range strings.Lines(string(b)) {
+		f := strings.SplitN(l, " ", 6) // range, permissions, offset, device, file number, path
+		if len(f) < 6 || strings.Trim(f[2], "0") != "" || f[1][0] != 'r' {
+			continue
+		}
+		var from uint64
+		fmt.Sscanf(f[0], "%x-", &from)
+		path := strings.TrimSpace(f[5])
+		if path == "" || path[0] == '[' && path != "[vdso]" || len(p.mods) > 0 && from < p.mods[len(p.mods)-1].to {
+			continue
+		}
+		i := slices.IndexFunc(p.known, func(m *module) bool { return m.from == from && m.path == path })
+		if i < 0 {
+			m := p.read(from, path)
+			if m == nil {
+				continue
+			}
+			i, p.known = len(p.known), append(p.known, m)
+		}
+		m := p.known[i]
+		p.mods = append(p.mods, m)
+		if strings.HasPrefix(path, "/memfd:"+agentName) {
+			p.agents++
+		}
+		if p.entry >= m.from && p.entry < m.to {
+			p.exe = m
+		}
+		if m.find("__libc_start_main") != 0 {
+			p.libc = m
+		}
+	}
+	if p.exe == nil {
+		return errors.New("the program can't be found in its own memory")
+	}
+	if p.libc == nil {
+		return errNoLibrary
+	}
+	return nil
+}
+
+// read reads a module's tables, or returns nil if there is none at an address.
+func (p *process) read(from uint64, path string) *module {
+	page := make([]byte, 4096)
+	var h elf.Header64
+	if _, err := p.mem.ReadAt(page, int64(from)); err != nil || string(page[:4]) != elf.ELFMAG {
+		return nil
+	}
+	if _, err := binary.Decode(page, le, &h); err != nil || h.Ident[elf.EI_CLASS] != byte(elf.ELFCLASS64) {
+		return nil
+	}
+	progs := make([]elf.Prog64, h.Phnum)
+	if binary.Read(io.NewSectionReader(p.mem, int64(from+h.Phoff), 1<<16), le, progs) != nil {
+		return nil
+	}
+	m := &module{path: path, from: from, base: from}
+	first := true
+	for _, s := range progs {
+		if elf.ProgType(s.Type) == elf.PT_LOAD {
+			if first {
+				m.base, first = from-s.Vaddr&^4095, false
+			}
+			end := m.base + s.Vaddr + s.Memsz
+			m.to = max(m.to, end)
+			if s.Flags&uint32(elf.PF_X|elf.PF_W) == uint32(elf.PF_X) && -end&4095 >= pause.StubRoom {
+				m.tail = end
+			}
+		}
+	}
+	for _, s := range progs {
+		if elf.ProgType(s.Type) == elf.PT_GNU_EH_FRAME {
+			m.unwind = readTable(p.mem, m.base+s.Vaddr)
+		}
+	}
+	m.core = !p.exports(m, page) && path != "[vdso]"
+	for _, n := range []string{"malloc", "pthread_create", "dlopen", "__tls_get_addr", "__libc_start_main"} {
+		m.core = m.core || m.find(n) != 0
+	}
+	return m
+}
+
+// exports reads the names of a module's functions, if its file is still the one
+// that was loaded.
+func (p *process) exports(m *module, page []byte) bool {
+	f, err := os.Open(p.proc("root") + m.path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	b := make([]byte, len(page))
+	if n, _ := io.ReadFull(f, b); !bytes.Equal(b[:n], page[:n]) {
+		return false
+	}
+	e, err := elf.NewFile(f)
+	if err != nil {
+		return false
+	}
+	syms, _ := e.DynamicSymbols()
+	for _, s := range syms {
+		if elf.ST_TYPE(s.Info) == elf.STT_FUNC && s.Section != elf.SHN_UNDEF {
+			at := m.base + s.Value
+			m.funcs = append(m.funcs, function{at, at + max(s.Size, 1), s.Name, s.VersionIndex.IsHidden()})
+		}
+	}
+	sort.Slice(m.funcs, func(i, j int) bool { return m.funcs[i].from < m.funcs[j].from })
+	return true
+}
+
+// find returns the address of a function, or 0.
+func (m *module) find(name string) uint64 {
+	for _, f := range m.funcs {
+		if f.name == name && !f.old {
+			return f.from
+		}
+	}
+	return 0
+}
+
+// names returns what the function at an address is called.
+func (m *module) names(pc uint64) (out []string) {
+	i := sort.Search(len(m.funcs), func(i int) bool { return m.funcs[i].from > pc })
+	for i--; i >= 0 && m.funcs[i].to > pc; i-- {
+		out = append(out, m.funcs[i].name)
+	}
+	return out
+}
+
+// find returns the address of a function as a call from the program would find
+// it: another library may stand in for the C library's.
+func (p *process) find(names ...string) uint64 {
+	for _, n := range names {
+		order := append([]*module{p.exe}, p.mods...)
+		for _, m := range append(slices.DeleteFunc(order, func(m *module) bool { return m == p.libc }), p.libc) {
+			if m != nil {
+				if at := m.find(n); at != 0 {
+					return at
+				}
+			}
+		}
+	}
+	return 0
+}
+
+func (p *process) module(pc uint64) *module {
+	for _, m := range p.mods {
+		if pc >= m.from && pc < m.to {
+			return m
+		}
+	}
+	return nil
+}
+
+// unused returns the address of some code that belongs to no function: what is
+// left of the last page of a module's code.
+func (p *process) unused() uint64 {
+	for _, m := range p.mods {
+		if m.tail != 0 && m.path != "[vdso]" {
+			return -(-m.tail &^ 4095) - pause.StubRoom
+		}
+	}
+	return 0
+}
+
+// status returns a line of a process's or thread's status, or "".
+func status(path, name string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	for sc := bufio.NewScanner(f); sc.Scan(); {
+		if v, ok := strings.CutPrefix(sc.Text(), name+":"); ok {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}

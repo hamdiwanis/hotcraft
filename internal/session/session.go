@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/agent"
+	"github.com/hamdiwanis/hotcraft/internal/attach"
 	"github.com/hamdiwanis/hotcraft/internal/compdb"
 	"github.com/hamdiwanis/hotcraft/internal/image"
 	"github.com/hamdiwanis/hotcraft/internal/layout"
@@ -44,7 +45,7 @@ type unit struct {
 }
 
 type Session struct {
-	Cmd  *exec.Cmd
+	Cmd  *exec.Cmd // nil if the program ran before
 	Conn *agent.Conn
 	Done chan error // gets what waiting for the program returned
 
@@ -483,10 +484,37 @@ func (s *Session) Start(args []string) error {
 		<-ended
 		return err
 	}
+	s.speedUpAll()
+	return nil
+}
+
+func (s *Session) speedUpAll() {
 	if mode := os.Getenv("HOTCRAFT_FAST"); mode != "off" && s.faster.next == nil { // both are for tests
 		s.startFaster()
 		s.speedUpFirst(mode == "all")
 	}
+}
+
+// Attach takes over the program that was read, which is running already. When
+// the session is closed, it goes on with the code it has then.
+func (s *Session) Attach(t *attach.Target) error {
+	lib, err := agent.Library()
+	if err != nil {
+		return err
+	}
+	s.Done = make(chan error, 1)
+	go func() {
+		t.Wait()
+		s.Done <- nil
+	}()
+	c, err := t.Load(lib)
+	if err != nil {
+		return err
+	}
+	if err := s.connected(c); err != nil {
+		return err
+	}
+	s.speedUpAll()
 	return nil
 }
 
@@ -500,6 +528,10 @@ func (s *Session) connect(wait time.Duration) error {
 		}
 		return err
 	}
+	return s.connected(c)
+}
+
+func (s *Session) connected(c *agent.Conn) error {
 	s.Conn = c
 	if runtime.GOOS == "linux" {
 		tid, err := c.Thread()

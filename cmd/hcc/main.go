@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 const usage = `hcc runs a C or C++ program and patches it on every save.
 
   hcc run [-p DIR] [-build CMD] [-log FILE] [-v] -- PROGRAM [ARGS...]
+  hcc attach [-p DIR] [-log FILE] [-v] PID
   hcc status [-pid N]
   hcc restart [-pid N]
   hcc try [NAME] [-dir DIR] [-log FILE] [-v]
@@ -33,9 +35,13 @@ const usage = `hcc runs a C or C++ program and patches it on every save.
              whole terminal; read them in another one with tail -f FILE
   -v         print timings
 
+hcc attach does the same for a program that is already running, without a
+restart. When hcc ends, the program goes on with the code it has.
+
 From another terminal, status shows what runs and what is patched, and restart
 starts the program again: a new build of it if hcc has -build, otherwise the one
 from before, without the patches. Ctrl-\ in hcc's own terminal does that too.
+A program that hcc has attached to isn't restarted.
 
   -pid N     the program to use, if several run under hcc
 
@@ -63,7 +69,7 @@ func main() {
 		command = os.Args[1]
 	}
 	switch command {
-	case "run":
+	case "run", "attach":
 	case "try":
 		r, err := prepareTry(os.Args[2:])
 		finish(r, err)
@@ -74,19 +80,28 @@ func main() {
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
 	}
-	fs := flag.NewFlagSet("run", flag.ExitOnError)
+	attaching := command == "attach"
+	fs := flag.NewFlagSet(command, flag.ExitOnError)
 	fs.Usage = func() { fmt.Fprint(os.Stderr, usage) }
 	db := fs.String("p", "", "")
 	verbose := fs.Bool("v", false, "")
 	log := fs.String("log", "", "")
-	build := fs.String("build", "", "")
+	build := new(string)
+	if !attaching {
+		build = fs.String("build", "", "")
+	}
 	fs.Parse(os.Args[2:])
-	if fs.NArg() == 0 {
+	pid, err := strconv.Atoi(fs.Arg(0))
+	if fs.NArg() == 0 || attaching && (fs.NArg() > 1 || err != nil || pid <= 0) {
 		fs.Usage()
 		os.Exit(2)
 	}
 	logTo(*log)
-	finish(&runner{db: *db, command: *build, verbose: *verbose, args: fs.Args()}, nil)
+	r := &runner{db: *db, command: *build, verbose: *verbose, args: fs.Args()}
+	if attaching {
+		r.pid = pid
+	}
+	finish(r, nil)
 }
 
 func logTo(path string) {

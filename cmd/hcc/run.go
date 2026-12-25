@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/hamdiwanis/hotcraft/internal/attach"
 	"github.com/hamdiwanis/hotcraft/internal/control"
 	"github.com/hamdiwanis/hotcraft/internal/link"
 	"github.com/hamdiwanis/hotcraft/internal/record"
@@ -31,6 +32,8 @@ type runner struct {
 	args    []string         // the program and its arguments
 	ready   func()           // called once the program runs; may be nil
 	rec     *record.Recorder // of the build, if there is no compile_commands.json
+	pid     int              // of a program that ran before, or 0
+	target  *attach.Target
 
 	s     *session.Session
 	alive bool                 // the program is running
@@ -74,6 +77,9 @@ func (r *runner) run() (int, error) {
 	if r.s != nil {
 		r.s.Close()
 	}
+	if r.target != nil {
+		r.target.Close()
+	}
 	if errors.As(err, &e) {
 		return e.code, nil
 	}
@@ -88,7 +94,15 @@ func (r *runner) watch() error {
 	signal.Notify(r.term, syscall.SIGTERM, syscall.SIGHUP)
 	r.quit = make(chan os.Signal, 1)
 	signal.Notify(r.quit, syscall.SIGQUIT)
-	r.tty = openTerminal()
+	if r.pid != 0 {
+		var err error
+		if r.target, err = attach.Open(r.pid); err != nil {
+			return err
+		}
+		r.args, r.advised = []string{r.target.Exe}, true
+	} else {
+		r.tty = openTerminal()
+	}
 
 	if r.command != "" {
 		if err := r.record(); err != nil {
@@ -108,6 +122,10 @@ func (r *runner) watch() error {
 	r.args[0] = exe
 	r.findCommands()
 	if r.s, err = session.Prepare(r.db, exe); err != nil {
+		var old *session.Outdated
+		if r.pid != 0 && errors.As(err, &old) {
+			return fmt.Errorf("%s is newer than the running program. Build it, start it again, and attach to that", old.Files[0])
+		}
 		return r.advise(err)
 	}
 	r.s.Rebuilds = r.command != ""
@@ -139,11 +157,17 @@ func (r *runner) watch() error {
 				return err
 			}
 		case sig := <-r.term:
+			if r.pid != 0 {
+				return r.leave()
+			}
 			if !r.alive {
 				return ended{128 + int(sig.(syscall.Signal))}
 			}
 			r.s.Cmd.Process.Signal(sig)
 		case <-r.intr:
+			if r.pid != 0 {
+				return r.leave()
+			}
 			if !r.alive {
 				return ended{128 + int(syscall.SIGINT)}
 			}
@@ -162,6 +186,12 @@ func (r *runner) watch() error {
 			}
 		}
 	}
+}
+
+// leave ends the run without the program, which hotcraft didn't start.
+func (r *runner) leave() error {
+	say("·", "pid %d goes on with the code it has now", r.pid)
+	return ended{0}
 }
 
 // warn says so if the program isn't a debug build. Otherwise nothing shows it:
@@ -243,6 +273,13 @@ func (r *runner) done() chan error {
 // start starts the program. If it ends at once, that isn't an error, unless
 // the run is over.
 func (r *runner) start() error {
+	if r.pid != 0 {
+		err := r.s.Attach(r.target)
+		if r.alive = err == nil; r.alive && r.verbose {
+			say("·", "the program stood still for %v while a thread started for the agent", r.target.Stopped.Round(time.Microsecond))
+		}
+		return err
+	}
 	r.tty.restore()
 	r.patched, r.quitAt, r.waiting = nil, time.Time{}, false
 	err := r.s.Start(r.args)
@@ -257,6 +294,9 @@ func (r *runner) start() error {
 // and hotcraft can build it again.
 func (r *runner) over(err error) error {
 	r.alive, r.last = false, nil
+	if r.pid != 0 {
+		say("·", "the program ended")
+	}
 	var ee *exec.ExitError
 	if !errors.As(err, &ee) {
 		if err != nil {

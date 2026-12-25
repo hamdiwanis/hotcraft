@@ -4,7 +4,8 @@
 
 **Verdict: go for `hcc run`.** An unmodified C or C++ debug build can be
 patched while it runs, on macOS arm64 and Linux x86-64, with its state kept.
-One criterion is still open: attaching to a program that is already running.
+Attaching to a program that is already running works on Linux x86-64. On macOS
+it is written but has never run.
 
 | # | Criterion | macOS arm64 (clang) | Linux x86-64 (gcc 12 and 15, clang 21) |
 |---|---|---|---|
@@ -16,7 +17,7 @@ One criterion is still open: attaching to a program that is already running.
 | 6 | 64 functions swapped at once under 8 threads | ✅ 5,000 swaps | ✅ about 2,500 swaps per run, 9 runs per compiler |
 | 7 | Save to live under 1 s | ✅ | ✅ mostly; 18 of 850 C++ saves took 1.0–1.7 s |
 | 8 | Same on Linux x86-64 | – | ✅ real Intel and AMD hardware |
-| 9 | Attach to a running program | ⏳ not tried | ⏳ not tried |
+| 9 | Attach to a running program | ⏳ written, not tried | ✅ on one machine, with gcc 13 and clang 18 |
 
 Where the time goes: linking takes about 1 ms and the program stands still
 for 50–100 µs (about 0.7 ms for 64 functions). The rest is the compiler: about
@@ -44,6 +45,27 @@ clang.
 
 `TestWaiting` and `TestWaitingFlips` check this with threads waiting in ten
 kinds of system calls, and that no signal gets lost.
+
+**Attaching on Linux.** `hcc attach` stops the program with `ptrace` and borrows
+one of its threads for a moment. That thread starts a new one, which loads the
+agent. Loading a library takes locks, so the borrowed thread never does it
+itself.
+
+- hotcraft only borrows a thread that it can place exactly: in the program's own
+  code, or waiting in a system call. A thread inside `malloc`, the loader or a
+  signal handler may have left data half changed. If there is no safe thread for
+  10 s, hotcraft gives up and changes nothing.
+- The thread gets its registers, signal mask and system call back. Signals that
+  came meanwhile are sent again.
+- The agent comes as an open file, not as a path, and talks over a socket that
+  only hotcraft has. So `sudo hcc attach` works for another user's program.
+- If hotcraft is killed halfway, the borrowed thread finds its own way back.
+
+Each of these has a test: 50 attachments to a thread that checks its registers,
+50 programs that allocate, load libraries and start threads all the time, each
+thread of a program that waits in all kinds of system calls, and hotcraft killed
+at 30 random moments. On a very busy machine, the worst of those 50 programs
+stood still for 0.3 s.
 
 ## What we learned
 
@@ -367,6 +389,16 @@ real machine, and so do pages of 16 and 64 KiB.
   forbids `ptrace`, hotcraft pauses threads with a signal and says so. Waiting
   calls then return early, a thread that blocks all signals makes the patch
   fail, and changed structs need a restart in spite of [hooks](hooks.md).
+- **`hcc attach` refuses** programs that are statically linked, stopped or held by
+  a debugger, that restrict their own system calls (seccomp), that use musl or
+  ThreadSanitizer, that were patched before, or whose file was built again since
+  they started. It needs Linux 5.6 and glibc 2.34. With an older glibc, a program
+  linked with `-pthread -ldl` should do too, but that hasn't been tried. Linux
+  arm64 is refused.
+- **Attaching leaves a little behind:** one open file and one copy of the agent
+  stay in the program each time.
+- **If hotcraft is killed while it attaches,** calls such as `epoll_wait` in other
+  threads can return early.
 - **Adding a lambda to a function that has one is refused**, even when it
   would be safe. With clang, so are edits that renumber lambdas elsewhere in
   the file. hotgraft's matching by content is the model for improving this.
@@ -385,13 +417,14 @@ real machine, and so do pages of 16 and 64 KiB.
 - Patched memory is never freed (16 MiB for code).
 - Intel Macs aren't supported yet. Linux arm64 has only run in emulation.
 - **Linux arm64:** a call such as `epoll_wait` may rarely return `EINTR` after
-  a patch, probably if it had only just begun. The compiler must know
+  a patch, probably if it had only just begun. In theory it could also be
+  repeated with the first argument of an earlier call. The compiler must know
   `-mno-outline-atomics`. With 64 KiB pages there is room for 256 patches, as
   each takes a page.
 
 ## Next
 
-1. `hcc attach PID`, through lldb on macOS and `ptrace` on Linux.
+1. Run `hcc attach PID` on a Mac.
 2. The game on Linux: no program with a window has run there yet.
 
 ## Running the tests

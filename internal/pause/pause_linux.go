@@ -38,8 +38,9 @@ type tracer struct {
 	calls       chan func()
 	// late are threads that didn't stop in time, or ended while stopped.
 	// They still have to be let go, or collected.
-	late []*thread
-	now  []*thread // stopped at the moment
+	late  []*thread
+	now   []*thread // stopped at the moment
+	child bool
 }
 
 type thread struct {
@@ -54,15 +55,19 @@ type thread struct {
 // make a system call.
 const atCall = int(syscall.SIGTRAP) | 0x80
 
-// New returns a Pauser for a child process. It leaves the thread except
-// alone. The process must be waited for with Wait.
+// New returns a Pauser for a process. It leaves the thread except alone. If the
+// process is a child, it must be waited for with Wait.
 func New(pid, except int) Pauser {
-	if fd, err := pidfd(pid); err != nil {
+	if fd, err := PIDFD(pid); err != nil {
 		return nil // Wait couldn't keep its hands off the threads' stops
 	} else {
 		syscall.Close(fd)
 	}
-	t := &tracer{pid: pid, except: except, main: os.Getpid(), calls: make(chan func())}
+	return newTracer(pid, except)
+}
+
+func newTracer(pid, except int) *tracer {
+	t := &tracer{pid: pid, except: except, main: os.Getpid(), calls: make(chan func()), child: parent(pid) == os.Getpid()}
 	go t.run(0)
 	return t
 }
@@ -202,41 +207,51 @@ var errEnded = errors.New("the program ended")
 
 // poll looks whether a thread has stopped or ended.
 func (t *tracer) poll(th *thread) error {
+	ws, err := t.report(th)
+	if err != nil || !ws.Stopped() {
+		return err
+	}
+	th.stopped = true
+	if uint32(ws)>>16 != eventStop {
+		// It stopped because a signal arrived first. That one is handed
+		// on when the thread is let go.
+		th.signal = int(ws.StopSignal())
+	}
+	return nil
+}
+
+const nothing = syscall.WaitStatus(0xffff) // neither stopped nor ended
+
+// report takes what the kernel has to say about a thread.
+func (t *tracer) report(th *thread) (syscall.WaitStatus, error) {
 	// Look before taking: if this is the whole program ending, its exit
 	// status is for Wait.
 	var info [128]byte
 	_, _, e := syscall.RawSyscall6(syscall.SYS_WAITID, pPID, uintptr(th.tid), uintptr(unsafe.Pointer(&info)),
 		wExited|wStopped|wNoWait|wAll|syscall.WNOHANG, 0, 0)
 	if e == syscall.EINTR {
-		return nil
+		return nothing, nil
 	}
 	if e != 0 {
 		th.gone = true
-		return nil
+		return nothing, nil
 	}
 	if *(*int32)(unsafe.Pointer(&info[0])) == 0 {
-		return nil // nothing yet
-	}
-	if code := *(*int32)(unsafe.Pointer(&info[8])); code >= cldExited && code <= cldDumped && th.tid == t.pid {
-		th.gone = true
-		return errEnded
+		return nothing, nil // nothing yet
 	}
 	var ws syscall.WaitStatus
-	if n, err := syscall.Wait4(th.tid, &ws, wAll|syscall.WNOHANG, nil); err != nil || n == 0 {
-		return nil
-	}
-	switch {
-	case ws.Exited() || ws.Signaled():
+	if code := *(*int32)(unsafe.Pointer(&info[8])); code >= cldExited && code <= cldDumped && th.tid == t.pid {
 		th.gone = true
-	case ws.Stopped():
-		th.stopped = true
-		if uint32(ws)>>16 != eventStop {
-			// It stopped because a signal arrived first. That one is handed
-			// on when the thread is let go.
-			th.signal = int(ws.StopSignal())
+		if !t.child {
+			syscall.Wait4(th.tid, &ws, wAll|syscall.WNOHANG, nil) // its parent hears of it only now
 		}
+		return nothing, errEnded
 	}
-	return nil
+	if n, err := syscall.Wait4(th.tid, &ws, wAll|syscall.WNOHANG, nil); err != nil || n == 0 {
+		return nothing, nil
+	}
+	th.gone = ws.Exited() || ws.Signaled()
+	return ws, nil
 }
 
 // check looks at where each thread is.
@@ -342,13 +357,28 @@ func ptrace(req, tid int, data uintptr) syscall.Errno {
 // ended reports whether a thread is over. A main thread that ended stays in
 // the list until the others have too, and never reports a stop.
 func ended(pid, tid int) bool {
-	b, _ := os.ReadFile(fmt.Sprintf("/proc/%d/task/%d/stat", pid, tid))
-	// The state follows the name, which is in parentheses.
-	i := strings.LastIndexByte(string(b), ')')
-	return i < 0 || i+2 >= len(b) || b[i+2] == 'Z' || b[i+2] == 'X'
+	f := stat(fmt.Sprintf("/proc/%d/task/%d/stat", pid, tid))
+	return len(f) == 0 || f[0] == "Z" || f[0] == "X"
 }
 
-func pidfd(pid int) (int, error) {
+// stat returns the state of a process or thread, its parent and so on: what
+// follows the name, which is in parentheses.
+func stat(path string) []string {
+	b, _ := os.ReadFile(path)
+	return strings.Fields(string(b[strings.LastIndexByte(string(b), ')')+1:]))
+}
+
+func parent(pid int) int {
+	if f := stat(fmt.Sprintf("/proc/%d/stat", pid)); len(f) > 1 {
+		n, _ := strconv.Atoi(f[1])
+		return n
+	}
+	return 0
+}
+
+// PIDFD returns a file that stands for a process. Unlike the number, it never
+// means another one later.
+func PIDFD(pid int) (int, error) {
 	fd, _, e := syscall.Syscall(sysPidfdOpen, uintptr(pid), 0, 0)
 	if e != 0 {
 		return -1, e
@@ -361,19 +391,24 @@ func pidfd(pid int) (int, error) {
 // reports that its threads have stopped, which the tracer needs, so this
 // watches for the end in another way first.
 func Wait(cmd *exec.Cmd) error {
-	if fd, err := pidfd(cmd.Process.Pid); err == nil {
-		p := struct {
-			fd      int32
-			events  int16
-			revents int16
-		}{fd: int32(fd), events: pollIn}
-		for p.revents == 0 {
-			_, _, e := syscall.Syscall6(syscall.SYS_PPOLL, uintptr(unsafe.Pointer(&p)), 1, 0, 0, 0, 0)
-			if e != 0 && e != syscall.EINTR {
-				break
-			}
-		}
+	if fd, err := PIDFD(cmd.Process.Pid); err == nil {
+		WaitFD(fd)
 		syscall.Close(fd)
 	}
 	return cmd.Wait()
+}
+
+// WaitFD waits until the process of a PIDFD ends.
+func WaitFD(fd int) {
+	p := struct {
+		fd      int32
+		events  int16
+		revents int16
+	}{fd: int32(fd), events: pollIn}
+	for p.revents == 0 {
+		_, _, e := syscall.Syscall6(syscall.SYS_PPOLL, uintptr(unsafe.Pointer(&p)), 1, 0, 0, 0, 0)
+		if e != 0 && e != syscall.EINTR {
+			break
+		}
+	}
 }

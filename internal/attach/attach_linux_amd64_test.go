@@ -1,0 +1,455 @@
+package attach
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"io"
+	"math/rand/v2"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/hamdiwanis/hotcraft/internal/agent"
+	"github.com/hamdiwanis/hotcraft/internal/pause"
+)
+
+func TestMain(m *testing.M) {
+	if f := os.Getenv("ATTACH_TEST_PROGRAM"); f != "" {
+		attacher(f)
+	}
+	os.Exit(m.Run())
+}
+
+func build(t *testing.T, src string, flags ...string) string {
+	t.Helper()
+	cc := os.Getenv("CC")
+	if cc == "" {
+		cc = "cc"
+	}
+	out := filepath.Join(t.TempDir(), "program")
+	args := append([]string{"-g", "-O0", "-pthread", src, "-o", out}, flags...)
+	if b, err := exec.Command(cc, args...).CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, b)
+	}
+	return out
+}
+
+func start(t *testing.T, path string, args ...string) (*exec.Cmd, io.Reader) {
+	t.Helper()
+	cmd := exec.Command(path, args...)
+	cmd.Stderr = os.Stderr
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if cmd.ProcessState == nil {
+			cmd.Process.Kill()
+			pause.Wait(cmd)
+		}
+	})
+	return cmd, out
+}
+
+// finish ends a program that checks itself.
+func finish(t *testing.T, cmd *exec.Cmd) {
+	t.Helper()
+	cmd.Process.Signal(syscall.SIGTERM)
+	time.AfterFunc(20*time.Second, func() { cmd.Process.Kill() })
+	if err := pause.Wait(cmd); err != nil {
+		t.Fatalf("the program noticed something: %v", err)
+	}
+}
+
+func alive(cmd *exec.Cmd) bool {
+	state := status(fmt.Sprintf("/proc/%d/status", cmd.Process.Pid), "State")
+	return state != "" && state[0] != 'Z'
+}
+
+func library(t *testing.T) string {
+	t.Helper()
+	lib, err := agent.Library()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return lib
+}
+
+func attached(pid int, lib string) (*Target, *agent.Conn, error) {
+	target, err := Open(pid)
+	if err != nil {
+		return nil, nil, err
+	}
+	c, err := target.Load(lib)
+	if err == nil {
+		_, err = c.Thread()
+	}
+	return target, c, err
+}
+
+// leave ends the connection and waits until the program has noticed.
+func leave(t *testing.T, target *Target, c *agent.Conn) {
+	t.Helper()
+	c.Close()
+	for end := time.Now().Add(10 * time.Second); target.edited(); time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the agent's thread doesn't end")
+		}
+	}
+	target.Close()
+}
+
+// TestRegisters borrows a thread that computes, again and again.
+func TestRegisters(t *testing.T) {
+	cmd, _ := start(t, build(t, "testdata/spin.c"))
+	lib := library(t)
+	for i := range 50 {
+		target, c, err := attached(cmd.Process.Pid, lib)
+		if err != nil {
+			t.Fatalf("time %d: %v", i, err)
+		}
+		if i%2 == 0 {
+			leave(t, target, c)
+			continue
+		}
+		c.Close()
+		target.Close()
+	}
+	finish(t, cmd)
+}
+
+// TestBusy attaches to programs whose threads nearly always hold the locks
+// that loading a library needs.
+func TestBusy(t *testing.T) {
+	exe, lib := build(t, "testdata/busy.c", "-ldl"), library(t)
+	var worst time.Duration
+	for i := range 50 {
+		cmd, _ := start(t, exe)
+		time.Sleep(time.Duration(5+rand.IntN(30)) * time.Millisecond)
+		target, c, err := attached(cmd.Process.Pid, lib)
+		if err != nil {
+			t.Fatalf("program %d: %v", i, err)
+		}
+		worst = max(worst, target.Stopped)
+		if i%2 == 0 {
+			leave(t, target, c)
+		}
+		finish(t, cmd)
+	}
+	t.Logf("the programs stood still for %v at worst", worst)
+}
+
+// TestEveryThread borrows each thread of a program that waits in all kinds of
+// system calls and gets signals. No call may return early, and no signal may
+// get lost.
+func TestEveryThread(t *testing.T) {
+	cmd, out := start(t, build(t, "../../e2e/testdata/blocked/blocked.c"))
+	lines := bufio.NewScanner(out)
+	lines.Scan()
+	time.Sleep(100 * time.Millisecond)
+	target, err := Open(cmd.Process.Pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer target.Close()
+	p := target.p
+	tasks, _ := os.ReadDir(target.proc("task"))
+	borrowed := map[string]int{}
+	for range 5 {
+		for _, task := range tasks {
+			gone := errors.New("it has ended")
+			fn, end := "", time.Now().Add(time.Second)
+			_, err := pause.Borrow(cmd.Process.Pid, 0, func(threads []pause.Stopped) (int, uint64, error) {
+				if err := p.look(); err != nil {
+					return 0, 0, err
+				}
+				i := slices.IndexFunc(threads, func(s pause.Stopped) bool { return fmt.Sprint(s.TID) == task.Name() })
+				if i < 0 {
+					return 0, 0, gone
+				}
+				if err := p.ready(&threads[i].Regs); err != nil && time.Now().After(end) {
+					return 0, 0, err
+				} else if err != nil {
+					return 0, 0, pause.ErrBusy
+				}
+				calls, _ := p.calls(&threads[i].Regs)
+				fn = strings.Join(calls[0].mod.names(calls[0].pc), "/")
+				return i, p.unused(), nil
+			}, func(b *pause.Borrowed) error {
+				defer b.Syscall(syscall.SYS_MUNMAP, b.Region[0], b.Region[1])
+				time.Sleep(2 * time.Millisecond) // time for a signal
+				if pid, err := b.Call(p.find("getpid")); err != nil || pid != uint64(cmd.Process.Pid) {
+					return fmt.Errorf("getpid: %d, %v", pid, err)
+				}
+				return nil
+			})
+			if err == nil {
+				borrowed[fn]++
+			} else if err != gone {
+				t.Errorf("thread %s: %v", task.Name(), err)
+			}
+		}
+	}
+	t.Logf("borrowed threads in %v", borrowed)
+	from := len(borrowed)
+	if from < 5 {
+		t.Errorf("only %d kinds of waiting threads were borrowed", from)
+	}
+	time.Sleep(300 * time.Millisecond)
+	cmd.Process.Kill()
+	last := ""
+	for lines.Scan() {
+		if strings.Contains(lines.Text(), "stuck=") {
+			last = lines.Text()
+		}
+	}
+	pause.Wait(cmd)
+	for _, want := range strings.Fields("poll=0 select=0 sleep=0 read=0 recv=0 epoll=0 sem=0 sigwait=0 semop=0 early=0 lost=0 stuck=0") {
+		if !strings.Contains(last+" ", " "+want+" ") {
+			t.Errorf("want %s in %q", want, last)
+		}
+	}
+}
+
+// TestKilled kills hotcraft while it works on a thread of the program. The
+// thread must find its own way back.
+func TestKilled(t *testing.T) {
+	cmd, _ := start(t, build(t, "testdata/spin.c"))
+	lib := library(t)
+	run := func(mode string) (*exec.Cmd, *bufio.Scanner) {
+		c := exec.Command(os.Args[0])
+		c.Env = append(os.Environ(), fmt.Sprintf("ATTACH_TEST_PROGRAM=%s:%d", mode, cmd.Process.Pid))
+		out, _ := c.StdoutPipe()
+		if err := c.Start(); err != nil {
+			t.Fatal(err)
+		}
+		lines := bufio.NewScanner(out)
+		if !lines.Scan() || lines.Text() != mode {
+			t.Fatalf("the other process says %q", lines.Text())
+		}
+		return c, lines
+	}
+	check := func(when string, i int) {
+		if !alive(cmd) {
+			t.Fatalf("%s %d: the program ended: %v", when, i, cmd.Wait())
+		}
+	}
+	for i := range 5 {
+		c, _ := run("hold")
+		c.Process.Kill()
+		c.Wait()
+		time.Sleep(20 * time.Millisecond)
+		check("hold", i)
+	}
+	for i := range 30 {
+		c, _ := run("load")
+		time.Sleep(time.Duration(rand.IntN(20000)) * time.Microsecond)
+		c.Process.Kill()
+		c.Wait()
+		check("load", i)
+	}
+	time.Sleep(50 * time.Millisecond)
+	target, c, err := attached(cmd.Process.Pid, lib)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leave(t, target, c)
+	finish(t, cmd)
+}
+
+// TestRefused tries programs that the agent can't be loaded into safely. They
+// must go on.
+func TestRefused(t *testing.T) {
+	lib := library(t)
+	odd := build(t, "testdata/odd.c")
+	fixed := build(t, "testdata/odd.c", "-static")
+	gone := build(t, "testdata/odd.c")
+	named := filepath.Join(t.TempDir(), "ld-musl-x86_64.so.1")
+	if err := os.Symlink("/lib64/ld-linux-x86-64.so.2", named); err != nil {
+		t.Fatal(err)
+	}
+	musl := build(t, "testdata/odd.c", "-Wl,--dynamic-linker="+named)
+	try := func(want string, cmd *exec.Cmd, out io.Reader) {
+		t.Helper()
+		bufio.NewScanner(out).Scan()
+		_, c, err := attached(cmd.Process.Pid, lib)
+		if err == nil {
+			c.Close()
+			t.Errorf("it was loaded, want %q", want)
+		} else if !strings.Contains(err.Error(), want) {
+			t.Errorf("%q, want %q", err, want)
+		}
+		if !alive(cmd) {
+			t.Errorf("%s: the program is gone: %v", want, cmd.Wait())
+		}
+	}
+	cmd, out := start(t, odd, "filter")
+	try("seccomp", cmd, out)
+	cmd, out = start(t, fixed)
+	try("statically linked", cmd, out)
+	cmd, out = start(t, musl)
+	try("uses musl", cmd, out)
+
+	cmd, out = start(t, odd)
+	bufio.NewScanner(out).Scan()
+	cmd.Process.Signal(syscall.SIGSTOP)
+	for status(fmt.Sprintf("/proc/%d/status", cmd.Process.Pid), "State")[0] != 'T' {
+		time.Sleep(time.Millisecond)
+	}
+	try("is stopped", cmd, strings.NewReader(""))
+
+	cmd, out = start(t, gone)
+	bufio.NewScanner(out).Scan()
+	b, _ := os.ReadFile(gone)
+	os.Remove(gone)
+	os.WriteFile(gone, b, 0o755)
+	try("isn't the file that the program was started from", cmd, strings.NewReader(""))
+
+	cmd, out = start(t, odd)
+	bufio.NewScanner(out).Scan()
+	target, err := Open(cmd.Process.Pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mem, _ := os.OpenFile(target.proc("mem"), os.O_WRONLY, 0)
+	mem.WriteAt([]byte{0xcc}, int64(target.p.entry))
+	mem.Close()
+	target.Close()
+	try("its code isn't the same as in its file", cmd, strings.NewReader(""))
+
+	cmd, out = start(t, odd, "handler")
+	try("in a signal handler", cmd, out)
+
+	cmd, _ = start(t, odd)
+	target, c, err := attached(cmd.Process.Pid, lib)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer leave(t, target, c)
+	try("already editing", cmd, strings.NewReader(""))
+
+	if _, err := Open(1 << 30); err == nil || !strings.Contains(err.Error(), "there is no program") {
+		t.Errorf("a pid that nothing has: %v", err)
+	}
+}
+
+// TestStarting attaches to programs that have hardly begun.
+func TestStarting(t *testing.T) {
+	exe, lib := build(t, "testdata/busy.c", "-ldl"), library(t)
+	for i := range 30 {
+		cmd, _ := start(t, exe)
+		target, c, err := attached(cmd.Process.Pid, lib)
+		if err != nil {
+			t.Fatalf("program %d: %v", i, err)
+		}
+		leave(t, target, c)
+		if !alive(cmd) {
+			t.Errorf("program %d is gone: %v", i, cmd.Wait())
+		}
+		cmd.Process.Kill()
+		pause.Wait(cmd)
+	}
+	for i := range 200 {
+		cmd := exec.Command(exe)
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		target, err := Open(cmd.Process.Pid)
+		if err != nil {
+			t.Errorf("program %d: %v", i, err)
+		} else {
+			target.Close()
+		}
+		cmd.Process.Kill()
+		cmd.Wait()
+	}
+}
+
+// TestOtherUser attaches as root to a program that may not read root's files.
+func TestOtherUser(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("only root can start a program of another user")
+	}
+	dir, err := os.MkdirTemp("", "hotcraft-other-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	exe := filepath.Join(dir, "odd")
+	if err := errors.Join(os.Chmod(dir, 0o755), os.Rename(build(t, "testdata/odd.c"), exe)); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(exe)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 65534, Gid: 65534}}
+	out, _ := cmd.StdoutPipe()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		cmd.Process.Kill()
+		cmd.Wait()
+	}()
+	bufio.NewScanner(out).Scan()
+	target, c, err := attached(cmd.Process.Pid, library(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	leave(t, target, c)
+	if !alive(cmd) {
+		t.Errorf("the program is gone: %v", cmd.Wait())
+	}
+}
+
+// attacher is a process that gets killed while it works.
+func attacher(mode string) {
+	mode, pid, _ := strings.Cut(mode, ":")
+	lib, err := agent.Library()
+	n := 0
+	fmt.Sscan(pid, &n)
+	switch {
+	case err != nil:
+	case mode == "load":
+		fmt.Println(mode)
+		for {
+			target, c, err := attached(n, lib)
+			if err == nil {
+				c.Close()
+				for target.edited() {
+				}
+			}
+		}
+	case mode == "hold":
+		var target *Target
+		if target, err = Open(n); err != nil {
+			break
+		}
+		_, err = pause.Borrow(n, 0, func(threads []pause.Stopped) (int, uint64, error) {
+			if err := target.p.look(); err != nil {
+				return 0, 0, err
+			}
+			for i, th := range threads {
+				if target.p.ready(&th.Regs) == nil {
+					return i, target.p.unused(), nil
+				}
+			}
+			return 0, 0, pause.ErrBusy
+		}, func(b *pause.Borrowed) error {
+			if _, err := b.Call(target.p.find("getpid")); err != nil {
+				return err
+			}
+			fmt.Println(mode)
+			select {}
+		})
+	}
+	fmt.Println(err)
+	os.Exit(1)
+}

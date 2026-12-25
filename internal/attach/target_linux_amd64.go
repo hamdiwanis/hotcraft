@@ -1,0 +1,181 @@
+package attach
+
+import (
+	"bytes"
+	"debug/elf"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/user"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/hamdiwanis/hotcraft/internal/pause"
+)
+
+type target struct {
+	fd int // stands for the process, unlike a number that is used again
+	p  *process
+}
+
+// Open looks at a running program and checks that the agent can be loaded into
+// it. It changes nothing there.
+func Open(pid int) (*Target, error) {
+	t := &Target{PID: pid}
+	var err error
+	if t.fd, err = pause.PIDFD(pid); err == syscall.ENOSYS {
+		return nil, errors.New("hcc attach needs Linux 5.6 or newer")
+	} else if err != nil {
+		return nil, fmt.Errorf("there is no program with pid %d", pid)
+	}
+	if t.Exe, err = os.Readlink(t.proc("exe")); err == nil {
+		t.p, err = openProcess(pid)
+	}
+	if err == nil {
+		err = t.check()
+	} else if errors.Is(err, os.ErrPermission) {
+		err = denied(pid)
+	} else {
+		err = fmt.Errorf("pid %d isn't a program that can be edited: %w", pid, err)
+	}
+	if err != nil {
+		t.Close()
+		return nil, err
+	}
+	return t, nil
+}
+
+func (t *Target) proc(name string) string { return fmt.Sprintf("/proc/%d/%s", t.PID, name) }
+
+func (t *Target) Close() {
+	syscall.Close(t.fd)
+	if t.p != nil {
+		t.p.mem.Close()
+	}
+}
+
+// Wait waits until the program ends.
+func (t *Target) Wait() { pause.WaitFD(t.fd) }
+
+// denied says why this user may not look into a program, and what to do.
+func denied(pid int) error {
+	if fi, err := os.Stat(fmt.Sprintf("/proc/%d", pid)); err == nil && os.Geteuid() != 0 {
+		if uid := fi.Sys().(*syscall.Stat_t).Uid; uid != uint32(os.Geteuid()) {
+			who := strconv.Itoa(int(uid))
+			if u, err := user.LookupId(who); err == nil {
+				who = u.Username
+			}
+			return fmt.Errorf("pid %d belongs to %s: run hcc as that user or with sudo", pid, who)
+		}
+	}
+	scope, _ := os.ReadFile("/proc/sys/kernel/yama/ptrace_scope")
+	switch strings.TrimSpace(string(scope)) {
+	case "1", "2":
+		return errors.New("this system lets only root look into a program that is already running (kernel.yama.ptrace_scope): use sudo hcc attach, or start the program with hcc run")
+	case "3":
+		return errors.New("this system lets nobody look into a running program (kernel.yama.ptrace_scope is 3)")
+	}
+	return fmt.Errorf("the system doesn't let hcc look into pid %d (ptrace); a container needs the capability SYS_PTRACE for that", pid)
+}
+
+// check fails if the program isn't fit for the agent.
+func (t *Target) check() error {
+	st := t.proc("status")
+	if n := status(st, "TracerPid"); n != "0" && n != "" {
+		name, _ := os.ReadFile("/proc/" + n + "/comm")
+		return fmt.Errorf("another program looks into this one: %s, pid %s. End that first", strings.TrimSpace(string(name)), n)
+	}
+	switch s, _, _ := strings.Cut(status(st, "State"), " "); s {
+	case "T":
+		return fmt.Errorf("the program is stopped; let it go on first, with fg or kill -CONT %d", t.PID)
+	case "Z", "X", "":
+		return errors.New("the program has ended")
+	}
+	// The thread of an hcc that has just ended may need a moment to end too.
+	for end := time.Now().Add(500 * time.Millisecond); t.edited(); time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			return errEdited
+		}
+	}
+
+	there, err := os.Stat(t.proc("exe"))
+	if err != nil {
+		return err
+	}
+	if here, err := os.Stat(t.Exe); err != nil || !os.SameFile(here, there) {
+		return fmt.Errorf("%s isn't the file that the program was started from any more, most likely because it was built again. Start the program again", strings.TrimSuffix(t.Exe, " (deleted)"))
+	}
+	e, err := elf.Open(t.proc("exe"))
+	if err != nil {
+		return err
+	}
+	defer e.Close()
+	if e.Class != elf.ELFCLASS64 || e.Machine != elf.EM_X86_64 {
+		return errors.New("the program is built for another kind of CPU than hcc")
+	}
+	i := slices.IndexFunc(e.Progs, func(p *elf.Prog) bool { return p.Type == elf.PT_INTERP })
+	if i < 0 {
+		return errors.New("the program is statically linked, so it can't load hotcraft's agent. Link it without -static")
+	}
+	if loader, _ := io.ReadAll(e.Progs[i].Open()); bytes.Contains(loader, []byte("ld-musl")) {
+		return errors.New("the program uses musl; hotcraft's agent needs glibc")
+	}
+	return t.unchanged(e)
+}
+
+// unchanged fails if the program's code isn't what its file has: then the file
+// doesn't say what is running.
+func (t *Target) unchanged(e *elf.File) error {
+	base := t.p.entry - e.Entry
+	for _, s := range e.Progs {
+		if s.Type != elf.PT_LOAD || s.Flags&elf.PF_X == 0 {
+			continue
+		}
+		a, b := make([]byte, 1<<20), make([]byte, 1<<20)
+		for at := uint64(0); at < s.Filesz; at += uint64(len(a)) {
+			n := min(uint64(len(a)), s.Filesz-at)
+			if _, err := s.ReadAt(a[:n], int64(at)); err != nil {
+				return err
+			}
+			if _, err := t.p.mem.ReadAt(b[:n], int64(base+s.Vaddr+at)); err != nil {
+				return err
+			}
+			if !bytes.Equal(a[:n], b[:n]) {
+				return errPatched
+			}
+		}
+	}
+	return nil
+}
+
+// edited reports whether the agent has a connection: its thread ends with it.
+func (t *Target) edited() bool {
+	tasks, _ := os.ReadDir(t.proc("task"))
+	return slices.ContainsFunc(tasks, func(d os.DirEntry) bool {
+		name, _ := os.ReadFile(t.proc("task/" + d.Name() + "/comm"))
+		return strings.TrimSpace(string(name)) == agentName
+	})
+}
+
+// filtered fails if a thread may be killed for a system call that it doesn't
+// usually make. Filters that hcc has too are the container's.
+func (p *process) filtered(tid int) error {
+	count := func(path string) int {
+		if status(path, "Seccomp") == "0" {
+			return 0
+		}
+		n, err := strconv.Atoi(status(path, "Seccomp_filters"))
+		if err != nil {
+			return 1
+		}
+		return n
+	}
+	if count(p.proc(fmt.Sprintf("task/%d/status", tid))) > count("/proc/self/status") {
+		return errors.New("the program restricts its own system calls (seccomp) and could be killed for loading the agent")
+	}
+	return nil
+}

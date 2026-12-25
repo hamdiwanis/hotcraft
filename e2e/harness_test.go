@@ -222,16 +222,17 @@ func (a *app) begin(mode string, args ...string) {
 	wg.Add(2)
 	go collect(stdout, &a.out)
 	go collect(stderr, &a.log)
+	cmd, done := a.cmd, a.done
 	go func() {
 		wg.Wait()
-		a.done <- a.cmd.Wait()
+		done <- cmd.Wait()
 	}()
 	t.Cleanup(func() {
-		a.cmd.Process.Signal(os.Signal(sigterm))
+		cmd.Process.Signal(os.Signal(sigterm))
 		select {
-		case <-a.done:
+		case <-done:
 		case <-time.After(5 * time.Second):
-			a.cmd.Process.Kill()
+			cmd.Process.Kill()
 		}
 		if t.Failed() || testing.Verbose() {
 			a.mu.Lock()

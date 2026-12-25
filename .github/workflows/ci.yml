@@ -37,13 +37,13 @@ jobs:
       - run: test -z "$(gofmt -l .)" && go vet ./... && GOARCH=arm64 go vet ./... && GOOS=darwin GOARCH=arm64 go vet ./...
       - run: go test ./internal/... ./cmd/... -count=1 -v
       - name: edits
-        run: go test ./e2e -count=1 -v -timeout 5m -skip 'Threads|Flips|Waiting|Exit|Ended'
+        run: go test ./e2e -count=1 -v -timeout 5m -skip 'Threads|Flips|Waiting|Exit|Ended|Attach'
         env:
           HOTCRAFT_WANT: ptrace
           HOTCRAFT_FAST: all
       - name: edits, without precompiled headers
         if: always()
-        run: go test ./e2e -count=1 -v -timeout 5m -skip 'Threads|Flips|Waiting|Exit|Ended|Deaf|Interrupt|Precompiled'
+        run: go test ./e2e -count=1 -v -timeout 5m -skip 'Threads|Flips|Waiting|Exit|Ended|Deaf|Interrupt|Precompiled|Attach'
         env:
           HOTCRAFT_WANT: ptrace
           HOTCRAFT_FAST: "off"
@@ -57,3 +57,14 @@ jobs:
         run: go test ./e2e -count=1 -v -timeout 5m -run 'Threads|Flips|Waiting|Exit|Ended|Deaf'
         env:
           HOTCRAFT_PAUSE: signals
+      - name: attach
+        if: always()
+        run: |
+          go test ./e2e -count=1 -v -run AttachForbidden
+          sudo sysctl -w kernel.yama.ptrace_scope=0
+          go test ./e2e -count=1 -v -timeout 5m -run Attach
+          HOTCRAFT_WANT= HOTCRAFT_PAUSE=signals go test ./e2e -count=1 -v -timeout 5m -run 'Attach$|AttachAgain'
+          go test -c -o attach.test ./internal/attach
+          cd internal/attach && sudo ../../attach.test -test.v -test.run OtherUser
+        env:
+          HOTCRAFT_WANT: ptrace

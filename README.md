@@ -53,6 +53,22 @@ A program can choose the moment when it is patched, run code before and after,
 and keep its objects when a struct changes, with one
 [optional header](docs/hooks.md).
 
+To edit a program that is already running, give its process number:
+
+```bash
+hcc attach -p build PID
+```
+
+Its sources must be the ones it was built from. When hotcraft ends, the program
+goes on with the code it has. hotcraft can attach again if it hasn't patched
+anything; after a patch, start the program again first. It never restarts a
+program that it didn't start.
+
+`hcc attach` works on Linux x86-64 with a dynamically linked program. Many
+systems let only root look into a program that is already running: use `sudo hcc
+attach`, or start the program with `hcc run`, which needs no rights. On macOS it
+goes through `lldb` and hasn't been tried yet.
+
 ## Install
 
 There is no release yet, so build it from source for now. It needs Go 1.25:

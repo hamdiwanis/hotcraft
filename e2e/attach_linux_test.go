@@ -1,0 +1,267 @@
+package e2e
+
+import (
+	"bufio"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+func onlyX86(t *testing.T) {
+	t.Helper()
+	if runtime.GOARCH != "amd64" {
+		t.Skip("hcc attach works on x86-64 only; TestAttachOtherCPU is for the rest")
+	}
+}
+
+func TestAttachOtherCPU(t *testing.T) {
+	if runtime.GOARCH == "amd64" {
+		t.Skip("for CPUs that hcc attach doesn't know")
+	}
+	a := &app{t: t, done: make(chan error, 1)}
+	a.begin("", "attach", strconv.Itoa(os.Getpid()))
+	a.turnedAway("doesn't work on this kind of machine yet")
+}
+
+// alone starts a program without hotcraft.
+func alone(t *testing.T, program string, args ...string) (*app, *exec.Cmd) {
+	t.Helper()
+	a := build(t, program)
+	return a, a.alone(args...)
+}
+
+func (a *app) alone(args ...string) *exec.Cmd {
+	t := a.t
+	t.Helper()
+	onlyX86(t)
+	if t.Failed() {
+		t.FailNow()
+	}
+	cmd := exec.Command(filepath.Join(a.dir, "app"), args...)
+	out, _ := cmd.StdoutPipe()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cmd.Process.Kill() })
+	go func() {
+		for sc := bufio.NewScanner(out); sc.Scan(); {
+			a.mu.Lock()
+			a.out = append(a.out, sc.Text())
+			a.mu.Unlock()
+		}
+	}()
+	for len(a.snapshot(&a.out)) == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	return cmd
+}
+
+// attach runs hotcraft on a program that is running.
+func (a *app) attach(cmd *exec.Cmd) {
+	a.t.Helper()
+	a.log, a.done = nil, make(chan error, 1)
+	a.begin(os.Getenv("HOTCRAFT_FAST"), "attach", "-v", "-p", a.dir, strconv.Itoa(cmd.Process.Pid))
+}
+
+// turnedAway checks that hotcraft doesn't start, and says why.
+func (a *app) turnedAway(want string) {
+	a.t.Helper()
+	select {
+	case err := <-a.done:
+		a.done <- err
+		if said := strings.Join(a.snapshot(&a.log), "\n"); err == nil || !strings.Contains(said, want) {
+			a.t.Errorf("hotcraft ended with %v and said %q, want %q", err, said, want)
+		}
+		a.done = make(chan error, 1) // the program goes on
+	case <-time.After(wait()):
+		a.t.Fatal("hotcraft doesn't end")
+	}
+}
+
+// detach ends hotcraft the way Ctrl-C does.
+func (a *app) detach() {
+	a.t.Helper()
+	a.cmd.Process.Signal(syscall.SIGINT)
+	err := <-a.done
+	a.done <- err
+	if err != nil {
+		a.t.Errorf("hotcraft ended with %v", err)
+	}
+	a.done = make(chan error, 1) // the program goes on
+}
+
+func TestAttach(t *testing.T) {
+	t.Parallel()
+	a, cmd := alone(t, "app", "4")
+	a.attach(cmd)
+	a.waitLog("watching")
+	before := a.next()
+	a.patched(a.edit("main.cpp", `return "v1"`, `return "v2"`, "total += x;", "total += 2 * x;"), "step(int)", "label()", "*")
+	st := a.next()
+	a.want(st, "label", "v2", "pid", strconv.Itoa(cmd.Process.Pid), "calls", st["tick"], "tls", st["tick"], "bad", "0")
+	if st.num("total") <= before.num("total") || st.num("total")-1000 <= st.num("tick") {
+		t.Errorf("total went from %s to %s at tick %s", before["total"], st["total"], st["tick"])
+	}
+	if said := a.edit("app.h", "int a, b;", "int a, b, c;"); !strings.Contains(said, "not patched") || strings.Contains(said, "-build") {
+		t.Errorf("a new field: %s", said)
+	}
+	a.edit("app.h", "int a, b, c;", "int a, b;")
+	a.says("status", strconv.Itoa(cmd.Process.Pid), "running", "label()")
+	if said, err := a.hcc("restart"); err == nil || !strings.Contains(said, "can't restart it") {
+		t.Errorf("hcc restart: %v, %s", err, said)
+	}
+	a.waitLog("can't restart it")
+	a.patched(a.edit("other.cpp", "side * side", "side * side + 1"), "Square::area() const", "*")
+	a.want(a.next(), "area", "10", "pid", strconv.Itoa(cmd.Process.Pid), "bad", "0")
+}
+
+// TestAttachBlocked attaches to a program whose threads wait in system calls,
+// take signals, and start and end all the time. It must not notice.
+func TestAttachBlocked(t *testing.T) {
+	a, cmd := alone(t, "blocked")
+	a.attach(cmd)
+	a.waitLog("watching")
+	for i := 1; i <= 5; i++ {
+		a.patched(a.edit("blocked.c", fmt.Sprintf("return %d; }\n\nstatic double", i), fmt.Sprintf("return %d; }\n\nstatic double", i+1)), "value")
+	}
+	a.want(a.next(), "value", "6")
+	a.detach()
+	st := a.next()
+	a.want(st, "value", "6", "lost", "0", "read", "0", "sem", "0", "poll", "0", "select", "0", "sleep", "0", "recv", "0",
+		"epoll", "0", "sigwait", "0", "semop", "0", "early", "0")
+	checkStuck(t, st)
+	if st.num("sent") < 100 {
+		t.Errorf("only %s signals sent", st["sent"])
+	}
+}
+
+// TestAttachAgain ends hotcraft and starts it again on the same program.
+func TestAttachAgain(t *testing.T) {
+	t.Parallel()
+	a, cmd := alone(t, "app")
+	for range 3 {
+		a.attach(cmd)
+		a.waitLog("watching")
+		a.detach()
+	}
+	a.attach(cmd)
+	a.waitLog("watching")
+	a.patched(a.edit("main.cpp", `return "v1"`, `return "v2"`), "label()", "*")
+	a.detach()
+	st := a.next()
+	a.want(st, "label", "v2", "calls", st["tick"], "pid", strconv.Itoa(cmd.Process.Pid))
+	a.attach(cmd)
+	a.turnedAway("hcc has edited it before")
+	a.want(a.next(), "label", "v2")
+}
+
+// TestAttachHooks attaches to programs that use the optional header.
+func TestAttachHooks(t *testing.T) {
+	t.Parallel()
+	for option, place := range map[string]string{"-DFRAMES": "frame", "-DNO_FRAMES": "own"} {
+		a := buildWith(t, "frames", framesOptions(t, option))
+		cmd := a.alone(a.dir)
+		a.attach(cmd)
+		a.waitLog("watching")
+		a.patched(a.edit("main.cpp", "return 1;", "return 2;"), "first()")
+		a.next()
+		a.trace("b_main:1:" + place + ",b_main:2:1:first(),c_other:1:" + place + ";")
+		a.detach()
+		a.want(a.next(), "first", "2", "pid", strconv.Itoa(cmd.Process.Pid))
+		a.attach(cmd)
+		a.turnedAway("hcc has edited it before")
+	}
+}
+
+// TestAttachEnd edits a program until it ends. hotcraft must end too, and the
+// program's own parent hears of it.
+func TestAttachEnd(t *testing.T) {
+	t.Parallel()
+	a, cmd := alone(t, "blocked")
+	ended := make(chan error, 1)
+	go func() { ended <- cmd.Wait() }()
+	a.attach(cmd)
+	a.waitLog("watching")
+	for i := 1; len(a.done) == 0; i++ {
+		a.tryEdit("blocked.c", fmt.Sprintf("return %d; }\n\nstatic double", i), fmt.Sprintf("return %d; }\n\nstatic double", i+1))
+		if i == 3 {
+			time.AfterFunc(100*time.Millisecond, func() { cmd.Process.Signal(syscall.SIGTERM) })
+		}
+	}
+	if err := <-a.done; err != nil {
+		t.Errorf("hotcraft ended with %v", err)
+	}
+	a.done <- nil
+	if log := strings.Join(a.snapshot(&a.log), "\n"); !strings.Contains(log, "the program ended") {
+		t.Errorf("hotcraft said %s", log)
+	}
+	select {
+	case err := <-ended:
+		if err == nil || err.Error() != "signal: terminated" {
+			t.Errorf("the program ended with %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the program's parent doesn't hear of its end")
+	}
+}
+
+func TestAttachRefused(t *testing.T) {
+	t.Parallel()
+	a, cmd := alone(t, "app")
+	a.save(filepath.Join(a.dir, "util.c"), "int nothing;\n")
+	a.attach(cmd)
+	a.turnedAway("util.c is newer than the running program")
+
+	a.log = nil
+	a.begin("", "attach", "-p", t.TempDir(), strconv.Itoa(cmd.Process.Pid))
+	a.turnedAway("Give it the folder with compile_commands.json with -p")
+	if said := strings.Join(a.snapshot(&a.log), "\n"); strings.Contains(said, "-build") {
+		t.Errorf("hcc attach has no -build, but says %s", said)
+	}
+
+	a.log = nil
+	a.begin("", "attach", "1073741824")
+	a.turnedAway("there is no program with pid 1073741824")
+	a.want(a.next(), "label", "v1")
+}
+
+// TestAttachForbidden attaches to a program of another user, and to one that
+// the system protects.
+func TestAttachForbidden(t *testing.T) {
+	onlyX86(t)
+	if os.Geteuid() != 0 {
+		a := &app{t: t, done: make(chan error, 1)}
+		a.begin("", "attach", "1")
+		a.turnedAway("belongs to root: run hcc as that user or with sudo")
+		if scope, _ := os.ReadFile("/proc/sys/kernel/yama/ptrace_scope"); string(scope) == "1\n" {
+			a, cmd := alone(t, "app")
+			a.attach(cmd)
+			a.turnedAway("use sudo hcc attach, or start the program with hcc run")
+			a.want(a.next(), "label", "v1")
+		}
+		return
+	}
+	dir, err := os.MkdirTemp("", "hotcraft-forbidden-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	os.Chmod(dir, 0o755)
+	b, _ := os.ReadFile(bin)
+	copied := filepath.Join(dir, "hcc")
+	if err := os.WriteFile(copied, b, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(copied, "attach", strconv.Itoa(os.Getpid()))
+	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 65534, Gid: 65534}}
+	if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "belongs to root: run hcc as that user or with sudo") {
+		t.Errorf("%v: %s", err, out)
+	}
+}

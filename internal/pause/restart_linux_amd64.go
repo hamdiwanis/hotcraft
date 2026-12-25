@@ -23,13 +23,21 @@ func (repeat) inside() bool      { return false }
 // hasn't made that choice yet. Leaving it to the kernel means that a signal
 // arriving at any moment still ends the call, as the program expects.
 func (t *tracer) restart(th *thread) bool {
-	const restartNoHand = 514
 	var r syscall.PtraceRegs
-	if syscall.PtraceGetRegs(th.tid, &r) == nil && int64(r.Rax) == -int64(syscall.EINTR) && int64(r.Orig_rax) >= 0 && restartable[r.Orig_rax] {
-		r.Rax = ^uint64(restartNoHand - 1)
+	if syscall.PtraceGetRegs(th.tid, &r) == nil && again(&r) {
 		syscall.PtraceSetRegs(th.tid, &r)
 	}
 	return false
+}
+
+// again changes the registers so that the call is repeated, if it can be.
+func again(r *syscall.PtraceRegs) bool {
+	const restartNoHand = 514
+	if int64(r.Rax) != -int64(syscall.EINTR) || int64(r.Orig_rax) < 0 || !restartable[r.Orig_rax] {
+		return false
+	}
+	r.Rax = ^uint64(restartNoHand - 1)
+	return true
 }
 
 // restartable are the calls that did nothing yet when they return EINTR.
