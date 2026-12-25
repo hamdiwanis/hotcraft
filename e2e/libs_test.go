@@ -221,7 +221,11 @@ func TestLibraryNewGlobals(t *testing.T) {
 	// The program and the library share an inline one.
 	a.edit("shared.h", "int engine_tick();", "int engine_tick();\ninline std::string both = std::to_string(12345);")
 	a.patched(a.edit("engine.cpp", "return scale(7);", "return scale(7) + 100 * (int)both.size();"), "engine_scaled()")
-	a.patched(a.edit("main.cpp", "int extra() { return 0; }", "int extra() { both.resize(9); return (int)both.size(); }"), "extra()")
+	patched := []string{"extra()"}
+	if strings.Contains(env("CXX", "c++"), "clang") {
+		patched = append(patched, "*") // clang gives main another stack frame then
+	}
+	a.patched(a.edit("main.cpp", "int extra() { return 0; }", "int extra() { both.resize(9); return (int)both.size(); }"), patched...)
 	a.next()
 	a.want(a.next(), "extra", "9", "scaled", "7/907")
 
