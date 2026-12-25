@@ -539,12 +539,13 @@ func (s *Session) late(b *build, in []*member, known []string) []string {
 			add(u, newer(u.files(), fi.ModTime()))
 		} else if fi, err := os.Stat(e.Object()); err == nil {
 			files := newer(u.files(), fi.ModTime())
-			if len(files) == 0 || !b.exe.im.MadeFrom(e.Object(), e.unit) {
+			if len(files) == 0 {
 				continue
 			}
-			if s.exe != nil {
+			made, known := b.exe.im.MadeFrom(e.Object(), e.unit)
+			if made && s.exe != nil {
 				add(u, files) // the caller can have the build make it again
-			} else {
+			} else if made || !known {
 				b.basis.behind[e.Source] = files
 			}
 		}

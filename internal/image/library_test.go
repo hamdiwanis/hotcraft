@@ -30,6 +30,13 @@ func build(t *testing.T, dir, src string, args ...string) {
 }
 
 const librarySource = `
+int pick(int x) {
+	switch (x) {
+	case 1: return 11; case 2: return 7; case 3: return 5; case 4: return 3;
+	case 5: return 13; case 6: return 17; case 7: return 1; case 8: return 2;
+	}
+	return 0;
+}
 extern int theirs; extern int call(int); extern __thread int their_tls;
 int ours = 1; __thread int our_tls; static __thread int own_tls;
 __attribute__((visibility("hidden"))) int hidden = 2;
@@ -85,14 +92,16 @@ func TestMadeFrom(t *testing.T) {
 		build(t, dir, "", "-shared", "-o", v+".so", v+".o")
 	}
 	build(t, dir, "int work(int x) { return x; }", "-O0", "-g", "-fPIC", "-c", "-o", "c.o", "a.c")
+	build(t, dir, "__attribute__((weak)) int work(int x) { return x; }", "-O0", "-g", "-fPIC", "-c", "-o", "weak.o", "a.c")
+	build(t, dir, "int ours = 1;", "-O0", "-g", "-fPIC", "-c", "-o", "data.o", "a.c")
 	for _, lib := range []string{"a", "b"} {
 		im, err := Open(filepath.Join(dir, lib+".so"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, o := range []string{"a", "b", "c", "missing"} {
-			if got := im.MadeFrom(filepath.Join(dir, o+".o"), 0); got != (o == lib) {
-				t.Errorf("%s.so from %s.o: %v", lib, o, got)
+		for _, o := range []string{"a", "b", "c", "weak", "data", "missing"} {
+			if got, known := im.MadeFrom(filepath.Join(dir, o+".o"), 0); got != (o == lib) || known != (o != "data" && o != "missing") {
+				t.Errorf("%s.so from %s.o: %v %v", lib, o, got, known)
 			}
 		}
 	}

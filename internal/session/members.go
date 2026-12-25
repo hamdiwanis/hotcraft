@@ -94,7 +94,10 @@ func choose(group []*member, im *image.Image) []*member {
 		tie = slices.ContainsFunc(group, func(m *member) bool { return !best.Alike(m.Entry) })
 	}
 	if tie {
-		made := slices.DeleteFunc(slices.Clone(group), func(m *member) bool { return !im.MadeFrom(m.Made(), m.unit) })
+		made := slices.DeleteFunc(slices.Clone(group), func(m *member) bool {
+			is, _ := im.MadeFrom(m.Made(), m.unit)
+			return !is
+		})
 		if len(made) > 0 && !slices.ContainsFunc(made, func(m *member) bool { return !made[0].Alike(m.Entry) && !sameCode(made[0].Made(), m.Made()) }) {
 			best, tie = made[0], false
 		}

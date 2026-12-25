@@ -529,16 +529,28 @@ func TestOtherHeader(t *testing.T) {
 // The program is newer than the header, but was linked from older objects.
 func TestOnlyLinkedAgain(t *testing.T) {
 	t.Parallel()
-	a := build(t, "app")
-	time.Sleep(20 * time.Millisecond)
-	replace(t, filepath.Join(a.dir, "app.h"), "x * 1", "x * 5")
-	time.Sleep(20 * time.Millisecond)
-	os.Chtimes(filepath.Join(a.dir, "app"), time.Now(), time.Now())
-	a.start("off", nil)
-	if said := a.edit("main.cpp", "counter += 1;", "counter += 2;"); !strings.Contains(said, "not patched") || !strings.Contains(said, "app.h was changed after main.cpp was compiled") {
-		t.Errorf("the program lacks a change: %s", said)
+	for _, when := range []string{"early", "late"} {
+		t.Run(when, func(t *testing.T) {
+			t.Parallel()
+			a := build(t, "app")
+			time.Sleep(20 * time.Millisecond)
+			replace(t, filepath.Join(a.dir, "app.h"), "x * 1", "x * 5")
+			time.Sleep(20 * time.Millisecond)
+			os.Chtimes(filepath.Join(a.dir, "app"), time.Now(), time.Now())
+			a.stalled()
+			a.start("off", nil)
+			save := a.early
+			if when == "late" {
+				a.release()
+				a.waitLogNote("compiled every file once")
+				save = a.edit
+			}
+			if said := save("main.cpp", "counter += 1;", "counter += 2;"); !strings.Contains(said, "not patched") || !strings.Contains(said, "app.h was changed after main.cpp was compiled") {
+				t.Errorf("the program lacks a change: %s", said)
+			}
+			a.patched(a.edit("util.c", `"c1"`, `"c2"`), "c_name")
+		})
 	}
-	a.patched(a.edit("util.c", `"c1"`, `"c2"`), "c_name")
 }
 
 func TestNoObjects(t *testing.T) {
