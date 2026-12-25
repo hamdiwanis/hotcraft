@@ -1,13 +1,20 @@
 package obj
 
-// start reports whether r stands for the first address of its symbol's atom.
-func (r *Reloc) start() bool {
-	off := int64(r.Sym.Off) + r.Add
-	if r.Kind == PCRel32 || r.Kind == Call32 {
-		off += 4 + int64(r.Tail)
+// At returns where in its atom a reference to a symbol leads. The addend on x86
+// is relative to the end of the instruction, and a pointer to the symbol always
+// is to its start.
+func (r Reloc) At(s *Sym) int64 {
+	switch r.Kind {
+	case PCRel32, Call32:
+		return int64(s.Off) + r.Add + 4 + int64(r.Tail)
+	case GOTPCRel32:
+		return int64(s.Off)
 	}
-	return off == 0
+	return int64(s.Off) + r.Add
 }
+
+// start reports whether r stands for the first address of its symbol's atom.
+func (r *Reloc) start() bool { return r.At(r.Sym) == 0 }
 
 // direct reports whether a function calls or jumps to what r names, and
 // doesn't take its address.

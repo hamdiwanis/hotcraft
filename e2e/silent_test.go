@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"os"
 	"runtime"
 	"strings"
 	"testing"
@@ -21,6 +22,61 @@ func TestRenumberedStatics(t *testing.T) {
 	st := a.next()
 	if !strings.HasPrefix(st["c"], itoa(7000+st.num("tick"))+"/") {
 		t.Errorf("c_next's n lost its value: c=%s at tick %d", st["c"], st.num("tick"))
+	}
+}
+
+// A pointer to a function leads to its latest version, whether it is from before
+// the first patch, from a new table, or from code that changed in the same save.
+func TestPointers(t *testing.T) {
+	t.Parallel()
+	for name, options := range map[string][]string{
+		"pic": {"-O0", "-fPIC"}, "pie": {"-O0", "-fPIE"}, "no pie": {"-O0", "-fno-pie", "-no-pie"}, "library": {"-O0", "-fPIC"},
+		"optimised pic": {"-O2", "-fPIC"}, "optimised pie": {"-O2", "-fPIE"}, "optimised no pie": {"-O2", "-fno-pie", "-no-pie"}, "optimised library": {"-O2", "-fPIC"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if runtime.GOOS == "darwin" && strings.HasSuffix(name, "no pie") {
+				t.Skip("macOS only runs such programs as arm64 if they are position-independent")
+			}
+			a := buildFiles(t, map[string]string{
+				"point.c": `typedef int (*fn)(void);
+int self(void), early(void);
+static fn volatile kept, before;
+int one(void) { return 5; }
+int two(void) { fn volatile f = 0; return f ? f() : 0; }
+int self(void) { kept = self; return 5; }
+int again(void) { return kept ? kept() : self(); }
+int early(void) { if (!before) before = one; return before(); }
+fn table[] = {self, one};
+int entry(int n) { fn volatile *t = table; return t[n](); }
+`,
+				"main.cpp": `#include <cstdio>
+#include <unistd.h>
+extern "C" int two(void), again(void), early(void), entry(int);
+int main() {
+	for (int tick = 1;; tick++) {
+		printf("tick=%d two=%d again=%d early=%d entry=%d\n", tick, two(), again(), early(), entry(1));
+		fflush(stdout);
+		usleep(5000);
+	}
+}
+`}, func(string) []string { return append([]string{"-g"}, options...) })
+			if strings.HasSuffix(name, "library") {
+				a.sh(env("CC", "cc"), "-shared", "-o", "libpoint.so", "point.c.o")
+				a.sh(env("CXX", "c++"), "-o", "app", "main.cpp.o", a.dir+"/libpoint.so")
+			}
+			a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+			a.want(a.next(), "two", "0", "again", "5", "early", "5", "entry", "5")
+			contains(t, a.edit("point.c", "one(void) { return 5;", "one(void) { return 6;", "= 0;", "= one;", "= self; return 5;", "= self; return 6;"), "✓ patched")
+			a.next()
+			a.want(a.next(), "two", "6", "again", "6", "early", "6", "entry", "6")
+			contains(t, a.edit("point.c", "one(void) { return 6;", "one(void) { return 7;", "= self; return 6;", "= self; return 7;"), "✓ patched")
+			a.want(a.next(), "two", "7", "again", "7", "early", "7", "entry", "7")
+			contains(t, a.edit("point.c", "one(void) { return 7;", "one(void) { return 8;", "int two(void) {", "static const fn more[] = {self, one};\nint two(void) {", "f = one;", "f = more[early() > 0];"), "✓ patched")
+			a.want(a.next(), "two", "8", "again", "7", "early", "8", "entry", "8")
+			contains(t, a.edit("point.c", "one(void) { return 8;", "one(void) { return 9;", "= self; return 7;", "= self; return 8;"), "✓ patched")
+			a.want(a.next(), "two", "9", "again", "8", "early", "9", "entry", "9")
+		})
 	}
 }
 

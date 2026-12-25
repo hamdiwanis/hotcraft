@@ -736,11 +736,7 @@ func (w *whole) resolve(pl *place, s *obj.Sym, r obj.Reloc, unwind bool) (uint64
 		return w.load(w.units[it.unit].Latest, w.units[it.unit].Source, it.a).addr + off, nil
 	}
 	if it.a.Kind == obj.Text {
-		in := int64(off) + r.Add
-		if r.Kind == obj.PCRel32 || r.Kind == obj.Call32 {
-			in += 4 + int64(r.Tail) // x86: relative to the end of the instruction
-		}
-		if c := w.placed[it.a]; c != nil && in != 0 {
+		if c := w.placed[it.a]; c != nil && r.At(&obj.Sym{Off: off}) != 0 {
 			return c.addr + off, nil
 		}
 	}

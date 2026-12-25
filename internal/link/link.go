@@ -893,10 +893,7 @@ func (l *linker) resolve(pl *place, s *obj.Sym, r obj.Reloc, unwind bool) (uint6
 	case obj.IsPart(t.Name()):
 	case t.Kind == obj.Text && l.once[from] && from.Calls(r) && l.placed[t] != nil && !destructor.MatchString(t.Name()):
 	case t.Kind == obj.Text:
-		off := int64(s.Off) + r.Add
-		if r.Kind == obj.PCRel32 || r.Kind == obj.Call32 {
-			off += 4 + int64(r.Tail) // x86: relative to the end of the instruction
-		}
+		off := r.At(s)
 		// A place inside a function, or its unwind information, means this
 		// very copy. The function itself means whichever copy is current:
 		// its first address, which jumps there.
