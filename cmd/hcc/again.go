@@ -87,6 +87,7 @@ func (r *runner) again(saved time.Time) error {
 			r.ahead = true
 			say("·", "%s on disk is still the old build: build it yourself before you run it without hcc", r.args[0])
 		}
+		r.wait(r.s.Describe)
 		return nil
 	case len(bad) > 0:
 		return r.failed(r.outcome(nil, err, nil, 0), "compile error\n%s", bad[0].Output)

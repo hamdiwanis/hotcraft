@@ -831,23 +831,18 @@ func (s *Session) patch(units []*unit, saved map[string]bool, res *Result) error
 		return err
 	}
 	mods := s.modules()
-	files, by := map[string]bool{}, map[*part]*unit{}
+	files := map[string]bool{}
 	maps.Copy(files, saved)
-	var parts []link.Part
 	for i, m := range mods {
-		lp := link.Part{Program: m.prog}
 		for _, p := range behind[i] {
 			if m.fresh {
 				for _, f := range newer(p.unit.files(), m.built) {
 					files[f] = true
 				}
 			}
-			u := p.unit
-			lp.Changes = append(lp.Changes, link.Change{Source: u.Source, New: u.last.file, Keep: p.hooksOf(u.last.file), Carry: len(carried.types) > 0, Fresh: carried.fresh[p], Recast: recast(p.types, u.last.types, carried.types)})
-			by[p] = u
 		}
-		parts = append(parts, lp)
 	}
+	parts, by := changes(mods, behind, carried)
 	patches, err := link.Link(parts)
 	if err != nil {
 		return readable(err)
@@ -867,6 +862,20 @@ func (s *Session) patch(units []*unit, saved map[string]bool, res *Result) error
 		p.types, p.debug = layout.After(live, u.last.types), u.last.debug
 	}
 	return s.follow(mods, patches, res)
+}
+
+func changes(mods []*module, behind [][]*part, carried carry) (parts []link.Part, by map[*part]*unit) {
+	by = map[*part]*unit{}
+	for i, m := range mods {
+		lp := link.Part{Program: m.prog}
+		for _, p := range behind[i] {
+			u := p.unit
+			lp.Changes = append(lp.Changes, link.Change{Source: u.Source, New: u.last.file, Keep: p.hooksOf(u.last.file), Carry: len(carried.types) > 0, Fresh: carried.fresh[p], Recast: recast(p.types, u.last.types, carried.types)})
+			by[p] = u
+		}
+		parts = append(parts, lp)
+	}
+	return parts, by
 }
 
 // follow leads loops that still run old code to the new one, now that the

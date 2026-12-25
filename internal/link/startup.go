@@ -318,7 +318,7 @@ func (w *whole) insert(u int, done []int) {
 		}
 	}
 	alien := func(i int) bool { // assembly, or a library in the executable
-		return i >= 0 && i < len(w.held.Startup) && !known[i] && !slices.Contains([]string{"frame_dummy", "init_have_lse_atomics"}, w.held.Startup[i].Name)
+		return i >= 0 && i < len(w.held.Startup) && !known[i] && !w.held.Startup[i].Compiler()
 	}
 	if before < 0 && after < 0 {
 		m := w.main()

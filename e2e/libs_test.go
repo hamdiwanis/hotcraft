@@ -379,10 +379,45 @@ func TestLibraryRestartOnDemand(t *testing.T) {
 	a.patched(a.edit("engine.cpp", "side * side", "side * side + 1"), "Square::area() const")
 	a.edit("plugin.cpp", "counter * 10 + 1", "counter * 10 + 2")
 	a.restart()
-	a.want(a.next(), "area", "9")
-	a.patched(a.edit("main.cpp", "return 0; }", "return 1; }"), "extra()", "Square::area() const")
+	a.want(a.next(), "area", "10")
+	a.patched(a.edit("main.cpp", "return 0; }", "return 1; }"), "extra()")
 	a.want(a.next(), "area", "10", "extra", "1")
 	a.want(a.loadsPatched("plugin_tick"), "plugin", "9012")
+	a.patched(a.edit("shared.h", "x * 1", "x * 3"), "scale(int)")
+	a.patched(a.edit("common.cpp", `WHERE "-v1"`, `WHERE "-v2"`), "common_name()")
+	a.loads(false)
+	a.restart()
+	a.want(a.next(), "area", "10", "extra", "1", "scaled", "21/21", "common", "app-v2/engine-v2")
+	a.patched(a.edit("engine.cpp", "side * side + 1", "side * side + 2"), "Square::area() const")
+	a.patched(a.edit("shared.h", "x * 3", "x * 1"), "scale(int)")
+	st := a.next()
+	a.want(st, "area", "11", "scaled", "7/7")
+
+	a.edit("engine.cpp", "static int counter = 500;", "static int counter = 5;")
+	if out, err := a.hcc("restart"); err == nil || !strings.Contains(out, library("engine")+" has the old initial value of counter") {
+		t.Errorf("hcc restart: %v %s", err, out)
+	}
+	a.want(a.next(), "pid", st["pid"], "area", "11")
+}
+
+// What a library runs while it is loaded can't have the changes.
+func TestLibraryRestartStartup(t *testing.T) {
+	t.Parallel()
+	a := buildLibs(t)
+	a.rewrite("engine.cpp", "int engine_press()", "static int began = engine_total_seen();\nint engine_press()")
+	a.sh("sh", "build.sh")
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil, a.dir)
+	first := a.next()
+	a.patched(a.edit("engine.cpp", "engine_total * 1", "engine_total * 2"), "engine_total_seen()")
+	if out, err := a.hcc("restart"); err == nil || !strings.Contains(out, library("engine")+" runs code while it is loaded") {
+		t.Errorf("hcc restart: %v %s", err, out)
+	}
+	a.want(a.next(), "pid", first["pid"])
+	a.patched(a.edit("engine.cpp", "engine_total * 2", "engine_total * 1"), "engine_total_seen()")
+	a.restart()
+	if now := a.next(); now["pid"] == first["pid"] {
+		t.Error("the program didn't start again")
+	}
 }
 
 // The program that loads the libraries is somebody else's.

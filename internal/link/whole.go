@@ -52,6 +52,9 @@ type Entry struct {
 	Name string
 }
 
+// Compiler reports whether it comes with the compiler.
+func (e Entry) Compiler() bool { return e.Name == "frame_dummy" || e.Name == "init_have_lse_atomics" }
+
 // Write is new content for a place in the program itself.
 type Write struct {
 	Addr uint64

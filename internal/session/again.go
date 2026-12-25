@@ -87,6 +87,10 @@ func (s *Session) Again(args []string, stop func() error) error {
 		return err
 	}
 	p, err := n.whole(parts, s.disk)
+	var libs along
+	if err == nil {
+		libs, err = n.along()
+	}
 	if err == nil && !s.disk.current() {
 		err = ErrRebuilt
 	}
@@ -95,7 +99,7 @@ func (s *Session) Again(args []string, stop func() error) error {
 		err = stop()
 	}
 	if err == nil {
-		err = n.begin(p, s.disk)
+		err = n.begin(p, libs, s.disk)
 	}
 	if err != nil {
 		n.Cmd.Process.Kill()
@@ -104,8 +108,7 @@ func (s *Session) Again(args []string, stop func() error) error {
 		mark(s.units, s.modules())
 		return err
 	}
-	s.Ahead = len(p.Redirects)+len(p.Writes) > 0
-	n.replaced = map[uint64]*replaced{}
+	s.Ahead = len(p.Redirects)+len(p.Writes)+len(libs.redirects()) > 0
 	for _, r := range slices.Concat(p.Redirects, p.Startup) {
 		if r.Name != "" {
 			f := n.exe.parts[r.Source]
@@ -118,7 +121,6 @@ func (s *Session) Again(args []string, stop func() error) error {
 	}
 	for src, f := range n.exe.parts {
 		if u := f.unit; n.exe.prog.Unsure[src] == nil {
-			n.exe.prog.Objects[src] = u.last.file
 			f.types, f.debug = u.last.types, u.last.debug
 			u.pending, u.with = false, nil
 		}
@@ -202,7 +204,7 @@ func (s *Session) whole(units []link.Unit, d *disk) (*link.Patch, error) {
 	var late []string
 	for _, m := range s.libs {
 		for _, f := range m.outdated() {
-			late = append(late, fmt.Sprintf("%s was changed after %s was built, and the program uses that from the start", filepath.Base(f), m.name()))
+			late = append(late, fmt.Sprintf("%s was changed after %s was built: %s", filepath.Base(f), m.name(), m.prog.Unsure[f].Why))
 		}
 	}
 	if len(late) > 0 {
@@ -212,7 +214,7 @@ func (s *Session) whole(units []link.Unit, d *disk) (*link.Patch, error) {
 	if err != nil {
 		return nil, err
 	}
-	h, err := s.waiting(parts, d.image)
+	h, err := s.waiting(parts)
 	if err != nil {
 		return nil, err
 	}
@@ -220,14 +222,103 @@ func (s *Session) whole(units []link.Unit, d *disk) (*link.Patch, error) {
 	if err != nil {
 		return nil, readable(err)
 	}
+	for src, f := range s.exe.parts {
+		if s.exe.prog.Unsure[src] == nil {
+			s.exe.prog.Objects[src] = f.unit.last.file
+		}
+	}
 	s.news = append(s.news, p)
 	return p, s.write(p)
 }
 
-// outdated lists the sources whose changes a library lacks.
+// along is what the libraries that the program starts with get before that.
+type along struct {
+	mods    []*module
+	patches []*link.Patch
+	units   map[*part]*unit
+}
+
+func (a along) redirects() (out []link.Redirect) {
+	for _, p := range a.patches {
+		out = append(out, p.Redirects...)
+	}
+	return out
+}
+
+func (s *Session) along() (a along, err error) {
+	a.mods = s.modules()
+	behind, _, err := s.plan(nil, &Result{})
+	if err != nil {
+		return a, err
+	}
+	var parts []link.Part
+	parts, a.units = changes(a.mods, behind, carry{})
+	if a.patches, err = link.Link(parts); err != nil {
+		return a, readable(err)
+	}
+	var reasons []string
+	for i, p := range a.patches {
+		m := a.mods[i]
+		for _, n := range demangle(slices.Clone(p.Kept)) {
+			reasons = append(reasons, fmt.Sprintf("%s has the old initial value of %s", m.name(), n))
+		}
+		if m == s.exe || len(a.redirects()) == 0 {
+			continue
+		}
+		runs, err := s.startup(m)
+		if err != nil {
+			return a, err
+		}
+		for _, f := range runs {
+			if !f.Compiler() {
+				reasons = append(reasons, m.name()+" runs code while it is loaded, and that is still the old one")
+				break
+			}
+		}
+	}
+	if len(reasons) > 0 {
+		return a, &link.Restart{Reasons: reasons}
+	}
+	for _, p := range a.patches {
+		if err := s.write(p); err != nil {
+			return a, err
+		}
+	}
+	s.news = append(s.news, a.patches...)
+	return a, s.gate(a.mods, a.patches)
+}
+
+// startup lists what a module runs while it is loaded.
+func (s *Session) startup(m *module) (out []link.Entry, err error) {
+	parts, err := m.im.Parts()
+	if err != nil {
+		return nil, err
+	}
+	names := m.im.Names()
+	for _, p := range parts.Startup {
+		b, err := s.Conn.Read(p.Addr+m.at.Slide, p.Size)
+		if err != nil {
+			return nil, err
+		}
+		size := 8
+		if parts.Offsets {
+			size = 4
+		}
+		for ; len(b) >= size; b = b[size:] {
+			at := m.at.From + uint64(binary.LittleEndian.Uint32(b))
+			if !parts.Offsets {
+				at = binary.LittleEndian.Uint64(b)
+			}
+			out = append(out, link.Entry{Addr: at, Name: names[at-m.at.Slide]})
+		}
+	}
+	return out, nil
+}
+
+// outdated lists the sources whose changes a library can't get.
 func (m *module) outdated() (out []string) {
 	for src, p := range m.parts {
-		if len(newer(p.unit.files(), m.builtFrom(p.unit))) > 0 && (m.prog.Unsure[src] != nil || unlike(p.built, p.unit.last.file)) {
+		if m.prog.Unsure[src] != nil && len(newer(p.unit.files(), m.builtFrom(p.unit))) > 0 {
 			out = append(out, src)
 		}
 	}
@@ -236,7 +327,7 @@ func (m *module) outdated() (out []string) {
 }
 
 // begin puts the changes in place and lets the program go on.
-func (s *Session) begin(p *link.Patch, d *disk) error {
+func (s *Session) begin(p *link.Patch, libs along, d *disk) error {
 	parts, err := d.image.Parts()
 	if err != nil {
 		return err
@@ -256,6 +347,12 @@ func (s *Session) begin(p *link.Patch, d *disk) error {
 		}
 		pairs = append(pairs, [2]uint64{r.At, r.To})
 	}
+	for i, m := range libs.mods {
+		s.prepare(m, libs.patches[i], libs.units)
+	}
+	for _, r := range libs.redirects() {
+		pairs = append(pairs, [2]uint64{r.At, r.To})
+	}
 	c, err := s.jumps(pairs, nil, false)
 	if err != nil {
 		return err
@@ -266,16 +363,26 @@ func (s *Session) begin(p *link.Patch, d *disk) error {
 	if err := s.Conn.Begin(c.Jumps, writes); err != nil {
 		return err
 	}
-	for _, r := range p.Redirects {
-		s.gates.at[r.At].set = true
+	for _, p := range pairs {
+		s.gates.at[p[0]].set = true
 	}
+	for _, r := range libs.redirects() {
+		s.replace(r, true)
+	}
+	for _, p := range libs.patches {
+		p.Commit()
+	}
+	for p, u := range libs.units {
+		p.types, p.debug = u.last.types, u.last.debug
+	}
+	s.settled()
 	s.still = false
 	return nil
 }
 
 // waiting describes the program that waits. The addresses are those in the
 // process.
-func (s *Session) waiting(parts *image.Parts, im *image.Image) (*link.Held, error) {
+func (s *Session) waiting(parts *image.Parts) (*link.Held, error) {
 	c := s.Conn
 	h := &link.Held{Exports: parts.Exports, Imports: parts.Imports, Read: c.Read, Exact: runtime.GOOS != "darwin"}
 	for _, p := range parts.Code {
@@ -293,23 +400,8 @@ func (s *Session) waiting(parts *image.Parts, im *image.Image) (*link.Held, erro
 		return nil, err
 	}
 	h.Threads = link.Threads(spare)
-	names := im.Names()
-	for _, p := range parts.Startup {
-		b, err := c.Read(p.Addr+c.Slide, p.Size)
-		if err != nil {
-			return nil, err
-		}
-		size := 8
-		if parts.Offsets {
-			size = 4
-		}
-		for ; len(b) >= size; b = b[size:] {
-			at := c.Exe + uint64(binary.LittleEndian.Uint32(b))
-			if !parts.Offsets {
-				at = binary.LittleEndian.Uint64(b)
-			}
-			h.Startup = append(h.Startup, link.Entry{Addr: at, Name: names[at-c.Slide]})
-		}
+	if h.Startup, err = s.startup(s.exe); err != nil {
+		return nil, err
 	}
 	var libs map[string]bool
 	h.Mentions = func(name string) (bool, error) {
