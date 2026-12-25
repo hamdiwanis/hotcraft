@@ -577,7 +577,8 @@ What doesn't work:
   `ptrace`, hotcraft pauses threads with a signal and says so. Waiting
   calls then return early, a thread that blocks all signals makes the patch
   fail, many saves of optimised files are refused, and changed structs need a
-  restart in spite of [hooks](hooks.md).
+  restart in spite of [hooks](hooks.md). hotcraft then can't say either which
+  functions still run their old code.
 - **`hcc attach` refuses** programs that are statically linked, stopped or held
   by a debugger, that restrict their own system calls (seccomp), that run with a
   shadow stack (CET), that use musl or ThreadSanitizer, that were patched
@@ -594,7 +595,9 @@ What doesn't work:
   would be safe. With clang, so are edits that renumber lambdas elsewhere in
   the file. hotgraft's matching by content is the model for improving this.
 - **A function that never returns keeps its old code,** such as a main loop.
-  Moving the loop's body into a function of its own makes it editable.
+  Moving the loop's body into a function of its own makes it editable. In an
+  optimised build, that code can hold a copy of the function you edit. hotcraft
+  then names the loop as what still runs its old code.
 - Only the main program is patched, not its shared libraries.
 - **Optimised builds:** hotcraft can't see copies of a function in a file that
   isn't in `compile_commands.json` and has no debug information. If the program
