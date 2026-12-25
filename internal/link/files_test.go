@@ -6,6 +6,7 @@ import (
 	"os"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -531,4 +532,32 @@ func TestMovesToOthersOfTheName(t *testing.T) {
 			})
 		}
 	}
+}
+
+// gcc 15 writes an L in these names, and the program may be from an older one.
+func TestNewerNames(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("clang doesn't write it")
+	}
+	const source = `
+static int work(int) __asm__(BEFORE "4workEi");
+static int count __asm__(BEFORE "5countE") = 1;
+static int work(int x) { return x + ++count; }
+int f() { return work(1); }
+`
+	named := func(before, src string) string { return strings.ReplaceAll(src, "BEFORE", strconv.Quote(before)) }
+	const older, newer = "_ZN12_GLOBAL__N_1", "_ZN12_GLOBAL__N_1L"
+	eachCompiler(t, func(t *testing.T, cxx string) {
+		for _, c := range [][2]string{{older, newer}, {newer, older}, {newer, newer}} {
+			p := ownNames(compileWith(t, cxx, named(c[0], source)))
+			if l := p.live(t, Change{Source: "a.cpp", New: compileWith(t, cxx, named(c[1], source))}); len(l.Names()) > 0 {
+				t.Errorf("%s: patched %q", c, l.Names())
+			}
+			edited := strings.Replace(source, "return x +", "return 2 + x +", 1)
+			l := p.live(t, Change{Source: "a.cpp", New: compileWith(t, cxx, named(c[1], edited))})
+			if symbols(l.Names()) != "ZN12_GLOBAL__N_14workEi" || len(l.Fresh) > 0 {
+				t.Errorf("%s: patched %q, new %q", c, l.Names(), l.Fresh)
+			}
+		}
+	})
 }

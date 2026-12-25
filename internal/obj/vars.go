@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/hamdiwanis/hotcraft/internal/mangle"
 )
 
 // What Vars says about a variable that has no memory of its own.
@@ -184,7 +186,7 @@ func named(d *dwarf.Data, e *dwarf.Entry) string {
 	for range 2 {
 		for _, a := range []dwarf.Attr{dwarf.AttrLinkageName, dwarf.AttrName} {
 			if n, _ := e.Val(a).(string); n != "" {
-				return n
+				return mangle.Plain(n)
 			}
 		}
 		at, ok := e.Val(dwarf.AttrSpecification).(dwarf.Offset)

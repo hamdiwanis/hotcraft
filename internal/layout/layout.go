@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/hamdiwanis/hotcraft/internal/mangle"
 	"github.com/hamdiwanis/hotcraft/internal/obj"
 )
 
@@ -191,7 +192,7 @@ func isCall(name string) bool { return name == "operator()" || strings.HasPrefix
 // address.
 func (o *operators) symbol(e *dwarf.Entry) string {
 	if s, _ := e.Val(dwarf.AttrLinkageName).(string); s != "" {
-		return s
+		return mangle.Plain(s)
 	}
 	at, ok := e.Val(dwarf.AttrLowpc).(uint64)
 	if !ok {
@@ -410,6 +411,7 @@ func walk(d *data, r *dwarf.Reader, scope string, out Types, calls *operators) e
 					if name, _ = decl.Val(dwarf.AttrLinkageName).(string); name == "" {
 						name, _ = decl.Val(dwarf.AttrName).(string)
 					}
+					name = mangle.Plain(name)
 				}
 			}
 			if isCall(name) && symbol != "" {
@@ -461,7 +463,7 @@ func function(d *data, e *dwarf.Entry, symbol string, out Types) error {
 	}
 	for _, v := range []any{decl.Val(dwarf.AttrLinkageName), e.Val(dwarf.AttrLinkageName)} {
 		if s, ok := v.(string); ok && s != "" {
-			name = s
+			name = mangle.Plain(s)
 		}
 	}
 	if name == "" {

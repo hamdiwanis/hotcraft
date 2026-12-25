@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/hamdiwanis/hotcraft/internal/mangle"
 	"github.com/hamdiwanis/hotcraft/internal/obj"
 )
 
@@ -197,7 +198,7 @@ func elfFunctions(b []byte) (*dwarf.Data, map[uint64][]string, error) {
 		at := uint64(s.Section)<<32 + s.Value
 		binary.LittleEndian.PutUint64(b[table.Offset+uint64(i+1)*elf.Sym64Size+8:], at)
 		if elf.ST_TYPE(s.Info) == elf.STT_FUNC {
-			names[at] = append(names[at], s.Name)
+			names[at] = append(names[at], mangle.Plain(s.Name))
 		}
 	}
 	d, err := e.DWARF()

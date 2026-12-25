@@ -41,8 +41,11 @@ func TestLoosen(t *testing.T) {
 		"\taddq\t$352, %rsp  # imm = 0x160\n\tpopq\t%rbp\n\tret\n\t.size\trun, .-run\nother:\n\tmovl\t$1, -4(%rbp)\n"
 	const want = "run:  # @run\n.LFB0:\n\tpushq\t%rbp\n\tsubq\t$32, %rsp\n\t{disp32} movl\t$1, -4(%rbp)\n\taddq\t$8, %rsp\n\tcall\trest\n" +
 		"\tleave\n\tret\n\t.size\trun, .-run\nother:\n\tmovl\t$1, -4(%rbp)\n"
-	if got := Loosen(asm, "run"); got != want {
-		t.Errorf("%s", got)
+	for _, n := range [][2]string{{"run", "run"}, {"_ZN12_GLOBAL__N_1L3runEv", "_ZN12_GLOBAL__N_13runEv"}} {
+		got := Loosen(strings.ReplaceAll(asm, "run", n[0]), n[1])
+		if got != strings.ReplaceAll(want, "run", n[0]) {
+			t.Errorf("%s", got)
+		}
 	}
 }
 

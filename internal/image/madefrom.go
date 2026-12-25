@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/hamdiwanis/hotcraft/internal/mangle"
 )
 
 // MadeFrom reports whether a unit was linked from this very object file: the
@@ -34,6 +36,7 @@ func (im *Image) MadeFrom(object string, n int) (made, known bool) {
 	var weak []elf.Symbol
 	unsure := false
 	for _, s := range syms {
+		s.Name = mangle.Plain(s.Name)
 		kind, bind, t := elf.ST_TYPE(s.Info), elf.ST_BIND(s.Info), im.Globals
 		if kind != elf.STT_FUNC && kind != elf.STT_OBJECT || int(s.Section) >= len(o.Sections) || s.Size == 0 {
 			continue

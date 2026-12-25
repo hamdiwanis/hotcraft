@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/hamdiwanis/hotcraft/internal/mangle"
 )
 
 var le = binary.LittleEndian
@@ -27,8 +29,12 @@ func (f *File) readELF(b []byte, optimised bool) error {
 	if err != nil {
 		return err
 	}
+	for i := range syms {
+		syms[i].Name = mangle.Plain(syms[i].Name)
+	}
 	atoms := make([]*Atom, len(e.Sections))
 	for i, s := range e.Sections {
+		s.Name = mangle.Plain(s.Name)
 		if s.Name == ".note.GNU-stack" {
 			f.ExecStack = s.Flags&elf.SHF_EXECINSTR != 0
 		}

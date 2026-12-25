@@ -143,3 +143,37 @@ func TestHas(t *testing.T) {
 		}
 	}
 }
+
+func TestNewerNames(t *testing.T) {
+	dir := t.TempDir()
+	const source = `
+static int work(int) __asm__(BEFORE "4workEi");
+static int count __asm__(BEFORE "5countE") = 1;
+static int work(int x) { return x + count; }
+int main(void) { return work(1); }
+`
+	for before, name := range map[string]string{"_ZN12_GLOBAL__N_1": "old", "_ZN12_GLOBAL__N_1L": "new"} {
+		build(t, dir, source, "-O0", "-g", `-DBEFORE="`+before+`"`, "-c", "-o", name+".o", "a.c")
+		build(t, dir, "", "-o", name, name+".o")
+	}
+	for _, n := range []string{"old", "new"} {
+		im, err := Open(filepath.Join(dir, n))
+		if err != nil {
+			t.Fatal(err)
+		}
+		units, _ := im.Find(filepath.Join(dir, "a.c"))
+		if len(units) != 1 {
+			t.Fatalf("%s: units %v", n, units)
+		}
+		for _, v := range []string{"_ZN12_GLOBAL__N_14workEi", "_ZN12_GLOBAL__N_15countE"} {
+			if im.Locals(units[0])[v].Addr == 0 {
+				t.Errorf("%s: no %s in %v", n, v, im.Locals(units[0]))
+			}
+		}
+		for _, o := range []string{"old", "new"} {
+			if made, known := im.MadeFrom(filepath.Join(dir, o+".o"), units[0]); !made || !known {
+				t.Errorf("%s from %s.o: %v %v", n, o, made, known)
+			}
+		}
+	}
+}

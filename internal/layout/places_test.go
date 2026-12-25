@@ -107,13 +107,15 @@ template <class T> T twice(T x) { return x + x; }
 namespace deep { namespace { int secret() { return 6; } } }
 static int same(int x) { return x; }
 static int same(long x) { return x; }
+static int newer() __asm__("_ZN12_GLOBAL__N_1L5newerEv");
+static int newer() { return 7; }
 #line 1 "/elsewhere/b.cpp"
 int moved() {
 	auto f = [](int x) {
 		return x;
 	};
 	n::S s;
-	return f(1) + s.inside() + s.outside() + hidden() + twice(2) + in_header() + deep::secret() + same(1) + same(1L);
+	return f(1) + s.inside() + s.outside() + hidden() + twice(2) + in_header() + deep::secret() + same(1) + same(1L) + newer();
 }
 `), 0o600)
 	cxx := os.Getenv("CXX")
@@ -130,6 +132,10 @@ int moved() {
 	if err != nil {
 		t.Fatal(err)
 	}
+	newer := "_ZN12_GLOBAL__N_15newerEv"
+	if runtime.GOOS == "darwin" {
+		newer = "ZN12_GLOBAL__N_1L5newerEv"
+	}
 	for _, c := range []struct {
 		symbol string
 		want   obj.Place
@@ -144,6 +150,7 @@ int moved() {
 		{"_ZN4deep12_GLOBAL__N_16secretEv", obj.Place{File: source, Line: 14}},
 		{"_ZL4samei", obj.Place{File: source, Line: 15}},
 		{"_ZL4samel", obj.Place{File: source, Line: 16}},
+		{newer, obj.Place{File: source, Line: 18}},
 		{"_Z5movedv", obj.Place{File: "/elsewhere/b.cpp", Line: 1}},
 	} {
 		if runtime.GOOS == "darwin" {

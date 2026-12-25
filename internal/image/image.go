@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/hamdiwanis/hotcraft/internal/mangle"
 	"github.com/hamdiwanis/hotcraft/internal/obj"
 )
 
@@ -152,6 +153,7 @@ func (im *Image) readELF() error {
 	}
 	var cur *unit
 	for _, s := range syms {
+		s.Name = mangle.Plain(s.Name)
 		im.named(s.Name)
 		t := elf.ST_TYPE(s.Info)
 		if t == elf.STT_FILE {

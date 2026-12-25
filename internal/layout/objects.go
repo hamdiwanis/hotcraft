@@ -10,6 +10,8 @@ import (
 	"os"
 	"slices"
 	"strings"
+
+	"github.com/hamdiwanis/hotcraft/internal/mangle"
 )
 
 var le = binary.LittleEndian
@@ -190,6 +192,7 @@ func openELF(b []byte) (*dwarf.Data, symbols, error) {
 		return nil, s, err
 	}
 	for _, y := range list {
+		y.Name = mangle.Plain(y.Name)
 		switch elf.ST_TYPE(y.Info) {
 		case elf.STT_OBJECT, elf.STT_FUNC:
 			s.names[y.Value] = y.Name

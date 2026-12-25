@@ -5,6 +5,8 @@ import (
 	"math"
 	"slices"
 	"strings"
+
+	"github.com/hamdiwanis/hotcraft/internal/mangle"
 )
 
 // maxFrame is how large a frame may get. Each time that the variables of a
@@ -421,9 +423,9 @@ func Loosen(asm, name string) string {
 		s, _, _ := strings.Cut(l, "#")
 		s = strings.TrimSpace(s)
 		switch {
-		case strings.HasPrefix(l, name+":"):
+		case strings.HasPrefix(mangle.Plain(l), name+":"):
 			inside = true
-		case inside && strings.HasPrefix(s, ".size") && strings.Contains(s, name):
+		case inside && strings.HasPrefix(s, ".size") && strings.Contains(mangle.Plain(s), name):
 			inside = false
 		case inside && held != "" && strings.HasPrefix(s, "popq\t%rbp"):
 			out.WriteString("\tleave\n")
