@@ -96,6 +96,8 @@ type File struct {
 	Frames map[*Atom][]*Frame
 	Notes  []string // things the reader could not represent
 
+	ExecStack bool // it puts code on the stack
+
 	starts map[*Atom][]int64 // where constants begin in shared sections
 	fps    map[*Atom]string
 }

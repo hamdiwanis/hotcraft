@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -80,4 +81,19 @@ func TestComesBack(t *testing.T) {
 		n, _, _ := strings.Cut(a.next()["c"], "/")
 		return len(n) > 4
 	})
+}
+
+// gcc calls a nested function through a pointer to code that it writes to the
+// stack. Programs without such a function can't run code there.
+func TestNestedFunction(t *testing.T) {
+	t.Parallel()
+	if strings.Contains(env("CC", "cc"), "clang") || runtime.GOOS == "darwin" {
+		t.Skip("only gcc has nested functions")
+	}
+	a := start(t)
+	said := a.edit("util.c", "int c_next(void) {\n\tstatic int n = 0;\n\tn++;", "int call(void (*f)(void)) { f(); return 0; }\nint c_next(void) {\n\tstatic int n = 0;\n\tint by = 1;\n\tvoid add(void) { n += by; }\n\tcall(add);")
+	if !strings.Contains(said, "nested function") {
+		t.Errorf("not refused: %s", said)
+	}
+	a.next()
 }

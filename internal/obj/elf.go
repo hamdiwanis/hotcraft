@@ -26,6 +26,9 @@ func (f *File) readELF(b []byte) error {
 	}
 	atoms := make([]*Atom, len(e.Sections))
 	for i, s := range e.Sections {
+		if s.Name == ".note.GNU-stack" {
+			f.ExecStack = s.Flags&elf.SHF_EXECINSTR != 0
+		}
 		if s.Flags&elf.SHF_ALLOC == 0 || s.Name == ".eh_frame" || s.Type == elf.SHT_NOTE {
 			continue
 		}

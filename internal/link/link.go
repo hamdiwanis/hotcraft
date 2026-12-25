@@ -35,6 +35,8 @@ type Program struct {
 
 	Unsure map[string]*Unsure // source files that may not be what the program has
 
+	ExecStack bool // the program may run code on its stack
+
 	left   map[uint64][][2]uint64     // by destructor: abandoned objects, which it must not touch
 	absent map[string]map[string]bool // by source file: what it had when the program was built, but isn't found
 
@@ -249,6 +251,9 @@ func (p *Program) Link(changes []Change) (*Patch, error) {
 	for _, c := range changes {
 		if old := p.Objects[c.Source]; old != nil {
 			l.checkLambdas(old, c.New)
+			if c.New.ExecStack && !old.ExecStack && !p.ExecStack {
+				l.reason("the address of a nested function is used, and the program can't run code on its stack")
+			}
 			if !slices.Equal(old.Startup(), c.New.Startup()) {
 				l.reason("code that runs at startup changed (a global's constructor or initial value)")
 			}

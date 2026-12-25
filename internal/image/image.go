@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 
 	"github.com/hamdiwanis/hotcraft/internal/obj"
@@ -30,6 +31,8 @@ type Image struct {
 	// TPOff turns the address of a thread-local into its offset from the
 	// thread pointer (Linux).
 	TPOff int64
+
+	ExecStack bool // the program may run code on its stack
 }
 
 type unit struct {
@@ -82,6 +85,7 @@ func (im *Image) readELF() error {
 	if err != nil {
 		return fmt.Errorf("no symbol table (is the program stripped?): %w", err)
 	}
+	im.ExecStack = !slices.ContainsFunc(e.Progs, func(p *elf.Prog) bool { return p.Type == elf.PT_GNU_STACK && p.Flags&elf.PF_X == 0 })
 	for _, p := range e.Progs {
 		if p.Type == elf.PT_TLS {
 			if al := max(p.Align, 1); e.Machine == elf.EM_AARCH64 {
