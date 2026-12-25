@@ -110,6 +110,17 @@ f00fb155fc | lock cmpxchg %edx,-0x4(%rbp) | 5 rax,flags= rax,rdx,rbp fp[-4]4 bot
 660f73dd08 | psrldq $0x8,%xmm5 | 5 v5= v5
 6a00 | push $0x0 | 2
 5b | pop %rbx | 1 rbx=
+62f17f287f45fd | vmovdqu8 %ymm0,-0x60(%rbp) | 7 rbp,v0 fp[-96]32 write
+62f17f487f442401 | vmovdqu8 %zmm0,0x40(%rsp) | 8 rsp,v0 sp[64]64 write
+62f17f487f842448000000 | vmovdqu8 %zmm0,0x48(%rsp) | 11 rsp,v0 sp[72]64 write
+62f17f487f842440000000 | vmovdqu8 %zmm0,0x40(%rsp) | 11 rsp,v0 sp[64]64 write
+62e1fe486f4dff | vmovdqu64 -0x40(%rbp),%zmm17 | 7 v17= rbp fp[-64]64 read
+62e17c4828d1 | vmovaps %zmm1,%zmm18 | 6 v18= v1
+62317c4828cb | vmovaps %zmm19,%zmm9 | 6 v9= v19
+62e1fd086f64c502 | vmovdqa64 0x20(%rbp,%rax,8),%xmm20 | 8 v20= rax,rbp fp[32+]16 read
+62e17e486f28 | vmovdqu32 (%rax),%zmm21 | 6 v21= rax
+62f16c4858d9 | vaddps %zmm1,%zmm2,%zmm3 | 6 v3= v1,v2 odd
+62f17c48111424 | vmovups %zmm2,(%rsp) | 7 rsp,v2 sp[0]64 write
 c5fd7f45c0 | vmovdqa %ymm0,-0x40(%rbp) | 5 rbp,v0 fp[-64]32 write
 c5fa104508 | vmovss 0x8(%rbp),%xmm0 | 5 v0= rbp fp[8]4 read
 c5fa114598 | vmovss %xmm0,-0x68(%rbp) | 5 rbp,v0 fp[-104]4 write
@@ -171,6 +182,34 @@ c3 | ret | 1 ret
 f30f1efa | endbr64 | 4
 660f1f0400 | nopw (%rax,%rax,1) | 5
 `, false, decodeX86)
+}
+
+func TestDecodeScaled(t *testing.T) {
+	masked := []byte{0x62, 0xf1, 0x7f, 0x49, 0x7f, 0x45, 0xfc} // vmovdqu8 %zmm0,-0x100(%rbp){%k1}
+	if in, err := decodeX86(masked, 0); err == nil {
+		t.Errorf("%s, but how its offset is scaled isn't known", tell(in, false))
+	}
+}
+
+func TestDecodeStackPointer(t *testing.T) {
+	for _, c := range []struct {
+		hex   string
+		by    int64
+		known bool
+	}{
+		{"4883ec08", -8, true},           // sub $0x8,%rsp
+		{"488d6424f8", -8, true},         // lea -0x8(%rsp),%rsp
+		{"488da42470000000", 0x70, true}, // lea 0x70(%rsp),%rsp
+		{"488d65d8", 0, false},           // lea -0x28(%rbp),%rsp
+		{"488d6404f8", 0, false},         // lea -0x8(%rsp,%rax,1),%rsp
+		{"8d6424f8", 0, false},           // lea -0x8(%rsp),%esp
+	} {
+		code, _ := hex.DecodeString(c.hex)
+		in, err := decodeX86(code, 0)
+		if err != nil || in.sp != c.by || in.spSet == c.known || c.known && in.frame != nil {
+			t.Errorf("%s: moves the stack pointer by %d, known: %v (%v)", c.hex, in.sp, !in.spSet, err)
+		}
+	}
 }
 
 func TestDecodeArm64(t *testing.T) {

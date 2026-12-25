@@ -652,6 +652,16 @@ func testCorrect(t *testing.T, cc compiler) {
 	}
 }
 
+func TestAVX512(t *testing.T) {
+	cc, ok := compilers(t)["AVX"]
+	if !ok {
+		t.Skip("only for x86-64")
+	}
+	cc.args = append(cc.args, "-march=x86-64-v4")
+	testCorrect(t, cc)
+	testManyArguments(t, cc)
+}
+
 func TestCorrectInlined(t *testing.T) { onHost(t, testCorrectInlined) }
 
 func testCorrectInlined(t *testing.T, cc compiler) {

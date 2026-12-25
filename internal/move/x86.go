@@ -98,8 +98,9 @@ type decoded struct {
 	rex, pre  byte // pre: the last of 66, f2, f3; 0 if none
 	wide16    bool
 	rep, lock bool
-	space     int  // the opcode map: 0, 1 (0f), 2 (0f 38), 3 (0f 3a)
-	vex, wide bool // wide: 32 bytes
+	space     int // the opcode map: 0, 1 (0f), 2 (0f 38), 3 (0f 3a)
+	vex       bool
+	whole     int64 // the size of a vector
 	vvvv      int
 	op        byte
 	mod, reg  int
@@ -160,7 +161,8 @@ func (d *decoded) decode(b []byte) error {
 		break
 	}
 	kind := oneByte[d.op]
-	evex := false
+	evex, plain, high := false, false, 0
+	d.whole = 16
 	switch d.op {
 	case 0x0f:
 		c := get(1)
@@ -186,7 +188,6 @@ func (d *decoded) decode(b []byte) error {
 			return errDecode
 		}
 		d.vex, evex = true, d.op == 0x62
-		d.odd = evex
 		last := c[0]
 		d.space = 1
 		if d.rex = 0x40 | ^c[0]>>7&1<<2; n > 1 {
@@ -195,15 +196,24 @@ func (d *decoded) decode(b []byte) error {
 			d.space = int(c[0] & 0x1f)
 			last = c[1]
 		}
-		if evex {
-			d.space = int(c[0] & 7)
-		}
 		d.vvvv = int(^last >> 3 & 15)
-		d.pre, d.wide = [4]byte{0, 0x66, 0xf3, 0xf2}[last&3], last&4 != 0
+		d.pre = [4]byte{0, 0x66, 0xf3, 0xf2}[last&3]
+		d.whole <<= last >> 2 & 1
+		if evex {
+			if c[0]&8 != 0 || c[1]&4 == 0 {
+				return errDecode // the registers of APX
+			}
+			d.space, d.whole = int(c[0]&7), 16<<(c[2]>>5&3)
+			plain = d.vvvv == 0 && c[2]&0x9f == 8 && d.whole <= 64 // no mask, no single value for all
+			high = int(^c[0] & 0x50)
+		}
 		if c = get(1); c == nil {
 			return errDecode
 		}
 		d.op = c[0]
+		if evex {
+			d.odd = !plain || !d.moves()
+		}
 		switch d.space {
 		case 1:
 			if kind = twoByte[d.op] | modrm; d.op == 0x77 {
@@ -231,6 +241,10 @@ func (d *decoded) decode(b []byte) error {
 		}
 		m := c[0]
 		d.mod, d.reg, d.rm = int(m>>6), int(m>>3&7)|int(d.rex&4)<<1, int(m&7)|int(d.rex&1)<<3
+		d.reg |= high & 16
+		if d.mod == 3 {
+			d.rm |= high >> 2 & 16
+		}
 		if d.mod != 3 {
 			base, index := int(m&7), -1
 			if base == 4 {
@@ -268,7 +282,9 @@ func (d *decoded) decode(b []byte) error {
 			if (base == rbp || base == rsp) && seg == 0 {
 				s = &slot{sp: base == rsp, off: disp, at: at, width: width, index: index >= 0}
 				if evex && width == 1 {
-					return errDecode // the offset is scaled
+					if s.off *= d.whole; d.odd {
+						return errDecode // it's scaled in another way
+					}
 				}
 			}
 		}
@@ -711,6 +727,9 @@ func (d *decoded) effects(seg byte) {
 		d.key, d.spGet = string([]byte{0x48 | byte(r>>3<<2), 0x8d, 0xc5 | byte(r&7<<3)}), false
 		d.frame, acc, size = &slot{sp: true}, addr, 0
 	}
+	if s := d.frame; d.space == 0 && op == 0x8d && d.rex&8 != 0 && d.reg == rsp && s != nil && s.sp && !s.index {
+		d.sp, d.spSet, d.frame = s.off, false, nil // like sub
+	}
 	d.finish(acc, size)
 }
 
@@ -768,15 +787,23 @@ func (d *decoded) float(acc *access, size *int64) {
 	}
 }
 
+// moves reports whether an instruction only moves a whole vector.
+func (d *decoded) moves() bool {
+	switch d.op {
+	case 0x10, 0x11, 0x28, 0x29, 0x2b, 0xe7:
+		return d.space == 1 && d.pre&0xf0 != 0xf0
+	case 0x6f, 0x7f:
+		return d.space == 1 && d.pre != 0
+	}
+	return false
+}
+
 // vector is an SSE or AVX instruction, or one of the newer ones for general
 // registers.
 func (d *decoded) vector() {
 	mem := d.mod != 3
 	op := d.op
-	whole, word := int64(16), int64(4)
-	if d.wide {
-		whole = 32
-	}
+	whole, word := d.whole, int64(4)
 	if d.rex&8 != 0 {
 		word = 8
 	}
@@ -899,7 +926,7 @@ func (d *decoded) vector() {
 	default:
 		switch op {
 		case 0x77: // vzeroupper, vzeroall
-			if d.odd = !d.vex; d.wide {
+			if d.odd = !d.vex; whole > 16 {
 				d.def = regs{v: 0xffffffff}
 			}
 		case 0x10, 0x28, 0x6f: // loads
@@ -916,7 +943,7 @@ func (d *decoded) vector() {
 			src()
 			sets()
 			switch {
-			case d.pre == 0xf3 || d.pre == 0xf2 && d.wide:
+			case d.pre == 0xf3 || d.pre == 0xf2 && whole > 16:
 				size = whole
 			case d.pre == 0xf2:
 			default:
