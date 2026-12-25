@@ -159,7 +159,7 @@ int from_new_file(int x) {
 	a.patched(a.edit("new.cpp", "y * 2", "y * 3"), "from_new_file(int)", "*")
 	a.counts("range", 18)
 	const lambda = "	return [base](int x) { return base + x; };"
-	a.refused(a.edit("work.cpp", lambda, "	std::function<int(int)> other = [](int y) { return y + 1; };\n	if (other(base) < 0) return other;\n"+lambda), "the captures of a lambda changed: in callback, number 1")
+	a.refused(a.edit("work.cpp", lambda, "	std::function<int(int)> other = [](int y) { return y + 1; };\n	if (other(base) < 0) return other;\n"+lambda), "the captures of a lambda changed: ", "callback")
 	a.edit("work.cpp", "	std::function<int(int)> other = [](int y) { return y + 1; };\n	if (other(base) < 0) return other;\n", "")
 
 	a.rewrite("new.cpp", "static int calls", "int same_b(int x) { return x * 31 + 7; }\nstatic int calls")
@@ -170,10 +170,16 @@ int from_new_file(int x) {
 
 	a.switched("deoptimize", "new.cpp")
 	a.counts("range", 18)
-	a.patched(a.edit("new.cpp", "	auto twice", "	auto once = [](int y) { return y + 1; };\n	auto twice", "twice(clamp(x))", "twice(once(clamp(x)))"), "from_new_file(int)", "*")
-	a.counts("range", 21)
+	a.patched(a.edit("new.cpp", "twice(clamp(x))", "twice(clamp(x)) + 1"), "from_new_file(int)")
+	a.counts("range", 19)
 	a.switched("optimize", "new.cpp")
-	a.want(a.counts("range", 21), "pid", first["pid"])
+	a.counts("range", 19)
+
+	a.switched("deoptimize", "new.cpp")
+	a.patched(a.edit("new.cpp", "	auto twice", "	auto once = [](int y) { return y + 1; };\n	auto twice", "twice(clamp(x))", "twice(once(clamp(x)))"), "from_new_file(int)", "*")
+	a.counts("range", 22)
+	a.notSwitched("optimize", "new.cpp", "a lambda was added, removed or moved since new.cpp runs without optimisation")
+	a.want(a.counts("range", 22), "pid", first["pid"])
 }
 
 func TestLinkTimeOptimisation(t *testing.T) {
