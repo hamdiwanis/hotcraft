@@ -4,8 +4,11 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
+
+const steps = "static enum { FIRST, SECOND } step = SECOND;\nint stepped(void) { return step == SECOND; }\n"
 
 var oddFiles = map[string]string{
 	"main.c": `#include <stdio.h>
@@ -26,7 +29,7 @@ int unpack(int);
 int hook(void);
 int interp(int);
 `,
-	"pack.c":   "#include \"shared.h\"\nstruct Held { int n; MORE };\nstatic struct Held held;\nint pack(int n) { held.n++; return n * SCALE; }\n",
+	"pack.c":   "#include \"shared.h\"\nstruct Held { int n; MORE };\nstatic struct Held held;\nint pack(int n) { held.n++; return n * SCALE; }\n" + steps,
 	"unpack.c": "#include \"shared.h\"\nint unpack(int n) { return n / SCALE; }\n",
 	"weak.c": `#include "shared.h"
 __attribute__((weak)) int hook(void) { return 1; }
@@ -106,4 +109,8 @@ func TestOddFiles(t *testing.T) {
 	a.want(a.next(), "pair", "5")
 	a.edit("pack.c", "MORE", "")
 	a.want(a.next(), "pair", "5")
+
+	a.edit("pack.c", steps, "")
+	a.edit("pack.c", "#include", strings.Replace(steps, "FIRST", "ZEROTH, FIRST", 1)+"#include")
+	a.waitLog("the values of the enum of step changed")
 }

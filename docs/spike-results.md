@@ -505,6 +505,9 @@ middle of the 5-byte jump to the new code. Such a function isn't patched any mor
 - **Linux without `-g`:** two source files with the same name can't be told
   apart, so an edit to one of them is refused.
 - **What needs a restart although only functions changed:**
+  - the names of an enum get other values, and something in memory is of it.
+    Values can be added at the end, also in front of a last one that counts
+    them;
   - a function that picks another one at startup (`ifunc`, `target_clones`),
     and functions that call those;
   - one of several functions in a section with a name, and a new, larger or

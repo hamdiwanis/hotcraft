@@ -821,6 +821,10 @@ func (s *Session) Patch(files map[string]bool, current func() bool) (res *Result
 			r := "the layout of " + n + " changed"
 			if v, ok := strings.CutPrefix(n, "variable "); ok {
 				r = "the type of " + v + " changed"
+			} else if v, ok := strings.CutPrefix(n, "enum of "); ok {
+				r = "the values of the enum of " + v + " changed"
+			} else if v, ok := strings.CutPrefix(n, "enum "); ok {
+				r = "the values of enum " + v + " changed, and the program has variables of it"
 			} else if v, ok := strings.CutPrefix(n, "lambda "); ok {
 				if runtime.GOOS == "darwin" && strings.HasPrefix(v, "_Z") {
 					v = "_" + v // c++filt expects the symbol, not the C++ name

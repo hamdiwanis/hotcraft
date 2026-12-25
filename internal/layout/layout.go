@@ -4,6 +4,7 @@
 package layout
 
 import (
+	"cmp"
 	"debug/dwarf"
 	"fmt"
 	"maps"
@@ -19,6 +20,8 @@ import (
 // "object SYMBOL" is the name of a variable's own type, if that is one of
 // these or an array of them, and "carries TYPE" is there for each type in a
 // HOTCRAFT_CARRIES.
+//
+// "enum NAME" has the values of an enum that a variable or a member has.
 type Types map[string]string
 
 func Read(path string) (Types, error) {
@@ -29,7 +32,7 @@ func Read(path string) (Types, error) {
 	if file == nil {
 		return Types{}, nil // the source is empty
 	}
-	d := &data{file, map[dwarf.Offset]string{}}
+	d := &data{Data: file, named: map[dwarf.Offset]string{}, enums: map[dwarf.Offset]string{}, stored: map[string]string{}}
 	out := Types{}
 	calls := &operators{declared: map[dwarf.Offset]declaration{}, class: map[dwarf.Offset]dwarf.Offset{}, body: map[dwarf.Offset]string{}, unnamed: map[string]string{}, count: map[string]int{},
 		objects: objects{symbols: syms}}
@@ -59,14 +62,18 @@ func Read(path string) (Types, error) {
 			return nil, err
 		}
 	}
-	return out, calls.objects.add(d, out)
+	err = calls.objects.add(d, out)
+	maps.Copy(out, d.stored)
+	return out, err
 }
 
 // data knows the full names of the types that have an entry, and of those
 // that another file has.
 type data struct {
 	*dwarf.Data
-	named map[dwarf.Offset]string
+	named  map[dwarf.Offset]string
+	enums  map[dwarf.Offset]string
+	stored map[string]string
 }
 
 // operators collects the operator() of unnamed classes, which is what a
@@ -130,7 +137,7 @@ func (o *operators) member(class dwarf.Offset, m *dwarf.Entry) {
 func Changed(old, new Types) []string {
 	var out []string
 	for n, l := range new {
-		if o, ok := old[n]; ok && o != l && !strings.HasPrefix(n, "object ") {
+		if o, ok := old[n]; ok && o != l && !strings.HasPrefix(n, "object ") && (!strings.HasPrefix(n, "enum ") || renumbered(o, l)) {
 			out = append(out, n)
 		}
 	}
@@ -195,6 +202,9 @@ func walk(d *data, r *dwarf.Reader, scope string, out Types, calls *operators) e
 			}
 			inner += name + "::"
 		case dwarf.TagTypedef:
+			if off, ok := e.Val(dwarf.AttrType).(dwarf.Offset); ok && d.enums[off] == "" {
+				d.enums[off] = scope + name
+			}
 			t, err := unnamed(d, e)
 			if err != nil {
 				return err
@@ -202,6 +212,14 @@ func walk(d *data, r *dwarf.Reader, scope string, out Types, calls *operators) e
 			if t != nil {
 				d.named[e.Offset] = scope + name
 				calls.describe(d, t, out, scope+name)
+			}
+			continue
+		case dwarf.TagEnumerationType:
+			if name != "" {
+				d.enums[e.Offset] = scope + name
+			}
+			if e.Children {
+				r.SkipChildren()
 			}
 			continue
 		case dwarf.TagNamespace:
@@ -281,7 +299,7 @@ func describe(d *data, e *dwarf.Entry) (string, error) {
 			if err != nil {
 				return "", err
 			}
-			fmt.Fprintf(&sb, "; %v %v @%v bits %v@%v", t, m.Val(dwarf.AttrName), at, m.Val(dwarf.AttrBitSize), m.Val(dwarf.AttrDataBitOffset))
+			fmt.Fprintf(&sb, "; %v %v @%v bits %v@%v", t, m.Val(dwarf.AttrName), at, m.Val(dwarf.AttrBitSize), cmp.Or(m.Val(dwarf.AttrDataBitOffset), m.Val(dwarf.AttrBitOffset)))
 		}
 		if m.Children {
 			r.SkipChildren()
@@ -318,6 +336,11 @@ func typeName(d *data, e *dwarf.Entry, depth int) (string, error) {
 	t, err := r.Next()
 	if err != nil || t == nil {
 		return "?", err
+	}
+	if t.Tag == dwarf.TagEnumerationType {
+		if err := d.store(t, e); err != nil {
+			return "", err
+		}
 	}
 	if name, _ := t.Val(dwarf.AttrName).(string); name != "" && t.Tag != dwarf.TagTypedef {
 		return fmt.Sprintf("%s/%v", name, t.Val(dwarf.AttrByteSize)), nil
