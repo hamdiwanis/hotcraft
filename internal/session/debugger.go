@@ -14,7 +14,9 @@ func (e *Debugger) Error() string { return e.Why }
 func (s *Session) Debugged() bool { return s.Conn != nil && traced(int(s.Conn.PID)) }
 
 // Halted reports whether a debugger has stopped the program. It may be called at any time.
-func (s *Session) Halted() bool { return s.Conn.Waiting() > time.Second && s.Debugged() }
+func (s *Session) Halted() bool {
+	return s.Conn != nil && s.Conn.Waiting() > time.Second && s.Debugged()
+}
 
 // Stopped reports whether the program doesn't run now, and so can't answer.
 func (s *Session) Stopped() bool { return s.Debugged() || stopped(int(s.Conn.PID)) }

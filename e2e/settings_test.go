@@ -41,7 +41,7 @@ func TestSettings(t *testing.T) {
 			"other.cpp": {"-Wunused-variable", "-Werror"},
 		}[name]...)
 	})
-	a.configured(settings{"args": []string{"0", "a b"}, "build": "sh build.sh", "add_options": []string{"-Wno-unused-function"}, "drop_options": []string{"-Werror"}})
+	a.configured(settings{"args": []string{"0", "a b"}, "exe": "app", "build": "sh build.sh", "add_options": []string{"-Wno-unused-function"}, "drop_options": []string{"-Werror"}})
 	a.waitLog("from " + filepath.Join(a.dir, "hotcraft.json"))
 	a.waitLog("      program: ./app 0 'a b'")
 	a.waitLog("      build: sh build.sh")

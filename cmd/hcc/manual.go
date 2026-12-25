@@ -121,7 +121,7 @@ func (r *runner) catchUp() error {
 		if err := r.look(); err != nil {
 			return err
 		}
-		if r.alive && (r.hopeless != nil || len(r.s.Done) > 0) {
+		if r.alive && (r.hopeless != nil || r.s.Ended()) {
 			if err := r.ending(); err != nil {
 				return err
 			}
@@ -170,7 +170,7 @@ func (r *runner) saves(cmd string) (any, error) {
 		return r.result, nil
 	}
 	err := r.catchUp()
-	if err == nil && !r.alive && r.result.Time == before {
+	if err == nil && !r.started && r.result.Time == before {
 		err = r.again(time.Now())
 	}
 	if err != nil {

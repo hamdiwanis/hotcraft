@@ -44,6 +44,10 @@ func TestDoctor(t *testing.T) {
 	if said, code := a.in("doctor"); code != 0 || !strings.Contains(said, "that was only this computer") {
 		t.Errorf("without a program: %d %s", code, said)
 	}
+	a.write("run.sh", "#!/bin/sh\n./app\n")
+	if said, code := a.in("doctor", "-exe", "app", "--", "sh", "run.sh"); runtime.GOOS == "linux" && code != 0 || !strings.Contains(said, "✓ app is a program") {
+		t.Errorf("started by a script: %d %s", code, said)
+	}
 
 	if runtime.GOOS == "linux" {
 		a.env = []string{"HOTCRAFT_PAUSE=signals"}
@@ -67,7 +71,7 @@ func TestDoctor(t *testing.T) {
 	a.doctor(1, "was changed after", "Build it again: sh build.sh")
 
 	a.write("app", "#!/bin/sh\n")
-	a.doctor(1, "✗ ./app is a script")
+	a.doctor(1, "✗ ./app is a script", "Name the program that it starts with -exe")
 	os.Remove(filepath.Join(a.dir, "app"))
 	a.doctor(1, "✗ ", "Build it first: sh build.sh")
 }

@@ -403,7 +403,7 @@ func (s *Session) Patch(files map[string]bool, current func() bool) (*Result, er
 			if files[u.Source] && s.exe.prog.Spare[u.Source] != nil && !u.lib {
 				s.exe.prog.Fresh[u.Source] = true
 			}
-		} else if u.waiting {
+		} else if u.waiting && len(files) > 0 { // or what the program had before comes back first
 			waiting = true
 		}
 	}

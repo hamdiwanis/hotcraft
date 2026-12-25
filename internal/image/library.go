@@ -31,7 +31,7 @@ func Stripped(path string) *Image {
 	}
 	defer e.Close()
 	im := empty(path)
-	im.Bare = true
+	im.Bare, im.Static = true, static(e)
 	im.readDynamic(e)
 	return im
 }

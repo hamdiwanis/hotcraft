@@ -49,6 +49,7 @@ hcc that it is about:
 | `refused` | The save can't be patched in, and needs a restart. The program goes on. | `reasons`, `files`, `duration_ms`, `errors` |
 | `restarting` | The same with `-build`, or a changed function doesn't return, or somebody asked for a restart. `building` follows if that needs a build, and then `watching`, `unchanged`, `compile_error`, `refused` or `error`. | `reasons`, `functions`, `files`, `duration_ms`, `errors` |
 | `building` | The `-build` command runs. | |
+| `starting` | A script or another command was started, and hcc waits until that starts the program (`-exe`). Also when the program ended and the script goes on. `watching` follows. | |
 | `watching` | The program runs again. | `pid`, `duration_ms`, `errors` |
 | `error` | Something else went wrong, such as the build. The program goes on. | `errors` |
 | `waiting_for_frame` | The save waits until the program calls [`hotcraft_frame()`](hooks.md). Its result follows. | `files` |
@@ -104,9 +105,9 @@ hcc watch | jq --unbuffered -r 'select(.event == "compile_error").errors[] | "\(
 | `version` | 1, as in the events. |
 | `hcc` | The process id of hcc. |
 | `pid` | The program's process id. Missing if it isn't running. |
-| `program`, `args`, `build` | What was started, and the `-build` command. `hcc test` has one of its own. |
+| `program`, `args`, `build` | What was started, and the `-build` command. `hcc test` has one of its own. There are no `args` if a script starts the program. |
 | `attached` | `true` if hcc didn't start the program (`hcc attach`). It can't restart it then. |
-| `state` | `running`, `crashed` (it waits, and a save goes on from there), `building`, or `waiting`: no program is left, and the next save starts it. |
+| `state` | `running`, `crashed` (it waits, and a save goes on from there), `starting` (a script has to start it), `building`, or `waiting`: no program is left, and the next save starts it. |
 | `files` | How many files are watched. |
 | `paused` | `true` if saves wait for `hcc patch`. |
 | `changed` | The files that wait then. One that was saved and is as before doesn't count. |

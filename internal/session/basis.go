@@ -110,6 +110,9 @@ func (s *Session) Left() int { return int(s.left.Load()) }
 // explore starts to compile in the background.
 func (s *Session) explore() {
 	t := s.basis
+	if t.done != nil {
+		return // a script has started the program again
+	}
 	t.done = make(chan struct{})
 	go func() {
 		defer close(t.done)

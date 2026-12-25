@@ -22,6 +22,7 @@ type Settings struct {
 
 	Program         string
 	Args            []string
+	Exe             string
 	Build           string
 	CompileCommands string
 	Log             string
@@ -49,6 +50,7 @@ func (s *Settings) keys() []key {
 	return []key{
 		{"program", &s.Program, text},
 		{"args", &s.Args, list},
+		{"exe", &s.Exe, text},
 		{"build", &s.Build, text},
 		{"compile_commands", &s.CompileCommands, text},
 		{"log", &s.Log, text},

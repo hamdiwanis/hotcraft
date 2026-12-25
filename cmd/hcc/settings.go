@@ -28,7 +28,9 @@ func (r *runner) configure(fs *flag.FlagSet, log *string) error {
 	}
 	r.settings = *set
 	if r.pid != 0 {
-		set.Build = "" // hcc attach never builds
+		set.Build, set.Exe = "", "" // hcc attach never builds
+	} else if len(r.args) > 0 && set.Program != "" {
+		set.Exe = "" // it belongs to that program
 	}
 	folder := filepath.Dir(set.Path)
 	given := map[string]bool{}
@@ -42,6 +44,7 @@ func (r *runner) configure(fs *flag.FlagSet, log *string) error {
 	}
 	path("p", &r.db, set.CompileCommands)
 	path("log", log, set.Log)
+	path("exe", &r.exe, set.Exe)
 
 	var taken []string
 	command := func(name string, value, in *string, other string) {

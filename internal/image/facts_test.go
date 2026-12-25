@@ -50,7 +50,7 @@ func TestLook(t *testing.T) {
 			return
 		}
 		var got []string
-		for name, yes := range map[string]bool{"script": f.Script, "foreign": f.Foreign != "", "static": f.Static, "setuid": f.Setuid, "stripped": f.Stripped, "bare": f.Bare} {
+		for name, yes := range map[string]bool{"script": f.Script == "/bin/sh", "foreign": f.Foreign != "", "static": f.Static, "setuid": f.Setuid, "stripped": f.Stripped, "bare": f.Bare} {
 			if yes {
 				got = append(got, name)
 			}
@@ -85,9 +85,9 @@ func TestLook(t *testing.T) {
 		t.Fatal(err)
 	}
 	is(setuid, "setuid")
-	is(change("script", 0, []byte("#!/bin/sh\n")), "script")
+	is(change("script", 0, []byte("#! /bin/sh -e\n")), "script")
 
-	for name, text := range map[string]string{"empty": "", "text": "hello world"} {
+	for name, text := range map[string]string{"empty": "", "text": "hello world", "nothing": "#! \n"} {
 		path := filepath.Join(dir, name)
 		os.WriteFile(path, []byte(text), 0o755)
 		if f, err := Look(path); err == nil {

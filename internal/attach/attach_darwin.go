@@ -19,13 +19,14 @@ import (
 	"unsafe"
 
 	"github.com/hamdiwanis/hotcraft/internal/agent"
+	"github.com/hamdiwanis/hotcraft/internal/pause"
 )
 
 //go:embed lldb.py
 var script []byte
 
 type target struct {
-	kq  int // gets an event when the program ends
+	fd  int // stands for the process
 	uid int
 }
 
@@ -55,28 +56,16 @@ func Open(pid int) (*Target, error) {
 	if t.uid, err = strconv.Atoi(strings.TrimSpace(string(out))); err != nil {
 		return nil, err
 	}
-	if t.kq, err = syscall.Kqueue(); err != nil {
-		return nil, err
-	}
-	end := syscall.Kevent_t{Ident: uint64(pid), Filter: syscall.EVFILT_PROC, Flags: syscall.EV_ADD, Fflags: syscall.NOTE_EXIT}
-	if _, err := syscall.Kevent(t.kq, []syscall.Kevent_t{end}, nil, nil); err != nil {
-		t.Close()
+	if t.fd, err = pause.PIDFD(pid); err != nil {
 		return nil, fmt.Errorf("pid %d can't be watched: %w", pid, err)
 	}
 	return t, nil
 }
 
-func (t *Target) Close() { syscall.Close(t.kq) }
+func (t *Target) Close() { syscall.Close(t.fd) }
 
 // Wait waits until the program ends.
-func (t *Target) Wait() {
-	var ev [1]syscall.Kevent_t
-	for {
-		if n, err := syscall.Kevent(t.kq, nil, ev[:], nil); n > 0 || err != nil && err != syscall.EINTR {
-			return
-		}
-	}
-}
+func (t *Target) Wait() { pause.WaitFD(t.fd) }
 
 // Load has lldb load the agent into the program, and returns the connection to
 // it.

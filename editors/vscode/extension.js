@@ -118,7 +118,7 @@ function handle(e) {
     s = { hcc: e.hcc, status: e.status, patched: new Set((e.status.patched || []).map((f) => f.name)), phase: 'watching' };
     sessions.set(e.hcc, s);
     if (last && SHOWN.includes(last.event)) enter(s, last);
-    if (state === 'building') s.phase = 'building';
+    if (state === 'building' || state === 'starting') s.phase = state;
     s.waits = state === 'crashed';
     if (e.status.paused) s.saved = e.status.changed || [];
     Object.assign(s, { errors: e.status.errors || [], warnings: e.status.warnings || [] });
@@ -173,6 +173,10 @@ function enter(s, e) {
     case 'resumed':
       s.saved = undefined;
       return true;
+    case 'starting':
+      s.waits = false;
+      s.status.pid = undefined;
+      break;
     case 'unchanged':
     case 'compile_error':
     case 'error':
@@ -241,6 +245,8 @@ function status(s) {
       return ['warning', 'old data is still used', 'warning'];
     case 'waiting_for_frame':
       return ['watch', 'waiting for hotcraft_frame()'];
+    case 'starting':
+      return ['watch', 'waiting for the program to start'];
     case 'crashed':
       return crashed(s);
     case 'error':

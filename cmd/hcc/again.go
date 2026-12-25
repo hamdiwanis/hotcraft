@@ -36,11 +36,18 @@ func (r *runner) accept() bool {
 	return made
 }
 
+// usual says that a restart has ended what hcc deoptimize did to these files.
+func usual(plain []string) {
+	if len(plain) > 0 {
+		say("·", "%s: with the usual optimisation again", files(plain, 0, false))
+	}
+}
+
 // again starts the program again with everything that was saved so far. It
 // takes the changes along without a build. If that isn't possible, the build
 // command has to run. saved is when that was asked for.
 func (r *runner) again(saved time.Time) error {
-	if r.command != "" && os.Getenv("HOTCRAFT_RESTART") == "build" {
+	if r.command != "" && (r.script() || os.Getenv("HOTCRAFT_RESTART") == "build") {
 		return r.rebuild(saved)
 	}
 	was, plain := r.alive, r.s.Deoptimized()
@@ -55,13 +62,17 @@ func (r *runner) again(saved time.Time) error {
 		r.tty.restore()
 		return nil
 	}
-	err := r.s.Again(r.args, stop)
+	start := func() error { return r.s.Again(r.args, stop) }
+	if r.script() {
+		start = r.s.Check
+	}
+	err := start()
 	for errors.Is(err, session.ErrStale) {
 		if !r.accept() {
 			return nil
 		}
 		r.loop = false
-		err = r.s.Again(r.args, stop)
+		err = start()
 	}
 	r.addNew()
 	if errors.Is(err, errReturned) {
@@ -77,18 +88,18 @@ func (r *runner) again(saved time.Time) error {
 		}
 	}
 	switch {
+	case err == nil && r.script(): // it can't run twice at the same time
+		return r.replace(saved)
 	case err == nil:
-		r.alive, r.quitAt, r.waiting, r.ordered = true, time.Time{}, false, false
+		r.started, r.alive, r.quitAt, r.waiting, r.ordered = true, true, time.Time{}, false, false
 		r.restarted(saved, was)
 		if r.verbose {
 			say("·", "started with the changes in %v, without a build", time.Since(t).Round(time.Millisecond))
 		}
-		if len(plain) > 0 {
-			say("·", "%s: with the usual optimisation again", files(plain, 0, false))
-		}
+		usual(plain)
 		if r.s.Ahead && !r.ahead {
 			r.ahead = true
-			say("·", "%s on disk is still the old build: build it yourself before you run it without hcc", r.args[0])
+			say("·", "%s on disk is still the old build: build it yourself before you run it without hcc", r.exe)
 		}
 		r.wait(r.s.Describe)
 		return nil
@@ -100,7 +111,7 @@ func (r *runner) again(saved time.Time) error {
 		}
 		return r.rebuild(saved)
 	case errors.Is(err, session.ErrRebuilt):
-		if _, err = r.s.Read(r.db, r.args[0]); err == nil {
+		if _, err = r.s.Read(r.db, r.exe); err == nil {
 			return r.replace(saved)
 		}
 	}
@@ -136,16 +147,12 @@ func (r *runner) replace(saved time.Time) error {
 	if err := r.stop(); err != nil {
 		return err
 	}
-	if err := r.start(); errors.As(err, &ended{}) {
-		return err
-	} else if err != nil {
+	err := r.start(func() { r.restarted(saved, was) })
+	if err != nil && !errors.As(err, &ended{}) {
 		return r.failed(control.Event{Event: "error"}, "%v; %s", err, r.still())
 	}
 	r.addNew()
-	if r.alive { // or it crashed at once
-		r.restarted(saved, was)
-	}
-	return nil
+	return err
 }
 
 func (r *runner) still() string {

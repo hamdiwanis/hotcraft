@@ -42,6 +42,7 @@ type Image struct {
 	// thread pointer (Linux).
 	TPOff     int64
 	ExecStack bool // the program may run code on its stack
+	Static    bool // it loads no libraries
 
 	Text  []Part // its code
 	Data  []Part // what has an initial value, without its bytes
@@ -122,6 +123,7 @@ func (im *Image) readELF() error {
 	if err := im.readSlots(e); err != nil {
 		return err
 	}
+	im.Static = static(e)
 	for _, p := range e.Progs {
 		if p.Type == elf.PT_TLS {
 			if al := max(p.Align, 1); e.Machine == elf.EM_AARCH64 {

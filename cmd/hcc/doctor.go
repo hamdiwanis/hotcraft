@@ -144,6 +144,13 @@ func rehearse(cc, cache string) (signals string, err error) {
 func (d *doctor) program() string {
 	name := d.args[0]
 	exe, err := exec.LookPath(name)
+	if err == nil && d.exe != "" {
+		if by := shielded(exe); by != "" {
+			d.wrong(unshield, "macOS doesn't let %s pass hotcraft on to what it starts", by)
+		}
+		name, exe = d.exe, d.exe
+		_, err = os.Stat(exe)
+	}
 	if err != nil {
 		d.wrong(d.again("Build it first"), "%v", err)
 		return ""
@@ -152,8 +159,8 @@ func (d *doctor) program() string {
 	switch {
 	case err != nil:
 		d.wrong("Give hcc the program itself", "%v", err)
-	case f.Script:
-		d.wrong("Give hcc the program that the script starts, and set what the script sets before", "%s is a script", name)
+	case f.Script != "":
+		d.wrong("Name the program that it starts with -exe", "%s is a script", name)
 	case f.Foreign != "":
 		d.wrong("Build it for "+runtime.GOARCH+" alone", "%s is built for %s", name, f.Foreign)
 	case f.Static:
@@ -201,7 +208,7 @@ func hardened(signature string) bool {
 }
 
 func (d *doctor) commands(exe string) {
-	d.args[0] = exe
+	d.exe = exe
 	if d.command != "" {
 		if err := d.record(); err != nil {
 			d.wrong("hcc needs a folder for what it learns from the build", "%v", err)

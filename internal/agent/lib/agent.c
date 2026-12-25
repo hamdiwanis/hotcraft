@@ -41,6 +41,11 @@ struct hello {
 	uint64_t slide, exe, pool, pool_size, page, pid, at_frame;
 };
 
+// knock says which file a process runs.
+struct knock {
+	uint64_t pid, dev, ino, size, changed;
+};
+
 struct redirect {
 	uint64_t at, to;
 };
@@ -110,13 +115,20 @@ static int read_full(int fd, void *p, size_t n) {
 	return 0;
 }
 
+// send_parts sends without the signal for a reader who is gone.
+static ssize_t send_parts(int fd, struct iovec *v, size_t n) {
+	struct msghdr m = {.msg_iov = v, .msg_iovlen = n};
+#ifdef __APPLE__
+	return sendmsg(fd, &m, 0); // dial has turned the signal off
+#else
+	return syscall(SYS_sendmsg, fd, &m, MSG_NOSIGNAL); // the memory sanitizer's sendmsg() takes what the agent made for uninitialised
+#endif
+}
+
 static int write_full(int fd, const void *p, size_t n) {
 	for (const char *c = p; n;) {
-#ifdef __APPLE__
-		ssize_t r = write(fd, c, n);
-#else
-		ssize_t r = syscall(SYS_write, fd, c, n); // the memory sanitizer's write() takes what the agent made for uninitialised
-#endif
+		struct iovec v = {(void *)(uintptr_t)c, n};
+		ssize_t r = send_parts(fd, &v, 1);
 		if (r < 0 && errno == EINTR) continue;
 		if (r <= 0) return -1;
 		c += r;
@@ -232,6 +244,15 @@ static int find_program(struct hello *h) {
 		}
 	}
 	return FAIL("no main program image");
+}
+
+static void which_file(struct knock *k) {
+	char path[4096];
+	uint32_t n = sizeof path;
+	struct stat st;
+	if (_NSGetExecutablePath(path, &n) || stat(path, &st)) return;
+	k->dev = (uint64_t)st.st_dev, k->ino = st.st_ino, k->size = (uint64_t)st.st_size;
+	k->changed = (uint64_t)st.st_mtimespec.tv_sec * 1000000000u + (uint64_t)st.st_mtimespec.tv_nsec;
 }
 
 static int make_pool(struct hello *h) {
@@ -705,6 +726,15 @@ static int find_program(struct hello *h) {
 	h->exe = prog.lo;
 	h->slide = prog.slide;
 	return 0;
+}
+
+static void which_file(struct knock *k) {
+	struct stat st;
+	int fd = open("/proc/self/exe", O_RDONLY | O_CLOEXEC), failed = fstat(fd, &st);
+	close(fd);
+	if (failed) return;
+	k->dev = st.st_dev, k->ino = st.st_ino, k->size = (uint64_t)st.st_size;
+	k->changed = (uint64_t)st.st_mtim.tv_sec * 1000000000u + (uint64_t)st.st_mtim.tv_nsec;
 }
 
 static void *map_at(uint64_t at, uint64_t size) {
@@ -1870,10 +1900,10 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 	case OP_FORGET:
 		drop_object((struct jit_code_entry *)(uintptr_t)a);
 		return reply(fd, 0, 0, 0);
-	case OP_READ: { // a few bytes, which writev sends or, if a library was closed, doesn't
+	case OP_READ: { // a few bytes, which sendmsg sends or, if a library was closed, doesn't
 		uint32_t head[2] = {0, (uint32_t)b};
 		struct iovec v[2] = {{head, sizeof head}, {(void *)(uintptr_t)a, b}};
-		if (writev(fd, v, 2) == (ssize_t)(sizeof head + b)) return 0;
+		if (send_parts(fd, v, 2) == (ssize_t)(sizeof head + b)) return 0;
 		return errno == EFAULT ? reply(fd, FAIL("a library was closed"), 0, 0) : -1;
 	}
 	case OP_IMAGES:
@@ -1996,15 +2026,23 @@ static int greet(int fd) {
 
 static int held; // the program has to wait until hotcraft has changed it
 
-// hotcraft_connect is also what a debugger calls after loading the agent
-// into a program that is already running. Its crashes stay its own.
-__attribute__((visibility("default"))) int hotcraft_connect(const char *path) {
+static int dial(const char *path) {
 	struct sockaddr_un sa = {.sun_family = AF_UNIX};
 	snprintf(sa.sun_path, sizeof sa.sun_path, "%s", path);
 	int fd = socket(AF_UNIX, SOCK_STREAM, 0);
 	fcntl(fd, F_SETFD, FD_CLOEXEC); // what the program runs with exec doesn't answer
-	if (fd < 0 || connect(fd, (struct sockaddr *)&sa, sizeof sa) || open_wake()) {
-		if (fd >= 0) close(fd);
+#ifdef __APPLE__
+	int on = 1;
+	setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
+#endif
+	if (fd < 0 || !connect(fd, (struct sockaddr *)&sa, sizeof sa)) return fd;
+	close(fd);
+	return -1;
+}
+
+static int enter(int fd) {
+	if (open_wake()) {
+		close(fd);
 		return -1;
 	}
 	if (greet(fd)) return -1;
@@ -2023,6 +2061,13 @@ __attribute__((visibility("default"))) int hotcraft_connect(const char *path) {
 		close(fd);
 	} else pthread_detach(t);
 	return rc;
+}
+
+// hotcraft_connect is what a debugger calls after loading the agent into a
+// program that is already running. Its crashes stay its own.
+__attribute__((visibility("default"))) int hotcraft_connect(const char *path) {
+	int fd = dial(path);
+	return fd < 0 ? -1 : enter(fd);
 }
 
 #ifdef __linux__
@@ -2045,10 +2090,16 @@ __attribute__((visibility("default"))) void *hotcraft_attach(const struct attach
 #endif
 
 __attribute__((constructor)) static void start(void) {
-	const char *p = getenv("HOTCRAFT_SOCKET");
-	if (!p) return;
-	char path[256];
-	snprintf(path, sizeof path, "%s", p);
+	const char *path = getenv("HOTCRAFT_SOCKET");
+	int fd = path ? dial(path) : -1;
+	if (fd < 0) return;
+	struct knock k = {.pid = (uint64_t)getpid()};
+	which_file(&k);
+	char yes;
+	if (reply(fd, 0, &k, sizeof k) || read_full(fd, &yes, 1)) {
+		close(fd); // it isn't the program, but it may start it
+		return;
+	}
 	held = getenv("HOTCRAFT_HOLD") != 0;
 	// Programs this one starts are not being edited.
 	unsetenv("HOTCRAFT_SOCKET");
@@ -2056,5 +2107,5 @@ __attribute__((constructor)) static void start(void) {
 	unsetenv("DYLD_INSERT_LIBRARIES");
 	unsetenv("LD_PRELOAD");
 	joined = 0;
-	hotcraft_connect(path);
+	enter(fd);
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"html"
@@ -117,7 +118,7 @@ func (r *runner) inform(e control.Event) {
 		}, "sh", "-c", i.command)
 	}
 	if i.notify {
-		title, text := results[result]+": "+filepath.Base(r.args[0]), e.Message
+		title, text := results[result]+": "+filepath.Base(cmp.Or(r.exe, r.args[0])), e.Message
 		if result == "error" && len(e.Errors) > 0 {
 			d := e.Errors[0]
 			text = fmt.Sprintf("%s:%d: %s", filepath.Base(d.File), d.Line, d.Message)

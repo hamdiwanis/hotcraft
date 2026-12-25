@@ -387,10 +387,6 @@ func TestCrashAlong(t *testing.T) {
 	}
 }
 
-func gone(pid int) func() bool {
-	return func() bool { return syscall.Kill(pid, 0) != nil }
-}
-
 func TestCrashQuit(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -412,11 +408,11 @@ func TestCrashQuit(t *testing.T) {
 			a := start(t, "crash")
 			pid := a.next().num("pid")
 			a.crashes("a / b", "a / (b - 2)")
-			if syscall.Kill(pid, 0) != nil {
+			if !alive(pid) {
 				t.Fatal("the program doesn't wait")
 			}
 			a.cmd.Process.Signal(c.sig)
-			for end := time.Now().Add(wait()); !gone(pid)(); time.Sleep(5 * time.Millisecond) {
+			for end := time.Now().Add(wait()); alive(pid); time.Sleep(5 * time.Millisecond) {
 				if time.Now().After(end) {
 					syscall.Kill(pid, syscall.SIGKILL)
 					t.Fatal("the program still waits")

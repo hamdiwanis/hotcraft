@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -61,9 +60,9 @@ type unit struct {
 }
 
 type Session struct {
-	Cmd  *exec.Cmd // nil if the program ran before
-	Conn *agent.Conn
-	Done chan error // gets what waiting for the program returned
+	Cmd  *exec.Cmd   // the program or a command that starts it; nil if the program ran before
+	Conn *agent.Conn // nil if the program isn't there now
+	Done chan error  // gets what waiting for the command returned, once the program has ended too
 
 	// Rebuilds means that a refused change is not dropped: the caller builds
 	// the program, or tries again with the next save.
@@ -88,7 +87,8 @@ type Session struct {
 	next    *build
 	disk    *disk
 	tmp     string
-	sock    net.Listener
+	door    *door
+	visit   *Visit // of the program that is or was edited; an empty one before
 
 	stopped map[*Crash]bool // threads that wait after a crash
 	early   []*Crash        // those that crashed before the last patch, until Crashed returns them
@@ -127,6 +127,7 @@ type Session struct {
 	faster faster
 	recent recent
 	Notice func(string) // told about faster compiles; may be called at any time
+	Also   func(int)    // told about others that run the program too; the same
 }
 
 // Result says what a save did.
@@ -242,7 +243,7 @@ type build struct {
 
 // Prepare gets ready to run a program.
 func Prepare(db string, exe string, settings Settings) (*Session, error) {
-	s := &Session{settings: settings}
+	s := &Session{settings: settings, visit: &Visit{}}
 	clean()
 	var err error
 	if s.tmp, err = os.MkdirTemp("", fmt.Sprintf("hotcraft-%d-", os.Getpid())); err != nil {
@@ -272,6 +273,9 @@ func (s *Session) Read(db string, exe string) (int, error) {
 		}
 	}
 	im := d.image
+	if im.Static {
+		return 0, fmt.Errorf("%s is statically linked, so it can't load hotcraft's agent. Link it without -static", exe)
+	}
 	var libs []*image.Image
 	for _, path := range libraries(db, exe) {
 		if lib := openLibrary(path); lib != nil {
@@ -492,42 +496,51 @@ func (s *Session) Close() {
 		s.faster.stop()
 		s.faster.wg.Wait()
 	}
-	s.disconnect()
+	s.Leave()
+	if s.door != nil {
+		s.door.l.Close()
+	}
 	os.RemoveAll(s.tmp)
 }
 
-func (s *Session) disconnect() {
+// Leave lets go of the program.
+func (s *Session) Leave() {
 	if s.pauser != nil {
 		s.pauser.Close()
 	}
 	if s.Conn != nil {
 		s.Conn.Close()
 	}
-	if s.sock != nil {
-		s.sock.Close()
-	}
-	s.pauser, s.Conn, s.sock, s.fallback, s.hooks, s.calls, s.early, s.stopped = nil, nil, nil, "", hooks{}, calls{}, nil, nil
+	s.pauser, s.Conn, s.fallback, s.hooks, s.calls, s.early, s.stopped = nil, nil, "", hooks{}, calls{}, nil, nil
 	s.replaced, s.looks, s.objects, s.news, s.gates, s.quieted, s.frames, s.old = nil, looks{}, nil, nil, gates{}, false, nil, olds{}
 	s.libs, s.loaded, s.images, s.strange, s.closed, s.free, s.starting, s.held, s.joined = nil, nil, nil, nil, nil, nil, nil, false, false
+}
+
+// Preload names the variable that has the agent loaded.
+func Preload() string {
+	if runtime.GOOS == "darwin" {
+		return "DYLD_INSERT_LIBRARIES"
+	}
+	return "LD_PRELOAD"
 }
 
 // ErrEnded means that the program ended before hotcraft could connect to it.
 // Done has the reason.
 var ErrEnded = errors.New("the program ended at once")
 
-// Start runs the program with the agent preloaded: the build read last, if it
-// hasn't been started. The one before must have ended. If Start fails, the
-// program isn't running. ErrEnded means that it ran and ended at once.
+// Start runs the program with the agent preloaded: the build read last. If that
+// was started before, it starts again as it was built, without the patches. The
+// one before must have ended. If Start fails, the program isn't running.
+// ErrEnded means that it ran and ended at once.
+//
+// If args is a command that starts the program, Start doesn't wait for that:
+// then Visits has each start of the program, for Enter.
 func (s *Session) Start(args []string) error {
-	s.disconnect()
+	s.Leave()
 	if s.next != nil {
 		s.use()
 	}
-	if err := s.launch(args, false); err != nil {
-		return err
-	}
-	s.ready()
-	return nil
+	return s.launch(args, false)
 }
 
 // ready starts what goes on in the background while the program runs.
@@ -546,40 +559,57 @@ func (s *Session) launch(args []string, held bool) error {
 	if err != nil {
 		return err
 	}
-	dir, err := os.MkdirTemp(s.tmp, "s")
+	exe, err := os.Stat(s.disk.path)
+	if err != nil {
+		return err
+	}
+	if (version{exe.Size(), exe.ModTime().UnixNano()}) != s.disk.version {
+		return ErrRebuilt
+	}
+	command, err := os.Stat(args[0])
+	if err != nil {
+		return err
+	}
+	dir, err := os.MkdirTemp(s.tmp, "s") // what an earlier start has left behind doesn't find this door
 	if err != nil {
 		return err
 	}
 	path := filepath.Join(dir, "s")
-	if s.sock, err = net.Listen("unix", path); err != nil {
+	if s.door, err = openDoor(path, s.disk.path, agent.FileOf(exe), s.Also); err != nil {
 		return err
 	}
 	s.Cmd = exec.Command(args[0], args[1:]...)
 	s.Cmd.Stdin, s.Cmd.Stdout, s.Cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	preload := "LD_PRELOAD="
-	if runtime.GOOS == "darwin" {
-		preload = "DYLD_INSERT_LIBRARIES="
-	}
-	s.Cmd.Env = append(os.Environ(), "HOTCRAFT_SOCKET="+path, preload+lib)
+	s.Cmd.Env = append(os.Environ(), "HOTCRAFT_SOCKET="+path, Preload()+"="+lib)
 	if held {
 		s.Cmd.Env = append(s.Cmd.Env, "HOTCRAFT_HOLD=1")
 	}
 	if err := s.Cmd.Start(); err != nil {
+		s.door.l.Close()
 		return err
 	}
-	// Its end also ends the wait for the agent.
-	cmd, sock := s.Cmd, s.sock
-	s.Done = make(chan error, 1)
+	cmd, door, done := s.Cmd, s.door, make(chan error, 1)
+	s.Done = done
 	ended := make(chan struct{})
 	go func() {
 		err := pause.Wait(cmd)
-		s.Done <- err
+		door.close(err == nil)
+		done <- err
 		close(ended)
-		sock.Close()
 	}()
-	err = s.connect(10 * time.Second)
-	if err == nil && !held {
-		err = s.equip()
+	if !os.SameFile(command, exe) {
+		return nil
+	}
+	err = errors.New("the program didn't load hotcraft's agent (is it signed with the hardened runtime?)")
+	select {
+	case v := <-door.in:
+		if held {
+			err = s.connect(v)
+		} else {
+			err = s.Enter(v)
+		}
+	case <-ended:
+	case <-time.After(10 * time.Second):
 	}
 	if err != nil {
 		select {
@@ -589,9 +619,87 @@ func (s *Session) launch(args []string, held bool) error {
 		}
 		cmd.Process.Kill()
 		<-ended
+	}
+	return err
+}
+
+// Visits gets each start of the program by the command that Start ran.
+func (s *Session) Visits() <-chan *Visit {
+	if s.door == nil {
+		return nil
+	}
+	return s.door.in
+}
+
+// Enter begins to edit a program that has just started. It has none of the
+// patches; the next Patch brings them back. If it is New, it must have been
+// read before.
+func (s *Session) Enter(v *Visit) error {
+	s.Leave()
+	if v.New {
+		s.visit = v
+		if s.next == nil || s.next.disk.version != (version{int64(v.k.Size), int64(v.k.Changed)}) {
+			v.Refuse()
+			return ErrRebuilt
+		}
+		s.use()
+		s.door.mu.Lock()
+		s.door.exe = v.k.File
+		s.door.mu.Unlock()
+	} else if s.exe.prog.Lookup != nil {
+		s.unpatch()
+	}
+	err := s.connect(v)
+	if err == nil {
+		err = s.begun()
+	}
+	if err != nil {
+		s.Leave()
+	}
+	return err
+}
+
+// connect answers the program that has just started.
+func (s *Session) connect(v *Visit) error {
+	s.visit = v
+	if v.pid != int(v.k.PID) {
+		v.Refuse()
+		return errors.New("the program runs in a PID namespace of its own, so hcc can't look into it")
+	}
+	c, err := agent.Welcome(v.c)
+	if err != nil {
 		return err
 	}
+	return s.connected(c)
+}
+
+// begun gets ready for saves once the program runs.
+func (s *Session) begun() error {
+	if err := s.equip(); err != nil {
+		return err
+	}
+	s.ready()
 	return nil
+}
+
+// Over is closed when the program has ended that a command started. The command
+// may go on for long before Done.
+func (s *Session) Over() <-chan struct{} {
+	if s.Cmd != nil && s.visit.pid == s.Cmd.Process.Pid {
+		return nil
+	}
+	return s.visit.over
+}
+
+// Ended reports whether the program that was entered last has ended.
+func (s *Session) Ended() bool { return len(s.Done) > 0 || s.visit.ended() }
+
+// Signal sends a signal to the program, and to the command that started it.
+func (s *Session) Signal(sig os.Signal) {
+	s.Cmd.Process.Signal(sig)
+	if v := s.door.latest(); v != nil && !v.ended() && v.pid != s.Cmd.Process.Pid {
+		v.proc.Signal(sig)
+	}
 }
 
 func (s *Session) speedUpAll() {
@@ -621,24 +729,7 @@ func (s *Session) Attach(t *attach.Target) error {
 	if err := s.connected(c); err != nil {
 		return err
 	}
-	if err := s.equip(); err != nil {
-		return err
-	}
-	s.ready()
-	return nil
-}
-
-func (s *Session) connect(wait time.Duration) error {
-	s.sock.(*net.UnixListener).SetDeadline(time.Now().Add(wait))
-	c, err := agent.Accept(s.sock)
-	if err != nil {
-		var ne net.Error
-		if errors.As(err, &ne) && ne.Timeout() {
-			return fmt.Errorf("the program didn't load hotcraft's agent (is it statically linked, or signed with the hardened runtime?)")
-		}
-		return err
-	}
-	return s.connected(c)
+	return s.begun()
 }
 
 func (s *Session) connected(c *agent.Conn) error {

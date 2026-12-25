@@ -1,6 +1,7 @@
 package image
 
 import (
+	"bufio"
 	"bytes"
 	"debug/elf"
 	"debug/macho"
@@ -9,10 +10,11 @@ import (
 	"os"
 	"runtime"
 	"slices"
+	"strings"
 )
 
 type Facts struct {
-	Script    bool   // it starts with #!
+	Script    string // what runs it, if it starts with #!
 	Foreign   string // the processor it is for, if that isn't this one
 	Static    bool   // no library can be loaded into it
 	Setuid    bool   // it runs as another user, and then without added libraries
@@ -38,7 +40,12 @@ func Look(path string) (*Facts, error) {
 	facts := &Facts{Setuid: fi.Mode()&(os.ModeSetuid|os.ModeSetgid) != 0}
 	switch {
 	case string(magic[:2]) == "#!":
-		facts.Script = true
+		line, _ := bufio.NewReader(io.NewSectionReader(f, 2, fi.Size())).ReadString('\n')
+		words := strings.Fields(line)
+		if len(words) == 0 {
+			return nil, fmt.Errorf("%s doesn't say what runs it", path)
+		}
+		facts.Script = words[0]
 		return facts, nil
 	case string(magic) == elf.ELFMAG:
 		return facts, facts.elf(f)
@@ -49,6 +56,10 @@ func Look(path string) (*Facts, error) {
 	return facts, facts.macho(f)
 }
 
+func static(e *elf.File) bool {
+	return !slices.ContainsFunc(e.Progs, func(p *elf.Prog) bool { return p.Type == elf.PT_INTERP })
+}
+
 func (f *Facts) elf(r io.ReaderAt) error {
 	e, err := elf.NewFile(r)
 	if err != nil {
@@ -57,7 +68,7 @@ func (f *Facts) elf(r io.ReaderAt) error {
 	if own := map[string]elf.Machine{"amd64": elf.EM_X86_64, "arm64": elf.EM_AARCH64}[runtime.GOARCH]; e.Machine != own {
 		f.Foreign = e.Machine.String()
 	}
-	f.Static = !slices.ContainsFunc(e.Progs, func(p *elf.Prog) bool { return p.Type == elf.PT_INTERP })
+	f.Static = static(e)
 	f.Stripped = e.SectionByType(elf.SHT_SYMTAB) == nil
 	f.Bare = e.Section(".debug_info") == nil && e.Section(".zdebug_info") == nil
 	f.Libraries, err = e.ImportedLibraries()

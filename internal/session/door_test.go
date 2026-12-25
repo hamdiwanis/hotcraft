@@ -1,0 +1,171 @@
+package session
+
+import (
+	"errors"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"testing"
+	"time"
+
+	"github.com/hamdiwanis/hotcraft/internal/agent"
+)
+
+type visitors struct {
+	t      *testing.T
+	door   *door
+	path   string
+	socket string
+	lib    string
+	more   chan int
+}
+
+// visiting opens a door for a copy of sleep.
+func visiting(t *testing.T) *visitors {
+	t.Helper()
+	if runtime.GOOS != "linux" {
+		t.Skip("macOS doesn't preload into its own programs")
+	}
+	dir := t.TempDir()
+	v := &visitors{t: t, path: filepath.Join(dir, "app"), socket: filepath.Join(dir, "s"), more: make(chan int, 1)}
+	v.copy(v.path)
+	fi, err := os.Stat(v.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.lib, err = agent.Library(); err != nil {
+		t.Fatal(err)
+	}
+	if v.door, err = openDoor(v.socket, v.path, agent.FileOf(fi), func(pid int) { v.more <- pid }); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { v.door.l.Close() })
+	return v
+}
+
+func (v *visitors) copy(to string) {
+	v.t.Helper()
+	b, err := os.ReadFile("/bin/sleep")
+	if err == nil {
+		os.Remove(to)
+		err = os.WriteFile(to, b, 0o755)
+	}
+	if err != nil {
+		v.t.Fatal(err)
+	}
+}
+
+func (v *visitors) run(args ...string) *exec.Cmd {
+	v.t.Helper()
+	cmd := exec.Command(args[0], args[1:]...)
+	cmd.Env = append(os.Environ(), "HOTCRAFT_SOCKET="+v.socket, Preload()+"="+v.lib)
+	if err := cmd.Start(); err != nil {
+		v.t.Fatal(err)
+	}
+	v.t.Cleanup(func() {
+		cmd.Process.Kill()
+		cmd.Wait()
+	})
+	return cmd
+}
+
+func (v *visitors) comes() *Visit {
+	v.t.Helper()
+	select {
+	case visit := <-v.door.in:
+		return visit
+	case <-time.After(30 * time.Second):
+		v.t.Fatal("the program didn't come")
+		return nil
+	}
+}
+
+func (v *visitors) nobody() {
+	v.t.Helper()
+	select {
+	case visit := <-v.door.in:
+		v.t.Fatalf("%d was taken for the program", visit.pid)
+	default:
+	}
+}
+
+func TestDoor(t *testing.T) {
+	t.Parallel()
+	v := visiting(t)
+	other := filepath.Join(filepath.Dir(v.path), "other")
+	v.copy(other)
+	if err := v.run("sh", "-c", other+" 0; true | cat; exit 0").Wait(); err != nil {
+		t.Fatal(err)
+	}
+	v.nobody()
+
+	first := v.run("sh", "-c", "true; "+v.path+" 1000 & echo; wait")
+	visit := v.comes()
+	if visit.New || visit.pid == first.Process.Pid {
+		t.Errorf("not the program that the script started: %+v", visit)
+	}
+	c, err := agent.Welcome(visit.c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if int(c.PID) != visit.pid {
+		t.Errorf("connected to %d instead of %d", c.PID, visit.pid)
+	}
+
+	second := v.run(v.path, "0")
+	if err := second.Wait(); err != nil {
+		t.Errorf("the second one: %v", err)
+	}
+	if pid := <-v.more; pid != second.Process.Pid {
+		t.Errorf("told about %d instead of %d", pid, second.Process.Pid)
+	}
+	v.nobody()
+
+	if visit.ended() {
+		t.Error("it ended too early")
+	}
+	visit.proc.Kill()
+	<-visit.over
+	v.copy(v.path)
+	third := v.run(v.path, "1000")
+	if visit = v.comes(); !visit.New || visit.pid != third.Process.Pid {
+		t.Errorf("not the new build: %+v", visit)
+	}
+	visit.Refuse()
+}
+
+// A program in a PID namespace of its own says another number than hcc sees.
+func TestEnterNamespace(t *testing.T) {
+	a, b, err := sockets()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	err = new(Session).connect(&Visit{c: a, k: agent.Knock{PID: 2}, pid: 1000})
+	if err == nil {
+		t.Fatal("it was taken in")
+	}
+	if n, err := b.Read(make([]byte, 1)); n != 0 {
+		t.Errorf("it got an answer: %v", err)
+	}
+}
+
+func sockets() (a, b *net.UnixConn, err error) {
+	dir, err := os.MkdirTemp("", "hotcraft-test-")
+	if err != nil {
+		return nil, nil, err
+	}
+	defer os.RemoveAll(dir)
+	at := &net.UnixAddr{Name: filepath.Join(dir, "s"), Net: "unix"}
+	l, err := net.ListenUnix("unix", at)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer l.Close()
+	b, err1 := net.DialUnix("unix", nil, at)
+	a, err2 := l.AcceptUnix()
+	return a, b, errors.Join(err1, err2)
+}

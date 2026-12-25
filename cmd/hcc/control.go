@@ -64,7 +64,7 @@ func (r *runner) request(q control.Request) (any, error) {
 		if r.pid != 0 {
 			return nil, errNotOurs
 		}
-		if r.latest.Event != "watching" {
+		if r.latest.Event != "watching" && r.latest.Event != "starting" {
 			return nil, errors.New(r.latest.Message)
 		}
 		return r.latest, nil
@@ -128,7 +128,10 @@ func retry(err error) error {
 }
 
 func (r *runner) status() control.Status {
-	st := control.Status{Version: control.Version, HCC: os.Getpid(), Program: r.args[0], Args: r.args[1:], Attached: r.pid != 0, Build: r.command, State: "waiting", Files: len(r.seen), Diagnostics: r.standing, Deoptimized: r.s.Deoptimized()}
+	st := control.Status{Version: control.Version, HCC: os.Getpid(), Program: r.exe, Attached: r.pid != 0, Build: r.command, State: "waiting", Files: len(r.seen), Diagnostics: r.standing, Deoptimized: r.s.Deoptimized()}
+	if !r.script() {
+		st.Args = r.args[1:]
+	}
 	for _, f := range r.s.Patched() {
 		st.Patched = append(st.Patched, control.Function{Name: f.Name, File: f.File, Line: f.Line})
 	}
@@ -140,6 +143,8 @@ func (r *runner) status() control.Status {
 		for _, m := range r.s.Rooms() {
 			st.Memory = append(st.Memory, control.Memory(m))
 		}
+	} else if r.started {
+		st.State = "starting"
 	}
 	if len(r.crashes) > 0 {
 		st.State = "crashed"
@@ -169,7 +174,7 @@ func (r *runner) within(dirs []string) bool {
 	in := func(path string) bool {
 		return slices.ContainsFunc(starts, func(s string) bool { return strings.HasPrefix(path, s) })
 	}
-	if exe, err := filepath.Abs(r.args[0]); err == nil && in(exe) {
+	if exe, err := filepath.Abs(r.exe); err == nil && in(exe) {
 		return true
 	}
 	for f := range r.seen {
@@ -200,7 +205,7 @@ func (r *runner) note(e control.Event) {
 		r.standing = e.Diagnostics
 	}
 	r.latest = e
-	if slices.Contains(outcomes, e.Event) && !(r.loop && e.Event == "unchanged") {
+	if slices.Contains(outcomes, e.Event) && !(r.loop && e.Event == "unchanged") || e.Event == "starting" && r.came != nil {
 		r.result = outcome{Event: e}
 	} else {
 		r.result.Then = append(r.result.Then, e)
@@ -423,6 +428,7 @@ func describe(st control.Status) string {
 		"running":  "running",
 		"building": "building, then it restarts",
 		"crashed":  "waiting after a crash; " + next + " goes on from there",
+		"starting": "not running; hcc waits for its command to start it",
 		"waiting":  "not running; " + next + " starts it",
 	}[st.State]
 	if st.Paused {

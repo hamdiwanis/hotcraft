@@ -5,6 +5,7 @@ package pause
 import (
 	"errors"
 	"os/exec"
+	"syscall"
 )
 
 // New returns nil: on this system the agent stops threads itself.
@@ -26,3 +27,29 @@ func Copy(pid int, own [][2]uint64, loaded []Frame, regs []uint64) (func() []Sta
 
 // CopyThreads is only for Linux.
 func CopyThreads(pid int, regs []uint64) ([]Thread, error) { return nil, errors.ErrUnsupported }
+
+// PIDFD returns a file that stands for a process. Unlike the number, it never
+// means another one later.
+func PIDFD(pid int) (int, error) {
+	kq, err := syscall.Kqueue()
+	if err != nil {
+		return -1, err
+	}
+	syscall.CloseOnExec(kq)
+	end := syscall.Kevent_t{Ident: uint64(pid), Filter: syscall.EVFILT_PROC, Flags: syscall.EV_ADD, Fflags: syscall.NOTE_EXIT}
+	if _, err := syscall.Kevent(kq, []syscall.Kevent_t{end}, nil, nil); err != nil {
+		syscall.Close(kq)
+		return -1, err
+	}
+	return kq, nil
+}
+
+// WaitFD waits until the process of a PIDFD ends.
+func WaitFD(kq int) {
+	var ev [1]syscall.Kevent_t
+	for {
+		if n, err := syscall.Kevent(kq, nil, ev[:], nil); n > 0 || err != nil && err != syscall.EINTR {
+			return
+		}
+	}
+}

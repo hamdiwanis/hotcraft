@@ -24,7 +24,7 @@ func (a *app) restarted(was state, file string, pairs ...string) state {
 	if now["pid"] == was["pid"] {
 		a.t.Errorf("still the old process: %v", now)
 	}
-	if pid := was.num("pid"); syscall.Kill(pid, 0) == nil {
+	if pid := was.num("pid"); alive(pid) {
 		a.t.Errorf("the old process %d still runs", pid)
 	}
 	return now

@@ -102,30 +102,74 @@ type Conn struct {
 
 var ErrRefused = errors.New("agent")
 
-// Accept waits for the agent to connect.
-func Accept(l net.Listener) (*Conn, error) {
-	c, err := l.Accept()
-	if err != nil {
+// Knock is what a process says that was started with the agent: which file it
+// runs. The program knocks, but so does a script that starts it, and all else
+// that the script runs.
+type Knock struct {
+	PID uint64
+	File
+}
+
+// File tells one version of a file from all others.
+type File struct{ Dev, Ino, Size, Changed uint64 }
+
+func FileOf(f os.FileInfo) File {
+	st := f.Sys().(*syscall.Stat_t)
+	return File{uint64(st.Dev), st.Ino, uint64(f.Size()), uint64(f.ModTime().UnixNano())}
+}
+
+// ReadKnock reads what a process says that has just started, and finds out its
+// process id as hcc sees it. The process waits for the answer then: Welcome, or
+// a closed connection if it isn't the program.
+func ReadKnock(c *net.UnixConn) (k Knock, pid int, err error) {
+	c.SetDeadline(time.Now().Add(patience))
+	_, b, err := (&Conn{c: c}).message()
+	if err == nil {
+		err = decode(b, &k)
+	}
+	if err == nil {
+		if pid = peer(c); pid == 0 {
+			err = errors.New("unknown process")
+		}
+	}
+	return k, pid, err
+}
+
+// Welcome connects to the program that has knocked.
+func Welcome(c *net.UnixConn) (*Conn, error) {
+	c.SetDeadline(time.Now().Add(patience))
+	defer c.SetDeadline(time.Time{})
+	if _, err := c.Write([]byte{1}); err != nil {
+		c.Close()
 		return nil, err
 	}
 	return Greet(c)
 }
 
-// Greet waits for the first message of an agent.
+// patience is how long a process may take to answer when it starts.
+const patience = 5 * time.Second
+
+// Greet waits for the greeting of an agent that is in the program.
 func Greet(c net.Conn) (*Conn, error) {
 	a := &Conn{c: c, replies: make(chan answer, 1), loads: make(chan uint32, 1)}
 	go a.read()
 	b, err := a.reply()
+	if err == nil {
+		err = decode(b, &a.Hello)
+	}
 	if err != nil {
 		c.Close()
 		return nil, err
 	}
-	if len(b) != binary.Size(a.Hello) {
-		c.Close()
-		return nil, errors.New("unexpected greeting from the agent")
+	return a, nil
+}
+
+func decode(b []byte, to any) error {
+	if len(b) != binary.Size(to) {
+		return errors.New("unexpected message from the agent")
 	}
-	_, err = binary.Decode(b, le, &a.Hello)
-	return a, err
+	_, err := binary.Decode(b, le, to)
+	return err
 }
 
 func (a *Conn) Close() error { return a.c.Close() }

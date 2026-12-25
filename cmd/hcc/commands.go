@@ -16,7 +16,7 @@ import (
 
 func (r *runner) folder() string {
 	if r.db == "" || r.rec != nil {
-		return filepath.Dir(r.args[0])
+		return filepath.Dir(r.exe)
 	}
 	return r.db
 }
@@ -46,8 +46,10 @@ func (r *runner) findCommands() {
 
 func (r *runner) advise(err error) error {
 	switch {
+	case r.pid == 0 && runs(r.exe) != "":
+		return fmt.Errorf("%s is a script. Name the program that it starts with -exe", r.exe)
 	case errors.Is(err, session.ErrUnknown):
-		return fmt.Errorf("hcc doesn't know how %s is compiled, because the build had no reason to do it now.\nTo show it once, %s", filepath.Base(r.args[0]), r.howToRecord())
+		return fmt.Errorf("hcc doesn't know how %s is compiled, because the build had no reason to do it now.\nTo show it once, %s", filepath.Base(r.exe), r.howToRecord())
 	case errors.Is(err, fs.ErrNotExist) && r.command == "" && !r.hasDatabase():
 		or := ", or the command that builds the program with -build"
 		if r.pid != 0 {

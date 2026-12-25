@@ -16,7 +16,7 @@ func (a *after) follow() { a.check = time.Now().Add(time.Second) }
 
 // followUp tells what it finds then.
 func (r *runner) followUp() {
-	if time.Now().Before(r.check) || len(r.s.Done) > 0 || r.s.Stopped() {
+	if time.Now().Before(r.check) || r.s.Ended() || r.s.Stopped() {
 		return
 	}
 	r.check = time.Now().Add(time.Second)

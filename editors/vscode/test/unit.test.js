@@ -75,6 +75,9 @@ test('the status bar follows the program', async () => {
   await says('waiting for hotcraft_frame()');
   assert.match(ui.log, /from a later version/);
 
+  send({ event: 'starting' });
+  await says('waiting for the program to start');
+  assert.match(ui.bars['hotcraft.status'].tooltip, /program not running/);
   send({ event: 'compiling' });
   send({ event: 'restarting', reasons: ['the layout of $(x) changed', 'another'] });
   await says('restarting: the layout of $ (x) changed');

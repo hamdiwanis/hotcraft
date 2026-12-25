@@ -35,6 +35,7 @@ also work with `hcc attach`, `hcc test` and `hcc try`; `hcc` shows which. Some c
 |---|---|
 | `-p DIR` | The folder with `compile_commands.json`. Without it, hcc looks in the program's folder, and for a test in the ones above it |
 | `-build CMD` | The command that builds the program. See [your build system](build-systems.md) |
+| `-exe FILE` | The program to edit, if a [script](#a-script-that-starts-the-program) starts it |
 | `-manual` | Starts paused: saves [wait](#several-files-at-once) for `hcc patch` |
 | `-log FILE` | Writes hcc's messages to a file, for a program that uses the whole terminal. Read them with `tail -f FILE` in another one |
 | `-v` | Shows how long things took, and how hcc compiles your files |
@@ -52,6 +53,22 @@ And for single commands:
 | `-target NAME` | `test` | Which program to build, if the test is part of several |
 | `-n` | `test` | Builds it, but doesn't run it |
 | `-dir DIR` | `try` | Where to put the program |
+
+## A script that starts the program
+
+Name the program with `-exe`, and give hcc the script:
+
+```bash
+hcc run -p build -exe build/app -- ./run.sh
+```
+
+hcc edits only that program and leaves alone what else the script runs. If the
+script starts the program again, hcc patches that one in the same way, with your
+changes so far. A [restart](restart.md) runs the whole script again.
+
+The program has to inherit the environment from the script, so `sudo` and `env -i`
+in there don't work. If the script runs the program several times at once, hcc edits the
+first one and names the others.
 
 ## Several files at once
 

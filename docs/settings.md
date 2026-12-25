@@ -16,7 +16,8 @@ program:
 
 hcc looks for it in the folder where you start it, then in the ones above.
 Paths in it start at its own folder, and the program and the commands run
-there. What you write after `hcc run` wins over the file.
+there. What you write after `hcc run` wins over the file. With another program
+there, `args` and `exe` don't count either.
 
 hcc reads the file when it starts. If you change it later, hcc reminds you to
 start it again.
@@ -27,6 +28,7 @@ and `hcc try` don't.
 | Setting | What it does |
 |---|---|
 | `program`, `args` | The program and its arguments |
+| `exe` | Same as `-exe`: the program to edit, if `program` is a script that starts it |
 | `build` | Same as `-build` |
 | `compile_commands` | Same as `-p` |
 | `log` | Same as `-log` |

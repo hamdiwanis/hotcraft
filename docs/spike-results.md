@@ -72,7 +72,10 @@ stood still for 0.3 s.
 1. **No debugger rights are needed.** `DYLD_INSERT_LIBRARIES` and `LD_PRELOAD`
    load the agent into a normal debug build. On macOS that works with
    Developer mode off. It can't work for statically linked programs or ones
-   signed with the hardened runtime.
+   signed with the hardened runtime. Everything that a start script runs loads
+   the agent too, so each process first says which file it runs, and only the
+   program gets an answer. A static program is refused before it starts:
+   earlier, the first dynamic program that it ran was taken for it.
 2. **The agent's memory lands next to the program.** On macOS, 2–6 MiB away in
    25 of 25 starts, so one 4-byte branch reaches it. Loaded late into a
    program with a 1.5 GB heap, it was about 80 MiB away: still in reach of the
@@ -1063,6 +1066,11 @@ where threads have them. On Linux, libstdc++ has one for `std::call_once`, which
 - **A header saved in the first seconds may be refused** if hotcraft hadn't
   compiled a file that uses it, and only the compiler can tell that it does: the
   name comes from a macro. The old text is gone then. `-build` helps.
+- **A start script** (`-exe`) reaches the program only if the program inherits
+  the environment: `sudo` and `env -i` don't pass it on. On macOS, neither do
+  the system's own shells, so hotcraft refuses scripts for them.
+- **If a start script runs the program several times at once,** hotcraft edits
+  the first one and names the others.
 - **Recording a build** misses compilers that are linked statically (Linux) and
   builds that throw away the environment. On macOS it also misses a compiler that
   is called by its path, as CMake does, and one from a folder that the build

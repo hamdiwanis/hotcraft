@@ -21,8 +21,8 @@ import (
 
 const usage = `hcc runs a C or C++ program and patches it on every save.
 
-  hcc run [-p DIR] [-build CMD] [-manual] [-log FILE] [-v] [-notify]
-          [-on-patch CMD] [-- PROGRAM [ARGS...]]
+  hcc run [-p DIR] [-build CMD] [-exe FILE] [-manual] [-log FILE] [-v]
+          [-notify] [-on-patch CMD] [-- PROGRAM [ARGS...]]
   hcc attach [-p DIR] [-manual] [-log FILE] [-v] [-notify] [-on-patch CMD] PID
   hcc test [-p DIR] [-target NAME] [-n] [-manual] [-log FILE] [-v] FILE
            [-- ARGS...]
@@ -50,6 +50,8 @@ const usage = `hcc runs a C or C++ program and patches it on every save.
              hcc runs it at the start. When a change can't be patched or a
              crash can't be fixed, hcc restarts the program, and builds only
              if it has to
+  -exe FILE  the program to edit, if PROGRAM is a script or another command
+             that starts it
   -manual    start paused, see below
   -log FILE  write hcc's messages to a file, for a program that uses the
              whole terminal; read them in another one with tail -f FILE
@@ -151,15 +153,15 @@ func main() {
 	db := fs.String("p", "", "")
 	verbose := fs.Bool("v", false, "")
 	log := fs.String("log", "", "")
-	build := new(string)
+	build, exe := new(string), new(string)
 	if !attaching {
-		build = fs.String("build", "", "")
+		build, exe = fs.String("build", "", ""), fs.String("exe", "", "")
 	}
 	onPatch := fs.String("on-patch", "", "")
 	notify := fs.Bool("notify", false, "")
 	manual := fs.Bool("manual", false, "")
 	fs.Parse(os.Args[2:])
-	r := &runner{db: *db, command: *build, verbose: *verbose, args: fs.Args(), informer: informer{command: *onPatch, notify: *notify}, hold: hold{on: *manual}}
+	r := &runner{db: *db, command: *build, verbose: *verbose, exe: *exe, args: fs.Args(), informer: informer{command: *onPatch, notify: *notify}, hold: hold{on: *manual}}
 	if attaching {
 		pid, err := strconv.Atoi(fs.Arg(0))
 		if fs.NArg() != 1 || err != nil || pid <= 0 {

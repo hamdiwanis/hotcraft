@@ -66,7 +66,14 @@ func hold(t *testing.T) (c *Conn, value uint64, end func() string) {
 		}
 		out <- string(b)
 	}()
-	if c, err = Accept(l); err != nil {
+	in, err := l.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ReadKnock(in.(*net.UnixConn)); err != nil {
+		t.Fatal(err)
+	}
+	if c, err = Welcome(in.(*net.UnixConn)); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { c.Close() })

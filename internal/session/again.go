@@ -64,31 +64,12 @@ var ErrRebuilt = errors.New("the program on disk was built again")
 // Then stop has to end it. An error before that leaves everything as it was;
 // a link.Restart says that the changes need a build.
 func (s *Session) Again(args []string, stop func() error) (err error) {
-	if !s.disk.current() {
-		return ErrRebuilt
-	}
-	if err := s.Learn(); err != nil {
-		return err
-	}
-	if why, err := s.regrouped(); err != nil {
-		return err
-	} else if len(why) > 0 {
-		return &link.Restart{Reasons: why}
-	}
-	done, err := s.optimised()
+	units, done, err := s.changes()
 	if err != nil {
 		return err
 	}
-	defer func() { done(err) }()
-	units, err := s.sources()
-	if err != nil {
-		return err
-	}
-	if why := s.outside(); len(why) > 0 {
-		return &link.Restart{Reasons: why}
-	}
-	n := &Session{tmp: s.tmp, settings: s.settings, units: slices.Clone(s.units), entries: s.entries, others: slices.Clone(s.others), exe: s.program(s.disk), still: true}
-	n.fill(n.exe, s.disk.in, func(u *unit) (compiled, string) { return s.disk.built[u.Source], "" })
+	defer func() { done(err == nil) }()
+	n := &Session{tmp: s.tmp, settings: s.settings, Also: s.Also, units: slices.Clone(s.units), entries: s.entries, others: slices.Clone(s.others), exe: s.asBuilt(), disk: s.disk, still: true}
 	var parts []link.Unit
 	for _, u := range units {
 		is := link.Unit{Source: u.Source, Built: s.disk.built[u.Source].file, Latest: u.last.file, Inlined: u.Optimised() != ""}
@@ -118,7 +99,7 @@ func (s *Session) Again(args []string, stop func() error) (err error) {
 	if err != nil {
 		n.Cmd.Process.Kill()
 		<-n.Done
-		n.disconnect()
+		n.Leave()
 		mark(s.units, s.modules())
 		return err
 	}
@@ -144,14 +125,14 @@ func (s *Session) Again(args []string, stop func() error) (err error) {
 		n.exe.prog.Shelf(src, f.Compiled())
 	}
 	n.equip() // if it fails, the program has ended again
-	s.disconnect()
+	s.Leave()
 	s.take(n)
 	return nil
 }
 
 // optimised gives the files that run without optimisation their usual commands.
-// done takes that back if the restart failed.
-func (s *Session) optimised() (done func(error), err error) {
+// done takes that back if the program hasn't started with them.
+func (s *Session) optimised() (done func(yes bool), err error) {
 	var from, to []*unit
 	for _, u := range s.units {
 		if u.optimised != nil {
@@ -172,9 +153,9 @@ func (s *Session) optimised() (done func(error), err error) {
 		u.keep = ""
 		s.exchange(u, to[i])
 	}
-	return func(err error) {
+	return func(yes bool) {
 		for i, u := range from {
-			if err != nil {
+			if !yes {
 				s.exchange(to[i], u)
 				u.keep, u.pending = kept[i], u.pending || !u.current()
 			} else if os.Remove(kept[i]); to[i].edited {
@@ -186,7 +167,7 @@ func (s *Session) optimised() (done func(error), err error) {
 
 // take makes a program that was started in another session this one's.
 func (s *Session) take(n *Session) {
-	s.Cmd, s.Conn, s.Done, s.pauser, s.fallback, s.sock = n.Cmd, n.Conn, n.Done, n.pauser, n.fallback, n.sock
+	s.Cmd, s.Conn, s.Done, s.door, s.visit, s.pauser, s.fallback = n.Cmd, n.Conn, n.Done, n.door, n.visit, n.pauser, n.fallback
 	s.units, s.others, s.exe, s.libs = n.units, n.others, n.exe, n.libs
 	s.loaded, s.images, s.strange, s.closed, s.free, s.held = n.loaded, n.images, n.strange, n.closed, n.free, n.held
 	s.hookAt, s.roomSize = n.hookAt, n.roomSize
@@ -198,6 +179,90 @@ func (s *Session) take(n *Session) {
 	for _, m := range s.libs {
 		s.lookups(m)
 	}
+}
+
+// Check reports why the program can't start again without a build.
+func (s *Session) Check() error {
+	_, done, err := s.changes()
+	if err == nil {
+		done(false) // it still runs as it is
+	}
+	return err
+}
+
+// changes returns the units with the changes since the build. done says whether
+// the program has started with them.
+func (s *Session) changes() (units []*unit, done func(yes bool), err error) {
+	if !s.disk.current() {
+		return nil, nil, ErrRebuilt
+	}
+	if err := s.Learn(); err != nil {
+		return nil, nil, err
+	}
+	if why, err := s.regrouped(); err != nil {
+		return nil, nil, err
+	} else if len(why) > 0 {
+		return nil, nil, &link.Restart{Reasons: why}
+	}
+	if done, err = s.optimised(); err != nil {
+		return nil, nil, err
+	}
+	units, err = s.sources()
+	if why := s.outside(); err == nil && len(why) > 0 {
+		err = &link.Restart{Reasons: why}
+	}
+	if err != nil {
+		done(false)
+	}
+	return units, done, err
+}
+
+// asBuilt describes the program as it is on disk.
+func (s *Session) asBuilt() *module {
+	m := s.program(s.disk)
+	if s.basis == nil { // or Learn does it
+		s.fill(m, s.disk.in, func(u *unit) (compiled, string) { return s.disk.built[u.Source], "" })
+	}
+	return m
+}
+
+// unpatch gets ready for the program as it was built. The next Patch brings the
+// changes since then back.
+func (s *Session) unpatch() {
+	if s.basis != nil { // nothing was patched yet
+		s.exe = s.asBuilt()
+		return
+	}
+	n := &s.around
+	for _, m := range s.disk.in {
+		if !s.disk.has[m.Source] || slices.Contains(s.units, m.of) {
+			continue
+		} else if missing(m.Source) {
+			s.units = append(s.units, m.of)
+		} else {
+			n.gone = append(n.gone, m.of)
+		}
+	}
+	for _, u := range slices.Clone(s.units) {
+		if u.optimised != nil {
+			s.exchange(u, u.as(*u.optimised, nil))
+		}
+	}
+	fresh := s.exe.prog.Fresh
+	s.exe, s.patched, n.left, n.said = s.asBuilt(), nil, nil, ""
+	s.exe.prog.Fresh = fresh
+	for _, u := range s.units {
+		if !u.lib && !u.waiting {
+			u.pending, u.with = u.last.file != s.disk.built[u.Source].file || !u.current(), nil
+		}
+	}
+}
+
+// Behind reports whether Patch has something to do without another save.
+func (s *Session) Behind() bool {
+	return len(s.around.gone) > 0 ||
+		slices.ContainsFunc(s.units, func(u *unit) bool { return u.pending }) ||
+		slices.ContainsFunc(s.libs, func(m *module) bool { return len(m.behind(nil)) > 0 })
 }
 
 // outside says which changes since the build only a build can bring.
