@@ -181,7 +181,7 @@ func (f *File) Renumber(to map[string]int) *File {
 		a.Size = uint64(len(a.Data))
 		delete(g.fps, a)
 	}
-	g.Lambdas, g.Places = current(g, f.Lambdas), current(g, f.Places)
+	g.Lambdas, g.Places, g.Inlined = current(g, f.Lambdas), current(g, f.Places), current(g, f.Inlined)
 	return g
 }
 

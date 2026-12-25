@@ -59,8 +59,9 @@ const usage = `hcc runs a C or C++ program and patches it on every save.
   -notify    show on the desktop what a save led to
   -on-patch CMD
              run a command after every save that was patched, was refused or
-             didn't compile, and after every restart. HOTCRAFT_RESULT has
-             "patched", "refused", "error" or "restarted"
+             didn't compile, after every restart, and when patched functions
+             haven't run. HOTCRAFT_RESULT has "patched", "refused", "error",
+             "restarted" or "not_run"
 
 hcc attach does the same for a program that is already running, without a
 restart. When hcc ends, the program goes on with the code it has.

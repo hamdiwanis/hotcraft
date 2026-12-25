@@ -66,9 +66,9 @@ func TestMirrorFar(t *testing.T) {
 
 func TestSteps(t *testing.T) {
 	s := &Session{gates: gates{at: map[uint64]*gate{1: {to: [2]uint64{8, 8}}, 2: {to: [2]uint64{16, 24}}, 3: {}}}}
-	p := &link.Patch{Redirects: []link.Redirect{{At: 1, Body: 100}, {At: 2, Body: 200}, {At: 3, Body: 300}}}
+	p := &link.Patch{Redirects: []link.Redirect{{At: 1, Body: 100}, {At: 2, Body: 200}, {At: 3, Body: 300}, {At: 1, Body: 500, Stub: 1024}, {At: 4, Body: 600, Stub: 2048}}}
 	for range 2 {
-		for to, want := range map[uint64][]uint64{100: {8}, 200: {16, 24}, 300: nil, 400: nil} {
+		for to, want := range map[uint64][]uint64{100: {8}, 200: {16, 24}, 300: nil, 400: nil, 500: {8, 1024, 1032, 1040, 1048}, 600: {2048, 2056, 2064, 2072}} {
 			if got := s.steps(p, to); !slices.Equal(got, want) {
 				t.Errorf("%d: %v, want %v", to, got, want)
 			}

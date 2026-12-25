@@ -185,20 +185,20 @@ func TestRecentDebug(t *testing.T) {
 func TestRecentFacts(t *testing.T) {
 	p := newTrial(t, "-g")
 	source := func(n int) string {
-		return fmt.Sprintf("extern \"C\" int getpid();\nstruct Set { int v; Set(int n) : v(n + getpid()) {} };\nstatic Set one(1), two(2);\nint value() { return %d; }\nint lambda() { return [](int n) { return n + one.v + two.v; }(3); }\n", n)
+		return fmt.Sprintf("extern \"C\" int getpid();\nstruct Set { int v; Set(int n) : v(n + getpid()) {} };\nstatic Set one(1), two(2);\nint value() { return %d; }\n__attribute__((always_inline)) inline int copied() { return one.v; }\nint lambda() { return [](int n) { return n + one.v + two.v; }(copied()); }\n", n)
 	}
 	var first compiled
 	for i, again := range []bool{false, false, true} {
 		p.write("a.cpp", source(i%2))
 		p.compiles(!again, i%2)
-		if c := p.last; len(c.file.Lambdas) != 1 || len(c.file.Places) < 3 {
-			t.Fatalf("%d: %d lambdas, %d places", i, len(c.file.Lambdas), len(c.file.Places))
+		if c := p.last; len(c.file.Lambdas) != 1 || len(c.file.Places) < 3 || len(c.file.Inlined) != 1 {
+			t.Fatalf("%d: %d lambdas, %d places, copies in %d functions", i, len(c.file.Lambdas), len(c.file.Places), len(c.file.Inlined))
 		}
 		if i == 0 {
 			first = p.last
 		}
 	}
-	if c := p.last; !reflect.DeepEqual(c.file.Lambdas, first.file.Lambdas) || !reflect.DeepEqual(c.file.Places, first.file.Places) ||
+	if c := p.last; !reflect.DeepEqual(c.file.Lambdas, first.file.Lambdas) || !reflect.DeepEqual(c.file.Places, first.file.Places) || !reflect.DeepEqual(c.file.Inlined, first.file.Inlined) ||
 		!reflect.DeepEqual(c.globals, first.globals) || !reflect.DeepEqual(c.types, first.types) {
 		t.Errorf("%+v\n%+v", c, first)
 	}

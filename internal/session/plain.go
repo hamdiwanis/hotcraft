@@ -230,7 +230,7 @@ func (s *Session) switchTo(to map[*unit]*unit, relies map[*unit]func(string) boo
 		}
 		slices.Sort(res.Stay)
 		res.Stay = demangle(slices.Compact(res.Stay))
-		return s.follow(mods, patches, res)
+		return s.follow(mods, patches, res, false)
 	})
 	if err != nil {
 		return nil, err

@@ -147,7 +147,7 @@ func TestFastStart(t *testing.T) {
 func (a *app) waitLogNote(text string) {
 	a.t.Helper()
 	a.poll(fmt.Sprintf("hotcraft to say %q", text), func() bool {
-		return strings.Contains(strings.Join(a.snapshot(&a.notes), "\n"), text)
+		return strings.Contains(strings.Join(a.snapshot(&a.fast), "\n"), text)
 	})
 }
 

@@ -34,7 +34,9 @@ type body struct {
 	like      func() (*move.Func, error) // the same version, compiled as a save is
 	loose     func() (loose, error)      // and for move.Arrange
 	way       *way
-	gone      bool // no call is in it, and none can get there
+	gone      bool   // no call is in it, and none can get there
+	stub      uint64 // the code that sets the mark and goes on in it, or 0
+	mark      uint64 // a byte in the program that is 1 after the first call, or 0 if there is none
 }
 
 type loose struct {
@@ -176,7 +178,7 @@ func (s *Session) prepare(m *module, p *link.Patch, units map[*part]*unit) {
 	if s.replaced == nil {
 		s.replaced = map[uint64]*replaced{}
 	}
-	for _, r := range slices.Concat(p.Redirects, p.Originals) {
+	for i, r := range slices.Concat(p.Redirects, p.Originals) {
 		of := s.partOf(m, r.Source, units)
 		f := s.replaced[r.At]
 		if f == nil {
@@ -194,6 +196,9 @@ func (s *Session) prepare(m *module, p *link.Patch, units map[*part]*unit) {
 		}
 		at := cmp.Or(r.Body, r.At)
 		was := f.copy(at)
+		if was != nil && was.stub != 0 {
+			p.Redirects[i].To = was.stub
+		}
 		if f.next = was; was != nil && !was.gone {
 			continue
 		}
@@ -207,9 +212,9 @@ func (s *Session) prepare(m *module, p *link.Patch, units map[*part]*unit) {
 			now.Keep(of.next.debug)
 		}
 		f.next = s.newBody(of, now, r.Name, r.Is, r.Renewed, r.Body, r.ToSize)
-		f.next.optimised = units[of] != nil && units[of].Optimised() != ""
+		f.next.optimised, f.next.stub, f.next.mark = units[of] != nil && units[of].Optimised() != "", r.Stub, r.Mark
 		if was != nil {
-			f.next.way = was.way
+			f.next.way, f.next.stub, f.next.mark = was.way, was.stub, was.mark
 			*was = *f.next
 			f.next = was
 		}

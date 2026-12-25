@@ -92,7 +92,8 @@ type Function struct {
 	Name  string `json:"name"`
 	File  string `json:"file,omitempty"`
 	Line  int    `json:"line,omitempty"`
-	Count uint64 `json:"count,omitempty"` // of calls, in "ran"
+	Count uint64 `json:"count,omitempty"`   // of calls, in "ran"
+	Unrun bool   `json:"not_run,omitempty"` // patched, and not called since
 }
 
 // Memory is what patches use of the program's memory, in bytes. When a part of

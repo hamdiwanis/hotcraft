@@ -294,6 +294,7 @@ func (s *Session) gone(m *module) {
 	s.gates.forget(inside)
 	s.old.all = slices.DeleteFunc(s.old.all, func(o link.Moved) bool { return inside(o.From) })
 	maps.DeleteFunc(s.replaced, func(at uint64, _ *replaced) bool { return inside(at) })
+	s.patched = slices.DeleteFunc(s.patched, func(f Function) bool { return f.of.in == m })
 	maps.DeleteFunc(s.calls.stubs, func(at [2]uint64, _ stub) bool { return inside(at[0]) })
 	maps.DeleteFunc(s.calls.on, func(f *counted, _ bool) bool { return f.in == m })
 }
@@ -911,12 +912,12 @@ func (s *Session) patch(units []*unit, saved map[string]bool, res *Result) error
 	if err := s.change(q.mods, patches, by, res, q.carried, units != nil || s.joined, func() { q.live(patches, by, res) }); err != nil {
 		return err
 	}
-	return s.follow(q.mods, patches, res)
+	return s.follow(q.mods, patches, res, true)
 }
 
 // follow leads loops that still run old code to the new one, now that the
-// patches are live.
-func (s *Session) follow(mods []*module, patches []*link.Patch, res *Result) error {
+// patches are live. saved means that the sources changed.
+func (s *Session) follow(mods []*module, patches []*link.Patch, res *Result, saved bool) error {
 	s.settled()
 	s.Retry()
 	s.release()
@@ -931,7 +932,7 @@ func (s *Session) follow(mods []*module, patches []*link.Patch, res *Result) err
 		res.Patched = slices.DeleteFunc(res.Patched, func(n string) bool { return n == res.Stays })
 		res.funcs = slices.DeleteFunc(res.funcs, func(at uint64) bool { return at == s.main() })
 	}
-	s.note(mods, patches, res.Stays)
+	s.note(mods, patches, res.Stays, saved)
 	return s.needed(res)
 }
 
@@ -963,6 +964,11 @@ func (s *Session) change(mods []*module, patches []*link.Patch, units map[*part]
 		return err
 	} else if len(why) > 0 {
 		return &link.Restart{Reasons: demangle(why)}
+	}
+	for i, m := range mods {
+		if err := m.prog.Mark(patches[i]); err != nil {
+			return err
+		}
 	}
 	var names, added, fresh, kept []string
 	avoid := false

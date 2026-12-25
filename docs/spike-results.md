@@ -879,6 +879,37 @@ This also brought up a crash in patching: gcc without `-fcf-protection` can star
 loop 4 bytes into a function. A call that was still in that loop went back into the
 middle of the 5-byte jump to the new code. Such a function isn't patched any more.
 
+## Did the patch have an effect?
+
+A second after a patch, hcc looks whether the new code was called, and says so if
+not. That is how you notice that a function only runs at startup.
+
+- **How it knows:** each patched function has a byte that its first call sets. The
+  jump to the new code goes through a few instructions that check it. The byte is
+  written only once, so threads that call the function all the time don't disturb
+  each other. No second pause is needed.
+- **What it costs:** nothing that could be measured, although the check stays in
+  place. This is one call of a function that adds two numbers, the
+  best of 15 runs on a busy machine:
+
+  | The old function jumps to | One thread | Four threads |
+  |---|---|---|
+  | the new code | 1.1 ns | 0.9 ns |
+  | the check, then the new code | 1.0 ns | 1.1 ns |
+  | a counter as `hcc ran` uses, then the new code | 10.4 ns | 10.5 ns |
+
+- hcc asks the program once a second, only while there is a function that hasn't
+  run.
+- **Copies:** a header's static function has a copy in each file, and compilers
+  make special versions of a function or put it into its callers. If one of them
+  ran, the function did.
+- **Loops:** a function whose running loop went on in the new code counts as run.
+  If it goes on with its old code, hcc says that instead.
+- **Old data:** a call that is running can have a pointer to a constant that the
+  patch replaced. hcc looks at the stacks of the threads and names the function.
+  If that is `main` or what a thread was started for, it won't be called again, and
+  the change is refused before anything is patched.
+
 ## Debuggers
 
 gdb and lldb attach to a program that hotcraft runs, before or after a patch.
@@ -1159,6 +1190,9 @@ where threads have them. On Linux, libstdc++ has one for `std::call_once`, which
   goes for one that code without a known source uses, and for one that a library
   or `dlsym` may have found by its name. A variable or member that points to
   functions can't get another type: the program has old functions in it.
+- **hcc doesn't see that a function has run** if only a child process that the
+  program forked has called it. A function with new parameters counts as run as
+  soon as one that was patched with it, or later, has.
 - **A constant can't change while the program keeps a pointer to it** in a
   variable, on the heap, or in a call that lasts as long as its thread, such as
   `main`: that pointer would lead to the old one. hotcraft looks through the

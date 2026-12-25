@@ -131,7 +131,8 @@ type File struct {
 	// Lambdas has what the debug information says about lambdas, by the symbol
 	// of the body. The caller fills it in.
 	Lambdas map[string]Lambda
-	Places  map[string]Place // of the functions, likewise
+	Places  map[string]Place   // of the functions, likewise
+	Inlined map[string][]Place // the functions that the compiler copied into each
 
 	arm64    bool
 	places   places

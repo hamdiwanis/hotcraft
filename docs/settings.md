@@ -54,15 +54,16 @@ A misspelled setting is an error, with its line.
 ## A command after each save
 
 `on_patch`, or `-on-patch CMD`, runs a command when a save was patched, was
-refused or didn't compile, and when the program was started again. It gets the
-result in environment variables:
+refused or didn't compile, when the program was started again, and a second after a
+patch if some of its functions haven't run since. It gets the result in environment
+variables:
 
 | Variable | What is in it |
 |---|---|
-| `HOTCRAFT_RESULT` | `patched`, `refused`, `error` or `restarted` |
+| `HOTCRAFT_RESULT` | `patched`, `not_run`, `refused`, `error` or `restarted` |
 | `HOTCRAFT_TEXT` | What hcc says about it |
 | `HOTCRAFT_FILES` | The saved files, one per line |
-| `HOTCRAFT_FUNCTIONS` | The patched functions, one per line |
+| `HOTCRAFT_FUNCTIONS` | The patched functions, or those that haven't run, one per line |
 | `HOTCRAFT_PID` | The process id of the program, if it runs |
 
 For example, this has the program reload its levels after a patch:

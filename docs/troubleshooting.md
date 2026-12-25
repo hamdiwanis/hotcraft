@@ -22,10 +22,12 @@ about it. Without a program, it only checks the computer.
 | hcc says nothing | It doesn't watch this file. It says so if the file belongs to another program. After a change in `CMakeLists.txt`, save a source too. `ignore` in the [settings](settings.md) also leaves files out |
 | `no function changed` | The compiled code is the same, for example after a new comment. Or the change is in a macro or template that nothing uses |
 | `still running its old code: serve. It gets the new code when it is called again` | The function hasn't returned since, for example because it waits for input |
+| `still using the old levels: run. It gets the new data when it is called again` | The call of `run` has a pointer to the constant as it was |
+| `not run since the patch: setup. If it only runs at startup, press Ctrl-\ to restart with it` | Nothing has called the function since, for example because it only opens a window. `now it ran: setup` follows when something does |
 | `main keeps its old code, because it runs until the program ends and can't go on in the new one (line 12 changed): build and start the program again` | The change is outside of its loop, or the loop [can't be moved](refusals.md#code-that-is-running) |
 | `part.cpp was changed after libplug.so was built. Its edits are refused` | hcc doesn't know what the library has. Build before you start the program, or use `-build` |
 | `kept the current value of speed; the new initial value applies after a restart` | A running program goes on with its values |
-| `patched`, but it looks the same | The code ran already, such as the one that opens a window. Or it isn't reached: `hcc ran` shows [what runs](commands.md#hcc-ran) |
+| `patched`, but it looks the same | The function runs, but maybe not up to the changed line. Or another one draws what you see: `hcc ran` shows [what runs](commands.md#hcc-ran) |
 | `not patched` | The message says why, and [here](refusals.md) is what to do |
 
 ## hcc doesn't start the program

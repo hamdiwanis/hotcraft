@@ -102,7 +102,7 @@ function forget() {
   show();
 }
 
-const SHOWN = ['compile_error', 'error', 'refused', 'crashed', 'still_running', 'still_using', 'waiting_for_frame'];
+const SHOWN = ['compile_error', 'error', 'refused', 'crashed', 'still_running', 'still_using', 'not_run', 'waiting_for_frame'];
 
 // handle brings the state up to date with an event of docs/protocol.md.
 function handle(e) {
@@ -177,6 +177,14 @@ function enter(s, e) {
       s.waits = false;
       s.status.pid = undefined;
       break;
+    case 'not_run':
+      if (!['watching', 'patched', 'moved'].includes(s.phase)) return false; // something else matters more
+      s.idle = e.functions.length;
+      break;
+    case 'now_ran':
+      if (s.phase !== 'not_run') return false;
+      s.phase = 'patched';
+      return true;
     case 'unchanged':
     case 'compile_error':
     case 'error':
@@ -190,7 +198,7 @@ function enter(s, e) {
       return false;
   }
   s.phase = e.event;
-  s.unsure = e.unsure;
+  if (e.event !== 'not_run') s.unsure = e.unsure;
   if (e.message) s.message = e.message;
   if (['patched', 'unchanged', 'refused', 'restarting', 'compile_error', 'error', 'watching'].includes(e.event)) {
     s.errors = e.errors || [];
@@ -257,6 +265,7 @@ function status(s) {
   if (s.waits) return crashed(s);
   if (s.phase === 'watching' && why) return ['debug-restart', `restarted${why}`];
   if (s.unsure) return ['warning', `patched ${count(s.patched.size, 'function')}, maybe without effect`, 'warning'];
+  if (s.phase === 'not_run') return ['flame', `patched ${count(s.patched.size, 'function')}, ${s.idle} not run yet`];
   return ['flame', s.patched.size > 0 ? `patched ${count(s.patched.size, 'function')}` : 'watching'];
 }
 

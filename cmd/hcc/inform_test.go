@@ -42,7 +42,7 @@ func TestInform(t *testing.T) {
 	r := &runner{args: []string{"app"}, informer: informer{folder: dir, command: `printf '%s %s %s\n' "$HOTCRAFT_RESULT" "${#HOTCRAFT_TEXT}" "$HOTCRAFT_FUNCTIONS" >> out; [ "$HOTCRAFT_RESULT" != error ]`}}
 	stop := r.informer.start()
 	for _, e := range []control.Event{
-		{Event: "watching"}, {Event: "patched"}, {Event: "unchanged"}, {Event: "building"}, {Event: "crashed"}, {Event: "still_running"}, {Event: "still_using"}, {Event: "message"},
+		{Event: "watching"}, {Event: "patched"}, {Event: "not_run"}, {Event: "now_ran"}, {Event: "unchanged"}, {Event: "building"}, {Event: "crashed"}, {Event: "still_running"}, {Event: "still_using"}, {Event: "message"},
 		{Event: "refused"}, {Event: "error"}, {Event: "restarting"}, {Event: "restarting", Files: []string{"a.h"}}, {Event: "watching", Duration: 1}, {Event: "compile_error"},
 	} {
 		e.Message, e.Functions = "x\x00"+strings.Repeat("é", 100_000), []string{"f(int)", "g()"}
@@ -51,7 +51,7 @@ func TestInform(t *testing.T) {
 	stop()
 	out, _ := os.ReadFile(filepath.Join(dir, "out"))
 	want := ""
-	for _, kind := range []string{"patched", "refused", "error", "refused", "restarted", "error"} {
+	for _, kind := range []string{"patched", "not_run", "refused", "error", "refused", "restarted", "error"} {
 		want += kind + " N f(int)\ng()\n"
 	}
 	got := strings.NewReplacer(" 32767 ", " N ", " 16384 ", " N ").Replace(string(out)) // bytes or letters, by shell

@@ -14,18 +14,19 @@ import (
 	"github.com/hamdiwanis/hotcraft/internal/obj"
 )
 
-// Places finds the functions of an object file in the sources. The keys are
-// their symbols.
-func Places(path string) (map[string]obj.Place, error) {
+// Places finds the functions of an object file in the sources, and those that
+// the compiler copied into each of them. The keys are their symbols.
+func Places(path string) (places map[string]obj.Place, inlined map[string][]obj.Place, err error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	d, names, err := functions(b)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	out := map[string]obj.Place{}
+	places, inlined = map[string]obj.Place{}, map[string][]obj.Place{}
+	var open [][]string // for each entry that this one is in, its function
 	var all []*dwarf.LineFile
 	var unit *dwarf.Entry
 	var opening map[uint64]obj.Place
@@ -33,7 +34,20 @@ func Places(path string) (map[string]obj.Place, error) {
 	for {
 		e, err := r.Next()
 		if e == nil || err != nil {
-			return out, err
+			return places, inlined, err
+		}
+		if e.Tag == 0 {
+			open = open[:max(0, len(open)-1)]
+			continue
+		}
+		var around []string
+		if n := len(open); n > 0 && e.Tag != dwarf.TagSubprogram {
+			around = open[n-1]
+		} else if r, err := d.Ranges(e); err == nil && len(r) > 0 {
+			around = names[r[0][0]] // a function in two parts has no other address
+		}
+		if e.Children {
+			open = append(open, around)
 		}
 		switch e.Tag {
 		case dwarf.TagCompileUnit:
@@ -52,7 +66,15 @@ func Places(path string) (map[string]obj.Place, error) {
 			}
 			if ok {
 				for _, n := range names[pc] {
-					out[n] = p
+					places[n] = p
+				}
+			}
+		case dwarf.TagInlinedSubroutine:
+			if p, ok := place(d, e, all); ok {
+				for _, n := range around {
+					if !slices.Contains(inlined[n], p) {
+						inlined[n] = append(inlined[n], p)
+					}
 				}
 			}
 		}

@@ -82,7 +82,7 @@ type verdict string
 const (
 	live    verdict = "live"
 	refused verdict = "refused"
-	missed  verdict = "no effect" // and hcc didn't say "patched"
+	missed  verdict = "no effect" // and hcc said so
 	wrong   verdict = "WRONG"     // hcc said "patched", or the program was damaged
 )
 
@@ -272,7 +272,26 @@ func (r *run) said(at int) string {
 var answer = regexp.MustCompile(`(?m)^hcc (✓ patched .*|↻ not patched.*|✗ .*|· no function changed.*)\n`)
 
 // told is what hcc says after a patch about what it didn't change.
-var told = regexp.MustCompile(`(kept the current value of|still running its old code).*`)
+var told = regexp.MustCompile(`(kept the current value of|still running its old code|still using the old).*`)
+
+// unrun reports whether hcc said that all functions of a patch haven't run
+// since. If one did, the others don't explain why nothing changed.
+func unrun(says string) bool {
+	_, names, _ := strings.Cut(says, "hcc ✓ patched ")
+	names, _, _ = strings.Cut(names, " · ")
+	names, _, _ = strings.Cut(names, ", and moved ")
+	_, idle, ok := strings.Cut(says, "hcc · not run since the patch: ")
+	idle, _, _ = strings.Cut(idle, ". If it only runs at startup")
+	if !ok || names == "" {
+		return false
+	}
+	for _, n := range strings.Split(names, ", ") {
+		if !strings.Contains(", "+idle+", ", ", "+n+", ") {
+			return false
+		}
+	}
+	return true
+}
 
 func (r *run) save(changes []change, back bool) (says string, took time.Duration, err error) {
 	at := len(r.said(0))
@@ -356,6 +375,8 @@ func (r *run) edit(e *edit) (*outcome, error) {
 		o.is = live
 	case patched && told.MatchString(r.said(at)):
 		o.is, o.says = refused, told.FindString(r.said(at))
+	case patched && poll(3*time.Second, func() bool { return unrun(r.said(at)) }):
+		o.is, o.says = missed, "patched, and hcc said that it hasn't run since"
 	case patched:
 		o.is, o.says = wrong, fmt.Sprintf("%q answers %q", e.probe, last(got, 200))
 	case ok:

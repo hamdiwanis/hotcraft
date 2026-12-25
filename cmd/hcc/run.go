@@ -730,7 +730,7 @@ func (r *runner) look() error {
 		return r.again(saved)
 	}
 	r.report(res, err, changed, waited, took)
-	r.follow()
+	r.follow(res)
 	r.wait(r.s.Describe)
 	restart := errors.As(err, new(*link.Restart)) || err == nil && res.Stays != "" && !errors.As(res.Why, new(*session.Debugger))
 	if len(r.crashes) > 0 && res != nil && len(res.Patched) > 0 {
@@ -801,6 +801,10 @@ func (r *runner) old() error {
 	r.wait(func() { old = r.s.Look() })
 	if r.s.Ended() {
 		return nil
+	}
+	r.busy = slices.Concat(r.busy, old.Waiting, old.Loops, old.Unknown)
+	for _, f := range old.Running {
+		r.busy = append(r.busy, f.Name)
 	}
 	if len(old.Unknown) > 0 {
 		say("!", "can't tell whether the program still runs the old code of %s: %v", list(old.Unknown, r.verbose), old.Why)
@@ -924,7 +928,7 @@ func (r *runner) loaded(n uint32) error {
 		r.tell(control.Event{Event: "waiting_for_frame"}, "·", "%v", err)
 		return nil
 	}
-	r.follow()
+	r.follow(res)
 	took := time.Since(t0)
 	e := r.outcome(res, err, nil, took)
 	why := strings.Join(e.Reasons, "\n")

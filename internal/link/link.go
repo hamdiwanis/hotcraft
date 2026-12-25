@@ -132,6 +132,8 @@ type Redirect struct {
 	Size    uint64 // of the code at At, or 0
 	Body    uint64 // the new function, if To isn't it
 	ToSize  uint64 // its size
+	Stub    uint64 // the code at To that sets the mark, or 0
+	Mark    uint64 // a byte that becomes 1 when To is called
 	Name    string
 	Source  string // the file that the new code is from
 	From    string // the one that the old code is from, if that may be another
@@ -638,7 +640,11 @@ func (l *linker) spans(pl *place) []Span {
 
 func (l *linker) room() error {
 	l.patch.Code = padCode(l.patch.Code, 16)
-	return l.enough(l.patch.CodeAddr+uint64(len(l.patch.Code)), l.patch.DataAddr+uint64(len(l.patch.Data)))
+	code, data := l.patch.CodeAddr+uint64(len(l.patch.Code)), l.patch.DataAddr+uint64(len(l.patch.Data))
+	if n := uint64(len(l.patch.Redirects)); n > 0 { // for Mark
+		code, data = code+(n+1)*MarkSize, data+n+2*markLine
+	}
+	return l.enough(code, data)
 }
 
 // enough reports that a module needs more memory, if new code or data would
@@ -672,8 +678,9 @@ func (l *linker) finish() {
 	for _, pl := range l.order {
 		l.publish(pl)
 	}
-	end, dend := l.patch.CodeAddr+uint64(len(l.patch.Code)), l.patch.DataAddr+uint64(len(l.patch.Data))
-	l.patch.spend = func() { p.Code, p.DataAt, p.Blocks = end, dend, l.blocks }
+	l.patch.spend = func() {
+		p.Code, p.DataAt, p.Blocks = l.patch.CodeAddr+uint64(len(l.patch.Code)), l.patch.DataAddr+uint64(len(l.patch.Data)), l.blocks
+	}
 }
 
 func (l *linker) record() {

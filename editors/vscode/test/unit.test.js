@@ -57,6 +57,10 @@ test('the status bar follows the program', async () => {
   await says('patched 2 functions');
   assert.match(ui.log, /✓ patched f\(\), g\(\)/);
   assert.match(ui.bars['hotcraft.status'].tooltip, /\/x\/app\nhcc 7, program 8\npatched f\(\)/);
+  send({ event: 'not_run', functions: ['g()'] });
+  await says('patched 2 functions, 1 not run yet');
+  send({ event: 'now_ran', functions: ['g()'] });
+  await says('patched 2 functions');
   send({ event: 'patched', functions: ['g()'] });
   send({ event: 'still_running', functions: ['main'] });
   await says('old code still runs');
@@ -67,6 +71,8 @@ test('the status bar follows the program', async () => {
   send({ event: 'moved', functions: ['main'] });
   await says('patched 2 functions');
   send({ event: 'still_using', functions: ['run'] });
+  await says('old data is still used');
+  send({ event: 'not_run', functions: ['g()'] });
   await says('old data is still used');
   send({ event: 'patched', functions: ['h()'], unsure: 'main.cpp is built with -O2' });
   await says('patched 3 functions, maybe without effect');

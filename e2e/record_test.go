@@ -28,7 +28,7 @@ func project(t *testing.T, program string) *app {
 
 func (a *app) building(command string) {
 	a.t.Helper()
-	a.done, a.out, a.log, a.notes, a.fast = make(chan error, 1), nil, nil, nil, nil
+	a.done, a.out, a.log, a.notes, a.idle, a.fast = make(chan error, 1), nil, nil, nil, nil, nil
 	a.launch(os.Getenv("HOTCRAFT_FAST"), []string{"-build", command}, "./app")
 	a.mode = "" // a file without a command never gets faster, so don't wait for that
 }

@@ -30,5 +30,7 @@ memory, a session, a game that goes on.
 - **Live**: the program does what the edit says.
 - **Refused**: `hcc` said why it can't be patched, and the program went on as
   before.
-- **Wrong**: `hcc` said "patched" and nothing changed, or the program was
-  damaged. There must be none.
+- **No effect**: nothing changed, and `hcc` said so: no function is different, or
+  none of the patched ones has run since.
+- **Wrong**: `hcc` said "patched" and nothing more, but nothing changed. Or the
+  program was damaged. There must be none.

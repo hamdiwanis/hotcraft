@@ -189,13 +189,19 @@ var (
 	brk  = []byte{0, 0, 0x20, 0xd4}                               // a breakpoint on arm64
 )
 
-func (s *Session) steps(p *link.Patch, to uint64) []uint64 {
+func (s *Session) steps(p *link.Patch, to uint64) (out []uint64) {
 	for _, r := range p.Redirects {
-		if h := s.gates.at[r.At]; r.Body == to && h != nil && h.to[0] != 0 {
-			return slices.Compact(slices.Clone(h.to[:]))
+		if r.Body != to {
+			continue
+		}
+		if h := s.gates.at[r.At]; h != nil && h.to[0] != 0 {
+			out = slices.Compact(slices.Clone(h.to[:]))
+		}
+		for at := r.Stub; at != 0 && at < r.Stub+link.MarkSize; at += slotSize {
+			out = append(out, at)
 		}
 	}
-	return nil
+	return out
 }
 
 // jump makes functions lead to new code, and puts the start of others back.

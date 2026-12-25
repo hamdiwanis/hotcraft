@@ -51,7 +51,7 @@ int main() {
 	if out, err := exec.Command(cxx, "-std=c++17", "-g", "-O0", "-ffunction-sections", "-c", src, "-o", o).CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	got, err := Places(o)
+	got, _, err := Places(o)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +125,7 @@ int moved() {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	got, err := Places(object)
+	got, _, err := Places(object)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,5 +158,54 @@ int moved() {
 	}
 	if !lambda {
 		t.Errorf("the lambda isn't in %v", got)
+	}
+}
+
+func TestInlined(t *testing.T) {
+	dir := t.TempDir()
+	src, o := filepath.Join(dir, "a.cpp"), filepath.Join(dir, "a.o")
+	os.WriteFile(src, []byte(`int seen;
+__attribute__((always_inline)) inline int inner(int x) { return seen += x; }
+__attribute__((always_inline)) inline int outer(int x) { return inner(x) + 1; }
+int first(int x) { return outer(x); }
+int second(int x) {
+	struct Local { int own(int y) { return y; } } l;
+	return inner(l.own(x));
+}
+int third(int x) { return x; }
+__attribute__((cold)) void unlikely(int);
+int fourth(int x) {
+	if (__builtin_expect(x > 3, 0)) {
+		unlikely(x);
+		unlikely(inner(x));
+	}
+	return x;
+}
+`), 0o600)
+	cxx := os.Getenv("CXX")
+	if cxx == "" {
+		cxx = "c++"
+	}
+	for _, level := range []string{"-O0", "-O2"} {
+		if out, err := exec.Command(cxx, "-g", level, "-ffunction-sections", "-c", src, "-o", o).CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		_, got, err := Places(o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, want := range map[string][]int{"first": {2, 3}, "second": {2}, "third": nil, "fourth": {2}} {
+			var lines []int
+			for n, places := range got {
+				for _, p := range places {
+					if strings.Contains(n, name) && p.Line < 4 {
+						lines = append(lines, p.Line)
+					}
+				}
+			}
+			if slices.Sort(lines); !slices.Equal(lines, want) {
+				t.Errorf("%s: %s has copies of the functions in lines %v, want %v", level, name, lines, want)
+			}
+		}
 	}
 }

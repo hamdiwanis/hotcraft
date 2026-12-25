@@ -26,7 +26,7 @@ func TestTwins(t *testing.T) {
 		file := func(src string) *obj.File {
 			f := compileWith(t, cxx, src)
 			var err error
-			if f.Places, err = layout.Places(f.Path); err != nil {
+			if f.Places, _, err = layout.Places(f.Path); err != nil {
 				t.Fatal(err)
 			}
 			return f

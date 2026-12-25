@@ -97,6 +97,7 @@ type Session struct {
 	replaced map[uint64]*replaced // by the address of the program's own copy
 	calls    calls
 	patched  []Function
+	rounds   int // of patches
 	old      olds
 	looks    looks
 	objects  []object      // what debuggers know
@@ -904,6 +905,7 @@ func (s *Session) compileWith(ctx context.Context, u *unit, f *fast, src, keep s
 	var terr error
 	var lambdas layout.Lambdas
 	var places map[string]obj.Place
+	var inlined map[string][]obj.Place
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
@@ -911,7 +913,7 @@ func (s *Session) compileWith(ctx context.Context, u *unit, f *fast, src, keep s
 	}()
 	go func() {
 		defer wg.Done()
-		places, _ = layout.Places(o) // without them, only "what ran?" has less to say
+		places, inlined, _ = layout.Places(o) // without them, only "what ran?" has less to say
 	}()
 	c.file, err = u.open(o)
 	wg.Wait()
@@ -927,7 +929,7 @@ func (s *Session) compileWith(ctx context.Context, u *unit, f *fast, src, keep s
 		c.file.Sections = nil
 	}
 	if err = errors.Join(err, terr); err == nil {
-		c.file.Lambdas, c.file.Places = lambdas, places
+		c.file.Lambdas, c.file.Places, c.file.Inlined = lambdas, places, inlined
 	}
 	if err == nil && f != nil {
 		c.fast, c.by = true, f

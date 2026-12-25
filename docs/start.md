@@ -54,6 +54,7 @@ is enough from then on.
 | Sign | What it means |
 |---|---|
 | `✓ patched` | The functions it names have their new code |
+| `· not run since the patch` | Nothing has called these functions yet. Maybe they only run at startup |
 | `· no function changed` | Nothing had to be patched, for example after a change in a comment |
 | `↻ not patched` | A patch isn't safe. hcc says why, and with `-build` it starts the program again with the change. See [when hcc refuses](refusals.md) |
 | `✗ compile error` | The program goes on with its old code. Correct the mistake and save again |

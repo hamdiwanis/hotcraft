@@ -29,7 +29,7 @@ type job struct {
 	what string
 }
 
-var results = map[string]string{"patched": "Patched", "refused": "Not patched", "error": "Error", "restarted": "Restarted"}
+var results = map[string]string{"patched": "Patched", "refused": "Not patched", "error": "Error", "restarted": "Restarted", "not_run": "Not run yet"}
 
 // result is the key of results for an event, or empty.
 func result(e control.Event) string {

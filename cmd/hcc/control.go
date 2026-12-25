@@ -133,7 +133,7 @@ func (r *runner) status() control.Status {
 		st.Args = r.args[1:]
 	}
 	for _, f := range r.s.Patched() {
-		st.Patched = append(st.Patched, control.Function{Name: f.Name, File: f.File, Line: f.Line})
+		st.Patched = append(st.Patched, control.Function{Name: f.Name, File: f.File, Line: f.Line, Unrun: f.Unrun})
 	}
 	if p, err := filepath.Abs(st.Program); err == nil {
 		st.Program = p
@@ -437,10 +437,13 @@ func describe(st control.Status) string {
 	if st.Attached {
 		state += ", and hcc didn't start it"
 	}
-	var names []string
+	var names, unrun []string
 	for _, f := range st.Patched {
 		if !slices.Contains(names, f.Name) {
 			names = append(names, f.Name)
+		}
+		if f.Unrun && !slices.Contains(unrun, f.Name) {
+			unrun = append(unrun, f.Name)
 		}
 	}
 	patched := strings.Join(names, ", ")
@@ -450,6 +453,9 @@ func describe(st control.Status) string {
 	text := fmt.Sprintf("%s\n  %s · %d files watched\n  patched since it started: %s\n", title(st), state, st.Files, patched)
 	if len(st.Deoptimized) > 0 {
 		text += fmt.Sprintf("  without optimisation: %s\n", files(st.Deoptimized, 0, false))
+	}
+	if len(unrun) > 0 {
+		text += "  not run yet: " + strings.Join(unrun, ", ") + "\n"
 	}
 	for i, m := range st.Memory {
 		in := ""

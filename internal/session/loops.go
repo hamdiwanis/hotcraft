@@ -45,6 +45,9 @@ func (f *replaced) entered() bool {
 	return slices.ContainsFunc(f.old, func(c *old) bool { return c.way != nil && c.way.to == f.live })
 }
 
+// open reports whether Look still looks for calls in an old copy.
+func (f *replaced) open(c *old) bool { return !c.done && !c.failed && c.code != f.live.code }
+
 // old is code that nothing calls any more.
 type old struct {
 	*body
@@ -210,7 +213,7 @@ func (s *Session) Look() (o Old) {
 	var open []copied
 	for _, f := range s.replaced {
 		for _, c := range f.old {
-			if !c.done && !c.failed && c.code != f.live.code && time.Since(c.since) > soon {
+			if f.open(c) && time.Since(c.since) > soon {
 				open = append(open, copied{f, c})
 			}
 			if w := c.way; w != nil && !w.taken && !w.over && s.taken(w) && !slices.Contains(o.Moved, f.name) {

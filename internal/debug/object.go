@@ -25,7 +25,7 @@ var useful = map[string]bool{
 	".debug_loc": true, ".debug_loclists": true, ".debug_macro": true, ".debug_macinfo": true, ".debug_frame": true,
 }
 
-// steps are the slots that calls pass through on their way to the new code.
+// steps are 8 bytes each that calls pass through on their way to the new code.
 func Object(p *link.Patch, f *link.Loaded, steps []uint64) ([]byte, error) {
 	w := newWriter()
 	for _, a := range f.Pieces {

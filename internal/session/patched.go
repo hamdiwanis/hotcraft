@@ -13,33 +13,54 @@ import (
 type Function struct {
 	Name string // demangled
 	obj.Place
+	Unrun bool // its new code hasn't been called yet
 
 	symbol string
 	of     *part
+	run
 }
 
 // Patched lists the functions that run patched code. The places are those of
-// the last compile, and empty if they aren't known.
+// the last compile, and empty if they aren't known. What is said about calls is
+// as old as the last Unrun.
 func (s *Session) Patched() []Function { return s.patched }
 
 // note keeps Patched up to date after a patch. stays is the function that
-// stays as it was.
-func (s *Session) note(mods []*module, patches []*link.Patch, stays string) {
-	var fresh []Function
+// stays as it was. saved means that the sources changed.
+func (s *Session) note(mods []*module, patches []*link.Patch, stays string, saved bool) {
 	var symbols []string
+	s.rounds++
+	was := len(s.patched)
 	for i, p := range patches {
-		for _, r := range p.Redirects {
-			f := Function{symbol: r.Name, of: mods[i].parts[r.Source]}
-			if !slices.ContainsFunc(append(slices.Clip(s.patched), fresh...), func(o Function) bool { return o.symbol == f.symbol && o.of == f.of }) {
-				fresh, symbols = append(fresh, f), append(symbols, r.Name)
+		find := func(r link.Redirect) int {
+			return slices.IndexFunc(s.patched, func(o Function) bool { return o.symbol == r.Name && o.of == mods[i].parts[r.Source] })
+		}
+		for j, r := range slices.Concat(p.Recast, p.Redirects) {
+			of, n := mods[i].parts[r.Source], find(r)
+			if n < 0 {
+				n = len(s.patched)
+				s.patched, symbols = append(s.patched, Function{symbol: r.Name, of: of}), append(symbols, r.Name)
+			} else if n < was && s.patched[n].Name == stays {
+				continue
+			}
+			f := &s.patched[n]
+			hook := strings.HasPrefix(r.Name, symbol(before)) || strings.HasPrefix(r.Name, symbol(after)) // for the next patch
+			ran := hook || !saved && !f.Unrun
+			f.Unrun, f.run = !ran, run{at: r.At, patch: s.rounds, recast: j < len(p.Recast), ran: ran}
+			if o := of.in.prog.Objects[r.Source]; o != nil {
+				f.inlined = o.Inlined[r.Name]
 			}
 		}
 	}
 	for i, n := range demangle(symbols) {
-		if fresh[i].Name = n; n != stays {
-			s.patched = append(s.patched, fresh[i])
-		}
+		s.patched[was+i].Name = n
 	}
+	s.patched = slices.DeleteFunc(s.patched, func(f Function) bool {
+		back := func(p *link.Patch) bool {
+			return slices.ContainsFunc(p.Originals, func(r link.Redirect) bool { return r.At == f.at })
+		}
+		return f.Name == stays && f.patch == s.rounds || slices.ContainsFunc(patches, back)
+	})
 	for i := range s.patched {
 		f := &s.patched[i]
 		has := func(p *part) bool {

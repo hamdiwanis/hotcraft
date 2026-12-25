@@ -237,7 +237,7 @@ func TestBuildElsewhere(t *testing.T) {
 			if len(lambdas) != 1 {
 				t.Errorf("%s in %s: %v", cxx, dir, lambdas)
 			}
-			places, err := Places(out)
+			places, _, err := Places(out)
 			if p := places["_Z1fi"]; err != nil || p.File != in {
 				t.Errorf("%s in %s: f is in %s, %v", cxx, dir, p.File, err)
 			}

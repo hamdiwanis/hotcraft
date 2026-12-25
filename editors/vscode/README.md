@@ -7,7 +7,7 @@ program on every save and keeps its state. This extension shows what its command
 - **Compile errors** in the editor and in the Problems panel, until a save fixes
   them.
 - **The status bar** says whether hcc is watching, compiling or building, how many
-  functions are patched, and why a restart is needed. There are no pop-ups for saves.
+  functions are patched, whether they have run since, and why a restart is needed. There are no pop-ups for saves.
 - **What is patched:** click the status bar to list the functions, and choose one to
   go there.
 - **Choose when to patch:** after **hotcraft: Pause**, saves wait, and the status bar

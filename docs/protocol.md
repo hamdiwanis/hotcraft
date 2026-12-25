@@ -55,6 +55,8 @@ hcc that it is about:
 | `waiting_for_frame` | The save waits until the program calls [`hotcraft_frame()`](hooks.md). Its result follows. | `files` |
 | `still_running` | A second after a patch, these functions still run their old code. | `functions`, `reasons` |
 | `still_using` | A second after a patch, something still uses the old copy of a constant that the patch changed. `functions` are those whose calls do, if it is known. | `functions` |
+| `not_run` | A second after a patch, nothing has called these functions since. Maybe they only run at startup. Those of `still_running` and `waiting_for_loop` aren't in it. | `functions` |
+| `now_ran` | All functions that `not_run` was about were called. | `functions` |
 | `waiting_for_loop` | These go on in the new code when their loop begins again. `moved` follows. | `functions` |
 | `moved` | They did. | `functions` |
 | `crashed` | The program crashed. If a save did that at once, no `patched` may have come before. It waits for the fix, and `continued` follows. If it can't go on, `waiting` or `exited` follows. | `signal` |
@@ -111,7 +113,7 @@ hcc watch | jq --unbuffered -r 'select(.event == "compile_error").errors[] | "\(
 | `files` | How many files are watched. |
 | `paused` | `true` if saves wait for `hcc patch`. |
 | `changed` | The files that wait then. One that was saved and is as before doesn't count. |
-| `patched` | The functions patched since the program started, each with `name`, `file` and `line`. The place is that of the last compile, and missing if it isn't known. |
+| `patched` | The functions patched since the program started, each with `name`, `file` and `line`. The place is that of the last compile, and missing if it isn't known. `not_run` is `true` if nothing has called the function since it was patched. |
 | `memory` | What patches use of the program's memory, while it runs: `in` (the program, a library, or `closed libraries`), and in bytes `code` of `code_size` and `data` of `data_size`. |
 | `deoptimized` | The files that run without optimisation. |
 | `errors`, `warnings` | The mistakes that stand. |
@@ -193,7 +195,8 @@ Then start your program with `hcc run` as always. The agent has these tools:
 | `ran_start`, `ran_stop` | Which functions ran in between. |
 
 `result`, `patch` and `restart` wait for a second after a patch or a start. `then` has
-what happened since, such as a crash, or functions that still run their old code.
+what happened since, such as a crash, or functions that still run their old code or
+haven't run at all.
 
 The agent can only read the output if it goes to a file. hcc doesn't stand between
 the program and your terminal, because that could change what the program does. Start

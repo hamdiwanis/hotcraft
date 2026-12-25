@@ -274,9 +274,15 @@ func (s *Session) oldCode(patches []*link.Patch, c carry) (*oldCode, error) {
 			a.names = append(a.names, name)
 		}
 	}
+	copied := func(name string, v *body) {
+		add(name, v.spans()...)
+		if v.stub != 0 { // calls that are about to begin
+			add(name, [2]uint64{v.stub - 1, v.stub + link.MarkSize}, [2]uint64{v.at - 1, v.at})
+		}
+	}
 	for _, f := range s.replaced {
 		for _, o := range f.old {
-			add(f.name, o.spans()...)
+			copied(f.name, o.body)
 		}
 	}
 	for _, o := range s.calls.code {
@@ -289,7 +295,7 @@ func (s *Session) oldCode(patches []*link.Patch, c carry) (*oldCode, error) {
 				return nil, &link.Restart{Reasons: []string{"a layout changed, and the program doesn't say where " + r.Name + " ends"}}
 			}
 			for _, v := range append([]*body{f.live}, f.moved...) {
-				add(r.Name, v.spans()...)
+				copied(r.Name, v)
 			}
 		}
 	}

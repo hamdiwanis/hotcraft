@@ -42,6 +42,7 @@ type result struct {
 	compiled   compiled // without the contents
 	lambdas    layout.Lambdas
 	places     map[string]obj.Place
+	inlined    map[string][]obj.Place
 	source, is [sha256.Size]byte // what the source and everything together were
 }
 
@@ -205,7 +206,7 @@ func (s *Session) recall(u *unit) (compiled, bool) {
 		} else {
 			c.file.Sections = nil
 		}
-		c.file.Lambdas, c.file.Places = a.lambdas, a.places
+		c.file.Lambdas, c.file.Places, c.file.Inlined = a.lambdas, a.places, a.inlined
 		if c.by != nil {
 			c.file.Equate(c.by.pairs)
 		}
@@ -227,7 +228,7 @@ func (s *Session) store(u *unit, c compiled, object []byte, first bool) {
 		return
 	}
 	v := s.view()
-	a := &result{u: u, size: int64(len(object)), compiled: c, lambdas: c.file.Lambdas, places: c.file.Places, source: v.text(u.Source).is}
+	a := &result{u: u, size: int64(len(object)), compiled: c, lambdas: c.file.Lambdas, places: c.file.Places, inlined: c.file.Inlined, source: v.text(u.Source).is}
 	a.compiled.file, a.compiled.debug = nil, nil
 	var ok bool
 	if a.is, ok = v.of(u, c.deps, c.all); !ok || !maps.Equal(c.made, versions(slices.Collect(maps.Keys(c.made)))) {
