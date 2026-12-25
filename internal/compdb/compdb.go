@@ -19,6 +19,8 @@ type Entry struct {
 	Args   []string
 
 	Product string // what the build made from the source, if it was recorded
+
+	last []string // options that hotcraft adds for this compiler
 }
 
 func Load(dir string) ([]Entry, error) {
@@ -140,7 +142,7 @@ func (e *Entry) flags() []string {
 			args = append(args, "-mno-outline-atomics")
 		}
 	}
-	return args
+	return append(args, e.last...)
 }
 
 func (e *Entry) isSource(a string) bool {

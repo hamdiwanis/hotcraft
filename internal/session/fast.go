@@ -324,14 +324,22 @@ func (q *faster) isClang(u *unit) (bool, error) {
 	if is, ok := q.clang[k]; ok {
 		return is, nil
 	}
-	cmd := exec.CommandContext(q.ctx, c[0], append(slices.Clone(c[1:]), "--version")...)
-	cmd.Dir = u.Dir
+	is, err := isClang(q.ctx, u.Entry)
+	if err == nil {
+		q.clang[k] = is
+	}
+	return is, err
+}
+
+func isClang(ctx context.Context, e compdb.Entry) (bool, error) {
+	c := e.Compiler()
+	cmd := exec.CommandContext(ctx, c[0], append(slices.Clone(c[1:]), "--version")...)
+	cmd.Dir = e.Dir
 	b, err := cmd.Output()
 	if err != nil {
-		return false, fmt.Errorf("%s --version: %w", k, err)
+		return false, fmt.Errorf("%s --version: %w", strings.Join(c, " "), err)
 	}
-	q.clang[k] = strings.Contains(string(b), "clang")
-	return q.clang[k], nil
+	return strings.Contains(string(b), "clang"), nil
 }
 
 // exec runs a compiler. With a ctx other than the background one, it runs at a

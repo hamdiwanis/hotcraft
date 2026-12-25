@@ -1,10 +1,12 @@
 package session
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/hamdiwanis/hotcraft/internal/compdb"
 	"github.com/hamdiwanis/hotcraft/internal/image"
@@ -30,6 +32,19 @@ func commands(db string, im *image.Image) (entries []compdb.Entry, missing []str
 		err = fmt.Errorf("compile_commands.json lists no C or C++ files")
 	}
 	return entries, nil, err
+}
+
+func ignorePCH(entries []compdb.Entry) {
+	clang := map[string]bool{}
+	for i := range entries {
+		e := &entries[i]
+		k := strings.Join(e.Compiler(), " ")
+		if _, ok := clang[k]; !ok {
+			is, err := isClang(context.Background(), *e)
+			clang[k] = is || err != nil
+		}
+		e.IgnorePCH(clang[k])
+	}
 }
 
 // unread are the program's sources that hotcraft has no command for.

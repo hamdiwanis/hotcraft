@@ -17,7 +17,7 @@ var oddFiles = map[string]string{
 #include "shared.h"
 int main(void) {
   for (int n = 1;; n++) {
-    printf("n=%d low=%d vendor=%d blob=%.*s pair=%d hook=%d interp=%d\n", n, low(), vendor(), blob_size(), blob_text(), unpack(pack(5)), hook(), interp(3));
+    printf("n=%d low=%d vendor=%d pre=%d blob=%.*s pair=%d hook=%d interp=%d\n", n, low(), vendor(), pre(), blob_size(), blob_text(), unpack(pack(5)), hook(), interp(3));
     fflush(stdout);
     usleep(20000);
   }
@@ -27,6 +27,7 @@ int main(void) {
 #define MORE
 int low(void);
 int vendor(void);
+int pre(void);
 int blob_size(void);
 const char *blob_text(void);
 int pack(int);
@@ -56,6 +57,8 @@ low:
 	"vendor.c":     "#include <lib.h>\n#include \"shared.h\"\nint vendor(void) { return vendored() * TIMES; }\n",
 	"vendor.rsp":   "-isystem vendor\n-DTIMES=10 -c -o vendor.c.o\n",
 	"blob.txt":     "one",
+	"pre.h":        "#define PRE 7\n",
+	"pre.c":        "int pre(void) { return PRE; }\n",
 	"blob.c": `#include "shared.h"
 #ifdef __APPLE__
 #define NAME(x) "_" x
@@ -111,6 +114,9 @@ func buildFiles(t *testing.T, files map[string]string) *app {
 			continue
 		}
 		args := []string{env("CC", "cc"), "-g", "-O0", name}
+		if name == "pre.c" {
+			args = append(args, a.precompile("pre.h")...)
+		}
 		if name == "pack.c" && runtime.GOOS == "linux" {
 			args = append(args, "-gsplit-dwarf")
 		}
@@ -131,14 +137,28 @@ func buildFiles(t *testing.T, files map[string]string) *app {
 	return a
 }
 
+// precompile returns the options that use the header, as CMake gives them.
+func (a *app) precompile(header string) []string {
+	made := filepath.Join(a.dir, header)
+	cc := []string{env("CC", "cc"), "-g", "-O0", "-fPIC", "-x", "c-header", header, "-o"}
+	if strings.Contains(cc[0], "clang") || runtime.GOOS == "darwin" {
+		a.sh(append(cc, header+".pch")...)
+		return []string{"-fPIC", "-Winvalid-pch", "-Xclang", "-include-pch", "-Xclang", made + ".pch", "-Xclang", "-include", "-Xclang", made}
+	}
+	a.sh(append(cc, header+".gch")...)
+	return []string{"-fPIC", "-Winvalid-pch", "-include", made}
+}
+
 func TestOddFiles(t *testing.T) {
 	t.Parallel()
 	a := buildFiles(t, oddFiles)
 	a.start("off", nil)
-	a.want(a.next(), "low", "1", "vendor", "50", "blob", "one", "pair", "5", "hook", "1", "interp", "8")
+	a.want(a.next(), "low", "1", "vendor", "50", "pre", "7", "blob", "one", "pair", "5", "hook", "1", "interp", "8")
 
 	a.patched(a.edit("vendor/lib.h", "return 5", "return 6"), "vendored")
 	a.want(a.next(), "vendor", "60")
+	a.patched(a.edit("pre.h", "7", "8"), "pre")
+	a.want(a.next(), "pre", "8")
 	a.patched(a.edit("weak.c", "n += 1", "n += 2"), "interp")
 	a.want(a.next(), "interp", "10")
 	a.patched(a.edit("weak.c", "n += 2;", "n += 2; n++;"), "interp")
