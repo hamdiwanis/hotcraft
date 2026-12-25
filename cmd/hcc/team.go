@@ -53,6 +53,8 @@ type seat struct {
 	blocks   bool // others may have to wait for it
 	starting bool // it is about to start again
 
+	told outcome // what the last save together led to
+
 	soon   chan struct{} // gets a value when there is something to do
 	orders chan errand
 }
@@ -357,6 +359,7 @@ func (r *runner) together(cmd string) (any, error) {
 	if r.team == nil {
 		return r.saves(cmd)
 	}
+	began := control.Event{}.Stamp().Time
 	answers := r.team.pass(r, cmd)
 	v, err := r.saves(cmd)
 	if err != nil {
@@ -392,8 +395,23 @@ func (r *runner) together(cmd string) (any, error) {
 	if r.result.Time != last {
 		out = r.result
 	}
+	r.team.renew(others, began)
 	out.Others = others
 	return out, nil
+}
+
+// renew is for programs that took part in the save, but not when they were asked:
+// another one that was ready can have brought them in before, or after they answered.
+func (t *team) renew(answers []outcome, began string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for i, a := range answers {
+		for _, s := range t.seats {
+			if s.r.name == a.Program && s.told.Time > began && (s.told.Time > a.Time || a.Event.Event == "unchanged") {
+				answers[i] = s.told
+			}
+		}
+	}
 }
 
 // serve carries out what another program was asked.
@@ -641,6 +659,9 @@ func (t *team) finished() {
 		p.blocks = p.out.err != nil && !p.waits && len(v.parts) > 1
 	}
 	tell(told)
+	for _, p := range told {
+		p.told = p.r.result
+	}
 	t.save, v.over = nil, true
 	t.wake(nil)
 }

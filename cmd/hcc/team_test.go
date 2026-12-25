@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hamdiwanis/hotcraft/internal/control"
 	"github.com/hamdiwanis/hotcraft/internal/link"
 	"github.com/hamdiwanis/hotcraft/internal/session"
 )
@@ -124,6 +125,38 @@ func TestSaveTogether(t *testing.T) {
 	}
 	if told := take(tm, map[*runner]error{server: nil}); told[server] != nil || server.seat.waits {
 		t.Fatalf("the server is still held: %v", told)
+	}
+}
+
+// What a program answers fits what came of the save, whether it was asked before
+// that or after.
+func TestAnswersOfSave(t *testing.T) {
+	stamp := func() string {
+		time.Sleep(3 * time.Millisecond)
+		defer time.Sleep(3 * time.Millisecond)
+		return control.Event{}.Stamp().Time
+	}
+	tm, rs := testTeam("server", "client")
+	began, before := stamp(), stamp()
+	for _, r := range rs {
+		tm.idle(r, time.Now())
+	}
+	now := map[string]string{"a.c": "1"}
+	tm.join(rs[0], now, true)
+	tm.join(rs[1], now, true)
+	take(tm, map[*runner]error{rs[0]: nil, rs[1]: nil})
+	after := stamp()
+	for _, c := range []struct{ event, at, began, want string }{
+		{"unchanged", before, began, "patched"},
+		{"refused", before, began, "patched"},
+		{"unchanged", after, began, "patched"},
+		{"refused", after, began, "refused"},
+		{"unchanged", after, after, "unchanged"},
+	} {
+		answers := []outcome{{Event: control.Event{Program: "server", Event: c.event, Time: c.at}}}
+		if tm.renew(answers, c.began); answers[0].Event.Event != c.want || answers[0].Program != "server" {
+			t.Errorf("%+v became %+v", c, answers[0])
+		}
 	}
 }
 
