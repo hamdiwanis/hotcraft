@@ -15,7 +15,8 @@ image=ubuntu-$release-server-cloudimg-arm64.img
 kernel=ubuntu-$release-server-cloudimg-arm64-vmlinuz-generic
 url=https://cloud-images.ubuntu.com/releases/$release/release
 
-opts=(-i "$vm/key" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=20)
+opts=(-i "$vm/key" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
+	-o ControlMaster=auto -o ControlPath="$vm/ssh" -o ControlPersist=1h -o ConnectTimeout=20)
 there() { ssh "${opts[@]}" -p "$port" root@127.0.0.1 "$@"; }
 
 fetch() { # folder, file
@@ -57,7 +58,7 @@ if ! which g++ clang; then
 fi
 ssh-keygen -A
 install -D -m 600 "$(dirname "$0")/key" /root/.ssh/authorized_keys
-/usr/sbin/sshd
+/usr/sbin/sshd -o UsePAM=no
 echo ready
 while :; do
 	sleep 1000 &
