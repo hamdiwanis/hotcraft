@@ -353,10 +353,17 @@ func (s *Session) sources() ([]*unit, error) {
 			late = append(late, u)
 		}
 	}
-	if _, errs := s.compile(late); s.ctx.Err() != nil {
+	_, errs := s.compile(late)
+	if s.ctx.Err() != nil {
 		return nil, context.Cause(s.ctx)
-	} else if errs = errs[:n]; errors.Join(errs...) != nil {
-		return nil, join(errs)
+	} else if errors.Join(errs[:n]...) != nil {
+		return nil, join(errs[:n])
+	}
+	now := madeFrom(out, make([]error, len(out)))
+	for i, u := range late[n:] {
+		if f := s.older(u, now); errs[n+i] != nil && len(f) > 0 {
+			return nil, &Held{f[0], u.Source, errs[n+i]}
+		}
 	}
 	late = late[:n]
 	if slices.ContainsFunc(late, func(u *unit) bool { return !u.current() }) {

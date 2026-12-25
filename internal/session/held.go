@@ -44,10 +44,11 @@ func madeFrom(units []*unit, errs []error) map[string]version {
 
 // older returns those of the files that a unit's code in the program has another
 // version of. What isn't known counts as compiled when the program was built.
+// Code with a mistake can't be brought up to date when its library is loaded.
 func (s *Session) older(u *unit, now map[string]version) (out []string) {
 	v := s.view()
 	for _, m := range s.modules() {
-		if m.part(u) == nil {
+		if m.part(u) == nil && (m != s.exe || !u.lib || u.mistake == nil || s.part(u)) {
 			continue
 		}
 		made := u.live().made

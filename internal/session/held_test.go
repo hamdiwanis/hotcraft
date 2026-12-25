@@ -69,6 +69,14 @@ func TestOlderFiles(t *testing.T) {
 	is("unknown, and changed since the build", "a.h", true)
 	write("a.h", "int j();\n", -time.Minute)
 	is("unknown, from before the build", "a.h", false)
+
+	// It is only in a library that isn't loaded.
+	delete(m.parts, u.Source)
+	write("a.h", "int k();\n", 4*time.Minute)
+	u.lib = true
+	is("a library that gets its changes when it is loaded", "a.h", false)
+	u.mistake = &CompileError{}
+	is("a library with a mistake", "a.h", true)
 }
 
 func TestFoundHeaders(t *testing.T) {

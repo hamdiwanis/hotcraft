@@ -316,3 +316,56 @@ func TestPairLibraryAhead(t *testing.T) {
 		})
 	}
 }
+
+// buildStep has a header with a number that the engine and the plugin use.
+func buildStep(t *testing.T, programs ...string) *app {
+	t.Helper()
+	a := buildSharing(t, programs...)
+	a.rewrite("shared.h", "int power();", "int power();\n#define STEP 1")
+	a.rewrite("engine.cpp", "return 1;", "return STEP;")
+	a.rewrite("plugin.cpp", "part.size + 1", "part.size + STEP")
+	a.sh("sh", "build.sh")
+	return a
+}
+
+// A library with a mistake can't get a new header when the program loads it, so
+// the program doesn't get that either.
+func TestPluginMistake(t *testing.T) {
+	const why = "shared.h changed, and plugin.cpp, which uses it, doesn't compile"
+	mistake := func(a *app) {
+		contains(a.t, a.edit("plugin.cpp", "part.size + STEP", "part.size + STEP +"), "compile error")
+	}
+	t.Run("one program", func(t *testing.T) {
+		t.Parallel()
+		a := buildStep(t, "app")
+		a.launch(os.Getenv("HOTCRAFT_FAST"), []string{"-p", a.dir}, filepath.Join(a.dir, "app"), a.dir, "main")
+		a.waitLog("watching")
+		mistake(a)
+		contains(t, a.edit("shared.h", "STEP 1", "STEP 2"), "compile error")
+		a.refused(a.edit("engine.cpp", "return STEP", "return 10 * STEP"), why)
+		a.touch("main.load")
+		a.poll("the plugin", func() bool { return a.from("main")["plugin"] == "41" })
+		a.want(a.from("main"), "power", "1")
+		a.edit("plugin.cpp", "STEP +", "STEP")
+		a.poll("the change", func() bool { st := a.from("main"); return st["power"] == "20" && st["plugin"] == "42" })
+	})
+	t.Run("two programs", func(t *testing.T) {
+		t.Parallel()
+		a := buildStep(t, "server", "client")
+		exe := func(name string) string { return filepath.Join(a.dir, name) }
+		a.launch(os.Getenv("HOTCRAFT_FAST"), []string{"-p", a.dir, "-and", "'" + exe("client") + "' '" + a.dir + "' client"}, exe("server"), a.dir, "server")
+		a.waitLog("client: watching")
+		mistake(a)
+		contains(t, a.edit("shared.h", "STEP 1", "STEP 2"), "compile error")
+		contains(t, a.edit("engine.cpp", "return STEP", "return 10 * STEP"), "compile error") // of the plugin
+		for _, n := range []string{"server", "client"} {
+			a.touch(n + ".load")
+			a.poll("the plugin of the "+n, func() bool { return a.from(n)["plugin"] == "41" })
+			a.want(a.from(n), "power", "1", "plugin", "41")
+		}
+		a.edit("plugin.cpp", "STEP +", "STEP")
+		for _, n := range []string{"server", "client"} {
+			a.poll(n+" to have the change", func() bool { st := a.from(n); return st["power"] == "20" && st["plugin"] == "42" })
+		}
+	})
+}
