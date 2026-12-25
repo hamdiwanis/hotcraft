@@ -375,6 +375,7 @@ type loopProg struct {
 	shown  []string
 	body   []stmt
 	nap    int // after which statement it sleeps
+	turn   int // before which statement it counts the round, if the loop doesn't
 }
 
 func (p *loopProg) start() vars { return maps.Clone(p.begin) }
@@ -384,8 +385,10 @@ func (p *loopProg) start() vars { return maps.Clone(p.begin) }
 func (p *loopProg) round(v vars, m *mix) {
 	var later []func()
 	v["more"] = v["n"]
-	v["n"]++
-	for _, s := range p.body {
+	for i, s := range p.body {
+		if i == p.turn {
+			v["n"]++
+		}
 		s.run(v, m, &later)
 	}
 	shown := vars{}
@@ -446,10 +449,10 @@ void needed() { try { throw 5; } catch (int) {} }
 	case 3:
 		b += "\tfor (int more = 0; more" + cond[1:] + "; more++, n++) {\n"
 	}
-	if p.shape != 3 {
-		b += "\t\tn++;\n"
-	}
 	for i, s := range p.body {
+		if i == p.turn && p.shape != 3 {
+			b += "\t\tn++;\n"
+		}
 		b += "\t\t" + s.c() + "\n"
 		if i == p.nap {
 			b += "\t\tusleep(500);\n"
@@ -578,9 +581,16 @@ func (g *gen) edit(p *loopProg, tag int) *loopProg {
 		case n < 4:
 			q.body = slices.Insert(q.body, i, g.stmt(q.body[:i]))
 			q.nap += 1 - min(1, max(0, i-q.nap))
+			if p.shape != 3 && (i < q.turn || i == q.turn && g.IntN(2) == 0) {
+				q.turn++
+			}
 		case n < 6 && len(q.body) > 2:
 			q.body = slices.Delete(q.body, i, i+1)
 			q.nap = min(q.nap, len(q.body)-1)
+			if i < q.turn {
+				q.turn--
+			}
+			q.turn = min(q.turn, len(q.body)-1)
 		case n < 7 && i > 0:
 			q.body[i], q.body[i-1] = q.body[i-1], q.body[i]
 		case n < 8:

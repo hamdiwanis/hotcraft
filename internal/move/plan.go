@@ -269,14 +269,24 @@ func (e *Edit) find() {
 	}
 }
 
-// point checks that a statement of the old version begins at the same place
-// of the new one, that nothing changed that ran before it, and that everything
-// that changed comes after it.
+// point looks for the place of the new version that goes with a statement of the
+// old one: the same statement, or if that changed or got a new one before it,
+// where the new version goes on after what leads to it.
 func (e *Edit) point(i, r int) (point, error) {
-	j := e.to[i]
-	if j < 0 { // it changed itself; what leads to it didn't
-		j = e.instead(i)
+	p, err := e.same(i, r, e.to[i])
+	if err == nil {
+		return p, nil
 	}
+	if p, other := e.same(i, r, e.instead(i)); other == nil || e.to[i] < 0 {
+		return p, other
+	}
+	return p, err
+}
+
+// same checks that a statement of the new version begins at instruction j,
+// that nothing changed that ran before it, and that everything that changed
+// comes after it.
+func (e *Edit) same(i, r, j int) (point, error) {
 	if j < 0 || j >= len(e.new.ins) {
 		return point{}, fmt.Errorf("line %d changed", e.old.line(i))
 	}

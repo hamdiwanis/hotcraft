@@ -83,9 +83,9 @@ func compilers(t *testing.T) map[string]compiler {
 	if cc == "" {
 		cc = "cc"
 	}
-	out := map[string]compiler{"host": {t, "run", []string{cc}}}
+	out := map[string]compiler{"host": {t, "run", []string{cc, "-ffunction-sections"}}}
 	if runtime.GOOS == "darwin" {
-		out["host"] = compiler{t, "_run", []string{cc}}
+		out["host"] = compiler{t, "_run", []string{cc, "-ffunction-sections"}}
 	} else if clang, err := exec.LookPath("clang"); err == nil {
 		out["macOS"] = compiler{t, "_run", []string{clang, "-target", "arm64-apple-macos11"}}
 	}
@@ -200,6 +200,10 @@ func TestPlan(t *testing.T) {
 		{name: "call", edit: []string{"wide(list, p.a)", "wide(list, 7) + rest(1)"}, line: 13},
 		{name: "added", edit: []string{"\t\tcalls++;\n", "\t\tcalls++;\n\t\ttext[1] = 'x';\n"}, line: 13},
 		{name: "removed", edit: []string{"\t\tlist[total & 3] = total;\n", ""}, line: 13},
+		{name: "added at the start", first: []string{"while (rest(total)) {", "for (;;) {"}, edit: []string{"\t\ttotal += 2;\n", "\t\tcalls += total;\n\t\ttotal += 2;\n"}, line: 13},
+		{name: "added at the start of a count", first: []string{"while (rest(total)) {", "for (int n = 1;; n++) {"}, edit: []string{"\t\ttotal += 2;\n", "\t\tcalls += n;\n\t\ttotal += 2;\n"}, line: 13},
+		{name: "added at the start before a lambda", cpp: true, first: []string{"while (rest(total)) {\n\t\ttotal += 2;", "for (;;) {\n\t\ttotal += [] { return 1; }();"},
+			edit: []string{"\t\ttotal += []", "\t\ttotal += [](int n) { return n * 1000; }(total > 0);\n\t\ttotal += []"}, line: 16},
 		{name: "lines before", edit: []string{"int calls;", "\n\nint calls;"}, line: 15},
 		{name: "after the loop", edit: []string{"text[0]", "text[1]"}, line: 13},
 		{name: "before", edit: []string{"= {1, 2};", "= {1, 3};"}, why: "line 10 changed, and its loop doesn't come back there"},
@@ -680,7 +684,6 @@ extern "C" int begin(int from) {
 }
 `
 	cc := compilers(t)["host"]
-	cc.args = append(slices.Clone(cc.args), "-ffunction-sections")
 	cc.name = strings.Replace(cc.name, "run", "begin", 1)
 	f, _ := cc.file("-c", cc.source(text))
 	for n := range f.Defs {
