@@ -151,7 +151,7 @@ func (s *Session) mirror(m *module, end uint64) [2]uint64 {
 	return [2]uint64{to, to}
 }
 
-// near reports whether a jump at an address reaches all of a region.
+// reaches reports whether a jump at an address reaches all of a region.
 func reaches(region, at uint64) bool {
 	far := int64(region - at)
 	return region != 0 && far > -1<<31+2*window && far < 1<<31-3*window

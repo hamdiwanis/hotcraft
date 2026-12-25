@@ -24,6 +24,7 @@ This will be the first release.
 - New source files go live as soon as something calls them.
 - It learns the compile commands from your build if there is no
   `compile_commands.json`.
+- An undo, or a switch back to another branch, goes live without a compile.
 - `hcc status` and `hcc restart` work from another terminal. `hcc ran` lists the
   functions that run while you use the program.
 - `hcc pause` and `hcc run -manual` let saves wait until `hcc patch` brings them in
