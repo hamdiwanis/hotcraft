@@ -67,5 +67,11 @@ func (r *runner) configure(fs *flag.FlagSet, log *string) error {
 
 func (r *runner) choices() session.Settings {
 	set := &r.settings
-	return session.Settings{Ignored: set.Ignored, Add: set.AddOptions, Drop: set.DropOptions, Jobs: set.Jobs}
+	out := session.Settings{Ignored: set.Ignored, Add: set.AddOptions, Drop: set.DropOptions, Jobs: set.Jobs}
+	if r.verbose {
+		out.Compiling = func(dir string, args []string) {
+			say("$", "cd %s && %s", compdb.Quote(dir), compdb.Quote(args...))
+		}
+	}
+	return out
 }

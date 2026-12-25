@@ -114,6 +114,7 @@ func (r *runner) watch() error {
 	} else {
 		r.tty = openTerminal()
 	}
+	r.keep()
 
 	for before := []string(nil); r.s == nil; {
 		if err := r.prepare(); err != nil {

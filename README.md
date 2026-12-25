@@ -126,6 +126,18 @@ And Go: `go install github.com/hamdiwanis/hotcraft/cmd/hcc@latest`.
 hotcraft needs a C compiler too. At the first start it builds the small library
 that it loads into your program.
 
+## If something doesn't work
+
+`hcc doctor` checks your computer, and with what you give `hcc run` also your
+program: the compiler, the compile commands, debug information, optimisation,
+sanitizers, and whether a small test program can be patched here. It says how
+to repair what it finds.
+
+`hcc report` writes all that into a file, with hcc's messages from the last run,
+for a bug report. It sends nothing: read the file, then pass it on yourself.
+
+With `-v`, `hcc run` also shows how it compiles your files.
+
 ## Something to try it on
 
 ```bash

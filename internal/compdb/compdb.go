@@ -113,6 +113,8 @@ func (e *Entry) Command(out, deps string) []string {
 	return append(e.flags(), "-MD", "-MF", deps, "-c", e.Source, "-o", out)
 }
 
+func (e *Entry) Options() string { return "cd " + Quote(e.Dir) + " && " + Quote(e.flags()...) }
+
 func (e *Entry) flags() []string {
 	var args []string
 	for i := 0; i < len(e.Args); i++ {

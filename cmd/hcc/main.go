@@ -25,6 +25,8 @@ const usage = `hcc runs a C or C++ program and patches it on every save.
   hcc status [-pid N]
   hcc restart [-pid N]
   hcc ran [-seconds N] [-edit] [-pid N]
+  hcc doctor [the same as for hcc run]
+  hcc report [the same as for hcc run]
   hcc try [NAME] [-dir DIR] [-log FILE] [-v]
   hcc version
 
@@ -36,7 +38,7 @@ const usage = `hcc runs a C or C++ program and patches it on every save.
              or the program crashed: then it starts the new build
   -log FILE  write hcc's messages to a file, for a program that uses the
              whole terminal; read them in another one with tail -f FILE
-  -v         print timings
+  -v         print timings and compile commands
 
 hcc attach does the same for a program that is already running, without a
 restart. When hcc ends, the program goes on with the code it has.
@@ -64,6 +66,10 @@ such as press a button. It leaves out those that run all the time.
 
   -pid N     the program to use, if several run under hcc
 
+doctor checks what decides whether hcc works here, and says how to repair what
+doesn't. report writes that, the versions of your tools and hcc's messages into
+a file, for a bug report. It sends nothing.
+
 try fetches, builds and starts a well-known program, ready to edit. Without a
 name it lists them.
 `
@@ -88,7 +94,7 @@ func main() {
 		command = os.Args[1]
 	}
 	switch command {
-	case "run", "attach":
+	case "run", "attach", "doctor", "report":
 	case "test":
 		r, err := prepareTest(os.Args[2:])
 		finish(r, err)
@@ -114,16 +120,28 @@ func main() {
 	}
 	fs.Parse(os.Args[2:])
 	r := &runner{db: *db, command: *build, verbose: *verbose, args: fs.Args()}
-	usable := true
 	if attaching {
 		pid, err := strconv.Atoi(fs.Arg(0))
-		r.pid, usable = pid, fs.NArg() == 1 && err == nil && pid > 0
+		if fs.NArg() != 1 || err != nil || pid <= 0 {
+			fs.Usage()
+			os.Exit(2)
+		}
+		r.pid = pid
 	}
-	var err error
-	if usable {
-		err = r.configure(fs, log)
+	err := r.configure(fs, log)
+	switch {
+	case err != nil:
+	case command == "doctor":
+		messages = os.Stdout
+		os.Exit((&doctor{runner: r}).examine())
+	case command == "report":
+		if err := r.writeReport(); err != nil {
+			say("✗", "%v", err)
+			os.Exit(1)
+		}
+		return
 	}
-	if !usable || err == nil && len(r.args) == 0 {
+	if err == nil && len(r.args) == 0 {
 		fs.Usage()
 		os.Exit(2)
 	}
@@ -167,7 +185,11 @@ func say(mark, format string, args ...any) {
 }
 
 func write(mark, text string) {
-	fmt.Fprintf(messages, "hcc %s %s\n", mark, strings.ReplaceAll(text, "\n", "\n      "))
+	line := fmt.Sprintf("hcc %s %s\n", mark, strings.ReplaceAll(text, "\n", "\n      "))
+	fmt.Fprint(messages, line)
+	if kept != nil {
+		fmt.Fprint(kept, time.Now().Format("15:04:05.000 ")+line)
+	}
 }
 
 func (h *runner) report(r *session.Result, err error, changed map[string]bool, waited, took time.Duration) {

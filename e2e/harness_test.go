@@ -54,6 +54,7 @@ type app struct {
 	log   []string // hotcraft's lines
 	notes []string // hotcraft's hints about functions that still run old code
 	fast  []string // about precompiled headers
+	cc    []string // compile commands
 	mode  string
 	env   []string // more of it for hotcraft
 	group bool     // hotcraft and the program get a process group, as in a terminal
@@ -208,11 +209,13 @@ func (a *app) begin(mode string, args ...string) {
 		sc := bufio.NewScanner(r)
 		for sc.Scan() {
 			a.mu.Lock()
-			// Two kinds of lines come at their own time, and answer no save.
+			// Some kinds of lines come at their own time, and answer no save.
 			if strings.Contains(sc.Text(), "still running its old code") {
 				a.notes = append(a.notes, sc.Text())
 			} else if strings.HasPrefix(sc.Text(), "hcc · saves of ") {
 				a.fast = append(a.fast, sc.Text())
+			} else if strings.HasPrefix(sc.Text(), "hcc $ ") {
+				a.cc = append(a.cc, sc.Text())
 			} else {
 				*to = append(*to, sc.Text())
 			}

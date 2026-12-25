@@ -345,6 +345,9 @@ func isClang(ctx context.Context, e compdb.Entry) (bool, error) {
 // exec runs a compiler. With a ctx other than the background one, it runs at a
 // low priority, not to slow down a save or the program, and ends with ctx.
 func (s *Session) exec(ctx context.Context, dir string, args []string) (string, error) {
+	if s.settings.Compiling != nil {
+		s.settings.Compiling(dir, args)
+	}
 	low := ctx != context.Background()
 	if low {
 		args = append([]string{"nice", "-n", "10"}, args...)

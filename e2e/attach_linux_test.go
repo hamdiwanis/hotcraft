@@ -318,3 +318,13 @@ func TestAttachForbidden(t *testing.T) {
 		t.Errorf("%v: %s", err, out)
 	}
 }
+
+func TestReportAfterAttach(t *testing.T) {
+	t.Parallel()
+	a, cmd := alone(t, "app")
+	a.attach(cmd)
+	a.waitLog("watching")
+	if out, code := a.in("report", "--", "./app"); code != 0 || !strings.Contains(a.text("hcc-report.txt"), "● watching") {
+		t.Errorf("%d %s\n%s", code, out, a.text("hcc-report.txt"))
+	}
+}

@@ -105,3 +105,4 @@ What other tools have too, found when hotcraft was compared with them.
 | Feature | Done when | State |
 |---|---|---|
 | **Settings file** | A project has a `hotcraft.json` with the program, the build and more, and `hcc run` alone starts it. Flags win, and a misspelled setting is an error. | done, see [settings.md](settings.md). It can't name another compiler or map paths of a build on another machine |
+| **`hcc doctor` and `hcc report`** | `doctor` names what keeps hcc from working, each with a fix. `report` puts versions, commands and messages into one file, and sends nothing. `-v` shows the compile commands. | done on Linux. The checks of a Mac's signatures and programs haven't run on one |
