@@ -32,6 +32,11 @@ FUNCTION void poke() {
 
 FUNCTION int leaf(int x) { return x ^ 5; }
 
+FUNCTION int vectors(int x) {
+	other = x;
+	return x + 6;
+}
+
 #endif
 
 #ifdef FAR

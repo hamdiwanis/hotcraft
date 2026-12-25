@@ -11,6 +11,8 @@ struct Big {
 	int a[6];
 };
 
+typedef double Four __attribute__((vector_size(32)));
+
 extern int effects, watched, other, seen;
 extern int *volatile saved;
 
@@ -33,6 +35,7 @@ void looks(int *p);
 void poke();
 int beside(int x);
 __attribute__((const)) int leaf(int x);
+int vectors(int x);
 int run();
 #else
 #define beside(x) x
