@@ -418,6 +418,25 @@ const counting = `	for (;;) {
 	}
 `
 
+// inTime checks that the running loop moved at once. With signals, the inner loop
+// has no instruction that is long enough for a jump, so it may have to end first.
+func (a *app) inTime() {
+	a.t.Helper()
+	signals := strings.Contains(strings.Join(a.snapshot(&a.log), "\n"), "hcc · pausing threads with signals")
+	for i, n := range a.snapshot(&a.notes) {
+		if !strings.Contains(n, "old code") {
+			continue
+		}
+		if !signals || !strings.Contains(n, "(a thread may be where the jump has to go). It gets the new code when it leaves that loop") {
+			a.t.Errorf("hotcraft said %q", n)
+			continue
+		}
+		a.poll("the word that it moved", func() bool {
+			return strings.Contains(strings.Join(a.snapshot(&a.notes)[i:], "\n"), "moved the running loop of ")
+		})
+	}
+}
+
 // grows gives the loop an array before that variable, and then another value.
 func (a *app) grows(file, key string) {
 	a.t.Helper()
@@ -425,8 +444,10 @@ func (a *app) grows(file, key string) {
 	a.edit(file, "\t\tint left = 1000;\n", "\t\tint more[40];\n\t\tint left = 1000;\n",
 		"\t\t\tstate = left == 999 - spins++ % 1000 ? 1 : -1;\n", "\t\t\tmore[1] = 2;\n\t\t\tstate = left == 999 - spins++ % 1000 ? more[1] : -1;\n")
 	a.see(key, "2")
+	a.inTime()
 	a.edit(file, "more[1] = 2;", "more[1] = 3;")
 	a.see(key, "3")
+	a.inTime()
 	a.edit(file, "more[1] = 3;", "more[1] = 2;") // an undo
 	a.want(a.see(key, "2"), "pid", pid)
 	for _, line := range a.snapshot(&a.out) {
@@ -434,9 +455,7 @@ func (a *app) grows(file, key string) {
 			a.t.Fatalf("the loop lost its variable: %s", line)
 		}
 	}
-	if n := strings.Join(a.snapshot(&a.notes), "\n"); strings.Contains(n, "old code") {
-		a.t.Errorf("hotcraft said %q", n)
-	}
+	a.inTime()
 	a.ticks()
 }
 
