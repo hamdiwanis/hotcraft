@@ -424,8 +424,9 @@ How it works:
   recursion it's the outermost call, so that the stack is free again.
 - **Its arguments** come from where the function saved them at its start.
   hotcraft reads its machine code to find that place, and to be sure that nothing
-  has changed them since. If something may have, the function is left instead,
-  if it returns nothing.
+  has changed them since. If something may have, or if its loop
+  [moved to new code](#functions-that-never-return), the function is left
+  instead, if it returns nothing.
 - **A crash and a save at the same time:** each crash knows how many patches were
   in place. One from before goes on with the save that was just compiled, one of
   the new code waits for the next.

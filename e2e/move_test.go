@@ -237,18 +237,60 @@ int main`}},
 	}
 }
 
-// After a restart without a build, the next save brings the patches back. The
-// file with the loop isn't compiled for it.
+// A program that was started with the changes has its loop from an object file.
 func TestLoopRestart(t *testing.T) {
 	t.Parallel()
 	a := startProgram(t, "startup")
 	a.moves("main.cpp", `"tick=%d word`, `"tock=%d word`)
+	first := a.next()
 	a.restart()
-	a.poll("the old loop", func() bool { return a.next()["tick"] != "" })
-	a.moves("other.cpp", "return n;", "return n + 0;")
-	a.poll("the new loop", func() bool { return a.next()["tock"] != "" })
+	a.poll("the new process, with the new loop", func() bool {
+		st := a.next()
+		return st["tock"] != "" && st.num("tock") < first.num("tock")
+	})
 	a.moves("main.cpp", `"tock=%d word`, `"tack=%d word`)
 	a.poll("the next one", func() bool { return a.next()["tack"] != "" })
+}
+
+// The old code may have changed the arguments of a call that moved, and a crash
+// hides the call from a look at the stacks.
+func TestLoopCrash(t *testing.T) {
+	t.Parallel()
+	a := startSource(t, "main.c", `#include <stdio.h>
+#include <unistd.h>
+
+static int half(int n) { return n / 2; }
+
+static void play(int from) {
+	int tick = 0;
+	for (;;) {
+		usleep(3000);
+		tick++;
+		from++;
+		printf("tick=%d pid=%d from=%d half=%d\n", tick, (int)getpid(), from, half(tick));
+		fflush(stdout);
+	}
+}
+
+int main(void) {
+	for (;;) play(100);
+}
+`)
+	before := a.next()
+	a.saves("It waits", "main.c", "n / 2", "n / (n - n)")
+	a.matches(a.saves("the program goes on", "main.c", "n / (n - n)", "n / 2", "half=%d", "Half=%d"), `half runs again`)
+	a.poll("the new loop", func() bool { return a.next()["Half"] != "" })
+	after := a.next()
+	a.want(after, "pid", before["pid"])
+	if n := after.num("from") - after.num("tick"); n != 100 {
+		t.Errorf("a new call: %v", after)
+	}
+
+	a.patched(a.edit("main.c", "from++;", "tick += 0;"), "play")
+	a.poll("the loop to move", func() bool { return a.next()["from"] == a.next()["from"] })
+	a.saves("It waits", "main.c", "tick += 0;", "tick += 0; "+null)
+	a.matches(a.saves("the program goes on", "main.c", " "+null, ""), `left play without running it again`)
+	a.want(a.next(), "pid", before["pid"], "from", "100")
 }
 
 // Each thread moves for itself, and so does each call of a recursive function.
