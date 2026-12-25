@@ -426,7 +426,9 @@ func (a *app) grows(file, key string) {
 		"\t\t\tstate = left == 999 - spins++ % 1000 ? 1 : -1;\n", "\t\t\tmore[1] = 2;\n\t\t\tstate = left == 999 - spins++ % 1000 ? more[1] : -1;\n")
 	a.see(key, "2")
 	a.edit(file, "more[1] = 2;", "more[1] = 3;")
-	a.want(a.see(key, "3"), "pid", pid)
+	a.see(key, "3")
+	a.edit(file, "more[1] = 3;", "more[1] = 2;") // an undo
+	a.want(a.see(key, "2"), "pid", pid)
 	for _, line := range a.snapshot(&a.out) {
 		if st := parse(line); st[key] == "-1" {
 			a.t.Fatalf("the loop lost its variable: %s", line)
