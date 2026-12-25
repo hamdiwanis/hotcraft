@@ -38,7 +38,7 @@ also work with `hcc attach`, `hcc test` and `hcc try`; `hcc` shows which. Some c
 | `-exe FILE` | The program to edit, if a [script](#a-script-that-starts-the-program) starts it |
 | `-manual` | Starts paused: saves [wait](#several-files-at-once) for `hcc patch` |
 | `-log FILE` | Writes hcc's messages to a file, for a program that uses the whole terminal. Read them with `tail -f FILE` in another one |
-| `-v` | Shows how long things took, and how hcc compiles your files |
+| `-v` | Shows how long things took, and the command for each file that hcc compiles. You can run it yourself, except for a file that uses C++20 modules |
 | `-notify` | Shows on the desktop what a save led to |
 | `-on-patch CMD` | Runs a command [after each save](settings.md#a-command-after-each-save) |
 | `-and "PROGRAM ARGS..."` | Runs [another program](processes.md) too, and patches both together. It can be there several times |

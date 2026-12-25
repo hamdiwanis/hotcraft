@@ -309,10 +309,14 @@ func TestPrecompiled(t *testing.T) {
 	}
 	const fast = "with precompiled headers"
 	a.poll("the faster compile", func() bool { return ready() == 1 })
+	from := len(a.snapshot(&a.cc))
 	said := a.edit("main.cpp", `return "up"; }`, `return "UP"; }`)
 	a.patched(said, "word()")
 	if !strings.Contains(said, "(1 of 1 "+fast) {
 		t.Errorf("the normal compile was used: %s", said)
+	}
+	if len(a.shown(from, "main.cpp")) == 0 {
+		t.Error("no command for main.cpp")
 	}
 
 	// A mistake is reported with its place in the original file.
@@ -346,4 +350,5 @@ func TestPrecompiled(t *testing.T) {
 		t.Errorf("the normal compile was used: %s", said)
 	}
 	a.want(a.next(), "word", "ROOT", "lookup", "one/3")
+	a.runsCommands()
 }

@@ -15,7 +15,7 @@ type Settings struct {
 
 	CompileLimit time.Duration // how long a compile may take; 0 for as long as it wants
 
-	Compiling func(dir string, args []string) // told about each compile; may be called at any time
+	Compiling func(command string) // told about each compile; may be called at any time
 }
 
 func (s *Session) Commands() []compdb.Entry {

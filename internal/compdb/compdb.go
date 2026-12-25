@@ -146,6 +146,21 @@ func (e *Entry) Command(out, deps string) []string {
 	return append(e.flags(), "-MD", "-MF", deps, "-c", e.Source, "-o", out)
 }
 
+// Alone returns a command for people to run, which needs none of hotcraft's own files.
+func (e *Entry) Alone(clang bool) string {
+	var first []string
+	switch {
+	case e.PCH != "" && clang: // without -Xclang it takes the project's precompiled file, which has other options
+		first = []string{"-Xclang", "-include", "-Xclang", e.PCH}
+	case e.PCH != "":
+		first = []string{"-include", os.DevNull, "-include", e.PCH}
+	case !clang && !e.Part:
+		first = []string{"-include", os.DevNull}
+	}
+	args := append(e.flags(), "-c", e.Source, "-o", os.DevNull)
+	return "cd " + Quote(e.Dir) + " && " + Quote(slices.Insert(args, len(e.Compiler()), first...)...)
+}
+
 // List returns the command that only writes the header list.
 func (e *Entry) List(deps string) []string {
 	return append(e.flags(), "-M", "-MF", deps, e.Source)

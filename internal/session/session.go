@@ -995,6 +995,7 @@ func (s *Session) compileOne(u *unit) (c compiled, err error) {
 // compileAny compiles a unit, the fast way if it can.
 func (s *Session) compileAny(u *unit) (c compiled, err error) {
 	if f, src := s.usable(u); f != nil {
+		s.show(s.ctx, u)
 		if c, err = s.compileWith(s.ctx, u, f, src, u.keep); err == nil || s.ctx.Err() != nil {
 			return c, err
 		} else if hung(err) {
@@ -1010,6 +1011,16 @@ func (s *Session) compileAny(u *unit) (c compiled, err error) {
 		}()
 	}
 	return s.compileWith(s.ctx, u, nil, "", u.keep)
+}
+
+// show tells how a unit is compiled. An older version of it can't be compiled again.
+func (s *Session) show(ctx context.Context, u *unit) {
+	if s.settings.Compiling == nil || u.in != nil {
+		return
+	}
+	if clang, err := s.isClang(ctx, &u.Entry); err == nil {
+		s.settings.Compiling(u.Alone(clang))
+	}
 }
 
 // compileWith compiles a unit, the fast way if f isn't nil. src is the source
@@ -1050,6 +1061,7 @@ func (s *Session) compileWith(ctx context.Context, u *unit, f *fast, src, keep s
 				c.deps = merge(c.deps, m.deps)
 			}
 		}()
+		s.show(ctx, u)
 	}
 	if _, err := s.exec(ctx, u.Dir, args); errors.Is(err, errSlow) {
 		return c, s.tooSlow(u.Source, u.Dir)

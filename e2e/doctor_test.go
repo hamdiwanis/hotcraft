@@ -176,12 +176,59 @@ func TestReport(t *testing.T) {
 	}
 }
 
+// shown returns the commands for a file.
+func (a *app) shown(from int, file string) (out []string) {
+	for _, c := range a.snapshot(&a.cc)[from:] {
+		if strings.Contains(c, " -c "+filepath.Join(a.dir, file)+" ") {
+			out = append(out, strings.TrimPrefix(c, "hcc $ "))
+		}
+	}
+	return out
+}
+
+func (a *app) runsCommands() {
+	a.t.Helper()
+	a.end()
+	done := map[string]bool{}
+	for _, c := range a.snapshot(&a.cc) {
+		c = strings.TrimPrefix(c, "hcc $ ")
+		if done[c] {
+			continue
+		}
+		done[c] = true
+		if out, code := a.shell(c); code != 0 || strings.Contains(c, "/hotcraft-") {
+			a.t.Errorf("%s\n%d %s", c, code, out)
+		}
+	}
+}
+
 func TestShowsCommands(t *testing.T) {
 	t.Parallel()
 	a := startMode(t, "app", "off")
-	from := len(a.snapshot(&a.cc))
 	a.patched(a.edit("main.cpp", `"v1"`, `"v2"`), "label()")
-	if cc := a.snapshot(&a.cc)[from:]; len(cc) != 1 || !strings.Contains(cc[0], "cd "+a.dir+" && ") || !strings.Contains(cc[0], " -std=c++17 -g -O0 ") || !strings.Contains(cc[0], "/main.cpp ") {
-		t.Errorf("commands: %q", cc)
+	for _, f := range []string{"hot.cpp", "main.cpp", "other.cpp", "util.c"} {
+		if len(a.shown(0, f)) == 0 {
+			t.Errorf("no command for %s", f)
+		}
 	}
+	from := len(a.snapshot(&a.cc))
+	a.patched(a.edit("main.cpp", `"v2"`, `"v3"`), "label()")
+	cc := a.shown(from, "main.cpp")
+	if len(a.snapshot(&a.cc)) != from+1 || len(cc) != 1 || !strings.HasPrefix(cc[0], "cd "+a.dir+" && ") || !strings.Contains(cc[0], " -std=c++17 -g -O0 ") {
+		t.Errorf("commands: %q", a.snapshot(&a.cc)[from:])
+	}
+	a.runsCommands()
+}
+
+func TestShowsOddCommands(t *testing.T) {
+	t.Parallel()
+	a := buildOdd(t)
+	a.start("off", nil)
+	a.waitLogNote("compiled every file once")
+	for f := range oddFiles {
+		if strings.HasSuffix(f, ".c") && len(a.shown(0, f)) == 0 {
+			t.Errorf("no command for %s", f)
+		}
+	}
+	a.runsCommands()
 }

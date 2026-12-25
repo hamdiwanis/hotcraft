@@ -344,9 +344,6 @@ func (s *Session) isClang(ctx context.Context, u *compdb.Entry) (bool, error) {
 // exec runs a compiler until ctx ends. If nobody waits for it, it has a low
 // priority, not to slow down a save or the program.
 func (s *Session) exec(ctx context.Context, dir string, args []string) (string, error) {
-	if s.settings.Compiling != nil {
-		s.settings.Compiling(dir, args)
-	}
 	if ctx.Value(inFront{}) == nil {
 		args = append([]string{"nice", "-n", "10"}, args...)
 	}

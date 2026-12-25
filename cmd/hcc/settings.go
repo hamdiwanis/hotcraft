@@ -101,9 +101,7 @@ func (r *runner) choices() session.Settings {
 		out.CompileLimit = time.Duration(*set.CompileLimit) * time.Second
 	}
 	if r.verbose {
-		out.Compiling = func(dir string, args []string) {
-			say("$", "cd %s && %s", compdb.Quote(dir), compdb.Quote(args...))
-		}
+		out.Compiling = func(command string) { say("$", "%s", command) }
 	}
 	return out
 }
