@@ -306,7 +306,7 @@ func (g *Group) Prepare(ctx context.Context, db, exe string, settings Settings) 
 	s.Until(context.Background())
 	clean(false)
 	var err error
-	if s.tmp, err = os.MkdirTemp("", tmpName()); err != nil {
+	if s.tmp, err = agent.Temporary(tmpName()); err != nil {
 		return nil, err
 	}
 	if _, err := s.Read(ctx, db, exe); err != nil {

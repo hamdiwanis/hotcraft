@@ -2,12 +2,14 @@ package agent
 
 import (
 	"context"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/hamdiwanis/hotcraft/internal/pause"
@@ -93,5 +95,47 @@ func TestCompilerOfWords(t *testing.T) {
 		if _, err := Preload(lib+":", dir); err == nil {
 			t.Error("a colon in both paths is fine?")
 		}
+	}
+}
+
+func TestTemporary(t *testing.T) {
+	short := t.TempDir()
+	t.Setenv("TMPDIR", short)
+	limit := len(syscall.RawSockaddrUnix{}.Path)
+	if len(short) > limit-50 {
+		t.Skip("the test's own folder has a long path")
+	}
+	dir, err := Temporary("hotcraft-1-")
+	if err != nil || filepath.Dir(dir) != short {
+		t.Fatal(dir, err)
+	}
+	refused := 0
+	for n := len(short) + 2; n < limit+20; n++ {
+		long := filepath.Join(short, strings.Repeat("x", n-len(short)-1))
+		os.Mkdir(long, 0o755)
+		t.Setenv("TMPDIR", long)
+		dir, err := Temporary("hotcraft-1-")
+		if err != nil {
+			refused++
+			if want := "the path of " + long + " is too long for a socket in it; set TMPDIR to a shorter folder"; err.Error() != want {
+				t.Fatalf("%v, want %s", err, want)
+			}
+			if left, _ := os.ReadDir(long); len(left) > 0 {
+				t.Fatalf("%v is left", left)
+			}
+			continue
+		}
+		for _, name := range []string{"control", "s4294967295/s"} {
+			path := filepath.Join(dir, name)
+			os.Mkdir(filepath.Dir(path), 0o700)
+			l, err := net.Listen("unix", path)
+			if err != nil {
+				t.Fatalf("%d bytes: %v", len(path), err)
+			}
+			l.Close()
+		}
+	}
+	if refused == 0 {
+		t.Error("no path was too long")
 	}
 }

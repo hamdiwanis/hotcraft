@@ -72,7 +72,7 @@ func (t *Target) Wait() { pause.WaitFD(t.fd) }
 // it. Neither ctx nor Ctrl-C stops lldb: the program might stay as it is then.
 func (t *Target) Load(stop context.Context, lib string) (*agent.Conn, error) {
 	// The program may belong to another user than hcc, so it gets the folder.
-	dir, err := os.MkdirTemp("", fmt.Sprintf("hotcraft-%d-", os.Getpid())) // cleaned up like a session's
+	dir, err := agent.Temporary(fmt.Sprintf("hotcraft-%d-", os.Getpid())) // cleaned up like a session's
 	if err != nil {
 		return nil, err
 	}

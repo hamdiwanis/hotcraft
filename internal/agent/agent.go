@@ -89,6 +89,20 @@ func Compile(ctx context.Context, name string, source []byte) (string, error) {
 	return path, os.Rename(tmp, path)
 }
 
+// Temporary makes a folder for a session. The path of a socket has a limit.
+func Temporary(name string) (string, error) {
+	dir, err := os.MkdirTemp("", name)
+	if err != nil {
+		return "", err
+	}
+	const longest = "/s1234567890/s"
+	if n := len(syscall.RawSockaddrUnix{}.Path); len(dir)+len(longest) >= n {
+		os.Remove(dir)
+		return "", fmt.Errorf("the path of %s is too long for a socket in it; set TMPDIR to a shorter folder", filepath.Dir(dir))
+	}
+	return dir, nil
+}
+
 // Spaces and colons separate paths in the variable that preloads a library.
 func Preload(lib, tmp string) (string, error) {
 	separators := " :"

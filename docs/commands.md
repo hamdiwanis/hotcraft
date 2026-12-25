@@ -140,7 +140,7 @@ opens the one you pick.
 | `CC`, `CXX` | `CC` is the compiler for the small library that hcc loads into your program. While it learns the commands of a build, hcc also watches for the compilers that these name |
 | `VISUAL`, `EDITOR` | The editor for `hcc ran -edit` |
 | `XDG_CACHE_HOME` | On Linux, where hcc keeps its files, in a folder called `hotcraft`. Otherwise that is in `~/.cache` |
-| `TMPDIR` | Where hcc puts temporary files. Otherwise that is `/tmp`. If its path has a `=` and you use clang, saves take longer, and hcc refuses one that comes before it has compiled the file once |
+| `TMPDIR` | Where hcc puts temporary files. Otherwise that is `/tmp`. If its path has a `=` and you use clang, saves take longer, and hcc refuses one that comes before it has compiled the file once. A path of more than about 60 characters is too long for the sockets in there, and hcc says so |
 
 A command from `-on-patch` gets [its own](settings.md#a-command-after-each-save).
 
