@@ -1,6 +1,7 @@
 package obj
 
 import (
+	"encoding/hex"
 	"fmt"
 	"os"
 	"os/exec"
@@ -260,6 +261,40 @@ int *g(void) { more = 1; return &taken; }
 		}
 		if r != want[0] || w != want[1] {
 			t.Errorf("%s: read %v, written %v, want %v", n, r, w, want)
+		}
+	}
+}
+
+// Compilers for x86-64-v3 use these for floating-point numbers.
+func TestAccess(t *testing.T) {
+	for code, want := range map[string]string{
+		"c5fb1005":   "load",       // vmovsd
+		"c57b1005":   "load",       // the same to xmm8
+		"c5fb1105":   "store",      // vmovsd
+		"c5fd7f05":   "store",      // vmovdqa
+		"c5f92f05":   "load",       // vcomisd
+		"c5f32a05":   "load",       // vcvtsi2sd
+		"c5fb5805":   "load",       // vaddsd
+		"c5fa7e05":   "load",       // vmovq
+		"c5f97e05":   "store",      // vmovd
+		"c5f9d605":   "store",      // vmovq
+		"c4e1f96e05": "load",       // vmovq from memory with a long prefix
+		"c4e2f1b905": "load",       // vfmadd231sd
+		"c4e27d1905": "load",       // vbroadcastsd
+		"c4e279f705": "load",       // shlx
+		"c4e2792e05": "load store", // vmaskmovps, to memory
+		"c5f89005":   "load store", // kmovw
+		"f20f1005":   "load",       // movsd
+		"0f9405":     "store",      // sete
+	} {
+		b, err := hex.DecodeString(code)
+		if err != nil {
+			t.Fatal(err)
+		}
+		load, store := access(b)
+		got := strings.TrimSpace(map[bool]string{true: "load "}[load] + map[bool]string{true: "store"}[store])
+		if got != want {
+			t.Errorf("%s: %s, want %s", code, got, want)
 		}
 	}
 }

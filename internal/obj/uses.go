@@ -62,6 +62,12 @@ func access(b []byte) (load, store bool) {
 		}
 		b = b[1:]
 	}
+	vex := false
+	if len(b) == 4 && b[0] == 0xc5 || len(b) == 5 && b[0] == 0xc4 && b[1]&0x1f == 1 {
+		n := len(b)
+		vex, prefix = true, [4]byte{0, 0x66, 0xf3, 0xf2}[b[n-3]&3]
+		b = []byte{0x0f, b[n-2], b[n-1]}
+	}
 	is := func(op byte, list ...byte) bool {
 		for _, o := range list {
 			if o == op {
@@ -88,10 +94,15 @@ func access(b []byte) (load, store bool) {
 	case len(b) == 3 && b[0] == 0x0f && b[2]&0xc7 == 0x05:
 		op := b[1]
 		switch {
+		case vex && op >= 0x90 && op <= 0x9f: // mask registers
 		case is(op, 0x10, 0x28, 0x2a, 0x2c, 0x2d, 0x2e, 0x2f, 0x6e, 0x6f, 0xaf, 0xb6, 0xb7, 0xbe, 0xbf), op >= 0x40 && op <= 0x5f, op == 0x7e && prefix == 0xf3:
 			return true, false
 		case is(op, 0x11, 0x29, 0xd6), op == 0x7f, op == 0x7e && prefix != 0xf3, op >= 0x90 && op <= 0x9f:
 			return false, true
+		}
+	case len(b) == 5 && b[0] == 0xc4 && b[1]&0x1f == 2 && b[4]&0xc7 == 0x05:
+		if op := b[3]; op >= 0x96 && op <= 0xbf || is(op, 0x18, 0x19, 0x1a, 0xf2, 0xf3, 0xf5, 0xf7) { // a*b+c, broadcasts, bits
+			return true, false
 		}
 	}
 	return true, true
