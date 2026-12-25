@@ -240,7 +240,7 @@ func (s *Session) Read(db string, exe string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	b := &build{exe: newModule(exe, im), entries: entries}
+	b := &build{exe: newModule(exe, im), entries: entries, unread: unread{files: missing}}
 	b.exe.prog.TLSBase, b.exe.prog.Lasting = uint64(im.TPOff), true
 	b.exe.prog.Globals = b.exe.known(im.Globals)
 	built, err := os.Stat(exe)
