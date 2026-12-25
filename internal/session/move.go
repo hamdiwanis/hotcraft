@@ -559,6 +559,9 @@ func (s *Session) compileLoose(v *body, name string) (l loose, err error) {
 	}
 	stale, failed := errors.New("its source changed again"), errors.New("its file didn't compile in the way that this needs")
 	live := v.of.in.prog.Objects[u.Source] // with the module's numbers for lambdas
+	if n := v.of.next.file; n != nil && n.Compiled() == u.last.file {
+		live = n // this save's, which isn't in the program yet
+	}
 	last := find(live, name)
 	if !u.current() || last == nil || live.Compiled() != u.last.file || link.Version(live.Fingerprint(last), v.since) != v.code {
 		return l, stale
