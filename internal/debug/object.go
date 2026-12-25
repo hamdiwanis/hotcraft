@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io/fs"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/hamdiwanis/hotcraft/internal/link"
@@ -123,6 +124,9 @@ func sections(f *link.Loaded) ([]section, error) {
 					if s.Name == ".debug_ranges" || s.Name == ".debug_loc" {
 						v = 1
 					}
+					if s.Name == ".debug_rnglists" {
+						empty(t.data, base[i]+int(r.Off))
+					}
 				}
 				if s.Name == ".debug_line" && r.Size == 8 {
 					starts = append(starts, start{base[i] + int(r.Off), r.Sym.Next(uint64(r.Add))})
@@ -150,13 +154,13 @@ func sections(f *link.Loaded) ([]section, error) {
 			return nil, err
 		}
 	}
-	if f.Correct != nil {
-		d, err := dwarf.New(get(".debug_abbrev"), nil, nil, get(".debug_info"), get(".debug_line"), nil, get(".debug_ranges"), get(".debug_str"))
-		for _, s := range out {
-			if err == nil {
-				err = d.AddSection(s.name, s.data)
-			}
+	d, err := dwarf.New(get(".debug_abbrev"), nil, nil, get(".debug_info"), get(".debug_line"), nil, get(".debug_ranges"), get(".debug_str"))
+	for _, s := range out {
+		if err == nil {
+			err = d.AddSection(s.name, s.data)
 		}
+	}
+	if f.Correct != nil {
 		if err == nil {
 			err = f.Correct(d)
 		}
@@ -164,7 +168,7 @@ func sections(f *link.Loaded) ([]section, error) {
 			return nil, nil // the variables would be in the wrong places
 		}
 	}
-	if s := at[".debug_abbrev"]; s != nil {
+	if s := at[".debug_abbrev"]; s != nil && (f.File.MachO || err != nil || !bounded(f, d)) {
 		unbound(s.data, f.File.MachO)
 	}
 	res := make([]section, len(out))
@@ -181,7 +185,34 @@ func threadLocal(b []byte, at int) {
 	}
 }
 
-// unbound hides the address range of the whole file, as only some functions were loaded.
+// empty makes a range of a dropped function empty. at is where its start is.
+func empty(b []byte, at int) {
+	if at < 1 || b[at-1] != 7 { // DW_RLE_start_length
+		return
+	}
+	for i := at + 8; i < len(b); i++ {
+		last := b[i] < 0x80
+		if b[i] &= 0x80; last {
+			return
+		}
+	}
+}
+
+// bounded tells whether the ranges of the whole file cover only what was loaded.
+func bounded(f *link.Loaded, d *dwarf.Data) bool {
+	cu, err := d.Reader().Next()
+	if err != nil || cu == nil {
+		return false
+	}
+	ranges, err := d.Ranges(cu)
+	return err == nil && !slices.ContainsFunc(ranges, func(r [2]uint64) bool {
+		return r[0] != r[1] && !slices.ContainsFunc(f.Pieces, func(a link.Piece) bool {
+			return a.Kind == obj.Text && a.Addr <= r[0] && r[0] < r[1] && r[1] <= a.Addr+a.Size
+		})
+	})
+}
+
+// unbound hides the address range of the whole file.
 func unbound(b []byte, bounds bool) {
 	r := &reader{b: b}
 	for {

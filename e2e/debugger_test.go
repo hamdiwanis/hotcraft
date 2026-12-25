@@ -269,6 +269,25 @@ func TestDebugger(t *testing.T) {
 	})
 }
 
+func TestDebuggerLambda(t *testing.T) {
+	eachDebugger(t, func(t *testing.T, name string) {
+		a := startProgram(t, "files")
+		a.patched(a.edit("main.cpp", "\treturn calls;", "\tauto far = [](int more) {\n\t\treturn more * 1000;\n\t};\n\treturn calls + far(x);"), "step(int)", "*")
+		d := a.debug(name)
+		at := a.line("main.cpp", "return more")
+		d.breakAt("main.cpp", at)
+		d.want(d.do("continue"), fmt.Sprintf("main.cpp:%d", at), "return more * 1000;")
+		if more := d.print("more"); more != 1 {
+			t.Errorf("more is %d", more)
+		}
+		d.want(d.do("bt"), "step", "main.cpp:"+itoa(at+2))
+		d.deleteAll()
+		d.want(d.do("finish"), "step")
+		d.detach()
+		a.next()
+	})
+}
+
 // A file that was in the project already, but not in the program. Then it gets
 // a global that has to be set up.
 func TestDebuggerNewFile(t *testing.T) {
@@ -482,7 +501,7 @@ func TestDebuggerOptimised(t *testing.T) {
 		d.breakAt("more.cpp", at)
 		said := ""
 		for range 2 { // the lines of one() moved, but its code still has the old ones
-			if said = d.do("continue"); strings.Contains(said, "other_percent") {
+			if said = d.do("continue"); strings.Contains(said, fmt.Sprintf("more.cpp:%d", at)) {
 				break
 			}
 		}

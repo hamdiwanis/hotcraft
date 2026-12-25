@@ -888,6 +888,9 @@ What doesn't work:
   variable's place needs more bytes than the debug information has for it, gdb
   says "Asked for position 0 of stack" and lldb "Stack empty after evaluation"
   instead of its value. The next call of the function shows them all.
+- **lldb stops twice** at a line of a lambda if the loop around it was moved: first
+  at the next line of the function around it. That code is a patch of its own,
+  without the lambda, and lldb takes the nearest line there.
 - **Thread-local variables** in patched code show their values in gdb, but not
   those declared inside a function, and none in lldb.
 - **lldb can leave a program stopped** when it detaches, also one that runs without

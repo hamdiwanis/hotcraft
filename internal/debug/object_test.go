@@ -5,6 +5,7 @@ import (
 	"debug/dwarf"
 	"debug/elf"
 	"encoding/binary"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -169,8 +170,16 @@ func TestObject(t *testing.T) {
 				loc, _ := x.Val(dwarf.AttrLocation).([]byte)
 				low, _ := x.Val(dwarf.AttrLowpc).(uint64)
 				switch {
-				case x.Tag == dwarf.TagCompileUnit && x.Val(dwarf.AttrRanges) != nil:
-					t.Error("the file has ranges, of which some weren't loaded")
+				case x.Tag == dwarf.TagCompileUnit:
+					ranges, err := d.Ranges(x)
+					if ranges = slices.DeleteFunc(ranges, func(r [2]uint64) bool { return r[0] == r[1] }); err != nil || len(ranges) == 0 && cc[0] == "gcc" {
+						t.Errorf("the file is at %#x, %v", ranges, err)
+					}
+					for _, r := range ranges {
+						if !slices.ContainsFunc(p.Loaded[0].Pieces, func(a link.Piece) bool { return r[0] >= a.Addr && r[1] <= a.Addr+a.Size }) {
+							t.Errorf("%#x isn't code of the patch", r)
+						}
+					}
 				case x.Tag == dwarf.TagSubprogram && low != at[name]:
 					t.Errorf("%s is at %#x, want %#x", name, low, at[name])
 				case name == "hidden" || name == "shared":
@@ -198,6 +207,67 @@ func TestObject(t *testing.T) {
 			}
 			if file, line := Line(b, same); file != "" || line != 0 {
 				t.Errorf("a function that wasn't loaded is at %s:%d", file, line)
+			}
+		})
+	}
+}
+
+// gcc describes these inside the function around them, where gdb looks for no addresses.
+func TestInnerFunctions(t *testing.T) {
+	const text = `int work(int a) {
+	struct Local {
+		int get(int less) {
+			return less - 7;
+		}
+	};
+	auto f = [](int more) {
+		return more * 1000;
+	};
+	return f(a) + Local().get(a);
+}
+int last(int a) {
+	return a;
+}
+`
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("another object format")
+	}
+	for _, cc := range [][]string{{"g++", "-gdwarf-5"}, {"g++", "-gdwarf-4"}, {"clang++", "-gdwarf-5"}, {"clang++", "-gdwarf-4"}} {
+		t.Run(strings.Join(cc, " "), func(t *testing.T) {
+			for _, tool := range []string{cc[0], "gdb"} {
+				if _, err := exec.LookPath(tool); err != nil {
+					t.Skip(err)
+				}
+			}
+			p := &link.Program{
+				Globals: map[string]*link.Known{"_Z4worki": {Addr: old, Size: 64}, "_Z4lasti": {Addr: last, Size: 32}},
+				Locals:  map[string]map[string]*link.Known{}, Objects: map[string]*obj.File{}, Partial: map[string]bool{},
+				Lookup: func(string) (uint64, error) { return 1 << 20, nil },
+				Page:   0x4000, Code: code, CodeEnd: code + 1<<20, DataAt: data, DataEnd: data + 1<<20, JumpSize: 4,
+			}
+			p.Baseline("a.c", compile(t, cc, "int work(int a) {\n\treturn a;\n}\nint last(int a) {\n\treturn a;\n}\n"))
+			out, err := p.Link([]link.Change{{Source: "a.c", New: compile(t, cc, text)}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, err := Object(out, out.Loaded[0], nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			file := filepath.Join(t.TempDir(), "a.elf")
+			if err := os.WriteFile(file, b, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			for name, want := range map[string][2]string{"Local": {"less", "Line 4 "}, "clEi": {"more", "Line 8 "}} {
+				i := slices.IndexFunc(out.Loaded[0].Pieces, func(a link.Piece) bool { return a.Kind == obj.Text && strings.Contains(a.Name(), name) })
+				if i < 0 {
+					t.Fatalf("%s wasn't loaded", name)
+				}
+				at := fmt.Sprintf("*%#x", out.Loaded[0].Pieces[i].Addr+16)
+				said, err := exec.Command("gdb", "-nx", "-batch", file, "-ex", "info line "+at, "-ex", "info scope "+at).CombinedOutput()
+				if err != nil || !strings.Contains(string(said), want[0]) || !strings.Contains(string(said), want[1]) {
+					t.Errorf("gdb doesn't know %s at %s: %v\n%s", want[0], at, err, said)
+				}
 			}
 		})
 	}
