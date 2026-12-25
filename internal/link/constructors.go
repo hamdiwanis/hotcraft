@@ -9,7 +9,9 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/hamdiwanis/hotcraft/internal/mangle"
 	"github.com/hamdiwanis/hotcraft/internal/obj"
+	"github.com/hamdiwanis/hotcraft/internal/x86"
 )
 
 const startupChanged = "code that runs at startup changed (a global's constructor or initial value)"
@@ -428,7 +430,9 @@ func (t *trace) run(n node) string {
 
 func (t *trace) function(n node) {
 	name := n.atom.Name()
-	if k := n.in.find(n.source, n.atom); k != nil && t.changed[k] && (n.depth != 1 || destructor.MatchString(name)) {
+	// clang can compile the library's code in another way after an edit
+	// elsewhere. The program's copy does the same.
+	if k := n.in.find(n.source, n.atom); k != nil && t.changed[k] && (n.depth != 1 || destructor.MatchString(name)) && !mangle.Library(name) {
 		t.why = "it uses " + name + ", which changed too; save them one after the other"
 		return
 	}
@@ -556,8 +560,7 @@ var destructor = regexp.MustCompile(`D[012]Ev$`)
 // quiet are library functions that don't call back.
 var quiet = regexp.MustCompile(`^(Zn|Zd|cxa_|Unwind_|stack_chk_fail|mem|str|ZNK?S[abs]|ZNK?St7__cxx1112basic_string|ZSt\d+__throw_)`)
 
-// indirect reports whether code may call through a pointer. On x86-64 it finds
-// some calls that aren't there.
+// indirect reports whether code may call through a pointer.
 func indirect(a *obj.Atom, arm bool) bool {
 	if arm {
 		for i := 0; i+4 <= len(a.Data); i += 4 {
@@ -567,11 +570,18 @@ func indirect(a *obj.Atom, arm bool) bool {
 		}
 		return false
 	}
-	for i := 0; i+1 < len(a.Data); i++ {
-		if op := a.Data[i+1] >> 3 & 7; a.Data[i] == 0xff && (op == 2 || op == 4) &&
-			!slices.ContainsFunc(a.Relocs, func(r obj.Reloc) bool { return r.Off == uint64(i)+2 }) {
+	for at := 0; at < len(a.Data); {
+		in, ok := x86.Decode(a.Data[at:])
+		if !ok {
 			return true
 		}
+		if in.Kind == x86.CallAny || in.Kind == x86.JumpAny {
+			place := uint64(at + in.Disp)
+			if in.Disp == 0 || !slices.ContainsFunc(a.Relocs, func(r obj.Reloc) bool { return r.Off == place && r.Kind == obj.GOTPCRel32 }) {
+				return true
+			}
+		}
+		at += in.Len
 	}
 	return false
 }

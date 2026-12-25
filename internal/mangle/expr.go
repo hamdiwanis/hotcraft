@@ -133,6 +133,7 @@ func (p *parser) param() *node {
 
 func (p *parser) simple() *node {
 	n := p.source()
+	p.own = true
 	if p.at(0) == 'I' {
 		return list(n, p.args())
 	}

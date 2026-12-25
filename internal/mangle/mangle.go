@@ -6,6 +6,7 @@ package mangle
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -126,6 +127,29 @@ func Parse(symbol string) (s *Symbol, err error) {
 	return s, nil
 }
 
+// library are names of the C++ library and the compiler outside of namespace std.
+var library = []string{"9__gnu_cxx", "10__cxxabiv1", "11__gnu_debug", "11__mbstate_t", "13__va_list_tag"}
+
+// Library reports whether a function is from the C++ library, and made with
+// nothing but the library's types and built-in ones.
+func Library(symbol string) (is bool) {
+	name := strings.TrimLeft(symbol, "_")
+	if name == symbol || !strings.HasPrefix(name, "Z") {
+		return false
+	}
+	p := &parser{s: name, i: 1, out: &Symbol{}}
+	defer func() {
+		if r := recover(); r != nil {
+			if _, ok := r.(failure); !ok {
+				panic(r)
+			}
+			is = false
+		}
+	}()
+	p.encoding()
+	return !p.own && p.i == len(name)
+}
+
 // hint reports whether a symbol may mention an unnamed type.
 func hint(s string) bool {
 	for i := 1; i < len(s); i++ {
@@ -198,6 +222,7 @@ type parser struct {
 	subs  []named
 	depth int
 	bare  bool // template arguments belong to what is around the type
+	own   bool // it mentions something that isn't from the C++ library
 	out   *Symbol
 }
 
@@ -318,7 +343,10 @@ func (p *parser) params(end string) *node {
 
 func (p *parser) constraint() *node {
 	if p.at(0) == 'Q' {
-		return list(p.take(1), p.expr())
+		was := p.own
+		n := list(p.take(1), p.expr())
+		p.own = was // concepts have no namespace there
+		return n
 	}
 	return nil
 }
@@ -492,6 +520,8 @@ func (p *parser) source() *node {
 func (p *parser) unqualified(n named) (named, *Unnamed) {
 	if p.eat("St") {
 		n = n.add(leaf("St"), 0)
+	} else if n.node == nil && !slices.ContainsFunc(library, p.is) {
+		p.own = true
 	}
 	for p.at(0) == 'L' || p.at(0) == 'F' {
 		n = n.add(p.take(1), 0)

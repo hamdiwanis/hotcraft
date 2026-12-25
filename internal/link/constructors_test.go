@@ -318,3 +318,50 @@ func TestSpentFunctionAgain(t *testing.T) {
 		}
 	})
 }
+
+// clang can compile a function of the library in another way after an edit
+// elsewhere. Only the library's own does the same as before.
+func TestNewGlobalsWithOtherLibraryCode(t *testing.T) {
+	const source = `
+int step(int n) __asm__("NAME");
+__attribute__((weak)) int step(int n) { return n; }
+int twice(int n) { return step(n) + step(n); }
+int f() { return twice(1); }
+`
+	eachCompiler(t, func(t *testing.T, cxx string) {
+		for name, why := range map[string]string{
+			"_ZSt4stepi": "", "_ZNSt6vectorIiSaIiEE4stepEi": "",
+			"_Z4stepi": "it uses _Z4stepi, which changed too", "_ZNSt6vectorI1ASaIS0_EE4stepEi": "which changed too",
+		} {
+			src := strings.Replace(source, "NAME", name, 1)
+			p := linked(compileWith(t, cxx, src))
+			src = strings.Replace(src, "{ return n; }", "{ int m = n; return m; }", 1) + "int fresh = twice(4);\n"
+			switch l, err := p.Link([]Change{{Source: "a.cpp", New: compileWith(t, cxx, src)}}); {
+			case why == "" && (err != nil || len(l.Inits) != 1 || len(l.Redirects) != 1):
+				t.Errorf("%s: %+v, %v", name, l, err)
+			case why != "" && (err == nil || !strings.Contains(err.Error(), why)):
+				t.Errorf("%s: %v, want %s", name, err, why)
+			}
+		}
+	})
+}
+
+func TestIndirect(t *testing.T) {
+	for _, c := range []struct {
+		code string
+		kind obj.RelocKind
+		want bool
+	}{
+		{"\x8a\x45\xff\x24\x01\xc3", 0, false}, // mov -1(%rbp), %al; and $1, %al
+		{"\xff\xd0\xc3", 0, true},
+		{"\xff\x65\xf8", 0, true},
+		{"\xff\x15\x00\x00\x00\x00\xc3", obj.GOTPCRel32, false},
+		{"\xff\x15\x00\x00\x00\x00\xc3", obj.PCRel32, true},
+		{"\x06", 0, true},
+	} {
+		a := &obj.Atom{Data: []byte(c.code), Relocs: []obj.Reloc{{Off: 2, Kind: c.kind}}}
+		if got := indirect(a, false); got != c.want {
+			t.Errorf("%x: %v", c.code, got)
+		}
+	}
+}

@@ -1121,6 +1121,11 @@ destroyed at exit like the others. Only its own startup code runs, once.
   everything it can call, and refuses the change if that gets to a variable of
   the program: another thread could be using it. New globals that need each
   other are fine.
+- It runs before the changed functions go live, so one that calls a changed
+  function through another is refused. clang 21 can also compile a function that
+  nobody touched in another way, after an edit elsewhere in the file. For
+  functions of the C++ library, such as those of `std::string`, that is fine:
+  the program's copy does the same.
 - If it crashes or throws, the program ends, as it would at the start. If it
   takes more than 10 seconds, nothing is patched; the next save looks again.
 - A changed initial value still needs a restart, and so does a change to a lambda

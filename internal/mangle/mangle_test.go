@@ -95,3 +95,42 @@ func TestUnreadable(t *testing.T) {
 		}
 	}
 }
+
+func TestLibrary(t *testing.T) {
+	const str = "NSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE"
+	for symbol, want := range map[string]bool{
+		"_Z" + str + "10_M_destroyEm":                                                      true,
+		"_Z" + str + "12_M_constructIPKcEEvT_S8_St20forward_iterator_tag":                  true,
+		"_ZZ" + str + "12_M_constructIPKcEEvT_S8_St20forward_iterator_tagEN6_GuardC2EPS4_": true,
+		"_Z" + str + "C2EvQ26is_default_constructible_vIT1_E":                              true,
+		"_Z" + str + "C2EOS4_":                                                             true,
+		"_ZNSt7__cxx119to_stringEi":                                                        true,
+		"_ZStplIcSt11char_traitsIcESaIcEENSt7__cxx1112basic_stringIT_T0_T1_EEPKS5_RKS8_":   true,
+		"_ZN9__gnu_cxx11char_traitsIcE6lengthEPKc":                                         true,
+		"_ZN9__gnu_cxx12__to_xstringINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEcEET_PFiPT0_mPKS8_P13__va_list_tagEmSB_z": true,
+		"_ZNKSt6vectorIiSaIiEE4sizeEv":                                        true,
+		"__ZNSt3__16vectorIiNS_9allocatorIiEEE5clearEv":                       true,
+		"_ZSt4moveIRiEONSt16remove_referenceIT_E4typeEOS2_":                   true,
+		"_ZNKSt6vectorI5ValueSaIS0_EE4sizeEv":                                 false,
+		"_ZNKSt6vectorIN2ns5ValueESaIS1_EE4sizeEv":                            false,
+		"_ZNKSt6vectorIN12_GLOBAL__N_15ValueESaIS1_EE4sizeEv":                 false,
+		"_ZSt4moveIR5TrackEONSt16remove_referenceIT_E4typeEOS3_":              false,
+		"_ZNSt8functionIFivEEC2IZ4mainEUlvE_vEEOT_":                           false,
+		"_ZSt6invokeIRFivEJEEvOT_DpOT0_":                                      true,
+		"_ZSt5applyIXadL_Z3runvEEEvv":                                         false,
+		"_ZN5TrackC2ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEi": false,
+		"_Z6triplei":                      false,
+		"_ZL4deepv":                       false,
+		"_Znwm":                           false,
+		"_ZN2ns3addEii":                   false,
+		"_ZN4deep12_GLOBAL__N_16secretEv": false,
+		"_ZNSt7__cxx119to_stringEi.cold":  false,
+		"_ZNSt7__cxx119to_string":         false,
+		"to_string":                       false,
+		"_ZNSt":                           false,
+	} {
+		if got := Library(symbol); got != want {
+			t.Errorf("%s: %v", symbol, got)
+		}
+	}
+}

@@ -222,11 +222,11 @@ func TestLibraryNewGlobals(t *testing.T) {
 	// The program and the library share an inline one.
 	a.edit("shared.h", "int engine_tick();", "int engine_tick();\ninline std::string both = std::to_string(12345);")
 	a.patched(a.edit("engine.cpp", "return scale(7);", "return scale(7) + 100 * (int)both.size();"), "engine_scaled()")
-	patched := []string{"extra()"}
+	var too []string
 	if strings.Contains(env("CXX", "c++"), "clang") {
-		patched = append(patched, "*") // clang gives main another stack frame then
+		too = []string{"*"} // clang gives main another stack frame then, and compiles functions of the library in another way
 	}
-	a.patched(a.edit("main.cpp", "int extra() { return 0; }", "int extra() { both.resize(9); return (int)both.size(); }"), patched...)
+	a.patched(a.edit("main.cpp", "int extra() { return 0; }", "int extra() { both.resize(9); return (int)both.size(); }"), append([]string{"extra()"}, too...)...)
 	a.next()
 	a.want(a.next(), "extra", "9", "scaled", "7/907")
 
@@ -241,13 +241,13 @@ func TestLibraryNewGlobals(t *testing.T) {
 	}
 
 	// dlclose destroys the new one, with code from the patch.
-	a.patched(a.edit("plugin.cpp", "extern \"C\" int plugin_part() { return part.size; }", "static Named more{std::to_string(90)};\nextern \"C\" int plugin_part() { return part.size + (int)more.text.size(); }"), "plugin_part")
+	a.patched(a.edit("plugin.cpp", "extern \"C\" int plugin_part() { return part.size; }", "static Named more{std::to_string(90)};\nextern \"C\" int plugin_part() { return part.size + (int)more.text.size(); }"), append([]string{"plugin_part"}, too...)...)
 	a.want(a.next(), "part", "6")
 	a.loads(false)
 	from := len(a.snapshot(&a.log))
 	a.want(a.loads(true), "part", "4")
 	a.waitLogFrom(from, "more can't be set up while a library is loaded")
-	a.patched(a.edit("plugin.cpp", "return part.size +", "return part.size + 1 +"), "plugin_part")
+	a.patched(a.edit("plugin.cpp", "return part.size +", "return part.size + 1 +"), append([]string{"plugin_part"}, too...)...)
 	a.want(a.next(), "part", "7", "pid", before["pid"], "extra", "9", "scaled", "7/907")
 }
 
