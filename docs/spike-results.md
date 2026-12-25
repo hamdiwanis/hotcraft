@@ -1193,6 +1193,12 @@ hotcraft says so.
   most new values of constants with a name need a restart. With clang and the
   address or thread sanitizer, so does a new global that code has to set up,
   such as a `std::string`.
+- **A library that needs a restart is used until then.** When one is loaded that
+  hotcraft can't bring in line with the program, such as one with another layout of a
+  struct, hotcraft says that a restart is needed. Until the new build is ready, the
+  program goes on with the new library and the old layout, as it would without
+  hotcraft, and can show wrong values or crash. Without `-build` it stays that way
+  until you restart it.
 - **Recording a build** misses compilers that are linked statically (Linux) and
   builds that throw away the environment. On macOS it also misses a compiler that
   is called by its path, as CMake does, and one from a folder that the build

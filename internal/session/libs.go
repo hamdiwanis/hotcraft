@@ -903,7 +903,7 @@ func (s *Session) Loaded(ctx context.Context, n uint32, coming bool) (*Result, e
 	if s.cut(err) {
 		return res, err // the program still waits
 	}
-	if coming && errors.As(err, new(*link.Restart)) && s.ahead() {
+	if res.Ahead = errors.As(err, new(*link.Restart)) && s.ahead(); res.Ahead && coming {
 		if waits, _ := s.Conn.Claim(); waits {
 			s.release()
 			return res, ErrAhead

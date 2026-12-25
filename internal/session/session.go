@@ -190,6 +190,7 @@ type Result struct {
 	Libraries []string // that something was patched in
 	Without   []string // libraries loaded just now that lack changes, as the program does
 	Late      bool     // the program didn't wait for a library's patches
+	Ahead     bool     // a library has changes that the program lacks
 	Away      []string // saved sources of libraries that the program hasn't loaded
 
 	New     []NewFile // files that the program had nothing of until now

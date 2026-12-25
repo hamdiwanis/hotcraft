@@ -244,7 +244,7 @@ func TestPairLibraryAhead(t *testing.T) {
 	for _, c := range []struct {
 		name, build string
 		frame       bool
-	}{{"soon", "sleep 1", false}, {"too late", "sleep 8", false}, {"frame", "sleep 1", true}} {
+	}{{"soon", "rm late; sleep 1", false}, {"too late", "rm late; sleep 8", false}, {"never", "echo broken; exit 1", false}, {"frame", "rm late; sleep 1", true}} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			a := buildSharing(t, "server", "client")
@@ -263,7 +263,7 @@ func TestPairLibraryAhead(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			a.put("build.sh", string(script)+"if [ -e late ]; then rm late; touch server.load; "+c.build+"; fi\n")
+			a.put("build.sh", string(script)+"if [ -e late ]; then touch server.load; "+c.build+"; fi\n")
 			a.env = []string{"HOTCRAFT_RESTART=build"}
 			a.touch("client.load")
 			a.launch(os.Getenv("HOTCRAFT_FAST"), []string{"-p", a.dir, "-build", "sh '" + a.dir + "/build.sh'", "-and", "'" + exe("client") + "' '" + a.dir + "' client"}, exe("server"), a.dir, "server")
@@ -278,9 +278,27 @@ func TestPairLibraryAhead(t *testing.T) {
 				a.poll("the load", func() bool { _, err := os.Stat(a.dir + "/server.load"); return err == nil })
 				a.rewrite("engine.cpp", "return 1;", "return 2;")
 			}
-			a.waitLogFrom(from, "client: restarted")
+			if c.name != "never" {
+				a.waitLogFrom(from, "client: restarted")
+			}
 			if c.name != "soon" {
-				a.waitLogFrom(from, "server: a library was loaded without the latest changes, and a restart is needed")
+				a.waitLogFrom(from, "server: a library was loaded with changes that the program lacks, and a restart is needed")
+			}
+			if c.name == "never" {
+				a.waitLogFrom(from, "client: the build failed (exit status 1); the program goes on with its old code")
+				a.waitLogFrom(from, "server: the build failed (exit status 1); the program goes on with a library that may not fit it")
+				if said := strings.Join(a.snapshot(&a.log)[from:], "\n"); strings.Contains(said, "✓") || !strings.Contains(said, "don't rely on what that does until it has started again") {
+					t.Errorf("hotcraft said: %s", said)
+				}
+				if err := os.Remove(a.dir + "/late"); err != nil {
+					t.Fatal(err)
+				}
+				a.rewrite("plugin.cpp", "part.size + 2", "part.size + 3")
+				a.waitLogFrom(from, "client: restarted") // the server's own files don't use the struct
+				a.poll("the next save", func() bool { return a.from("server")["plugin"] == "43" && a.from("client")["plugin"] == "43" })
+				a.went(server, a.from("server"))
+				return
+			} else if c.name != "soon" {
 				a.waitLogFrom(from, "server: restarted")
 			}
 			a.poll("the server's plugin", func() bool { return a.from("server")["plugin"] == "42" })

@@ -96,6 +96,7 @@ type runner struct {
 	warned  string    // about the kind of build
 	missed  string    // the last warning about files without a command
 	brought string    // what was said about loaded libraries since the last save
+	unfit   uint64    // the process id of a program with a library that may not fit it
 	early   time.Time // when a library came that waits for a save which others keep out
 
 	crashes  []*session.Crash // threads that wait after a crash
@@ -883,6 +884,9 @@ func (r *runner) look() error {
 		return nil
 	}
 	r.hold.frame = nil
+	if err == nil && !r.s.Behind() {
+		r.unfit = 0
+	}
 	var again *session.Repeated
 	if errors.Is(err, session.ErrNothing) {
 		r.control.Emit(r.outcome(&session.Result{}, nil, changed, took))
@@ -1145,6 +1149,15 @@ func (r *runner) library(res *session.Result, err error, took time.Duration) boo
 	}
 	r.brought = text
 	defer r.fills(res)
+	lacks := "a library was loaded without the latest changes"
+	if res.Ahead {
+		lacks = "a library was loaded with changes that the program lacks"
+	}
+	if errors.As(err, new(*link.Restart)) {
+		r.unfit = r.s.Conn.PID
+		doubt := "It may not fit the program: don't rely on what that does until it has started again"
+		e.Reasons, why = append(e.Reasons, doubt), why+"\n"+doubt
+	}
 	if len(res.Patched) > 0 {
 		late := ""
 		if res.Late {
@@ -1164,13 +1177,13 @@ func (r *runner) library(res *session.Result, err error, took time.Duration) boo
 		}
 		r.say("·", "%s was loaded without the latest changes%s", strings.Join(behind.Libraries, ", "), then)
 	case len(bad) > 0, r.pid != 0, errors.As(err, new(*session.Debugger)):
-		r.tell(e, "✗", "a library was loaded without the latest changes\n%s", why)
+		r.tell(e, "✗", "%s\n%s", lacks, why)
 	case r.command != "" && !r.hold.on:
 		e.Event = "restarting"
-		r.tell(e, "↻", "a library was loaded without the latest changes, and a restart is needed\n%s", why)
+		r.tell(e, "↻", "%s, and a restart is needed\n%s", lacks, why)
 		return true
 	default:
-		r.tell(e, "↻", "a library was loaded without the latest changes: build it, and start the program again\n%s", why)
+		r.tell(e, "↻", "%s: build it, and start the program again\n%s", lacks, why)
 	}
 	if len(res.Without) > 0 {
 		r.say("·", "%s was loaded without the changes that didn't get into the program", strings.Join(res.Without, ", "))

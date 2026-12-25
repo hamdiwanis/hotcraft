@@ -210,6 +210,9 @@ func (r *runner) still() string {
 	if len(r.crashes) > 0 {
 		return "the program still waits"
 	}
+	if r.alive && r.unfit == r.s.Conn.PID {
+		return "the program goes on with a library that may not fit it, so don't rely on what it does"
+	}
 	if r.alive {
 		return "the program goes on with its old code"
 	}

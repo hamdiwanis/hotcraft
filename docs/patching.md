@@ -61,6 +61,13 @@ hcc says that it is patched. If hcc refused an edit, or it doesn't compile, a li
 is loaded later doesn't get it either. A new file can't join a library while the program
 runs.
 
+A library that is loaded can need a restart, for example because its structs have another
+layout than those of the program. hcc can't stop the program from using it. From `a
+restart is needed` until the new build is ready, the program goes on with the new library
+and the old layout, as it would without hotcraft. Don't rely on what it does in that time:
+it can show wrong values or crash. Without `-build`, or if the build fails, it stays that
+way until you start the program again.
+
 ## Optimised builds
 
 Use a debug build, `-g -O0`, if you can. With `-O1` or higher, the compiler copies

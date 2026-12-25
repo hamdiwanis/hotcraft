@@ -28,6 +28,7 @@ Without a program, it only checks the computer.
 | `a debugger has stopped the program. hcc goes on when the program does` | The save goes in when you let the program run. If it was `a signal`, `kill -CONT` and the number of the program does that |
 | `libplug.so was loaded without the changes that didn't get into the program` | An earlier save was refused or didn't compile. The next good save brings both up to date |
 | `libplug.so was loaded without the latest changes, which hcc is compiling` | The library runs its old code if that takes more than 5 seconds. `patched` follows when it has the changes |
+| `a library was loaded with changes that the program lacks`, or `without the latest changes`, and needs a restart | The program goes on, but the library [may not fit it](patching.md#shared-libraries). Don't rely on it until it has started again. Without `-build`, build and restart it yourself |
 | `part.cpp was changed after libplug.so was built. Its edits are refused` | hcc doesn't know what the library has. Build before you start the program, or use `-build` |
 | `kept the current value of speed; the new initial value applies after a restart` | A running program goes on with its values |
 | `patched`, but it looks the same | The function runs, but maybe not up to the changed line. Or another one draws what you see: `hcc ran` shows [what runs](commands.md#hcc-ran) |
