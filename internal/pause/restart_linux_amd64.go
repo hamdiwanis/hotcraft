@@ -11,6 +11,7 @@ type repeat struct{}
 
 func (repeat) look(pid, tid int) {}
 func (repeat) underway() bool    { return false }
+func (repeat) inside() bool      { return false }
 
 // restart makes a thread repeat the system call that stopping it
 // interrupted. The kernel does so on its own for most calls, such as poll

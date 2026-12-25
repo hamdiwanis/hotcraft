@@ -34,6 +34,7 @@ const (
 
 type tracer struct {
 	pid, except int
+	main        int // hotcraft's own main thread
 	calls       chan func()
 	// late are threads that didn't stop in time, or ended while stopped.
 	// They still have to be let go, or collected.
@@ -61,14 +62,23 @@ func New(pid, except int) Pauser {
 	} else {
 		syscall.Close(fd)
 	}
-	t := &tracer{pid: pid, except: except, calls: make(chan func())}
-	go t.run()
+	t := &tracer{pid: pid, except: except, main: os.Getpid(), calls: make(chan func())}
+	go t.run(0)
 	return t
 }
 
-// run makes all ptrace calls: only the thread that attached may make them.
-func (t *tracer) run() {
+// run makes all ptrace calls: only the thread that attached may make them. It
+// starts when the thread before has ended, which this one does when it returns.
+func (t *tracer) run(before int) {
 	runtime.LockOSThread()
+	me := syscall.Gettid()
+	if me == t.main {
+		go t.run(before) // this one can't end
+		return
+	}
+	for syscall.Tgkill(t.main, before, 0) == nil {
+		time.Sleep(50 * time.Microsecond)
+	}
 	for {
 		var tick <-chan time.Time
 		if len(t.late) > 0 {
@@ -83,48 +93,50 @@ func (t *tracer) run() {
 		case <-tick:
 			t.settle()
 		}
+		if len(t.late) > 0 && !slices.ContainsFunc(t.late, func(th *thread) bool { return !th.inside() }) {
+			// Ending is the only way to let go of a thread without waking it.
+			t.late = nil
+			go t.run(me)
+			return
+		}
 	}
 }
 
 func (t *tracer) Close() { close(t.calls) }
 
 func (t *tracer) Do(busy func(pc uint64) bool, f func() error) (d time.Duration, err error) {
-	done := make(chan struct{})
-	t.calls <- func() {
-		defer close(done)
-		d, err = t.do(busy, f)
-	}
-	<-done
-	return d, err
-}
-
-func (t *tracer) do(busy func(pc uint64) bool, f func() error) (time.Duration, error) {
-	var err error
 	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
-		if t.settle(); len(t.late) > 0 {
-			err = errors.New("a thread of the program doesn't stop: it waits in the kernel")
-			continue
+		done := make(chan struct{})
+		t.calls <- func() {
+			defer close(done)
+			d, err = t.do(busy, f)
 		}
-		start := time.Now()
-		var threads []*thread
-		threads, err = t.stop()
-		if err == nil {
-			err = t.check(threads, busy)
-		}
-		again := errors.Is(err, errAgain)
-		if err == nil {
-			t.now = threads
-			err = f()
-			t.now = nil
-		}
-		t.resume(threads)
-		if !again {
-			d := time.Since(start)
-			t.repeat()
+		<-done
+		if !errors.Is(err, errAgain) {
 			return d, err
 		}
 	}
 	return 0, err
+}
+
+func (t *tracer) do(busy func(pc uint64) bool, f func() error) (time.Duration, error) {
+	if t.settle(); len(t.late) > 0 {
+		return 0, fmt.Errorf("%w: a thread of the program doesn't stop: it waits in the kernel", errAgain)
+	}
+	start := time.Now()
+	threads, err := t.stop()
+	if err == nil {
+		err = t.check(threads, busy)
+	}
+	if err == nil {
+		t.now = threads
+		err = f()
+		t.now = nil
+	}
+	t.resume(threads)
+	d := time.Since(start)
+	t.repeat()
+	return d, err
 }
 
 var errAgain = errors.New("try again")

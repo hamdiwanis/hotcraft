@@ -7,21 +7,36 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
-	"unsafe"
 )
 
 func native(r *syscall.PtraceRegs) bool { return true }
 
 // repeat is what it takes to repeat a system call here.
 type repeat struct {
-	sp, pc uint64 // where the thread waited in a call before it was stopped, or 0
-	begun  bool   // it was sent to make the call again
+	call     call // the one the thread waited in before it was stopped
+	switches int  // how often it had gone to sleep by then
+	begun    bool // it was sent to make the call again
+	entered  bool // and has done so
 }
 
-func (r *repeat) underway() bool { return r.begun }
+// call is a system call: its number, 6 arguments, stack pointer and program
+// counter.
+type call [9]uint64
+
+func (r *repeat) underway() bool { return r.begun && !r.entered }
+func (r *repeat) inside() bool   { return r.entered }
 
 // look must come after the thread was attached to and before it is stopped.
-func (r *repeat) look(pid, tid int) { _, r.sp, r.pc, _ = waits(pid, tid) }
+func (r *repeat) look(pid, tid int) {
+	for n := 0; n < 3 && restartable[waits(pid, tid)[0]]; n++ {
+		r.switches = switches(pid, tid)
+		r.call = waits(pid, tid)
+		if switches(pid, tid) == r.switches {
+			return
+		}
+		r.call = call{} // that may have been the next call already
+	}
+}
 
 // restart makes a thread repeat the system call that stopping it
 // interrupted. The kernel does so on its own for most calls, such as poll
@@ -30,36 +45,39 @@ func (r *repeat) look(pid, tid int) { _, r.sp, r.pc, _ = waits(pid, tid) }
 //
 // Unlike on x86, the kernel has decided by the time the thread stops. So the
 // thread is sent back to the instruction that makes the call, and let go when
-// it gets there. If a signal arrives before, the call did end with EINTR, as
+// it waits again. If a signal arrives before, the call did end with EINTR, as
 // the program expects.
 //
-// The same registers also mean that a signal ended the call and its handler
-// has just returned. Then the call must not be repeated. But no handler can
-// start unnoticed in a thread that is attached to, so this can't be so if the
-// thread was seen waiting in the call since then.
+// The first argument is only known from before the stop: the result has taken
+// its register. So the thread must have slept in that same call until it was
+// stopped. That also rules out that a signal ended the call and its handler
+// has just returned.
 func (t *tracer) restart(th *thread) bool {
 	const eintr = ^uint64(syscall.EINTR) + 1
 	var r syscall.PtraceRegs
 	if syscall.PtraceGetRegs(th.tid, &r) != nil {
 		return false
 	}
+	c := th.call
 	if th.begun {
 		if th.signal == atCall {
-			th.signal = 0
-		} else if r.Pc == th.pc-4 {
-			r.Pc, r.Regs[0] = th.pc, eintr
+			// Detaching here would end the call with EINTR.
+			th.signal, th.entered = 0, true
+			ptrace(syscall.PTRACE_CONT, th.tid, 0)
+			return true
+		}
+		if r.Pc == c[8]-4 {
+			r.Pc, r.Regs[0] = c[8], eintr
 			syscall.PtraceSetRegs(th.tid, &r)
 		}
 		return false
 	}
-	if th.signal != 0 || r.Regs[0] != eintr || !restartable[r.Regs[8]] || r.Pc != th.pc || r.Sp != th.sp {
+	x := r.Regs
+	if th.signal != 0 || x[0] != eintr || !restartable[c[0]] || c != (call{x[8], c[1], x[1], x[2], x[3], x[4], x[5], r.Sp, r.Pc}) ||
+		switches(t.pid, th.tid) != th.switches+1 {
 		return false
 	}
-	arg, ok := argument(t.pid, th.tid, r.Regs[8])
-	if !ok {
-		return false
-	}
-	r.Pc, r.Regs[0] = th.pc-4, arg
+	r.Pc, r.Regs[0] = r.Pc-4, c[1]
 	if syscall.PtraceSetRegs(th.tid, &r) != nil {
 		return false
 	}
@@ -68,35 +86,25 @@ func (t *tracer) restart(th *thread) bool {
 	return true
 }
 
-// waits returns the first argument, stack pointer and program counter of the
-// system call a thread waits in.
-func waits(pid, tid int) (arg, sp, pc uint64, ok bool) {
+// waits returns the system call a thread waits in, or zeros.
+func waits(pid, tid int) (c call) {
 	b, _ := os.ReadFile(fmt.Sprintf("/proc/%d/task/%d/syscall", pid, tid))
-	f := strings.Fields(string(b)) // number, 6 arguments, sp, pc
-	if len(f) != 9 {
-		return 0, 0, 0, false
+	f := strings.Fields(string(b))
+	if len(f) != len(c) {
+		return c
 	}
-	arg, _ = strconv.ParseUint(f[1], 0, 64)
-	sp, _ = strconv.ParseUint(f[7], 0, 64)
-	pc, _ = strconv.ParseUint(f[8], 0, 64)
-	return arg, sp, pc, true
+	for i := range c {
+		c[i], _ = strconv.ParseUint(f[i], 0, 64)
+	}
+	return c
 }
 
-// argument returns the first argument of the call that a stopped thread was
-// in. Its register holds the result by now. The kernel still knows it, but
-// shows it only for a thread with a call number, and that is gone too.
-func argument(pid, tid int, number uint64) (uint64, bool) {
-	const ntSystemCall = 0x404
-	set := func(n int32) bool {
-		v := syscall.Iovec{Base: (*byte)(unsafe.Pointer(&n)), Len: 4}
-		_, _, e := syscall.RawSyscall6(syscall.SYS_PTRACE, syscall.PTRACE_SETREGSET, uintptr(tid), ntSystemCall, uintptr(unsafe.Pointer(&v)), 0, 0)
-		return e == 0
-	}
-	if !set(int32(number)) {
-		return 0, false
-	}
-	arg, _, _, ok := waits(pid, tid)
-	return arg, set(-1) && ok
+// switches returns how often a thread has gone to sleep.
+func switches(pid, tid int) (n int) {
+	b, _ := os.ReadFile(fmt.Sprintf("/proc/%d/task/%d/status", pid, tid))
+	_, s, _ := strings.Cut(string(b), "\nvoluntary_ctxt_switches:")
+	fmt.Sscan(s, &n)
+	return n
 }
 
 // restartable are the calls that did nothing yet when they return EINTR.

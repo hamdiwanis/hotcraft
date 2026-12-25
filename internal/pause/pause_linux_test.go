@@ -45,6 +45,9 @@ func child(name string) {
 	if err != nil {
 		os.Exit(1)
 	}
+	if os.Getenv("PAUSE_TEST_WAITS") != "" {
+		waiting(c)
+	}
 	for i := range counters {
 		go func() {
 			runtime.LockOSThread()
@@ -78,6 +81,37 @@ func child(name string) {
 	os.Exit(7)
 }
 
+// waiting counts the system calls that return too early.
+func waiting(c *[counters + 1]atomic.Uint64) {
+	long := unsafe.Pointer(&syscall.Timespec{Sec: 1000})
+	ep, _ := syscall.EpollCreate1(0)
+	var event syscall.EpollEvent
+	pair, _ := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
+	syscall.SetsockoptTimeval(pair[0], syscall.SOL_SOCKET, syscall.SO_RCVTIMEO, &syscall.Timeval{Sec: 1000})
+	usr2 := uint64(1) << (syscall.SIGUSR2 - 1)
+	sem, _, _ := syscall.Syscall(syscall.SYS_SEMGET, 0, 1, 0o600)
+	op := [3]int16{0, -1, 0}
+	var b [1]byte
+	for i, call := range [][]uintptr{
+		{syscall.SYS_EPOLL_PWAIT, uintptr(ep), uintptr(unsafe.Pointer(&event)), 1, 1000000, 0, 0},
+		{syscall.SYS_RECVFROM, uintptr(pair[0]), uintptr(unsafe.Pointer(&b)), 1, 0, 0, 0},
+		{syscall.SYS_RT_SIGTIMEDWAIT, uintptr(unsafe.Pointer(&usr2)), 0, uintptr(long), 8, 0, 0},
+		{syscall.SYS_SEMTIMEDOP, sem, uintptr(unsafe.Pointer(&op)), 1, uintptr(long), 0, 0},
+		{syscall.SYS_NANOSLEEP, uintptr(long), 0, 0, 0, 0, 0},
+	} {
+		go func() {
+			runtime.LockOSThread()
+			for {
+				syscall.Syscall6(call[0], call[1], call[2], call[3], call[4], call[5], call[6])
+				c[i].Add(1)
+			}
+		}()
+	}
+	time.Sleep(200 * time.Millisecond)
+	c[counters].Store(uint64(sem))
+	time.Sleep(time.Hour)
+}
+
 // sleeper waits in the kernel, below two functions of its own.
 //
 //go:noinline
@@ -103,7 +137,7 @@ func TestStacks(t *testing.T) {
 	for c[counters].Load() == 0 {
 		time.Sleep(time.Millisecond)
 	}
-	time.Sleep(20 * time.Millisecond)
+	time.Sleep(patience() / 250)
 	fn := c[counters].Load()
 	for i := range 50 {
 		at, err := p.Stacks(0)
@@ -139,13 +173,43 @@ func startChild(t *testing.T, life int) (*exec.Cmd, *[counters + 1]atomic.Uint64
 	if p == nil {
 		t.Fatal("no pidfd_open")
 	}
-	for c[0].Load() == 0 {
+	for c[0].Load()+c[counters].Load() == 0 && !ended(cmd.Process.Pid, cmd.Process.Pid) {
 		time.Sleep(time.Millisecond)
 	}
 	return cmd, c, p
 }
 
+// TestWaits checks that system calls go on waiting after a pause.
+func TestWaits(t *testing.T) {
+	t.Setenv("PAUSE_TEST_WAITS", "1")
+	cmd, c, p := startChild(t, 0)
+	defer p.Close()
+	defer Wait(cmd)
+	defer cmd.Process.Kill()
+	defer func() { syscall.Syscall(syscall.SYS_SEMCTL, uintptr(c[counters].Load()), 0, 0) }()
+	for range 50 {
+		if _, err := p.Do(never, func() error { return nil }); errors.Is(err, ErrUnavailable) {
+			t.Skip(err)
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	for i, call := range []string{"epoll_pwait", "recv", "sigtimedwait", "semtimedop", "nanosleep"} {
+		if n := c[i].Load(); n != 0 {
+			t.Errorf("%s returned early %d times", call, n)
+		}
+	}
+}
+
 func never(uint64) bool { return false }
+
+func patience() time.Duration {
+	if d, err := time.ParseDuration(os.Getenv("HOTCRAFT_WAIT")); err == nil {
+		return d // for slow machines
+	}
+	return 5 * time.Second
+}
 
 func sum(c *[counters + 1]atomic.Uint64) (n uint64) {
 	for i := range counters {
@@ -184,7 +248,7 @@ func TestStandsStill(t *testing.T) {
 	}
 	for i := range counters {
 		v := c[i].Load()
-		for end := time.Now().Add(5 * time.Second); c[i].Load() == v; time.Sleep(time.Millisecond) {
+		for end := time.Now().Add(patience()); c[i].Load() == v; time.Sleep(time.Millisecond) {
 			if time.Now().After(end) {
 				t.Fatalf("thread %d doesn't run any more", i)
 			}
@@ -214,7 +278,7 @@ func TestEnds(t *testing.T) {
 			if !errors.As(err, &ee) || ee.ExitCode() != 7 {
 				t.Fatalf("program %d ended with %v, want exit status 7", i, err)
 			}
-		case <-time.After(5 * time.Second):
+		case <-time.After(patience()):
 			cmd.Process.Kill()
 			t.Fatalf("program %d never ended; last pause: %v", i, err)
 		}
