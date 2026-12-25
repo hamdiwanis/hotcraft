@@ -52,15 +52,20 @@ func (d *doctor) examine() int {
 }
 
 func (d *doctor) computer() {
-	if _, err := agent.Library(); err != nil {
+	lib, err := agent.Library()
+	if err != nil {
 		d.wrong("hcc can't start a program without that library", "%v", err)
 		return
 	}
 	cc := cmp.Or(os.Getenv("CC"), "cc")
 	d.good("the compiler %s works: %s", cc, says(cc, "--version"))
-	signals, err := rehearse(cc)
+	signals, err := rehearse(cc, filepath.Dir(lib))
 	if err != nil {
-		d.wrong("Something on this computer keeps hcc from changing a program: often a container or a security setting", "a small test program couldn't be patched: %v", err)
+		fix := "Something on this computer keeps hcc from changing a program: often a container or a security setting"
+		if errors.Is(err, fs.ErrPermission) {
+			fix = "Programs can't run in hcc's cache folder, most likely because it is mounted with noexec. Name another one in XDG_CACHE_HOME"
+		}
+		d.wrong(fix, "a small test program couldn't be patched: %v", err)
 		return
 	}
 	d.good("a small test program was patched while it ran")
@@ -90,8 +95,8 @@ int main(int argc, char **argv) {
 `
 
 // signals is why the threads were paused with signals, if they were.
-func rehearse(cc string) (signals string, err error) {
-	dir, err := os.MkdirTemp("", fmt.Sprintf("hotcraft-%d-", os.Getpid()))
+func rehearse(cc, cache string) (signals string, err error) {
+	dir, err := os.MkdirTemp(cache, "doctor-") // programs can't run in some temporary folders
 	if err != nil {
 		return "", err
 	}

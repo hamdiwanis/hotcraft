@@ -48,6 +48,8 @@ func TestDoctor(t *testing.T) {
 	if runtime.GOOS == "linux" {
 		a.env = []string{"HOTCRAFT_PAUSE=signals"}
 		a.doctor(0, "✓ a small test program", "! hcc pauses threads with signals here")
+		a.env = []string{"XDG_CACHE_HOME=/dev/null"}
+		a.doctor(1, "✗ mkdir /dev/null", "Name another folder for hcc's cache in XDG_CACHE_HOME")
 		a.env = nil
 	}
 
@@ -68,6 +70,19 @@ func TestDoctor(t *testing.T) {
 	a.doctor(1, "✗ ./app is a script")
 	os.Remove(filepath.Join(a.dir, "app"))
 	a.doctor(1, "✗ ", "Build it first: sh build.sh")
+}
+
+func TestDoctorNoexec(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	script := `mount -t tmpfs -o noexec none "$1" && XDG_CACHE_HOME="$1" exec "$2" doctor`
+	out, err := exec.Command("unshare", "-rm", "sh", "-c", script, "sh", dir, bin).CombinedOutput()
+	if !strings.Contains(string(out), "hcc ") {
+		t.Skipf("no mounts here: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "Programs can't run in hcc's cache folder") {
+		t.Errorf("%s", out)
+	}
 }
 
 func TestDoctorBuilds(t *testing.T) {

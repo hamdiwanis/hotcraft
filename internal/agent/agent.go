@@ -66,6 +66,9 @@ func Compile(name string, source []byte) (string, error) {
 		return path, nil
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		if runtime.GOOS == "linux" {
+			err = fmt.Errorf("%w. Name another folder for hcc's cache in XDG_CACHE_HOME", err)
+		}
 		return "", err
 	}
 	tmp := fmt.Sprintf("%s.%d", path, os.Getpid())
