@@ -22,7 +22,8 @@ func compileWith(t *testing.T, cxx, src string) *obj.File {
 	if err := os.WriteFile(in, []byte(src), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if b, err := exec.Command(cxx, "-std=c++20", "-g", "-O0", "-ffunction-sections", "-fdata-sections", "-c", in, "-o", out).CombinedOutput(); err != nil {
+	args := append(strings.Fields(cxx), "-std=c++20", "-g", "-O0", "-ffunction-sections", "-fdata-sections", "-c", in, "-o", out)
+	if b, err := exec.Command(args[0], args[1:]...).CombinedOutput(); err != nil {
 		t.Fatalf("%s: %v\n%s\n%s", cxx, err, b, src)
 	}
 	f, err := obj.Open(out)
@@ -428,6 +429,64 @@ func TestNewLambdaInModules(t *testing.T) {
 		}
 		if is, other := marks(parts[0].Changes[0].New)[7003], marks(lib.Objects["b"])[7002]; is == "" || is == other {
 			t.Errorf("the new lambda is %q, and another one %s", is, other)
+		}
+	})
+}
+
+// The program starts to use an inline function that its library has. Later saves
+// change both.
+func TestLambdaOfOtherModule(t *testing.T) {
+	const a, b, c = "\tuse([a](int x) { return x + a + shared + 7001; });\n", "\tuse([a](int x) { return x * a - 7002; });\n", "\tuse([a](int x) { return (x ^ a) + 7003; });\n"
+	const none = "void g() {}\n"
+	src := func(lambdas ...string) string {
+		return erased + "extern int shared;\ninline void f(int a) {\n" + strings.Join(lambdas, "") + "}\nvoid g() { f(1); }\n"
+	}
+	eachCompiler(t, func(t *testing.T, cxx string) {
+		file := func(option, src string) *obj.File { return compileWith(t, cxx+" "+option, src) }
+		both := func(exe, lib *Program, src string) (map[int]string, map[int]string) {
+			t.Helper()
+			parts := []Part{{exe, []Change{{Source: "a", New: file("-fPIE", src)}}}, {lib, []Change{{Source: "b", New: file("-fPIC", src)}}}}
+			if why := Match(parts); why != nil {
+				t.Fatal(why)
+			}
+			return marks(parts[0].Changes[0].New), marks(parts[1].Changes[0].New)
+		}
+		for _, first := range [][]string{{b, a}, {a}} {
+			exe, lib := programOf(map[string]*obj.File{"a": file("-fPIE", none)}), programOf(map[string]*obj.File{"b": file("-fPIC", src(first...))})
+			if why := lib.save(map[string]*obj.File{"b": file("-fPIC", src(a))}); why != nil {
+				t.Fatal(why)
+			}
+			parts := []Part{{exe, []Change{{Source: "a", New: file("-fPIE", src(a))}}}, {lib, nil}}
+			if why := Match(parts); why != nil {
+				t.Fatal(why)
+			}
+			is, has := marks(parts[0].Changes[0].New), marks(lib.Objects["b"])
+			if is[7001] == "" || is[7001] != has[7001] {
+				t.Errorf("%q in the program, %q in the library", is, has)
+			}
+			exe.add("a", parts[0].Changes[0].New)
+			exe.Objects["a"] = parts[0].Changes[0].New
+			parts[0].Changes[0].matched()
+			x, y := both(exe, lib, src(a, c))
+			if x[7001] != is[7001] || !maps.Equal(x, y) || len(x) != 2 {
+				t.Errorf("%q in the program, %q in the library", x, y)
+			}
+		}
+
+		// Another lambda, or one whose number the program had for another before.
+		lib := programOf(map[string]*obj.File{"b": file("-fPIC", src(a))})
+		had := programOf(map[string]*obj.File{"a": file("-fPIE", src(b))})
+		if why := had.save(map[string]*obj.File{"a": file("-fPIE", none)}); why != nil {
+			t.Fatal(why)
+		}
+		for exe, l := range map[*Program]string{programOf(map[string]*obj.File{"a": file("-fPIE", none)}): c, had: a} {
+			parts := []Part{{exe, []Change{{Source: "a", New: file("-fPIE", src(l))}}}, {lib, nil}}
+			if why := Match(parts); why != nil {
+				t.Fatal(why)
+			}
+			if is, has := marks(parts[0].Changes[0].New), marks(lib.Objects["b"])[7001]; len(is) != 1 || is[7001] == has || is[7003] == has {
+				t.Errorf("%q in the program, but %s is taken", is, has)
+			}
 		}
 	})
 }

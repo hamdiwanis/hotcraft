@@ -455,7 +455,9 @@ func (s *save) match(c *Change) string {
 		for _, k := range has {
 			k.twin = s.twins[key(from, k.Shared, k.ID)]
 		}
-		if why := match(has, list, s.carry); why != "" {
+		if has == nil && !s.carry && s.namesakes(list, number) {
+			// they have their counterparts
+		} else if why := match(has, list, s.carry); why != "" {
 			if !elsewhere || s.carry || slices.ContainsFunc(has, func(k *kind) bool { return k.Number != k.Compiled }) {
 				return fmt.Sprintf(why, where(list))
 			}
@@ -666,6 +668,30 @@ func (s *save) homecoming(source string, k *kind, as func(int) mangle.Numbers) i
 		}
 	}
 	return -1
+}
+
+// namesakes pairs the types of a function that is new in this module with those
+// that another module has, if they have the same source. Then a later save can
+// change both.
+func (s *save) namesakes(list []*kind, number mangle.Numbers) bool {
+	slices.SortFunc(list, inOrder)
+	for _, p := range s.others {
+		other := *s
+		other.Program = p
+		has := other.elsewhere("", list, number)
+		slices.SortFunc(has, inOrder)
+		if !slices.EqualFunc(has, list, func(o, k *kind) bool {
+			return k.Shared && k.Text != "" && o.Text == k.Text && o.Class == k.Class && o.Captures == k.Captures &&
+				!slices.ContainsFunc(o.Symbols, func(y *obj.Sym) bool { return s.Globals[y.Name] != nil })
+		}) {
+			continue
+		}
+		for i, k := range list {
+			k.pair, k.twin = has[i], p.twins[key("", true, has[i].ID)]
+		}
+		return true
+	}
+	return false
 }
 
 // elsewhere returns the types of a scope that is new in this file, but not in
