@@ -32,9 +32,17 @@ func (e *Edit) Arrange(base *Func) (*Plan, error) {
 	if err != nil {
 		return nil, err
 	}
+	runs := make([]bool, len(base.ins))
+	for _, ps := range e.points {
+		for _, p := range ps {
+			for i, is := range base.after(base.start(rows[p.new])) {
+				runs[i] = runs[i] || is
+			}
+		}
+	}
 	// The next edit often needs the same places as the last one.
 	if e.run.moved != nil {
-		if t, err := base.arrange(e.run.moved, owners); err == nil {
+		if t, err := base.arrange(e.run.moved, owners, runs); err == nil {
 			if p, err := e.Direct(t); err == nil {
 				return p, nil
 			}
@@ -60,7 +68,7 @@ func (e *Edit) Arrange(base *Func) (*Plan, error) {
 		}
 		e.points[n] = good
 	}
-	t, err := base.arrange(append(pins, shift{math.MinInt64, -16, -room}), owners)
+	t, err := base.arrange(append(pins, shift{math.MinInt64, -16, -room}), owners, runs)
 	if err != nil {
 		return nil, err
 	}
@@ -179,8 +187,9 @@ func (e *Edit) owners(base *Func, rows []int) (map[int][]*variable, error) {
 var errOwner = errors.New("hotcraft can't tell which variables it uses")
 
 // arrange returns the function with other places in its frame. The first shift
-// that applies counts.
-func (f *Func) arrange(shifts []shift, owners map[int][]*variable) (*Func, error) {
+// that applies counts. runs tells which instructions a moved call can get to:
+// for the others, it doesn't matter which variable they use.
+func (f *Func) arrange(shifts []shift, owners map[int][]*variable, runs []bool) (*Func, error) {
 	by := func(off int64) (int64, bool) {
 		for _, s := range shifts {
 			if off >= s.from && off < s.to {
@@ -205,11 +214,11 @@ func (f *Func) arrange(shifts []shift, owners map[int][]*variable) (*Func, error
 		d, pinned := by(off)
 		for n, v := range owners[i] {
 			was := d
-			if d, pinned = by(v.off); n > 0 && d != was {
+			if d, pinned = by(v.off); n > 0 && d != was && runs[i] {
 				return nil, errOwner
 			}
 		}
-		if len(owners[i]) == 0 && pinned {
+		if len(owners[i]) == 0 && pinned && runs[i] {
 			return nil, errOwner
 		}
 		le.PutUint32(t.Code[f.ins[i].off+s.at:], uint32(int32(s.off+d)))

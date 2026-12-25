@@ -435,3 +435,29 @@ func TestArrange(t *testing.T) {
 		new = must(cc.compile(text))
 	}
 }
+
+// The new variable ends where one starts that is only used before the loop.
+func TestArrangeStart(t *testing.T) {
+	cc := compilers(t)["host"]
+	was := `
+extern int rest(int);
+extern void fill(long *);
+int run(int seed) {
+	int total = seed;
+	long early[7];
+	fill(early);
+	while (rest(total)) {
+		total++;
+	}
+	return total;
+}
+`
+	is := change(t, was, []string{"\t\ttotal++;\n", "\t\tlong more[4];\n\t\tfill(more);\n\t\ttotal += more[1];\n"})
+	p, old, err := cc.plan(was, is)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, to := p.lines(old); !slices.Contains(to, 8) {
+		t.Errorf("goes on at lines %v, want 8", to)
+	}
+}
