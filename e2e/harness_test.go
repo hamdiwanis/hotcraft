@@ -240,6 +240,9 @@ func (a *app) snapshot(which *[]string) []string {
 }
 
 func wait() time.Duration {
+	if d, err := time.ParseDuration(os.Getenv("HOTCRAFT_WAIT")); err == nil {
+		return d // for slow machines
+	}
 	if runtime.GOARCH == "amd64" && os.Getenv("HOTCRAFT_BIN") != "" {
 		return 60 * time.Second // emulated
 	}
@@ -347,7 +350,7 @@ func (a *app) edit(file string, pairs ...string) string {
 		if len(log) == from {
 			return false
 		}
-		time.Sleep(30 * time.Millisecond) // the lines that belong to it
+		time.Sleep(wait() / 500) // the lines that belong to it
 		said = strings.Join(a.snapshot(&a.log)[from:], "\n")
 		return true
 	})
