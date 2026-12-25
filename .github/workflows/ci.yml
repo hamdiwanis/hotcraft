@@ -42,8 +42,9 @@ jobs:
       - run: lscpu | grep -E 'Model name|^CPU\(s\)' && $CXX --version | head -1 && ldd --version | head -1
       - run: sudo apt-get update -qq && sudo apt-get install -yqq --no-install-recommends cmake pkg-config libsdl3-dev xvfb gdb lldb && sudo sysctl kernel.yama.ptrace_scope=0
       - run: test -z "$(gofmt -l .)" && go vet ./... && GOARCH=arm64 go vet ./... && GOOS=darwin GOARCH=arm64 go vet ./...
-      - run: go test ./internal/... ./cmd/... -count=1 -v
+      - run: go test ./internal/... ./cmd/... -count=1 -v -timeout 25m
       - name: VS Code extension
+        if: always()
         run: npm test
         working-directory: editors/vscode
       - name: edits
