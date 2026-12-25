@@ -270,6 +270,21 @@ func (r *runner) over(err error) error {
 	return ended{128 + int(ws.Signal())}
 }
 
+// ending handles the end of the program if that just happened. Ctrl-\ reaches
+// it and hcc together, so after that it gets some time.
+func (r *runner) ending() error {
+	wait := 20 * time.Millisecond
+	if time.Since(r.quitAt) < 10*time.Second {
+		wait = time.Second
+	}
+	select {
+	case err := <-r.done():
+		return r.over(err)
+	case <-time.After(wait):
+		return nil
+	}
+}
+
 func crash(sig syscall.Signal) bool {
 	switch sig {
 	case syscall.SIGSEGV, syscall.SIGBUS, syscall.SIGILL, syscall.SIGFPE, syscall.SIGABRT, syscall.SIGTRAP, syscall.SIGSYS:
@@ -426,6 +441,11 @@ func (r *runner) rebuild(saved time.Time) error {
 			r.s.Discard(slices.Collect(maps.Keys(changed)))
 			say("·", "a file was saved during the build")
 			continue
+		}
+		if err != nil {
+			if err := r.ending(); err != nil {
+				return err
+			}
 		}
 		var old *session.Outdated
 		switch {

@@ -266,7 +266,7 @@ func TestQuitKey(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			a := build(t, "app")
-			a.group, a.env = true, []string{"STUBBORN=1"}
+			a.group, a.env = true, []string{"STUBBORN=1", "SLOWQUIT=1"}
 			press := func() { syscall.Kill(-a.cmd.Process.Pid, syscall.SIGQUIT) }
 			var flags []string
 			if name == "with a build" {
@@ -288,7 +288,7 @@ func TestQuitKey(t *testing.T) {
 				a.touch("broken")
 				from := len(a.snapshot(&a.log))
 				press()
-				a.waitLogFrom(from, "the build failed (exit status 3)")
+				a.waitLogFrom(from, "the build failed (exit status 3); the next save tries again")
 				a.says("status", "not running")
 				os.Remove(filepath.Join(a.dir, "broken"))
 				from = len(a.snapshot(&a.log))

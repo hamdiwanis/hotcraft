@@ -60,12 +60,19 @@ static void worker() {
 	}
 }
 
+void slow_quit(int sig) {
+	usleep(200000);
+	signal(sig, SIG_DFL);
+	raise(sig);
+}
+
 int main(int argc, char **argv) {
 	int workers = argc > 1 ? atoi(argv[1]) : 0;
 	std::vector<std::thread> ts;
 	for (int i = 0; i < workers; i++) ts.emplace_back(worker);
 	if (getenv("DEAF")) ts.emplace_back(deaf);
 	if (getenv("STUBBORN")) signal(SIGTERM, SIG_IGN);
+	if (getenv("SLOWQUIT")) signal(SIGQUIT, slow_quit);
 	Shape *shape = new Square;
 	std::function<int(int)> callback = make_callback(600);
 	int (*fp)(int) = &twice;
