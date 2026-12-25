@@ -271,3 +271,30 @@ func TestConfirm(t *testing.T) {
 		t.Errorf("the next save: %v", err)
 	}
 }
+
+// A header that is saved and put back needs new precompiled headers both times.
+func TestFasterAfterUndo(t *testing.T) {
+	t.Setenv("HOTCRAFT_FAST", "all")
+	g, release := startEarly(t)
+	release()
+	if err := g.Learn(); err != nil {
+		t.Fatal(err)
+	}
+	u := g.units[slices.IndexFunc(g.units, func(u *unit) bool { return filepath.Base(u.Source) == "step.c" })]
+	fast := func(when string) {
+		t.Helper()
+		for end := time.Now().Add(30 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+			if f, _ := g.usable(u); f != nil {
+				return
+			}
+		}
+		t.Fatalf("no faster compile %s", when)
+	}
+	fast("at the start")
+	for _, pairs := range [][]string{{"struct pair", "enum { EXTRA = 1 };\nstruct pair"}, nil} {
+		if _, err := g.Patch(context.Background(), g.edit("shared.h", pairs...), nil); err != nil && !errors.Is(err, ErrNothing) {
+			t.Fatal(err)
+		}
+		fast(fmt.Sprintf("after %q", pairs))
+	}
+}

@@ -1422,7 +1422,8 @@ func (s *Session) save(files map[string]bool, hit map[*unit]bool, waiting bool, 
 		}
 		if objs[i].again {
 			did.Again++
-		} else if !objs[i].fast && u.edited {
+		}
+		if u.edited && (objs[i].again || !objs[i].fast) {
 			defer s.speedUp(u)
 		}
 	}
