@@ -140,15 +140,21 @@ func TestStacks(t *testing.T) {
 	time.Sleep(patience() / 250)
 	fn := c[counters].Load()
 	for i := range 50 {
-		at, err := p.Stacks(0)
+		stacks, err := p.Stacks(0)
 		if errors.Is(err, ErrUnavailable) {
 			t.Skip(err)
 		}
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !slices.ContainsFunc(at, func(pc uint64) bool { return pc > fn && pc < fn+128 }) {
-			t.Fatalf("look %d: %d addresses, none in sleeper at %#x: %#x", i, len(at), fn, at)
+		in := 0
+		for _, s := range stacks {
+			if slices.ContainsFunc(s.At, func(pc uint64) bool { return pc > fn && pc < fn+128 }) {
+				in++
+			}
+		}
+		if in != 1 {
+			t.Fatalf("look %d: %d threads in sleeper at %#x: %+v", i, in, fn, stacks)
 		}
 	}
 }

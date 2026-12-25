@@ -46,5 +46,5 @@ Everything is drawn from the few shapes in `shapes.h`: there are no image files.
 ## How to write a loop that can be patched
 
 A function gets its new code the next time it is called. `main` is called only
-once, so its loop would never change. That's why `main.cpp` has a function
+once, so changing its loop takes a restart. That's why `main.cpp` has a function
 `frame` for what happens in each round of the loop.

@@ -19,8 +19,9 @@ hcc run -p build -build "cmake --build build" -- ./build/app
 `hcc` is hotcraft's command.
 
 `-build` is the command that builds your program. hotcraft runs it at the
-start. When a change can't be patched, such as a new field in a struct, hotcraft
-starts the program again with all your changes in it, without a build, and what
+start. When a change can't be patched, such as a new field in a struct, or has no
+effect because it is in a loop that never ends, as in `main`, hotcraft starts
+the program again with all your changes in it, without a build, and what
 the program had in memory is gone. If only a build can make the change, hotcraft
 runs one: the old program goes on until the new one is ready.
 

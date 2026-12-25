@@ -161,7 +161,8 @@ What it brought up:
 - **Functions nobody touched were patched,** because compilers emit slightly
   different copies of an inline function per file.
 - **"Patched", but nothing changed on screen:** a main loop never returns, so
-  it keeps running its old code. hotcraft now says so a second after the patch.
+  it keeps running its old code. hotcraft now says so, and restarts the program
+  if it can. See [Functions that never return](#functions-that-never-return).
   With clang on Linux the hint didn't appear at first: most likely an old return
   address left on the stack ended the search. Since that is handled, it does.
 - **Messages drew over the program's screen:** `-log FILE` writes them to a
@@ -308,6 +309,42 @@ it deletes the object files of such sources and builds again.
 
 This also fixed a mistake in plain patching: when two files were saved together
 and one didn't compile, the other's change was lost until it was saved again.
+
+## Functions that never return
+
+A call that began before a save goes on with the old code. Most calls end soon,
+and the next one gets the new code. A main loop doesn't end.
+
+- **`main` is certain.** It runs until the program ends, so hotcraft doesn't
+  call a change to it "patched". With `-build` it restarts the program at once.
+  Without, it says that a restart is needed, and patches the other functions of
+  the save.
+- **Other functions are watched.** After a second, hotcraft looks at the
+  threads' stacks and names the functions that still run their old code. With
+  `-build`, it restarts the program if such a call has been at work for 3 more
+  seconds.
+- **No restart** for a call that only waits, such as for input: it may end with
+  it. But if it's the function that a thread was started for, waiting makes no
+  difference, because nothing will call it again.
+- **No restart** while a thread waits after a crash.
+- **No restart** if the new code was seen running too, as in a function that
+  calls itself, or if you took the change back. And if the old call returns
+  before the new program is ready, the old one goes on.
+- If the restart fails, the program goes on, and the next save tries again.
+
+A slow function that works for more than 4 seconds looks like a loop, so
+changing it while it runs restarts the program.
+
+On Linux, hotcraft finds the callers with the tables that libraries have for C++
+exceptions. The first version followed frame pointers, which many libraries
+don't keep. In the game, with SDL and OpenGL below it, 9 of 30 looks found none
+of the game's functions. Now 25 of 25 looks agree with gdb. Code that a library
+makes while it runs, such as Mesa's shaders, has no tables; then hotcraft
+guesses as before, and doesn't restart because of a guess.
+
+With clang, `main` can change without an edit to it: when a function in the same
+file begins to call something that may throw, `main` gets code for that. This
+leads to a restart too.
 
 ## Crash, fix, continue
 
@@ -675,8 +712,10 @@ HOTCRAFT_LARGE=5000 HOTCRAFT_WAIT=30m go test ./e2e -run TestLarge -v -timeout 6
 - **Adding a lambda to a function that has one is refused**, even when it
   would be safe. With clang, so are edits that renumber lambdas elsewhere in
   the file. hotgraft's matching by content is the model for improving this.
-- **A function that never returns keeps its old code,** such as a main loop.
-  Moving the loop's body into a function of its own makes it editable.
+- **A function that never returns keeps its old code,** such as a main loop,
+  until the program is restarted. Moving the loop's body into a function of its
+  own makes it editable. See
+  [Functions that never return](#functions-that-never-return).
 - **New parameters or another result type are refused** for a function that is
   passed around as a pointer: something may still call it the old way.
 - **A constant can't change while the program keeps a pointer to it** in a

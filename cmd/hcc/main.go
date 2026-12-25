@@ -231,14 +231,16 @@ func (h *runner) report(r *session.Result, err error, changed map[string]bool, w
 	switch {
 	case len(r.Patched) > 0:
 		h.tell(e, "✓", "patched %s · %dms", list(r.Patched, h.verbose), took.Milliseconds())
+	case r.Stays != "":
+		h.tell(e, "↻", "%s", again(r))
 	case len(notes) > 0:
 		h.tell(e, "·", "%s", notes[0])
 		notes = notes[1:]
 	default:
 		h.tell(e, "·", "no function changed")
 	}
-	if text := unsure(r); text != "" {
-		say("!", "%s", text)
+	for _, w := range warnings(r) {
+		say("!", "%s", w)
 	}
 	for _, n := range notes {
 		say("·", "%s", n)
@@ -255,12 +257,19 @@ func (h *runner) report(r *session.Result, err error, changed map[string]bool, w
 	}
 }
 
-// unsure says why a patch may have no effect, if it may.
-func unsure(r *session.Result) string {
-	if r.Unfit == nil || len(r.Unfit.Optimised) == 0 {
-		return ""
+// warnings says why a patch may have no effect, or a part of it.
+func warnings(r *session.Result) (out []string) {
+	if r.Stays != "" && len(r.Patched) > 0 {
+		out = append(out, again(r))
 	}
-	return built(r.Unfit, false) + ", so the program may still use old code"
+	if r.Unfit != nil && len(r.Unfit.Optimised) > 0 {
+		out = append(out, built(r.Unfit, false)+", so the program may still use old code")
+	}
+	return out
+}
+
+func again(r *session.Result) string {
+	return r.Stays + " keeps its old code, because it runs until the program ends: build and start the program again"
 }
 
 // list names functions. Without -v it leaves out their parameters, and all

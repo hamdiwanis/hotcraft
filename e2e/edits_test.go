@@ -3,7 +3,6 @@ package e2e
 import (
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -218,26 +217,32 @@ func TestStartup(t *testing.T) {
 	}
 }
 
-// TestRunning edits a loop that never ends. A new version can't take over in
-// the middle, so hotcraft has to say that the edit has no effect yet.
+// TestRunning edits a loop in main. A new version can't take over in the
+// middle, so hotcraft has to say that the edit has no effect.
 func TestRunning(t *testing.T) {
 	t.Parallel()
 	a := startProgram(t, "startup")
 	a.patched(a.edit("main.cpp", `return "up"; }`, `return "UP"; }`), "word()")
 	time.Sleep(1500 * time.Millisecond)
-	if n := a.snapshot(&a.notes); len(n) > 0 {
-		t.Errorf("word() is called all the time, but: %s", n)
-	}
-	a.patched(a.edit("main.cpp", `"tick=%d word`, `"tock=%d word`), "main")
-	if runtime.GOOS == "linux" && a.signals() {
-		return // looking at the threads' stacks needs ptrace
-	}
-	a.poll("the hint about main", func() bool { return len(a.snapshot(&a.notes)) > 0 })
-	if n := a.snapshot(&a.notes)[0]; !strings.Contains(n, "code: main.") {
-		t.Errorf("hotcraft said %q", n)
+	said := a.edit("main.cpp", `"tick=%d word`, `"tock=%d word`)
+	if strings.Contains(said, "patched") || !strings.Contains(said, "main keeps its old code") || !strings.Contains(said, "-build") {
+		t.Errorf("an edit in main has no effect, but: %s", said)
 	}
 	if st := a.next(); st["tick"] == "" {
 		t.Errorf("the old loop is gone: %v", st)
+	}
+	said = a.edit("main.cpp", `"tock=%d word`, `"took=%d word`, `return "UP"; }`, `return "Up"; }`)
+	a.patched(said, "word()")
+	if !strings.Contains(said, "main keeps its old code") {
+		t.Errorf("no word about main: %s", said)
+	}
+	a.want(a.next(), "word", "Up")
+	if said = a.edit("main.cpp", `"took=%d word`, `"tick=%d word`); strings.Contains(said, "keeps its old code") {
+		t.Errorf("main is what it was at the start, but: %s", said)
+	}
+	time.Sleep(1500 * time.Millisecond)
+	if n := a.snapshot(&a.notes); len(n) > 0 {
+		t.Errorf("a hint without a reason: %s", n)
 	}
 }
 

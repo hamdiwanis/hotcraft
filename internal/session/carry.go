@@ -266,7 +266,7 @@ func (s *Session) oldCode(p *link.Patch, c carry) (*oldCode, error) {
 	}
 	for _, f := range s.replaced {
 		for _, o := range f.old {
-			add(f.name, o)
+			add(f.name, o.span)
 		}
 	}
 	for _, o := range s.calls.code {
@@ -288,9 +288,10 @@ func (s *Session) oldCode(p *link.Patch, c carry) (*oldCode, error) {
 		for _, k := range s.prog.Functions(u.Source) {
 			a.Frames = append(a.Frames, [2]uint64{k.Addr, k.Addr + k.Size})
 			if f := s.replaced[k.Addr]; f != nil {
-				for _, o := range append(slices.Clone(f.old), f.live) {
+				for _, o := range f.old {
 					a.Frames = append(a.Frames, [2]uint64{o.from, o.to})
 				}
+				a.Frames = append(a.Frames, [2]uint64{f.live.from, f.live.to})
 			}
 		}
 	}

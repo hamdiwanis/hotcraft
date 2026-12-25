@@ -82,22 +82,13 @@ type Session struct {
 	replaced map[uint64]*replaced // by the address of the program's own copy
 	calls    calls
 	patched  []Function
+	looks    looks
 
 	hooks hooks
 
 	faster faster
 	Notice func(string) // told about faster compiles; may be called at any time
 }
-
-// replaced is a function with old copies. A thread may still be in one.
-type replaced struct {
-	name, source string
-	old          []span
-	live         span
-	to           uint64 // where its first bytes jump to
-}
-
-type span struct{ from, to uint64 }
 
 // Result says what a save did.
 type Result struct {
@@ -114,7 +105,8 @@ type Result struct {
 	Signals string        // why threads were paused with signals, if they were
 	Notes   []string      // about hooks and changed types
 	Unfit   *Unfit        // where the old code may still be in use, or nil
-	funcs   []uint64
+	Stays   string        // main, if its change can't take effect because it runs already
+	funcs   []uint64      // that got new code
 }
 
 // CompileError is a save that doesn't compile. The program keeps running.
@@ -392,7 +384,7 @@ func (s *Session) Discard(files []string) {
 func (s *Session) use() {
 	gone := s.units
 	n := s.next
-	s.units, s.others, s.unread, s.foreign, s.prog, s.disk, s.next, s.replaced, s.patched = n.units, n.others, n.unread, n.foreign, n.prog, n.disk, nil, nil, nil
+	s.units, s.others, s.unread, s.foreign, s.prog, s.disk, s.next, s.patched = n.units, n.others, n.unread, n.foreign, n.prog, n.disk, nil, nil
 	for _, u := range s.units {
 		u.types, u.pending, u.with = u.last.types, false, nil
 	}
@@ -445,32 +437,6 @@ func (s *Session) Redirect(pairs [][2]uint64) (time.Duration, error) {
 	return s.Conn.Redirect(pairs, s.prog.JumpSize, s.pauser, &s.fallback, nil)
 }
 
-// Running returns which of the functions a save replaced still run their old
-// code somewhere. A call that began before the save goes on with it. Asked
-// some time later, these are loops that don't end.
-func (s *Session) Running(r *Result) []string {
-	var at []uint64
-	var err error
-	switch {
-	case runtime.GOOS == "darwin":
-		at, err = s.Conn.Stacks()
-	case s.pauser != nil && s.fallback == "":
-		at, err = s.pauser.Stacks(s.Conn.Pool)
-	}
-	if err != nil {
-		return nil // it only costs a hint
-	}
-	var out []string
-	for _, f := range r.funcs {
-		if f := s.replaced[f]; slices.ContainsFunc(at, func(pc uint64) bool {
-			return slices.ContainsFunc(f.old, func(o span) bool { return pc > o.from && pc <= o.to })
-		}) {
-			out = append(out, f.name)
-		}
-	}
-	return demangle(out)
-}
-
 func (s *Session) Close() {
 	if s.faster.stop != nil {
 		s.faster.stop()
@@ -491,6 +457,7 @@ func (s *Session) disconnect() {
 		s.sock.Close()
 	}
 	s.pauser, s.Conn, s.sock, s.fallback, s.hooks, s.calls, s.early, s.stopped = nil, nil, nil, "", hooks{}, calls{}, nil, nil
+	s.replaced, s.looks = nil, looks{}
 }
 
 // ErrEnded means that the program ended before hotcraft could connect to it.
@@ -944,7 +911,17 @@ func (s *Session) Patch(files map[string]bool, current func() bool) (res *Result
 		}
 	}
 	res.Link = time.Since(t0)
-	about := about{functions: demangle(p.Names()), types: carried.names}
+	for _, r := range p.Redirects {
+		if s.stays(r) {
+			res.Stays = demangle([]string{r.Name})[0]
+		}
+	}
+	if res.Stays != "" && s.Rebuilds {
+		return nil, &link.Restart{Reasons: []string{res.Stays + " runs until the program ends, so it can't get its new code"}}
+	}
+	names := demangle(p.Names())
+	about := about{types: carried.names}
+	about.functions = slices.DeleteFunc(slices.Clone(names), func(n string) bool { return n == res.Stays })
 	hooked := len(p.Redirects) > 0 || len(carried.names) > 0
 	was, err := s.live()
 	if err != nil {
@@ -984,6 +961,7 @@ func (s *Session) Patch(files map[string]bool, current func() bool) (res *Result
 			res.Notes = append(res.Notes, err.Error())
 		}
 	}
+	s.retry()
 	for i, u := range units {
 		was := maps.Clone(u.types)
 		maps.DeleteFunc(was, func(n, _ string) bool { return carried.types[n] })
@@ -991,7 +969,7 @@ func (s *Session) Patch(files map[string]bool, current func() bool) (res *Result
 	}
 	res.Patched, res.Added, res.Kept = about.functions, demangle(p.Added), demangle(p.Kept)
 	res.Unfit = unfit(units)
-	s.note(p, res.Patched, units, objs)
+	s.note(p, names, res.Stays, units, objs)
 	return res, nil
 }
 
@@ -1037,18 +1015,12 @@ func (s *Session) load(p *link.Patch, res *Result, old *oldCode) (err error) {
 			s.early = append(s.early, s.describe(c))
 		}
 	}
-	if s.replaced == nil {
-		s.replaced = map[uint64]*replaced{}
-	}
 	for _, r := range p.Redirects {
-		f := s.replaced[r.At]
-		if f == nil {
-			f = &replaced{name: r.Name, source: r.Source, live: span{r.At + s.prog.JumpSize, r.At + r.Size}}
-			s.replaced[r.At] = f
+		stays := res.Stays != "" && r.At == s.main()
+		s.replace(r, stays)
+		if !stays {
+			res.funcs = append(res.funcs, r.At)
 		}
-		f.old = append(f.old, f.live)
-		f.live, f.to = span{r.Body, r.Body + r.ToSize}, r.To
-		res.funcs = append(res.funcs, r.At)
 	}
 	return nil
 }

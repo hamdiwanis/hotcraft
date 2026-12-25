@@ -49,6 +49,7 @@ func (r *runner) request(q control.Request) (any, error) {
 		return r.status(), nil
 	case "restart":
 		if r.building {
+			r.loop = false
 			return nil, errors.New("a build is under way already, and the program restarts after it")
 		}
 		if err := r.restart(); err != nil {
@@ -191,10 +192,12 @@ func (r *runner) outcome(res *session.Result, err error, changed map[string]bool
 		e.Event = "compile_error"
 	case err != nil:
 		e.Event, e.Reasons = "refused", reasons(err)
+	case len(res.Patched) == 0 && res.Stays != "":
+		e.Event, e.Reasons = "refused", []string{again(res)}
 	case len(res.Patched) == 0:
 		e.Event, e.Kept = "unchanged", res.Kept
 	default:
-		e.Event, e.Functions, e.Added, e.Kept, e.Unsure = "patched", res.Patched, res.Added, res.Kept, unsure(res)
+		e.Event, e.Functions, e.Added, e.Kept, e.Unsure = "patched", res.Patched, res.Added, res.Kept, strings.Join(warnings(res), "\n")
 	}
 	return e
 }

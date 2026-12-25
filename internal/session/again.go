@@ -220,7 +220,7 @@ func (s *Session) begin(p *link.Patch, writes []agent.Write) error {
 	}
 	for _, r := range slices.Concat(p.Redirects, p.Startup) {
 		if r.Name != "" {
-			s.replaced[r.At] = &replaced{name: r.Name, source: r.Source, live: span{r.Body, r.Body + r.ToSize}, to: cmp.Or(r.To, r.At)}
+			s.replaced[r.At] = &replaced{name: r.Name, source: r.Source, live: span{r.Body, r.Body + r.ToSize}, to: cmp.Or(r.To, r.At), code: r.Is}
 		}
 	}
 	return s.Conn.Begin(pairs, writes)

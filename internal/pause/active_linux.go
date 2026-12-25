@@ -13,13 +13,14 @@ func (t *tracer) Active(code, frames [][2]uint64, pool uint64, held int, stack u
 		return len(code), true
 	}
 	defer mem.Close()
-	text, all, stacks := t.maps(pool)
+	_, text, all, stacks := maps(t.pid, pool)
 	for _, th := range t.now {
 		var r syscall.PtraceRegs
 		if th.gone || syscall.PtraceGetRegs(th.tid, &r) != nil {
 			continue
 		}
-		pc, sp, fp, link := where(&r)
+		f := registers(&r)
+		pc, sp, fp, link := f.pc, f.reg[stackReg]-below, f.reg[frameReg], f.link()
 		if n := slices.IndexFunc(code, func(s [2]uint64) bool { return pc > s[0] && pc < s[1] }); n >= 0 {
 			return n, th.tid == held
 		}

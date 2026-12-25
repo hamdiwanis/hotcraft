@@ -17,9 +17,9 @@ type Pauser interface {
 	// thread stopped where busy says it must not be. It returns how long the
 	// process stood still.
 	Do(busy func(pc uint64) bool, f func() error) (time.Duration, error)
-	// Stacks returns where the threads are: program counters and return
-	// addresses in the program itself or in the memory that holds pool.
-	Stacks(pool uint64) ([]uint64, error)
+	// Stacks returns where the threads are in the program itself or in the
+	// memory that holds pool.
+	Stacks(pool uint64) ([]Stack, error)
 	// Active returns which piece of code a thread may be in, or return to:
 	// -1 is none, and len(code) means that it can't tell. Do must be running it. The functions in frames, which are sorted,
 	// keep frame pointers. The thread held waits below the frame at stack, in
@@ -28,4 +28,14 @@ type Pauser interface {
 	// Elsewhere returns which of these addresses aren't in a thread's stack.
 	Elsewhere(at []uint64) ([]uint64, error)
 	Close()
+}
+
+// Stack is where a thread is: its program counter and its return addresses,
+// the latest call first.
+type Stack struct {
+	Thread uint64
+	Ran    uint64 // the CPU time it has used, on macOS
+	At     []uint64
+	Cut    bool     // some may be missing
+	Maybe  []uint64 // then: further ones, which may be left over from earlier calls
 }

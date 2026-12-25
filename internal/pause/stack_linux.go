@@ -12,60 +12,116 @@ import (
 
 type span struct{ from, to uint64 }
 
-func (t *tracer) Stacks(pool uint64) (out []uint64, err error) {
+func (t *tracer) Stacks(pool uint64) (out []Stack, err error) {
+	var walk func() []Stack
 	_, err = t.Do(func(uint64) bool { return false }, func() error {
-		mem, err := os.Open(fmt.Sprintf("/proc/%d/mem", t.pid))
-		if err != nil {
-			return err
-		}
-		defer mem.Close()
-		text, code, stacks := t.maps(pool)
+		var threads []frame
 		for _, th := range t.now {
 			var r syscall.PtraceRegs
-			if th.gone || syscall.PtraceGetRegs(th.tid, &r) != nil {
-				continue
-			}
-			pc, sp, fp, link := where(&r)
-			sp -= below
-			for _, s := range stacks {
-				if sp >= s.from && sp < s.to {
-					// A deep stack is cut off: 1 MiB holds thousands of calls.
-					b := make([]byte, min(s.to-sp, 1<<20)&^7)
-					n, _ := mem.ReadAt(b, int64(sp))
-					w := walker{mem: mem, text: text, code: code, sp: sp, stack: b[:n&^7]}
-					out = append(out, w.walk(pc, fp, link)...)
-				}
+			if !th.gone && syscall.PtraceGetRegs(th.tid, &r) == nil {
+				f := registers(&r)
+				f.thread = uint64(th.tid)
+				threads = append(threads, f)
 			}
 		}
-		return nil
+		walk, err = copyStacks(t.pid, pool, threads)
+		return err
 	})
-	return out, err
+	if err != nil {
+		return nil, err
+	}
+	return walk(), nil
 }
 
-// maps returns the program's own code, all code with its libraries', and the
-// memory a stack may be in.
-func (t *tracer) maps(pool uint64) (text, code, stacks []span) {
-	b, _ := os.ReadFile(fmt.Sprintf("/proc/%d/maps", t.pid))
-	exe, _ := os.Readlink(fmt.Sprintf("/proc/%d/exe", t.pid))
+// Copy copies the stacks of threads that something else has stopped. The
+// result finds out where they were, and can do so when they run again. For each
+// thread, regs has its id and what hold in agent.c lists.
+func Copy(pid int, pool uint64, regs []uint64) (func() []Stack, error) {
+	var threads []frame
+	for ; len(regs) > registerCount; regs = regs[1+registerCount:] {
+		f := frame{thread: regs[0], pc: regs[registerCount], inner: true}
+		copy(f.reg[:], regs[1:1+registerCount])
+		threads = append(threads, f)
+	}
+	return copyStacks(pid, pool, threads)
+}
+
+func copyStacks(pid int, pool uint64, threads []frame) (func() []Stack, error) {
+	mem, err := os.Open(fmt.Sprintf("/proc/%d/mem", pid))
+	if err != nil {
+		return nil, err
+	}
+	regions, text, code, stacks := maps(pid, pool)
+	var all []*walker
+	for _, f := range threads {
+		w := &walker{start: f, text: text, code: code, sp: f.reg[stackReg] - below}
+		for _, s := range stacks {
+			if w.sp >= s.from && w.sp < s.to {
+				// A deep stack is cut off: 1 MiB holds thousands of calls.
+				b := make([]byte, min(s.to-w.sp, 1<<20)&^7)
+				n, _ := mem.ReadAt(b, int64(w.sp))
+				w.stack = b[:n&^7]
+			}
+		}
+		all = append(all, w)
+	}
+	return func() (out []Stack) {
+		defer mem.Close()
+		tables := map[uint64]span{}
+		for _, w := range all {
+			w.mem = &then{mem, w.sp, w.stack} // code doesn't change
+			s := w.unwind(&unwinder{mem: w.mem, regions: regions, tables: tables})
+			other := func(pc uint64) bool { return !in(text, pc) }
+			s.At, s.Maybe = slices.DeleteFunc(s.At, other), slices.DeleteFunc(s.Maybe, other)
+			out = append(out, s)
+		}
+		return out
+	}, nil
+}
+
+// then is a process whose stack was copied earlier.
+type then struct {
+	mem   io.ReaderAt
+	sp    uint64
+	stack []byte
+}
+
+func (t *then) ReadAt(b []byte, at int64) (int, error) {
+	if i := uint64(at) - t.sp; uint64(at) >= t.sp && i+uint64(len(b)) <= uint64(len(t.stack)) {
+		return copy(b, t.stack[i:]), nil
+	}
+	return t.mem.ReadAt(b, at)
+}
+
+// maps returns what is mapped, the program's own code, all code with its
+// libraries', and the memory a stack may be in.
+func maps(pid int, pool uint64) (all []region, text, code, stacks []span) {
+	b, _ := os.ReadFile(fmt.Sprintf("/proc/%d/maps", pid))
+	exe, _ := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid))
 	for l := range strings.Lines(string(b)) {
-		var s span
-		var perm, off, dev, ino, path string
-		fmt.Sscanf(l, "%x-%x %s %s %s %s %s", &s.from, &s.to, &perm, &off, &dev, &ino, &path)
+		var r region
+		var perm, dev, ino string
+		fmt.Sscanf(l, "%x-%x %s %x %s %s", &r.from, &r.to, &perm, &r.off, &dev, &ino)
+		if i := strings.IndexAny(l, "/["); i >= 0 {
+			r.path = strings.TrimSpace(l[i:])
+		}
+		all = append(all, r)
 		switch {
 		case len(perm) < 4:
 		case perm[2] == 'x':
-			code = append(code, s)
-			if path == exe || pool >= s.from && pool < s.to {
-				text = append(text, s)
+			code = append(code, r.span)
+			if r.path == exe || pool >= r.from && pool < r.to {
+				text = append(text, r.span)
 			}
-		case perm[:2] == "rw" && (path == "" || path[0] == '['):
-			stacks = append(stacks, s)
+		case perm[:2] == "rw" && (r.path == "" || r.path[0] == '['):
+			stacks = append(stacks, r.span)
 		}
 	}
-	return text, code, stacks
+	return all, text, code, stacks
 }
 
 type walker struct {
+	start frame
 	mem   io.ReaderAt
 	text  []span // the program's code
 	code  []span // and its libraries'
@@ -75,7 +131,7 @@ type walker struct {
 
 func (w *walker) at(i int) uint64 { return binary.LittleEndian.Uint64(w.stack[i:]) }
 
-func (w *walker) address(i int) uint64 { return unsigned(w.at(i)) }
+func (w *walker) address(i int) uint64 { return w.at(i) & addressBits }
 
 // frame reports whether a caller's frame can be at v, above the word at i.
 func (w *walker) frame(v uint64, i int) bool {
@@ -111,11 +167,55 @@ func (w *walker) chain(fp uint64, i int) (out []uint64) {
 	return out
 }
 
-// walk returns where a thread is: pc, and the addresses it will return to.
+// unwind finds the calls that a thread is in. After code without an unwind
+// table, such as a compiler's output in memory, it has to guess.
+func (w *walker) unwind(u *unwinder) Stack {
+	s := Stack{Thread: w.start.thread}
+	for f := w.start; len(s.At) < 1<<16; {
+		up, ok, err := u.caller(&f)
+		if err != nil && in(w.text, f.pc) {
+			if w.returns(w.text, f.link()) {
+				s.Maybe = append(s.Maybe, f.link())
+			}
+			up, ok, err = w.above(&f)
+			s.Cut = s.Cut || f.inner // it may not have a frame yet
+		}
+		if err != nil {
+			rest := *w
+			if sp := f.reg[stackReg]; sp > w.sp && sp-w.sp <= uint64(len(w.stack)) {
+				rest.sp, rest.stack = sp, w.stack[sp-w.sp:]
+			}
+			s.Cut, s.Maybe = true, append(s.Maybe, rest.walk(f.pc, f.reg[frameReg], f.link())...)
+			break
+		}
+		s.At = append(s.At, f.pc)
+		if !ok || !f.inner && up.reg[stackReg] <= f.reg[stackReg] {
+			break
+		}
+		f = up
+	}
+	return s
+}
+
+// above returns the caller of a function of the program that has no table: in
+// a debug build, they keep frame pointers.
+func (w *walker) above(f *frame) (up frame, ok bool, err error) {
+	at := f.reg[frameReg]
+	if at < w.sp || !w.frame(at, -8) {
+		return up, false, nil
+	}
+	i := int(at - w.sp)
+	up = frame{pc: w.address(i + 8), reg: f.reg}
+	up.reg[frameReg], up.reg[stackReg] = w.at(i), at+16
+	return up, true, nil
+}
+
+// walk works without unwind tables. It returns where a thread is: pc, and the
+// addresses it will return to.
 func (w *walker) walk(pc, fp, link uint64) []uint64 {
 	out := w.frames(pc, fp)
 	if w.returns(w.text, link) {
-		out = append(out, link) // arm64: a function that calls nothing has no frame
+		out = append(out, link)
 	}
 	return out
 }
@@ -166,3 +266,15 @@ func (w *walker) frames(pc, fp uint64) []uint64 {
 	}
 	return first
 }
+
+// Ran returns the CPU time a thread has used. If it stays the same, the thread
+// waits for something.
+func Ran(pid int, thread uint64) (ns uint64) {
+	b, _ := os.ReadFile(fmt.Sprintf("/proc/%d/task/%d/schedstat", pid, thread))
+	fmt.Sscan(string(b), &ns)
+	return ns
+}
+
+// MainEnded reports whether the main thread of a process is over. The others
+// may go on.
+func MainEnded(pid int) bool { return ended(pid, pid) }

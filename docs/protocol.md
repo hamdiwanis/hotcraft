@@ -42,10 +42,10 @@ hcc that it is about:
 | `attached` | First, for each hcc. Again if `hcc watch` fell so far behind that events are missing: forget what you knew. | `status` |
 | `compiling` | A save was seen. | `files` |
 | `patched` | The save is live. | `functions`, `added`, `kept`, `unsure`, `files`, `duration_ms`, `errors` |
-| `unchanged` | The save compiled, and no function is different. | `kept`, `files`, `duration_ms`, `errors` |
+| `unchanged` | The save compiled, and no function is different. After `restarting`: the old code returned, so the program goes on. | `kept`, `files`, `duration_ms`, `errors` |
 | `compile_error` | A save, the build or the [`generate`](settings.md) command has mistakes. The program goes on. | `errors`, `files`, `duration_ms` |
 | `refused` | The save can't be patched in, and needs a restart. The program goes on. | `reasons`, `files`, `duration_ms`, `errors` |
-| `restarting` | The same with `-build`, or somebody asked for a restart. `building` follows if that needs a build, and then `watching`, `compile_error`, `refused` or `error`. | `reasons`, `files`, `duration_ms`, `errors` |
+| `restarting` | The same with `-build`, or a changed function doesn't return, or somebody asked for a restart. `building` follows if that needs a build, and then `watching`, `unchanged`, `compile_error`, `refused` or `error`. | `reasons`, `functions`, `files`, `duration_ms`, `errors` |
 | `building` | The `-build` command runs. | |
 | `watching` | The program runs again. | `pid`, `duration_ms`, `errors` |
 | `error` | Something else went wrong, such as the build. The program goes on. | `errors` |

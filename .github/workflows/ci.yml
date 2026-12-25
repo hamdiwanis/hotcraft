@@ -58,7 +58,7 @@ jobs:
           HOTCRAFT_WANT: ptrace
       - name: threads, paused with signals
         if: always()
-        run: go test ./e2e -count=1 -v -timeout 5m -run 'Threads|Flips|Waiting|Exit|Ended|Deaf'
+        run: go test ./e2e -count=1 -v -timeout 5m -run 'Threads|Flips|Waiting|Exit|Ended|Deaf|Running|Loop'
         env:
           HOTCRAFT_PAUSE: signals
       - name: attach

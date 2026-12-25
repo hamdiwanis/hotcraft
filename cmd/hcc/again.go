@@ -46,6 +46,9 @@ func (r *runner) again(saved time.Time) error {
 	was := r.alive
 	t := time.Now()
 	stop := func() error {
+		if r.returned() {
+			return errReturned
+		}
 		if err := r.stop(); err != nil {
 			return err
 		}
@@ -57,9 +60,13 @@ func (r *runner) again(saved time.Time) error {
 		if !r.accept() {
 			return nil
 		}
+		r.loop = false
 		err = r.s.Again(r.args, stop)
 	}
 	r.addNew()
+	if errors.Is(err, errReturned) {
+		return nil
+	}
 	if errors.As(err, &ended{}) {
 		return err
 	}
@@ -76,8 +83,8 @@ func (r *runner) again(saved time.Time) error {
 		if r.verbose {
 			say("·", "started with the changes in %v, without a build", time.Since(t).Round(time.Millisecond))
 		}
-		if r.s.Ahead && !r.old {
-			r.old = true
+		if r.s.Ahead && !r.ahead {
+			r.ahead = true
 			say("·", "%s on disk is still the old build: build it yourself before you run it without hcc", r.args[0])
 		}
 		return nil
@@ -95,6 +102,18 @@ func (r *runner) again(saved time.Time) error {
 	}
 	e := r.outcome(nil, err, nil, 0)
 	return r.failed(e, "not restarted: build the program again; %s\n%s", r.still(), strings.Join(e.Reasons, "\n"))
+}
+
+var errReturned = errors.New("no restart")
+
+// returned reports whether a restart isn't needed any more, because the call
+// that it was for has returned.
+func (r *runner) returned() bool {
+	if !r.loop || !r.alive || !r.s.Returned() {
+		return false
+	}
+	r.tell(control.Event{Event: "unchanged", Diagnostics: r.standing}, "·", "no restart: the old code returned in the meantime")
+	return true
 }
 
 // replace stops the program and starts the build read last.

@@ -391,7 +391,7 @@ func (w *whole) redirect() {
 	for _, pl := range w.order {
 		it := w.items[pl.atom]
 		if pl.atom.Kind == obj.Text && (it != nil && it.entry || obj.IsStartup(pl.atom.Name())) {
-			w.patch.Startup = append(w.patch.Startup, Redirect{At: pl.addr, Body: pl.addr, ToSize: pl.atom.Size, Name: pl.atom.Name(), Source: pl.source})
+			w.patch.Startup = append(w.patch.Startup, Redirect{At: pl.addr, Body: pl.addr, ToSize: pl.atom.Size, Name: pl.atom.Name(), Source: pl.source, Is: pl.file.Fingerprint(pl.atom)})
 		}
 		if it == nil || it.entry || it.a.Kind != obj.Text || it.state != inPlace {
 			continue
@@ -401,7 +401,7 @@ func (w *whole) redirect() {
 			to = w.sequence(append(slices.Clone(w.first), call{pl, 0}))
 		}
 		for _, k := range it.homes {
-			w.patch.Redirects = append(w.patch.Redirects, Redirect{At: k.Addr, To: to, Size: k.Size, ToSize: pl.atom.Size, Name: pl.atom.Name(), Source: pl.source, Body: pl.addr})
+			w.patch.Redirects = append(w.patch.Redirects, Redirect{At: k.Addr, To: to, Size: k.Size, ToSize: pl.atom.Size, Name: pl.atom.Name(), Source: pl.source, Body: pl.addr, Is: pl.file.Fingerprint(pl.atom)})
 		}
 	}
 	for _, r := range w.runs {

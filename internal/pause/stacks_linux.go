@@ -13,8 +13,7 @@ func (t *tracer) Elsewhere(at []uint64) ([]uint64, error) {
 		for _, th := range t.now {
 			var r syscall.PtraceRegs
 			if !th.gone && syscall.PtraceGetRegs(th.tid, &r) == nil {
-				_, sp, _, _ := where(&r)
-				threads = append(threads, span{sp, own(th.tid, &r)})
+				threads = append(threads, span{registers(&r).reg[stackReg], own(th.tid, &r)})
 			}
 		}
 		return nil

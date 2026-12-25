@@ -77,12 +77,13 @@ type Restart struct {
 func (r *Restart) Error() string { return "needs a restart: " + strings.Join(r.Reasons, "; ") }
 
 type Redirect struct {
-	At, To uint64
-	Size   uint64 // of the code at At, or 0
-	Body   uint64 // the new function, if To isn't it
-	ToSize uint64 // its size
-	Name   string
-	Source string
+	At, To  uint64
+	Size    uint64 // of the code at At, or 0
+	Body    uint64 // the new function, if To isn't it
+	ToSize  uint64 // its size
+	Name    string
+	Source  string
+	Was, Is string // fingerprints of the old code and the new
 }
 
 type Patch struct {
@@ -356,7 +357,7 @@ func (p *Program) Link(changes []Change) (*Patch, error) {
 		return nil, err
 	}
 	for _, c := range funcs {
-		l.patch.Redirects = append(l.patch.Redirects, Redirect{At: c.k.Addr, To: l.guard(c.k, c.pl.addr), Size: c.k.Size, Body: c.pl.addr, ToSize: c.pl.atom.Size, Name: c.pl.atom.Name(), Source: c.pl.source})
+		l.patch.Redirects = append(l.patch.Redirects, Redirect{At: c.k.Addr, To: l.guard(c.k, c.pl.addr), Size: c.k.Size, Body: c.pl.addr, ToSize: c.pl.atom.Size, Name: c.pl.atom.Name(), Source: c.pl.source, Was: c.k.FP, Is: c.pl.file.Fingerprint(c.pl.atom)})
 	}
 	if !l.room() {
 		return nil, &Restart{Reasons: []string{"the memory for patched code is full"}}

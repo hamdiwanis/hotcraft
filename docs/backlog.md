@@ -36,7 +36,7 @@ version 2.11.5, on 25 December 2026.
 | Several processes, other machines | ✅ | ❌ |
 | Unity builds | ✅ | not tried |
 | Visual Studio, Rider | ✅ | 🟡 an extension for VS Code, and any editor without one |
-| Code in a function that never returns | ❌ | ❌ says so |
+| Code in a function that never returns | ❌ | 🟡 restarts with `-build`, or says so |
 
 ## Step 1: a first version people can use
 
@@ -44,7 +44,7 @@ After this, hotcraft is an honest alternative for debug builds.
 
 | # | Feature | Why | Done when | Size | State |
 |---|---|---|---|---|---|
-| 1 | **Loops in `main`** | Small programs, raylib's first example among them, have their loop there. A newcomer edits it and nothing happens. | With `-build`, the program restarts by itself when the changed function never returns. | S | to do |
+| 1 | **Loops in `main`** | Small programs, raylib's first example among them, have their loop there. A newcomer edits it and nothing happens. | With `-build`, the program restarts by itself when the changed function never returns. | S | done |
 | 2 | **Fast start** | Every file is compiled once at the start: 5 to 7 s for btop on a Mac, 52 s in CI. | Watching starts within a second or two, from the object files of your own build. | M | to do |
 | 3 | **No `compile_commands.json` needed** | Projects with a plain Makefile, such as Redis, don't have one. | hotcraft records the commands while `-build` runs. | M | done on Linux, not run on a Mac yet |
 | 4 | **Six real programs** | It decides whether hotcraft can be trusted. | 20 ordinary edits each on Doom, Redis, OpenTTD, Dear ImGui, tmux and SQLite, on both systems: never a wrong "patched", and at least 80% of function edits go live. | M | to do |

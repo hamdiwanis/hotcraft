@@ -132,16 +132,31 @@ var restartable = map[uint64]bool{
 	syscall.SYS_ACCEPT4:         true,
 }
 
-// below is the size of the frame record of the current function in Go code,
-// which is below the stack pointer.
-const below = 16
+// DWARF's numbers of registers. The program counter has none.
+const frameReg, stackReg, pcReg = 29, 31, 255
 
-func where(r *syscall.PtraceRegs) (pc, sp, fp, link uint64) {
-	return r.Pc, r.Sp, r.Regs[29], unsigned(r.Regs[30])
+const registerCount = 33 // with the program counter
+
+const addressBits = 1<<48 - 1 // the rest may be a signature
+
+func registers(r *syscall.PtraceRegs) frame {
+	f := frame{pc: r.Pc, inner: true}
+	copy(f.reg[:], r.Regs[:])
+	f.reg[stackReg] = r.Sp
+	return f
 }
 
-// unsigned removes the signature that newer CPUs add to a return address.
-func unsigned(v uint64) uint64 { return v & (1<<48 - 1) }
+// link is where a function returns to that has no frame, because it calls
+// nothing.
+func (f *frame) link() uint64 {
+	if f.inner {
+		return f.reg[30] & addressBits
+	}
+	return 0
+}
+
+// below the stack pointer, Go keeps the frame record of the current function.
+const below = 16
 
 // isCall reports whether the 8 bytes before an address end in a call.
 func isCall(b []byte) bool {

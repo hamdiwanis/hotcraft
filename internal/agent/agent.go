@@ -204,16 +204,46 @@ func (a *Conn) Thread() (int, error) {
 	return int(le.Uint64(b)), nil
 }
 
-// Stacks returns where the program's threads are: program counters and
-// return addresses (macOS).
-func (a *Conn) Stacks() ([]uint64, error) {
+// Stacks returns where the program's threads are.
+func (a *Conn) Stacks() ([]pause.Stack, error) {
 	b, err := a.request(10, nil)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]uint64, len(b)/8)
-	for i := range out {
-		out[i] = le.Uint64(b[i*8:])
+	if runtime.GOOS == "darwin" {
+		return stacks(b)
+	}
+	regs := make([]uint64, len(b)/8)
+	for i := range regs {
+		regs[i] = le.Uint64(b[i*8:])
+	}
+	walk, err := pause.Copy(int(a.PID), a.Pool, regs)
+	if _, e := a.request(35, nil); e != nil { // the threads go on
+		return nil, e
+	}
+	if err != nil {
+		return nil, err
+	}
+	return walk(), nil
+}
+
+// stacks reads a list of threads: id, CPU time, how many addresses, and those.
+func stacks(b []byte) (out []pause.Stack, err error) {
+	for len(b) > 0 {
+		if len(b) < 24 {
+			return nil, errors.New("unexpected list of threads from the agent")
+		}
+		s := pause.Stack{Thread: le.Uint64(b), Ran: le.Uint64(b[8:])}
+		n := le.Uint64(b[16:])
+		b = b[24:]
+		if n > uint64(len(b)/8) {
+			return nil, errors.New("unexpected list of threads from the agent")
+		}
+		for ; n > 0; n-- {
+			s.At = append(s.At, le.Uint64(b))
+			b = b[8:]
+		}
+		out = append(out, s)
 	}
 	return out, nil
 }
@@ -303,7 +333,11 @@ func (a *Conn) replace(op uint32, pairs [][2]uint64, jump uint64, p pause.Pauser
 		return 0, err
 	}
 	if le.Uint64(b) == ^uint64(0) {
-		at, err := a.Stacks()
+		all, err := a.Stacks()
+		var at []uint64
+		for _, t := range all {
+			at = append(at, t.At...)
+		}
 		n := slices.IndexFunc(avoid.Old, func(o [2]uint64) bool {
 			return slices.ContainsFunc(at, func(pc uint64) bool { return pc > o[0] && pc < o[1] })
 		})

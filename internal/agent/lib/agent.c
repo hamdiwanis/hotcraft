@@ -22,7 +22,7 @@
 #define PAGE_MAX_SIZE 65536
 #define POOL_SIZE (32u << 20) // half code, half data
 
-enum { OP_DLSYM = 2, OP_WRITE = 3, OP_EHREG = 4, OP_COMMIT = 5, OP_READ = 6, OP_PREPARE = 7, OP_APPLY = 8, OP_THREAD = 9, OP_STACKS = 10, OP_HOLD = 11, OP_CALL = 12, OP_RELEASE = 13, OP_AVOID = 14, OP_RESTORE = 16, OP_RESUME = 20, OP_SETTLE = 21, OP_POINTERS = 41, OP_BEGIN = 50, OP_SPARE = 51 };
+enum { OP_DLSYM = 2, OP_WRITE = 3, OP_EHREG = 4, OP_COMMIT = 5, OP_READ = 6, OP_PREPARE = 7, OP_APPLY = 8, OP_THREAD = 9, OP_STACKS = 10, OP_HOLD = 11, OP_CALL = 12, OP_RELEASE = 13, OP_AVOID = 14, OP_RESTORE = 16, OP_RESUME = 20, OP_SETTLE = 21, OP_THAW = 35, OP_POINTERS = 41, OP_BEGIN = 50, OP_SPARE = 51 };
 
 struct hello {
 	uint64_t slide, exe, pool, pool_size, page, pid, at_frame;
@@ -84,6 +84,34 @@ static int make_jump(uint64_t at, uint64_t to, unsigned char *out) {
 #else
 #error "hotcraft: unsupported CPU"
 #endif
+
+static int read_full(int fd, void *p, size_t n) {
+	for (char *c = p; n;) {
+		ssize_t r = read(fd, c, n);
+		if (r < 0 && errno == EINTR) continue;
+		if (r <= 0) return -1;
+		c += r;
+		n -= (size_t)r;
+	}
+	return 0;
+}
+
+static int write_full(int fd, const void *p, size_t n) {
+	for (const char *c = p; n;) {
+		ssize_t r = write(fd, c, n);
+		if (r < 0 && errno == EINTR) continue;
+		if (r <= 0) return -1;
+		c += r;
+		n -= (size_t)r;
+	}
+	return 0;
+}
+
+static int reply(int fd, int failed, const void *p, uint32_t n) {
+	uint32_t head[2] = {failed ? 1u : 0u, failed ? (uint32_t)strlen(errbuf) : n};
+	if (write_full(fd, head, sizeof head)) return -1;
+	return write_full(fd, failed ? errbuf : p, head[1]);
+}
 
 // What stop_threads returns when it can't stop a thread.
 enum { DEAF = -2, UNLISTED = -3 };
@@ -259,7 +287,8 @@ static int stop_threads(const struct redirect *r, size_t n) {
 	return bad;
 }
 
-// stacks lists where every thread is: its program counter and the return
+// stacks lists where every thread is. For each: its id, the CPU time it has
+// used, the number of addresses that follow, its program counter and the return
 // addresses on its stack. All code on macOS keeps frame pointers.
 static uint64_t frames[65536];
 static int unseen; // whether walk may have missed some
@@ -269,23 +298,37 @@ static size_t walk(void) {
 	task_t self = mach_task_self();
 	unseen = 0;
 	for (size_t i = 0; i < nstopped; i++) {
-#if defined(__aarch64__)
-		arm_thread_state64_t st;
-		mach_msg_type_number_t c = ARM_THREAD_STATE64_COUNT;
-		if (thread_get_state(stopped[i], ARM_THREAD_STATE64, (thread_state_t)&st, &c) || n + 2 > max) {
+		thread_identifier_info_data_t id;
+		thread_basic_info_data_t used;
+		mach_msg_type_number_t c = THREAD_IDENTIFIER_INFO_COUNT, uc = THREAD_BASIC_INFO_COUNT;
+		if (n + 5 > max || thread_info(stopped[i], THREAD_IDENTIFIER_INFO, (thread_info_t)&id, &c) ||
+		    thread_info(stopped[i], THREAD_BASIC_INFO, (thread_info_t)&used, &uc)) {
 			unseen = 1;
 			continue;
 		}
+		uint64_t *head = &frames[n];
+		head[0] = id.thread_id;
+		head[1] = (uint64_t)(used.user_time.seconds + used.system_time.seconds) * 1000000u +
+			  (uint64_t)(used.user_time.microseconds + used.system_time.microseconds);
+#if defined(__aarch64__)
+		arm_thread_state64_t st;
+		c = ARM_THREAD_STATE64_COUNT;
+		if (thread_get_state(stopped[i], ARM_THREAD_STATE64, (thread_state_t)&st, &c)) {
+			unseen = 1;
+			continue;
+		}
+		n += 3;
 		frames[n++] = arm_thread_state64_get_pc(st);
 		frames[n++] = arm_thread_state64_get_lr(st);
 		uint64_t fp = arm_thread_state64_get_fp(st);
 #else
 		x86_thread_state64_t st;
-		mach_msg_type_number_t c = x86_THREAD_STATE64_COUNT;
-		if (thread_get_state(stopped[i], x86_THREAD_STATE64, (thread_state_t)&st, &c) || n + 1 > max) {
+		c = x86_THREAD_STATE64_COUNT;
+		if (thread_get_state(stopped[i], x86_THREAD_STATE64, (thread_state_t)&st, &c)) {
 			unseen = 1;
 			continue;
 		}
+		n += 3;
 		frames[n++] = st.__rip;
 		uint64_t fp = st.__rbp;
 #endif
@@ -307,6 +350,7 @@ static size_t walk(void) {
 			}
 			fp = pair[0];
 		}
+		head[2] = (uint64_t)(&frames[n] - head) - 3;
 	}
 	return n;
 }
@@ -320,9 +364,11 @@ static size_t stacks(void) {
 
 // in_old_code runs with the threads stopped.
 static int in_old_code(void) {
-	for (size_t n = navoid ? walk() : 0; n--;)
-		for (size_t i = 0; i < navoid; i++)
-			if (frames[n] > avoid[i].from && frames[n] < avoid[i].to) return 1;
+	size_t end = navoid ? walk() : 0;
+	for (uint64_t *t = frames; t < frames + end; t += 3 + t[2])
+		for (uint64_t *pc = t + 3; pc < t + 3 + t[2]; pc++)
+			for (size_t i = 0; i < navoid; i++)
+				if (*pc > avoid[i].from && *pc < avoid[i].to) return 1;
 	return navoid && (unseen || crashes());
 }
 
@@ -489,6 +535,8 @@ static int write_data(uint64_t at, const unsigned char *src, size_t n, int prot,
 static int stop_sig;
 static volatile uint32_t gen, parked;
 static volatile uint64_t park_pc[4096];
+static ucontext_t *volatile park_uc[4096];
+static volatile pid_t park_tid[4096];
 static pid_t stopped[4096];
 static size_t nstopped;
 
@@ -511,7 +559,11 @@ static void on_stop(int sig, siginfo_t *si, void *uc_) {
 	uint64_t pc = uc->uc_mcontext.pc;
 #endif
 	uint32_t slot = __atomic_fetch_add(&parked, 1, __ATOMIC_SEQ_CST) & 0xffff;
-	if (slot < 4096) park_pc[slot] = pc;
+	if (slot < 4096) {
+		park_pc[slot] = pc;
+		park_uc[slot] = uc;
+		park_tid[slot] = (pid_t)syscall(SYS_gettid);
+	}
 	__atomic_fetch_add(&parked, 0x10000, __ATOMIC_SEQ_CST); // the high half counts finished reports
 	while (__atomic_load_n(&gen, __ATOMIC_SEQ_CST) == g) futex(&gen, FUTEX_WAIT, g, 0);
 	errno = saved;
@@ -628,6 +680,40 @@ static int stop_threads(const struct redirect *r, size_t n) {
 }
 
 static int in_old_code(void) { return 0; }
+
+// expose stops every other thread until hotcraft, which reads their stacks from
+// outside, says OP_THAW or is gone. It replies with the id of each thread and
+// its registers: by their numbers in DWARF, then the program counter.
+#if defined(__x86_64__)
+enum { REGS = 17 };
+static const int dwarf[REGS] = {REG_RAX, REG_RDX, REG_RCX, REG_RBX, REG_RSI, REG_RDI, REG_RBP, REG_RSP, REG_R8,
+				REG_R9,	 REG_R10, REG_R11, REG_R12, REG_R13, REG_R14, REG_R15, REG_RIP};
+#else
+enum { REGS = 33 };
+#endif
+
+static int expose(int fd) {
+	static uint64_t held[4096][1 + REGS];
+	int failed = stop_threads(0, 0) ? FAIL("the program's threads didn't stop") : 0;
+	size_t n = failed ? 0 : __atomic_load_n(&parked, __ATOMIC_SEQ_CST) & 0xffff;
+	if (n > 4096) n = 4096;
+	for (size_t i = 0; i < n; i++) {
+		mcontext_t *m = &park_uc[i]->uc_mcontext;
+		held[i][0] = (uint64_t)park_tid[i];
+#if defined(__x86_64__)
+		for (int r = 0; r < REGS; r++) held[i][1 + r] = (uint64_t)m->gregs[dwarf[r]];
+#else
+		memcpy(&held[i][1], m->regs, 31 * 8);
+		held[i][32] = m->sp;
+		held[i][33] = m->pc;
+#endif
+	}
+	uint32_t head[2];
+	int rc = reply(fd, failed, held, (uint32_t)(n * sizeof *held));
+	if (!rc && !failed) rc = read_full(fd, head, sizeof head);
+	resume_threads();
+	return rc || failed ? rc : reply(fd, 0, 0, 0);
+}
 
 // x86 requires every core to serialize before it runs code another core wrote.
 static void sync_cores(void) {
@@ -863,34 +949,6 @@ static int begin(const unsigned char *p, size_t n) {
 	return apply();
 }
 
-static int read_full(int fd, void *p, size_t n) {
-	for (char *c = p; n;) {
-		ssize_t r = read(fd, c, n);
-		if (r < 0 && errno == EINTR) continue;
-		if (r <= 0) return -1;
-		c += r;
-		n -= (size_t)r;
-	}
-	return 0;
-}
-
-static int write_full(int fd, const void *p, size_t n) {
-	for (const char *c = p; n;) {
-		ssize_t r = write(fd, c, n);
-		if (r < 0 && errno == EINTR) continue;
-		if (r <= 0) return -1;
-		c += r;
-		n -= (size_t)r;
-	}
-	return 0;
-}
-
-static int reply(int fd, int failed, const void *p, uint32_t n) {
-	uint32_t head[2] = {failed ? 1u : 0u, failed ? (uint32_t)strlen(errbuf) : n};
-	if (write_full(fd, head, sizeof head)) return -1;
-	return write_full(fd, failed ? errbuf : p, head[1]);
-}
-
 struct piece {
 	uint64_t from, to;
 };
@@ -981,11 +1039,11 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 		uint64_t id = thread_id();
 		return reply(fd, 0, &id, 8);
 	}
-	case OP_STACKS: // on Linux, hotcraft looks from outside
+	case OP_STACKS:
 #ifdef __APPLE__
 		return reply(fd, 0, frames, (uint32_t)(stacks() * sizeof *frames));
 #else
-		return reply(fd, 0, 0, 0);
+		return expose(fd); // used only where hotcraft can't stop the threads itself
 #endif
 	case OP_HOLD: { // 1 = hold a thread, milliseconds
 		uint64_t v[4] = {(uint64_t)hold(a != 0, b), (uint64_t)safe.called, safe.tid, safe.base};

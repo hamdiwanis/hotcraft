@@ -58,21 +58,21 @@ type runner struct {
 	latest   control.Event       // the last one that isn't only a message
 	standing control.Diagnostics // mistakes in the source as it was last seen
 	building bool                // a new build, to restart with
+	loop     bool                // the restart is only for a call that doesn't return
 	quitAt   time.Time           // when Ctrl-\ was pressed for the running program
 
 	asked *control.Call    // waits until the program was left alone for a moment
 	calm  <-chan time.Time // when it was
 	turn  turn
 
-	noticed time.Time       // when a save was first seen
-	last    *session.Result // the last patch, until its old code was looked for
-	check   time.Time       // when to do that
-	told    bool            // about pausing with signals
-	advised bool            // about -build
-	waiting bool            // for the program to call hotcraft_frame()
-	old     bool            // the program on disk is, and hcc said so
-	warned  string          // about the kind of build
-	missed  string          // the last warning about files without a command
+	noticed time.Time // when a save was first seen
+	looked  time.Time // when old code was last looked for
+	told    bool      // about pausing with signals
+	advised bool      // about -build
+	waiting bool      // for the program to call hotcraft_frame()
+	ahead   bool      // hcc said that the program on disk is older
+	warned  string    // about the kind of build
+	missed  string    // the last warning about files without a command
 
 	crashes  []*session.Crash // threads that wait after a crash
 	hopeless *session.Crash   // a crash that the program is ending of
@@ -382,7 +382,7 @@ func (r *runner) start() error {
 // and hotcraft can build it again.
 func (r *runner) over(err error) error {
 	waited, hopeless := r.crashes, r.hopeless
-	r.alive, r.last, r.crashes, r.hopeless = false, nil, nil, nil
+	r.alive, r.crashes, r.hopeless = false, nil, nil
 	if r.pid != 0 {
 		say("·", "the program ended")
 	}
@@ -462,13 +462,7 @@ func (r *runner) look() error {
 		if r.quiet == 0 && !r.elsewhere() {
 			r.quiet = news
 		}
-		if r.last != nil && time.Now().After(r.check) {
-			if names := r.s.Running(r.last); len(names) > 0 && len(r.s.Done) == 0 {
-				r.tell(control.Event{Event: "still_running", Functions: names}, "·", "still running its old code: %s. It gets the new code when it is called again", list(names, r.verbose))
-			}
-			r.last = nil
-		}
-		return nil
+		return r.old()
 	}
 	t0 := time.Now()
 	if r.noticed.IsZero() {
@@ -533,7 +527,7 @@ func (r *runner) look() error {
 		return r.again(saved)
 	}
 	r.report(res, err, changed, waited, took)
-	restart := errors.As(err, new(*link.Restart))
+	restart := errors.As(err, new(*link.Restart)) || err == nil && res.Stays != ""
 	if len(r.crashes) > 0 && res != nil && len(res.Patched) > 0 {
 		if err := r.goOn(func(c *session.Crash) (*session.Way, error) { return r.s.Plan(c, res) }); err != nil && r.command != "" {
 			r.tell(control.Event{Event: "restarting", Reasons: []string{err.Error()}, Diagnostics: r.standing}, "↻", "it can't go on with the new code, a restart is needed\n%v", err)
@@ -550,9 +544,6 @@ func (r *runner) look() error {
 	if restart && !r.advised {
 		r.advised = true
 		say("·", "Ctrl-\\ or hcc restart starts it again with the changes. hcc can do that itself with -build CMD, where CMD builds the program")
-	}
-	if res != nil && len(res.Patched) > 0 {
-		r.last, r.check = res, time.Now().Add(time.Second)
 	}
 	if res != nil && res.Signals != "" && !r.told {
 		r.told = true
@@ -588,6 +579,38 @@ func (r *runner) elsewhere() bool {
 	}
 	r.other[1] = now
 	return moving
+}
+
+// old looks for functions that go on with their old code, and starts the
+// program again if that won't change.
+func (r *runner) old() error {
+	if !r.alive || len(r.crashes) > 0 || time.Since(r.looked) < session.LookEvery {
+		return nil
+	}
+	r.looked = time.Now()
+	old := r.s.Look()
+	if len(r.s.Done) > 0 {
+		return nil
+	}
+	if len(old.Unknown) > 0 {
+		say("!", "can't tell whether the program still runs the old code of %s: %v", list(old.Unknown, r.verbose), old.Why)
+	}
+	if len(old.Running) > 0 {
+		then := ""
+		if r.command != "" {
+			then = ". If it goes on for long, hcc restarts the program"
+		}
+		r.tell(control.Event{Event: "still_running", Functions: old.Running}, "·", "still running its old code: %s. It gets the new code when it is called again%s", list(old.Running, r.verbose), then)
+	}
+	if len(old.Loops) > 0 {
+		why := "it keeps its old code because it doesn't return: " + list(old.Loops, r.verbose)
+		r.tell(control.Event{Event: "restarting", Functions: old.Loops, Reasons: []string{why}, Diagnostics: r.standing}, "↻", "a restart is needed\n%s", why)
+		r.loop = true
+		err := r.again(time.Now())
+		r.loop = false
+		return err
+	}
+	return nil
 }
 
 // settle waits until the editor has finished writing. Many empty the file
@@ -646,6 +669,7 @@ func (r *runner) rebuild(saved time.Time) error {
 			r.s.Discard(slices.Collect(maps.Keys(changed)))
 			r.discardMissing()
 			say("·", "a file was saved during the build")
+			r.loop = false
 			continue
 		}
 		if err != nil {
@@ -678,6 +702,9 @@ func (r *runner) rebuild(saved time.Time) error {
 		break
 	}
 
+	if r.returned() {
+		return nil
+	}
 	stopped := time.Now()
 	if err := r.replace(saved); err != nil || !r.alive {
 		return err
@@ -716,7 +743,7 @@ func (r *runner) end(sig os.Signal) (err error) {
 	for late := time.After(patience); ; {
 		select {
 		case err = <-r.s.Done:
-			r.alive, r.last, r.hopeless = false, nil, nil
+			r.alive, r.hopeless = false, nil
 			return err
 		case <-tick.C:
 			if c := r.s.Crashed(); c != nil {
