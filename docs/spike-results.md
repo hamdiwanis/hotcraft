@@ -1076,6 +1076,9 @@ HOTCRAFT_LARGE=5000 HOTCRAFT_WAIT=30m go test ./e2e -run TestLarge -v -timeout 6
 
 - **hcc compiles every source once,** to compare saves with. That goes on in the
   background after the [start](#fast-start), so a save soon after it waits.
+  OpenTTD 16.0 (C++, `-O0`, 494 files to compile) had about 100 of them left after
+  83 minutes, when the run was stopped. That was two compiles at a time with low
+  priority, on 4 cores with a load of 28 to 45 from other work.
 - **Linux** has inotify. hcc watches the folders on the way to each file, and also
   where symbolic links lead.
 - **macOS** has kqueue. The other choice was FSEvents, which needs no open files.
