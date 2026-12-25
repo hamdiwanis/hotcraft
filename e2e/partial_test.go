@@ -129,8 +129,8 @@ func (a *app) compiled() string {
 	return strings.Join(f, " ")
 }
 
-// held waits until area.cpp is compiled, in a compile that goes on as long as the file "hold" is there.
-func (a *app) held() {
+// halfway waits until area.cpp is compiled, in a compile that goes on as long as the file "hold" is there.
+func (a *app) halfway() {
 	a.t.Helper()
 	a.poll("a compile of area.cpp", func() bool { _, err := os.Stat(a.dir + "/held"); return err == nil })
 }
@@ -228,7 +228,7 @@ func TestPartialDuringBuild(t *testing.T) {
 		build.Process.Signal(sigterm)
 		<-ended
 	}()
-	a.held()
+	a.halfway()
 	a.begin(os.Getenv("HOTCRAFT_FAST"), "test", a.dir+"/tests/shapes_test.cpp", "--", "shapes")
 	a.waitLog("a build is running in " + a.dir + "/build")
 	os.Remove(a.dir + "/hold")
@@ -253,7 +253,7 @@ func TestPartialSave(t *testing.T) {
 	a.touch("hold")
 	replace(t, a.dir+"/lib/area.cpp", "scale(w * h)", "scale(w * h) + 1")
 	a.begin(os.Getenv("HOTCRAFT_FAST"), "test", "-v", a.dir+"/tests/shapes_test.cpp", "--", "shapes", "loop")
-	a.held()
+	a.halfway()
 	replace(t, a.dir+"/lib/area.cpp", "+ 1", "+ 2")
 	os.Remove(a.dir + "/hold")
 	a.waitLog("a file was saved during the build")

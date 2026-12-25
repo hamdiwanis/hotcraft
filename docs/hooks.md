@@ -116,3 +116,9 @@ of a type with a destructor, a variable with an initial value that holds the
 address of a moved one, other base classes, code that runs at startup and
 changes too, and files built with `-O1` or higher. On Linux it also needs
 ptrace, which some containers forbid.
+
+So does a change after you removed a function, or changed its parameters in C++,
+if the program ever took its address in a file that knows the type: a callback, a
+virtual function, or the start of a thread. The old one would go on with the old
+layout. hotcraft doesn't see a pointer that comes from `dlsym`, a library, or
+assembly.

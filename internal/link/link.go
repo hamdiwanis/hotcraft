@@ -43,6 +43,7 @@ type Program struct {
 
 	left   map[uint64][][2]uint64     // by destructor: abandoned objects, which it must not touch
 	absent map[string]map[string]bool // by source file: what it had when the program was built, but isn't found
+	past   past
 
 	Page            uint64
 	Code, CodeEnd   uint64 // free part of the code pool
@@ -452,6 +453,9 @@ func (l *linker) checkLambdas(old, new *obj.File) {
 
 func (l *linker) record(changes []Change) {
 	l.patch.commit = append(l.patch.commit, func() {
+		for _, c := range changes {
+			l.note(&l.past, c)
+		}
 		for _, c := range changes {
 			l.Objects[c.Source] = c.New
 		}

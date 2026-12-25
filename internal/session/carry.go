@@ -112,6 +112,7 @@ func (s *Session) carry(units []*unit, objs []compiled) (c carry, reasons []stri
 			reasons = append(reasons, fmt.Sprintf("%s changed, and %s is built with %s", c.names[0], u.Source, o))
 		}
 	}
+	reasons = append(reasons, s.stale(units, objs, c)...)
 	for _, a := range []struct {
 		missing bool
 		what    string
@@ -129,6 +130,33 @@ func (s *Session) carry(units []*unit, objs []compiled) (c carry, reasons []stri
 		c.notes[0] += "; new memory for " + strings.Join(moved, ", ")
 	}
 	return c, reasons
+}
+
+// stale refuses if the program may still call a function that was removed, now
+// or before, and that may use the old layout.
+func (s *Session) stale(units []*unit, objs []compiled, c carry) (reasons []string) {
+	var changes []link.Change
+	for i, u := range units {
+		changes = append(changes, link.Change{Source: u.Source, New: objs[i].file, Fresh: c.fresh[u]})
+	}
+	held := map[string][]string{}
+	for _, g := range s.prog.Held(changes) {
+		for _, u := range s.units {
+			for _, n := range c.names {
+				if u.Source == g.Source && u.types[n] != "" && !slices.Contains(held[n], g.Name) {
+					held[n] = append(held[n], g.Name)
+				}
+			}
+		}
+	}
+	for n, names := range held {
+		if len(names) > 4 {
+			names = append(names[:3], fmt.Sprintf("%d more", len(names)-3))
+		}
+		reasons = append(reasons, fmt.Sprintf("%s changed, and the program may still have a pointer to a function that was removed: %s", n, strings.Join(names, ", ")))
+	}
+	slices.Sort(reasons)
+	return reasons
 }
 
 func carries(program map[*unit]layout.Types) map[string]bool {
