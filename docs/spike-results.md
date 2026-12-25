@@ -697,7 +697,8 @@ All but one of the refused edits got into `main()`, which never returns in this
 program. A program whose loop calls a function of another file does better: 19
 edits that go against what the compilers worked out about a function
 ([contracts_test.go](../e2e/contracts_test.go)) are 15 to 19 that work, and the
-rest are refused. Neither has run on macOS yet.
+rest are refused. gcc 15 and clang 21 give the same numbers there, and gcc 15 also
+when it compiles for x86-64-v3. Neither has run on macOS yet.
 
 Before, hotcraft said "patched" for three to five of the nine, and the program
 kept using the old code: the compiler had copied the function into its callers,
