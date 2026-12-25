@@ -552,3 +552,67 @@ func TestCorrectInlined(t *testing.T) {
 		t.Errorf("error %v", err)
 	}
 }
+
+// The next edit begins with what was borrowed: a variable that seems to have
+// no value at the loop's condition would lose it.
+func TestBorrow(t *testing.T) {
+	const text = `
+extern int rest(int);
+extern int wide(int *, long);
+static inline __attribute__((always_inline)) int twice(int n) { int two = n * 2; return two; }
+int main(void) {
+	int total = 0;
+	for (int i = 1; i < 1000; i++) {
+		total += twice(i);
+		rest(total);
+	}
+}
+`
+	cc := compilers(t)["host"]
+	cc.name = strings.Replace(cc.name, "run", "main", 1)
+	must := func(f *Func, err error) *Func {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	run, old, same := must(cc.compile(text)), must(cc.compile(text)), must(cc.compile(text))
+	old.vars, old.inlined = nil, nil
+	if _, err := NewEdit(run, old, same); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(old.inlined, run.inlined) || len(run.inlined) == 0 {
+		t.Errorf("inlined code at %v, want %v", old.inlined, run.inlined)
+	}
+	for i, v := range run.vars {
+		if w := old.vars[i]; w.name != v.name || w.off != v.off || !slices.Equal(w.scope, v.scope) {
+			t.Errorf("%s at %d in %v, want %s at %d in %v", w.name, w.off, w.scope, v.name, v.off, v.scope)
+		}
+	}
+
+	new := change(t, text, []string{"\t\trest(total);\n", "\t\tint extra[40] = {total, 2, 3};\n\t\twide(extra, total);\n"})
+	next := must(cc.compile(new))
+	e, err := NewEdit(old, old, next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := e.Direct(next)
+	if errors.Is(err, ErrMoved) && old.Loose() {
+		p, err = e.Arrange(must(cc.loose(new, next.GCC())))
+	}
+	if errors.Is(err, ErrMoved) {
+		return
+	}
+	if err != nil || len(p.Jumps) == 0 {
+		t.Fatalf("plan %v, error %v", p, err)
+	}
+	for _, name := range []string{"total", "i"} {
+		at := func(f *Func) int64 {
+			return f.vars[slices.IndexFunc(f.vars, func(v *variable) bool { return v.name == name })].off
+		}
+		if at(p.Target) != at(run) {
+			t.Errorf("%s is at %d, but the new code looks for it at %d", name, at(run), at(p.Target))
+		}
+	}
+}

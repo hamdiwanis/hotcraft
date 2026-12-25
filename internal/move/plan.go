@@ -121,7 +121,7 @@ func (e *Edit) borrow() error {
 		}
 		return out
 	}
-	starts := make([]int, len(e.run.rows)) // the same place in the old version
+	same := make([]span, len(e.run.rows)) // where its rows are in the old version
 	for r, n := range e.rows {
 		if n < 0 {
 			continue
@@ -129,22 +129,39 @@ func (e *Edit) borrow() error {
 		if !slices.Equal(places(e.old, r), places(e.run, n)) {
 			return errCompiled
 		}
-		starts[n] = e.old.rows[r].off
+		same[n] = span{e.old.rows[r].off, len(e.old.Code)}
+		if r+1 < len(e.old.rows) {
+			same[n].to = e.old.rows[r+1].off
+		}
+	}
+	next := len(e.old.Code)
+	for n, s := range slices.Backward(same) {
+		if s.to == 0 { // only one of them has it
+			same[n] = span{next, next}
+		}
+		next = same[n].from
 	}
 	at := func(off int) int {
-		if off >= len(e.run.Code) {
+		if off <= 0 {
+			return 0
+		} else if off >= len(e.run.Code) {
 			return len(e.old.Code)
 		}
-		return starts[max(e.run.rowAt(off), 0)]
+		r := e.run.rowAt(off)
+		return min(same[r].from+off-e.run.rows[r].off, max(same[r].to-1, same[r].from))
+	}
+	move := func(in []span) (out []span) {
+		for _, s := range in {
+			out = append(out, span{at(s.from), at(s.to)})
+		}
+		return out
 	}
 	for _, v := range e.run.vars {
 		w := *v
-		w.scope = nil
-		for _, s := range v.scope {
-			w.scope = append(w.scope, span{at(s.from), at(s.to)})
-		}
+		w.scope = move(v.scope)
 		e.old.vars = append(e.old.vars, &w)
 	}
+	e.old.inlined = move(e.run.inlined)
 	return nil
 }
 
