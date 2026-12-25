@@ -93,7 +93,7 @@ func (e *Entry) line() string { return "#line 1 " + strconv.Quote(e.Source) + "\
 // Precompilable reports whether the entry's command leaves room for a
 // precompiled header: there can be only one, and it comes first.
 func (e *Entry) Precompilable() bool {
-	return e.PCH == "" && !slices.ContainsFunc(e.Args, func(a string) bool {
+	return e.PCH == "" && !e.Modular && !slices.ContainsFunc(e.Args, func(a string) bool {
 		return a == "-x" || a == "-Xclang" || strings.HasPrefix(a, "-include") || strings.HasPrefix(a, "-imacros") || strings.HasPrefix(a, "-fmodule")
 	})
 }

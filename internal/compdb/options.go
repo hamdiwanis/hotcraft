@@ -9,7 +9,7 @@ import (
 // For returns an entry that compiles another source the way this one is. Its
 // object file is a guess.
 func (e *Entry) For(source string) Entry {
-	out := Entry{Dir: e.Dir, Source: source, Args: append(e.options(), source), PCH: e.PCH}
+	out := Entry{Dir: e.Dir, Source: source, Args: append(e.options(), source), PCH: e.PCH, modules: modules{Modular: e.Modular}}
 	dir, object := filepath.Split(e.Object())
 	from, err := filepath.Rel(filepath.Dir(e.Source), filepath.Dir(source))
 	if object == "" || err != nil {

@@ -1152,6 +1152,11 @@ save took 3.0 s with gcc and 3.1 s with clang. The project's own compile of the
 file took 2.7 s and 3.0 s, its build with the link 3.7 s and 2.9 s. hotcraft's
 own part was under 0.1 s, so splitting the file up again isn't worth it.
 
+**C++20 modules** work the same way: hotcraft compiles the interfaces itself. An
+edit to one reaches every file that imports it, also through another module.
+Who imports what comes from the files that CMake writes for the compiler, or
+from the sources. gcc 13 and 14 and clang 18 have run.
+
 **Sanitizers.** gcc's AddressSanitizer insists on being the first library in the
 program, and ended it because of hotcraft's. hotcraft turns off that check
 alone (`verify_asan_link_order=0`): its library replaces nothing, and mistakes
@@ -1169,6 +1174,9 @@ hotcraft says so.
   the system's own shells, so hotcraft refuses scripts for them.
 - **If a start script runs the program several times at once,** hotcraft edits
   the first one and names the others.
+- **Modules:** header units (`import <vector>;`) aren't supported, nor is clang
+  with `--precompile` as a step of its own. An edit that imports another module
+  restarts the program, and a new file that exports one needs a build.
 - **Sanitizers:** reports of AddressSanitizer and ThreadSanitizer have no name
   for a patched function (`<unknown module>` or `<null>`). Its callers have
   theirs. AddressSanitizer doesn't notice when code goes past the end of a

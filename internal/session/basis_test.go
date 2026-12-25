@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -192,6 +193,47 @@ func TestJustSaved(t *testing.T) {
 	os.WriteFile(path, []byte("int a = 2;"), 0o644)
 	if len(b.changed([]string{path})) != 1 {
 		t.Error("the next save went unnoticed")
+	}
+}
+
+func TestReplicaModules(t *testing.T) {
+	for file, change := range map[string][2]string{
+		"main.cpp":  {"two()", "two() + 1"},
+		"calc.cppm": {"+ step", "+ 5 * step"},
+		"base.cppm": {"return step", "return 3 * step"},
+		"base.h":    {"STEP 1", "STEP 2"},
+	} {
+		dir, s, write := project(t)
+		write("base.h", "#define STEP 1\n")
+		write("base.cppm", "module;\n#include \"base.h\"\nexport module base;\nexport inline constexpr int step = STEP;\nexport inline int one() { return step; }\n")
+		write("calc.cppm", "export module calc;\nimport base;\nexport inline int two() { return one() + step; }\n")
+		write("main.cpp", "import calc;\nint f() { return two(); }\n")
+		cxx := s.units[0].Compiler()[0]
+		options := []string{cxx, "-std=c++20", "-O0"}
+		if v, _ := exec.Command(cxx, "--version").Output(); strings.Contains(string(v), "clang") {
+			options = append(options, "-fprebuilt-module-path=.")
+		} else {
+			options = append(options, "-fmodules-ts", "-x", "c++")
+		}
+		var entries []compdb.Entry
+		for _, f := range []string{"base.cppm", "calc.cppm", "main.cpp"} {
+			entries = append(entries, compdb.Entry{Dir: dir, Source: filepath.Join(dir, f), Args: append(slices.Clone(options), "-c", f)})
+		}
+		compdb.Resolve(entries, nil)
+		s.units[0].Entry = entries[2]
+		want, err := s.learn(t, func() {})
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := os.ReadFile(filepath.Join(dir, file))
+		got, err := s.learn(t, func() { write(file, strings.Replace(string(b), change[0], change[1], 1)) })
+		if err != nil {
+			t.Fatalf("%s: %v", file, err)
+		}
+		alike(t, file, want, got)
+		if len(got.deps) < 3 {
+			t.Errorf("%s: made from %v", file, got.deps)
+		}
 	}
 }
 

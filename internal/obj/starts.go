@@ -19,7 +19,7 @@ func (f *File) Starts() (out []*Atom, ok bool) {
 	hooks, ok := f.hooks()
 	for _, h := range hooks {
 		calls := h.calls()
-		if !strings.HasPrefix(strings.TrimLeft(h.Name(), "_"), "GLOBAL__") || !slices.ContainsFunc(calls, single) {
+		if !all(h.Name()) || !slices.ContainsFunc(calls, single) {
 			add(h)
 			continue
 		}
@@ -37,6 +37,12 @@ func (f *File) Merged() bool {
 	return slices.ContainsFunc(fns, func(a *Atom) bool { return IsStartup(a.Name()) && !single(a) })
 }
 
+// all reports whether a function sets up all globals of a file or module.
+func all(name string) bool {
+	n := strings.TrimLeft(name, "_")
+	return strings.HasPrefix(n, "GLOBAL__") || strings.HasPrefix(n, "ZGIW")
+}
+
 // single reports whether a function sets up only one global.
 func single(a *Atom) bool {
 	return strings.HasPrefix(strings.TrimLeft(a.Name(), "_"), "cxx_global_var_init")
@@ -46,12 +52,30 @@ func single(a *Atom) bool {
 func (f *File) hooks() (out []*Atom, ok bool) {
 	ok = true
 	for _, s := range f.startup() {
-		if s.Atom != nil && !registers(s.Atom) && !instruments(s.Atom.Name()) {
+		if s.Atom != nil && !registers(s.Atom) && !instruments(s.Atom.Name()) && !onlyModules(s.Atom) {
 			ok = ok && s.Off == 0
 			out = append(out, s.Atom)
 		}
 	}
 	return out, ok
+}
+
+// onlyModules reports whether a function has nothing but the modules that a
+// file imports set up. Each of them also does that by itself.
+func onlyModules(a *Atom) bool {
+	some := false
+	for _, r := range a.Relocs {
+		switch n := strings.TrimLeft(r.Sym.Name, "_"); {
+		case strings.HasPrefix(n, "ZGIW") && a.Calls(r):
+			some = true
+		case strings.HasSuffix(n, "in_chrg"):
+		case r.Sym.Atom != nil && r.Sym.Atom != a && a.Calls(r) && IsStartup(r.Sym.Atom.Name()) && onlyModules(r.Sym.Atom):
+			some = true
+		default:
+			return false
+		}
+	}
+	return some
 }
 
 // Elsewhere returns the functions of other files that this one has run at
@@ -167,12 +191,25 @@ func (f *File) Priority(a *Atom) int {
 }
 
 // StartKey tells a file's startup functions apart: by content where the
-// compiler numbers them.
+// compiler numbers them. Modules that are set up first aren't a part of that.
 func (f *File) StartKey(a *Atom) string {
-	if IsStartup(a.Name()) {
-		return f.Fingerprint(a)
+	if !IsStartup(a.Name()) {
+		return "name " + a.Name()
 	}
-	return "name " + a.Name()
+	var own []*Atom
+	for _, r := range a.Relocs {
+		t := r.Sym.Atom
+		if t == nil || !IsStartup(t.Name()) || !a.Calls(r) {
+			return f.Fingerprint(a)
+		}
+		if !onlyModules(t) {
+			own = append(own, t)
+		}
+	}
+	if len(own) == 1 {
+		return f.StartKey(own[0])
+	}
+	return f.Fingerprint(a)
 }
 
 // splitStartup makes an atom of each startup function. clang puts them all in
@@ -205,7 +242,7 @@ func (f *File) splitStartup(whole *Atom) {
 	data := slices.Clone(whole.Data)
 	var calls []Reloc
 	for i, from := range at {
-		if !slices.ContainsFunc(syms, func(s *Sym) bool { return s.Off == from && strings.HasPrefix(s.Name, "_GLOBAL__") }) {
+		if !slices.ContainsFunc(syms, func(s *Sym) bool { return s.Off == from && all(s.Name) }) {
 			continue
 		}
 		to := whole.Size
@@ -216,7 +253,9 @@ func (f *File) splitStartup(whole *Atom) {
 		if rs == nil {
 			return
 		}
-		calls = append(calls, rs...)
+		calls = append(calls, slices.DeleteFunc(rs, func(r Reloc) bool {
+			return slices.ContainsFunc(whole.Relocs, func(o Reloc) bool { return o.Off == r.Off })
+		})...)
 	}
 	parts := make([]*Atom, len(at))
 	for i, from := range at {
@@ -294,9 +333,8 @@ func (a *Atom) mention(to uint64) (from uint64, ok bool) {
 	return 0, false
 }
 
-// driver finds the calls in a function that only calls others of its section,
-// one after the other, and clears their targets. It returns nil for any other
-// function.
+// driver finds the calls in a function that only calls others, one after the
+// other, and clears their targets. It returns nil for any other function.
 func driver(b []byte, i uint64) []Reloc {
 	skip := func(code string) bool {
 		ok := strings.HasPrefix(string(b[i:]), code)
@@ -325,6 +363,13 @@ func driver(b []byte, i uint64) []Reloc {
 		pop = "\x5d"
 	} else if skip("\x50") {
 		pop = "\x58"
+	}
+	if skip("\x80\x3d") { // a module does it only once
+		i += 5
+		if uint64(len(b)) < i+13 || b[i] != 0x0f || b[i+1] != 0x85 || b[i+6] != 0xc6 || b[i+7] != 0x05 {
+			return nil
+		}
+		i += 13
 	}
 	for call("\xe8", 4) {
 	}

@@ -36,7 +36,7 @@ func (e *Entry) Search() (folders, names []string) {
 // Plain reports whether the result only depends on the command and on what the
 // source includes.
 func (e *Entry) Plain() bool {
-	return !slices.ContainsFunc(e.Args, func(a string) bool {
+	return !e.Modular && !slices.ContainsFunc(e.Args, func(a string) bool {
 		return strings.HasPrefix(a, "@") || strings.HasPrefix(a, "-fprofile") || strings.HasPrefix(a, "-fauto-profile") || strings.HasPrefix(a, "-fbranch-prob") ||
 			strings.HasPrefix(a, "-fmodule") || strings.HasPrefix(a, "-fprebuilt-module") || strings.HasPrefix(a, "-fplugin") || a == "-load"
 	})

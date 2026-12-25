@@ -316,7 +316,7 @@ var instrumentation = regexp.MustCompile(`^_sub_[ID]_\d+_\d+$|^_*[a-z]+san\.modu
 // globals, or at exit, to destroy an array. The compiler numbers them.
 func IsStartup(name string) bool {
 	n := strings.TrimLeft(name, "_")
-	return instruments(name) || strings.HasPrefix(n, "GLOBAL__") || strings.HasPrefix(n, "cxx_global_var_init") ||
+	return instruments(name) || strings.HasPrefix(n, "GLOBAL__") || strings.HasPrefix(n, "ZGIW") || strings.HasPrefix(n, "cxx_global_var_init") ||
 		strings.HasPrefix(n, "cxx_global_array_dtor") || strings.Contains(n, "__static_initialization_and_destruction_") ||
 		arrayDtor.MatchString(name)
 }

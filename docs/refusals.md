@@ -75,6 +75,7 @@ use.
 | `part.cpp has it, but was there before, and compile_commands.json doesn't have it. If it belongs to the program, save it` | | Save it |
 | `part.cpp may have it, but doesn't compile` | The compiler's message follows | |
 | `the compiler options of part.cpp changed: -O2` | Your build changed, and running code has the old options | |
+| `part.cpp imports or exports other modules than in the build` | The order in which files are compiled and start depends on its C++20 modules, and only your build works that out | |
 | `draw is in a.cpp and in b.cpp, and only one of them can be part of the program`<br>`draw is in a.cpp and b.cpp now, and only one of them can be part of the program`<br>`draw changed, and is in b.cpp too now` | Both have it, so your build would fail | Remove one |
 | `draw is in part.cpp now, and the program uses the one of a library`<br>`draw is in part.cpp, and in a library too`<br>`draw is in part.cpp now, and libplug.so has one too, which the loader may take`<br>`draw isn't in part.cpp any more, and libplug.so has one too, which the program would use then`<br>`another library or the program itself has draw too, and the loader took that one` | Two have the same name, and calls would go to another one than before, or not to yours | Give one another name |
 | `the program was linked without draw, which is in part.cpp now` | It was only declared `weak` so far, and old code goes on without it | |

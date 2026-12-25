@@ -104,6 +104,11 @@ func (s *Session) apart(u *unit, c compiled, names []string) (*obj.File, error) 
 		return nil, err
 	}
 	defer s.pchs.release(p)
+	args, uses, err := s.withModules(s.ctx, &u.Entry, args, dir)
+	if err != nil {
+		return nil, err
+	}
+	defer s.releaseAll(uses)
 	if _, err := s.exec(s.ctx, u.Dir, args); err != nil {
 		return nil, err
 	}
@@ -118,7 +123,11 @@ func (s *Session) apart(u *unit, c compiled, names []string) (*obj.File, error) 
 	if err := os.WriteFile(src, []byte(text), 0o600); err != nil {
 		return nil, err
 	}
-	if _, err := s.exec(s.ctx, u.Dir, u.CommandFor(src, o)); err != nil {
+	if args, uses, err = s.withModules(s.ctx, &u.Entry, u.CommandFor(src, o), dir); err != nil {
+		return nil, err
+	}
+	defer s.releaseAll(uses)
+	if _, err := s.exec(s.ctx, u.Dir, args); err != nil {
 		return nil, err
 	}
 	f, err := obj.Open(o)

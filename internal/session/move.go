@@ -611,6 +611,11 @@ func (s *Session) compileLoose(v *body, live *obj.File, name string) (l loose, e
 		return l, failed
 	}
 	defer s.pchs.release(p)
+	args, uses, err := s.withModules(s.ctx, &u.Entry, args, dir)
+	if err != nil {
+		return l, failed
+	}
+	defer s.releaseAll(uses)
 	if _, err := s.exec(s.ctx, u.Dir, args); err != nil {
 		return l, failed
 	}

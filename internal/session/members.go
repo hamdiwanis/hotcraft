@@ -32,6 +32,9 @@ func members(entries []compdb.Entry, im *image.Image) (in []*member, others []st
 			others = append(others, e.Source)
 			continue
 		}
+		if made := e.Interface(); len(units) == 0 && made != "" {
+			units = im.Called(filepath.Base(made)) // that is what clang calls them
+		}
 		m, key := &member{Entry: e, unit: -1}, e.Source
 		switch len(units) {
 		case 0:

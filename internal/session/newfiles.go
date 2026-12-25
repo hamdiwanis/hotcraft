@@ -368,7 +368,7 @@ func (s *Session) reload() {
 			s.others = append(s.others, src)
 			continue
 		}
-		s.units = append(s.units, &unit{Entry: e, key: keyOf(e), lib: lib, objects: objects(now[src]), news: true})
+		s.units = append(s.units, &unit{Entry: e, key: e.Key(), lib: lib, objects: objects(now[src]), news: true})
 		s.exe.prog.Fresh[src] = !lib
 		delete(n.units, src)
 	}
@@ -808,7 +808,7 @@ func (s *Session) outsider(file string) (u *unit, why string) {
 		} else if !sure {
 			return nil, fmt.Sprintf("it is built %d times with different options, and hcc can't tell which of them belongs to the program", len(l))
 		}
-		return &unit{Entry: e, key: keyOf(e), objects: objects(l)}, ""
+		return &unit{Entry: e, key: e.Key(), objects: objects(l)}, ""
 	}
 	var best *unit
 	most := math.MinInt
@@ -827,7 +827,8 @@ func (s *Session) outsider(file string) (u *unit, why string) {
 		return nil, fmt.Sprintf("the program has no other file in %s, so its compiler options aren't known", compdb.Dialect(file))
 	}
 	e := best.usual().For(file)
-	return &unit{Entry: e, key: keyOf(e), like: best.Source, objects: objects([]compdb.Entry{e})}, ""
+	e.Join(s.entries)
+	return &unit{Entry: e, key: e.Key(), like: best.Source, objects: objects([]compdb.Entry{e})}, ""
 }
 
 // common returns how close two folders are to each other.

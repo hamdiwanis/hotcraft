@@ -475,3 +475,159 @@ int main() {
 		}
 	}
 }
+
+var modules = map[string]string{
+	"base.cppm": "export module base;\nexport inline constexpr int step = 5;\n",
+	"calc.cppm": `export module calc;
+import base;
+static int calls;
+export int plain(int n);
+export int body(int n) { return ++calls * 0 + n + 1; }
+export inline int inlined(int n) { return n + 2; }
+export template <class T> T generic(T n) { return n + 3; }
+export inline constexpr int constant = 4;
+export int stepped() { return step; }
+export struct Point { int x, y; };
+`,
+	"impl.cpp": "module calc;\nint plain(int n) { return n + 6; }\n",
+	"main.cpp": `#include <cstdio>
+#include <unistd.h>
+import calc;
+static void row(int n) {
+  Point p{1, 2};
+  std::printf("n=%d body=%d inlined=%d generic=%d constant=%d stepped=%d plain=%d y=%d\n",
+              n, body(0), inlined(0), generic(0), constant, stepped(), plain(0), p.y);
+}
+int main() {
+  for (int n = 1;; n++) {
+    row(n);
+    std::fflush(stdout);
+    usleep(20000);
+  }
+}
+`,
+	"build/base.cppm.o.modmap": "-x c++-module\n-fmodule-output=base.pcm\n",
+	"build/calc.cppm.o.modmap": "-x c++-module\n-fmodule-output=calc.pcm\n-fmodule-file=base=base.pcm\n",
+	"build/impl.cpp.o.modmap":  "-fmodule-file=calc=calc.pcm\n-fmodule-file=base=base.pcm\n",
+	"build/main.cpp.o.modmap":  "-fmodule-file=calc=calc.pcm\n-fmodule-file=base=base.pcm\n",
+	"build/base.cppm.o.map":    "$root .\nbase base.gcm\n",
+	"build/calc.cppm.o.map":    "$root .\ncalc calc.gcm\nbase base.gcm\n",
+	"build/impl.cpp.o.map":     "$root .\ncalc calc.gcm\n",
+	"build/main.cpp.o.map":     "$root .\ncalc calc.gcm\n",
+}
+
+// builtModules also returns the command of one more file.
+func builtModules(t *testing.T, how, options string) (*app, func(file string) string) {
+	t.Helper()
+	with := "-fmodules-ts -x c++ "
+	if clang(t) {
+		with = "@SRC.o.modmap "
+		if how == "gcm.cache" {
+			t.Skip("only gcc has a default place")
+		}
+	} else if how == "named" {
+		with += "-fmodule-mapper=SRC.o.map "
+	}
+	compile := func(file string) string {
+		return "CXX -g -O0 -std=c++20 " + options + strings.ReplaceAll(with, "SRC", file) + "-o " + file + ".o -c ../" + file
+	}
+	a := scratch(t, modules)
+	var commands []string
+	objs := ""
+	for _, f := range []string{"base.cppm", "calc.cppm", "impl.cpp", "main.cpp"} {
+		commands = append(commands, compile(f))
+		objs += " " + f + ".o"
+	}
+	a.made("build", append(commands, "CXX -g -o ../app"+objs)...)
+	return a, compile
+}
+
+func TestModules(t *testing.T) {
+	t.Parallel()
+	for _, how := range []string{"named", "gcm.cache"} {
+		t.Run(how, func(t *testing.T) {
+			t.Parallel()
+			a, _ := builtModules(t, how, "")
+			before := a.files("build")
+			a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+			a.mode = ""
+			first := a.next()
+			a.want(first, "body", "1", "inlined", "2", "generic", "3", "constant", "4", "stepped", "5", "plain", "6", "y", "2")
+			a.edit("calc.cppm", "return ++calls * 0 + n + 1;", "return ++calls;")
+			if a.next().num("body") <= first.num("n") {
+				t.Errorf("calls started again")
+			}
+			a.edit("calc.cppm", "n + 2", "n + 20")
+			a.want(a.next(), "inlined", "20")
+			a.edit("calc.cppm", "n + 3", "n + 30")
+			a.want(a.next(), "generic", "30")
+			a.edit("calc.cppm", "constant = 4", "constant = 40")
+			a.want(a.next(), "constant", "40")
+			a.edit("base.cppm", "step = 5", "step = 50")
+			a.want(a.next(), "stepped", "50")
+			a.edit("impl.cpp", "n + 6", "n + 60")
+			a.want(a.next(), "plain", "60")
+			a.patched(a.edit("impl.cpp", "int plain(int n) { return n + 60; }", "static int start() { return 61; }\nstatic int late = start();\nint plain(int n) { return n + late; }"), "calc", "*")
+			a.want(a.next(), "plain", "61")
+			a.patched(a.edit("calc.cppm", "export int stepped() { return step; }", "static int begin() { return 1; }\nstatic int soon = begin();\nexport int stepped() { return step + soon; }"), "calc", "*")
+			a.want(a.next(), "stepped", "51")
+			a.moves("main.cpp", "row(n);", `row(n); long more[2] = {n, 1}; if (more[1] == 1) std::printf("moved=1 ");`)
+			a.want(a.next(), "moved", "1", "pid", first["pid"])
+			a.write("extra.cpp", "import calc;\nint extra(int n) { return inlined(n) + 100; }\n")
+			a.patched(a.edit("main.cpp", "static void row(int n) {", "int extra(int n);\nstatic void row(int n) {\n  std::printf(\"extra=%d \", extra(0));"), "row(int)", "*")
+			a.want(a.next(), "extra", "120", "pid", first["pid"])
+			a.refused(a.edit("main.cpp", "import calc;", "import calc;\nimport base;"), "main.cpp imports or exports other modules")
+			a.edit("main.cpp", "import calc;\nimport base;", "import calc;")
+			said := a.edit("calc.cppm", "int x, y;", "int y, x;")
+			if !strings.Contains(said, "the layout of Point") {
+				t.Errorf("hotcraft said %q about a new layout", said)
+			}
+			a.want(a.next(), "inlined", "20", "generic", "30", "constant", "40", "stepped", "51", "plain", "61", "y", "2", "pid", first["pid"])
+			if after := a.files("build"); after != before {
+				t.Errorf("the project's own files changed:\n%s\nwas\n%s", after, before)
+			}
+		})
+	}
+}
+
+func TestModulesWithSettings(t *testing.T) {
+	t.Parallel()
+	a, _ := builtModules(t, "named", "-Wunused-function -Werror ")
+	a.configured(settings{"drop_options": []string{"-Werror"}})
+	a.edit("calc.cppm", "n + 2", "n + 20", "export int body", "static int spare() { return 1; }\nexport int body")
+	a.want(a.next(), "inlined", "20")
+}
+
+func TestNewModule(t *testing.T) {
+	t.Parallel()
+	for _, how := range []string{"listed", "unlisted"} {
+		t.Run(how, func(t *testing.T) {
+			t.Parallel()
+			place := "gcm.cache"
+			if clang(t) {
+				place = "named"
+			}
+			a, compile := builtModules(t, place, "")
+			before := a.files("build")
+			a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+			first := a.next()
+			a.write("more.cppm", "export module more;\nimport calc;\nexport int more(int n) { return inlined(n) + 1000; }\n")
+			a.write("extra.cpp", "import more;\nint extra(int n) { return more(n) + 1; }\n")
+			if how == "listed" {
+				a.commands(func(db []command) []command {
+					for _, f := range []string{"more.cppm", "extra.cpp"} {
+						args := strings.Fields(strings.Replace(compile(f), "CXX", env("CXX", "c++"), 1))
+						db = append(db, command{filepath.Join(a.dir, "build"), "../" + f, args})
+					}
+					return db
+				})
+			}
+			a.refused(a.edit("main.cpp", "static void row(int n) {", "int extra(int n);\nstatic void row(int n) {\n  std::printf(\"extra=%d \", extra(0));"),
+				"extra.cpp may have it, but doesn't compile", "more")
+			a.want(a.next(), "inlined", "2", "pid", first["pid"])
+			if after := a.files("build"); after != before {
+				t.Errorf("the project's own files changed:\n%s\nwas\n%s", after, before)
+			}
+		})
+	}
+}

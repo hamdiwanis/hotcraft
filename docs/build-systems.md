@@ -98,6 +98,6 @@ it compiles.
 
 ## Other set-ups
 
-Precompiled headers, unity builds and the address, undefined behaviour and
-thread sanitizers work as in your own build. What doesn't is in
+Precompiled headers, unity builds, C++20 modules and the address, undefined
+behaviour and thread sanitizers work as in your own build. What doesn't is in
 [the known limits](spike-results.md#known-limits).

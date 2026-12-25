@@ -97,7 +97,9 @@ func setUp(f *obj.File, a *obj.Atom) []*obj.Atom {
 	return out
 }
 
-func isGuard(name string) bool { return strings.HasPrefix(strings.TrimLeft(name, "_"), "ZGV") }
+func isGuard(name string) bool {
+	return strings.HasPrefix(strings.TrimLeft(name, "_"), "ZGV") || strings.HasSuffix(name, "in_chrg")
+}
 
 // isBox reports whether a name is from the code that compiles a global apart.
 func isBox(name string) bool { return strings.Contains(name, "hotcraft_box") }

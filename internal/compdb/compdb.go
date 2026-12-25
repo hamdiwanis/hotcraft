@@ -22,6 +22,8 @@ type Entry struct {
 	Product string // what the build made from the source, if it was recorded
 	PCH     string // a header that the project precompiles and includes first
 	Root    string // set for a copy of the project's folders
+
+	modules
 }
 
 // Path returns the file that Load reads.
@@ -119,9 +121,13 @@ func (e *Entry) Optimised() string {
 	return last
 }
 
+func (e *Entry) Key() string {
+	return fmt.Sprintf("%q", append([]string{e.Dir, e.Source, e.Product, e.PCH, e.hash}, e.Args...))
+}
+
 // Alike reports whether two entries compile the same file in the same way.
 func (e *Entry) Alike(o Entry) bool {
-	return e.Source == o.Source && e.Dir == o.Dir && e.PCH == o.PCH && slices.Equal(e.flags(), o.flags())
+	return e.Source == o.Source && e.Dir == o.Dir && e.PCH == o.PCH && e.hash == o.hash && slices.Equal(e.flags(), o.flags())
 }
 
 // Unoptimised returns an entry that compiles the same file without

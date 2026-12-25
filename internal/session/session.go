@@ -866,7 +866,7 @@ func (s *Session) compile(units []*unit) ([]compiled, []error) {
 	return out, errs
 }
 
-// Sources can share a header with a mistake.
+// Sources can share a header or module with a mistake.
 func join(errs []error) error {
 	seen := map[string]bool{}
 	return errors.Join(slices.DeleteFunc(slices.Clone(errs), func(e error) bool {
@@ -963,6 +963,16 @@ func (s *Session) compileWith(ctx context.Context, u *unit, f *fast, src, keep s
 		if p != nil {
 			defer func() { c.deps, c.all = merge(c.deps, p.deps), append(c.all, p.all...) }()
 		}
+		var uses []used
+		if args, uses, err = s.withModules(ctx, &u.Entry, args, dir); err != nil {
+			return c, err
+		}
+		defer s.releaseAll(uses)
+		defer func() {
+			for _, m := range uses {
+				c.deps = merge(c.deps, m.deps)
+			}
+		}()
 	}
 	if _, err := s.exec(ctx, u.Dir, args); errors.Is(err, errSlow) {
 		return c, s.tooSlow(u.Source, u.Dir)

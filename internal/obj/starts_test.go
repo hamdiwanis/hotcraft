@@ -18,6 +18,8 @@ func TestDriver(t *testing.T) {
 		{"f30f1efa 50 e800000000 58c3", "[6>10]"},
 		{"50 e800000000 58 e901000000", "[2>6 8>13]"},
 		{"eb02", "[1>4]"},
+		{"50 803d0000000000 0f8511000000 c6050000000001 e8f7ffffff e8f1000000 58c3", "[22>17 27>272]"},
+		{"50 803d0000000000 7511 c6050000000001 e8f7ffffff 58c3", "[]"},
 		{"554889e5 e800000000 31c0 5dc3", "[]"},
 		{"554889e5 e800000000 c3", "[]"},
 	} {
@@ -87,5 +89,70 @@ func TestStarts(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestModuleStarts(t *testing.T) {
+	cxx := os.Getenv("CXX")
+	if cxx == "" {
+		cxx = "c++"
+	}
+	dir := t.TempDir()
+	run := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command(cxx, append([]string{"-std=c++20", "-fno-inline", "-ffunction-sections", "-fdata-sections"}, args...)...)
+		cmd.Dir = dir
+		if b, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s", err, b)
+		}
+	}
+	b, err := exec.Command(cxx, "--version").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	clang := strings.Contains(string(b), "clang")
+	starts := func(source, text string) (names, keys []string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, source), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		switch {
+		case !clang:
+			run("-fmodules-ts", "-x", "c++", "-c", source, "-o", "a.o")
+		case source == "m.cppm":
+			run("-x", "c++-module", "--precompile", source, "-o", "m.pcm")
+			run("-x", "c++-module", "-c", source, "-o", "a.o")
+		default:
+			run("-fmodule-file=m=m.pcm", "-c", source, "-o", "a.o")
+		}
+		f, err := Open(filepath.Join(dir, "a.o"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		fns, ok := f.Starts()
+		if !ok {
+			t.Fatal("startup code that can't be told apart")
+		}
+		for _, a := range fns {
+			names, keys = append(names, a.Name()), append(keys, f.StartKey(a))
+		}
+		return names, keys
+	}
+	const (
+		m    = "export module m;\nstatic int start() { return 1; }\n%sexport int f() { return start(); }\n"
+		user = "import m;\nstatic int own = f();\nint main() { return own; }\n"
+	)
+	names, _ := starts("m.cppm", fmt.Sprintf(m, "static int one = start();\n"))
+	more, _ := starts("m.cppm", fmt.Sprintf(m, "static int one = start();\nstatic int two = start();\n"))
+	if len(names) != 1 || len(more) != map[bool]int{true: 2, false: 1}[clang] {
+		t.Errorf("%q and %q", names, more)
+	}
+	if names, _ := starts("user.cpp", "import m;\nint main() { return f(); }\n"); len(names) != 0 {
+		t.Errorf("an import runs %q", names)
+	}
+	_, with := starts("user.cpp", user)
+	starts("m.cppm", fmt.Sprintf(m, ""))
+	if _, without := starts("user.cpp", user); len(with) != 1 || !slices.Equal(with, without) {
+		t.Errorf("a global has the key %q with a module that is set up, and %q without", with, without)
 	}
 }

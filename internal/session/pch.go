@@ -32,6 +32,7 @@ type pch struct {
 	deps  []string
 	all   []string           // also the system's
 	made  map[string]version // the versions of deps, or nil if they were changing
+	uses  []used
 	size  int64
 	used  time.Time
 	refs  int
@@ -61,6 +62,9 @@ func (q *pchs) drop(p *pch) {
 
 func (q *pchs) clean(p *pch) {
 	os.RemoveAll(filepath.Dir(p.file))
+	for _, m := range p.uses {
+		q.drop(m.pch)
+	}
 }
 
 // What current returns has to be released.
@@ -130,7 +134,7 @@ func (q *pchs) room() {
 				continue
 			}
 			total += p.size
-			if p.refs == 0 && (oldest == nil || p.used.Before(oldest.used)) {
+			if p.refs == 0 && p.size > 0 && (oldest == nil || p.used.Before(oldest.used)) {
 				oldest = p
 			}
 		}
@@ -151,7 +155,7 @@ func (s *Session) withHeader(ctx context.Context, u *unit, args []string) (_ []s
 		}
 		return u.WithPCH(args, p.file, p.clang), p, nil
 	}
-	if clang, err := s.isClang(ctx, &u.Entry); err == nil && !clang {
+	if clang, err := s.isClang(ctx, &u.Entry); !u.Part && err == nil && !clang {
 		args = u.After(s.empty(), args)
 	}
 	return args, nil, nil

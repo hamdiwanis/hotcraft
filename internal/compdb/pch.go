@@ -53,11 +53,12 @@ func (e *Entry) path(name string) string {
 	return filepath.Clean(name)
 }
 
-// Resolve finds the headers that the project's build compiles first.
+// Resolve finds the headers and modules that the project's build compiles first.
 func Resolve(entries []Entry, h Headers) {
 	for i := range entries {
 		entries[i].takePCH(h)
 	}
+	takeModules(entries)
 }
 
 // The project's precompiled file has other options, and the old text of a saved header.

@@ -38,9 +38,23 @@ type headers struct {
 	absent []string // where a file would be taken instead, if there was one
 }
 
-// Headers returns the ones to watch for an entry, and where a new file would
-// make a difference.
+// Headers returns the ones to watch for an entry and the sources of modules, and
+// where a new file would make a difference.
 func (s *Scan) Headers(e *Entry) (files, absent []string) {
+	files, absent = s.headers(e)
+	for _, m := range e.needs() {
+		more, gone := s.headers(m)
+		for _, f := range append(more, m.Source) {
+			if f != e.Source && !slices.Contains(files, f) {
+				files = append(files, f)
+			}
+		}
+		absent = append(absent, gone...)
+	}
+	return files, absent
+}
+
+func (s *Scan) headers(e *Entry) (files, absent []string) {
 	g := s.group(e)
 	seen, gone := map[string]bool{e.Source: true}, map[string]bool{}
 	var add func(h headers)
@@ -275,13 +289,28 @@ func (e *Entry) arguments(f func(option, value string) string) []string {
 // Under returns the entry for a copy of its folders under root. copied reports
 // whether a folder or a file is in it. The result still has the old names.
 func (e *Entry) Under(root string, copied func(path string) bool) Entry {
+	return *e.under(root, copied, map[*Entry]*Entry{})
+}
+
+func (e *Entry) under(root string, copied func(path string) bool, done map[*Entry]*Entry) *Entry {
+	if done[e] != nil {
+		return done[e]
+	}
 	to := func(path string) string {
 		if p := filepath.Clean(path); filepath.IsAbs(path) && (copied(p) || copied(filepath.Dir(p))) {
 			return root + p
 		}
 		return path
 	}
-	out := Entry{Dir: root + e.Dir, Source: root + e.Source, Root: root}
+	out := &Entry{Dir: root + e.Dir, Source: root + e.Source, Root: root, modules: e.modules}
+	done[e] = out
+	out.hash += root
+	out.Imports = slices.Clone(e.Imports)
+	for i, m := range out.Imports {
+		if m.From != nil {
+			out.Imports[i].From = m.From.under(root, copied, done)
+		}
+	}
 	if e.PCH != "" {
 		out.PCH = to(e.PCH)
 	}

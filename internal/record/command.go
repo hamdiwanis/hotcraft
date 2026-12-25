@@ -325,7 +325,7 @@ func compiled(dir string, compiler, args []string, rank int) []*product {
 			flags = append(flags, a)
 		case strings.HasSuffix(lang, "-header") || lang == "" && compdb.IsHeader(a):
 			header, flags = a, append(flags, a)
-		case lang == "c" || lang == "c++" || lang == "" && isSource(a):
+		case lang == "c" || lang == "c++" || lang == "c++-module" || lang == "" && isSource(a):
 			sources = append(sources, input{a, lang})
 		case linkable(a):
 			in = append(in, abs(dir, a))
@@ -385,7 +385,7 @@ func isSource(path string) bool {
 	case ".c", ".cc", ".cp", ".cxx", ".cpp", ".CPP", ".c++", ".C":
 		return true
 	}
-	return false
+	return compdb.IsInterface(path)
 }
 
 func linkable(path string) bool {

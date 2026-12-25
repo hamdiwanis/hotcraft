@@ -175,6 +175,15 @@ func (im *Image) Find(src string) (units []int, part bool) {
 	return nil, len(in) > 0
 }
 
+func (im *Image) Called(name string) (units []int) {
+	for i, u := range im.units {
+		if filepath.Base(u.path) == name {
+			units = append(units, i)
+		}
+	}
+	return units
+}
+
 // Fits reports whether a unit of the program (-1 if not known) may have been
 // linked from an object file, and how many symbols they share.
 func (im *Image) Fits(object string, unit int) (n int, ok bool) {

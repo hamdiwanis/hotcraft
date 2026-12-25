@@ -31,13 +31,14 @@ func (s *Session) commands(db string, im *image.Image, libs []*image.Image) (ent
 			return nil, nil, err
 		}
 		for _, e := range some {
-			if key := fmt.Sprintf("%q", e); !have[key] {
+			if key := e.Key(); !have[key] {
 				have[key] = true
 				entries = append(entries, e)
 			}
 		}
 		missing = append(missing, lost...)
 	}
+	compdb.Relink(entries)
 	slices.Sort(missing)
 	missing = slices.Compact(missing)
 	inside := func(e compdb.Entry) bool { _, part := im.Find(e.Source); return part }

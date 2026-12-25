@@ -44,7 +44,9 @@ func (t *basis) reflect(tmp string) (*replica, error) {
 		m.copies[f] = v == version{}
 	}
 	for _, u := range t.units {
-		within(u.Dir)
+		for _, d := range u.Folders() {
+			within(d)
+		}
 	}
 	texts := map[string][]byte{}
 	for f, text := range t.texts {

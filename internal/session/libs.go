@@ -125,7 +125,7 @@ func (s *Session) fill(m *module, in []*member, built func(*unit) (compiled, str
 		m.prog.Baseline(src, c.file)
 		p.used = m.has(src, c.file)
 		p.lost = p.lost && p.used && slices.ContainsFunc(c.file.Atoms, func(a *obj.Atom) bool {
-			return a.Name() != "" && !a.Names[0].Global && (a.Kind == obj.Data || a.Kind == obj.BSS || a.Kind == obj.Text && !obj.IsStartup(a.Name()))
+			return a.Name() != "" && !a.Names[0].Global && !obj.IsStartup(a.Name()) && (a.Kind == obj.Data || a.Kind == obj.BSS || a.Kind == obj.Text)
 		})
 		m.prog.Optimised[src] = p.unit.Optimised() != ""
 		m.prog.Partial[src] = p.lost || m.prog.Optimised[src]
@@ -368,10 +368,8 @@ func inLibrary(entries []compdb.Entry, im *image.Image) []*member {
 	return in
 }
 
-func keyOf(e compdb.Entry) string { return fmt.Sprintf("%q", e) }
-
 func (m *member) take(have map[string]*unit) {
-	key := keyOf(m.Entry)
+	key := m.Key()
 	if have[key] == nil {
 		have[key] = &unit{Entry: m.Entry, key: key}
 	}
@@ -433,7 +431,7 @@ func (s *Session) open(l agent.Loaded) (*module, error) {
 	for _, u := range s.units {
 		have[u.key] = u
 		if u.optimised != nil {
-			have[keyOf(*u.optimised)] = u
+			have[u.optimised.Key()] = u
 		}
 	}
 	p := m.prog

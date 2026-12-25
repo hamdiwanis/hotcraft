@@ -555,6 +555,9 @@ func (s *Session) late(b *build, in []*member, known []string) []string {
 
 // headers returns those that a source uses, without compiling it.
 func (s *Session) headers(u *unit) []string {
+	if u.Modular {
+		return u.deps
+	}
 	f, err := os.CreateTemp(s.tmp, "d")
 	if err != nil {
 		return u.deps
