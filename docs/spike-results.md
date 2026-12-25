@@ -322,6 +322,35 @@ repository. An edit in `db.c` and one in `server.c` went live, with the same
 process and its data. The same worked in a second run, in which `make` had only
 those two files to compile.
 
+## Linux arm64
+
+There was no ARM machine to test on. These ran in emulation:
+
+- **User mode QEMU**, gcc 13, signals instead of `ptrace`, no prefix headers:
+  13 of the end-to-end tests pass, among them edits, exceptions, state,
+  headers, virtual functions, lambdas, statics, atomics and startup.
+  `TestOptimisedBuild` and `TestRestart` failed, probably because the test read
+  hcc's lines too early; it waits longer now, but they haven't run again. QEMU
+  has a thread of its own in the program that blocks all signals, so the agent
+  was changed to ignore it. No test has run with clang.
+- **Ubuntu 26.04 with its own kernel**, gcc 15, `ptrace`: only unit tests pass.
+  `TestWaiting` patched the program three times, then a thread didn't stop in
+  time. That was before the fixes below, and it hasn't run again. `TestBody`
+  and `TestExceptions` didn't get past the first build in 10 minutes.
+
+The kernel run showed what the other can't. Kernels from 2026 no longer tell a
+debugger the first argument of a call it interrupted, and letting go of a
+thread that makes a call ends that call. The unit test for this, `TestWaits`,
+passed four times out of five; once, one of 200 calls returned early.
+`TestStacks` ran out of its 60 seconds in the last run.
+
+`tools/linux-arm64.sh` makes the Ubuntu machine and runs all tests there. It
+needs a computer with little else to do: with four busy cores, one C++ file
+took over two minutes. The whole suite hasn't been run.
+
+Emulation can't show mistakes in cache flushing or memory order. Those need a
+real machine, and so do pages of 16 and 64 KiB.
+
 ## Known limits
 
 - **Recording a build** misses compilers that are linked statically (Linux) and
@@ -354,7 +383,11 @@ those two files to compile.
 - Only sources and headers are watched. After a change to `CMakeLists.txt`,
   save a source too.
 - Patched memory is never freed (16 MiB for code).
-- Linux arm64 and Intel Macs aren't supported yet.
+- Intel Macs aren't supported yet. Linux arm64 has only run in emulation.
+- **Linux arm64:** a call such as `epoll_wait` may rarely return `EINTR` after
+  a patch, probably if it had only just begun. The compiler must know
+  `-mno-outline-atomics`. With 64 KiB pages there is room for 256 patches, as
+  each takes a page.
 
 ## Next
 
