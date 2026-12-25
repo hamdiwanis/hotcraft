@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
@@ -55,25 +56,29 @@ func watch(args []string) error {
 
 // follow prints what happens in one session until it ends.
 func follow(s control.Session, in []string, print func(string, ...any)) {
-	attached, ended := false, false
+	attached, exited := false, false
+	event := func(kind string) []byte {
+		b, _ := json.Marshal(control.Event{Event: kind}.Stamp())
+		return bytes.Trim(b, "{}")
+	}
 	for {
 		first := true
 		err := s.Watch(map[string]any{"in": in}, func(line []byte) {
 			rest := bytes.TrimPrefix(bytes.TrimSpace(line), []byte("{"))
 			if first {
 				first, attached = false, true
-				print(`{"hcc":%d,"event":"attached","status":{%s}`, s.PID, bytes.TrimPrefix(rest, []byte(`"ok":true,`)))
+				print(`{"hcc":%d,%s,"status":{%s}`, s.PID, event("attached"), bytes.TrimPrefix(rest, []byte(`"ok":true,`)))
 				return
 			}
-			ended = ended || bytes.HasPrefix(rest, []byte(`"event":"ended"`))
+			exited = exited || bytes.Contains(rest, []byte(`"event":"exited"`))
 			print(`{"hcc":%d,%s`, s.PID, rest)
 		})
 		switch {
-		case ended:
+		case exited:
 			return
 		case err == control.ErrGone:
 			if attached { // killed
-				print(`{"hcc":%d,"event":"ended"}`, s.PID)
+				print(`{"hcc":%d,%s}`, s.PID, event("exited"))
 			}
 			return
 		case err != nil: // from another folder, which a new build can change

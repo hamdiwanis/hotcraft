@@ -3,6 +3,8 @@ package e2e
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -82,7 +84,7 @@ func (a *app) watch() func(kind string) control.Event {
 			if e.Event == kind {
 				return e
 			}
-			if e.Event != "message" && e.Event != "compiling" {
+			if !slices.Contains([]string{"message", "warning", "compiling"}, e.Event) {
 				a.t.Errorf("event %+v before %q", e, kind)
 			}
 		}
@@ -97,19 +99,19 @@ func TestWatchEvents(t *testing.T) {
 
 	a.edit("main.cpp", `"v1"`, `"v2"`, "int total = 1000;", "int total = 5;")
 	e := next("patched")
-	if strings.Join(e.Functions, " ") != "label()" || strings.Join(e.Kept, " ") != "total" || strings.Join(e.Files, " ") != main || e.Milliseconds == 0 || !strings.HasPrefix(e.Text, "patched label()") {
+	if strings.Join(e.Functions, " ") != "label()" || strings.Join(e.Kept, " ") != "total" || strings.Join(e.Files, " ") != main || e.Duration == 0 || e.Version != 1 || !strings.HasPrefix(e.Message, "patched label()") {
 		t.Errorf("event %+v", e)
 	}
 
 	a.edit("main.cpp", `return "v2";`, `return nothing;`)
-	e = next("error")
+	e = next("compile_error")
 	b, _ := os.ReadFile(main)
 	before, _, _ := strings.Cut(string(b), "return nothing;")
-	if len(e.Diagnostics) == 0 {
-		t.Fatalf("no diagnostics: %+v", e)
+	if len(e.Errors) == 0 {
+		t.Fatalf("no errors: %+v", e)
 	}
-	if d := e.Diagnostics[0]; d.File != main || d.Line != strings.Count(before, "\n")+1 || d.Column == 0 || d.Severity != "error" || !strings.Contains(d.Message, "nothing") {
-		t.Errorf("diagnostic %+v", d)
+	if d := e.Errors[0]; d.File != main || d.Line != strings.Count(before, "\n")+1 || d.Column == 0 || !strings.Contains(d.Message, "nothing") {
+		t.Errorf("error %+v", d)
 	}
 	a.says("status", "last: compile error")
 
@@ -122,7 +124,7 @@ func TestWatchEvents(t *testing.T) {
 	}
 
 	a.cmd.Process.Signal(syscall.SIGTERM)
-	if e = next("ended"); e.Code == nil || *e.Code != 143 {
+	if e = next("exited"); e.Code == nil || *e.Code != 143 {
 		t.Errorf("event %+v", e)
 	}
 }
@@ -203,11 +205,11 @@ func TestWatchCommand(t *testing.T) {
 		t.Errorf("attached to %+v", w)
 	}
 	all.next("attached")
-	mistake := func(d []control.Diagnostic) bool {
-		return len(d) > 0 && d[0].File == filepath.Join(a.dir, "other.cpp") && d[0].Severity == "error"
+	mistake := func(d control.Diagnostics) bool {
+		return len(d.Errors) > 0 && d.Errors[0].File == filepath.Join(a.dir, "other.cpp")
 	}
 	a.edit("other.cpp", "return scale(7);", "return nothing(7);")
-	if w := here.next("error"); !mistake(w.Diagnostics) || w.HCC != a.cmd.Process.Pid {
+	if w := here.next("compile_error"); !mistake(w.Diagnostics) || w.HCC != a.cmd.Process.Pid {
 		t.Errorf("error %+v", w)
 	}
 
@@ -220,12 +222,14 @@ func TestWatchCommand(t *testing.T) {
 		t.Errorf("attached late %+v", w)
 	}
 	a.edit("other.cpp", "return nothing(7);", "return scale(7);")
-	if w := here.next("unchanged"); len(w.Diagnostics) > 0 {
+	if w := here.next("unchanged"); len(w.Errors) > 0 {
 		t.Errorf("after the fix %+v", w)
 	}
 
 	a.cmd.Process.Kill()
-	here.next("ended")
+	if w := here.next("exited"); w.Code != nil || w.Version != 1 || w.Time == "" {
+		t.Errorf("killed %+v", w)
+	}
 	syscall.Kill(first.num("pid"), syscall.SIGKILL)
 	<-a.done
 	a.sh("sh", "build.sh")
@@ -234,12 +238,109 @@ func TestWatchCommand(t *testing.T) {
 		t.Errorf("attached again to %+v", w)
 	}
 	syscall.Kill(a.cmd.Process.Pid, syscall.SIGTERM)
-	if w := here.next("ended"); w.Code == nil {
-		t.Errorf("ended %+v", w)
+	if w := here.next("exited"); w.Code == nil {
+		t.Errorf("exited %+v", w)
 	}
-	all.next("ended")
+	all.next("exited")
 	if n := len(elsewhere.lines); n > 0 {
 		t.Errorf("%d lines about a program from another folder", n)
+	}
+}
+
+// An editor that crashes can't stop it.
+func TestWatchEndsWithParent(t *testing.T) {
+	t.Parallel()
+	c := exec.Command("sh", "-c", `"$0" watch & echo $!; wait`, bin)
+	out, _ := c.StdoutPipe()
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	var pid int
+	fmt.Fscan(out, &pid)
+	t.Cleanup(func() { syscall.Kill(pid, syscall.SIGKILL) })
+	time.Sleep(time.Second)
+	c.Process.Kill()
+	c.Process.Wait()
+	ended := make(chan error, 1)
+	go func() {
+		_, err := io.Copy(io.Discard, out)
+		ended <- err
+	}()
+	select {
+	case <-ended:
+	case <-time.After(wait()):
+		t.Error("it still runs")
+	}
+}
+
+// The order in which an editor hears about a restart and a crash.
+func TestRestartEvents(t *testing.T) {
+	t.Parallel()
+	a := startBuild(t, "app")
+	next := a.watch()
+	first := a.next().num("pid")
+
+	a.edit("app.h", "int a, b;", "int a, b, c;")
+	if e := next("restarting"); strings.Join(e.Reasons, " ") != "the layout of Pair changed" {
+		t.Errorf("event %+v", e)
+	}
+	next("building")
+	if e := next("watching"); e.PID == 0 || e.PID == first || e.Duration == 0 {
+		t.Errorf("event %+v", e)
+	}
+
+	a.touch("broken")
+	if out, err := a.hcc("restart"); err == nil || !strings.Contains(out, "the build failed") {
+		t.Errorf("restart said %s", out)
+	}
+	next("restarting")
+	next("building")
+	next("error")
+	a.edit("main.cpp", `"v1"`, `*(volatile char *)8 ? "v2" : ""`)
+	next("patched")
+	if e := next("crashed"); e.Signal != "segmentation fault" {
+		t.Errorf("event %+v", e)
+	}
+	next("waiting")
+
+	a.edit("main.cpp", `*(volatile char *)8 ? "v2" : ""`, `nothing`)
+	next("building")
+	next("error")
+	next("waiting")
+	os.Remove(filepath.Join(a.dir, "broken"))
+	a.edit("main.cpp", `return nothing;`, `return nowhere;`)
+	next("building")
+	if e := next("compile_error"); len(e.Errors) == 0 || e.Errors[0].File != filepath.Join(a.dir, "main.cpp") {
+		t.Errorf("event %+v", e)
+	}
+	next("waiting")
+	a.edit("main.cpp", `return nowhere;`, `return "v3";`)
+	next("building")
+	if e := next("watching"); len(e.Errors) > 0 {
+		t.Errorf("event %+v", e)
+	}
+}
+
+// A program that ignores the signal must not outlive the editor or terminal
+// that asks for the end.
+func TestStopStubborn(t *testing.T) {
+	t.Parallel()
+	for name, signals := range map[string]int{"asked once": 1, "asked twice": 2} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := build(t, "app")
+			a.env = []string{"STUBBORN=1"}
+			a.start("", nil)
+			for range signals {
+				a.cmd.Process.Signal(syscall.SIGTERM)
+				time.Sleep(500 * time.Millisecond)
+			}
+			a.ends(137)
+			waited := strings.Contains(strings.Join(a.snapshot(&a.log), "\n"), "didn't end within")
+			if waited != (signals == 1) {
+				t.Errorf("waited: %v", waited)
+			}
+		})
 	}
 }
 

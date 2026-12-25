@@ -51,7 +51,12 @@ func (r *runner) generate(now map[string]string, changed map[string]bool) (map[s
 	}
 	if err != nil {
 		r.seen, r.noticed, r.unmade = now, time.Time{}, changed
-		r.tell(control.Event{Event: "error", Diagnostics: control.Diagnostics(out, folder)}, "✗", "the generate command failed (%v); the program goes on with its old code\n%s", err, out)
+		e := control.Event{Event: "error", Diagnostics: control.Diagnose(out, folder)}
+		if len(e.Errors) > 0 {
+			e.Event = "compile_error"
+		}
+		e.Add(r.diagnostics(nil))
+		r.tell(e, "✗", "the generate command failed (%v); the program goes on with its old code\n%s", err, out)
 		return now, changed, false
 	}
 	if r.verbose {

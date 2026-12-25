@@ -129,14 +129,21 @@ func TestWatch(t *testing.T) {
 	if in.Scan(); in.Text() != `{"ok":true}` {
 		t.Errorf("reply %s", in.Text())
 	}
-	s.Emit(Event{Event: "patched", Functions: []string{"label()"}})
-	if in.Scan(); in.Text() != `{"event":"patched","functions":["label()"]}` {
-		t.Errorf("event %s", in.Text())
+	s.Emit(Event{Event: "patched", Functions: []string{"label()"}, Duration: 1.5})
+	in.Scan()
+	var e Event
+	json.Unmarshal(in.Bytes(), &e)
+	at, err := time.Parse(time.RFC3339, e.Time)
+	if err != nil || !strings.HasSuffix(e.Time, "Z") || time.Since(at).Abs() > time.Minute {
+		t.Errorf("time %q: %v", e.Time, err)
+	}
+	if want := `{"version":1,"time":"` + e.Time + `","event":"patched","functions":["label()"],"duration_ms":1.5}`; in.Text() != want {
+		t.Errorf("event %s\nwant  %s", in.Text(), want)
 	}
 	zero := 0
-	s.Emit(Event{Event: "ended", Code: &zero})
+	s.Emit(Event{Version: Version, Time: "now", Event: "exited", Code: &zero, Diagnostics: Diagnostics{Errors: []Diagnostic{}}})
 	s.Close()
-	if in.Scan(); in.Text() != `{"event":"ended","code":0}` {
+	if in.Scan(); in.Text() != `{"version":1,"time":"now","event":"exited","errors":[],"code":0}` {
 		t.Errorf("the last event is %q", in.Text())
 	}
 	if in.Scan() {
@@ -156,7 +163,7 @@ func TestSlowWatcher(t *testing.T) {
 	good.Scan()
 	t0 := time.Now()
 	for i := range 2000 {
-		s.Emit(Event{Event: "message", Text: strings.Repeat("x", 10000)})
+		s.Emit(Event{Event: "message", Message: strings.Repeat("x", 10000)})
 		if !good.Scan() {
 			t.Fatalf("a watcher that reads lost event %d", i)
 		}
@@ -201,7 +208,7 @@ func TestDiagnostics(t *testing.T) {
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "main.cpp"), nil, 0o600)
 	main := filepath.Join(dir, "main.cpp")
-	got := Diagnostics("In file included from main.cpp:1:\n"+
+	got := Diagnose("In file included from main.cpp:1:\n"+
 		"/inc/app.h:7:12: error: expected ';' after return statement\n"+
 		"    7 |   return 1\n"+
 		"main.cpp: In function 'int f()':\n"+
@@ -212,17 +219,24 @@ func TestDiagnostics(t *testing.T) {
 		"main.cpp:1:10: fatal error: no.h: No such file or directory\n"+
 		"main.cpp:9: error: without a column\n"+
 		"elsewhere.cpp:1:1: error: nobody knows this file\n"+
+		"main.cpp:5:1: note: about the unknown one\n"+
 		"make: *** [Makefile:4: main.o] Error 1\n", t.TempDir(), dir)
-	want := []Diagnostic{
-		{"/inc/app.h", 7, 12, "error", "expected ';' after return statement"},
-		{main, 3, 9, "warning", "unused variable 'x' [-Wunused-variable]"},
-		{main, 4, 5, "error", "'y' was not declared"},
-		{main, 2, 1, "note", "declared here"},
-		{main, 1, 10, "error", "no.h: No such file or directory"},
-		{main, 9, 0, "error", "without a column"},
+	want := Diagnostics{
+		Errors: []Diagnostic{
+			{"/inc/app.h", 7, 12, "expected ';' after return statement", nil},
+			{main, 4, 5, "'y' was not declared", []Diagnostic{{main, 2, 1, "declared here", nil}}},
+			{main, 1, 10, "no.h: No such file or directory", nil},
+			{main, 9, 0, "without a column", nil},
+		},
+		Warnings: []Diagnostic{{main, 3, 9, "unused variable 'x' [-Wunused-variable]", nil}},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got  %v\nwant %v", got, want)
+	}
+	got.Add(want)
+	got.Add(Diagnostics{Errors: []Diagnostic{{main, 9, 0, "another", nil}}})
+	if len(got.Errors) != 5 || len(got.Warnings) != 1 {
+		t.Errorf("together %v", got)
 	}
 }
 
@@ -248,10 +262,7 @@ func TestColumns(t *testing.T) {
 	}
 	lines := strings.Split(source, "\n")
 	seen := map[int]bool{}
-	for _, d := range Diagnostics(string(out), dir) {
-		if d.Severity != "error" || d.File != file {
-			continue
-		}
+	for _, d := range Diagnose(string(out), dir).Errors {
 		seen[d.Line] = true
 		want := strings.Index(lines[d.Line-1], "nope") + 1
 		if want == 0 {

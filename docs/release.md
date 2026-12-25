@@ -35,6 +35,9 @@ under Settings → Security. `SECURITY.md` sends people there.
 After the first release, take the lines about it out of the README's Install
 section.
 
+The VS Code extension has a version of its own. Its
+[README](../editors/vscode/README.md#publishing) says how to publish it.
+
 ## Another system
 
 Add it to `platforms` in `packaging/release.sh`, and its block to

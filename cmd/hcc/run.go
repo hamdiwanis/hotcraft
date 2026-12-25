@@ -53,10 +53,10 @@ type runner struct {
 	tty   *terminal
 
 	control  *control.Server
-	latest   control.Event        // the last one that isn't only a message
-	standing []control.Diagnostic // mistakes in the source as it was last seen
-	building bool                 // a new build, to restart with
-	quitAt   time.Time            // when Ctrl-\ was pressed for the running program
+	latest   control.Event       // the last one that isn't only a message
+	standing control.Diagnostics // mistakes in the source as it was last seen
+	building bool                // a new build, to restart with
+	quitAt   time.Time           // when Ctrl-\ was pressed for the running program
 
 	asked *control.Call    // waits until the program was left alone for a moment
 	calm  <-chan time.Time // when it was
@@ -81,9 +81,9 @@ func (r *runner) run() (int, error) {
 	defer r.informer.start()()
 	err := r.watch()
 	var e ended
-	over := control.Event{Event: "ended", Code: &e.code}
+	over := control.Event{Event: "exited", Code: &e.code}
 	if !errors.As(err, &e) && err != nil {
-		e.code, over.Text = 1, err.Error()
+		e.code, over.Message = 1, err.Error()
 	}
 	r.control.Emit(over)
 	r.control.Close()
@@ -104,7 +104,10 @@ func (r *runner) watch() error {
 	// the signal instead would make the program ignore it as well.
 	r.intr, r.term = make(chan os.Signal, 1), make(chan os.Signal, 1)
 	signal.Notify(r.intr, os.Interrupt)
-	signal.Notify(r.term, syscall.SIGTERM, syscall.SIGHUP)
+	signal.Notify(r.term, syscall.SIGTERM)
+	if !signal.Ignored(syscall.SIGHUP) { // nohup
+		signal.Notify(r.term, syscall.SIGHUP)
+	}
 	r.quit = make(chan os.Signal, 1)
 	signal.Notify(r.quit, syscall.SIGQUIT)
 	if r.pid != 0 {
@@ -145,13 +148,19 @@ func (r *runner) watch() error {
 	if r.control, err = control.Listen(r.s.Dir()); err != nil {
 		say("!", "hcc status and hcc restart can't reach this program: %v", err)
 	}
-	heard = func(mark, text string) { r.control.Emit(control.Event{Event: "message", Mark: mark, Text: text}) }
+	heard = func(mark, text string) {
+		kind := "message"
+		if mark == "!" {
+			kind = "warning"
+		}
+		r.control.Emit(control.Event{Event: kind, Mark: mark, Message: text})
+	}
 	r.seen, r.other[0] = stamps(r.s.Files()), stamps(r.s.Others())
 	if err := r.start(); err != nil {
 		return err
 	}
 	if r.alive {
-		say("●", "watching %d files · pid %d", len(r.seen), r.s.Conn.PID)
+		r.watching(0, "watching %d files · pid %d", len(r.seen), r.s.Conn.PID)
 		r.warn()
 		if r.ready != nil {
 			r.ready()
@@ -160,6 +169,7 @@ func (r *runner) watch() error {
 
 	tick := time.NewTicker(20 * time.Millisecond)
 	defer tick.Stop()
+	var kill <-chan time.Time
 	for {
 		select {
 		case err := <-r.done():
@@ -173,7 +183,14 @@ func (r *runner) watch() error {
 			if !r.alive {
 				return ended{128 + int(sig.(syscall.Signal))}
 			}
+			if kill != nil {
+				sig = os.Kill // asked twice
+			}
 			r.s.Cmd.Process.Signal(sig)
+			kill = time.After(patience)
+		case <-kill:
+			say("·", "the program didn't end within %v, so it was killed", patience)
+			r.s.Cmd.Process.Kill()
 		case <-r.intr:
 			if r.pid != 0 {
 				return r.leave()
@@ -355,12 +372,17 @@ func (r *runner) over(err error) error {
 	if ws.Signal() == syscall.SIGQUIT && r.pressed() {
 		return nil
 	}
-	if r.command != "" && crash(ws.Signal()) {
-		r.tell(control.Event{Event: "crashed", Signal: ws.Signal().String()}, "✗", "the program crashed (%v). The next save builds and starts it again", ws.Signal())
-		return nil
+	sig := ws.Signal()
+	e := control.Event{Event: "crashed", Signal: sig.String()}
+	switch {
+	case !crash(sig):
+		say("✗", "the program was stopped by %v", sig)
+	case r.command == "":
+		r.tell(e, "✗", "the program was stopped by %v", sig)
+	default:
+		return r.failed(e, "the program crashed (%v). The next save builds and starts it again", sig)
 	}
-	say("✗", "the program was stopped by %v", ws.Signal())
-	return ended{128 + int(ws.Signal())}
+	return ended{128 + int(sig)}
 }
 
 // ending handles the end of the program if that just happened. Ctrl-\ reaches
@@ -395,7 +417,7 @@ func (r *runner) look() error {
 		r.elsewhere()
 		if r.last != nil && time.Now().After(r.check) {
 			if names := r.s.Running(r.last); len(names) > 0 && len(r.s.Done) == 0 {
-				r.tell(control.Event{Event: "still-running", Functions: names}, "·", "still running its old code: %s. It gets the new code when it is called again", list(names, r.verbose))
+				r.tell(control.Event{Event: "still_running", Functions: names}, "·", "still running its old code: %s. It gets the new code when it is called again", list(names, r.verbose))
 			}
 			r.last = nil
 		}
@@ -433,7 +455,7 @@ func (r *runner) look() error {
 	took := time.Since(t0)
 	defer r.addNew()
 	if r.waiting = errors.Is(err, session.ErrWaiting); r.waiting {
-		say("·", "%v", err)
+		r.tell(control.Event{Event: "waiting_for_frame", Files: slices.Sorted(maps.Keys(changed))}, "·", "%v", err)
 		return nil
 	}
 	if err != nil && len(r.s.Done) == 0 && !expected(err) {
@@ -453,6 +475,7 @@ func (r *runner) look() error {
 	var ce *session.CompileError
 	if err != nil && !errors.As(err, &ce) && r.command != "" {
 		e := r.outcome(nil, err, changed, took)
+		e.Event = "restarting"
 		r.tell(e, "↻", "not patched, a restart is needed\n%s", strings.Join(e.Reasons, "\n"))
 		r.addNew()
 		return r.rebuild(saved)
@@ -561,16 +584,19 @@ func (r *runner) rebuild(saved time.Time) error {
 			r.discardMissing()
 			continue
 		case errors.As(err, &old):
-			r.tell(control.Event{Event: "error"}, "✗", "the build command ended well but didn't bring %s up to date: %s is newer; %s", old.Program, old.Files[0], still())
-			return nil
+			return r.failed(control.Event{Event: "error"}, "the build command ended well but didn't bring %s up to date: %s is newer; %s", old.Program, old.Files[0], still())
 		case err != nil && out != "":
-			r.tell(control.Event{Event: "error", Diagnostics: control.Diagnostics(out, cmp.Or(r.base, "."), folder(r.db))}, "✗", "the build failed (%v); %s\n%s", err, still(), out)
-			return nil
+			e := control.Event{Event: "error", Diagnostics: control.Diagnose(out, cmp.Or(r.base, "."), folder(r.db))}
+			if len(e.Errors) > 0 {
+				e.Event = "compile_error"
+			}
+			return r.failed(e, "the build failed (%v); %s\n%s", err, still(), out)
 		case err != nil:
 			e := r.outcome(nil, err, nil, 0)
-			e.Event = "error"
-			r.tell(e, "✗", "%v; %s", err, still())
-			return nil
+			if e.Event == "refused" {
+				e.Event = "error"
+			}
+			return r.failed(e, "%v; %s", err, still())
 		}
 		break
 	}
@@ -583,8 +609,7 @@ func (r *runner) rebuild(saved time.Time) error {
 	if err := r.start(); errors.As(err, &ended{}) {
 		return err
 	} else if err != nil {
-		r.tell(control.Event{Event: "error"}, "✗", "%v; %s", err, still())
-		return nil
+		return r.failed(control.Event{Event: "error"}, "%v; %s", err, still())
 	}
 	r.addNew()
 	if !r.alive {
@@ -594,7 +619,8 @@ func (r *runner) rebuild(saved time.Time) error {
 	if was {
 		state = ". What it had in memory is gone"
 	}
-	r.restarted(saved, state)
+	took := time.Since(saved)
+	r.watching(took, "restarted · pid %d · %.1fs%s", r.s.Conn.PID, took.Seconds(), state)
 	r.warn()
 	if r.verbose {
 		say("·", "build %v, read the new build %v (%d files compiled again), stop and start %v", built.Round(time.Millisecond), read.Round(time.Millisecond), compiled, time.Since(stopped).Round(time.Millisecond))

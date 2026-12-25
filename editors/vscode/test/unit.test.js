@@ -35,11 +35,11 @@ afterEach(() => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-const send = (e) => fs.appendFileSync(path.join(dir, 'events'), JSON.stringify({ hcc: 7, ...e }) + '\n');
+const send = (e) => fs.appendFileSync(path.join(dir, 'events'), JSON.stringify({ hcc: 7, version: 1, ...e }) + '\n');
 const status = (more = {}) => ({ event: 'attached', status: { hcc: 7, pid: 8, program: '/x/app', state: 'running', files: 3, ...more } });
 const says = (text) => until(`"${text}" in the status bar, not "${ui.status()}"`, () => ui.status() === text);
 const calls = () => fs.readFileSync(path.join(dir, 'calls'), 'utf8').trim().split('\n');
-const wrong = (more = {}) => ({ file: path.join(dir, 'main.cpp'), line: 2, column: 10, severity: 'error', message: "'nope' was not declared", ...more });
+const wrong = (more = {}) => ({ file: path.join(dir, 'main.cpp'), line: 2, column: 10, message: "'nope' was not declared", ...more });
 
 test('the status bar follows the program', async () => {
   begin();
@@ -53,37 +53,71 @@ test('the status bar follows the program', async () => {
   assert.ok(ui.bars['hotcraft.restart'].visible);
   send({ event: 'compiling' });
   await says('compiling');
-  send({ event: 'patched', functions: ['f()', 'g()'], text: 'patched f(), g() · 5ms', mark: '✓' });
+  send({ event: 'patched', functions: ['f()', 'g()'], message: 'patched f(), g() · 5ms', mark: '✓' });
   await says('patched 2 functions');
   assert.match(ui.log, /✓ patched f\(\), g\(\)/);
   assert.match(ui.bars['hotcraft.status'].tooltip, /\/x\/app\nhcc 7, program 8\npatched f\(\)/);
   send({ event: 'patched', functions: ['g()'] });
-  send({ event: 'still-running', functions: ['main'] });
+  send({ event: 'still_running', functions: ['main'] });
   await says('old code still runs');
-  send({ event: 'patched', functions: ['h()'], warning: 'main.cpp is built with -O2' });
+  send({ event: 'patched', functions: ['h()'], unsure: 'main.cpp is built with -O2' });
   await says('patched 3 functions, maybe without effect');
-  send({ event: 'something-new', text: 'from a later version' });
-  send({ event: 'building' });
-  await says('building');
+  send({ event: 'something_new', message: 'from a later version' });
+  send({ event: 'waiting_for_frame' });
+  await says('waiting for hotcraft_frame()');
   assert.match(ui.log, /from a later version/);
-  send({ event: 'restarted', pid: 9 });
+
+  send({ event: 'compiling' });
+  send({ event: 'restarting', reasons: ['the layout of $(x) changed', 'another'] });
+  await says('restarting: the layout of $ (x) changed');
+  send({ event: 'building' });
+  send({ event: 'watching', pid: 9 });
+  await says('restarted: the layout of $ (x) changed');
+  assert.match(ui.bars['hotcraft.status'].tooltip, /program 9/);
+  send({ event: 'unchanged' });
+  send({ event: 'compiling' });
+  send({ event: 'unchanged' });
   await says('watching');
-  send({ event: 'crashed', text: 'the program crashed (segmentation fault). The next save starts it again' });
-  await says('crashed');
-  assert.match(ui.messages.pop().text, /the program crashed/);
-  send({ event: 'ended', code: 0 });
+
+  send({ event: 'crashed', signal: 'segmentation fault', message: 'the program crashed (segmentation fault). The next save starts it again' });
+  send({ event: 'waiting' });
+  await until('the end of the program', () => /not running/.test(ui.bars['hotcraft.status'].tooltip));
+  await says('crashed (segmentation fault)');
+  send({ event: 'exited', code: 0 });
   await says('');
   assert.ok(!ui.bars['hotcraft.restart'].visible);
+  assert.equal(ui.messages.length, 0);
+});
+
+test('events in pieces', async () => {
+  begin();
+  for (const b of Buffer.from(`${JSON.stringify({ hcc: 7, version: 1, ...status() })}\n${JSON.stringify({ hcc: 7, version: 1, event: 'error', message: 'größer als 中' })}\n`)) {
+    fs.appendFileSync(path.join(dir, 'events'), Buffer.of(b));
+    await new Promise((r) => setTimeout(r, 1));
+  }
+  await says('größer als 中');
+});
+
+test('events of another version', async () => {
+  begin();
+  send(status());
+  await says('watching');
+  send({ event: 'patched', version: 2, functions: 3, message: 'patched' });
+  await until('the log', () => /version 2/.test(ui.log));
+  assert.equal(ui.status(), 'watching');
+  send({ event: 'exited' });
+  await says('unknown events, update the extension');
 });
 
 test('mistakes are shown in the editor until they are gone', async () => {
   begin();
   send(status());
-  const other = { file: path.join(dir, 'other.cpp'), line: 5, severity: 'warning', message: 'hm' };
+  const other = { file: path.join(dir, 'other.cpp'), line: 5, column: 0, message: 'hm' };
   send({
-    event: 'error',
-    text: 'compile error',
-    diagnostics: [wrong(), wrong({ severity: 'note', line: 1, column: 1, message: 'declared here' }), wrong({ line: 3, column: 19, message: 'wrong' }), wrong({ line: 3, column: 0 }), other],
+    event: 'compile_error',
+    message: 'compile error',
+    errors: [wrong({ notes: [wrong({ line: 1, column: 1, message: 'declared here' })] }), wrong({ line: 3, column: 19, message: 'wrong' }), wrong({ line: 3, column: 0 })],
+    warnings: [other],
   });
   await says('3 errors');
   assert.equal(ui.messages.length, 0);
@@ -91,50 +125,54 @@ test('mistakes are shown in the editor until they are gone', async () => {
   assert.deepEqual([first.range.start, first.range.end].map((p) => ({ ...p })), [{ line: 1, character: 9 }, { line: 1, character: 13 }]);
   assert.equal(first.message, "'nope' was not declared");
   assert.equal(first.source, 'hcc');
+  assert.equal(first.severity, 0);
   assert.equal(first.relatedInformation[0].message, 'declared here');
   assert.deepEqual([second.range.start.character, second.range.end.character], [13, 18]);
   assert.deepEqual([whole.range.start.character, whole.range.end.character], [2, 21]);
   assert.equal(ui.problems.get(other.file)[0].severity, 1);
 
-  send({ event: 'patched', functions: ['f()'], diagnostics: [wrong()] });
+  send({ event: 'patched', functions: ['f()'], errors: [wrong()] });
   await says('1 error');
   assert.equal(ui.problems.size, 1);
   send({ event: 'unchanged' });
   await says('patched 1 function');
   assert.equal(ui.problems.size, 0);
 
-  send({ event: 'error', text: 'c++: not found' });
+  send({ event: 'compile_error', errors: [], message: 'c++: not found' });
   await says("doesn't compile");
 });
 
-test('mistakes that were there before', async () => {
+test('what was there before', async () => {
   begin();
-  send(status({ diagnostics: [wrong()], patched: [{ name: 'f()' }], last: { event: 'error', text: 'compile error' } }));
+  send(status({ errors: [wrong()], patched: [{ name: 'f()' }], last: { event: 'compile_error', message: 'compile error' } }));
   await says('1 error');
   assert.equal(ui.problems.size, 1);
-  send({ event: 'ended' });
+  send({ event: 'exited' });
   await says('');
   assert.equal(ui.problems.size, 0);
+
+  send(status({ last: { event: 'refused', reasons: ['why'] } }));
+  await says('restart needed: why');
+  send(status({ state: 'waiting', pid: undefined, last: { event: 'crashed', signal: 'aborted' } }));
+  await says('crashed (aborted)');
+  send(status({ state: 'building', last: { event: 'building' } }));
+  await says('building');
+  send(status({ patched: [{ name: 'f()' }], last: { event: 'patched', functions: ['f()'] } }));
+  await says('patched 1 function');
 });
 
-test('a refusal is a message, not a mistake in the code', async () => {
+test('a refusal or a failed build is not a mistake in the code', async () => {
   begin();
-  ui.answer = (text, actions) => actions.find((a) => a === 'Restart');
   send(status());
-  send({ event: 'refused', reasons: ['the layout of Pair changed'], text: 'not patched' });
-  await says('restart needed');
-  assert.match(ui.messages[0].text, /not patched: the layout of Pair changed\. Build the program/);
-  assert.equal(ui.problems.size, 0);
-  await until('the restart', () => calls().includes('restart -pid 7'));
-
-  send(status({ build: 'make' }));
-  send({ event: 'refused', reasons: ['the layout of Pair changed'], text: 'a restart is needed' });
-  await says('restarting');
+  send({ event: 'refused', reasons: ['the layout of Pair changed'], message: 'not patched' });
+  await says('restart needed: the layout of Pair changed');
+  send({ event: 'compiling' });
+  send({ event: 'restarting', reasons: ['the layout of Pair changed'] });
   send({ event: 'building' });
-  send({ event: 'error', text: 'the build failed (exit status 2); the program goes on\nlong output' });
-  await says('the build failed');
-  assert.equal(ui.messages.length, 2);
-  assert.equal(ui.messages[1].text, 'hotcraft: the build failed (exit status 2); the program goes on');
+  send({ event: 'error', message: 'the build failed (exit status 2); the program goes on\nlong output' });
+  await says('the build failed (exit status 2); the program goes on');
+  assert.equal(ui.problems.size, 0);
+  assert.equal(ui.messages.length, 0);
 });
 
 test('what is patched, and restart', async () => {

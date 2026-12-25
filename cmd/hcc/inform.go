@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -30,6 +29,21 @@ type job struct {
 }
 
 var results = map[string]string{"patched": "Patched", "refused": "Not patched", "error": "Error", "restarted": "Restarted"}
+
+// result is the key of results for an event, or empty.
+func result(e control.Event) string {
+	switch {
+	case e.Event == "compile_error":
+		return "error"
+	case e.Event == "restarting" && len(e.Files) > 0: // because of a save
+		return "refused"
+	case e.Event == "watching" && e.Duration > 0: // not for the first time
+		return "restarted"
+	case results[e.Event] != "":
+		return e.Event
+	}
+	return ""
+}
 
 // The commands run one after the other, and hcc doesn't wait for them.
 func (i *informer) start() (stop func()) {
@@ -85,8 +99,8 @@ func (i *informer) run(what string, env []string, args ...string) {
 }
 
 func (r *runner) inform(e control.Event) {
-	i := &r.informer
-	if i.jobs == nil || results[e.Event] == "" {
+	i, result := &r.informer, result(e)
+	if i.jobs == nil || result == "" {
 		return
 	}
 	if i.command != "" {
@@ -95,17 +109,17 @@ func (r *runner) inform(e control.Event) {
 			pid = fmt.Sprint(r.s.Conn.PID)
 		}
 		i.run("the -on-patch command", []string{
-			"HOTCRAFT_RESULT=" + e.Event,
-			"HOTCRAFT_TEXT=" + short32K(e.Text),
+			"HOTCRAFT_RESULT=" + result,
+			"HOTCRAFT_TEXT=" + short32K(e.Message),
 			"HOTCRAFT_FILES=" + short32K(strings.Join(e.Files, "\n")),
 			"HOTCRAFT_FUNCTIONS=" + short32K(strings.Join(e.Functions, "\n")),
 			"HOTCRAFT_PID=" + pid,
 		}, "sh", "-c", i.command)
 	}
 	if i.notify {
-		title, text := results[e.Event]+": "+filepath.Base(r.args[0]), e.Text
-		if at := slices.IndexFunc(e.Diagnostics, func(d control.Diagnostic) bool { return d.Severity == "error" }); at >= 0 {
-			d := e.Diagnostics[at]
+		title, text := results[result]+": "+filepath.Base(r.args[0]), e.Message
+		if result == "error" && len(e.Errors) > 0 {
+			d := e.Errors[0]
 			text = fmt.Sprintf("%s:%d: %s", filepath.Base(d.File), d.Line, d.Message)
 		}
 		if t := []rune(text); len(t) > 200 {

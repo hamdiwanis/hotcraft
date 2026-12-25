@@ -48,22 +48,20 @@ for (const build of ['', 'sh build.sh']) {
     assert.deepEqual(ui.shown.pop(), { file: path.join(link, 'main.c'), line: 8 });
 
     await ui.run('restart');
-    await says('watching');
+    await says('restarted: you asked for it');
     const next = await until('the next program', () => p.said().pid !== pid && p.said());
     assert.equal(next.answer, build ? 2 : 1);
 
     p.edit('int a, b;', 'int a, b, c;');
     if (build) {
+      await says('restarted: the layout of Pair changed');
       await until('a restart', () => p.said().pid !== next.pid);
-      await says('watching');
-      assert.equal(ui.messages.length, 0);
       p.edit('return 2;', 'return *(volatile int *)8;');
-      await says('crashed');
-      assert.match(ui.messages.pop().text, /crashed/);
+      await says('crashed (segmentation fault)');
     } else {
-      await says('restart needed');
-      assert.match(ui.messages[0].text, /the layout of Pair changed/);
+      await says('restart needed: the layout of Pair changed');
     }
+    assert.equal(ui.messages.length, 0);
 
     ui.tasks[0].kill();
     await says('');

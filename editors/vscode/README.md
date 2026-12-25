@@ -7,7 +7,7 @@ program on every save and keeps its state. This extension shows what its command
 - **Compile errors** in the editor and in the Problems panel, until a save fixes
   them.
 - **The status bar** says whether hcc is watching, compiling or building, how many
-  functions are patched, and when a restart is needed.
+  functions are patched, and why a restart is needed. There are no pop-ups for saves.
 - **What is patched:** click the status bar to list the functions, and choose one to
   go there.
 - **Restart:** the button beside it.
@@ -51,9 +51,11 @@ For more than one program, use tasks:
 These settings run commands, so the extension does nothing in a workspace that you
 haven't marked as trusted.
 
+It is plain JavaScript without dependencies, and sends nothing anywhere.
+
 ## Working on the extension
 
-It is one JavaScript file without dependencies. The tests need Node 22, Go and a C
+The tests need Node 22, Go and a C
 compiler:
 
 ```bash

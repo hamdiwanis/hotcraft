@@ -227,6 +227,8 @@ save that builds ends up running. Tried on btop on an Apple silicon Mac, with
   on with its old code, and the next save tries again with both changes.
 - It gets SIGTERM and 3 seconds to end, then SIGKILL. The terminal's mode is
   put back: btop doesn't handle SIGTERM and would leave it without echo.
+  The same goes when hcc itself gets SIGTERM, or SIGHUP because its terminal or
+  editor is gone. A second signal doesn't wait.
 - If a file is saved during the build, hotcraft builds again.
 - After a crash (SIGSEGV, SIGABRT and the like), hotcraft waits for the next
   save, then builds and starts the program. If the program ends in any other

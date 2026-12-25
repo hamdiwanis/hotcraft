@@ -11,6 +11,7 @@ let log, bar, restartButton, problems;
 let child, timer, stopped, reported;
 let sessions = new Map(); // by the process id of hcc
 let current; // the session that did something last
+let foreign; // events of another version came
 
 function activate(context) {
   log = vscode.window.createOutputChannel('hotcraft');
@@ -58,8 +59,7 @@ function watch() {
     over = true;
     if (child !== mine || stopped) return;
     child = undefined;
-    sessions.clear();
-    show();
+    forget();
     if (why !== reported) log.appendLine(`hcc watch ended: ${why}`);
     reported = why;
     timer = setTimeout(watch, Date.now() - began > 10000 ? 1000 : 30000);
@@ -84,132 +84,157 @@ function watchAgain() {
   const old = child;
   child = undefined;
   if (old) old.kill();
-  sessions.clear();
-  show();
+  forget();
   watch();
 }
 
+function forget() {
+  sessions.clear();
+  foreign = false;
+  show();
+}
+
+const SHOWN = ['compile_error', 'error', 'refused', 'crashed', 'still_running', 'waiting_for_frame'];
+
 // handle brings the state up to date with an event of docs/protocol.md.
 function handle(e) {
-  if (e.text) log.appendLine(`${e.mark || '·'} ${e.text.replaceAll('\n', '\n  ')}`);
+  if (e.message) log.appendLine(`${e.mark || '·'} ${e.message.replaceAll('\n', '\n  ')}`);
+  if (e.version !== 1) {
+    if (!foreign) log.appendLine(`This hcc writes events of version ${e.version}, which the extension doesn't know. Update the extension.`);
+    foreign = true;
+    return show();
+  }
   let s = sessions.get(e.hcc);
-  const before = s && s.phase;
   if (e.event === 'attached') {
     const { state, last } = e.status;
-    s = { hcc: e.hcc, status: e.status, patched: new Set((e.status.patched || []).map((f) => f.name)), diagnostics: e.status.diagnostics || [] };
-    s.phase = { building: 'building', waiting: 'crashed' }[state] || (last && ['error', 'refused', 'still-running'].includes(last.event) ? last.event : 'running');
-    s.text = last && last.text;
+    s = { hcc: e.hcc, status: e.status, patched: new Set((e.status.patched || []).map((f) => f.name)), phase: 'watching' };
     sessions.set(e.hcc, s);
+    if (last && SHOWN.includes(last.event)) enter(s, last);
+    if (state === 'building') s.phase = 'building';
+    Object.assign(s, { errors: e.status.errors || [], warnings: e.status.warnings || [] });
+  } else if (!s) {
+    return;
+  } else if (e.event === 'exited') {
+    sessions.delete(e.hcc);
+  } else if (!enter(s, e)) {
+    return;
   }
-  if (!s) return;
-  switch (e.event) {
-    case 'attached':
-      break;
-    case 'message':
-      return;
-    case 'compiling':
-    case 'building':
-      s.phase = e.event;
-      break;
-    case 'patched':
-      e.functions.forEach((f) => s.patched.add(f));
-      s.phase = e.warning ? 'unsure' : 'running';
-      break;
-    case 'unchanged':
-      s.phase = 'running';
-      break;
-    case 'error':
-      s.phase = before === 'building' ? 'broken' : 'error';
-      if (s.phase === 'broken') notify(vscode.window.showErrorMessage, e.text);
-      break;
-    case 'refused':
-      s.phase = 'refused';
-      if (!s.status.build) {
-        const why = (e.reasons || []).join('; ');
-        notify(vscode.window.showWarningMessage, `not patched: ${why}. Build the program, then restart it.`, 'Restart');
-      }
-      break;
-    case 'still-running':
-      s.phase = 'still-running';
-      break;
-    case 'crashed':
-      s.phase = 'crashed';
-      notify(vscode.window.showErrorMessage, e.text);
-      break;
-    case 'restarted':
-      s.patched.clear();
-      s.status.pid = e.pid;
-      s.phase = 'running';
-      break;
-    case 'ended':
-      sessions.delete(e.hcc);
-      break;
-    default:
-      return;
-  }
-  if (['patched', 'unchanged', 'refused', 'error', 'restarted'].includes(e.event)) s.diagnostics = e.diagnostics || [];
-  if (e.text) s.text = e.text;
   current = e.hcc;
   show();
 }
 
-async function notify(how, text, action = 'Show Log') {
-  const chosen = await how(`hotcraft: ${text.split('\n')[0]}`, action);
-  if (chosen === 'Show Log') log.show();
-  if (chosen === 'Restart') restart();
+// enter changes the state of a session, and reports whether the event did.
+function enter(s, e) {
+  switch (e.event) {
+    case 'compiling':
+      s.reasons = undefined;
+      break;
+    case 'building':
+      if (s.phase === 'restarting') return false; // the reasons matter more
+      break;
+    case 'patched':
+      e.functions.forEach((f) => s.patched.add(f));
+      break;
+    case 'restarting':
+    case 'refused':
+      s.reasons = e.reasons;
+      break;
+    case 'watching':
+      s.patched.clear();
+      s.status.pid = e.pid;
+      break;
+    case 'crashed':
+      s.signal = e.signal;
+      break;
+    case 'waiting':
+      s.status.pid = undefined;
+      return true;
+    case 'unchanged':
+    case 'compile_error':
+    case 'error':
+    case 'still_running':
+    case 'waiting_for_frame':
+      break;
+    default:
+      return false;
+  }
+  s.phase = e.event;
+  s.unsure = e.unsure;
+  if (e.message) s.message = e.message;
+  if (['patched', 'unchanged', 'refused', 'restarting', 'compile_error', 'error', 'watching'].includes(e.event)) {
+    s.errors = e.errors || [];
+    s.warnings = e.warnings || [];
+  }
+  return true;
 }
 
 function show() {
   showProblems();
   const s = sessions.get(current) || [...sessions.values()].pop();
-  if (!s) {
+  const [icon, text, colour] = s ? status(s) : foreign ? ['question', 'unknown events, update the extension', 'warning'] : [];
+  if (!icon) {
     bar.hide();
     restartButton.hide();
     return;
   }
-  const errors = s.diagnostics.filter((d) => d.severity === 'error').length;
-  const count = (n, what) => `${n} ${what}${n === 1 ? '' : 's'}`;
-  let [icon, text, colour] = {
-    compiling: ['sync~spin', 'compiling'],
-    building: ['sync~spin', 'building'],
-    broken: ['error', 'the build failed', 'error'],
-    error: ['error', errors ? count(errors, 'error') : "doesn't compile", 'error'],
-    crashed: ['error', 'crashed', 'error'],
-    refused: ['warning', s.status.build ? 'restarting' : 'restart needed', 'warning'],
-    'still-running': ['warning', 'old code still runs', 'warning'],
-    unsure: ['warning', `patched ${count(s.patched.size, 'function')}, maybe without effect`, 'warning'],
-    running: ['flame', s.patched.size ? `patched ${count(s.patched.size, 'function')}` : 'watching'],
-  }[s.phase];
-  if (errors && s.phase === 'running') [icon, text, colour] = ['error', count(errors, 'error'), 'error'];
-  bar.text = `$(${icon}) hcc: ${text}`;
+  bar.text = `$(${icon}) hcc: ${short(text)}`;
   bar.backgroundColor = colour && new vscode.ThemeColor(`statusBarItem.${colour}Background`);
   bar.tooltip = [...sessions.values()].map(describe).join('\n\n');
   bar.show();
-  restartButton.show();
+  if (s) restartButton.show();
+}
+
+// short fits a text into the status bar, where $( would begin an icon.
+function short(text) {
+  text = text.split('\n')[0].replaceAll('$(', '$ (');
+  return text.length > 80 ? `${text.slice(0, 79)}…` : text;
+}
+
+const count = (n, what) => `${n} ${what}${n === 1 ? '' : 's'}`;
+
+function status(s) {
+  const why = s.reasons && s.reasons.length > 0 ? `: ${s.reasons[0]}` : '';
+  switch (s.phase) {
+    case 'compiling':
+    case 'building':
+      return ['sync~spin', s.phase];
+    case 'restarting':
+      return ['sync~spin', `restarting${why}`, 'warning'];
+    case 'refused':
+      return ['warning', `restart needed${why}`, 'warning'];
+    case 'still_running':
+      return ['warning', 'old code still runs', 'warning'];
+    case 'waiting_for_frame':
+      return ['watch', 'waiting for hotcraft_frame()'];
+    case 'crashed':
+      return ['error', `crashed (${s.signal})`, 'error'];
+    case 'error':
+      return ['error', s.message || 'error', 'error'];
+  }
+  if (s.errors.length > 0) return ['error', count(s.errors.length, 'error'), 'error'];
+  if (s.phase === 'compile_error') return ['error', "doesn't compile", 'error'];
+  if (s.phase === 'watching' && why) return ['debug-restart', `restarted${why}`];
+  if (s.unsure) return ['warning', `patched ${count(s.patched.size, 'function')}, maybe without effect`, 'warning'];
+  return ['flame', s.patched.size > 0 ? `patched ${count(s.patched.size, 'function')}` : 'watching'];
 }
 
 function describe(s) {
   const lines = [[s.status.program, ...(s.status.args || [])].join(' '), `hcc ${s.hcc}, program ${s.status.pid || 'not running'}`];
-  if (s.text) lines.push(s.text.split('\n').slice(0, 8).join('\n'));
+  if (s.message) lines.push(s.message.split('\n').slice(0, 8).join('\n'));
   return lines.join('\n');
 }
 
 function showProblems() {
   const files = new Map();
   for (const s of sessions.values()) {
-    let last;
-    for (const d of s.diagnostics) {
-      const file = local(d.file);
-      const range = rangeOf(file, d);
-      if (d.severity === 'note' && last) {
-        const more = new vscode.DiagnosticRelatedInformation(new vscode.Location(vscode.Uri.file(file), range), d.message);
-        last.relatedInformation = [...(last.relatedInformation || []), more];
-        continue;
+    for (const [list, severity] of [[s.errors, 'Error'], [s.warnings, 'Warning']]) {
+      for (const e of list) {
+        const { uri, range } = locate(e);
+        const d = new vscode.Diagnostic(range, e.message, vscode.DiagnosticSeverity[severity]);
+        d.source = 'hcc';
+        d.relatedInformation = (e.notes || []).map((n) => new vscode.DiagnosticRelatedInformation(locate(n), n.message));
+        files.set(uri.fsPath, [...(files.get(uri.fsPath) || []), d]);
       }
-      const severity = { error: 'Error', warning: 'Warning', note: 'Information' }[d.severity];
-      last = new vscode.Diagnostic(range, d.message, vscode.DiagnosticSeverity[severity]);
-      last.source = 'hcc';
-      files.set(file, [...(files.get(file) || []), last]);
     }
   }
   problems.clear();
@@ -228,18 +253,23 @@ function local(file) {
   return file;
 }
 
-// rangeOf covers the word at a diagnostic's place, or the line's text if the
-// column isn't known.
-function rangeOf(file, d) {
-  const n = d.line - 1;
+// locate finds the word at a place, or the text of the line if the column isn't
+// known. Columns are bytes there and UTF-16 units here.
+function locate({ file, line, column }) {
+  file = local(file);
+  const n = Math.max(line - 1, 0);
   let text = '';
   try {
     text = fs.readFileSync(file, 'utf8').split(/\r?\n/)[n] || '';
   } catch {}
-  if (!d.column) return new vscode.Range(n, text.length - text.trimStart().length, n, text.trimEnd().length);
-  const from = Buffer.from(text).subarray(0, d.column - 1).toString().length;
-  const word = /^\w+/.exec(text.slice(from));
-  return new vscode.Range(n, from, n, from + (word ? word[0].length : 1));
+  let from = text.length - text.trimStart().length;
+  let to = text.trimEnd().length;
+  if (column) {
+    from = Buffer.from(text).subarray(0, column - 1).toString().length;
+    const word = /^(?:[\p{L}\p{N}_]+|.)/u.exec(text.slice(from));
+    to = from + (word ? word[0].length : 1);
+  }
+  return new vscode.Location(vscode.Uri.file(file), new vscode.Range(n, from, n, to));
 }
 
 // hcc runs a client command and returns what it prints.
@@ -270,8 +300,12 @@ async function restart() {
   try {
     await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: 'hotcraft: restarting' }, () => hcc('restart', '-pid', String(s.hcc)));
   } catch (e) {
-    notify(vscode.window.showErrorMessage, e.message);
+    complain(e);
   }
+}
+
+async function complain(e) {
+  if (await vscode.window.showErrorMessage(`hotcraft: ${e.message.split('\n')[0]}`, 'Show Log')) log.show();
 }
 
 async function showPatched() {
@@ -281,7 +315,7 @@ async function showPatched() {
   try {
     patched = JSON.parse(await hcc('status', '-json', '-pid', String(s.hcc))).patched || [];
   } catch (e) {
-    return notify(vscode.window.showErrorMessage, e.message);
+    return complain(e);
   }
   if (patched.length === 0) {
     return vscode.window.showInformationMessage('hotcraft: nothing is patched since the program started.');

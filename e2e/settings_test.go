@@ -117,12 +117,12 @@ cmp -s new.inc label.inc || mv new.inc label.inc
 	if said := a.edit("labels/label.txt", "g2\n\n", "g3\n"); !strings.Contains(said, "the generate command failed (exit status 3)") {
 		t.Errorf("said %s", said)
 	}
-	if e := next("error"); len(e.Diagnostics) != 1 || e.Diagnostics[0].File != label || e.Diagnostics[0].Line != 1 {
+	if e := next("compile_error"); len(e.Errors) != 1 || e.Errors[0].File != label || e.Errors[0].Line != 1 {
 		t.Errorf("event %+v", e)
 	}
 	a.want(a.next(), "label", "g2", "pid", first["pid"])
 	a.edit("main.cpp", "return x * 2;", "return x * 3;")
-	next("error")
+	next("compile_error")
 	runs := a.text("runs")
 	time.Sleep(wait() / 30)
 	if a.text("runs") != runs {

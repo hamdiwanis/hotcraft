@@ -13,7 +13,7 @@
   "icon": "icon.png",
   "categories": ["Programming Languages", "Debuggers", "Other"],
   "keywords": ["c", "c++", "hot reload", "live coding", "hcc"],
-  "engines": { "vscode": "^1.80.0" },
+  "engines": { "vscode": "^1.82.0" },
   "main": "./extension.js",
   "extensionKind": ["workspace"],
   "scripts": {

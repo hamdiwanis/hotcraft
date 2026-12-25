@@ -22,50 +22,62 @@ that start later. With folders, only programs count that are in one of them, or
 are built from a file in one of them. It ends when the process that started it
 ends.
 
-Every line has `hcc`, the process id of the hcc that it is about, and `event`:
+Every line has `version` (1), `time` (UTC), `event`, and `hcc`, the process id of the
+hcc that it is about:
 
 ```json
-{"hcc":4711,"event":"attached","status":{"hcc":4711,"pid":4720,"program":"/src/build/app","state":"running","files":12}}
-{"hcc":4711,"event":"compiling","files":["/src/main.cpp"]}
-{"hcc":4711,"event":"error","mark":"✗","text":"compile error\n...","files":["/src/main.cpp"],"diagnostics":[{"file":"/src/main.cpp","line":26,"column":9,"severity":"error","message":"expected ';'"}],"ms":180}
-{"hcc":4711,"event":"patched","mark":"✓","text":"patched label() · 210ms","files":["/src/main.cpp"],"functions":["label()"],"ms":210}
-{"hcc":4711,"event":"ended","code":0}
+{"hcc":4711,"version":1,"time":"2026-12-25T09:30:00.120Z","event":"attached","status":{"version":1,"hcc":4711,"pid":4720,"program":"/src/build/app","state":"running","files":12}}
+{"hcc":4711,"version":1,"time":"2026-12-25T09:30:20.031Z","event":"compiling","files":["/src/main.cpp"]}
+{"hcc":4711,"version":1,"time":"2026-12-25T09:30:20.211Z","event":"compile_error","mark":"✗","message":"compile error\n...","files":["/src/main.cpp"],"errors":[{"file":"/src/main.cpp","line":26,"column":9,"message":"expected ';'"}],"duration_ms":180.4}
+{"hcc":4711,"version":1,"time":"2026-12-25T09:30:31.877Z","event":"patched","mark":"✓","message":"patched label() · 210ms","files":["/src/main.cpp"],"functions":["label()"],"duration_ms":210.7}
+{"hcc":4711,"version":1,"time":"2026-12-25T09:31:02.500Z","event":"exited","code":0}
 ```
 
 | Event | When | Its own fields |
 |---|---|---|
 | `attached` | First, for each hcc. Again if `hcc watch` fell so far behind that events are missing: forget what you knew. | `status` |
 | `compiling` | A save was seen. | `files` |
-| `patched` | The save is live. | `functions`, `added`, `kept`, `warning`, `files`, `ms`, `diagnostics` |
-| `unchanged` | The save compiled, and no function is different. | `kept`, `files`, `ms`, `diagnostics` |
-| `error` | The save doesn't compile, or the build failed. The program goes on. | `diagnostics`, `files`, `ms` |
-| `refused` | The save can't be patched in. With `-build`, a build and a restart follow. | `reasons`, `files`, `ms`, `diagnostics` |
-| `still-running` | A second after a patch, these functions still run their old code. | `functions` |
+| `patched` | The save is live. | `functions`, `added`, `kept`, `unsure`, `files`, `duration_ms`, `errors` |
+| `unchanged` | The save compiled, and no function is different. | `kept`, `files`, `duration_ms`, `errors` |
+| `compile_error` | A save, the build or the [`generate`](settings.md) command has mistakes. The program goes on. | `errors`, `files`, `duration_ms` |
+| `refused` | The save can't be patched in, and needs a build and a restart. The program goes on. | `reasons`, `files`, `duration_ms`, `errors` |
+| `restarting` | The same with `-build`, or somebody asked for a restart. `building` follows if there is a `-build` command, and then `watching`, `compile_error` or `error`. | `reasons`, `files`, `duration_ms`, `errors` |
 | `building` | The `-build` command runs. | |
-| `restarted` | The program runs again. | `pid`, `ms`, `diagnostics` |
-| `crashed` | The program crashed, and hcc waits for a save. | `signal` |
-| `ended` | Last, for each hcc. | `code`, unless hcc was killed |
-| `message` | Anything else that hcc says. | |
+| `watching` | The program runs again. | `pid`, `duration_ms`, `errors` |
+| `error` | Something else went wrong, such as the build. The program goes on. | `errors` |
+| `waiting_for_frame` | The save waits until the program calls [`hotcraft_frame()`](hooks.md). Its result follows. | `files` |
+| `still_running` | A second after a patch, these functions still run their old code. | `functions` |
+| `crashed` | The program crashed. `waiting` or `exited` follows. | `signal` |
+| `waiting` | No program runs. The next save tries again. | |
+| `warning`, `message` | Anything else that hcc says. | |
+| `exited` | Last, for each hcc. | `code`, unless hcc was killed |
 
 | Field | |
 |---|---|
-| `text`, `mark` | What hcc prints in its terminal, and the sign before it. |
-| `diagnostics` | All mistakes that stand after this event, also in files that this save didn't touch. If the field is missing, there are none. Events that don't list it above say nothing about mistakes. |
+| `message`, `mark` | What hcc prints in its terminal, and the sign before it. |
+| `errors`, `warnings` | All mistakes that stand after this event, also in files that this save didn't touch. If the fields are missing, there are none. Events without `errors` in the table say nothing about mistakes. |
 | `functions` | Names, as a C++ programmer would write them. |
 | `added` | New functions and variables. |
 | `kept` | Variables whose new initial value waits for a restart. |
-| `warning` | Why the patch may have no effect, such as an optimised build. |
-| `reasons` | Why the save was refused. |
+| `unsure` | Why the patch may have no effect, such as an optimised build. |
+| `reasons` | Why the save can't be patched in, or why the program restarts. |
 | `files` | Full paths of the saved files. |
-| `ms` | Milliseconds since the save was seen. |
+| `duration_ms` | Milliseconds since the save was seen, or since the restart was asked for. |
 | `pid` | The program's process id. |
-| `code` | hcc's exit status. |
+| `code` | The exit status of hcc: that of the program, or 128 and the signal that ended it. |
 
-A diagnostic has `file` (a full path), `line`, `column`, `severity` (`error`,
-`warning` or `note`) and `message`. Lines and columns start at 1. The column
-counts bytes, whichever compiler it is from: gcc itself counts a tab as up to 8.
-It is missing if the compiler gave none. A message whose file hcc can't find is
-only in `text`. A note belongs to the error or warning before it.
+Each of the `errors` and `warnings` has `file` (a full path), `line`, `column` and
+`message`, and may have `notes` of the same form. Lines and columns start at 1. The
+column counts bytes, whichever compiler it is from (gcc itself counts a tab as up to
+8), and is 0 if the compiler gave none. Many editors count characters or UTF-16 units
+instead. A mistake whose file hcc can't find is only in `message`.
+
+This prints mistakes in the form that most editors can jump to, with
+[jq](https://jqlang.org):
+
+```sh
+hcc watch | jq --unbuffered -r 'select(.event == "compile_error").errors[] | "\(.file):\(.line):\(.column): \(.message)"'
+```
 
 ## Status
 
@@ -73,14 +85,15 @@ only in `text`. A note belongs to the error or warning before it.
 
 | Field | |
 |---|---|
+| `version` | 1, as in the events. |
 | `hcc` | The process id of hcc. |
 | `pid` | The program's process id. Missing if it isn't running. |
 | `program`, `args`, `build` | What was started, and the `-build` command. |
 | `state` | `running`, `building`, or `waiting`: the program crashed, and the next save starts it. |
 | `files` | How many files are watched. |
 | `patched` | The functions patched since the program started, each with `name`, `file` and `line`. The place is that of the last compile, and missing if it isn't known. |
-| `diagnostics` | The mistakes that stand. |
-| `last` | The last event, other than `compiling` and `message`. |
+| `errors`, `warnings` | The mistakes that stand. |
+| `last` | The last event, other than `compiling`, `waiting`, `warning` and `message`. |
 
 ## The socket
 
@@ -98,5 +111,9 @@ A request waits while a save compiles, but not during a build.
 
 ## What stays
 
-From the first release on, events and fields keep their names, types and meaning.
-New ones will come: ignore those you don't know.
+`version` changes if an event or a field is removed or means something else. New
+ones come without that: ignore those you don't know. If `version` isn't 1, don't
+interpret the event.
+
+[hotgraft](https://github.com/hamdiwanis/hotgraft), hot reload for Go, uses the same
+names in `hgo run -json`, where the meaning is the same.
