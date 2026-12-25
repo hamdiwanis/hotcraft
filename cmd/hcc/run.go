@@ -61,13 +61,15 @@ type runner struct {
 	late    <-chan time.Time // when it should have come
 	here    chan func()      // see onMain
 
-	seen  map[string]string    // the files as they were last handled
-	quiet int                  // the news that was looked at without finding a change, or 0
-	other [2]map[string]string // files of other programs: as last mentioned, and a moment ago
-	term  chan os.Signal
-	intr  chan os.Signal
-	quit  chan os.Signal // Ctrl-\
-	tty   *terminal
+	seen   map[string]string    // the files as they were last handled
+	quiet  int                  // the news that was looked at without finding a change, or 0
+	other  [2]map[string]string // files of other programs: as last mentioned, and a moment ago
+	term   chan os.Signal
+	intr   chan os.Signal
+	quit   chan os.Signal // Ctrl-\
+	up     bool           // the first start is over
+	vacant bool           // no program ran when the work under way began
+	tty    *terminal
 
 	control  *control.Server
 	latest   control.Event       // the last one that isn't only a message
@@ -271,6 +273,7 @@ func (r *runner) begin() error {
 
 // attend handles all that happens until the run is over.
 func (r *runner) attend() error {
+	r.up = true
 	tick := newBeat(r.pace())
 	defer tick.Stop()
 	for {

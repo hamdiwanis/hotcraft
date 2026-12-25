@@ -68,6 +68,9 @@ func (r *runner) request(q control.Request) (any, error) {
 		if r.pid != 0 {
 			return nil, errNotOurs
 		}
+		if r.toRestart() {
+			return nil, errors.New("another hcc restart came before this one was done")
+		}
 		if r.latest.Event != "watching" && r.latest.Event != "starting" {
 			return nil, errors.New(r.latest.Message)
 		}

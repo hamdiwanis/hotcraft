@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/child"
+	"github.com/hamdiwanis/hotcraft/internal/control"
 	"github.com/hamdiwanis/hotcraft/internal/session"
 )
 
@@ -36,6 +37,7 @@ func (r *runner) during(files map[string]string, work func(ctx context.Context) 
 	if r.signalled() {
 		return r.stopped()
 	}
+	r.vacant = r.up && !r.started
 	ctx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)
 	save, newer := session.Newer(ctx)
@@ -59,6 +61,8 @@ func (r *runner) during(files map[string]string, work func(ctx context.Context) 
 			f()
 		case c := <-r.control.Asks():
 			c.Answer(r.status(c.Request, facts))
+		case c := <-r.requests():
+			r.later(c, facts)
 		case <-late:
 			session.Clean()
 			return r.stopped()
@@ -111,6 +115,8 @@ func (r *runner) wait(f func()) {
 			return
 		case c := <-r.control.Asks():
 			c.Answer(r.status(c.Request, facts))
+		case c := <-r.requests():
+			r.later(c, facts)
 		case <-tick.C:
 			if ctx.Err() == nil && r.interrupted() {
 				cancel(errStopped)
@@ -118,6 +124,27 @@ func (r *runner) wait(f func()) {
 			r.pass(began, &told)
 		}
 	}
+}
+
+// requests are those that come during work. They wait for its end, which comes
+// sooner if one of them is hcc restart.
+func (r *runner) requests() <-chan *control.Call {
+	if !r.up {
+		return nil
+	}
+	return r.control.Calls()
+}
+
+func (r *runner) later(c *control.Call, facts control.Status) {
+	if c.Cmd == "status" || c.Cmd == "watch" {
+		c.Answer(r.status(c.Request, facts))
+		return
+	}
+	r.hold.calls = append(r.hold.calls, c)
+}
+
+func (r *runner) toRestart() bool {
+	return r.pid == 0 && slices.ContainsFunc(r.hold.calls, func(c *control.Call) bool { return c.Cmd == "restart" })
 }
 
 func (r *runner) interrupted() bool {
@@ -170,7 +197,7 @@ func (r *runner) signalled() bool {
 		default:
 		}
 	}
-	return r.ordered || len(r.term)+len(r.intr) > 0 || len(r.quit) > 0 && (r.started || r.s == nil)
+	return r.ordered || r.toRestart() || len(r.term)+len(r.intr) > 0 || len(r.quit) > 0 && (r.started || r.s == nil || r.vacant)
 }
 
 // stopped says how the run ends because of a signal, unless that is up to the
@@ -183,7 +210,11 @@ func (r *runner) stopped() error {
 	select {
 	case sig = <-r.term:
 	case sig = <-r.intr:
-	case sig = <-r.quit:
+	default:
+		if r.s != nil { // the program is to start again
+			return errStopped
+		}
+		sig = <-r.quit
 	}
 	if r.pid != 0 {
 		r.say("·", "pid %d goes on as it was", r.pid)

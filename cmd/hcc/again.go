@@ -21,6 +21,7 @@ func (r *runner) restart() error {
 		return nil
 	}
 	r.note(control.Event{Event: "restarting", Message: "restarting", Reasons: []string{"you asked for it"}, Diagnostics: r.standing})
+	r.wait(r.s.Abort) // one may hang
 	saved := time.Now()
 	if !r.accept() {
 		return nil

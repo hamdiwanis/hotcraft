@@ -1,5 +1,6 @@
 #include "shared.h"
 #include <atomic>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <dlfcn.h>
@@ -82,14 +83,19 @@ static void churn() {
 	}
 }
 
+static volatile sig_atomic_t asked;
+
+static void on_term(int) { asked = 1; }
+
 int main(int argc, char **argv) {
 	dir = argv[1];
+	if (getenv("LAST")) signal(SIGTERM, on_term);
 	Shape *shape = engine_shape();
 	Plugin plugin;
 	const long *place = nullptr;
 	std::thread other;
 	int pressed = 0;
-	for (int tick = 1; !exists("stop"); tick++) {
+	for (int tick = 1; !exists("stop") && !asked; tick++) {
 		counter += 1;
 		if (!other.joinable() && exists("churn")) other = std::thread(churn);
 		if (!plugin.handle && exists("load")) plugin.open();
@@ -110,6 +116,7 @@ int main(int argc, char **argv) {
 		fflush(stdout);
 		usleep(5000);
 	}
+	if (asked && !plugin.handle) plugin.open();
 	stop = true;
 	if (other.joinable()) other.join();
 	if (plugin.handle) plugin.close();

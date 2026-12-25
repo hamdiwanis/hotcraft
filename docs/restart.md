@@ -18,7 +18,8 @@ program without hcc.
 You can also ask for a restart: press Ctrl-\ in hcc's terminal, or type
 `hcc restart` in another one. This works without `-build` too, unless only a build
 can bring in your changes. If your program takes over the keyboard, only
-`hcc restart` works.
+`hcc restart` works. Both stop a compile or `generate` command that is under way,
+as it may hang, and start it again if the restart needs it.
 
 hcc ends the program with the signal `SIGTERM`, and kills it if it is still there
 after a few seconds. Processes that your program has started are left alone. If

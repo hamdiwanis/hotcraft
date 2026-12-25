@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -283,14 +284,14 @@ func TestStatusWhileBusy(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := quietRunner(t, true)
-	r.args, r.exe = []string{"app"}, "app"
+	r.up, r.args, r.exe = true, []string{"app"}, "app"
 	if r.control, err = control.Listen(dir); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(r.control.Close)
 	ask := func() {
 		s := control.Sessions()[0]
-		for _, cmd := range []string{"status", "watch"} {
+		for _, cmd := range slices.Repeat([]string{"status", "watch"}, 10) {
 			var st control.Status
 			if err := s.Call(cmd, nil, &st, 5*time.Second); err != nil || st.HCC != os.Getpid() {
 				t.Errorf("%s: %+v, %v", cmd, st, err)

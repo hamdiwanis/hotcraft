@@ -48,6 +48,8 @@ type basis struct {
 
 	ctx  context.Context
 	stop func()
+	back context.Context // of the compiles in the background
+	drop func()
 	done chan struct{} // closed when those have ended; nil if there are none
 }
 
@@ -194,11 +196,20 @@ func (s *Session) explore() {
 	if t.done != nil {
 		return // a script has started the program again
 	}
+	t.back, t.drop = context.WithCancel(t.ctx)
 	t.done = make(chan struct{})
 	go func() {
 		defer close(t.done)
-		s.run(t.ctx, t)
+		s.run(t.back, t)
 	}()
+}
+
+// Abort stops the compiles in the background. Learn starts them again.
+func (s *Session) Abort() {
+	if t := s.basis; t != nil && t.done != nil {
+		t.drop()
+		t.halt(context.Background())
+	}
 }
 
 func (s *Session) run(ctx context.Context, t *basis) {
@@ -245,7 +256,7 @@ func (s *Session) fetch(ctx context.Context, t *basis) *unit {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	s.left.Store(int64(len(t.units) - len(t.found)))
-	if ctx.Err() != nil || t.ctx.Err() != nil || t.hurry && ctx == t.ctx {
+	if ctx.Err() != nil || t.ctx.Err() != nil || t.hurry && ctx == t.back {
 		return nil
 	}
 	for n := len(t.again); n > 0; n = len(t.again) {

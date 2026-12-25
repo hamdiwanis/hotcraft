@@ -284,6 +284,73 @@ func TestStopRestart(t *testing.T) {
 	}
 }
 
+// The old program waits for hcc when it loads a library on its way out.
+func TestStopLoading(t *testing.T) {
+	t.Parallel()
+	a := buildLibs(t)
+	a.env = []string{"LAST=1"}
+	a.ready("off", nil, a.dir)
+	a.edit("plugin.cpp", "counter * 10 + 1", "counter * 10 + 2") // from now on hotcraft hears of the library
+	a.restart()
+	if log := strings.Join(a.snapshot(&a.log), "\n"); strings.Contains(log, "killed") {
+		t.Errorf("it waited:\n%s", log)
+	}
+}
+
+// A restart doesn't wait for what hangs.
+func TestRestartStops(t *testing.T) {
+	t.Parallel()
+	press := func(a *app) { a.cmd.Process.Signal(syscall.SIGQUIT) }
+	ask := func(a *app) { go a.hcc("restart") }
+	for how, restart := range map[string]func(*app){"asked": ask, "pressed": press} {
+		during := func(what, label string, hang func(t *testing.T, a *app)) {
+			t.Run(what+"/"+how, func(t *testing.T) {
+				t.Parallel()
+				a := buildSlow(t)
+				a.group = true
+				hang(t, a)
+				pids := a.hung()
+				restart(a)
+				a.gone(pids)
+				a.waitLog("● restarted")
+				a.want(a.next(), "label", label)
+			})
+		}
+		edit := func(t *testing.T, a *app) {
+			a.hang("main.cpp")
+			replace(t, a.dir+"/main.cpp", `"v1"`, `"v2"`)
+		}
+		build := func(a *app) []string { return []string{"-build", "sh '" + a.dir + "/build.sh'"} }
+		during("the first compile", "v1", func(t *testing.T, a *app) {
+			a.hang("main.cpp")
+			a.start("off", nil)
+		})
+		during("the first compile before a build", "v1", func(t *testing.T, a *app) {
+			a.env = []string{"HOTCRAFT_RESTART=build"}
+			a.hang("main.cpp")
+			a.start("off", build(a))
+		})
+		during("a save", "v2", func(t *testing.T, a *app) {
+			a.ready("off", nil)
+			edit(t, a)
+		})
+		during("a save after the end", "v2", func(t *testing.T, a *app) {
+			a.ready("off", nil)
+			a.edit("other.cpp", "return scale(7);", "extern int nowhere(); return nowhere();")
+			syscall.Kill(-a.cmd.Process.Pid, syscall.SIGQUIT)
+			a.waitLog("the next save tries again")
+			replace(t, a.dir+"/other.cpp", "extern int nowhere(); return nowhere();", "return scale(9);")
+			edit(t, a)
+		})
+		during("the generate command", "v2", func(t *testing.T, a *app) {
+			a.put("in.txt", "one")
+			a.put("gen.sh", "[ -e done ] || { touch done; sleep 1000 & echo $$ $! > hung; wait; }; sed -i s/v1/v2/ main.cpp")
+			a.configured(settings{"generate": "sh gen.sh", "generate_from": []string{"in.txt"}})
+			a.put("in.txt", "the second one")
+		})
+	}
+}
+
 func TestStopPatch(t *testing.T) {
 	t.Parallel()
 	for sig, code := range map[syscall.Signal]int{syscall.SIGINT: 130, syscall.SIGTERM: 143} {

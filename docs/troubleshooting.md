@@ -58,7 +58,8 @@ waits for that.
 If a compiler hangs, hcc stops it after 10 minutes and says
 `main.cpp: the compiler wasn't done after 10 minutes, so hcc stopped it`.
 `compile_limit` in the [settings](settings.md) is another time. A newer save of the
-file doesn't wait for that: it starts the compile again.
+file doesn't wait for that: it starts the compile again. So do `hcc restart` and
+Ctrl-\.
 
 ## When hcc can't attach
 
