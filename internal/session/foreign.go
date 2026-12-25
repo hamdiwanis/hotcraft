@@ -37,7 +37,9 @@ func foreign(db string, im *image.Image) (in map[string]string, others []string,
 			others = append(others, e.Source)
 			continue
 		}
-		in[e.Source] = cannot(e.Source, compdb.Language(e.Source))
+		for _, p := range append(e.Binaries(), e.Source) {
+			in[p] = cannot(e.Source, compdb.Language(e.Source))
+		}
 	}
 	return in, others, err
 }

@@ -16,6 +16,9 @@ var ErrUnknown = errors.New("hcc doesn't know how the program is compiled")
 func commands(db string, im *image.Image) (entries []compdb.Entry, missing []string, err error) {
 	if record.Is(db) {
 		entries, missing, err = record.Load(db, im.Path, im.Sources())
+		for i := range entries {
+			entries[i].Respond()
+		}
 		inside := func(e compdb.Entry) bool { _, part := im.Find(e.Source); return part }
 		if err == nil && !slices.ContainsFunc(entries, inside) {
 			err = ErrUnknown

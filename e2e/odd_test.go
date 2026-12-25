@@ -16,7 +16,7 @@ var oddFiles = map[string]string{
 #include "shared.h"
 int main(void) {
   for (int n = 1;; n++) {
-    printf("n=%d low=%d pair=%d hook=%d interp=%d\n", n, low(), unpack(pack(5)), hook(), interp(3));
+    printf("n=%d low=%d vendor=%d blob=%.*s pair=%d hook=%d interp=%d\n", n, low(), vendor(), blob_size(), blob_text(), unpack(pack(5)), hook(), interp(3));
     fflush(stdout);
     usleep(20000);
   }
@@ -25,6 +25,9 @@ int main(void) {
 	"shared.h": `#define SCALE 2
 #define MORE
 int low(void);
+int vendor(void);
+int blob_size(void);
+const char *blob_text(void);
 int pack(int);
 int unpack(int);
 int hook(void);
@@ -47,6 +50,23 @@ low:
 #ifdef __linux__
 .section .note.GNU-stack,"",@progbits
 #endif
+`,
+	"vendor/lib.h": "static int vendored(void) { return 5; }\n",
+	"vendor.c":     "#include <lib.h>\n#include \"shared.h\"\nint vendor(void) { return vendored() * TIMES; }\n",
+	"vendor.rsp":   "-isystem vendor\n-DTIMES=10 -c -o vendor.c.o\n",
+	"blob.txt":     "one",
+	"blob.c": `#include "shared.h"
+#ifdef __APPLE__
+#define NAME(x) "_" x
+#define PLACE ".section __TEXT,__const"
+#else
+#define NAME(x) x
+#define PLACE ".section .rodata.blob,\"a\""
+#endif
+__asm__(PLACE "\n.globl " NAME("blob") "\n" NAME("blob") ":\n.incbin \"blob.txt\"\n.globl " NAME("blob_end") "\n" NAME("blob_end") ":\n.byte 0\n.text\n");
+extern const char blob[], blob_end[];
+int blob_size(void) { return (int)(blob_end - blob); }
+const char *blob_text(void) { return blob; }
 `,
 	"pack.c":   "#include \"shared.h\"\nstruct Held { int n; MORE };\nstatic struct Held held;\nint pack(int n) { held.n++; return n * SCALE; }\n" + steps,
 	"unpack.c": "#include \"shared.h\"\nint unpack(int n) { return n / SCALE; }\n",
@@ -90,7 +110,11 @@ func buildFiles(t *testing.T, files map[string]string) *app {
 			continue
 		}
 		args := []string{env("CC", "cc"), "-g", "-O0", name}
-		args = append(args, "-c", "-o", name+".o")
+		if name == "vendor.c" {
+			args = append(args, "@vendor.rsp")
+		} else {
+			args = append(args, "-c", "-o", name+".o")
+		}
 		a.sh(args...)
 		link = append(link, name+".o")
 		db = append(db, map[string]any{"directory": dir, "file": name, "arguments": args})
@@ -107,8 +131,10 @@ func TestOddFiles(t *testing.T) {
 	t.Parallel()
 	a := buildFiles(t, oddFiles)
 	a.start("off", nil)
-	a.want(a.next(), "low", "1", "pair", "5", "hook", "1", "interp", "8")
+	a.want(a.next(), "low", "1", "vendor", "50", "blob", "one", "pair", "5", "hook", "1", "interp", "8")
 
+	a.patched(a.edit("vendor/lib.h", "return 5", "return 6"), "vendored")
+	a.want(a.next(), "vendor", "60")
 	a.patched(a.edit("weak.c", "n += 1", "n += 2"), "interp")
 	a.want(a.next(), "interp", "10")
 	a.patched(a.edit("weak.c", "n += 2;", "n += 2; n++;"), "interp")
@@ -133,6 +159,12 @@ func TestOddFiles(t *testing.T) {
 	a.edit("pack.c", "#include", strings.Replace(steps, "FIRST", "ZEROTH, FIRST", 1)+"#include")
 	a.waitLog("the values of the enum of step changed")
 
+	if said := a.edit("blob.txt", "one", "two"); strings.Contains(said, "✓") {
+		a.want(a.next(), "blob", "two")
+	}
+	if said := a.edit("blob.txt", "two", "longer"); strings.Contains(said, "✓") {
+		a.want(a.next(), "blob", "longer")
+	}
 	a.edit("low.S", "movl $1", "movl $2")
 	a.waitLog("low.S is assembly, which hotcraft can't patch")
 	a.want(a.next(), "low", "1")

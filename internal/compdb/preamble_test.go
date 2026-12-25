@@ -39,7 +39,7 @@ func TestRest(t *testing.T) {
 		t.Errorf("%q, want %q", got, want)
 	}
 	got := strings.Join(e.CommandWith("/t/h.hpp", "/t/s.cpp", "/t/o", "/t/d", false), " ")
-	if !strings.HasPrefix(got, "ccache g++ -iquote /p -O0 -g ") || !strings.HasSuffix(got, " -include /t/h.hpp -MMD -MF /t/d -c /t/s.cpp -o /t/o") {
+	if !strings.HasPrefix(got, "ccache g++ -iquote /p -O0 -g ") || !strings.HasSuffix(got, " -include /t/h.hpp -MD -MF /t/d -c /t/s.cpp -o /t/o") {
 		t.Error(got)
 	}
 }

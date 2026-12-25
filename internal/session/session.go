@@ -716,7 +716,8 @@ func (s *Session) compileWith(ctx context.Context, u *unit, f *fast, src string)
 
 // deps reads a header list, without hotcraft's own files.
 func (s *Session) deps(path string, u *unit) []string {
-	return slices.DeleteFunc(compdb.Deps(path, u.Dir), func(d string) bool { return strings.HasPrefix(d, s.tmp+"/") })
+	deps := slices.DeleteFunc(compdb.Deps(path, u.Dir), func(d string) bool { return strings.HasPrefix(d, s.tmp+"/") })
+	return append(u.Watch(deps), u.Binaries()...)
 }
 
 // Files lists the files whose change matters.

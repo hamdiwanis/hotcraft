@@ -59,6 +59,7 @@ func load(dir string) ([]Entry, error) {
 			e.Source = filepath.Join(e.Dir, e.Source)
 		}
 		e.Source = filepath.Clean(e.Source)
+		e.Respond()
 		out = append(out, e)
 	}
 	return out, nil
@@ -107,7 +108,7 @@ func (e *Entry) Alike(o Entry) bool {
 // Command returns the command that compiles the entry's file to out and
 // writes its header list to deps.
 func (e *Entry) Command(out, deps string) []string {
-	return append(e.flags(), "-MMD", "-MF", deps, "-c", e.Source, "-o", out)
+	return append(e.flags(), "-MD", "-MF", deps, "-c", e.Source, "-o", out)
 }
 
 func (e *Entry) flags() []string {
@@ -147,7 +148,7 @@ func (e *Entry) isSource(a string) bool {
 	return filepath.Clean(a) == e.Source
 }
 
-// Deps reads a header list written by -MMD.
+// Deps reads a header list written by -MD.
 func Deps(path, dir string) []string {
 	b, err := os.ReadFile(path)
 	if err != nil {

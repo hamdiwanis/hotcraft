@@ -120,7 +120,7 @@ func (e *Entry) Precompile(header, deps string, clang bool) (args []string, out 
 		out = header + ".pch"
 		args = append(args, "-fpch-instantiate-templates")
 	}
-	return append(args, "-MMD", "-MF", deps, "-x", lang, header, "-o", out), out
+	return append(args, "-MD", "-MF", deps, "-x", lang, header, "-o", out), out
 }
 
 // CommandWith is Command for src, the rest of the entry's file, with a
@@ -132,7 +132,7 @@ func (e *Entry) CommandWith(header, src, out, deps string, clang bool) []string 
 	} else {
 		args = append(args, "-include", header) // gcc finds the .gch next to it
 	}
-	return append(args, "-MMD", "-MF", deps, "-c", src, "-o", out)
+	return append(args, "-MD", "-MF", deps, "-c", src, "-o", out)
 }
 
 // quote makes includes with quotes work from another folder. They look in the

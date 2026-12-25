@@ -522,6 +522,8 @@ middle of the 5-byte jump to the new code. Such a function isn't patched any mor
   - a function that puts addresses of its labels (`&&label`) into memory
     itself. A static table of them is fine;
   - a source in assembly or Objective-C.
+- A file that `.incbin` reads is only watched if its name is in the source file
+  as a string.
 - A restart loses the program's state, and processes that it started are left
   alone: one that holds a port may keep the new program from using it.
 - Only sources and headers are watched. After a change to `CMakeLists.txt`,
