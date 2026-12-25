@@ -63,7 +63,9 @@ func (r *runner) generate(now map[string]string, changed map[string]bool) (map[s
 		say("·", "generated in %v", time.Since(t).Round(time.Millisecond))
 	}
 	for _, f := range r.s.Inputs {
-		delete(changed, f)
+		if !r.s.Compiles(f) {
+			delete(changed, f)
+		}
 	}
 	r.s.Inputs, r.unmade = set.Inputs(), nil
 	return now, changed, true

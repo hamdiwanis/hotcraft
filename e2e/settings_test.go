@@ -147,6 +147,17 @@ cmp -s new.inc label.inc || mv new.inc label.inc
 	a.want(a.next(), "label", "g5", "pid", first["pid"])
 }
 
+func TestGenerateFromHeader(t *testing.T) {
+	t.Parallel()
+	a := build(t, "app")
+	a.configured(settings{"generate": "true", "generate_from": []string{"app.h"}})
+	a.edit("app.h", "x * 1", "x * 2")
+	a.waitLog("✓ patched scale(int)")
+	a.want(a.next(), "scaled", "14")
+	a.edit("app.h", "int a, b;", "int a, b, c;")
+	a.waitLog("the layout of Pair changed")
+}
+
 func TestSettingsFirstBuild(t *testing.T) {
 	t.Parallel()
 	a := build(t, "app")

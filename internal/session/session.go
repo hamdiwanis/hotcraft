@@ -846,7 +846,13 @@ func (s *Session) deps(path string, u *unit) []string {
 }
 
 // Files lists the files whose change matters.
-func (s *Session) Files() []string {
+func (s *Session) Files() []string { return append(s.compiled(), s.Inputs...) }
+
+// Compiles reports whether a file is part of the program as it is, not only
+// something that other files are generated from.
+func (s *Session) Compiles(file string) bool { return slices.Contains(s.compiled(), file) }
+
+func (s *Session) compiled() []string {
 	seen := map[string]bool{}
 	var out []string
 	add := func(files []string) {
@@ -863,7 +869,7 @@ func (s *Session) Files() []string {
 	add(s.all.of(s.units))
 	add(s.unread.files)
 	add(slices.Sorted(maps.Keys(s.around.arrived)))
-	return append(out, s.Inputs...)
+	return out
 }
 
 // Dir is the session's folder. Only the user can enter it.
