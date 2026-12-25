@@ -102,10 +102,10 @@ func (l *linker) checkStatics(source string, old, new *obj.File) {
 // checkNew refuses a new function or variable if the program did without it,
 // or uses the one of a library.
 func (l *linker) checkNew(source string, old, new *obj.File) {
-	fresh := map[string]bool{}
+	fresh := map[string]*obj.Sym{}
 	for n, d := range new.Defs {
-		if d.Atom != nil && d.Global && !d.Weak && old.Defs[n] == nil && l.Globals[n] == nil {
-			fresh[n] = true
+		if d.Atom != nil && d.Global && old.Defs[n] == nil && l.Globals[n] == nil {
+			fresh[n] = d
 		}
 	}
 	if len(fresh) == 0 {
@@ -114,8 +114,11 @@ func (l *linker) checkNew(source string, old, new *obj.File) {
 	for _, src := range slices.Sorted(maps.Keys(l.Objects)) {
 		for _, a := range l.Objects[src].Atoms {
 			for _, r := range a.Relocs {
-				if r.Sym == nil || r.Sym.Atom != nil || !fresh[r.Sym.Name] || a.Name() != "" && l.Program.find(src, a) == nil {
+				if r.Sym == nil || r.Sym.Atom != nil || fresh[r.Sym.Name] == nil || a.Name() != "" && l.Program.find(src, a) == nil {
 					continue
+				}
+				if fresh[r.Sym.Name].Weak && !r.Sym.Weak && (strings.HasPrefix(r.Sym.Name, "_Z") || strings.HasPrefix(r.Sym.Name, "__Z")) {
+					continue // a template or an inline function is the same one in the library
 				}
 				if r.Sym.Weak {
 					l.reason("the program was linked without %s, which is in %s now", r.Sym.Name, filepath.Base(source))
