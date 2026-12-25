@@ -23,6 +23,9 @@ var clients = map[string]func(args []string) error{
 	"restart":    order("restart"),
 	"retry":      order("retry"),
 	"skip":       order("skip"),
+	"patch":      order("patch"),
+	"pause":      order("pause"),
+	"resume":     order("resume"),
 	"deoptimize": askDeoptimize,
 	"optimize":   askOptimize,
 	"ran":        askRan,
@@ -83,12 +86,17 @@ func (r *runner) request(q control.Request) (any, error) {
 			return nil, err
 		}
 		return r.latest, nil
+	case "patch", "result", "pause", "resume":
+		return r.saves(q.Cmd)
 	}
 	return nil, fmt.Errorf("this hcc has no command %q", q.Cmd)
 }
 
 // answer returns an error if the run is over.
 func (r *runner) answer(c *control.Call) error {
+	if r.postpone(c) {
+		return nil
+	}
 	if c.Cmd == "ran-start" {
 		r.watchCalls(c)
 		return nil
@@ -127,7 +135,10 @@ func (r *runner) status() control.Status {
 	}
 	if r.building {
 		st.State = "building"
+	} else if r.hold.on {
+		r.collect(r.unsaved())
 	}
+	st.Paused, st.Changed = r.hold.on, r.hold.files
 	if r.latest.Event != "" {
 		st.Last = &r.latest
 	}
@@ -178,6 +189,11 @@ func (r *runner) note(e control.Event) {
 		r.standing = e.Diagnostics
 	}
 	r.latest = e
+	if slices.Contains(outcomes, e.Event) && !(r.loop && e.Event == "unchanged") {
+		r.result = outcome{Event: e}
+	} else {
+		r.result.Then = append(r.result.Then, e)
+	}
 	r.control.Emit(e)
 	r.inform(e)
 }
@@ -363,12 +379,16 @@ func showStatus(args []string) error {
 }
 
 func describe(st control.Status) string {
+	next := whatNext(st.Paused, "the next save")
 	state := map[string]string{
 		"running":  "running",
 		"building": "building, then it restarts",
-		"crashed":  "waiting after a crash; the next save goes on from there",
-		"waiting":  "not running; the next save starts it",
+		"crashed":  "waiting after a crash; " + next + " goes on from there",
+		"waiting":  "not running; " + next + " starts it",
 	}[st.State]
+	if st.Paused {
+		state += " · " + pausedWith(len(st.Changed))
+	}
 	if st.Attached {
 		state += ", and hcc didn't start it"
 	}
@@ -386,7 +406,7 @@ func describe(st control.Status) string {
 	if len(st.Deoptimized) > 0 {
 		text += fmt.Sprintf("  without optimisation: %s\n", files(st.Deoptimized, 0, false))
 	}
-	if l := st.Last; l != nil && slices.Contains([]string{"compile_error", "error", "refused", "crashed"}, l.Event) {
+	if l := st.Last; l != nil && slices.Contains(failures, l.Event) {
 		text += "  last: " + strings.ReplaceAll(l.Message, "\n", "\n        ") + "\n"
 	}
 	return text
@@ -398,11 +418,16 @@ func order(cmd string) func(args []string) error {
 		if err != nil {
 			return err
 		}
-		var e control.Event
-		if err := s.Call(cmd, nil, &e, 0); err != nil {
+		var res outcome
+		if err := s.Call(cmd, nil, &res, 0); err != nil {
 			return err
 		}
-		fmt.Println(e.Message)
+		if slices.Contains(failures, res.Event.Event) {
+			return errors.New(res.Message)
+		}
+		for _, e := range append([]control.Event{res.Event}, res.Then...) {
+			fmt.Println(e.Message)
+		}
 		return nil
 	}
 }

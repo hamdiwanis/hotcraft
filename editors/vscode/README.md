@@ -10,6 +10,9 @@ program on every save and keeps its state. This extension shows what its command
   functions are patched, and why a restart is needed. There are no pop-ups for saves.
 - **What is patched:** click the status bar to list the functions, and choose one to
   go there.
+- **Choose when to patch:** after **hotcraft: Pause**, saves wait, and the status bar
+  counts them. The button that appears then, or **hotcraft: Patch Now**, brings them
+  in as one patch. **hotcraft: Resume** goes back to a patch with every save.
 - **Restart:** the button beside it. It is missing for a program that hcc didn't
   start, as after `hcc attach`.
 

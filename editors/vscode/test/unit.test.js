@@ -21,7 +21,7 @@ echo "$@" >> calls
 case $1 in
 watch) exec tail -n +1 -f events ;;
 status) cat status.json ;;
-restart) [ ! -e broken ] || { echo 'hcc ✗ the build failed (exit status 1); the program goes on' >&2; exit 1; } ;;
+restart | patch) [ ! -e broken ] || { echo 'hcc ✗ the build failed (exit status 1); the program goes on' >&2; exit 1; } ;;
 esac
 `, { mode: 0o755 });
   fs.writeFileSync(path.join(dir, 'events'), '');
@@ -240,6 +240,38 @@ test('hcc attach can\'t restart a program', async () => {
   send({ hcc: 17, event: 'ran', ran: [{ name: 'f()', count: 2 }], idle: 3 });
   send({ hcc: 17, event: 'refused', reasons: ['low.S is assembly'] });
   await says('restart needed: low.S is assembly');
+});
+
+test('saves that wait', async () => {
+  begin();
+  send(status());
+  await says('watching');
+  assert.ok(!ui.bars['hotcraft.patch'].visible);
+  await ui.run('pause');
+  assert.equal(calls().pop(), 'pause -pid 7');
+  send({ event: 'paused' });
+  await says('watching · paused');
+  assert.ok(ui.bars['hotcraft.patch'].visible);
+  send({ event: 'saved', files: ['/x/a.c'] });
+  await says('watching · paused, 1 file changed');
+  send({ event: 'saved', files: ['/x/a.c', '/x/b.c', '/x/c.c'] });
+  await says('watching · paused, 3 files changed');
+
+  fs.writeFileSync(path.join(dir, 'broken'), '');
+  await ui.run('patch');
+  assert.equal(calls().pop(), 'patch -pid 7');
+  assert.equal(ui.messages.length, 0);
+  send({ event: 'compile_error', errors: [wrong()], message: 'compile error' });
+  send({ event: 'saved' });
+  await says('1 error · paused');
+  await ui.run('resume');
+  assert.equal(calls().pop(), 'resume -pid 7');
+  send({ event: 'resumed' });
+  await says('1 error');
+  assert.ok(!ui.bars['hotcraft.patch'].visible);
+
+  send(status({ paused: true, changed: ['/x/a.c'], patched: [{ name: 'f()' }] }));
+  await says('patched 1 function · paused, 1 file changed');
 });
 
 test('start', async () => {

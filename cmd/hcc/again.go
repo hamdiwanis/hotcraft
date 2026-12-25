@@ -155,5 +155,5 @@ func (r *runner) still() string {
 	if r.alive {
 		return "the program goes on with its old code"
 	}
-	return "the next save tries again"
+	return whatNext(r.hold.on, "the next save") + " tries again"
 }

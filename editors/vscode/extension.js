@@ -7,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const readline = require('node:readline');
 
-let log, bar, restartButton, problems;
+let log, bar, restartButton, patchButton, problems;
 let child, timer, stopped, reported;
 let sessions = new Map(); // by the process id of hcc
 let current; // the session that did something last
@@ -24,10 +24,18 @@ function activate(context) {
   restartButton.text = '$(debug-restart)';
   restartButton.tooltip = 'Restart the program that hcc runs';
   restartButton.command = 'hotcraft.restart';
+  patchButton = vscode.window.createStatusBarItem('hotcraft.patch', vscode.StatusBarAlignment.Left, 8);
+  patchButton.name = 'hotcraft: Patch Now';
+  patchButton.text = '$(zap)';
+  patchButton.tooltip = 'Patch the program with everything that you saved';
+  patchButton.command = 'hotcraft.patch';
   context.subscriptions.push(
-    log, problems, bar, restartButton,
+    log, problems, bar, restartButton, patchButton,
     vscode.commands.registerCommand('hotcraft.start', start),
     vscode.commands.registerCommand('hotcraft.restart', restart),
+    vscode.commands.registerCommand('hotcraft.patch', patch),
+    vscode.commands.registerCommand('hotcraft.pause', () => order('pause')),
+    vscode.commands.registerCommand('hotcraft.resume', () => order('resume')),
     vscode.commands.registerCommand('hotcraft.patched', showPatched),
     vscode.commands.registerCommand('hotcraft.log', () => log.show()),
     vscode.tasks.registerTaskProvider('hotcraft', { provideTasks: settingsTasks, resolveTask }),
@@ -112,6 +120,7 @@ function handle(e) {
     if (last && SHOWN.includes(last.event)) enter(s, last);
     if (state === 'building') s.phase = 'building';
     s.waits = state === 'crashed';
+    if (e.status.paused) s.saved = e.status.changed || [];
     Object.assign(s, { errors: e.status.errors || [], warnings: e.status.warnings || [] });
   } else if (!s) {
     return;
@@ -157,6 +166,13 @@ function enter(s, e) {
       s.waits = false;
       s.status.pid = undefined;
       return true;
+    case 'paused':
+    case 'saved':
+      s.saved = e.files || [];
+      return true;
+    case 'resumed':
+      s.saved = undefined;
+      return true;
     case 'unchanged':
     case 'compile_error':
     case 'error':
@@ -186,15 +202,20 @@ function show() {
   if (!icon) {
     bar.hide();
     restartButton.hide();
+    patchButton.hide();
     return;
   }
-  bar.text = `$(${icon}) hcc: ${short(text)}`;
+  bar.text = `$(${icon}) hcc: ${short(text)}${s && s.saved ? paused(s.saved.length) : ''}`;
   bar.backgroundColor = colour && new vscode.ThemeColor(`statusBarItem.${colour}Background`);
   bar.tooltip = [...sessions.values()].map(describe).join('\n\n');
   bar.show();
   if (s && !s.status.attached) restartButton.show();
   else restartButton.hide();
+  if (s && s.saved) patchButton.show();
+  else patchButton.hide();
 }
+
+const paused = (n) => ` · paused${n > 0 ? `, ${count(n, 'file')} changed` : ''}`;
 
 // short fits a text into the status bar, where $( would begin an icon.
 function short(text) {
@@ -312,13 +333,18 @@ async function choose() {
   return chosen && chosen.session;
 }
 
-async function restart() {
+const restart = () => order('restart', 'restarting');
+
+// What a patch led to comes with the events, also if it failed.
+const patch = () => order('patch', 'patching', (e) => log.appendLine(e.message));
+
+async function order(what, title = what, failed = complain) {
   const s = await choose();
   if (!s) return;
   try {
-    await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: 'hotcraft: restarting' }, () => hcc('restart', '-pid', String(s.hcc)));
+    await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: `hotcraft: ${title}` }, () => hcc(what, '-pid', String(s.hcc)));
   } catch (e) {
-    complain(e);
+    failed(e);
   }
 }
 

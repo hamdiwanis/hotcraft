@@ -40,6 +40,9 @@
     "commands": [
       { "command": "hotcraft.start", "title": "Start", "category": "hotcraft" },
       { "command": "hotcraft.restart", "title": "Restart the Program", "category": "hotcraft" },
+      { "command": "hotcraft.patch", "title": "Patch Now", "category": "hotcraft" },
+      { "command": "hotcraft.pause", "title": "Pause: Let Saves Wait", "category": "hotcraft" },
+      { "command": "hotcraft.resume", "title": "Resume: Patch on Every Save", "category": "hotcraft" },
       { "command": "hotcraft.patched", "title": "What Is Patched", "category": "hotcraft" },
       { "command": "hotcraft.log", "title": "Show the Log", "category": "hotcraft" }
     ],

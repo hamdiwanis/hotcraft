@@ -134,8 +134,8 @@ func (f *replaced) copy(at uint64) *body {
 	return nil
 }
 
-// retry makes Look try once more what a restart couldn't change.
-func (s *Session) retry() {
+// Retry makes Look try once more what a restart couldn't change.
+func (s *Session) Retry() {
 	for _, f := range s.replaced {
 		for _, c := range f.old {
 			c.failed = false

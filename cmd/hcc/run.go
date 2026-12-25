@@ -56,10 +56,12 @@ type runner struct {
 
 	control  *control.Server
 	latest   control.Event       // the last one that isn't only a message
+	result   outcome             // of the last save or restart
 	standing control.Diagnostics // mistakes in the source as it was last seen
 	building bool                // a new build, to restart with
 	loop     bool                // the restart is only for a call that doesn't return
 	quitAt   time.Time           // when Ctrl-\ was pressed for the running program
+	hold     hold
 
 	asked *control.Call    // waits until the program was left alone for a moment
 	calm  <-chan time.Time // when it was
@@ -181,11 +183,17 @@ func (r *runner) watch() error {
 			r.ready()
 		}
 	}
+	if r.hold.on {
+		r.pause()
+	}
 
 	tick := time.NewTicker(20 * time.Millisecond)
 	defer tick.Stop()
 	var kill <-chan time.Time
 	for {
+		if err := r.postponed(); err != nil {
+			return err
+		}
 		tick.Reset(r.pace())
 		select {
 		case err := <-r.done():
@@ -444,9 +452,9 @@ func (r *runner) over(err error) error {
 	e := control.Event{Event: "crashed", Signal: sig.String()}
 	switch {
 	case crash(sig) && r.command != "" && hopeless != nil:
-		return r.failed(e, "%s\nIt can't go on: %s. The next save starts it again", what(hopeless, r.verbose), hopeless.Hopeless)
+		return r.failed(e, "%s\nIt can't go on: %s. %s starts it again", what(hopeless, r.verbose), hopeless.Hopeless, whatNext(r.hold.on, "The next save"))
 	case crash(sig) && r.command != "":
-		return r.failed(e, "the program crashed (%v). The next save starts it again", sig)
+		return r.failed(e, "the program crashed (%v). %s starts it again", sig, whatNext(r.hold.on, "The next save"))
 	case crash(sig) && hopeless != nil:
 		r.tell(e, "✗", "%s\nIt can't go on: %s", what(hopeless, r.verbose), hopeless.Hopeless)
 	case len(waited) > 0 && r.command == "":
@@ -498,7 +506,7 @@ func (r *runner) look() error {
 		r.quiet = 0
 		now = stamps(r.s.Files())
 		r.s.Miss(now)
-		changed = diff(r.seen, now)
+		changed = r.collect(now, diff(r.seen, now))
 	}
 	held := false
 	if len(changed) == 0 && r.waiting {
@@ -551,9 +559,11 @@ func (r *runner) look() error {
 		}
 	}
 	if r.waiting = errors.Is(err, session.ErrWaiting); r.waiting {
+		r.hold.frame = append(r.hold.frame, slices.Collect(maps.Keys(changed))...)
 		r.tell(control.Event{Event: "waiting_for_frame", Files: slices.Sorted(maps.Keys(changed))}, "·", "%v", err)
 		return nil
 	}
+	r.hold.frame = nil
 	var again *session.Repeated
 	if errors.Is(err, session.ErrNothing) {
 		r.control.Emit(r.outcome(&session.Result{}, nil, changed, took))
@@ -682,13 +692,18 @@ func (r *runner) old() error {
 		if can {
 			then = "leaves that loop"
 		}
-		if r.command != "" && loop {
+		if r.command != "" && loop && !r.hold.on {
 			then += ". If it goes on for long, hcc restarts the program"
 		}
 		r.tell(e, "·", "still running its old code: %s. It gets the new code when it %s", strings.Join(names, ", "), then)
 	}
 	if len(old.Loops) > 0 {
 		why := "it keeps its old code because it doesn't return: " + list(old.Loops, r.verbose)
+		if r.hold.on {
+			r.hold.loops = true
+			r.tell(control.Event{Event: "still_running", Functions: old.Loops, Reasons: []string{why}}, "·", "a restart is needed, and hcc restart does that\n%s", why)
+			return nil
+		}
 		r.tell(control.Event{Event: "restarting", Functions: old.Loops, Reasons: []string{why}, Diagnostics: r.standing}, "↻", "a restart is needed\n%s", why)
 		r.loop = true
 		err := r.again(time.Now())
@@ -773,7 +788,7 @@ func (r *runner) loaded(n uint32) error {
 	case again:
 	case len(bad) > 0, err != nil && (r.pid != 0 || errors.As(err, new(*session.Debugger))):
 		r.tell(e, "✗", "a library was loaded without the latest changes\n%s", why)
-	case err != nil && r.command != "":
+	case err != nil && r.command != "" && !r.hold.on:
 		e.Event = "restarting"
 		r.tell(e, "↻", "a library was loaded without the latest changes, and a restart is needed\n%s", why)
 		return r.rebuild(t0)

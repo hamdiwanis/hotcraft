@@ -2,14 +2,16 @@
 
 # For editors: talking to a running hcc
 
-An editor needs three commands. They print JSON, one object per line, on
-standard output. Mistakes go to standard error, with exit status 1.
+An editor needs these commands. The first two print JSON, one object per line, on
+standard output, and the others print text for people. Mistakes go to standard error, with exit status 1.
 
 | Command | What it does |
 |---|---|
 | `hcc watch [DIR...]` | Prints what happens in every running hcc of this user, until it is stopped. |
 | `hcc status -json [-pid N]` | Prints the status of each running hcc, or of one. |
-| `hcc restart [-pid N]` | Restarts the program, and ends when it runs again. That fails for a program that hcc didn't start (`hcc attach`). The text on standard output is for people. |
+| `hcc restart [-pid N]` | Restarts the program, and ends when it runs again. That fails for a program that hcc didn't start (`hcc attach`). |
+| `hcc pause`, `hcc resume` | From then on, saves wait, or are patched again. Both take `-pid N` too. |
+| `hcc patch [-pid N]` | Patches with everything that was saved, also while hcc is paused. It fails if that is refused or doesn't compile, and if the program crashes at once. |
 
 Two more are for a program that waits after a crash. `hcc retry` runs the function
 again without a save, and `hcc skip` leaves it.
@@ -58,6 +60,9 @@ hcc that it is about:
 | `continued` | The program goes on after a crash: this function runs again, or was left. | `functions` |
 | `deoptimized`, `optimized` | A file runs without optimisation now, or with it again (`hcc deoptimize`, `hcc optimize`). | `functions`, `unsure`, `duration_ms` |
 | `waiting` | No program runs. The next save tries again. | |
+| `paused` | From now on, saves wait for `hcc patch`, and hcc doesn't restart the program by itself. | |
+| `saved` | While it is paused, other files wait than before. After `hcc patch` or a restart, none do. | `files`: all that wait. Missing if none do |
+| `resumed` | Every save is patched again. What waited comes next. | |
 | `ran` | Somebody asked [what ran](#what-ran). | `ran`, `idle`, `unsure` |
 | `warning`, `message` | Anything else that hcc says. | |
 | `exited` | Last, for each hcc. After `hcc attach` the program may go on. | `code`, unless hcc was killed |
@@ -103,10 +108,12 @@ hcc watch | jq --unbuffered -r 'select(.event == "compile_error").errors[] | "\(
 | `attached` | `true` if hcc didn't start the program (`hcc attach`). It can't restart it then. |
 | `state` | `running`, `crashed` (it waits, and a save goes on from there), `building`, or `waiting`: no program is left, and the next save starts it. |
 | `files` | How many files are watched. |
+| `paused` | `true` if saves wait for `hcc patch`. |
+| `changed` | The files that wait then. One that was saved and is as before doesn't count. |
 | `patched` | The functions patched since the program started, each with `name`, `file` and `line`. The place is that of the last compile, and missing if it isn't known. |
 | `deoptimized` | The files that run without optimisation. |
 | `errors`, `warnings` | The mistakes that stand. |
-| `last` | The last event, other than `compiling`, `waiting`, `ran`, `warning` and `message`. |
+| `last` | The last event, other than `compiling`, `waiting`, `paused`, `saved`, `resumed`, `ran`, `warning` and `message`. |
 
 ## The socket
 
@@ -114,13 +121,25 @@ The commands use a Unix socket called `control` in hcc's folder,
 `hotcraft-PID-RANDOM` in the temporary folder. Programs can use it directly, but
 have to check that the folder belongs to the user and is closed to others.
 
-A request is one JSON object on a line: `{"cmd":"status"}`, `{"cmd":"restart"}` or
-`{"cmd":"watch"}`. The first and the last take `"in":["/a/folder"]`. The answer is
+A request is one JSON object on a line, such as `{"cmd":"status"}`. `status` and
+`watch` take `"in":["/a/folder"]`. The answer is
 one line with `"ok":true` and the fields above, or `"ok":false` and `"error"`. After
 `watch`, the events follow on the same connection, without `hcc` in them. A
 connection that doesn't read is closed when 256 events wait for it.
 
-A request waits while a save compiles, but not during a build.
+| Request | Answer |
+|---|---|
+| `status`, `watch` | A [status](#status) |
+| `restart` | The event `watching`, or an error |
+| `patch` | The event that it led to, such as `patched` or `compile_error`, with the later events about it in `then`, such as `continued`. While hcc is paused, `unchanged` if nothing was saved |
+| `result` | The same for the last save. It handles what was just saved first. While hcc is paused it doesn't, and answers `paused` with the `files` that wait |
+| `pause`, `resume` | The event `paused` or `resumed` |
+| `retry`, `skip` | The event `continued`, or an error if the program doesn't wait after a crash |
+| `deoptimize`, `optimize` | The event `deoptimized` or `optimized`, or an error. They take `"file"` |
+| `ran-start`, `ran-stop` | See [below](#what-ran) |
+
+A request waits while a save compiles. During a build, only `patch`, `result`,
+`pause` and `resume` wait: until the program runs again, or can't.
 
 ### What ran
 

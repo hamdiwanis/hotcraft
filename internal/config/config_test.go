@@ -34,14 +34,14 @@ func TestFind(t *testing.T) {
   "build": "make", "compile_commands": "build", "log": "/tmp/x.log",
   "ignore": ["build"], "add_options": ["-Wno-error"], "drop_options": ["-Werror"],
   "generate": "make protos", "generate_from": ["protos"], "jobs": 3,
-  "on_patch": "make check", "notify": true
+  "on_patch": "make check", "notify": true, "manual": true
 }`)
 	s, err := Find(deep)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := &Settings{Path: filepath.Join(dir, "a", Name), Program: "build/game", Args: []string{"-level", "2"}, Build: "make", CompileCommands: "build", Log: "/tmp/x.log",
-		Ignore: []string{"build"}, AddOptions: []string{"-Wno-error"}, DropOptions: []string{"-Werror"}, Generate: "make protos", GenerateFrom: []string{"protos"}, Jobs: 3, OnPatch: "make check", Notify: true}
+		Ignore: []string{"build"}, AddOptions: []string{"-Wno-error"}, DropOptions: []string{"-Werror"}, Generate: "make protos", GenerateFrom: []string{"protos"}, Jobs: 3, OnPatch: "make check", Notify: true, Manual: true}
 	if !reflect.DeepEqual(s, want) {
 		t.Errorf("%+v, want %+v", s, want)
 	}
@@ -55,7 +55,7 @@ func TestFind(t *testing.T) {
 
 func TestMistakes(t *testing.T) {
 	for text, want := range map[string]string{
-		"{\n  \"build\": \"make\",\n  \"biuld\": \"make\"\n}": `:3: there is no setting "biuld", only program, args, build, compile_commands, log, ignore, add_options, drop_options, generate, generate_from, jobs, on_patch, notify`,
+		"{\n  \"build\": \"make\",\n  \"biuld\": \"make\"\n}": `:3: there is no setting "biuld", only program, args, build, compile_commands, log, ignore, add_options, drop_options, generate, generate_from, jobs, on_patch, notify, manual`,
 		"{\n  \"Build\": \"make\"}":                           `:2: there is no setting "Build"`,
 		"{\n\"build\": \"a\",\n\"build\": \"b\"}":             `:3: "build" is there twice`,
 		"{\n\"program\": [\"a\"]}":                            `:2: "program" has to be a text`,

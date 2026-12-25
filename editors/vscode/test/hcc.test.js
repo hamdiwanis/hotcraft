@@ -47,6 +47,21 @@ for (const build of ['', 'sh build.sh']) {
     assert.deepEqual(ui.picks.pop().map((i) => [i.label, i.description]), [['answer', 'main.c:9']]);
     assert.deepEqual(ui.shown.pop(), { file: path.join(link, 'main.c'), line: 8 });
 
+    await ui.run('pause');
+    await says('patched 1 function · paused');
+    p.edit('return 2;', 'return 3;');
+    await says('patched 1 function · paused, 1 file changed');
+    p.edit('return 3;', 'return 2;');
+    await says('patched 1 function · paused');
+    p.edit('return 2;', 'return 4;');
+    await ui.run('patch');
+    await until('the answer after the pause', () => p.said().answer === 4);
+    await says('patched 1 function · paused');
+    p.edit('return 4;', 'return 2;');
+    await ui.run('resume');
+    await until('the answer after hcc resume', () => p.said().answer === 2);
+    await says('patched 1 function');
+
     await ui.run('restart');
     await says('restarted: you asked for it');
     const next = await until('the next program', () => p.said().pid !== pid && p.said());

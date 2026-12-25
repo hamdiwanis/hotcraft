@@ -179,6 +179,10 @@ func (s *Session) Held() bool {
 	return err == nil && (m.Ready || len(s.stopped) > 0)
 }
 
+// GiveUp lets the program go on without the patch that Held is about. The next
+// one takes it along.
+func (s *Session) GiveUp() { s.release() }
+
 func (s *Session) release() {
 	if s.hooks.holding && s.Conn.Release() == nil {
 		s.hooks.holding = false

@@ -21,6 +21,8 @@ This will be the first release.
   `compile_commands.json`.
 - `hcc status` and `hcc restart` work from another terminal. `hcc ran` lists the
   functions that run while you use the program.
+- `hcc pause` and `hcc run -manual` let saves wait until `hcc patch` brings them in
+  together.
 - `hcc test` builds one test from only the files that it needs, and runs it.
 - An optional header runs your code before and after a patch, and carries objects
   over to a changed struct.

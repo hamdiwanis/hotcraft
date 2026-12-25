@@ -77,6 +77,8 @@ type Status struct {
 	Attached bool       `json:"attached,omitempty"` // hcc didn't start the program
 	State    string     `json:"state"`              // running, crashed, building, or waiting for a save
 	Files    int        `json:"files"`
+	Paused   bool       `json:"paused,omitempty"`
+	Changed  []string   `json:"changed,omitempty"` // files that wait, while it is paused
 	Patched  []Function `json:"patched,omitempty"` // since the program started
 	Diagnostics
 	Deoptimized []string `json:"deoptimized,omitempty"` // sources that run without optimisation for now

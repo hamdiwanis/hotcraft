@@ -33,6 +33,7 @@ type Settings struct {
 	Jobs            int
 	OnPatch         string
 	Notify          bool
+	Manual          bool
 
 	ignored map[string]bool // what was asked before
 }
@@ -59,6 +60,7 @@ func (s *Settings) keys() []key {
 		{"jobs", &s.Jobs, "a whole number"},
 		{"on_patch", &s.OnPatch, text},
 		{"notify", &s.Notify, "true or false"},
+		{"manual", &s.Manual, "true or false"},
 	}
 }
 

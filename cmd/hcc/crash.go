@@ -35,7 +35,7 @@ func (r *runner) waits(c *session.Crash) {
 		r.tty.restore()
 	}
 	r.crashes = append(r.crashes, c)
-	next := "It waits. The next save goes on from here"
+	next := "It waits. " + whatNext(r.hold.on, "The next save") + " goes on from here"
 	if len(r.crashes) > 1 {
 		next = "It waits like the one before"
 	}

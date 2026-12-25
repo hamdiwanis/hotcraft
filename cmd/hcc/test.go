@@ -17,6 +17,7 @@ func prepareTest(args []string) (*runner, error) {
 	db := fs.String("p", "", "")
 	target := fs.String("target", "", "")
 	only := fs.Bool("n", false, "")
+	manual := fs.Bool("manual", false, "")
 	verbose := fs.Bool("v", false, "")
 	log := fs.String("log", "", "")
 	fs.Parse(args)
@@ -58,7 +59,7 @@ func prepareTest(args []string) (*runner, error) {
 		command = append(command, "-target", *target)
 	}
 	program := append([]string{exe}, fs.Args()[min(2, fs.NArg()):]...)
-	return &runner{db: dir, from: folder(*db), command: compdb.Quote(append(command, src)...), began: began, verbose: *verbose, args: program}, nil
+	return &runner{db: dir, from: folder(*db), command: compdb.Quote(append(command, src)...), began: began, verbose: *verbose, args: program, hold: hold{on: *manual}}, nil
 }
 
 func database(src string) (string, error) {

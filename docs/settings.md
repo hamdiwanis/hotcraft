@@ -35,6 +35,7 @@ and `hcc try` don't.
 | `generate` | A command that makes generated code. hcc runs it after a save, before it compiles. Your build has to do the same, because hcc leaves it out when it builds |
 | `generate_from` | A list of the files that this command reads, such as `"protos/*.proto"`. hcc watches them too, and only runs the command when one of them was saved. Without this list, it runs on every save of a source file |
 | `on_patch` | Same as `-on-patch`, see below |
+| `manual` | Same as `-manual`: `true` starts paused, and saves wait for `hcc patch` |
 | `notify` | Same as `-notify`: `true` shows on the desktop what a save led to |
 | `jobs` | How many files hcc compiles at once. Otherwise, two fewer than there are processor cores. Precompiled headers are made on top of that, one at a time, with low priority |
 

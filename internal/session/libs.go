@@ -946,7 +946,7 @@ func (s *Session) patch(units []*unit, saved map[string]bool, res *Result) error
 // patches are live.
 func (s *Session) follow(mods []*module, patches []*link.Patch, res *Result) error {
 	s.settled()
-	s.retry()
+	s.Retry()
 	s.release()
 	var redirects []link.Redirect
 	for _, p := range patches {

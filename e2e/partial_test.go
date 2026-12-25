@@ -377,14 +377,16 @@ build one_test: link one_test.o area.o
 		}
 	}
 	editor := a.follow(dir)
-	a.begin("", "test", "-v", dir+"/one_test.cpp")
+	a.begin("", "test", "-v", "-manual", dir+"/one_test.cpp")
 	if st := editor.next("attached").Status; filepath.Base(st.Program) != "one_test" || !strings.Contains(st.Build, " test -n ") || st.Attached {
 		t.Errorf("attached to %+v", st)
 	}
 	a.waitLog("watching")
 	a.want(a.next(), "area", "6")
-
-	a.edit("area.h", "int a, b;", "int a, b, c;")
+	a.waitLog("paused")
+	a.change("area.h", "int a, b;", "int a, b, c;")
+	a.waits("area.h")
+	a.says("resume")
 	if e := editor.next("restarting"); !slices.Contains(e.Reasons, "the layout of Pair changed") {
 		t.Errorf("event %+v", e)
 	}

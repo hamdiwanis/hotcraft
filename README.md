@@ -46,6 +46,11 @@ patched, and `hcc restart` starts the program again with everything you saved.
 Ctrl-\ in hcc's own terminal does the same, unless the program takes over the
 keyboard. If several programs run, add `-pid N`.
 
+**Several files at once.** `hcc pause` lets saves wait, for example while you change
+branches. `hcc patch` then brings them in as one patch, and `hcc resume` goes back
+to a patch with every save. `hcc run -manual` starts paused. While it is paused,
+hotcraft doesn't restart the program by itself either.
+
 For VS Code there is an [extension](editors/vscode): compile errors in the editor,
 a list of what is patched, and a restart button. Other editors can use
 `hcc watch` in the same way, see [docs/protocol.md](docs/protocol.md).

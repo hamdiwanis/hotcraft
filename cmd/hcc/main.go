@@ -21,14 +21,18 @@ import (
 
 const usage = `hcc runs a C or C++ program and patches it on every save.
 
-  hcc run [-p DIR] [-build CMD] [-log FILE] [-v] [-notify] [-on-patch CMD]
-          [-- PROGRAM [ARGS...]]
-  hcc attach [-p DIR] [-log FILE] [-v] [-notify] [-on-patch CMD] PID
-  hcc test [-p DIR] [-target NAME] [-n] [-log FILE] [-v] FILE [-- ARGS...]
+  hcc run [-p DIR] [-build CMD] [-manual] [-log FILE] [-v] [-notify]
+          [-on-patch CMD] [-- PROGRAM [ARGS...]]
+  hcc attach [-p DIR] [-manual] [-log FILE] [-v] [-notify] [-on-patch CMD] PID
+  hcc test [-p DIR] [-target NAME] [-n] [-manual] [-log FILE] [-v] FILE
+           [-- ARGS...]
   hcc status [-pid N] [-json]
   hcc restart [-pid N]
   hcc retry [-pid N]
   hcc skip [-pid N]
+  hcc patch [-pid N]
+  hcc pause [-pid N]
+  hcc resume [-pid N]
   hcc ran [-seconds N] [-edit] [-pid N]
   hcc doctor [the same as for hcc run]
   hcc report [the same as for hcc run]
@@ -45,6 +49,7 @@ const usage = `hcc runs a C or C++ program and patches it on every save.
              hcc runs it at the start. When a change can't be patched or a
              crash can't be fixed, hcc restarts the program, and builds only
              if it has to
+  -manual    start paused, see below
   -log FILE  write hcc's messages to a file, for a program that uses the
              whole terminal; read them in another one with tail -f FILE
   -v         print timings and compile commands
@@ -76,6 +81,10 @@ without a save, and skip leaves the function that crashed: it returns 0.
 
 In an optimised program, deoptimize gives a source file code that a debugger can
 follow, and optimize puts it back.
+
+After pause, or with -manual, saves wait, and hcc doesn't restart the program by
+itself either. patch brings in all that was saved as one patch, and says what came
+of it. resume goes back to a patch with every save.
 
 ran lists which of the program's functions run while you do something in it,
 such as press a button. It leaves out those that run all the time.
@@ -143,8 +152,9 @@ func main() {
 	}
 	onPatch := fs.String("on-patch", "", "")
 	notify := fs.Bool("notify", false, "")
+	manual := fs.Bool("manual", false, "")
 	fs.Parse(os.Args[2:])
-	r := &runner{db: *db, command: *build, verbose: *verbose, args: fs.Args(), informer: informer{command: *onPatch, notify: *notify}}
+	r := &runner{db: *db, command: *build, verbose: *verbose, args: fs.Args(), informer: informer{command: *onPatch, notify: *notify}, hold: hold{on: *manual}}
 	if attaching {
 		pid, err := strconv.Atoi(fs.Arg(0))
 		if fs.NArg() != 1 || err != nil || pid <= 0 {

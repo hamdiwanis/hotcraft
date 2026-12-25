@@ -59,6 +59,9 @@ func (r *runner) configure(fs *flag.FlagSet, log *string) error {
 	if !given["notify"] {
 		r.informer.notify = set.Notify
 	}
+	if !given["manual"] {
+		r.hold.on = set.Manual
+	}
 	if len(r.args) == 0 && set.Program != "" {
 		r.args = append([]string{set.Program}, set.Args...)
 		taken = append([]string{"program: " + compdb.Quote(r.args...)}, taken...)

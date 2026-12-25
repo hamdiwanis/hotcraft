@@ -1,0 +1,239 @@
+package main
+
+import (
+	"crypto/sha256"
+	"fmt"
+	"maps"
+	"os"
+	"slices"
+	"time"
+
+	"github.com/hamdiwanis/hotcraft/internal/control"
+)
+
+// hold keeps saves back until the user asks for them.
+type hold struct {
+	on    bool
+	now   bool            // the user asked
+	files []string        // that wait
+	texts map[string]text // of the files as they were last handled
+	frame []string        // files of the patch that waits for hotcraft_frame()
+	calls []*control.Call // that wait for the end of a build
+	loops bool            // old code that doesn't return would need a restart
+}
+
+// outcome is what a save led to, and what came after that.
+type outcome struct {
+	control.Event
+	Then []control.Event `json:"then,omitempty"`
+}
+
+var outcomes = append([]string{"patched", "unchanged", "watching", "waiting_for_frame"}, failures...)
+
+type text struct {
+	stamp string
+	sum   [sha256.Size]byte
+}
+
+// failures are the outcomes that leave the program without what was saved.
+var failures = []string{"compile_error", "error", "refused", "crashed"}
+
+// collect returns what to patch with: nothing while hcc is paused.
+func (r *runner) collect(now map[string]string, changed map[string]bool) map[string]bool {
+	h := &r.hold
+	if !h.on || h.now {
+		return changed
+	}
+	r.remember(now)
+	if len(changed) > 0 {
+		now, changed = r.settle(now, changed)
+	}
+	for f := range changed {
+		t := h.texts[f]
+		if sum, err := sumOf(f); err == nil && t.stamp == r.seen[f] && t.sum == sum {
+			r.seen[f], h.texts[f] = now[f], text{now[f], sum}
+			delete(changed, f) // it is as before
+		}
+	}
+	if len(changed) > 0 && r.waiting {
+		r.s.GiveUp()
+		r.waiting = false
+		for _, f := range h.frame {
+			r.seen[f], changed[f] = "", true
+		}
+	}
+	saved := slices.Sorted(maps.Keys(changed))
+	if slices.Equal(saved, h.files) {
+		return nil
+	}
+	e := control.Event{Event: "saved", Files: saved}
+	if len(saved) > 0 {
+		e.Mark, e.Message = "·", "waiting for hcc patch: "+files(saved, 0, false)
+	}
+	if len(h.files) == 0 {
+		write(e.Mark, e.Message)
+	}
+	h.files = saved
+	r.control.Emit(e)
+	return nil
+}
+
+// remember keeps the texts of files that are still as they were handled.
+func (r *runner) remember(now map[string]string) {
+	sums := map[string]text{}
+	for f, stamp := range r.seen {
+		if stamp == "" || stamp != now[f] || stamp == r.hold.texts[f].stamp {
+			continue
+		}
+		if sum, err := sumOf(f); err == nil {
+			sums[f] = text{stamp, sum}
+		}
+	}
+	for f, stamp := range fresh(slices.Collect(maps.Keys(sums))) {
+		if t := sums[f]; t.stamp == stamp {
+			r.hold.texts[f] = t
+		}
+	}
+}
+
+func sumOf(file string) (sum [sha256.Size]byte, err error) {
+	b, err := os.ReadFile(file)
+	return sha256.Sum256(b), err
+}
+
+func (r *runner) unsaved() (now map[string]string, changed map[string]bool) {
+	now = fresh(r.s.Files())
+	return now, diff(r.seen, now)
+}
+
+// catchUp handles all that was saved, also while hcc is paused.
+func (r *runner) catchUp() error {
+	r.hold.now = true
+	defer func() { r.hold.now = false }()
+	if r.alive && len(r.crashes) == 0 {
+		r.crashed()
+	}
+	for len(r.term)+len(r.quit) == 0 {
+		if _, changed := r.unsaved(); len(changed) == 0 {
+			break
+		}
+		r.quiet = 0
+		if err := r.look(); err != nil {
+			return err
+		}
+		if r.alive && (r.hopeless != nil || len(r.s.Done) > 0) {
+			if err := r.ending(); err != nil {
+				return err
+			}
+		}
+		if !r.alive {
+			break
+		}
+	}
+	return nil
+}
+
+// saves carries out the requests about when to patch.
+func (r *runner) saves(cmd string) (any, error) {
+	h := &r.hold
+	before := r.result.Time
+	switch cmd {
+	case "pause":
+		if h.on {
+			r.collect(r.unsaved())
+		} else {
+			r.pause()
+		}
+		return r.paused(), nil
+	case "resume":
+		e := control.Event{Event: "resumed", Mark: "·", Message: "every save is patched again"}.Stamp()
+		if h.on {
+			if h.loops {
+				r.s.Retry()
+			}
+			r.quiet = 0
+			*h = hold{calls: h.calls}
+			write(e.Mark, e.Message)
+			r.control.Emit(e)
+		}
+		return e, nil
+	case "result":
+		if h.on {
+			if r.collect(r.unsaved()); len(h.files) > 0 {
+				return r.paused(), nil
+			}
+			return r.result, nil
+		}
+		if err := r.catchUp(); err != nil {
+			return nil, fatal{err}
+		}
+		return r.result, nil
+	}
+	err := r.catchUp()
+	if err == nil && !r.alive && r.result.Time == before {
+		err = r.again(time.Now())
+	}
+	if err != nil {
+		return nil, fatal{err}
+	}
+	if h.on && r.result.Time == before && !r.waiting && !slices.Contains(failures, r.result.Event.Event) {
+		return control.Event{Event: "unchanged", Mark: "·", Message: "nothing new since the last patch"}.Stamp(), nil
+	}
+	return r.result, nil
+}
+
+func (r *runner) pause() {
+	r.hold.on, r.hold.texts = true, map[string]text{}
+	r.noticed = time.Time{}
+	e := r.paused()
+	write(e.Mark, e.Message)
+	r.control.Emit(e)
+	r.collect(r.unsaved())
+}
+
+func (r *runner) paused() control.Event {
+	e := control.Event{Event: "paused", Mark: "·", Files: r.hold.files, Message: "paused: saves wait for hcc patch, or for hcc resume"}
+	if len(e.Files) > 0 {
+		e.Message = pausedWith(len(e.Files))
+	}
+	return e.Stamp()
+}
+
+func pausedWith(changed int) string {
+	switch changed {
+	case 0:
+		return "paused, nothing changed"
+	case 1:
+		return "paused, 1 file changed"
+	}
+	return fmt.Sprintf("paused, %d files changed", changed)
+}
+
+// whatNext names what makes hcc try again: a save, in the words of the caller,
+// or an order.
+func whatNext(paused bool, save string) string {
+	if paused {
+		return "hcc patch"
+	}
+	return save
+}
+
+// postpone keeps a request for after the build, and reports whether it did.
+func (r *runner) postpone(c *control.Call) bool {
+	if !r.building || !slices.Contains([]string{"patch", "pause", "resume", "result"}, c.Cmd) {
+		return false
+	}
+	r.hold.calls = append(r.hold.calls, c)
+	return true
+}
+
+func (r *runner) postponed() error {
+	for len(r.hold.calls) > 0 {
+		c := r.hold.calls[0]
+		r.hold.calls = r.hold.calls[1:]
+		if err := r.answer(c); err != nil {
+			return err
+		}
+	}
+	return nil
+}

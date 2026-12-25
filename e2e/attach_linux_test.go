@@ -126,6 +126,12 @@ func TestAttach(t *testing.T) {
 	a.waitLog("can't restart it")
 	a.patched(a.edit("other.cpp", "side * side", "side * side + 1"), "Square::area() const", "*")
 	a.want(a.next(), "area", "10", "pid", strconv.Itoa(cmd.Process.Pid), "bad", "0")
+	a.says("pause", "paused")
+	a.change("main.cpp", `"v2"`, `"v3"`)
+	a.waits("main.cpp")
+	a.want(a.next(), "label", "v2")
+	a.says("patch", "patched label()")
+	a.want(a.next(), "label", "v3", "pid", strconv.Itoa(cmd.Process.Pid))
 }
 
 // TestAttachEvents is what an editor hears about a program that hcc can't
