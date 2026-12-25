@@ -511,6 +511,8 @@ middle of the 5-byte jump to the new code. Such a function isn't patched any mor
     moved variable in such a section;
   - a new function that a library has too, or that was only declared `weak`,
     if older code calls it;
+  - one more or one fewer of several static variables with the same name in
+    one function;
   - a function that puts addresses of its labels (`&&label`) into memory
     itself. A static table of them is fine.
 - A restart loses the program's state, and processes that it started are left

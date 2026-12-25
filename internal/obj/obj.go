@@ -155,15 +155,19 @@ func (f *File) nameStatics() {
 	}
 	seen := map[string]int{}
 	for _, a := range f.Atoms {
-		if len(users[a]) != 1 {
+		if a.Kind == Text {
 			continue
+		}
+		in := "" // an always_inline function's have several users
+		if len(users[a]) == 1 {
+			in = users[a][0].Name()
 		}
 		for _, n := range a.Names {
 			m := numbered.FindStringSubmatch(n.Name)
 			if n.Global || m == nil {
 				continue
 			}
-			name := m[1] + "@" + users[a][0].Name()
+			name := m[1] + "@" + in
 			if seen[name]++; seen[name] > 1 { // two of the same name, in different blocks
 				name += fmt.Sprint("#", seen[name])
 			}

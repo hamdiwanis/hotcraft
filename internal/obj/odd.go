@@ -2,7 +2,9 @@ package obj
 
 import (
 	"cmp"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -71,3 +73,33 @@ func (a *Atom) KeepsLabels(arm bool) bool {
 	}
 	return a.Kind == Text && jumps && takes
 }
+
+var nested = regexp.MustCompile(`E\d`)
+
+// Static returns the name that a function's static variable shares with others
+// of the function, in other blocks of it. They only differ in a number.
+func Static(name string) (shared string, ok bool) {
+	if v, fn, ok := strings.Cut(name, "@"); ok { // from nameStatics
+		fn, _, _ = strings.Cut(fn, "#")
+		return strings.TrimPrefix(v, fn+".") + "@" + fn, true
+	}
+	if !strings.HasPrefix(strings.TrimLeft(name, "_"), "ZZ") {
+		fn, v, ok := strings.Cut(name, ".") // clang's first one
+		return v + "@" + fn, ok
+	}
+	at := nested.FindAllStringIndex(name, -1)
+	for i := len(at) - 1; i >= 0; i-- {
+		rest := name[at[i][0]+1:]
+		digits := len(rest) - len(strings.TrimLeft(rest, "0123456789"))
+		n, err := strconv.Atoi(rest[:digits])
+		if err != nil || digits+n > len(rest) {
+			continue
+		}
+		if tail := rest[digits+n:]; tail == "" || another.MatchString(tail) {
+			return strings.TrimSuffix(name, tail), true
+		}
+	}
+	return "", false
+}
+
+var another = regexp.MustCompile(`^(_\d|__\d+_)$`)

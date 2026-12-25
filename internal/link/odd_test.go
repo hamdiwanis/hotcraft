@@ -92,9 +92,11 @@ type edit struct {
 func TestOdd(t *testing.T) {
 	const (
 		interp = "int f(int n) { static void *K ops[] = {&&a, &&b}; MORE goto *ops[n]; a: return 1; b: return 2; }\n"
+		warned = "int f(void) { MORE { static int n; n++; } { static int n; n += 2; } return 0; }\n"
 		pick   = "static int one(void) { return 1; } static int two(void) { return 2; }\nstatic void *pick(void) { return ONE; }\nint chosen(void) __attribute__((ifunc(\"pick\")));\n"
 		places = "__attribute__((section(\".text.hot\"))) int one(void) { return 1; }\n__attribute__((section(\".text.hot\"))) int two(void) { return TWO; }\n"
 		vars   = "__attribute__((section(\".data.mine\"))) int x = 1;\n__attribute__((section(\".data.mine\"))) int y = Y;\n"
+		both   = "static inline __attribute__((always_inline)) int next(void) { static int n = 5; return ++n; }\nint f(void) { MORE return next(); } int g(void) { return next(); }\n"
 	)
 	with := strings.NewReplacer
 	for _, e := range []edit{
@@ -107,6 +109,9 @@ func TestOdd(t *testing.T) {
 		{name: "labels elsewhere", a: with("K", "", "MORE", "").Replace(interp), file: "a.c", text: with("K", "", "MORE", "n = ~n;").Replace(interp), patched: []string{"f"}},
 		{name: "constant labels", a: with("K", "const", "MORE", "n = !n;").Replace(interp), file: "a.c", text: with("K", "const", "MORE", "n = ~n;").Replace(interp), patched: []string{"f"}},
 		{name: "labels put into memory by code", a: "int f(int n) { static void *to; if (!to) to = n ? &&a : &&b; goto *to; a: return n; b: return 1; }", file: "a.c", text: "int f(int n) { static void *to; if (!to) to = n ? &&a : &&b; goto *to; a: return n; b: return 2; }", refused: "labels"},
+		{name: "one more static in front", a: strings.Replace(warned, "MORE", "", 1), file: "a.c", text: strings.Replace(warned, "MORE", "{ static int n; n += 3; }", 1), refused: "several static variables"},
+		{name: "another static in front", a: strings.Replace(warned, "MORE", "", 1), file: "a.c", text: strings.Replace(warned, "MORE", "{ static int m; m += 3; }", 1), patched: []string{"f"}},
+		{name: "static of an inline function", a: strings.Replace(both, "MORE", "", 1), file: "a.c", text: strings.Replace(both, "MORE", "static int m, k; m += ++k;", 1), patched: []string{"f"}},
 
 		{name: "ifunc", a: strings.Replace(pick, "ONE", "one", 1), file: "a.c", text: strings.Replace(pick, "ONE", "two", 1), refused: "picks|pick", elf: true},
 		{name: "calls an ifunc", a: strings.Replace(pick, "ONE", "one", 1), b: "int chosen(void); int f(void) { return chosen(); }", file: "b.c", text: "int chosen(void); int f(void) { return chosen() + 1; }", refused: "chosen is one of several", elf: true},
@@ -163,6 +168,18 @@ func (e edit) check(t *testing.T, goos string, cc []string) {
 		}
 		if len(l.Kept) > 0 {
 			t.Errorf("kept %q", l.Kept)
+		}
+	}
+	if e.name == "static of an inline function" {
+		l.Commit()
+		if n := len(slices.Collect(func(yield func(string) bool) {
+			for n := range p.Locals["a.c"] {
+				if strings.Contains(n, "n@") {
+					yield(n)
+				}
+			}
+		})); n > 1 {
+			t.Errorf("a new copy of n: %v", p.Locals["a.c"])
 		}
 	}
 }

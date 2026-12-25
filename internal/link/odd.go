@@ -13,6 +13,7 @@ import (
 // can't make.
 func (l *linker) checkOdd(source string, old, new *obj.File) {
 	l.checkSections(old, new)
+	l.checkStatics(source, old, new)
 	l.checkNew(source, old, new)
 }
 
@@ -39,6 +40,30 @@ func (l *linker) checkSections(old, new *obj.File) {
 			}
 		case o.Atom.Size != d.Atom.Size || !slices.Equal(places(was), places(is)):
 			l.reason("the section %s has several variables, and they changed", d.Atom.Section)
+		}
+	}
+}
+
+// checkStatics refuses to add or remove one of several static variables with
+// the same name in one function. Compilers number them, so it could get the
+// value of another one.
+func (l *linker) checkStatics(source string, old, new *obj.File) {
+	count := func(f *obj.File) map[string]int {
+		out := map[string]int{}
+		for _, a := range f.Atoms {
+			if a.Kind == obj.Text || a.Kind == obj.ROData {
+				continue
+			}
+			if s, ok := obj.Static(a.Name()); ok {
+				out[s]++
+			}
+		}
+		return out
+	}
+	was, is := count(old), count(new)
+	for _, a := range new.Atoms {
+		if s, ok := obj.Static(a.Name()); ok && was[s] > 0 && is[s] > 0 && was[s] != is[s] {
+			l.reason("there are several static variables like %s, and one was added or removed", a.Name())
 		}
 	}
 }
