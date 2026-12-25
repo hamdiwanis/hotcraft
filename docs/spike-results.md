@@ -1237,10 +1237,16 @@ The 30 that differ:
 - 4 change a constructor that had only run for global objects, before `main`. hcc
   says of such a function that it hasn't run since the patch, if the program goes on
   for a second; these end at once.
-- 20 have no right result: the change makes the program read a variable that was
-  never set, throw out of a signal handler, or count until a number overflows. 5 of
-  14 that depend on the compiler's options were looked at, with gcc 13; the others are
-  the same count in the same part of the tests with other compilers.
+- 20 have no right result, each checked with a sanitizer, valgrind or other options:
+  - 8 (`pr49712.c` and `pr83298.c` with four compilers): a loop now counts down
+    until an `int` overflows. That takes almost 5 s as built and 2 to 3 s with hcc's
+    options, and the script stops a program after 4 s.
+  - 6 (`except-1.C`, three changes with two compilers): it throws out of a signal
+    handler and needs `-fnon-call-exceptions`, which the script leaves out. Without
+    it, a fresh build aborts, and one with only `-fPIC` more doesn't.
+  - 5 (`pr64242.c` twice, `pr109925.c`, `pr90025.c`, `va-arg-20.c`): the change makes
+    it read memory that was never set.
+  - 1 (`return-8b.C`): it reaches `__builtin_unreachable()`.
 
 An earlier version, with another third of the tests, had two more mistakes, both
 fixed: a pointer that a patch made to a changed function led to the older code, and a
