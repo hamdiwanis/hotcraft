@@ -48,7 +48,7 @@ After this, hotcraft is an honest alternative for debug builds.
 | 2 | **Fast start** | Every file is compiled once at the start: 5 to 7 s for btop on a Mac, 52 s in CI. | Watching starts within a second or two, from the object files of your own build. | M | to do |
 | 3 | **No `compile_commands.json` needed** | Projects with a plain Makefile, such as Redis, don't have one. | hotcraft records the commands while `-build` runs. | M | done on Linux, not run on a Mac yet |
 | 4 | **Six real programs** | It decides whether hotcraft can be trusted. | 20 ordinary edits each on Doom, Redis, OpenTTD, Dear ImGui, tmux and SQLite, on both systems: never a wrong "patched", and at least 80% of function edits go live. | M | to do |
-| 5 | **A window on Linux** | No program with a window has run there yet. | The demo game takes its three edits on Linux. | S | to do |
+| 5 | **A window on Linux** | No program with a window has run there yet. | The demo game takes its three edits on Linux. | S | done |
 | 6 | **Shared libraries** | Engines and larger programs are split into them. | An edit in a `.so` or `.dylib` goes live, also if it was loaded later. | L | to do |
 | 7 | **Debugger** | Nobody gives up breakpoints. | gdb and lldb stop, step and show variables in patched code. | L | to do |
 | 8 | **Release** | C and C++ developers may not have Go. | Ready-made downloads, a Homebrew package and install steps in the README. The repository is public. | S | partly done: everything is prepared. What is left is for the owner, see [release.md](release.md): decide who may download it (the repository stays private for now), publish, create the Homebrew tap |

@@ -342,6 +342,9 @@ of the game's functions. Now 25 of 25 looks agree with gdb. Code that a library
 makes while it runs, such as Mesa's shaders, has no tables; then hotcraft
 guesses as before, and doesn't restart because of a guess.
 
+A fibre that is switched off isn't on any thread's stack, so hotcraft doesn't
+find old code there and gives no hint.
+
 With clang, `main` can change without an edit to it: when a function in the same
 file begins to call something that may throw, `main` gets code for that. This
 leads to a restart too.
@@ -427,10 +430,15 @@ These were all patched while it ran:
 A mistake and a new struct field also went as described above, and after a crash
 the fix started the game again, as it did then. hotcraft needed no change for the
 game itself. Its main loop calls a function for each
-frame, as games mostly do: code in `main` itself would keep running as it was.
+frame, as games mostly do: code in `main` itself needs a restart.
 
-`docs/demo/make.py` makes the recording in the README from a real run. The game
-hasn't been tried on Linux.
+`docs/demo/make.py` makes the recording in the README from a real run.
+
+On Linux, the three edits of the recording work in an X11 window too, drawn with
+OpenGL or without. `TestGameWindow` makes them in a window on a virtual screen
+(Xvfb) and looks at the picture: the hero jumps higher than it ever did before,
+the sky is an evening sky, and the hero wears a hat. All in the same process. It
+hasn't been tried on Wayland or with a real graphics card.
 
 ## One test, before the build ends
 
@@ -768,10 +776,12 @@ HOTCRAFT_LARGE=5000 HOTCRAFT_WAIT=30m go test ./e2e -run TestLarge -v -timeout 6
 ## Next
 
 1. Run `hcc attach PID` on a Mac.
-2. The game on Linux: no program with a window has run there yet.
 
 ## Running the tests
 
 ```bash
 go test ./e2e
 ```
+
+The tests of the game are skipped without CMake and SDL3, and `TestGameWindow`
+also without Xvfb. CI has them all.

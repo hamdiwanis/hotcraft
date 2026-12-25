@@ -6,8 +6,14 @@ A small platformer in C++ and SDL3. Start it with hotcraft, then change its
 rules, colours or level in your editor. Each save shows up in the running game,
 and your hero stays where they are.
 
-You need CMake and SDL3 (`brew install cmake sdl3` on a Mac), and hotcraft
-itself: `go build -o bin/hcc ./cmd/hcc` in the root of this
+You need CMake and SDL3:
+
+- on a Mac, `brew install cmake sdl3`
+- on Ubuntu 25.04, Debian 13 or newer, `sudo apt install g++ cmake libsdl3-dev`
+- on an older Linux,
+  [build SDL3 yourself](https://github.com/libsdl-org/SDL/blob/main/INSTALL.md)
+
+And hotcraft itself: `go build -o bin/hcc ./cmd/hcc` in the root of this
 repository. Then, in this folder:
 
 ```bash
