@@ -279,8 +279,58 @@ leaves `-g` out when no build type is set. hotcraft warns about this too, and
 refuses the saves that need such a variable or function. The others are patched.
 On Linux the symbol table has the file names, so `-g` isn't needed.
 
+## Without `compile_commands.json`
+
+Without `-p`, and without that file next to the program, hotcraft records how
+the build compiles each file:
+
+- **Linux:** a small library is loaded into every process of the build
+  (`LD_PRELOAD`) and writes down its folder and command. A list of system calls
+  to intercept isn't needed: the compiler itself reports how it was started. So
+  it doesn't matter who starts it, or whether that is by name or by path.
+- **macOS** doesn't let `make`, `sh` and its own compilers load a library. There,
+  a folder with links to `hcc` stands in front of `PATH`, one for each compiler,
+  `ar`, `ld`, `cp` and `mv`. Each writes down its command and becomes the real
+  one. This hasn't run on a Mac yet. On Linux it passes the same tests as the
+  library.
+
+hotcraft reads the compiles, the archives and the links out of that. The files
+of the program are those that its link leads to, so the checks of a `configure`
+script and other programs of the same build are left out. If a file is compiled
+twice, the command whose object file went into the program counts.
+
+**A build that has nothing to do shows nothing.** The commands are kept in the
+user's cache folder, for the folder in which `hcc` was started, and only the
+user can read them. Each has the size and time of the object file it made. If
+that isn't the same any more, another build made it, maybe with other options:
+hotcraft then runs the command again, and believes it only if the result is the
+same object file.
+
+**Files that hotcraft has no command for are named.** The program's debug
+information says what it was compiled from. hotcraft watches those files too. A
+save of one, or of a header, which they may use, restarts the program; the
+build has to compile the file then, so the next save is patched.
+
+**A Makefile that doesn't know who uses a header** links the program again with
+old object files. hotcraft compares each object file with the files it was made
+from, deletes the old ones and builds once more. If that doesn't help, it says
+so and the program goes on.
+
+**Redis**, on Linux with `-build "make -j2 noopt"`: hotcraft recorded all 250
+files of `redis-server`, with jemalloc, Lua and the other libraries in the
+repository. An edit in `db.c` and one in `server.c` went live, with the same
+process and its data. The same worked in a second run, in which `make` had only
+those two files to compile.
+
 ## Known limits
 
+- **Recording a build** misses compilers that are linked statically (Linux) and
+  builds that throw away the environment. On macOS it also misses a compiler that
+  is called by its path, as CMake does, and one from a folder that the build
+  itself adds to `PATH`. CMake makes a `compile_commands.json` with
+  `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON`. A folder that `cmake` or `configure` sets
+  up during `-build` on macOS remembers hotcraft's link as its compiler; it goes
+  on working as long as `hcc` and the cache folder are there.
 - **Linux: a patch restarts some timeouts.** `epoll_wait`, `semtimedop`,
   `sigtimedwait` and sockets with a timeout wait their full time again after a
   patch. `poll`, `select` and `nanosleep` keep the time that was left.

@@ -58,6 +58,7 @@ type app struct {
 	env   []string // more of it for hotcraft
 	group bool     // hotcraft and the program get a process group, as in a terminal
 	done  chan error
+	cwd   string // where hotcraft runs; empty for here
 }
 
 // build copies a test program to a temporary folder and compiles it the
@@ -195,6 +196,7 @@ func (a *app) begin(mode string, args ...string) {
 	a.cmd = exec.Command(bin, args...)
 	a.cmd.Env = append(append(os.Environ(), "HOTCRAFT_FAST="+mode), a.env...)
 	a.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: a.group}
+	a.cmd.Dir = a.cwd
 	stdout, _ := a.cmd.StdoutPipe()
 	stderr, _ := a.cmd.StderrPipe()
 	if err := a.cmd.Start(); err != nil {

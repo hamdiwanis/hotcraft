@@ -1,6 +1,7 @@
 package session
 
 import (
+	"cmp"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -63,7 +64,7 @@ func members(entries []compdb.Entry, im *image.Image) (in []*member, others []st
 func choose(group []*member, im *image.Image) []*member {
 	objects := map[string][]string{}
 	for _, m := range group {
-		if o := m.Object(); o != "" {
+		if o := cmp.Or(m.Product, m.Object()); o != "" {
 			objects[m.Source] = append(objects[m.Source], o)
 		}
 	}

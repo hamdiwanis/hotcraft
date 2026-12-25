@@ -210,3 +210,13 @@ func (im *Image) defines(unit int, name string, y Sym) bool {
 	_, ok := u.syms[name]
 	return ok || im.sized // macOS lists all functions of a file, Linux only the unexported ones
 }
+
+// Sources has only the names of files without debug information.
+func (im *Image) Sources() []string {
+	out := im.paths()
+	for _, s := range im.sources {
+		out = append(out, s.path)
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}

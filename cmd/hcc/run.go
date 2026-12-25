@@ -16,6 +16,7 @@ import (
 
 	"github.com/hamdiwanis/hotcraft/internal/control"
 	"github.com/hamdiwanis/hotcraft/internal/link"
+	"github.com/hamdiwanis/hotcraft/internal/record"
 	"github.com/hamdiwanis/hotcraft/internal/session"
 )
 
@@ -27,8 +28,9 @@ type runner struct {
 	db      string
 	command string // builds the program; empty if hotcraft shouldn't
 	verbose bool
-	args    []string // the program and its arguments
-	ready   func()   // called once the program runs; may be nil
+	args    []string         // the program and its arguments
+	ready   func()           // called once the program runs; may be nil
+	rec     *record.Recorder // of the build, if there is no compile_commands.json
 
 	s     *session.Session
 	alive bool                 // the program is running
@@ -52,6 +54,7 @@ type runner struct {
 	advised bool            // about -build
 	waiting bool            // for the program to call hotcraft_frame()
 	warned  string          // about the kind of build
+	missed  string          // the last warning about files without a command
 }
 
 // ended ends the run with an exit status.
@@ -88,6 +91,9 @@ func (r *runner) watch() error {
 	r.tty = openTerminal()
 
 	if r.command != "" {
+		if err := r.record(); err != nil {
+			return err
+		}
 		say("›", "building: %s", r.command)
 		if _, err := r.build(true); errors.As(err, &ended{}) {
 			return err
@@ -100,11 +106,9 @@ func (r *runner) watch() error {
 		return err
 	}
 	r.args[0] = exe
-	if r.db == "" {
-		r.db = filepath.Dir(exe)
-	}
+	r.findCommands()
 	if r.s, err = session.Prepare(r.db, exe); err != nil {
-		return err
+		return r.advise(err)
 	}
 	r.s.Rebuilds = r.command != ""
 	if r.verbose {
@@ -163,6 +167,7 @@ func (r *runner) watch() error {
 // warn says so if the program isn't a debug build. Otherwise nothing shows it:
 // the saves that have no effect look like the others.
 func (r *runner) warn() {
+	r.warnMissing()
 	text := ""
 	if o := r.s.Unfit(); o != nil {
 		var lines []string
@@ -172,7 +177,7 @@ func (r *runner) warn() {
 		if len(o.Lost) > 0 {
 			lines = append(lines, fmt.Sprintf("the static functions and variables of %s can't be found, so saves that need them will be refused", files(o.Lost, o.Of, true)))
 		}
-		text = strings.Join(append(lines, debugBuild(r.db, o)), "\n")
+		text = strings.Join(append(lines, debugBuild(r.folder(), o)), "\n")
 	}
 	if text != "" && text != r.warned {
 		say("!", "%s", text)
@@ -454,6 +459,7 @@ func (r *runner) rebuild(saved time.Time) error {
 		if changed := diff(r.seen, now); len(changed) > 0 {
 			r.seen, changed = r.settle(now, changed)
 			r.s.Discard(slices.Collect(maps.Keys(changed)))
+			r.discardMissing()
 			say("·", "a file was saved during the build")
 			continue
 		}
@@ -467,6 +473,7 @@ func (r *runner) rebuild(saved time.Time) error {
 		case errors.As(err, &old) && !again:
 			again = true
 			r.s.Discard(old.Files)
+			r.discardMissing()
 			continue
 		case errors.As(err, &old):
 			r.tell(control.Event{Event: "error"}, "✗", "the build command ended well but didn't bring %s up to date: %s is newer; %s", old.Program, old.Files[0], still())
@@ -553,6 +560,18 @@ func (r *runner) build(live bool) (string, error) {
 		// Ctrl-C is for the program, which may not even end then.
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		signalled = func(sig syscall.Signal) { syscall.Kill(-cmd.Process.Pid, sig) }
+	}
+	if r.rec != nil {
+		env, err := r.rec.Begin()
+		if err != nil {
+			return "", err
+		}
+		cmd.Env = env
+		defer func() {
+			if err := r.rec.End(); err != nil {
+				say("✗", "the commands of the build couldn't be recorded: %v", err)
+			}
+		}()
 	}
 	cmd.WaitDelay = time.Second // for a server that the build leaves behind
 	if err := cmd.Start(); err != nil {

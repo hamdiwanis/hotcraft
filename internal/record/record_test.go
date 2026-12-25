@@ -1,0 +1,328 @@
+package record
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/hamdiwanis/hotcraft/internal/compdb"
+	"github.com/hamdiwanis/hotcraft/internal/image"
+)
+
+func TestMain(m *testing.M) {
+	Compile()
+	if os.Getenv(logVar) != "" {
+		fmt.Println("a link that hcc doesn't recognise")
+		os.Exit(99) // or the build would run these tests, and so on
+	}
+	os.Exit(m.Run())
+}
+
+type folder struct {
+	*testing.T
+	dir string
+	r   *Recorder
+}
+
+func both(t *testing.T, test func(f *folder)) {
+	for _, with := range []string{"library", "links"} {
+		t.Run(with, func(t *testing.T) {
+			tmp := t.TempDir()
+			t.Setenv("HOTCRAFT_RECORD_WITH", with)
+			t.Setenv("HOME", tmp)
+			t.Setenv("XDG_CACHE_HOME", filepath.Join(tmp, "cache"))
+			for v, def := range map[string]string{"CC": "cc", "CXX": "c++"} {
+				if os.Getenv(v) == "" {
+					t.Setenv(v, def)
+				}
+			}
+			dir, err := filepath.EvalSymlinks(tmp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f := &folder{T: t, dir: filepath.Join(dir, "a folder")}
+			os.Mkdir(f.dir, 0o755)
+			if f.r, err = Open(f.dir); err != nil {
+				t.Fatal(err)
+			}
+			test(f)
+		})
+	}
+}
+
+func (f *folder) write(files ...string) {
+	f.Helper()
+	for i := 0; i < len(files); i += 2 {
+		p := filepath.Join(f.dir, files[i])
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		if err := os.WriteFile(p, []byte(files[i+1]), 0o755); err != nil {
+			f.Fatal(err)
+		}
+	}
+}
+
+func (f *folder) build(script string) (string, error) {
+	f.Helper()
+	env, err := f.r.Begin()
+	if err != nil {
+		f.Fatal(err)
+	}
+	cmd := exec.Command("sh", "-c", script)
+	cmd.Dir, cmd.Env = f.dir, env
+	cmd.Stdin = strings.NewReader("int from_stdin;")
+	out, err := cmd.CombinedOutput()
+	if err := f.r.End(); err != nil {
+		f.Fatal(err)
+	}
+	return string(out), err
+}
+
+func (f *folder) sh(script string) {
+	f.Helper()
+	cmd := exec.Command("sh", "-c", script)
+	cmd.Dir = f.dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		f.Fatalf("%s: %v\n%s", script, err, out)
+	}
+}
+
+func (f *folder) builds(script string) {
+	f.Helper()
+	if out, err := f.build(script); err != nil {
+		f.Fatalf("%s: %v\n%s", script, err, out)
+	}
+}
+
+// load returns "file: options" for each file, and the missing ones.
+func (f *folder) load(program string) (known map[string]string, missing string) {
+	f.Helper()
+	program = filepath.Join(f.dir, program)
+	im, err := image.Open(program)
+	if err != nil {
+		f.Fatal(err)
+	}
+	entries, lost, err := Load(f.r.Path, program, im.Sources())
+	if err != nil {
+		f.Fatal(err)
+	}
+	name := func(p string) string {
+		rel, _ := filepath.Rel(f.dir, p)
+		return rel
+	}
+	known = map[string]string{}
+	for _, e := range entries {
+		var o []string
+		for _, a := range e.Args[1:] {
+			if strings.HasPrefix(a, "-D") {
+				o = append(o, a)
+			}
+		}
+		known[name(e.Source)] = strings.Join(o, " ")
+		f.compiles(e)
+	}
+	for i := range lost {
+		lost[i] = name(lost[i])
+	}
+	return known, strings.Join(lost, " ")
+}
+
+func (f *folder) compiles(e compdb.Entry) {
+	f.Helper()
+	args := e.Command(filepath.Join(f.TempDir(), "a.o"), filepath.Join(f.TempDir(), "a.d"))
+	cmd := exec.Command(args[0], args[1:]...)
+	cmd.Dir = e.Dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		f.Errorf("%q: %v\n%s", args, err, out)
+	}
+}
+
+func (f *folder) wants(program string, want map[string]string, missing string) {
+	f.Helper()
+	known, lost := f.load(program)
+	if fmt.Sprint(known) != fmt.Sprint(want) || lost != missing {
+		f.Errorf("%s: got %v without %q, want %v without %q", program, known, lost, want, missing)
+	}
+}
+
+const mainFile = "int f(void); int main(void) { return f(); }\n"
+
+func TestBuilds(t *testing.T) {
+	for name, script := range map[string]string{
+		"plain":         `$CC -g -c main.c && cd "sub dir" && $CC -g -DF=1 -c f.c -o f.o && cd .. && $CC main.o "sub dir/f.o" -o p`,
+		"one command":   `$CC -g -c main.c && $CC -g -DF=1 -o p main.o "sub dir/f.c"`,
+		"archive":       `$CC -g -c main.c; $CC -g -DF=1 -c "sub dir/f.c"; ar cr libf.a f.o; $CC -g main.o -L. -lf -o p`,
+		"moved":         `$CC -g -c main.c -o m.tmp; mv m.tmp main.o; $CC -g -DF=1 -c "sub dir/f.c"; $CC main.o f.o -o p.tmp; mv -f p.tmp p`,
+		"response file": `echo '-g -DF=1 "sub dir/f.c"' > args; $CC -c @args; rm args; $CC -g -c main.c; echo main.o f.o > args; $CC @args -o p; rm args`,
+		"own PATH":      `ln -s "$REAL" bin/gcc; $CC -g -c main.c; PATH=$PWD/bin:$PATH; gcc -g -DF=1 -c "sub dir/f.c"; gcc main.o f.o -o p`,
+		"links":         `ln -s "$(command -v $CC)" bin/mine; $CC -g -c main.c; bin/mine -g -DF=1 -c "sub dir/f.c"; PATH=$PWD/bin:$PATH; mine main.o f.o -o p`,
+		"script":        `export PATH=$PWD/bin:$PATH; wrap -c main.c -o main.o; wrap -DF=1 -c "sub dir/f.c" -o f.o; wrap main.o f.o -o p`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			both(t, func(f *folder) {
+				f.write("main.c", mainFile, "sub dir/f.c", "int f(void) { return F; }\n", "bin/wrap", "#!/bin/sh\nexec $CC -g \"$@\"\n")
+				f.Setenv("REAL", f.which("CC"))
+				f.builds(script)
+				want, missing := map[string]string{"main.c": "", "sub dir/f.c": "-DF=1"}, ""
+				if name == "own PATH" && (runtime.GOOS == "darwin" || strings.HasSuffix(f.Name(), "links")) {
+					delete(want, "sub dir/f.c") // its compiler comes before the links
+					missing = "sub dir/f.c"
+				}
+				f.wants("p", want, missing)
+			})
+		})
+	}
+}
+
+func TestCompilerPath(t *testing.T) {
+	both(t, func(f *folder) {
+		f.write("main.c", mainFile, "f.c", "int f(void) { return F; }\n", "x/mycc", "#!/bin/sh\nexec "+os.Getenv("CC")+" -g \"$@\"\n")
+		f.Setenv("CC", filepath.Join(f.dir, "x", "mycc"))
+		if strings.Contains(f.dir, " ") { // CC can't have a space in its path
+			short := filepath.Join(f.TempDir(), "mycc")
+			os.Symlink(os.Getenv("CC"), short)
+			f.Setenv("CC", short)
+		}
+		var err error
+		if f.r, err = Open(f.dir); err != nil {
+			f.Fatal(err)
+		}
+		f.builds(`$CC -DF=1 main.c f.c -o p`)
+		f.wants("p", map[string]string{"main.c": "-DF=1", "f.c": "-DF=1"}, "")
+	})
+}
+
+func TestFolders(t *testing.T) {
+	both(t, func(f *folder) {
+		f.Chdir(f.dir)
+		here, err := Open(".")
+		if err != nil || here.Path != f.r.Path {
+			f.Errorf("%v %v, want %s", here, err, f.r.Path)
+		}
+		f.Chdir("..")
+		if up, err := Open("."); err != nil || up.Path == f.r.Path {
+			f.Errorf("%v %v: the same as for another folder", up, err)
+		}
+		if fi, err := os.Stat(filepath.Dir(f.r.Path)); err != nil || fi.Mode().Perm() != 0o700 {
+			f.Errorf("others can read the recordings: %v %v", fi, err)
+		}
+	})
+}
+
+func TestTransparent(t *testing.T) {
+	both(t, func(f *folder) {
+		f.write("bad.c", "int x = ;\n", "sleep.c", "int main(void) { return 7; }\n")
+		for _, script := range []string{
+			`$CC -c bad.c`,
+			`$CC -x c -E -P - | grep -v '^$'`,
+			`$CC -c no-such-file.c; echo $?`,
+			`$CC sleep.c -o s -fsanitize=address && ./s`,
+			`$CXX --version | head -1`,
+		} {
+			cmd := exec.Command("sh", "-c", script)
+			cmd.Dir = f.dir
+			cmd.Stdin = strings.NewReader("int from_stdin;")
+			want, wantErr := cmd.CombinedOutput()
+			got, err := f.build(script)
+			got = strings.ReplaceAll(got, f.which("CC"), os.Getenv("CC"))
+			if got != strings.ReplaceAll(string(want), f.which("CC"), os.Getenv("CC")) || fmt.Sprint(err) != fmt.Sprint(wantErr) {
+				f.Errorf("%s: %q (%v), without recording %q (%v)", script, got, err, want, wantErr)
+			}
+		}
+	})
+}
+
+func (f *folder) which(v string) string {
+	p, err := exec.LookPath(os.Getenv(v))
+	if err != nil {
+		f.Fatal(err)
+	}
+	return p
+}
+
+func TestParallel(t *testing.T) {
+	both(t, func(f *folder) {
+		want := map[string]string{"main.c": ""}
+		f.write("main.c", "int main(void) { return 0; }\n")
+		script := "$CC -g -c main.c & "
+		for i := range 30 {
+			f.write(fmt.Sprintf("f%d.c", i), fmt.Sprintf("int f%d(void) { return N; }\n", i))
+			script += fmt.Sprintf("$CC -g -DN=%d -c f%d.c & ", i, i)
+			want[fmt.Sprintf("f%d.c", i)] = fmt.Sprintf("-DN=%d", i)
+		}
+		f.builds(script + "wait; $CC *.o -o p")
+		f.wants("p", want, "")
+	})
+}
+
+func TestWhichCommand(t *testing.T) {
+	both(t, func(f *folder) {
+		f.write("main.c", mainFile, "f.c", "int f(void) { return F; }\n", "other/main.c", "int main(void) { return 0; }\n",
+			"conftest.c", "int main(void) { return 0; }\n")
+		f.builds(`$CC -g -c main.c; $CC -g -DF=1 -c f.c -o f1.o; $CC -g -DF=2 -c f.c -o f2.o; $CC -g -DF=3 -fPIC -shared f.c -o f3.so
+			$CC conftest.c -o conftest; rm conftest.c
+			$CC main.o f2.o -o p; $CC main.o f1.o -o q; $CC -g other/main.c -o r; cp p copy`)
+		f.wants("p", map[string]string{"main.c": "", "f.c": "-DF=2"}, "")
+		f.wants("q", map[string]string{"main.c": "", "f.c": "-DF=1"}, "")
+		f.wants("r", map[string]string{"other/main.c": "", "f.c": "-DF=3"}, "") // it may load f3.so
+		f.wants("copy", map[string]string{"main.c": "", "f.c": "-DF=2"}, "")
+	})
+}
+
+func TestOtherProgram(t *testing.T) {
+	both(t, func(f *folder) {
+		f.write("main.c", mainFile, "f.c", "int f(void) { return F; }\n")
+		f.sh(`$CC -g -DF=1 main.c f.c -o p`)
+		f.builds(`$CC -g -c main.c; $CC -g -DF=2 -c f.c; $CC main.o f.o -o q`)
+		f.wants("p", map[string]string{}, "f.c main.c")
+	})
+}
+
+func TestRebuilt(t *testing.T) {
+	both(t, func(f *folder) {
+		f.write("main.c", mainFile, "f.c", "int f(void) { return F; }\n")
+		f.builds(`$CC -g -c main.c; $CC -g -DF=1 -c f.c; $CC main.o f.o -o p`)
+		f.sh(`$CC -g -DF=1 -c f.c`)
+		f.wants("p", map[string]string{"main.c": "", "f.c": "-DF=1"}, "")
+		source := filepath.Join(f.dir, "f.c")
+		if !Compiled(f.r.Path, source) {
+			f.Error("f.c was compiled")
+		}
+		f.sh(`$CC -g -DF=2 -c f.c; $CC main.o f.o -o p`)
+		f.wants("p", map[string]string{"main.c": ""}, "f.c")
+		if Compiled(f.r.Path, source) {
+			f.Error("f.c was compiled by another build")
+		}
+		f.builds(`cp f.o g.o; $CC main.o g.o -o q`) // f.o is still from the other build
+		f.wants("q", map[string]string{"main.c": ""}, "f.c")
+		f.builds(`$CC -g -DF=2 -c f.c; $CC main.o f.o -o p`)
+		f.wants("p", map[string]string{"main.c": "", "f.c": "-DF=2"}, "")
+
+		// This one doesn't compile, so the object file is still the old one.
+		f.sh(`cp -p f.o keep.o`)
+		f.build(`$CC -g -DF= -c f.c; cp -p keep.o f.o`)
+		f.wants("p", map[string]string{"main.c": "", "f.c": "-DF=2"}, "")
+
+		f.r.Discard([]string{source})
+		if exists(filepath.Join(f.dir, "f.o")) || !exists(filepath.Join(f.dir, "main.o")) {
+			f.Error("want only f.o deleted")
+		}
+	})
+}
+
+func TestCcache(t *testing.T) {
+	if _, err := exec.LookPath("ccache"); err != nil {
+		t.Skip(err)
+	}
+	both(t, func(f *folder) {
+		f.Setenv("CCACHE_DIR", filepath.Join(f.dir, "ccache"))
+		f.write("main.c", mainFile, "f.c", "int f(void) { return F; }\n")
+		for range 2 { // the second time, the compiler doesn't run
+			f.builds(`rm -f *.o; ccache $CC -g -c main.c; ccache $CC -g -DF=1 -c f.c; $CC main.o f.o -o p`)
+			f.wants("p", map[string]string{"main.c": "", "f.c": "-DF=1"}, "")
+		}
+	})
+}

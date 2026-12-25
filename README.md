@@ -34,9 +34,20 @@ several programs run, add `-pid N`.
 For a program that uses the whole terminal, `-log FILE` sends hotcraft's
 messages to a file.
 
-`-p` is the folder with `compile_commands.json`. The program must be a debug
-build (`-g -O0`), and nothing else about it changes. If it isn't one, hotcraft
-says so at the start.
+`-p` is the folder with `compile_commands.json`. A project without that file,
+such as one with a plain Makefile, doesn't need it: leave out `-p`, and
+hotcraft learns the commands while `-build` runs.
+
+```bash
+hcc run -build make -- ./app
+```
+
+A build only runs what is out of date. If the program was built before, run
+`make clean` once, so that hotcraft sees every file. It remembers the commands
+after that, and names the files that it doesn't know.
+
+The program must be a debug build (`-g -O0`), and nothing else about it
+changes. If it isn't one, hotcraft says so at the start.
 
 A program can choose the moment when it is patched, run code before and after,
 and keep its objects when a struct changes, with one

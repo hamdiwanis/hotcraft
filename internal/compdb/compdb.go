@@ -17,6 +17,8 @@ type Entry struct {
 	Dir    string
 	Source string // absolute
 	Args   []string
+
+	Product string // what the build made from the source, if it was recorded
 }
 
 func Load(dir string) ([]Entry, error) {

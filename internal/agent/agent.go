@@ -26,9 +26,10 @@ var source []byte
 
 var le = binary.LittleEndian
 
-// Library returns the path of the compiled agent. It is built with the
-// user's own compiler the first time, and kept in the cache folder.
-func Library() (string, error) {
+func Library() (string, error) { return Compile("agent", source) }
+
+// It is built with the user's own compiler the first time, and kept.
+func Compile(name string, source []byte) (string, error) {
 	cc := os.Getenv("CC")
 	if cc == "" {
 		cc = "cc"
@@ -45,7 +46,7 @@ func Library() (string, error) {
 		args = append(args, "-ldl")
 	}
 	sum := sha256.Sum256(append([]byte(cc+runtime.GOARCH), source...))
-	path := filepath.Join(cache, "hotcraft", "agent-"+hex.EncodeToString(sum[:8])+ext)
+	path := filepath.Join(cache, "hotcraft", name+"-"+hex.EncodeToString(sum[:8])+ext)
 	if _, err := os.Stat(path); err == nil {
 		return path, nil
 	}
@@ -56,9 +57,9 @@ func Library() (string, error) {
 	cmd := exec.Command(cc, append(args, "-o", tmp)...)
 	cmd.Stdin = bytes.NewReader(source)
 	if out, err := cmd.CombinedOutput(); errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
-		return "", fmt.Errorf("there is no C compiler %q, which hcc needs once to build the library it loads into programs; install gcc or clang (on a Mac: xcode-select --install), or name yours in CC", cc)
+		return "", fmt.Errorf("there is no C compiler %q, which hcc needs once to build a small library; install gcc or clang (on a Mac: xcode-select --install), or name yours in CC", cc)
 	} else if err != nil {
-		return "", fmt.Errorf("compiling the agent with %s: %w\n%s", cc, err, out)
+		return "", fmt.Errorf("compiling the %s with %s: %w\n%s", name, cc, err, out)
 	}
 	return path, os.Rename(tmp, path)
 }

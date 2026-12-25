@@ -57,6 +57,7 @@ type Session struct {
 
 	units  []*unit
 	others []string // sources that aren't part of the program
+	unread unread   // sources that hotcraft can't compile
 	prog   *link.Program
 	next   *build
 	tmp    string
@@ -162,6 +163,7 @@ func (s *Session) Unfit() *Unfit { return unfit(s.units) }
 type build struct {
 	units  []*unit
 	others []string
+	unread unread
 	prog   *link.Program
 	exe    version
 }
@@ -188,18 +190,15 @@ func Prepare(db string, exe string) (*Session, error) {
 // affected.
 func (s *Session) Read(db string, exe string) (int, error) {
 	s.next = nil
-	entries, err := compdb.Load(db)
-	if err != nil {
-		return 0, err
-	}
-	if len(entries) == 0 {
-		return 0, fmt.Errorf("compile_commands.json lists no C or C++ files")
-	}
 	im, err := image.Open(exe)
 	if err != nil {
 		return 0, err
 	}
-	b := &build{}
+	entries, missing, err := commands(db, im)
+	if err != nil {
+		return 0, err
+	}
+	b := &build{unread: unread{files: missing}}
 	b.prog = &link.Program{Globals: map[string]*link.Known{}, Locals: map[string]map[string]*link.Known{}, Objects: map[string]*obj.File{}, Partial: map[string]bool{}, Unsure: map[string]*link.Unsure{}, JumpSize: 4}
 	if runtime.GOARCH == "amd64" {
 		b.prog.JumpSize = 5
@@ -257,12 +256,19 @@ func (s *Session) Read(db string, exe string) (int, error) {
 	if _, errs := s.compile(stale); errors.Join(errs...) != nil {
 		return 0, errors.Join(errs...)
 	}
-	var late []string
-	for _, u := range b.units {
-		for _, d := range u.files() {
-			if fi, err := os.Stat(d); err == nil && fi.ModTime().After(built.ModTime()) && !slices.Contains(late, d) {
+	late := s.leftOut(db, missing)
+	check := func(files []string, than time.Time) {
+		for _, d := range files {
+			if fi, err := os.Stat(d); err == nil && fi.ModTime().After(than) && !slices.Contains(late, d) {
 				late = append(late, d)
 			}
+		}
+	}
+	check(missing, built.ModTime())
+	for _, u := range b.units {
+		check(u.files(), built.ModTime())
+		if fi, err := os.Stat(u.Product); err == nil {
+			check(u.files(), fi.ModTime())
 		}
 		if why := unsure[u]; why != "" {
 			b.prog.Unsure[u.Source] = &link.Unsure{Why: why, File: u.last.file}
@@ -326,7 +332,7 @@ func (s *Session) Discard(files []string) {
 // use makes the build that was read the current one.
 func (s *Session) use() {
 	gone := s.units
-	s.units, s.others, s.prog, s.built, s.exe, s.next = s.next.units, s.next.others, s.next.prog, s.next.prog, s.next.exe, nil
+	s.units, s.others, s.unread, s.prog, s.built, s.exe, s.next = s.next.units, s.next.others, s.next.unread, s.next.prog, s.next.prog, s.next.exe, nil
 	for _, u := range s.units {
 		u.first, u.pending = u.last.types, false
 	}
@@ -643,14 +649,18 @@ func (s *Session) deps(path string, u *unit) []string {
 func (s *Session) Files() []string {
 	seen := map[string]bool{}
 	var out []string
-	for _, u := range s.units {
-		for _, d := range u.files() {
+	add := func(files []string) {
+		for _, d := range files {
 			if !seen[d] {
 				seen[d] = true
 				out = append(out, d)
 			}
 		}
 	}
+	for _, u := range s.units {
+		add(u.files())
+	}
+	add(s.unread.files)
 	return out
 }
 
@@ -684,6 +694,7 @@ func (s *Session) Patch(files map[string]bool, current func() bool) (res *Result
 	if current != nil && !current() {
 		return nil, ErrStale
 	}
+	s.unread.saved(files, s.units)
 	var mistakes []error
 	for i, u := range units {
 		if errs[i] != nil && hit[u] {
@@ -730,7 +741,7 @@ func (s *Session) Patch(files map[string]bool, current func() bool) (res *Result
 	if len(carried.names) > 0 && len(broken) > 0 {
 		return nil, errors.Join(broken...)
 	}
-	var reasons []string
+	reasons := slices.Clone(s.unread.changes)
 	var changes []link.Change
 	for i, u := range units {
 		for _, n := range layout.Changed(u.types, objs[i].types) {

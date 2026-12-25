@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/link"
+	"github.com/hamdiwanis/hotcraft/internal/record"
 	"github.com/hamdiwanis/hotcraft/internal/session"
 )
 
@@ -23,7 +24,8 @@ const usage = `hcc runs a C or C++ program and patches it on every save.
   hcc try [NAME] [-dir DIR] [-log FILE] [-v]
   hcc version
 
-  -p DIR     the folder with compile_commands.json (default: the program's folder)
+  -p DIR     the folder with compile_commands.json (default: the program's
+             folder). Without that file, hcc learns the commands from -build
   -build CMD the command that builds the program, such as "cmake --build build".
              hcc runs it at the start, and when a change can't be patched
              or the program crashed: then it starts the new build
@@ -48,6 +50,7 @@ var heard func(mark, text string)
 var messages io.Writer = os.Stderr
 
 func main() {
+	record.Compile()
 	if len(os.Args) > 1 && clients[os.Args[1]] != nil {
 		if err := clients[os.Args[1]](os.Args[2:]); err != nil {
 			say("✗", "%v", err)
