@@ -399,6 +399,7 @@ func TestDebuggerOrders(t *testing.T) {
 			if st := a.next(); st["label"] != "v5" || st["twice"] != "25" || st["calls"] != st["tick"] {
 				t.Errorf("%s: %v", flag, st)
 			}
+			a.end()
 		}
 	})
 }

@@ -114,6 +114,8 @@ func buildFiles(t *testing.T, files map[string]string, options func(name string)
 			t.Fatal(err)
 		}
 	}
+	now := time.Now()
+	os.Chtimes(filepath.Join(dir, "main.cpp"), now, now) // hcc prepares the latest first, and most edits are there
 	for _, name := range slices.Sorted(maps.Keys(files)) {
 		var args []string
 		switch filepath.Ext(name) {
