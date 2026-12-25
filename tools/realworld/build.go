@@ -30,7 +30,7 @@ func init() {
 type tool struct {
 	dir, root, hcc string
 	cc             string
-	verbose        bool
+	now, verbose   bool
 	only           []string
 }
 

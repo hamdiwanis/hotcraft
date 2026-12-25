@@ -14,13 +14,14 @@ import (
 
 const usage = `realworld fetches, builds and runs six programs under hcc, and edits them.
 
-  go run ./tools/realworld [-dir DIR] [-cc gcc|clang] [-only NAMES] [-out FILE] [-v] [EDIT...]
+  go run ./tools/realworld [-dir DIR] [-cc gcc|clang] [-only NAMES] [-out FILE] [-now] [-v] [EDIT...]
 
   -dir DIR    where the programs are fetched and built, outside of the
               repository (default: hotcraft-realworld in your cache folder)
   -cc CC      the compiler (default: gcc on Linux, clang on macOS)
   -only NAMES some of doom,redis,openttd,imgui,tmux,sqlite
   -out FILE   write the results as Markdown
+  -now        begin with the edits before hcc has compiled every file
   -v          show what hcc says and what each check returned
   EDIT        run only the edits with this in their name
 
@@ -40,6 +41,7 @@ func main() {
 	cc := fs.String("cc", defaultCC, "")
 	only := fs.String("only", "", "")
 	out := fs.String("out", "", "")
+	now := fs.Bool("now", false, "")
 	verbose := fs.Bool("v", false, "")
 	fs.Parse(os.Args[1:])
 	if *dir == "" {
@@ -50,7 +52,7 @@ func main() {
 	abs, err := filepath.Abs(*dir)
 	check(err)
 	check(os.MkdirAll(abs, 0o755))
-	t := &tool{dir: abs, cc: *cc, verbose: *verbose, only: fs.Args()}
+	t := &tool{dir: abs, cc: *cc, now: *now, verbose: *verbose, only: fs.Args()}
 	root, err := exec.Command("go", "env", "GOMOD").Output()
 	check(err)
 	t.root = filepath.Dir(strings.TrimSpace(string(root)))

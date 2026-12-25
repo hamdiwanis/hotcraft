@@ -232,6 +232,9 @@ func (r *run) start() error {
 			return fmt.Errorf("setup: %w\n%s", err, last(r.out.from(0), 2000))
 		}
 	}
+	if r.now {
+		return r.p.state(r)
+	}
 	t0, ready := time.Now(), false
 	poll(3*time.Hour, func() bool {
 		ready = strings.Contains(r.said(0), "compiled every file once:")

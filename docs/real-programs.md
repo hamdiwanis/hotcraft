@@ -28,7 +28,8 @@ must be the same, and still have what it was given at the start: a key, a table 
 memory, a session, a game that goes on.
 
 The first edit comes when `hcc` has compiled every file once, which it does while
-the program runs. A save before that takes as long as what is left of it.
+the program runs. With `-now` it comes at once. A save that only changes function
+bodies then waits for its own file, and any other for all that is left.
 
 - **Live**: the program does what the edit says.
 - **Refused**: `hcc` said why it can't be patched, and the program went on as
