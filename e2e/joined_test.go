@@ -1,11 +1,14 @@
 package e2e
 
 import (
+	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func buildOptimised(t *testing.T) *app {
@@ -277,6 +280,127 @@ func TestCrashDeoptimized(t *testing.T) {
 	st = a.next()
 	a.want(st, "how", "plain/plain", "scaled", "2035", "pid", first["pid"])
 	a.want(a.restartAlong(st), "how", "fast/fast", "scaled", "2035")
+}
+
+// Replaced optimised code called what crashed, and goes on after the fix. So the
+// fix can't change what that code was compiled for.
+func TestCrashInOldCode(t *testing.T) {
+	t.Parallel()
+	a := buildFiles(t, map[string]string{
+		"main.cpp": `#include <stdio.h>
+#include <unistd.h>
+int works(int);
+char held[1000];
+int main(int, char **argv) {
+	snprintf(held, sizeof held, "%s/held", argv[1]);
+	for (int tick = 1;; tick++) {
+		printf("tick=%d pid=%d works=%d\n", tick, (int)getpid(), works(tick));
+		fflush(stdout);
+		usleep(5000);
+	}
+}
+`,
+		"plain.cpp": "int plain(int x) { return 5; }\n",
+		"fast.cpp": `#include <unistd.h>
+extern char held[];
+int plain(int);
+__attribute__((noinline)) static int helper(int x) { return x ? 1 : 7; }
+int works(int x) {
+	int r = helper(x);
+	while (access(held, F_OK) == 0) usleep(1000);
+	r += plain(x);
+	return r * 100 + helper(x + 1);
+}
+`}, func(name string) []string {
+		if name == "fast.cpp" {
+			return []string{"-g", "-O2"}
+		}
+		return []string{"-g", "-O0"}
+	})
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil, a.dir)
+	first := a.next()
+	a.want(first, "works", "601")
+	a.write("held", "")
+	a.poll("the program to wait", func() bool {
+		n := len(a.snapshot(&a.out))
+		time.Sleep(200 * time.Millisecond)
+		return len(a.snapshot(&a.out)) == n
+	})
+	a.patched(a.edit("fast.cpp", "r * 100", "r * 200"), "works(int)")
+	a.patched(a.edit("plain.cpp", "return 5;", null+" return 5;"), "plain(int)")
+	from := len(a.snapshot(&a.log))
+	os.Remove(filepath.Join(a.dir, "held"))
+	a.waitLogFrom(from, "It waits")
+
+	const helper, other = "return x ? 1 : 7;", "return x ? 2 : 7;"
+	said := a.both(map[string]string{"plain.cpp": a.read("plain.cpp", null, ""), "fast.cpp": a.read("fast.cpp", helper, other)})
+	contains(t, said, "a function that crashed is running, and its old code doesn't go with the new")
+	printed := len(a.snapshot(&a.out))
+	a.matches(a.saves("the program goes on", "fast.cpp", other, helper), `plain\(int\) runs again`)
+	a.want(a.next(), "works", "1201", "pid", first["pid"])
+	a.want(parse(a.snapshot(&a.out)[printed]), "works", "601") // the old code ended as it began
+	a.patched(a.edit("fast.cpp", helper, other), "helper(int)", "*")
+	a.want(a.next(), "works", "1402", "pid", first["pid"])
+}
+
+// The loop of main goes on in code with other numbers for its lambdas.
+func TestLoopClosure(t *testing.T) {
+	t.Parallel()
+	a := startProgram(t, "files")
+	first := a.next()
+	const one = "\t\tcounter += [](int n) { return n; }(1);\n"
+	a.patched(a.edit("main.cpp", "\t\tcounter += 1;\n", "\t\tfflush(stderr);\n"+one), "main")
+	a.patched(a.edit("main.cpp", one, "\t\ttotal += [](int n) { return n * 1000; }(tick > 0);\n"+one), "main")
+	a.next()
+	st := a.next()
+	if st["pid"] != first["pid"] || st.num("counter") < st.num("tick") || st.num("total") < 2000 {
+		t.Errorf("%v", st)
+	}
+
+	// Then it uses a new global that has to be set up.
+	a.patched(a.edit("main.cpp", oldExtra, "static int added = getpid() ? 7 : 0;\n"+oldExtra, one, one+"\t\ttotal = -added;\n"), "main")
+	a.next()
+	st = a.next()
+	a.want(st, "total", "-6", "pid", first["pid"]) // step adds 1
+	if st.num("counter") < st.num("tick") {
+		t.Errorf("%v", st)
+	}
+}
+
+// Breakpoints in a loop that moved, and after a restart without a build. The
+// lambda in the loop gets another number.
+func TestDebuggerJoined(t *testing.T) {
+	eachDebugger(t, func(t *testing.T, name string) {
+		a := startBuild(t, "files")
+		first := a.next()
+		stops := func(was state) *debugger {
+			t.Helper()
+			d := a.debug(name)
+			at := a.line("main.cpp", "int calls = step(1);")
+			d.breakAt("main.cpp", at)
+			d.want(d.do("continue"), fmt.Sprintf("main.cpp:%d", at))
+			d.want(d.do("bt"), "main")
+			if n := d.print("counter"); n < was.num("counter") {
+				t.Errorf("counter is %d after %v", n, was)
+			}
+			d.deleteAll()
+			return d
+		}
+
+		const one = "\t\tcounter += [](int n) { return n; }(1);\n"
+		a.patched(a.edit("main.cpp", "\t\tcounter += 1;\n", "\t\tfflush(stderr);\n"+one), "main")
+		a.patched(a.edit("main.cpp", one, "\t\ttotal += [](int n) { return n * 1000; }(tick > 0);\n"+one), "main")
+		d := stops(first)
+		d.run(func() {
+			a.patched(a.edit("main.cpp", "return n * 1000;", "return n * 2000;"), "*")
+			a.next()
+		})
+		d.detach()
+
+		now := a.restartAlong(a.next())
+		stops(state{}).detach()
+		a.want(a.next(), "pid", now["pid"])
+	})
 }
 
 // The debugger sees the crash first.
