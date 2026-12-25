@@ -5,7 +5,8 @@
 #include <thread>
 #include <unistd.h>
 
-static int colour, points, clicks;
+int colour;
+static int points, clicks;
 static std::atomic<int> beats{0};
 static volatile sig_atomic_t button, none;
 

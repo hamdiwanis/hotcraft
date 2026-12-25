@@ -13,13 +13,15 @@ func (e *Debugger) Error() string { return e.Why }
 // Debugged may be called at any time.
 func (s *Session) Debugged() bool { return s.Conn != nil && traced(int(s.Conn.PID)) }
 
-// Halted reports whether a debugger has stopped the program. It may be called at any time.
+// Halted reports whether hcc waits for a program that a debugger or a signal has stopped. It may be called at any time.
 func (s *Session) Halted() bool {
-	return s.Conn != nil && s.Conn.Waiting() > time.Second && s.Debugged()
+	return s.Conn != nil && s.Conn.Waiting() > time.Second && (s.Debugged() || stopped(int(s.Conn.PID)))
 }
 
-// Stopped reports whether the program doesn't run now, and so can't answer.
-func (s *Session) Stopped() bool { return s.Debugged() || stopped(int(s.Conn.PID)) }
+// Stopped reports whether one of them has stopped the program. It may be called at any time.
+func (s *Session) Stopped() bool {
+	return s.Conn != nil && stopped(int(s.Conn.PID)) || s.Halted()
+}
 
 // quiet stops threads with a signal at which gdb and lldb don't stop the program.
 func (s *Session) quiet(debugged bool) {

@@ -66,9 +66,7 @@ func TestUnrunAfterAll(t *testing.T) {
 	syscall.Kill(pid, syscall.SIGUSR1)
 	a.unrun(1, "now it ran: click()")
 
-	// worker() goes on with its old code: that is the message, and the only one.
-	a.edit("main.cpp", "beats += 1;", "beats += 2;", "colour = 1;", "colour = 2;")
-	a.poll("the hint about worker()", func() bool { return len(a.snapshot(&a.notes)) > 0 })
+	a.patched(a.edit("main.cpp", "colour = 1;", "colour = 2;"), "theme()")
 	a.unrun(2, "not run since the patch: theme(). ")
 	from := len(a.snapshot(&a.idle))
 	a.restart()
@@ -77,6 +75,32 @@ func TestUnrunAfterAll(t *testing.T) {
 		t.Errorf("the new program has no patches, but: %q", got)
 	}
 	a.want(a.next(), "colour", "2")
+}
+
+// TestUnrunThread changes a function that a thread is in for good. What hcc says
+// about that is the only message about it.
+func TestUnrunThread(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ name, old, new, says, unrun string }{
+		{"goes on with its old code", "worker() {\n", "worker() {\n\tbeats = 5;\n", "still running its old code: worker()", "theme(), worker()"},
+		{"moves to the new code", "usleep(1000)", "usleep(1500)", "moved the running loop of worker() to the new code", "theme()"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			a := startProgram(t, "unrun")
+			said := a.edit("main.cpp", c.old, c.new, "colour = 1;", "colour = 2;")
+			a.patched(said, "theme()", "worker()")
+			a.poll("a word about worker()", func() bool {
+				return strings.Contains(strings.Join(append(a.snapshot(&a.notes), said), "\n"), c.says)
+			})
+			a.unrun(0, "not run since the patch: theme(). ")
+			time.Sleep(2500 * time.Millisecond)
+			if got := a.snapshot(&a.idle); len(got) > 1 {
+				t.Errorf("hotcraft said %q", got[1:])
+			}
+			a.says("status", "not run yet: "+c.unrun+"\n")
+		})
+	}
 }
 
 // TestUnrunStopped has a program that can't answer.
@@ -91,7 +115,7 @@ func TestUnrunStopped(t *testing.T) {
 		time.Sleep(2 * time.Second)
 		late := len(a.snapshot(&a.idle)) >= n
 		if !late {
-			a.says("status", "not run yet: theme()\n")
+			a.says("status", "  stopped by a signal or a debugger", "not run yet: theme()\n")
 		}
 		syscall.Kill(pid, syscall.SIGCONT)
 		a.unrun(n-1, "not run since the patch: theme().")

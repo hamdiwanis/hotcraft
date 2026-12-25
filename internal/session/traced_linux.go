@@ -12,7 +12,10 @@ func traced(pid int) bool {
 	return tracer != 0 && tracer != os.Getpid()
 }
 
-func stopped(pid int) bool { return strings.HasPrefix(status(pid, "State"), "T") }
+func stopped(pid int) bool {
+	state := status(pid, "State")
+	return strings.HasPrefix(state, "T") || strings.HasPrefix(state, "t") && traced(pid)
+}
 
 func status(pid int, name string) string {
 	b, _ := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))

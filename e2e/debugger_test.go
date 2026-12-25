@@ -440,6 +440,7 @@ func TestDebuggerHolds(t *testing.T) {
 		if said := a.edit("main.cpp", `"v1"`, `"v2"`); !strings.Contains(said, "a debugger has stopped the program") {
 			t.Fatalf("hotcraft said: %s", said)
 		}
+		a.says("status", "stopped by a signal or a debugger")
 		d.run(func() {
 			a.waitLog("✓ patched label()")
 			a.shows("label", "v2")
@@ -450,6 +451,7 @@ func TestDebuggerHolds(t *testing.T) {
 			t.Fatalf("hotcraft said: %s", said)
 		}
 		a.waitLog("a debugger holds the program")
+		a.says("status", "stopped by a signal or a debugger")
 		time.Sleep(1500 * time.Millisecond)
 		if now := a.pid(); now != pid || !strings.Contains(d.do(map[string]string{"gdb": "info threads", "lldb": "thread list"}[name]), "app") {
 			t.Error("the program didn't wait")

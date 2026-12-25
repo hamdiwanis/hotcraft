@@ -41,6 +41,7 @@ func (r *runner) during(files map[string]string, work func(ctx context.Context) 
 	save, newer := session.Newer(ctx)
 	done, here := make(chan error, 1), make(chan func())
 	r.here = here
+	facts := r.facts()
 	go func() { done <- work(save) }()
 	paths, news := slices.Collect(maps.Keys(files)), 0
 	var late <-chan time.Time
@@ -56,6 +57,8 @@ func (r *runner) during(files map[string]string, work func(ctx context.Context) 
 			return err
 		case f := <-here:
 			f()
+		case c := <-r.control.Asks():
+			c.Answer(r.status(c.Request, facts))
 		case <-late:
 			session.Clean()
 			return r.stopped()
@@ -88,12 +91,12 @@ func (r *runner) onMain(f func()) {
 	<-done
 }
 
-// wait runs f, which takes as long as a debugger has the program stopped, and
+// wait runs f, which takes as long as something has the program stopped, and
 // maybe a compile, which ends when there is something else to handle first.
 func (r *runner) wait(f func()) {
 	ctx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)
-	undo, done := r.s.Until(ctx), make(chan struct{})
+	facts, undo, done := r.facts(), r.s.Until(ctx), make(chan struct{})
 	go func() {
 		defer close(done)
 		defer undo()
@@ -106,6 +109,8 @@ func (r *runner) wait(f func()) {
 		select {
 		case <-done:
 			return
+		case c := <-r.control.Asks():
+			c.Answer(r.status(c.Request, facts))
 		case <-tick.C:
 			if ctx.Err() == nil && r.interrupted() {
 				cancel(errStopped)
@@ -135,7 +140,11 @@ func (r *runner) pass(began time.Time, told *bool) {
 	halted := r.alive && r.s.Halted()
 	if halted && !*told {
 		*told = true
-		r.say("·", "a debugger has stopped the program. hcc goes on when the program does")
+		by := "a signal"
+		if r.s.Debugged() {
+			by = "a debugger"
+		}
+		r.say("·", "%s has stopped the program. hcc goes on when the program does", by)
 	}
 	switch {
 	case r.pid != 0:

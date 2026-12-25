@@ -77,7 +77,7 @@ type Status struct {
 	Args     []string   `json:"args,omitempty"`
 	Build    string     `json:"build,omitempty"`
 	Attached bool       `json:"attached,omitempty"` // hcc didn't start the program
-	State    string     `json:"state"`              // running, crashed, starting, building, or waiting for a save
+	State    string     `json:"state"`              // running, stopped, crashed, starting, building, or waiting for a save
 	Files    int        `json:"files"`
 	Paused   bool       `json:"paused,omitempty"`
 	Changed  []string   `json:"changed,omitempty"` // files that wait, while it is paused
@@ -142,6 +142,7 @@ type Server struct {
 	Program string // its name, if hcc runs several
 
 	calls chan *Call
+	asks  chan *Call
 	l     net.Listener
 	done  chan struct{}
 	wg    sync.WaitGroup
@@ -163,7 +164,7 @@ func Listen(dir string) (*Server, error) {
 		l.Close()
 		return nil, err
 	}
-	s := &Server{calls: make(chan *Call), l: l, done: make(chan struct{}), conns: map[net.Conn]bool{}, feeds: map[chan []byte]bool{}}
+	s := &Server{calls: make(chan *Call), asks: make(chan *Call), l: l, done: make(chan struct{}), conns: map[net.Conn]bool{}, feeds: map[chan []byte]bool{}}
 	go s.accept()
 	return s, nil
 }
@@ -174,6 +175,14 @@ func (s *Server) Calls() <-chan *Call {
 		return nil
 	}
 	return s.calls
+}
+
+// Asks is Calls for while hcc is busy: it has only "status" and "watch".
+func (s *Server) Asks() <-chan *Call {
+	if s == nil {
+		return nil
+	}
+	return s.asks
 }
 
 // Emit sends an event to all watchers. It never waits for them: one that is
@@ -256,8 +265,13 @@ func (s *Server) serve(c net.Conn) {
 			s.write(c, reply(nil, fmt.Errorf("a request is a JSON object on one line: %w", err)))
 			return
 		}
+		asks := s.asks
+		if q.Cmd != "status" && q.Cmd != "watch" {
+			asks = nil
+		}
 		select {
 		case s.calls <- q:
+		case asks <- q:
 		case <-s.done:
 			return
 		}

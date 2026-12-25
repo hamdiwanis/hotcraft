@@ -958,7 +958,7 @@ func (r *runner) elsewhere() bool {
 // old looks for functions that go on with their old code, and starts the
 // program again if that won't change.
 func (r *runner) old() error {
-	if !r.alive || len(r.crashes) > 0 || time.Since(r.looked) < session.LookEvery {
+	if !r.alive || len(r.crashes) > 0 || time.Since(r.looked) < session.LookEvery || r.s.Stopped() {
 		return nil
 	}
 	r.looked = time.Now()
@@ -1332,6 +1332,8 @@ func (r *runner) end(sig os.Signal) (err error) {
 					r.s.Drop(c)
 				}
 			})
+		case c := <-r.control.Asks():
+			c.Answer(r.status(c.Request, r.facts()))
 		case sig := <-r.term:
 			r.obey(sig)
 		case <-r.kill:

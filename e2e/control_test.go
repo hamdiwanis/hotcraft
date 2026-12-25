@@ -486,6 +486,23 @@ func TestStatus(t *testing.T) {
 	a.want(a.next(), "pid", pid)
 }
 
+// TestStatusStopped has a program that can't answer hcc, which waits for it.
+func TestStatusStopped(t *testing.T) {
+	t.Parallel()
+	a := startProgram(t, "app")
+	pid := a.next().num("pid")
+	a.says("status", "  running · ")
+	syscall.Kill(pid, syscall.SIGSTOP)
+	a.says("status", "  stopped by a signal or a debugger")
+	if said := a.edit("main.cpp", `"v1"`, `"v2"`); !strings.Contains(said, "a signal has stopped the program") {
+		t.Errorf("hotcraft said %q", said)
+	}
+	a.says("status", "  stopped by a signal or a debugger")
+	syscall.Kill(pid, syscall.SIGCONT)
+	a.waitLog("✓ patched label()")
+	a.says("status", "  running · ", "label()")
+}
+
 func TestRestartOnDemand(t *testing.T) {
 	t.Parallel()
 	a := start(t)

@@ -46,7 +46,7 @@ func TestOutcome(t *testing.T) {
 	}
 }
 
-// While hcc compiles, it doesn't answer.
+// An hcc that is stuck doesn't answer.
 func TestChooseBusy(t *testing.T) {
 	tmp, err := os.MkdirTemp("", "hcc")
 	if err != nil {

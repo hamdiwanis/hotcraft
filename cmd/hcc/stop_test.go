@@ -269,3 +269,39 @@ func TestOrdersAtTheEnd(t *testing.T) {
 		}
 	}
 }
+
+// Others can always ask how it is.
+func TestStatusWhileBusy(t *testing.T) {
+	tmp, err := os.MkdirTemp("", "hcc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(tmp) })
+	t.Setenv("TMPDIR", tmp)
+	dir := filepath.Join(tmp, fmt.Sprintf("hotcraft-%d-x", os.Getpid()))
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r := quietRunner(t, true)
+	r.args, r.exe = []string{"app"}, "app"
+	if r.control, err = control.Listen(dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(r.control.Close)
+	ask := func() {
+		s := control.Sessions()[0]
+		for _, cmd := range []string{"status", "watch"} {
+			var st control.Status
+			if err := s.Call(cmd, nil, &st, 5*time.Second); err != nil || st.HCC != os.Getpid() {
+				t.Errorf("%s: %+v, %v", cmd, st, err)
+			}
+		}
+		if err := s.Call("result", nil, nil, 200*time.Millisecond); err == nil {
+			t.Error("the result came before the end")
+		}
+	}
+	r.wait(ask)
+	if err := r.during(nil, func(context.Context) error { ask(); return nil }); err != nil {
+		t.Error(err)
+	}
+}

@@ -48,14 +48,10 @@ var (
 func (r *runner) request(q control.Request) (any, error) {
 	switch q.Cmd {
 	case "status", "watch":
-		var args struct{ In []string }
-		if err := q.Args(&args); err != nil {
-			return nil, err
+		if r.hold.on && !r.building {
+			r.collect(r.unsaved())
 		}
-		if len(args.In) > 0 && !r.within(args.In) {
-			return nil, errors.New("the program is from another folder")
-		}
-		return r.status(), nil
+		return r.status(q, r.facts())
 	}
 	if r.ordered {
 		return nil, errEnding
@@ -137,21 +133,45 @@ func retry(err error) error {
 	return errors.New(strings.Replace(err.Error(), "save again", "try again", 1))
 }
 
-func (r *runner) status() control.Status {
-	st := control.Status{Version: control.Version, HCC: os.Getpid(), Name: r.name, Program: r.exe, Attached: r.pid != 0, Build: r.command, State: "waiting", Files: len(r.seen), Diagnostics: r.standing, Deoptimized: r.s.Deoptimized()}
-	if !r.script() {
-		st.Args = r.args[1:]
+// facts is the part of the status that the session knows, but can't say while
+// it is at work.
+func (r *runner) facts() (st control.Status) {
+	if r.control == nil {
+		return st
 	}
+	st.Deoptimized = r.s.Deoptimized()
 	for _, f := range r.s.Patched() {
 		st.Patched = append(st.Patched, control.Function{Name: f.Name, File: f.File, Line: f.Line, Unrun: f.Unrun})
+	}
+	if r.alive {
+		st.PID = int(r.s.Conn.PID)
+		for _, m := range r.s.Rooms() {
+			st.Memory = append(st.Memory, control.Memory(m))
+		}
+	}
+	return st
+}
+
+// status completes the facts. It may be called at any time in the main loop.
+func (r *runner) status(q control.Request, st control.Status) (any, error) {
+	var args struct{ In []string }
+	if err := q.Args(&args); err != nil {
+		return nil, err
+	}
+	if len(args.In) > 0 && !r.within(args.In) {
+		return nil, errors.New("the program is from another folder")
+	}
+	st.Version, st.HCC, st.Name, st.Program, st.Attached, st.Build = control.Version, os.Getpid(), r.name, r.exe, r.pid != 0, r.command
+	st.State, st.Files, st.Diagnostics = "waiting", len(r.seen), r.standing
+	if !r.script() {
+		st.Args = r.args[1:]
 	}
 	if p, err := filepath.Abs(st.Program); err == nil {
 		st.Program = p
 	}
 	if r.alive {
-		st.State, st.PID = "running", int(r.s.Conn.PID)
-		for _, m := range r.s.Rooms() {
-			st.Memory = append(st.Memory, control.Memory(m))
+		if st.State = "running"; r.s.Stopped() {
+			st.State = "stopped"
 		}
 	} else if r.started {
 		st.State = "starting"
@@ -161,14 +181,12 @@ func (r *runner) status() control.Status {
 	}
 	if r.building {
 		st.State = "building"
-	} else if r.hold.on {
-		r.collect(r.unsaved())
 	}
 	st.Paused, st.Changed = r.hold.on, r.hold.files
 	if r.latest.Event != "" {
 		st.Last = &r.latest
 	}
-	return st
+	return st, nil
 }
 
 // within reports whether the program or one of its files is in one of the
@@ -462,6 +480,7 @@ func describe(st control.Status) string {
 	}
 	state := map[string]string{
 		"running":  "running",
+		"stopped":  "stopped by a signal or a debugger; hcc goes on when the program does",
 		"building": "building, then it restarts",
 		"crashed":  "waiting after a crash; " + next + " goes on from there",
 		"starting": "not running; hcc waits for its command to start it",

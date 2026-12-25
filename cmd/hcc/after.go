@@ -28,7 +28,7 @@ func (a *after) follow(res *session.Result) {
 // followUp tells what it finds then: which functions didn't run at all, and
 // later that they have.
 func (r *runner) followUp() {
-	if time.Now().Before(r.check) || r.s.Ended() || r.s.Stopped() {
+	if time.Now().Before(r.check) || r.s.Ended() || r.s.Debugged() || r.s.Stopped() {
 		return
 	}
 	r.check = time.Now().Add(time.Second)
