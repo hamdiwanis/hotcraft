@@ -313,8 +313,10 @@ ends as it would have without it:
 - Memory that the abandoned calls had allocated is never freed.
 - hotcraft can't recognise every lock. It looks for calls to functions with
   "unlock" in their name.
-- A program that handles these signals itself, as many crash reporters and
-  sanitizers do, keeps doing so, and hotcraft sees nothing of the crash.
+- A program that handles these signals itself, as many crash reporters do, keeps
+  doing so, and hotcraft sees nothing of the crash. With AddressSanitizer you get
+  its report, and the program ends. With gcc's `-fsanitize=undefined` the program
+  waits as usual.
 - A program that hcc attached to ends after a crash, as it would without hcc.
 - Only the main thread survives a full stack: it needs a second stack for the
   handler, and that of other threads is the program's business.
