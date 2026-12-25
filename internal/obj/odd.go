@@ -1,0 +1,49 @@
+package obj
+
+import (
+	"slices"
+)
+
+// Labels reports whether data holds the addresses of places inside a function:
+// the table of a computed goto.
+func (a *Atom) Labels(fn *Atom) bool {
+	return a.Kind != Text && slices.ContainsFunc(a.Relocs, func(r Reloc) bool {
+		return r.Kind == Abs64 && r.Sym != nil && r.Sym.Atom == fn && int64(r.Sym.Off)+r.Add != 0
+	})
+}
+
+// KeepsLabels reports whether a function jumps to an address that it may have
+// put into memory itself: its code has both the address of a label and a jump
+// to one.
+func (a *Atom) KeepsLabels(arm bool) bool {
+	jumps := false
+	takes := slices.ContainsFunc(a.Relocs, func(r Reloc) bool { // clang has their addresses in a constant
+		t := r.Sym.Atom
+		return t != nil && t.Name() == "" && t.Labels(a)
+	})
+	if arm {
+		for i := 0; i+4 <= len(a.Data); i += 4 {
+			in := le.Uint32(a.Data[i:])
+			jumps = jumps || in&0xfffffc1f == 0xd61f0000            // br
+			takes = takes || in&0x9f000000 == 0x10000000 && in != 0 // adr
+		}
+		for _, r := range a.Relocs {
+			takes = takes || r.Kind == Page21 && r.Sym.Atom == a
+		}
+		return a.Kind == Text && jumps && takes
+	}
+	for i := 0; i+2 <= len(a.Data); i++ {
+		b := a.Data[i:]
+		jumps = jumps || b[0] == 0xff && b[1]&0xf8 == 0xe0                     // jmp *reg
+		if len(b) < 7 || b[0]&0xfb != 0x48 || b[1] != 0x8d || b[2]&0xc7 != 5 { // lea x(%rip), reg
+			continue
+		}
+		if slices.ContainsFunc(a.Relocs, func(r Reloc) bool { return r.Off == uint64(i+3) }) {
+			continue
+		}
+		if to := int64(i+7) + int64(int32(le.Uint32(b[3:]))); to > 0 && to < int64(len(a.Data)) {
+			takes = true
+		}
+	}
+	return a.Kind == Text && jumps && takes
+}

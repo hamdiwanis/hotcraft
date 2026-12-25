@@ -504,6 +504,9 @@ middle of the 5-byte jump to the new code. Such a function isn't patched any mor
   another folder than the one given with `-p`.
 - **Linux without `-g`:** two source files with the same name can't be told
   apart, so an edit to one of them is refused.
+- **What needs a restart although only functions changed:**
+  - a function that puts addresses of its labels (`&&label`) into memory
+    itself. A static table of them is fine.
 - A restart loses the program's state, and processes that it started are left
   alone: one that holds a port may keep the new program from using it.
 - Only sources and headers are watched. After a change to `CMakeLists.txt`,

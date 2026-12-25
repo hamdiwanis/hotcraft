@@ -1,0 +1,148 @@
+package link
+
+import (
+	"cmp"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/hamdiwanis/hotcraft/internal/obj"
+)
+
+func object(t *testing.T, cc []string, src string) *obj.File {
+	t.Helper()
+	dir := t.TempDir()
+	in, out := filepath.Join(dir, "a.c"), filepath.Join(dir, "a.o")
+	if err := os.WriteFile(in, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"-g", "-w", "-O0", "-fno-inline", "-fno-jump-tables", "-ffunction-sections", "-fdata-sections", "-fPIC", "-c", in, "-o", out}
+	if b, err := exec.Command(cc[0], slices.Concat(cc[1:], args)...).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, b)
+	}
+	f, err := obj.Open(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+// compilers returns commands by the system they compile for.
+func compilers() map[string][][]string {
+	out := map[string][][]string{runtime.GOOS: {{cmp.Or(os.Getenv("CC"), "cc")}}}
+	if _, err := exec.LookPath("clang"); err == nil && runtime.GOOS == "linux" {
+		out["linux"] = append(out["linux"], []string{"clang"})
+		out["darwin"] = [][]string{{"clang", "-target", "arm64-apple-macos13"}}
+	}
+	return out
+}
+
+func started(goos string, files map[string]*obj.File) *Program {
+	p := &Program{Globals: map[string]*Known{}, Locals: map[string]map[string]*Known{}, Objects: map[string]*obj.File{}, Partial: map[string]bool{},
+		Page: 4096, Code: 1 << 20, CodeEnd: 2 << 20, DataAt: 2 << 20, DataEnd: 3 << 20, JumpSize: 5}
+	if goos == "darwin" {
+		p.JumpSize = 4
+	}
+	p.Lookup = func(name string) (uint64, error) {
+		if strings.TrimLeft(name, "_") == "rand" {
+			return 9 << 20, nil
+		}
+		return 0, nil
+	}
+	at := uint64(4096)
+	for _, src := range []string{"a.c", "b.c"} {
+		f := files[src]
+		if f == nil {
+			continue
+		}
+		where := map[*obj.Atom]uint64{}
+		for _, a := range f.Atoms {
+			at = align(at, 4096) + 16
+			where[a] = at
+			at += a.Size
+		}
+		for _, d := range f.Defs {
+			if n := cmp.Or(d.Raw, d.Name); d.Atom != nil && (!d.Weak || p.Globals[n] == nil) {
+				p.table(src, d.Global)[n] = &Known{Addr: where[d.Atom] + d.Off, Size: d.Atom.Size}
+			}
+		}
+		p.Baseline(src, f)
+	}
+	return p
+}
+
+type edit struct {
+	name, a, b string // what a.c and b.c were
+	file       string
+	text       string   // what one of them becomes
+	refused    string   // why
+	patched    []string // functions
+	elf        bool
+}
+
+func TestOdd(t *testing.T) {
+	const (
+		interp = "int f(int n) { static void *K ops[] = {&&a, &&b}; MORE goto *ops[n]; a: return 1; b: return 2; }\n"
+	)
+	with := strings.NewReplacer
+	for _, e := range []edit{
+		{name: "labels in the same place", a: with("K", "", "MORE", "n = !n;").Replace(interp), file: "a.c", text: with("K", "", "MORE", "n = ~n;").Replace(interp), patched: []string{"f"}},
+		{name: "labels elsewhere", a: with("K", "", "MORE", "").Replace(interp), file: "a.c", text: with("K", "", "MORE", "n = ~n;").Replace(interp), patched: []string{"f"}},
+		{name: "constant labels", a: with("K", "const", "MORE", "n = !n;").Replace(interp), file: "a.c", text: with("K", "const", "MORE", "n = ~n;").Replace(interp), patched: []string{"f"}},
+		{name: "labels put into memory by code", a: "int f(int n) { static void *to; if (!to) to = n ? &&a : &&b; goto *to; a: return n; b: return 1; }", file: "a.c", text: "int f(int n) { static void *to; if (!to) to = n ? &&a : &&b; goto *to; a: return n; b: return 2; }", refused: "labels"},
+	} {
+		for goos, cc := range compilers() {
+			if goos == "darwin" && e.elf {
+				continue
+			}
+			for _, cc := range cc {
+				t.Run(e.name+"/"+cc[0]+" "+goos, func(t *testing.T) {
+					t.Parallel()
+					e.check(t, goos, cc)
+				})
+			}
+		}
+	}
+}
+
+func (e edit) check(t *testing.T, goos string, cc []string) {
+	p := started(goos, map[string]*obj.File{"a.c": object(t, cc, e.a), "b.c": object(t, cc, e.b)})
+	l, err := p.Link([]Change{{Source: e.file, New: object(t, cc, e.text)}})
+	var re *Restart
+	switch {
+	case err != nil && !errors.As(err, &re):
+		t.Fatal(err)
+	case e.refused != "":
+		if re == nil || !slices.ContainsFunc(strings.Split(e.refused, "|"), func(s string) bool { return strings.Contains(re.Error(), s) }) {
+			t.Fatalf("%v, want %q", err, e.refused)
+		}
+		return
+	case err != nil:
+		t.Fatal(err)
+	}
+	var got []string
+	for _, n := range l.Names() {
+		got = append(got, strings.TrimPrefix(n, "_"))
+	}
+	if !slices.Equal(got, e.patched) {
+		t.Errorf("patched %q, want %q", got, e.patched)
+	}
+	if strings.Contains(e.name, "labels") {
+		for at := 0; at+8 <= len(l.Data); at += 8 {
+			if v := le.Uint64(l.Data[at:]); v >= 4096 && v < 1<<20 {
+				t.Errorf("a label is in the old code, at %#x", v)
+			}
+		}
+		if len(l.Data) < 16 {
+			t.Error("no new table of labels")
+		}
+		if len(l.Kept) > 0 {
+			t.Errorf("kept %q", l.Kept)
+		}
+	}
+}

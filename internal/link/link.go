@@ -278,8 +278,7 @@ func (p *Program) Link(changes []Change) (*Patch, error) {
 			}
 			switch {
 			case a.Kind == obj.Text:
-				if k.Size != 0 && k.Size < p.JumpSize {
-					l.reason("%s is too small to redirect", a.Name())
+				if !l.replaceable(k, c.New, a) {
 					continue
 				}
 				seen[k] = true
@@ -291,6 +290,8 @@ func (p *Program) Link(changes []Change) (*Patch, error) {
 				l.reason("the base classes of a class changed: %s", a.Name())
 			case carry && a.Kind == obj.Data:
 				l.reason("the initial value of %s changed, perhaps because of the new layout", a.Name())
+			case a.Kind == obj.Data && l.labelsMoved(c.Source, a, c.New):
+				l.patch.commit = append(l.patch.commit, func() { k.FP = fp })
 			case a.Kind == obj.Data || a.Kind == obj.BSS || a.Kind == obj.TLS:
 				seen[k] = true
 				l.patch.Kept = append(l.patch.Kept, a.Name())
@@ -303,8 +304,7 @@ func (p *Program) Link(changes []Change) (*Patch, error) {
 		if seen[k] {
 			continue
 		}
-		if k.Size != 0 && k.Size < p.JumpSize {
-			l.reason("%s is too small to redirect", u.atom.Name())
+		if !l.replaceable(k, u.file, u.atom) {
 			continue
 		}
 		seen[k] = true
@@ -536,6 +536,7 @@ func (l *linker) resolve(pl *place, s *obj.Sym, r obj.Reloc, unwind bool) (uint6
 	}
 	k := l.find(pl.source, t)
 	switch {
+	case labels(t, pl.atom):
 	case t.Kind == obj.Text:
 		off := int64(s.Off) + r.Add
 		if r.Kind == obj.PCRel32 || r.Kind == obj.Call32 {
