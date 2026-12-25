@@ -1426,6 +1426,11 @@ nested function's jump to a label of the function around it went to the old copy
 - **Linux without `ptrace`, and a program that replaces itself with `exec`** in the
   same moment as a patch: the signal can come too late and end the new program. A
   process that the program forked is safe from that.
+- **Linux without `ptrace`, and file numbers:** the agent opens a few files of its
+  own during a patch. A program that closes file 0 and counts on the next one
+  getting that number can get another one in that moment. In a process that the
+  program forked, the agent first waits up to 0.1 seconds for the thread to
+  stand still.
 - **`hcc attach` refuses** programs that are statically linked, stopped or held
   by a debugger, that restrict their own system calls (seccomp), that run with a
   shadow stack (CET), that use musl or ThreadSanitizer, that were patched
