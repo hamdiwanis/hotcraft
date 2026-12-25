@@ -1086,6 +1086,10 @@ where threads have them. On Linux, libstdc++ has one for `std::call_once`, which
     one function;
   - a function that puts addresses of its labels (`&&label`) into memory
     itself. A static table of them is fine;
+  - an inline function or a method that two files have under the same name, as
+    with two classes `Timer`, each in its own `.cpp`. The program has one of the
+    two, for both files. hotcraft doesn't see it for the constructors and
+    destructors that the compiler writes itself;
   - a source in assembly or Objective-C.
 
   Most of these go in with a restart

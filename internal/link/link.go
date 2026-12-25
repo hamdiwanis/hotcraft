@@ -354,7 +354,11 @@ func (p *Program) Baseline(source string, f *obj.File) {
 				}
 			}
 			if k := t[n.Name]; k != nil {
-				k.FP, k.Kind = f.Fingerprint(a), a.Kind
+				fp := f.Fingerprint(a)
+				if k.FP != "" && k.FP != fp && n.Weak {
+					fp = "unsure" // another file has another one
+				}
+				k.FP, k.Kind = fp, a.Kind
 				if k.Size == 0 && a.Kind == obj.Text && a.Size < p.JumpSize {
 					k.Size = a.Size // assembly may not say
 				}
@@ -454,7 +458,7 @@ func (l *linker) compare(source string, f *obj.File, a *obj.Atom) {
 		l.checkSize(source, a)
 	}
 	l.checkPlace(k, source, a)
-	if k.FP == fp || l.edited[k] || l.same(source, a, fp) {
+	if l.twin(source, f, a, fp) || k.FP == fp || l.edited[k] || l.same(source, a, fp) {
 		return
 	}
 	switch {
