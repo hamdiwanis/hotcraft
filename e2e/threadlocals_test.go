@@ -64,8 +64,9 @@ func TestNewThreadLocals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.save(h, strings.Replace(string(b), "// HEADER", "inline thread_local int both = 7;\n// HEADER", 1))
-	a.waitLog("no function changed")
+	contains(t, a.hears(func() {
+		a.save(h, strings.Replace(string(b), "// HEADER", "inline thread_local int both = 7;\n// HEADER", 1))
+	}), "no function changed")
 	a.patched(a.edit("other.cpp", "return from++ + in.text.size();", "return both;"), "from_other()")
 	a.want(a.next(), "other", "7")
 	a.patched(a.edit("main.cpp", "return ++existing + calls;", "return both = 9;"), "next()")
