@@ -43,7 +43,7 @@ const wrong = (more = {}) => ({ file: path.join(dir, 'main.cpp'), line: 2, colum
 
 test('the status bar follows the program', async () => {
   begin();
-  await until('hcc watch', () => fs.existsSync(path.join(dir, 'calls')));
+  await until('hcc watch', () => fs.existsSync(path.join(dir, 'calls')) && calls()[0]);
   assert.equal(calls()[0], `watch ${dir}`);
   assert.equal(ui.status(), '');
   assert.ok(!ui.bars['hotcraft.restart'].visible);
