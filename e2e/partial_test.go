@@ -70,7 +70,7 @@ TEST(shapes) {
 }
 `,
 		"tests/plugin.cpp": "#include \"framework.h\"\nstatic int loaded = ++plugins;\n",
-		"lib/area.cpp":     "#include \"../central.h\"\nint area(int w, int h) {\n\treturn scale(w * h);\n}\n",
+		"lib/area.cpp":     "#include \"../central.h\"\nstruct Size { int w, h; };\nstatic Size last;\nint area(int w, int h) {\n\tlast = {w, h};\n\treturn scale(w * h);\n}\n",
 		"lib/scale.cpp":    "#include \"../central.h\"\nint scale(int n) { return n * 10; }\n",
 		"lib/extra.cpp":    "#include \"../central.h\"\nint extra() { return 5; }\n",
 	}
@@ -201,7 +201,21 @@ func testPartial(t *testing.T, generator string) {
 	if now.num("tick") <= was.num("tick") {
 		t.Errorf("state was lost: %v", now)
 	}
-	now = a.restarted(now, "lib/area.cpp", "+ 1", "+ extra()")
+
+	// A file of the project that this program was built without goes live, and the next build has it.
+	was = now
+	said = a.edit("lib/area.cpp", "+ 1", "+ extra()")
+	a.patched(said, "area(int, int)")
+	contains(t, said, "extra.cpp is new in the program")
+	now = a.next()
+	a.want(now, "area", "125", "pid", was["pid"])
+	if now.num("tick") <= was.num("tick") {
+		t.Errorf("state was lost: %v", now)
+	}
+	if c := a.compiled(); c != "" {
+		t.Errorf("a build compiled %s for a patch", c)
+	}
+	now = a.restarted(now, "lib/area.cpp", "int w, h;", "int w, h, d;")
 	a.want(now, "area", "125")
 	if c := a.compiled(); c != "area.cpp extra.cpp" {
 		t.Errorf("compiled %s for the restart", c)
@@ -209,6 +223,10 @@ func testPartial(t *testing.T, generator string) {
 	replace(t, a.dir+"/lib/extra.cpp", "5", "6")
 	a.waitLog("patched extra()")
 	a.want(a.next(), "area", "126", "pid", now["pid"])
+	a.want(a.restartAlong(now), "area", "126")
+	if c := a.compiled(); c != "" {
+		t.Errorf("compiled %s, although the build has extra.cpp", c)
+	}
 }
 
 func TestPartialDuringBuild(t *testing.T) {
