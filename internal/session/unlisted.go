@@ -44,16 +44,17 @@ func (q *search) left(files map[string]bool, patches []*link.Patch) (why, note s
 			}
 		}
 	}
-	return "", fmt.Sprintf("%s uses %s too, but isn't in %s. It keeps what it has from there until the next build", source, header, q.list())
+	return "", fmt.Sprintf("%s uses %s too, but isn't in %s. It keeps what it has from there: build and start the program again", source, header, q.list())
 }
 
 // user returns an unknown source of the program, or of a library, that was
-// built before one of the headers changed and includes it.
+// built with another text of one of the headers.
 func (s *Session) user(headers []string, known map[string]bool) (source, header string) {
 	if len(headers) == 0 {
 		return "", ""
 	}
 	scan := &compdb.Scan{Read: func(path string) []byte { b, _ := os.ReadFile(path); return b }}
+	v := s.view()
 	for _, im := range s.allImages() {
 		built := at(im.Path).changed
 		for _, src := range im.Sources() {
@@ -66,7 +67,7 @@ func (s *Session) user(headers []string, known map[string]bool) (source, header 
 			}
 			uses, _ := scan.Headers(&u.Entry)
 			for _, h := range headers {
-				if slices.Contains(uses, h) && at(h).changed > built {
+				if slices.Contains(uses, h) && !v.since(h, built, at(h)) {
 					return src, h
 				}
 			}

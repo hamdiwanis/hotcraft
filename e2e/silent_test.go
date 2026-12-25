@@ -136,11 +136,12 @@ func TestUnlisted(t *testing.T) {
 	a := buildFiles(t, map[string]string{
 		"api.h": `#pragma once
 #define STEP 7
+#define SPARE 1
 enum { SCALE = 3 };
 inline int half(int n) { return n / 2; }
 `,
 		"prog.cpp":    "#include \"api.h\"\nint prog() { return STEP * 10 + SCALE + half(2) * 100; }\n",
-		"strange.cpp": "#include \"api.h\"\nint strange() { return STEP * 10 + SCALE; }\n",
+		"strange.cpp": "#include \"api.h\"\nint strange() { return STEP * 10 + SCALE * SPARE; }\n",
 		"other.cpp":   "int other() { return 1; }\n",
 		"main.cpp": `#include <cstdio>
 #include <unistd.h>
@@ -160,6 +161,7 @@ int main() {
 	a.want(a.next(), "prog", "173", "strange", "73")
 	contains(t, a.edit("other.cpp", "return 1", "return 2"), "✓ patched")
 	contains(t, a.edit("api.h", "STEP 8", "STEP 7"), "no function changed")
+	contains(t, a.edit("api.h", "SPARE 1", "SPARE 2"), "· strange.cpp uses api.h too, but isn't in compile_commands.json")
 	contains(t, a.edit("api.h", "n / 2", "n / 2 + 1"), "✓ patched half(int)", "strange.cpp uses api.h too, but isn't in compile_commands.json")
 	a.want(a.next(), "prog", "273", "strange", "73", "other", "2")
 	contains(t, a.edit("prog.cpp", "SCALE +", "SCALE + 1 +"), "✓ patched prog()")

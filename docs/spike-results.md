@@ -1363,8 +1363,8 @@ reports have no names. `-v` says why.
 - **A source that isn't in `compile_commands.json`** keeps the constants and macros
   of a header, since hcc can't compile it. An edit of the header is refused if
   functions elsewhere change with it. If they were saved too, or only functions in
-  the header change, the edit goes in and hcc names the file. If nothing but that
-  file uses what changed, hcc says "no function changed".
+  the header change, the edit goes in and hcc names the file. A header that
+  only such files use isn't watched.
 - **`__FILE__` in a header that the project precompiles by a relative name** is the
   full path in patched functions. hcc often can't see how the build named it.
 - **Constants that come with a patch can be written,** unlike those of a build. A

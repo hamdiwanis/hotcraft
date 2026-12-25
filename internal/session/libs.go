@@ -1154,16 +1154,13 @@ func (s *Session) patch(units []*unit, saved map[string]bool, res *Result) error
 	res.Link = time.Since(t0) - q.took
 	res.Compile += q.took
 	res.Sources += len(q.more)
-	note := ""
+	files = q.brings(files, units, patches[0].Joined)
+	why, note := q.left(files, patches)
 	if slices.ContainsFunc(patches, func(p *link.Patch) bool { return len(p.Redirects) > 0 }) {
-		files = q.brings(files, units, patches[0].Joined)
-		why := s.elsewhere(files)
-		if why == "" {
-			why, note = q.left(files, patches)
-		}
-		if why != "" {
-			return &link.Restart{Reasons: []string{why}}
-		}
+		why = cmp.Or(s.elsewhere(files), why)
+	}
+	if why != "" {
+		return &link.Restart{Reasons: []string{why}}
 	}
 	by, run := q.by(patches), units != nil || s.joined
 	if !run {
