@@ -137,10 +137,11 @@ type rule struct {
 }
 
 const (
-	same   = iota
-	lost   // it has no value: this is where the calls began
-	saved  // in memory, n bytes from the frame's address
-	offset // it is the frame's address plus n
+	same    = iota
+	lost    // it has no value: this is where the calls began
+	saved   // in memory, n bytes from the frame's address
+	savedAt // in memory, where expr says
+	offset  // it is the frame's address plus n
 	other
 )
 
@@ -266,7 +267,9 @@ func caller(mem io.ReaderAt, t table, r *registers, pc uint64) (bool, error) {
 				now.off = int64(p.uleb())
 			case 0x0f:
 				now.expr = p.take(p.uleb())
-			case 0x10, 0x16:
+			case 0x10:
+				set(p.uleb(), rule{kind: savedAt, expr: p.take(p.uleb())})
+			case 0x16:
 				set(p.uleb(), rule{kind: other})
 				p.take(p.uleb())
 			case 0x11:
@@ -292,7 +295,7 @@ func caller(mem io.ReaderAt, t table, r *registers, pc uint64) (bool, error) {
 
 	var frame uint64
 	if now.expr != nil {
-		v, ok := evaluate(now.expr, r)
+		v, ok := evaluate(mem, now.expr, r)
 		if !ok {
 			return false, errLost
 		}
@@ -307,9 +310,13 @@ func caller(mem io.ReaderAt, t table, r *registers, pc uint64) (bool, error) {
 	out[regSP] = frame
 	for i, u := range now.regs {
 		switch u.kind {
-		case saved:
+		case saved, savedAt:
+			at, ok := frame+uint64(u.n), true
+			if u.kind == savedAt {
+				at, ok = evaluate(mem, u.expr, r, frame)
+			}
 			var b [8]byte
-			if _, err := mem.ReadAt(b[:], int64(frame)+u.n); err != nil {
+			if _, err := mem.ReadAt(b[:], int64(at)); err != nil || !ok {
 				return false, errLost
 			}
 			out[i] = le.Uint64(b[:])
@@ -326,17 +333,23 @@ func caller(mem io.ReaderAt, t table, r *registers, pc uint64) (bool, error) {
 	return r[regPC] != 0, nil
 }
 
-// evaluate works out the only kind of expression that linkers use for a frame:
-// the one for the stubs that call into libraries.
-func evaluate(expr []byte, r *registers) (uint64, bool) {
+// evaluate works out an expression, which starts with s. Linkers use one for
+// the stubs that call into libraries, compilers for functions that align the
+// stack, such as those with AVX.
+func evaluate(mem io.ReaderAt, expr []byte, r *registers, s ...uint64) (uint64, bool) {
 	c := &cursor{b: expr}
-	var s []uint64
 	for len(c.b) > 0 {
 		switch op := c.u8(); {
 		case op >= 0x30 && op <= 0x4f:
 			s = append(s, uint64(op-0x30))
 		case op >= 0x70 && int(op-0x70) < len(r):
 			s = append(s, r[op-0x70]+uint64(c.sleb()))
+		case op == 0x06 && len(s) > 0:
+			var b [8]byte
+			if _, err := mem.ReadAt(b[:], int64(s[len(s)-1])); err != nil {
+				return 0, false
+			}
+			s[len(s)-1] = le.Uint64(b[:])
 		case len(s) < 2:
 			return 0, false
 		default:
@@ -360,5 +373,8 @@ func evaluate(expr []byte, r *registers) (uint64, bool) {
 			s = append(s[:len(s)-2], a)
 		}
 	}
-	return append(s, 0)[0], len(s) == 1 && !c.bad
+	if len(s) == 0 || c.bad {
+		return 0, false
+	}
+	return s[len(s)-1], true
 }

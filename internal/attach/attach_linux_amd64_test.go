@@ -2,6 +2,7 @@ package attach
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -112,7 +113,7 @@ func leave(t *testing.T, target *Target, c *agent.Conn) {
 // TestRegisters borrows a thread that computes, again and again.
 func TestRegisters(t *testing.T) {
 	t.Parallel()
-	cmd, _ := start(t, build(t, "testdata/spin.c"))
+	cmd, out := start(t, build(t, "testdata/spin.c"))
 	lib := library(t)
 	for i := range 50 {
 		target, c, err := attached(cmd.Process.Pid, lib)
@@ -125,6 +126,24 @@ func TestRegisters(t *testing.T) {
 		}
 		c.Close()
 		target.Close()
+	}
+	has := make([]byte, 3)
+	io.ReadFull(out, has)
+	t.Logf("with %s registers", has)
+	finish(t, cmd)
+}
+
+// TestAligned has functions whose callers can only be found with an expression.
+func TestAligned(t *testing.T) {
+	t.Parallel()
+	cmd, _ := start(t, build(t, "testdata/aligned.c"))
+	lib := library(t)
+	for i := range 5 {
+		target, c, err := attached(cmd.Process.Pid, lib)
+		if err != nil {
+			t.Fatalf("time %d: %v", i, err)
+		}
+		leave(t, target, c)
 	}
 	finish(t, cmd)
 }
@@ -461,7 +480,14 @@ func attacher(mode string) {
 			}
 			return 0, 0, pause.ErrBusy
 		}, func(b *pause.Borrowed) error {
-			if _, err := b.Call(target.p.find("getpid")); err != nil {
+			code := []byte{0xc3} // ret
+			if cpu, _ := os.ReadFile("/proc/cpuinfo"); bytes.Contains(cpu, []byte(" avx ")) {
+				code = []byte{0xc5, 0xfc, 0x77, 0xc3} // vzeroall; ret
+			}
+			if err := b.Write(b.Code, code); err != nil {
+				return err
+			}
+			if _, err := b.Call(b.Code); err != nil {
 				return err
 			}
 			fmt.Println(mode)
