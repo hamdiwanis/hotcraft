@@ -54,23 +54,28 @@ func (e *Entry) abs(path string) string {
 // Watch returns what of a header list to watch: not the system's headers. A
 // project may include its own headers with -isystem too.
 func (e *Entry) Watch(deps []string) []string {
+	root, system := e.root(), e.system()
+	return slices.DeleteFunc(deps, func(f string) bool { return !watched(f, root, system) })
+}
+
+func watched(file, root string, system []string) bool {
+	return root != "/" && within(file, root) || !slices.ContainsFunc(system, func(d string) bool { return within(file, d) })
+}
+
+func (e *Entry) root() string {
 	root := filepath.Dir(e.Source)
 	for root != "/" && root != "." && !within(e.Dir, root) {
 		root = filepath.Dir(root)
 	}
+	return root
+}
+
+func (e *Entry) system() []string {
 	system := slices.Clone(systemDirs)
-	for i, a := range e.Args {
-		for _, o := range []string{"-isystem", "-idirafter"} {
-			if d, ok := strings.CutPrefix(a, o); ok && d != "" {
-				system = append(system, e.abs(d))
-			} else if ok && i+1 < len(e.Args) {
-				system = append(system, e.abs(e.Args[i+1]))
-			}
-		}
+	for _, d := range e.values("-isystem", "-idirafter") {
+		system = append(system, e.abs(d))
 	}
-	return slices.DeleteFunc(deps, func(f string) bool {
-		return !(root != "/" && within(f, root)) && slices.ContainsFunc(system, func(d string) bool { return within(f, d) })
-	})
+	return system
 }
 
 var systemDirs = []string{"/usr/include", "/usr/lib", "/usr/lib64", "/usr/local/include", "/usr/local/lib", "/opt", "/nix", "/Library/Developer", "/Applications"}

@@ -555,3 +555,15 @@ func TestReportAfterAttach(t *testing.T) {
 		t.Errorf("%d %s\n%s", code, out, a.text("hcc-report.txt"))
 	}
 }
+
+func TestAttachEarly(t *testing.T) {
+	t.Parallel()
+	a, cmd := alone(t, "app")
+	a.stalled()
+	a.attach(cmd)
+	a.waitLog("watching")
+	first := a.next()
+	a.patched(a.early("main.cpp", `return "v1"`, `return "v2"`), "label()")
+	st := a.next()
+	a.want(st, "label", "v2", "pid", first["pid"], "calls", st["tick"])
+}

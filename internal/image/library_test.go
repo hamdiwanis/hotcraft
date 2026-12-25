@@ -97,3 +97,40 @@ func TestMadeFrom(t *testing.T) {
 		}
 	}
 }
+
+func TestHas(t *testing.T) {
+	dir := t.TempDir()
+	compile := func(name, text string, args ...string) string {
+		t.Helper()
+		c, out := filepath.Join(dir, name+".c"), filepath.Join(dir, name)
+		if err := os.WriteFile(c, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if b, err := exec.Command("cc", append([]string{"-g", "-O0", c, "-o", out}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, b)
+		}
+		return out
+	}
+	part := compile("part.o", "static int n;\nstatic int hidden(void) { return n++; }\nint part(void) { return hidden(); }\n", "-c")
+	open := compile("open.o", "int open_only(void) { return 1; }\n", "-c")
+	other := compile("other.o", "int other(void) { return 1; }\n", "-c")
+	im, err := Open(compile("app", "int part(void);\nint open_only(void);\nint main(void) { return part() + open_only(); }\n", part, open))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		object     string
+		locals     map[string]Sym
+		used, lost bool
+	}{
+		{part, nil, true, true},
+		{part, map[string]Sym{"hidden": {}}, true, false},
+		{open, nil, true, false},
+		{other, nil, false, false},
+		{filepath.Join(dir, "none.o"), nil, false, false},
+	} {
+		if used, lost := im.Has(c.object, c.locals); used != c.used || lost != c.lost {
+			t.Errorf("%s: %v, %v", c.object, used, lost)
+		}
+	}
+}

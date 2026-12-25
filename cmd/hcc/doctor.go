@@ -212,6 +212,10 @@ func (d *doctor) commands(exe string) {
 	}
 	t := time.Now()
 	s, err := session.Prepare(d.db, exe, d.choices())
+	if err == nil {
+		defer s.Close()
+		err = s.Learn()
+	}
 	var ce *session.CompileError
 	var old *session.Outdated
 	switch {
@@ -225,7 +229,6 @@ func (d *doctor) commands(exe string) {
 		d.wrong("", "%v", d.advise(err))
 		return
 	}
-	defer s.Close()
 	d.s = s
 	all := s.Commands()
 	d.good("the program's files compile the way hcc does it: %d in %.1fs", len(all), time.Since(t).Seconds())

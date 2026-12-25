@@ -66,6 +66,9 @@ const atOnce = 256
 // Watch starts to count the calls of the program's own functions. It returns
 // how many those are.
 func (s *Session) Watch() (int, error) {
+	if err := s.Learn(); err != nil {
+		return 0, err
+	}
 	if s.calls.now != nil {
 		return 0, errors.New("the program is being watched already")
 	}

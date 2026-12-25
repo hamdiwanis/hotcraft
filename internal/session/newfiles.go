@@ -122,7 +122,7 @@ func (s *Session) Lacks() bool {
 		if _, away := s.around.away[u.Source]; away {
 			_, gone = s.vanished(u)
 		}
-		return u.pending || u.waiting || gone && s.exe.part(u) != nil
+		return u.pending || u.waiting || gone && (s.exe.part(u) != nil || s.basis != nil && u.used)
 	})
 }
 
@@ -387,6 +387,12 @@ func (s *Session) reload() {
 // Changes that didn't get into the program are tried again with the next
 // save: another file of the same save may have had a mistake.
 func (s *Session) Patch(files map[string]bool, current func() bool) (*Result, error) {
+	if err := s.Learn(); err != nil {
+		for _, u := range s.units {
+			u.pending = u.pending || slices.ContainsFunc(u.files(), func(f string) bool { return files[f] })
+		}
+		return nil, err
+	}
 	n := &s.around
 	s.reload()
 	hit := map[*unit]bool{}

@@ -203,7 +203,7 @@ func (a *app) start(mode string, flags []string, args ...string) {
 	a.next()
 }
 
-var aside = regexp.MustCompile(`still running its old code|still using the old |^hcc · (moved the running|.* goes on in the new code)`)
+var aside = regexp.MustCompile(`still running its old code|still using the old |^hcc · (compil(ed|ing) every file once|moved the running|.* goes on in the new code)`)
 
 // late matches a warning about the build, and what follows a patch.
 var late = regexp.MustCompile(`^(hcc !|      |hcc · (waited|pausing threads) )`)

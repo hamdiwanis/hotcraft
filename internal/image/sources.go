@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+
+	"github.com/hamdiwanis/hotcraft/internal/obj"
 )
 
 // source is a compiled file in the debug information of an ELF program.
@@ -199,6 +201,29 @@ func (im *Image) Fits(object string, unit int) (n int, ok bool) {
 		}
 	}
 	return n, true
+}
+
+// Has reports whether the program has functions of an object file, and whether
+// some of what the file doesn't export can't be found in it. locals is what was
+// found, or nil. It is false for both if the file can't be read.
+func (im *Image) Has(object string, locals map[string]Sym) (used, lost bool) {
+	o, err := Open(object)
+	if err != nil {
+		return false, false
+	}
+	for name, y := range o.Globals {
+		if _, ok := im.Globals[name]; ok && y.Func && !y.Weak {
+			used = true
+		}
+	}
+	for _, u := range o.units {
+		for name, y := range u.syms {
+			_, ok := locals[name]
+			used = used || ok && y.Func
+			lost = lost || locals == nil && !(y.Func && obj.IsStartup(name))
+		}
+	}
+	return used, used && lost
 }
 
 // defines reports whether an exported function is from this unit, as far as is known.

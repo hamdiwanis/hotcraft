@@ -1,0 +1,459 @@
+package session
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/hamdiwanis/hotcraft/internal/agent"
+	"github.com/hamdiwanis/hotcraft/internal/compdb"
+	"github.com/hamdiwanis/hotcraft/internal/image"
+)
+
+// basis compiles the program's sources as they were when it was read, while it
+// runs already. Learn hands the results to the session, and only then a save
+// can be compared with them.
+type basis struct {
+	began time.Time // a little earlier: file times are coarse
+	scan  *compdb.Scan
+	files map[string]version // sources and headers, as they were then
+	texts map[string][]byte
+
+	units  []*unit // without a result that still holds
+	in     []*member
+	behind map[string][]string          // headers that are newer than a source's object file, but not than the program
+	libs   []func(why map[*unit]string) // fit those that were loaded meanwhile
+
+	mu    sync.Mutex
+	next  int // in units
+	hurry bool
+	found map[*unit]compiled
+	errs  map[*unit]error
+
+	reflecting sync.Mutex
+	replicas   []*replica
+
+	ctx  context.Context
+	stop func()
+	done chan struct{} // closed when those have ended; nil if there are none
+}
+
+func newBasis() *basis {
+	t := &basis{began: time.Now().Add(-20 * time.Millisecond), files: map[string]version{}, texts: map[string][]byte{}, behind: map[string][]string{}, found: map[*unit]compiled{}, errs: map[*unit]error{}}
+	t.ctx, t.stop = context.WithCancel(context.Background())
+	t.scan = &compdb.Scan{Read: t.read}
+	return t
+}
+
+func (t *basis) read(path string) []byte {
+	t.files[path] = at(path)
+	t.texts[path], _ = os.ReadFile(path)
+	return t.texts[path]
+}
+
+// add looks at more units. The latest change comes first: the next one is
+// likely to be there too.
+func (t *basis) add(units []*unit) {
+	for _, u := range units {
+		u.deps = append(t.scan.Headers(&u.Entry), u.Binaries()...)
+		for _, f := range u.files() {
+			if _, ok := t.files[f]; !ok {
+				t.read(f)
+			}
+		}
+	}
+	t.units = append(t.units, units...)
+	slices.SortStableFunc(t.units, func(a, b *unit) int {
+		return int(min(max(t.files[b.Source].changed-t.files[a.Source].changed, -1), 1))
+	})
+}
+
+// changed returns which files aren't as they were.
+func (t *basis) changed(files []string) (out []string) {
+	for f, v := range versions(files) {
+		if was, ok := t.files[f]; ok && was != v || !ok && v.changed > t.began.UnixNano() {
+			out = append(out, f)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// Changed returns the files that were saved since the program was read.
+func (s *Session) Changed() []string {
+	if s.basis == nil {
+		return nil
+	}
+	return s.basis.changed(slices.Collect(maps.Keys(s.basis.files)))
+}
+
+// Learned is closed when Learn has nothing left to wait for. It is nil if there
+// is nothing to learn.
+func (s *Session) Learned() <-chan struct{} {
+	if s.basis == nil {
+		return nil
+	}
+	return s.basis.done
+}
+
+// Left returns how many files are still to be compiled. It may be called at any
+// time.
+func (s *Session) Left() int { return int(s.left.Load()) }
+
+// explore starts to compile in the background.
+func (s *Session) explore() {
+	t := s.basis
+	t.done = make(chan struct{})
+	go func() {
+		defer close(t.done)
+		s.run(t.ctx, t)
+	}()
+}
+
+func (s *Session) run(ctx context.Context, t *basis) {
+	var wg sync.WaitGroup
+	for range s.settings.jobs() {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for u := s.fetch(ctx, t); u != nil; u = s.fetch(ctx, t) {
+				c, err := s.compileFirst(ctx, t, u)
+				t.mu.Lock()
+				if t.found[u] = c; err != nil {
+					t.errs[u] = err
+				}
+				t.mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+// halt ends the compiles in the background, but not what they have begun.
+func (t *basis) halt() {
+	t.mu.Lock()
+	t.hurry = true
+	t.mu.Unlock()
+	if t.done != nil {
+		<-t.done
+	}
+}
+
+func (s *Session) fetch(ctx context.Context, t *basis) *unit {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	s.left.Store(int64(len(t.units) - len(t.found)))
+	if t.ctx.Err() != nil || t.hurry && ctx == t.ctx {
+		return nil
+	}
+	for t.next < len(t.units) {
+		u := t.units[t.next]
+		t.next++
+		if _, ok := t.found[u]; !ok {
+			return u
+		}
+	}
+	return nil
+}
+
+// compileFirst compiles a unit as it was when the program was read.
+func (s *Session) compileFirst(ctx context.Context, t *basis, u *unit) (compiled, error) {
+	files := u.files()
+	if len(t.changed(files)) == 0 {
+		c, err := s.compileWith(ctx, u, nil, "", "")
+		if err == nil {
+			files = append(c.deps, u.Source)
+		}
+		if len(t.changed(files)) == 0 {
+			c.made = t.versions(files)
+			return c, err
+		}
+	}
+	for range 3 {
+		m, err := t.reflect(s.tmp)
+		if err != nil {
+			return compiled{deps: files}, err
+		}
+		v := m.unit(u)
+		c, err := s.compileWith(ctx, v, nil, "", "")
+		if err != nil {
+			break
+		}
+		if len(t.changed(v.in.real(c.deps))) == 0 {
+			c.made = t.versions(append(c.deps, u.Source))
+			return c, nil
+		}
+	}
+	what := "it"
+	if now := t.changed(files); len(now) > 0 {
+		what = filepath.Base(now[0])
+	}
+	return compiled{deps: files}, fmt.Errorf("%s changed before hcc had compiled %s", what, filepath.Base(u.Source))
+}
+
+func (t *basis) versions(files []string) map[string]version {
+	out := versions(files)
+	for f := range out {
+		if v, ok := t.files[f]; ok {
+			out[f] = v
+		}
+	}
+	return out
+}
+
+// Learn waits until the program's files are compiled as they were when it was
+// read, and takes that over. Whatever needs to know the program's code calls it
+// first. It fails if one of the files doesn't compile.
+func (s *Session) Learn() error {
+	t := s.basis
+	if t == nil {
+		return nil
+	}
+	t.mu.Lock()
+	t.hurry = true
+	t.mu.Unlock()
+	s.run(context.Background(), t)
+	t.halt()
+	if err := t.ctx.Err(); err != nil {
+		return err
+	}
+
+	why := map[*unit]string{}
+	var errs []error
+	for _, u := range t.units {
+		err := t.errs[u]
+		if u.judge(err); err == nil {
+			continue
+		}
+		if u.mistake == nil {
+			why[u] = err.Error()
+		} else if !u.lib {
+			errs = append(errs, err)
+		}
+	}
+	if len(errs) > 0 {
+		for u := range t.errs {
+			delete(t.found, u)
+		}
+		clear(t.errs)
+		t.next, t.hurry, t.done = 0, false, nil
+		return errors.Join(errs...)
+	}
+	s.basis = nil
+	defer t.close()
+	s.accept(t, why)
+	s.learnProgram(t, why)
+	for _, fit := range t.libs {
+		fit(why)
+	}
+	s.units = slices.DeleteFunc(s.units, func(u *unit) bool { return t.errs[u] != nil && u.mistake != nil && !s.part(u) })
+	mark(s.units, s.modules())
+	if s.Conn != nil {
+		s.speedUpAll()
+	}
+	return nil
+}
+
+// Ending says that the program is about to end, so nobody waits for Learn.
+func (s *Session) Ending() {
+	if s.basis != nil {
+		s.basis.stop()
+	}
+}
+
+func (t *basis) close() {
+	t.stop()
+	t.halt()
+	for _, m := range t.replicas {
+		os.RemoveAll(m.root)
+	}
+}
+
+// accept gives the units their results.
+func (s *Session) accept(t *basis, why map[*unit]string) {
+	seen := map[string]bool{}
+	for _, u := range t.units {
+		c := t.found[u]
+		if t.errs[u] == nil {
+			u.deps, u.last, u.made = c.deps, c, c.made
+			u.remember(c)
+		} else if why[u] != "" {
+			u.deps = append(u.deps, c.deps...)
+		}
+		for _, f := range t.changed(c.deps) {
+			if _, ok := t.files[f]; !ok && !slices.Contains(s.around.built, f) {
+				s.around.built = append(s.around.built, f) // nobody has seen that save
+			}
+		}
+	}
+	for _, u := range s.units {
+		for _, f := range u.files() {
+			seen[f] = true
+		}
+	}
+	for f, v := range t.files {
+		if !seen[f] {
+			s.around.files[f] = v // no unit uses it after all, but it isn't new
+		}
+	}
+}
+
+// postpone has a library wait for the results.
+func (s *Session) postpone(m *module, in []*member, stale []*unit, why string) {
+	t := s.basis
+	var more []*unit
+	for _, e := range in {
+		if !slices.Contains(s.units, e.of) {
+			more = append(more, e.of)
+		}
+	}
+	s.borrow(in)
+	guess(in, m.im, s.settings.jobs())
+	t.add(slices.DeleteFunc(stale, func(u *unit) bool { return slices.Contains(t.units, u) }))
+	t.libs = append(t.libs, func(whys map[*unit]string) {
+		if !slices.Contains(s.libs, m) {
+			return // the program has closed it
+		}
+		for _, e := range in {
+			if u := e.of; t.errs[u] != nil && u.mistake != nil {
+				u.pending, s.mistaken = true, errors.Join(s.mistaken, t.errs[u])
+			}
+		}
+		if !s.fit(m, in, func(u *unit) string { return cmp.Or(why, whys[u]) }) {
+			s.libs = slices.DeleteFunc(s.libs, func(o *module) bool { return o == m })
+			s.images[m.at.ID] = nil
+		}
+		for _, u := range more {
+			if !s.part(u) {
+				s.units = slices.DeleteFunc(s.units, func(o *unit) bool { return o == u })
+				s.others = append(s.others, u.Source)
+			}
+		}
+	})
+}
+
+func (s *Session) learnProgram(t *basis, why map[*unit]string) {
+	m, d := s.exe, s.disk
+	for _, e := range t.in {
+		u := e.of
+		if why[u] != "" || u.last.file == nil || e.locals == nil && !m.has(e.Source, u.last.file) {
+			continue
+		}
+		for _, f := range slices.Sorted(maps.Keys(u.last.made)) {
+			if v := u.last.made[f]; v.changed > m.built.UnixNano() {
+				why[u] = fmt.Sprintf("%s was changed after %s was built", filepath.Base(f), m.name())
+			} else if slices.Contains(t.behind[e.Source], f) {
+				why[u] = fmt.Sprintf("%s was changed after %s was compiled, and the build didn't notice", filepath.Base(f), filepath.Base(e.Source))
+			}
+		}
+	}
+	at, by := m.at, m.slid
+	m.at = agent.Image{}
+	m.slide(-by)
+	s.fill(m, t.in, func(u *unit) (compiled, string) {
+		if why[u] != "" {
+			return compiled{}, why[u]
+		}
+		return u.last, ""
+	})
+	m.at = at
+	m.slide(by)
+	for _, e := range t.in {
+		if d.has[e.Source] = m.parts[e.Source] != nil; why[e.of] == "" {
+			d.built[e.Source] = e.of.last
+		}
+	}
+}
+
+// reuse takes the results of an earlier basis that still hold.
+func (t *basis) reuse(old *basis) {
+	if old == nil {
+		return
+	}
+	for _, u := range t.units {
+		if c, ok := old.found[u]; ok && old.errs[u] == nil && maps.Equal(c.made, versions(slices.Collect(maps.Keys(c.made)))) {
+			t.found[u] = c
+		}
+	}
+}
+
+// guess finds out what the program has of its files, from the symbols of the
+// project's own object files.
+func guess(in []*member, im *image.Image, jobs int) {
+	used, lost := make([]bool, len(in)), make([]bool, len(in))
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, jobs)
+	for i, e := range in {
+		if used[i] = e.locals != nil; used[i] && e.of.Optimised() == "" {
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sem <- struct{}{}
+			used[i], lost[i] = im.Has(e.Made(), e.locals)
+			<-sem
+		}()
+	}
+	wg.Wait()
+	for i, e := range in {
+		e.of.used, e.of.lost = e.of.used || used[i], e.of.lost || lost[i]
+	}
+}
+
+// late returns the files that were changed after the program was built. known
+// are such files.
+func (s *Session) late(b *build, in []*member, known []string) []string {
+	var out []string
+	add := func(u *unit, files []string) {
+		files = slices.DeleteFunc(slices.Clone(files), func(f string) bool { return slices.Contains(known, f) || slices.Contains(out, f) })
+		if len(files) > 0 && !u.current() {
+			used := append(s.headers(u), u.Source)
+			files = slices.DeleteFunc(files, func(f string) bool { return !slices.Contains(used, f) })
+		}
+		out = append(out, files...)
+	}
+	for _, e := range in {
+		u := e.of
+		if !u.used && e.locals == nil {
+			continue
+		}
+		add(u, newer(u.files(), b.exe.built))
+		if fi, err := os.Stat(e.Product); err == nil {
+			add(u, newer(u.files(), fi.ModTime()))
+		} else if fi, err := os.Stat(e.Object()); err == nil {
+			files := newer(u.files(), fi.ModTime())
+			if len(files) == 0 || !b.exe.im.MadeFrom(e.Object(), e.unit) {
+				continue
+			}
+			if s.exe != nil {
+				add(u, files) // the caller can have the build make it again
+			} else {
+				b.basis.behind[e.Source] = files
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// headers returns those that a source uses, without compiling it.
+func (s *Session) headers(u *unit) []string {
+	f, err := os.CreateTemp(s.tmp, "d")
+	if err != nil {
+		return u.deps
+	}
+	f.Close()
+	defer os.Remove(f.Name())
+	if _, err := s.exec(context.Background(), u.Dir, u.List(f.Name())); err != nil {
+		return u.deps
+	}
+	return s.deps(f.Name(), u)
+}

@@ -34,6 +34,7 @@ type module struct {
 	fresh bool            // loaded just now, with the code of its build
 	uses  map[string]bool // nil until refersTo needs it
 	armed uint64          // where its hotcraft_at_frame was set
+	slid  uint64          // what slide added
 
 	past map[string]layout.Types // of files that it had something of once
 }
@@ -80,6 +81,7 @@ func (m *module) known(syms map[string]image.Sym) map[string]*link.Known {
 }
 
 func (m *module) slide(by uint64) {
+	m.slid += by
 	move := func(t map[string]*link.Known) {
 		for _, k := range t {
 			if !k.TLS || runtime.GOOS == "darwin" {
@@ -273,7 +275,9 @@ func (s *Session) look() error {
 		}
 	}
 	s.images = now
-	mark(s.units, s.modules())
+	if s.basis == nil {
+		mark(s.units, s.modules())
+	}
 	return nil
 }
 
@@ -456,36 +460,6 @@ func (s *Session) open(l agent.Loaded) (*module, error) {
 			have[keyOf(*u.optimised)] = u
 		}
 	}
-	var stale []*unit
-	for _, e := range in {
-		if e.take(have); !e.of.current() {
-			e.of.keep = s.object(e.of)
-			stale = append(stale, e.of)
-		}
-	}
-	// The library may be made from a save that hotcraft hasn't seen yet.
-	_, errs := s.compile(stale)
-	for i, err := range errs {
-		if err != nil {
-			stale[i].pending = true
-			s.mistaken = errors.Join(s.mistaken, err)
-		}
-	}
-	in = slices.DeleteFunc(in, func(e *member) bool {
-		return e.of.last.file != nil && m.foreign(e.of.last.file)
-	})
-	if len(in) == 0 {
-		return nil, nil
-	}
-	for _, e := range in {
-		delete(s.exe.prog.Spare, e.Source) // the program has it from the library
-		if !slices.Contains(s.units, e.of) {
-			e.of.lib = true
-			s.units = append(s.units, e.of)
-			s.others = slices.DeleteFunc(s.others, func(f string) bool { return f == e.Source })
-		}
-	}
-
 	p := m.prog
 	p.Library = true
 	p.ExecStack = p.ExecStack || s.exe.prog.ExecStack
@@ -496,16 +470,68 @@ func (s *Session) open(l agent.Loaded) (*module, error) {
 	if !p.Late {
 		p.TLSBase = l.TLSOffset
 	}
-	p.Globals = m.known(im.Globals)
+	var stale []*unit
+	for _, e := range in {
+		if e.take(have); !e.of.current() {
+			stale = append(stale, e.of)
+		}
+	}
+	if s.basis != nil {
+		s.postpone(m, in, stale, why)
+		return m, nil
+	}
+	for _, u := range stale {
+		u.keep = s.object(u)
+	}
+	// The library may be made from a save that hotcraft hasn't seen yet.
+	_, errs := s.compile(stale)
+	for i, err := range errs {
+		if err != nil {
+			stale[i].pending = true
+			s.mistaken = errors.Join(s.mistaken, err)
+		}
+	}
+	if !s.fit(m, in, func(*unit) string { return why }) {
+		return nil, nil
+	}
+	return m, nil
+}
+
+// borrow adds the units that only a library has.
+func (s *Session) borrow(in []*member) {
+	for _, e := range in {
+		if !slices.Contains(s.units, e.of) {
+			e.of.lib = true
+			s.units = append(s.units, e.of)
+			s.others = slices.DeleteFunc(s.others, func(f string) bool { return f == e.Source })
+		}
+	}
+}
+
+// fit finds out what a library has of its files, which are compiled. It returns
+// false if it has nothing of them. why says why a file can't be patched there.
+func (s *Session) fit(m *module, in []*member, why func(*unit) string) bool {
+	in = slices.DeleteFunc(in, func(e *member) bool {
+		return e.of.last.file != nil && m.foreign(e.of.last.file)
+	})
+	if len(in) == 0 {
+		return false
+	}
+	for _, e := range in {
+		delete(s.exe.prog.Spare, e.Source) // the program has it from the library
+	}
+	s.borrow(in)
+	p := m.prog
+	p.Globals = m.known(m.im.Globals)
 	for n, k := range p.Globals {
-		if im.Library.Exports[n] {
+		if m.im.Library.Exports[n] {
 			k.Bind = n
 		}
 	}
 	s.fill(m, in, func(u *unit) (compiled, string) {
 		t := m.builtFrom(u)
 		c, ok := u.asOf(t)
-		switch {
+		switch why := why(u); {
 		case why != "":
 			return compiled{}, why
 		case u.optimised != nil:
@@ -517,10 +543,10 @@ func (s *Session) open(l agent.Loaded) (*module, error) {
 		}
 		return c, ""
 	})
-	m.slide(l.Slide)
+	m.slide(m.at.Slide)
 	p.Page = s.Conn.Page
 	s.lookups(m)
-	return m, nil
+	return true
 }
 
 // lookups lets the linker ask the program about a library's symbols.
@@ -703,7 +729,10 @@ func (s *Session) thread(m *module, name string) (uint64, uint64, error) {
 func (s *Session) Loaded(n uint32) (*Result, error) {
 	defer s.Conn.Go(n)
 	res := &Result{}
-	err := s.update(nil, nil, res)
+	err := s.Learn()
+	if err == nil {
+		err = s.update(nil, nil, res)
+	}
 	if errors.Is(err, ErrWaiting) {
 		return res, err
 	}

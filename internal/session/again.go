@@ -67,6 +67,9 @@ func (s *Session) Again(args []string, stop func() error) (err error) {
 	if !s.disk.current() {
 		return ErrRebuilt
 	}
+	if err := s.Learn(); err != nil {
+		return err
+	}
 	if why, err := s.regrouped(); err != nil {
 		return err
 	} else if len(why) > 0 {

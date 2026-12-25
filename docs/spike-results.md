@@ -145,8 +145,9 @@ include. The program stood still for 0.15 to 0.27 ms. The debug build made with
 clang 21 crashes there at the start, also without hotcraft, so it couldn't be
 tried.
 
-Starting takes a while in a project of this size, because hotcraft compiles
-every file once: 5 to 7 s on the Mac, 52 s on the CI machine.
+Starting took 5 to 7 s on the Mac and 52 s on the CI machine, because hotcraft
+compiled every file once before it began to watch. That is over: see
+[Fast start](#fast-start).
 
 What it brought up:
 
@@ -212,6 +213,56 @@ How it works:
 - The precompiled headers take about 30 MB per file in btop, in the temporary
   folder, and at most 1 GB. They are deleted at the end, or by the next run if
   hotcraft was killed.
+
+## Fast start
+
+hotcraft starts to watch before it has compiled anything. It still compiles every
+file once, to compare saves with, but in the background while the program runs.
+
+btop 1.4.5, built with gcc 13 on Linux x86-64, once with each version. The machine
+was badly overloaded (a load of 80 to 100 on 4 cores), so only the ratios say
+something:
+
+| | Before | Now |
+|---|---|---|
+| Watching after | 430 s | 3.9 s |
+| A save right then | 60 s | 474 s |
+| The next save | 43 s | 45 s |
+
+So the first patch isn't there any sooner if you save at once: the wait has moved
+to that save. It is gone if you look at the program first, for as long as hotcraft
+used to need to start. A test program with 200 small C files was watched after
+0.3 s on the same machine.
+
+How it works:
+
+- **At the start** hotcraft reads which functions the program and your object files
+  have, and which headers the sources include. It looks for `#include` lines
+  itself, which takes far less time than a preprocessor, and takes every one for
+  true. It keeps the text of all these files in memory.
+- **In the background** it compiles them at a low priority, the one that changed
+  last first.
+- **A save** that comes earlier waits for the files that are left. They then
+  compile at the normal priority. Every file counts: the change of a header or
+  of an inline function is compared with all of them. `hcc ran`, `hcc deoptimize`
+  and a restart with the changes wait too.
+- **A file that was saved before hotcraft had compiled it** is compiled as it was
+  at the start: in a copy of the project's folders, with links to the files that
+  haven't changed.
+- After a restart with `-build`, only what changed is compiled again.
+
+hotcraft doesn't compare saves with your own object files, although an earlier
+version did. They have several functions in one section, without a trace of the
+references between them, and the first save of a file took two compiles. Lambdas,
+constants, moved functions and restarts without a build need more than that.
+
+It does compare their age. If a header is newer than an object file that the
+program was linked from, the build has missed a change: hotcraft then refuses to
+patch that file, or has `-build` make it again.
+
+What it brought up: changing only what a function catches, such as `catch (A &)`
+to `catch (B &)`, ended in "no function changed". The code is the same at `-O0`;
+only the exception table differs. That counts now.
 
 ## Restart with the changes
 
@@ -909,8 +960,8 @@ To repeat it (building 5,000 sources took 3 minutes here, before the start):
 HOTCRAFT_LARGE=5000 HOTCRAFT_WAIT=30m go test ./e2e -run TestLarge -v -timeout 60m
 ```
 
-- **The start is slow and stays so:** hcc compiles every source once, to compare
-  saves with.
+- **hcc compiles every source once,** to compare saves with. That goes on in the
+  background after the [start](#fast-start), so a save soon after it waits.
 - **Linux** has inotify. hcc watches the folders on the way to each file, and also
   where symbolic links lead.
 - **macOS** has kqueue. The other choice was FSEvents, which needs no open files.
@@ -985,6 +1036,9 @@ where threads have them. On Linux, libstdc++ has one for `std::call_once`, which
 
 ## Known limits
 
+- **A header saved in the first seconds may be refused** if hotcraft hadn't
+  compiled a file that uses it, and only the compiler can tell that it does: the
+  name comes from a macro. The old text is gone then. `-build` helps.
 - **Recording a build** misses compilers that are linked statically (Linux) and
   builds that throw away the environment. On macOS it also misses a compiler that
   is called by its path, as CMake does, and one from a folder that the build

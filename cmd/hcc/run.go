@@ -71,6 +71,7 @@ type runner struct {
 	told    bool      // about pausing with signals
 	advised bool      // about -build
 	waiting bool      // for the program to call hotcraft_frame()
+	patient bool      // hcc said that it isn't ready for a save
 	ahead   bool      // hcc said that the program on disk is older
 	warned  string    // about the kind of build
 	missed  string    // the last warning about files without a command
@@ -166,6 +167,9 @@ func (r *runner) watch() error {
 		r.control.Emit(control.Event{Event: kind, Mark: mark, Message: text})
 	}
 	r.seen, r.other[0] = stamps(r.s.Files()), stamps(r.others())
+	for _, f := range r.s.Changed() {
+		r.seen[f] = ""
+	}
 	if err := r.start(); err != nil {
 		return err
 	}
@@ -235,6 +239,8 @@ func (r *runner) watch() error {
 			}
 		case <-r.calm:
 			r.calmed(nil)
+		case <-r.s.Learned():
+			r.learn()
 		case <-watched().Soon:
 			if err := r.look(); err != nil {
 				return err
@@ -244,6 +250,20 @@ func (r *runner) watch() error {
 				return err
 			}
 		}
+	}
+}
+
+// learn takes over what hcc found out about the program while that ran.
+func (r *runner) learn() {
+	var err error
+	t := time.Now()
+	r.wait(func() { err = r.s.Learn() })
+	if r.addNew(); err != nil {
+		r.report(nil, err, nil, 0, time.Since(t))
+		return
+	}
+	if r.warn(); r.verbose {
+		say("·", "compiled every file once: from now on a save only needs its own compile")
 	}
 }
 
@@ -691,7 +711,7 @@ func (r *runner) wait(f func()) {
 	}
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
-	for {
+	for t := time.Now(); ; {
 		select {
 		case <-done:
 			return
@@ -699,6 +719,10 @@ func (r *runner) wait(f func()) {
 			r.ordered = true
 			r.s.Cmd.Process.Signal(sig)
 		case <-tick.C:
+			if n := r.s.Left(); n > 0 && !r.patient && time.Since(t) > time.Second {
+				r.patient = true
+				say("·", "compiling every file once before the first patch: %d to go", n)
+			}
 			if !told && r.s.Halted() {
 				told = true
 				say("·", "a debugger has stopped the program. hcc goes on when the program does")
@@ -800,14 +824,12 @@ func (r *runner) rebuild(saved time.Time) error {
 	for {
 		r.tell(control.Event{Event: "building"}, "›", "building: %s", r.command)
 		t := time.Now()
-		refreshed := r.s.Refresh()
 		out, err := r.build(false)
 		if errors.As(err, &ended{}) {
 			return err
 		}
 		built = time.Since(t)
 		t = time.Now()
-		refreshed()
 		if err == nil {
 			compiled, err = r.s.Read(r.db, r.args[0])
 			out = ""
@@ -883,6 +905,7 @@ func (r *runner) stop() error {
 
 // end asks the program to end, or makes it, but not while a debugger has it.
 func (r *runner) end(sig os.Signal) (err error) {
+	r.s.Ending()
 	if len(r.crashes) > 0 {
 		r.s.Drop(r.crashes[0]) // it listens to nothing else
 		r.crashes = nil

@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -52,6 +53,8 @@ type unit struct {
 	keep      string        // where the latest object file is, for debuggers, or ""
 	optimised *compdb.Entry // how the program was built, while the unit runs without optimisation
 	mistake   *CompileError // why the last compile failed, or nil
+
+	in *reflected // the copy that it is compiled in, or nil
 
 	like string // the source whose command it was given, if it has none of its own
 	news bool   // the command is new
@@ -107,6 +110,9 @@ type Session struct {
 
 	hooks  hooks
 	around around
+
+	basis *basis // nil if the program's code is known
+	left  atomic.Int64
 
 	loaded  []agent.Loaded          // all that the program has loaded, in that order
 	images  map[uint64]*module      // the same by number; nil if hotcraft leaves it alone
@@ -219,6 +225,7 @@ type build struct {
 	unread  unread
 	exe     *module
 	disk    *disk
+	basis   *basis
 
 	foreign map[string]string
 
@@ -243,12 +250,15 @@ func Prepare(db string, exe string, settings Settings) (*Session, error) {
 	return s, nil
 }
 
-// Read gets ready to start a new build of the program. It compiles every
-// source file as it is now, to compare saves with, and returns how many that
-// were: results that still hold are used again. A running program isn't
-// affected.
+// Read gets ready to start a new build of the program. It returns how many
+// sources have to be compiled, to compare saves with: that is done while the
+// program runs. Results that still hold are used again. A running program
+// isn't affected.
 func (s *Session) Read(db string, exe string) (int, error) {
 	s.next = nil
+	if s.basis != nil {
+		s.basis.halt()
+	}
 	d, bare := openDisk(exe)
 	if bare != nil {
 		if d.image = image.Stripped(exe); d.image == nil {
@@ -308,16 +318,11 @@ func (s *Session) Read(db string, exe string) (int, error) {
 		return 0, fmt.Errorf("%s wasn't built from any of the files in compile_commands.json", exe)
 	}
 	stale := slices.DeleteFunc(slices.Clone(b.units), (*unit).current)
-	_, errs := s.compile(stale)
-	for i, u := range stale {
-		if errs[i] == nil {
-			continue
-		}
-		if at := slices.Index(b.units, u); at < own {
-			return 0, errors.Join(errs...)
-		} else {
-			b.units = slices.Delete(b.units, at, at+1)
-		}
+	if len(stale) > 0 {
+		b.basis = newBasis()
+		b.basis.in = in
+		b.basis.add(stale)
+		b.basis.reuse(s.basis)
 	}
 	var more []string
 	if b.foreign, more, err = foreign(db, append(libs, im)); err != nil {
@@ -327,12 +332,17 @@ func (s *Session) Read(db string, exe string) (int, error) {
 		return s.ignored(f) || slices.ContainsFunc(b.units, func(u *unit) bool { return u.Source == f })
 	})
 	d.watch(b, s.ignored)
-	s.fill(b.exe, in, func(u *unit) (compiled, string) { return u.last, "" })
 	d.in, d.built, d.has = in, map[string]compiled{}, map[string]bool{}
-	for _, m := range in {
-		d.built[m.Source], d.has[m.Source] = m.of.last, b.exe.parts[m.Source] != nil
+	if b.basis == nil {
+		s.fill(b.exe, in, func(u *unit) (compiled, string) { return u.last, "" })
+		for _, m := range in {
+			d.built[m.Source], d.has[m.Source] = m.of.last, b.exe.parts[m.Source] != nil
+		}
+		mark(b.units, []*module{b.exe})
+	} else {
+		mark(b.units, nil)
+		guess(in, im, s.settings.jobs())
 	}
-	mark(b.units, []*module{b.exe})
 	for _, m := range s.libs {
 		if fi, err := os.Stat(m.path); err == nil {
 			m.built = fi.ModTime()
@@ -348,7 +358,8 @@ func (s *Session) Read(db string, exe string) (int, error) {
 	}
 	add(exe, s.leftOut(db, unknown))
 	add(exe, newer(unknown, b.exe.built))
-	for _, m := range append([]*module{b.exe}, s.libs...) {
+	add(exe, s.late(b, in, old.Files))
+	for _, m := range s.libs {
 		add(m.path, m.late())
 	}
 	if len(old.Files) > 0 {
@@ -365,24 +376,6 @@ func (s *Session) program(d *disk) *module {
 	m.prog.TLSBase, m.prog.Lasting = uint64(d.image.TPOff), true
 	m.prog.Globals = m.known(d.image.Globals)
 	return m
-}
-
-// Refresh starts to compile what changed since it was last compiled, to save
-// Read the time. Nothing else may be done with the session until the returned
-// function has returned.
-func (s *Session) Refresh() (wait func()) {
-	var stale []*unit
-	for _, u := range s.units {
-		if !u.current() {
-			stale = append(stale, u)
-		}
-	}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		s.compile(stale) // Read finds the mistakes again
-	}()
-	return func() { <-done }
 }
 
 // Saved returns the files that changed after a time, without those made in the build folder.
@@ -426,6 +419,10 @@ func (s *Session) use() {
 	gone := s.units
 	n := s.next
 	s.around.settle(n)
+	if s.basis != nil {
+		s.basis.close()
+	}
+	s.basis = n.basis
 	s.units, s.entries, s.others, s.unread, s.foreign, s.exe, s.disk = n.units, n.entries, n.others, n.unread, n.foreign, n.exe, n.disk
 	s.next, s.patched = nil, nil
 	for _, u := range s.units {
@@ -482,6 +479,9 @@ func (s *Session) Redirect(pairs [][2]uint64) (time.Duration, error) {
 }
 
 func (s *Session) Close() {
+	if s.basis != nil {
+		s.basis.close()
+	}
 	if s.faster.stop != nil {
 		s.faster.stop()
 		s.faster.wg.Wait()
@@ -520,8 +520,17 @@ func (s *Session) Start(args []string) error {
 	if err := s.launch(args, false); err != nil {
 		return err
 	}
-	s.speedUpAll()
+	s.ready()
 	return nil
+}
+
+// ready starts what goes on in the background while the program runs.
+func (s *Session) ready() {
+	if s.basis != nil {
+		s.explore()
+	} else {
+		s.speedUpAll()
+	}
 }
 
 // launch runs the program and connects to it. If held is true, it waits
@@ -609,7 +618,7 @@ func (s *Session) Attach(t *attach.Target) error {
 	if err := s.equip(); err != nil {
 		return err
 	}
-	s.speedUpAll()
+	s.ready()
 	return nil
 }
 
@@ -828,8 +837,12 @@ func (s *Session) compileWith(ctx context.Context, u *unit, f *fast, src, keep s
 
 // deps reads a header list, without hotcraft's own files.
 func (s *Session) deps(path string, u *unit) []string {
-	deps := slices.DeleteFunc(compdb.Deps(path, u.Dir), func(d string) bool { return strings.HasPrefix(d, s.tmp+"/") })
-	return append(u.Watch(deps), u.Binaries()...)
+	deps, binaries := compdb.Deps(path, u.Dir), u.Binaries()
+	if r := u.in; r != nil {
+		deps, binaries, u = r.names(deps), r.names(binaries), r.of
+	}
+	deps = slices.DeleteFunc(deps, func(d string) bool { return strings.HasPrefix(d, s.tmp+"/") })
+	return append(u.Watch(deps), binaries...)
 }
 
 // Files lists the files whose change matters.

@@ -67,6 +67,9 @@ func (s *Session) asBefore(p *part) error {
 // Deoptimize gives a source file of the running program unoptimised code, which
 // a debugger can follow. Saves of it stay unoptimised until Optimize.
 func (s *Session) Deoptimize(name string) (*Result, error) {
+	if err := s.Learn(); err != nil {
+		return nil, err
+	}
 	units, err := s.source(name)
 	if err != nil {
 		return nil, err
@@ -91,6 +94,9 @@ func (s *Session) Deoptimize(name string) (*Result, error) {
 
 // Optimize puts it back, with the changes made meanwhile.
 func (s *Session) Optimize(name string) (*Result, error) {
+	if err := s.Learn(); err != nil {
+		return nil, err
+	}
 	units, err := s.source(name)
 	if err != nil {
 		return nil, err

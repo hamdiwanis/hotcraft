@@ -1,0 +1,115 @@
+package session
+
+import (
+	"context"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/hamdiwanis/hotcraft/internal/compdb"
+	"github.com/hamdiwanis/hotcraft/internal/layout"
+	"github.com/hamdiwanis/hotcraft/internal/obj"
+)
+
+// project has sources that name headers in several ways.
+func project(t *testing.T) (dir string, s *Session, write func(name, text string)) {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	write = func(name, text string) {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		os.MkdirAll(filepath.Dir(path), 0o755)
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	write("src/deep/own.h", "#pragma once\n#include \"../next.h\"\nstruct Own { int a, b; };\n")
+	write("src/next.h", "#pragma once\ninline int next(int x) { return x + 1; }\n")
+	write("inc/lib/lib.h", "#pragma once\n#include \"../abs.h\"\ninline const char *where() { return __FILE__; }\n")
+	write("inc/abs.h", "#pragma once\nstatic const double half = 0.5;\n")
+	write("inc/named.h", "inline int named() { return 3; }\n")
+	write("src/a.cpp", "#include <cstdio>\n#include \"deep/own.h\"\n#include <lib/lib.h>\n#include \""+dir+"/inc/abs.h\"\n#define NAMED \"named.h\"\n#include NAMED\n"+
+		"Own own{1, 2};\nint f(int x) { return next(x) + own.b + (int)half; }\nvoid g() { std::printf(\"%s %s %d\", where(), __FILE__, named()); }\n")
+	cxx := os.Getenv("CXX")
+	if cxx == "" {
+		cxx = "c++"
+	}
+	u := &unit{Entry: compdb.Entry{Dir: dir + "/src", Source: dir + "/src/a.cpp", Args: []string{cxx, "-O0", "-I../inc", "-c", "a.cpp", "-o", "a.o"}}}
+	tmp := filepath.Join(dir, "tmp")
+	os.Mkdir(tmp, 0o700)
+	return dir, &Session{tmp: tmp, units: []*unit{u}}, write
+}
+
+func (s *Session) learn(t *testing.T, change func()) (compiled, error) {
+	t.Helper()
+	b := newBasis()
+	defer b.close()
+	b.add(s.units)
+	change()
+	return s.compileFirst(context.Background(), b, s.units[0])
+}
+
+// What is compiled in a replica is what the project had.
+func TestReplica(t *testing.T) {
+	for file, change := range map[string][2]string{
+		"src/a.cpp":     {"next(x)", "next(x + 5)"},
+		"src/next.h":    {"x + 1", "x + 2"},
+		"inc/abs.h":     {"0.5", "1.5"},
+		"inc/lib/lib.h": {"__FILE__", "\"here\""},
+	} {
+		dir, s, write := project(t)
+		want, err := s.learn(t, func() {})
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := os.ReadFile(filepath.Join(dir, file))
+		got, err := s.learn(t, func() { write(file, strings.Replace(string(b), change[0], change[1], 1)) })
+		if err != nil {
+			t.Fatalf("%s: %v", file, err)
+		}
+		if n := layout.Changed(want.types, got.types); len(n) > 0 {
+			t.Errorf("%s: other types: %v", file, n)
+		}
+		if !maps.EqualFunc(want.file.Defs, got.file.Defs, func(a, b *obj.Sym) bool { return want.file.Fingerprint(a.Atom) == got.file.Fingerprint(b.Atom) }) {
+			t.Errorf("%s: other code", file)
+		}
+		if !maps.Equal(want.file.Places, got.file.Places) {
+			t.Errorf("%s: functions at %v, want %v", file, got.file.Places, want.file.Places)
+		}
+		slices.Sort(want.deps)
+		slices.Sort(got.deps)
+		if !slices.Equal(want.deps, got.deps) {
+			t.Errorf("%s: headers %v, want %v", file, got.deps, want.deps)
+		}
+		if !maps.Equal(want.made, got.made) {
+			t.Errorf("%s: made from %v, want %v", file, got.made, want.made)
+		}
+		if left, _ := os.ReadDir(s.tmp); len(left) > 0 {
+			t.Errorf("%s: %v is left", file, left[0])
+		}
+	}
+}
+
+// The change is in a file that only the compiler knows.
+func TestReplicaUnsure(t *testing.T) {
+	for _, together := range []bool{false, true} {
+		_, s, write := project(t)
+		c, err := s.learn(t, func() {
+			write("inc/named.h", "inline int named() { return 4; }\n")
+			if together {
+				write("src/next.h", "#pragma once\ninline int next(int x) { return x + 2; }\n")
+			}
+		})
+		if err == nil || !strings.Contains(err.Error(), "changed before hcc had compiled a.cpp") {
+			t.Errorf("%v, from %v", err, c.deps)
+		}
+	}
+}

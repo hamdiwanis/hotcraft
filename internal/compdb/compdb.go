@@ -136,6 +136,11 @@ func (e *Entry) Command(out, deps string) []string {
 	return append(e.flags(), "-MD", "-MF", deps, "-c", e.Source, "-o", out)
 }
 
+// List returns the command that only writes the header list.
+func (e *Entry) List(deps string) []string {
+	return append(e.flags(), "-M", "-MF", deps, e.Source)
+}
+
 func (e *Entry) Options() string { return "cd " + Quote(e.Dir) + " && " + Quote(e.flags()...) }
 
 // Assembly returns the command that compiles the entry's file to x86-64
