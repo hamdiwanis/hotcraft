@@ -155,6 +155,12 @@ func TestMCP(t *testing.T) {
 	g.gets("resume", "resumed")
 	a.want(a.next(), "label", "v3", "pid", first["pid"])
 
+	a.change("main.cpp", "usleep(200000);", "usleep(200001);")
+	a.poll("the function that nothing calls", func() bool {
+		o := g.gets("result", "patched")
+		return len(o.Then) == 1 && o.Then[0].Event == "not_run" && slices.Equal(o.Then[0].Functions, []string{"slow_quit(int)"})
+	})
+
 	a.change("app.h", "int a, b;", "int a, b, c;")
 	if o := g.gets("result", "watching"); o.PID == first.num("pid") || o.PID != a.next().num("pid") {
 		t.Errorf("restarted %+v", o)
