@@ -171,8 +171,10 @@ func breakpoint(code [2]uint64, jump uint64) [2]uint64 {
 // A jump over a debugger's breakpoint would get the byte that was there back
 // into its middle.
 func TestBreakpointInLoop(t *testing.T) {
+	t.Parallel()
 	for name, args := range map[string][]string{"main": nil, "play": {"play"}} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			one, two := name+" one", name+" two"
 			g := startGame(t, args...)
 			g.round(one)
@@ -216,6 +218,7 @@ func TestBreakpointInLoop(t *testing.T) {
 
 // A breakpoint may come between the look at the code and the jump.
 func TestCodeChangedMeanwhile(t *testing.T) {
+	t.Parallel()
 	g := startGame(t)
 	at := g.main()
 	read := func() [2]uint64 {
@@ -239,6 +242,7 @@ func TestCodeChangedMeanwhile(t *testing.T) {
 // gives that another place. What the running loop needs is compiled for it
 // before the save is live.
 func TestVariablesStay(t *testing.T) {
+	t.Parallel()
 	g := startGame(t, "2", "3")
 	g.round("inner one")
 	r := g.save("\t\t\tint left = 1000;\n", "\t\t\tint more[40];\n\t\t\tint left = 1000;\n",
@@ -257,6 +261,7 @@ func TestVariablesStay(t *testing.T) {
 // The program's own copy is used again. The jump in its loop has to go, or it
 // would lead back to the code that was given up.
 func TestBackToOldCode(t *testing.T) {
+	t.Parallel()
 	g := startGame(t)
 	at := g.main()
 	if r := g.save("main one", "main two"); r.Stays != "" {

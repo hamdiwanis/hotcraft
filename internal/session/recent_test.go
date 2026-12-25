@@ -90,6 +90,7 @@ func (p *trial) kept() int {
 }
 
 func TestRecent(t *testing.T) {
+	t.Parallel()
 	p := newTrial(t, "-Ifirst", "-Isecond")
 	source := func(n int) string {
 		return fmt.Sprintf("#include <vector>\n#include <map>\n#include <string>\n#include <iostream>\n#include \"n.h\"\nint value() { return N + %d; }\nstd::map<std::string, std::vector<int>> all; void add() { all[\"a\"].push_back(N); std::cout << N; }\n", n)
@@ -130,6 +131,7 @@ func TestRecent(t *testing.T) {
 }
 
 func TestRecentLooks(t *testing.T) {
+	t.Parallel()
 	p := newTrial(t, "-I.")
 	p.write("a.cpp", "#if __has_include(<opt.h>)\n#include <opt.h>\n#else\n#define N 1\n#endif\nint value() { return N; }\n")
 	p.compiles(true, 1)
@@ -153,6 +155,7 @@ func TestRecentLooks(t *testing.T) {
 // Debuggers read the object file of the code that runs now.
 // The compiler hasn't seen a header that appears while it runs.
 func TestRecentMeanwhile(t *testing.T) {
+	t.Parallel()
 	p := newTrial(t, "-I.")
 	p.write("a.cpp", "#if __has_include(<opt.h>)\n#include <opt.h>\n#else\n#define N 1\n#endif\nint value() { return N; }\n")
 	p.write("new.h", "#define N 2\n")
@@ -163,6 +166,7 @@ func TestRecentMeanwhile(t *testing.T) {
 }
 
 func TestRecentDebug(t *testing.T) {
+	t.Parallel()
 	p := newTrial(t, "-g", "-O2")
 	p.u.keep = filepath.Join(t.TempDir(), "keep.o")
 	for i, c := range []struct {
@@ -196,6 +200,7 @@ func TestRecentDebug(t *testing.T) {
 
 // Lambdas and new globals are matched with what the compile said about them.
 func TestRecentFacts(t *testing.T) {
+	t.Parallel()
 	p := newTrial(t, "-g")
 	source := func(n int) string {
 		return fmt.Sprintf("extern \"C\" int getpid();\nstruct Set { int v; Set(int n) : v(n + getpid()) {} };\nstatic Set one(1), two(2);\nint value() { return %d; }\n__attribute__((always_inline)) inline int copied() { return one.v; }\nint lambda() { return [](int n) { return n + one.v + two.v; }(copied()); }\n", n)
@@ -218,6 +223,7 @@ func TestRecentFacts(t *testing.T) {
 }
 
 func TestRecentPCH(t *testing.T) {
+	t.Parallel()
 	p := newTrial(t)
 	p.write("all.h", "#include \"deep.h\"\n")
 	p.write("deep.h", "#define VALUE 1\n")
@@ -235,6 +241,7 @@ func TestRecentPCH(t *testing.T) {
 }
 
 func TestRecentLimit(t *testing.T) {
+	t.Parallel()
 	p := newTrial(t)
 	for n := range maxRecent + 3 {
 		p.write("a.cpp", fmt.Sprintf("int value() { return %d; }\n", n))
@@ -268,6 +275,7 @@ func TestRecentLimit(t *testing.T) {
 
 // The first results come from the background, and undoing the first save needs one.
 func TestRecentFirst(t *testing.T) {
+	t.Parallel()
 	for _, saved := range []bool{false, true} {
 		p := newTrial(t)
 		p.units = []*unit{p.u}
@@ -300,6 +308,7 @@ func TestRecentFirst(t *testing.T) {
 }
 
 func TestRecentOrder(t *testing.T) {
+	t.Parallel()
 	p := newTrial(t)
 	p.write("a.cpp", "int value() { return 1; }\n")
 	p.compiles(true, 1)

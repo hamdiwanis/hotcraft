@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -17,14 +16,10 @@ import (
 
 func object(t *testing.T, cc []string, src string) *obj.File {
 	t.Helper()
-	dir := t.TempDir()
-	in, out := filepath.Join(dir, "a.c"), filepath.Join(dir, "a.o")
-	if err := os.WriteFile(in, []byte(src), 0o644); err != nil {
+	args := []string{"-g", "-w", "-O0", "-fno-inline", "-fno-jump-tables", "-ffunction-sections", "-fdata-sections", "-fPIC"}
+	out, err := compiled("a.c", src, slices.Concat(cc, args)...)
+	if err != nil {
 		t.Fatal(err)
-	}
-	args := []string{"-g", "-w", "-O0", "-fno-inline", "-fno-jump-tables", "-ffunction-sections", "-fdata-sections", "-fPIC", "-c", in, "-o", out}
-	if b, err := exec.Command(cc[0], slices.Concat(cc[1:], args)...).CombinedOutput(); err != nil {
-		t.Fatalf("%v: %s", err, b)
 	}
 	f, err := obj.Open(out)
 	if err != nil {
@@ -197,6 +192,7 @@ func (e edit) check(t *testing.T, goos string, cc []string) {
 }
 
 func TestMerged(t *testing.T) {
+	t.Parallel()
 	for goos, cc := range compilers() {
 		f := func(n string) *obj.File {
 			return object(t, cc[0], "int f(void) { return "+n+"; }\nint g(void) { return 1; }")
@@ -217,6 +213,7 @@ func TestMerged(t *testing.T) {
 }
 
 func TestKind(t *testing.T) {
+	t.Parallel()
 	const (
 		variable = "static int x = 6; int f(void) { return ++x; }"
 		constant = "static const int x = 6; const int *g(const int *p) { return p; } int f(void) { return *g(&x); }"
@@ -261,6 +258,7 @@ func TestKind(t *testing.T) {
 }
 
 func TestOnce(t *testing.T) {
+	t.Parallel()
 	const f = "struct T { T(int); int n; }; int start(int); int f() { static int a = start(1); static T t(START); static int plain = 3; return a + t.n + plain MORE; }"
 	for goos, cc := range compilers() {
 		for _, cc := range cc {

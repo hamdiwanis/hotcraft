@@ -4,8 +4,6 @@ import (
 	"cmp"
 	"errors"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -16,14 +14,10 @@ import (
 
 func cfile(t *testing.T, src string) *obj.File {
 	t.Helper()
-	dir := t.TempDir()
-	c, o := filepath.Join(dir, "a.c"), filepath.Join(dir, "a.o")
-	if err := os.WriteFile(c, []byte(src), 0o644); err != nil {
-		t.Fatal(err)
-	}
 	cc := strings.Fields(cmp.Or(os.Getenv("CC"), "cc")) // "clang -target arm64-apple-macos13" makes objects for a Mac
-	if out, err := exec.Command(cc[0], append(cc[1:], "-g", "-ffunction-sections", "-fdata-sections", "-fPIC", "-c", c, "-o", o)...).CombinedOutput(); err != nil {
-		t.Fatalf("%v\n%s", err, out)
+	o, err := compiled("a.c", src, append(cc, "-g", "-ffunction-sections", "-fdata-sections", "-fPIC")...)
+	if err != nil {
+		t.Fatal(err)
 	}
 	f, err := obj.Open(o)
 	if err != nil {
@@ -275,6 +269,7 @@ func TestPlain(t *testing.T) {
 
 // What a file that joins the program, or takes over functions, must not do.
 func TestNewFileOdd(t *testing.T) {
+	t.Parallel()
 	const g = "int g(void) { return 1; }\n"
 	const weakH = "__attribute__((weak)) int h(void) { return 1; } int f(void) { return h(); }\n"
 	const twoN = "int f(void) { int a; { static int n; a = ++n; } { static int n = 1; a += ++n; } return a; }\n"
@@ -328,6 +323,7 @@ func TestNewFileOdd(t *testing.T) {
 
 // Between files of the program, in any order of the saves.
 func TestMovesInside(t *testing.T) {
+	t.Parallel()
 	const left, had = "int x;\n", "int h(void) { return 2; }\n"
 	now := had + strings.Replace(fileF, "return ++n", "return n += 2", 1)
 	for name, saves := range map[string][][2]string{
@@ -387,6 +383,7 @@ func TestExtern(t *testing.T) {
 }
 
 func TestMoves(t *testing.T) {
+	t.Parallel()
 	const from, to = "f.c", "new.c"
 	var other = strings.Replace(fileF, "return ++n", "return n += 2", 1)
 	const left = "static int n = 8; int h(void) { return ++n; }\n"
@@ -473,6 +470,7 @@ func TestThereAndBack(t *testing.T) {
 
 // A function that moves unchanged uses what its new file calls by a name.
 func TestMovesToOthersOfTheName(t *testing.T) {
+	t.Parallel()
 	const helper, other = "static int helper(void) { return 21; }\n", "static int helper(void) { return 90; }\n"
 	const f, keep = "int f(void) { return helper(); }\n", "int kept(void) { return helper(); }\n"
 	const table = "static int (*const table[])(void) = {helper, helper};\n"
@@ -500,6 +498,7 @@ func TestMovesToOthersOfTheName(t *testing.T) {
 	} {
 		for _, order := range []string{"together", "the old file first"} {
 			t.Run(c.name+", "+order, func(t *testing.T) {
+				t.Parallel()
 				p := running(t, map[string]string{"main.c": mainC, "a.c": c.a, "b.c": c.b})
 				p.Lookup = func(name string) (uint64, error) {
 					if strings.Contains(name, "mem") || strings.Contains(name, "stack_chk") {

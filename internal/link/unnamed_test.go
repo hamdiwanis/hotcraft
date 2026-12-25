@@ -6,7 +6,6 @@ import (
 	"math/rand/v2"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -17,14 +16,9 @@ import (
 
 func compileWith(t *testing.T, cxx, src string) *obj.File {
 	t.Helper()
-	dir := t.TempDir()
-	in, out := filepath.Join(dir, "a.cpp"), filepath.Join(dir, "a.o")
-	if err := os.WriteFile(in, []byte(src), 0o600); err != nil {
+	out, err := compiled("a.cpp", src, append(strings.Fields(cxx), "-std=c++20", "-g", "-O0", "-ffunction-sections", "-fdata-sections")...)
+	if err != nil {
 		t.Fatal(err)
-	}
-	args := append(strings.Fields(cxx), "-std=c++20", "-g", "-O0", "-ffunction-sections", "-fdata-sections", "-c", in, "-o", out)
-	if b, err := exec.Command(args[0], args[1:]...).CombinedOutput(); err != nil {
-		t.Fatalf("%s: %v\n%s\n%s", cxx, err, b, src)
 	}
 	f, err := obj.Open(out)
 	if err != nil {

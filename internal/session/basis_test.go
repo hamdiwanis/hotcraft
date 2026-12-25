@@ -24,6 +24,7 @@ func project(t *testing.T) (dir string, s *Session, write func(name, text string
 	if err != nil {
 		t.Fatal(err)
 	}
+	var later time.Duration
 	write = func(name, text string) {
 		t.Helper()
 		path := filepath.Join(dir, name)
@@ -31,7 +32,7 @@ func project(t *testing.T) (dir string, s *Session, write func(name, text string
 		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		time.Sleep(25 * time.Millisecond)
+		time.Sleep(later)
 	}
 	write("src/deep/own.h", "#pragma once\n#include \"../next.h\"\nstruct Own { int a, b; };\n")
 	write("src/next.h", "#pragma once\ninline int next(int x) { return x + 1; }\n")
@@ -44,6 +45,8 @@ func project(t *testing.T) (dir string, s *Session, write func(name, text string
 		"Own own{1, 2};\nint f(int x) { return next(x) + own.b + (int)half; }\nvoid g() { std::printf(\"%s %s %d\", where(), __FILE__, named()); }\nconst char *when() { return __TIMESTAMP__; }\nint p(const Pair &v) { return pick(0)(v) - pick(1)(v); }\nint h(int x) { return [x](int y) { return x + y; }(2); }\n"+
 		"#ifdef PRE\nint pre() { return PRE; }\n#endif\n")
 	write("inc/pre.h", "#pragma once\n#include \"abs.h\"\n#include \"../src/next.h\"\n#define PRE 1\n")
+	later = 25 * time.Millisecond
+	time.Sleep(later)
 	cxx := os.Getenv("CXX")
 	if cxx == "" {
 		cxx = "c++"
@@ -89,6 +92,7 @@ func alike(t *testing.T, file string, want, got compiled) {
 
 // What is compiled in a replica is what the project had.
 func TestReplica(t *testing.T) {
+	t.Parallel()
 	const one, two = "\tif (n) return [](const Pair &p) { return p.a; };\n", "\treturn [](const Pair &p) { return p.b; };\n"
 	for _, pre := range []bool{false, true} {
 		for _, c := range []struct{ file, was, is string }{
@@ -106,57 +110,62 @@ func TestReplica(t *testing.T) {
 			{"over/named.h", "", "inline int named() { return 5; } // only the compiler knows of it\n"},
 		} {
 			name := fmt.Sprintf("%s: %q, precompiled %v", c.file, c.is, pre)
-			dir, s, write := project(t)
-			if pre {
-				s.units[0].PCH = filepath.Join(dir, "inc/pre.h")
-			}
-			want, err := s.learn(t, func() {})
-			if err != nil {
-				t.Fatal(err)
-			}
-			got, err := s.learn(t, func() {
-				if c.was != "" {
-					b, _ := os.ReadFile(filepath.Join(dir, c.file))
-					if !strings.Contains(string(b), c.was) {
-						t.Fatalf("%s has no %q", c.file, c.was)
+			// Its folder gets this name, and clang's -ffile-prefix-map can't take one with a =.
+			t.Run(fmt.Sprint(c.file, " ", pre), func(t *testing.T) {
+				t.Parallel()
+				dir, s, write := project(t)
+				if pre {
+					s.units[0].PCH = filepath.Join(dir, "inc/pre.h")
+				}
+				want, err := s.learn(t, func() {})
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, err := s.learn(t, func() {
+					if c.was != "" {
+						b, _ := os.ReadFile(filepath.Join(dir, c.file))
+						if !strings.Contains(string(b), c.was) {
+							t.Fatalf("%s has no %q", c.file, c.was)
+						}
+						write(c.file, strings.Replace(string(b), c.was, c.is, 1))
+						return
 					}
-					write(c.file, strings.Replace(string(b), c.was, c.is, 1))
+					write("aside", c.is)
+					old, top := time.Now().Add(-time.Hour), filepath.Join(dir, strings.Split(c.file, "/")[0])
+					fi, _ := os.Stat(top)
+					os.Chtimes(filepath.Join(dir, "aside"), old, old)
+					os.MkdirAll(filepath.Dir(filepath.Join(dir, c.file)), 0o755)
+					os.Rename(filepath.Join(dir, "aside"), filepath.Join(dir, c.file))
+					os.Chtimes(top, fi.ModTime(), fi.ModTime()) // as rsync does
+				})
+				if c.file == "over/named.h" {
+					if err == nil {
+						t.Errorf("%s: no doubt about it", name)
+					}
 					return
 				}
-				write("aside", c.is)
-				old, top := time.Now().Add(-time.Hour), filepath.Join(dir, strings.Split(c.file, "/")[0])
-				fi, _ := os.Stat(top)
-				os.Chtimes(filepath.Join(dir, "aside"), old, old)
-				os.MkdirAll(filepath.Dir(filepath.Join(dir, c.file)), 0o755)
-				os.Rename(filepath.Join(dir, "aside"), filepath.Join(dir, c.file))
-				os.Chtimes(top, fi.ModTime(), fi.ModTime()) // as rsync does
-			})
-			if c.file == "over/named.h" {
-				if err == nil {
-					t.Errorf("%s: no doubt about it", name)
+				if err != nil {
+					t.Fatalf("%s: %v", name, err)
 				}
-				continue
-			}
-			if err != nil {
-				t.Fatalf("%s: %v", name, err)
-			}
-			if alike(t, name, want, got); len(want.file.Lambdas) == 0 {
-				t.Errorf("%s: no lambdas", name)
-			}
-			for _, h := range s.pchs.all {
-				s.pchs.clean(h.now)
-			}
-			os.Remove(s.empty())
-			s.lose(func(*result) bool { return true })
-			if left, _ := os.ReadDir(s.tmp); len(left) > 0 {
-				t.Errorf("%s: %v is left", name, left[0])
-			}
+				if alike(t, name, want, got); len(want.file.Lambdas) == 0 {
+					t.Errorf("%s: no lambdas", name)
+				}
+				for _, h := range s.pchs.all {
+					s.pchs.clean(h.now)
+				}
+				os.Remove(s.empty())
+				s.lose(func(*result) bool { return true })
+				if left, _ := os.ReadDir(s.tmp); len(left) > 0 {
+					t.Errorf("%s: %v is left", name, left[0])
+				}
+			})
 		}
 	}
 }
 
 // A build may have taken a header that wasn't there before.
 func TestReuse(t *testing.T) {
+	t.Parallel()
 	_, s, write := project(t)
 	old, u := newBasis(), s.units[0]
 	defer old.close()
@@ -198,6 +207,7 @@ func TestJustSaved(t *testing.T) {
 }
 
 func TestReplicaSanitizers(t *testing.T) {
+	t.Parallel()
 	for i, name := range []string{"address", "undefined", "undefined", "thread"} { // clang's names of types have the path, and are aligned
 		dir, s, write := project(t)
 		s.tmp += strings.Repeat("x", i)
@@ -222,49 +232,54 @@ func TestReplicaSanitizers(t *testing.T) {
 }
 
 func TestReplicaModules(t *testing.T) {
+	t.Parallel()
 	for file, change := range map[string][2]string{
 		"main.cpp":  {"two()", "two() + 1"},
 		"calc.cppm": {"+ step", "+ 5 * step"},
 		"base.cppm": {"return step", "return 3 * step"},
 		"base.h":    {"STEP 1", "STEP 2"},
 	} {
-		dir, s, write := project(t)
-		write("base.h", "#define STEP 1\n")
-		write("base.cppm", "module;\n#include \"base.h\"\nexport module base;\nexport inline constexpr int step = STEP;\nexport inline int one() { return step; }\n")
-		write("calc.cppm", "export module calc;\nimport base;\nexport inline int two() { return one() + step; }\n")
-		write("main.cpp", "import calc;\nint f() { return two(); }\n")
-		cxx := s.units[0].Compiler()[0]
-		options := []string{cxx, "-std=c++20", "-O0"}
-		if v, _ := exec.Command(cxx, "--version").Output(); strings.Contains(string(v), "clang") {
-			options = append(options, "-fprebuilt-module-path=.")
-		} else {
-			options = append(options, "-fmodules-ts", "-x", "c++")
-		}
-		var entries []compdb.Entry
-		for _, f := range []string{"base.cppm", "calc.cppm", "main.cpp"} {
-			entries = append(entries, compdb.Entry{Dir: dir, Source: filepath.Join(dir, f), Args: append(slices.Clone(options), "-c", f)})
-		}
-		compdb.Resolve(entries, nil)
-		s.units[0].Entry = entries[2]
-		want, err := s.learn(t, func() {})
-		if err != nil {
-			t.Fatal(err)
-		}
-		b, _ := os.ReadFile(filepath.Join(dir, file))
-		got, err := s.learn(t, func() { write(file, strings.Replace(string(b), change[0], change[1], 1)) })
-		if err != nil {
-			t.Fatalf("%s: %v", file, err)
-		}
-		alike(t, file, want, got)
-		if len(got.deps) < 3 {
-			t.Errorf("%s: made from %v", file, got.deps)
-		}
+		t.Run(file, func(t *testing.T) {
+			t.Parallel()
+			dir, s, write := project(t)
+			write("base.h", "#define STEP 1\n")
+			write("base.cppm", "module;\n#include \"base.h\"\nexport module base;\nexport inline constexpr int step = STEP;\nexport inline int one() { return step; }\n")
+			write("calc.cppm", "export module calc;\nimport base;\nexport inline int two() { return one() + step; }\n")
+			write("main.cpp", "import calc;\nint f() { return two(); }\n")
+			cxx := s.units[0].Compiler()[0]
+			options := []string{cxx, "-std=c++20", "-O0"}
+			if v, _ := exec.Command(cxx, "--version").Output(); strings.Contains(string(v), "clang") {
+				options = append(options, "-fprebuilt-module-path=.")
+			} else {
+				options = append(options, "-fmodules-ts", "-x", "c++")
+			}
+			var entries []compdb.Entry
+			for _, f := range []string{"base.cppm", "calc.cppm", "main.cpp"} {
+				entries = append(entries, compdb.Entry{Dir: dir, Source: filepath.Join(dir, f), Args: append(slices.Clone(options), "-c", f)})
+			}
+			compdb.Resolve(entries, nil)
+			s.units[0].Entry = entries[2]
+			want, err := s.learn(t, func() {})
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, _ := os.ReadFile(filepath.Join(dir, file))
+			got, err := s.learn(t, func() { write(file, strings.Replace(string(b), change[0], change[1], 1)) })
+			if err != nil {
+				t.Fatalf("%s: %v", file, err)
+			}
+			alike(t, file, want, got)
+			if len(got.deps) < 3 {
+				t.Errorf("%s: made from %v", file, got.deps)
+			}
+		})
 	}
 }
 
 // A header that is reached through a link includes one with "..", which is where
 // the link leads to, and not beside the link.
 func TestReplicaLinks(t *testing.T) {
+	t.Parallel()
 	dir, s, write := project(t)
 	write("inc/step.h", "enum { STEP = 1 };\n")
 	write("src/step.h", "enum { STEP = 7 };\n")
@@ -297,18 +312,22 @@ func TestReplicaLinks(t *testing.T) {
 
 // The change is in a file that only the compiler knows.
 func TestReplicaUnsure(t *testing.T) {
+	t.Parallel()
 	for _, together := range []bool{false, true} {
-		_, s, write := project(t)
-		c, err := s.learn(t, func() {
-			write("inc/pairs.h", "#pragma once\nstruct Pair { int a, b; };\ninline int (*pick(int n))(const Pair &) {\n\tif (n) return [](const Pair &p) { return p.a; };\n\treturn [](const Pair &p) { return p.b; };\n}\n")
-			write("over/other.h", "")
-			write("inc/named.h", "inline int named() { return 4; }\n")
-			if together {
-				write("src/next.h", "#pragma once\ninline int next(int x) { return x + 2; }\n")
+		t.Run(fmt.Sprint(together), func(t *testing.T) {
+			t.Parallel()
+			_, s, write := project(t)
+			c, err := s.learn(t, func() {
+				write("inc/pairs.h", "#pragma once\nstruct Pair { int a, b; };\ninline int (*pick(int n))(const Pair &) {\n\tif (n) return [](const Pair &p) { return p.a; };\n\treturn [](const Pair &p) { return p.b; };\n}\n")
+				write("over/other.h", "")
+				write("inc/named.h", "inline int named() { return 4; }\n")
+				if together {
+					write("src/next.h", "#pragma once\ninline int next(int x) { return x + 2; }\n")
+				}
+			})
+			if err == nil || !strings.Contains(err.Error(), "changed before hcc had compiled a.cpp") {
+				t.Errorf("%v, from %v", err, c.deps)
 			}
 		})
-		if err == nil || !strings.Contains(err.Error(), "changed before hcc had compiled a.cpp") {
-			t.Errorf("%v, from %v", err, c.deps)
-		}
 	}
 }

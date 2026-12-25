@@ -70,6 +70,7 @@ func linked(f *obj.File) *Program {
 }
 
 func TestNewGlobals(t *testing.T) {
+	t.Parallel()
 	const before = `
 #include <cstdlib>
 #include <ostream>
@@ -227,6 +228,7 @@ func TestNewGlobalsOnMacOS(t *testing.T) {
 // TestNewConstructors adds functions that only run at startup or at exit. They
 // must not be patched in without a word.
 func TestNewConstructors(t *testing.T) {
+	t.Parallel()
 	const before = "extern \"C\" void elsewhere();\nint hits;\nstatic void known() { hits++; }\nint use() { known(); return hits; }\n"
 	for _, c := range []struct{ old, new, why string }{
 		{"", "__attribute__((constructor)) static void early() {}", "a function that runs at startup was added: _ZL5earlyv"},

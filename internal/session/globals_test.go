@@ -26,6 +26,7 @@ template <class T> struct H { static D m; };
 // TestApart adds globals to a file that has some, and checks that what sets
 // up the new ones can be told from what already ran.
 func TestApart(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "linux" {
 		t.Skip("clang on macOS makes a function for each global")
 	}
@@ -58,66 +59,69 @@ int use() { return a.v + b.size() + c[1].v + l + make()(); }
 		{"static D x(1);\n#define FIRST [] { f(8); }();", "_ZL1x", ""}, // renumbers the lambda that sets up l
 		{"static auto x = D(3); static const auto y = f(2);", "_ZL1x _ZL1y", ""},
 	} {
-		dir := t.TempDir()
-		u := &unit{Entry: compdb.Entry{Dir: dir, Source: filepath.Join(dir, "m.cpp"), Args: []string{cxx, "-std=c++17", "-c", "m.cpp"}}}
-		s := &Session{tmp: dir, exe: newModule("", &image.Image{})}
-		s.Until(t.Context())
-		prog := s.exe.prog
-		compile := func(src string) compiled {
-			t.Helper()
-			if err := os.WriteFile(u.Source, []byte(declarations+src), 0o600); err != nil {
-				t.Fatal(err)
+		t.Run(c.names, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			u := &unit{Entry: compdb.Entry{Dir: dir, Source: filepath.Join(dir, "m.cpp"), Args: []string{cxx, "-std=c++17", "-c", "m.cpp"}}}
+			s := &Session{tmp: dir, exe: newModule("", &image.Image{})}
+			s.Until(t.Context())
+			prog := s.exe.prog
+			compile := func(src string) compiled {
+				t.Helper()
+				if err := os.WriteFile(u.Source, []byte(declarations+src), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				c, err := s.compileOne(u)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return c
 			}
-			c, err := s.compileOne(u)
+			prog.Baseline(u.Source, compile(old).file)
+			o := compile(strings.Replace(old, "D c", c.new+"\nD c", 1))
+			changes := []link.Change{{Source: u.Source, New: o.file}}
+			if !o.file.Merged() {
+				return // each global has a function
+			}
+			if why := link.Match([]link.Part{{Program: prog, Changes: changes}}); why != nil {
+				t.Errorf("%s: %q", c.new, why)
+				return
+			}
+			o.file = changes[0].New
+			names := prog.Unsplit(changes[0])
+			if got := strings.Join(names, " "); got != c.names {
+				t.Errorf("%s: %q is new, want %q", c.new, got, c.names)
+				return
+			}
+			f, err := s.apart(u, o, names)
 			if err != nil {
-				t.Fatal(err)
+				t.Errorf("%s: %v", c.new, err)
+				return
 			}
-			return c
-		}
-		prog.Baseline(u.Source, compile(old).file)
-		o := compile(strings.Replace(old, "D c", c.new+"\nD c", 1))
-		changes := []link.Change{{Source: u.Source, New: o.file}}
-		if !o.file.Merged() {
-			continue // each global has a function
-		}
-		if why := link.Match([]link.Part{{Program: prog, Changes: changes}}); why != nil {
-			t.Errorf("%s: %q", c.new, why)
-			continue
-		}
-		o.file = changes[0].New
-		names := prog.Unsplit(changes[0])
-		if got := strings.Join(names, " "); got != c.names {
-			t.Errorf("%s: %q is new, want %q", c.new, got, c.names)
-			continue
-		}
-		f, err := s.apart(u, o, names)
-		if err != nil {
-			t.Errorf("%s: %v", c.new, err)
-			continue
-		}
-		fns, _ := f.Starts()
-		was, _ := prog.Objects[u.Source].Starts()
-		if !slices.ContainsFunc(fns, func(a *obj.Atom) bool { return f.StartKey(a) == prog.Objects[u.Source].StartKey(was[0]) }) {
-			t.Errorf("%s: the other globals' startup code differs", c.new)
-		}
-		if len(fns) != len(names)+1 {
-			t.Errorf("%s: %d startup functions for %d new globals", c.new, len(fns), len(names))
-		}
-		changes[0].Apart = f
-		place(prog, u.Source)
-		p, err := prog.Link(changes)
-		switch {
-		case c.why != "":
-			if err == nil || !strings.Contains(err.Error(), c.why) {
-				t.Errorf("%s: want %q, got %v", c.new, c.why, err)
+			fns, _ := f.Starts()
+			was, _ := prog.Objects[u.Source].Starts()
+			if !slices.ContainsFunc(fns, func(a *obj.Atom) bool { return f.StartKey(a) == prog.Objects[u.Source].StartKey(was[0]) }) {
+				t.Errorf("%s: the other globals' startup code differs", c.new)
 			}
-		case err != nil:
-			t.Errorf("%s: %v", c.new, err)
-		case len(p.Inits) != len(names):
-			t.Errorf("%s: %d initialisers for %q", c.new, len(p.Inits), names)
-		case strings.Contains(strings.Join(p.Idle, " "), "Ul"):
-			t.Errorf("%s: nothing uses %q", c.new, p.Idle)
-		}
+			if len(fns) != len(names)+1 {
+				t.Errorf("%s: %d startup functions for %d new globals", c.new, len(fns), len(names))
+			}
+			changes[0].Apart = f
+			place(prog, u.Source)
+			p, err := prog.Link(changes)
+			switch {
+			case c.why != "":
+				if err == nil || !strings.Contains(err.Error(), c.why) {
+					t.Errorf("%s: want %q, got %v", c.new, c.why, err)
+				}
+			case err != nil:
+				t.Errorf("%s: %v", c.new, err)
+			case len(p.Inits) != len(names):
+				t.Errorf("%s: %d initialisers for %q", c.new, len(p.Inits), names)
+			case strings.Contains(strings.Join(p.Idle, " "), "Ul"):
+				t.Errorf("%s: nothing uses %q", c.new, p.Idle)
+			}
+		})
 	}
 }
 

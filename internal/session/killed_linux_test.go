@@ -64,6 +64,7 @@ int other() { return 0x7fffffff; }
 #endif
 
 static void *busy(void *arg) {
+	nice(10); // only this thread, so that hcc gets a turn
 	unsigned long *n = (unsigned long *)arg;
 #define CALL(n) + f##n()
 	for (;; ++*n)
@@ -359,9 +360,10 @@ func TestKilledPatching(t *testing.T) {
 // TestKilledAnywhere kills hotcraft while it patches again and again.
 func TestKilledAnywhere(t *testing.T) {
 	t.Parallel()
-	dir := buildOrphan(t)
 	for _, how := range []string{"ptrace", "signals"} {
 		t.Run(how, func(t *testing.T) {
+			t.Parallel()
+			dir := buildOrphan(t)
 			for range 10 {
 				o := killedAt(t, dir, how, time.Duration(rand.IntN(50000))*time.Microsecond)
 				o.goesOn("", "")

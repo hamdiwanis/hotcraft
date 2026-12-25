@@ -225,6 +225,7 @@ func apart(goos, file string, f *obj.File, by uint64) *Program {
 // A new variable of a file that is in the program and in a library: the loader
 // would have both use the program's.
 func TestNewInBoth(t *testing.T) {
+	t.Parallel()
 	const old = "int f(void) { return 1; }"
 	for goos, cc := range compilers() {
 		for _, cc := range cc {
@@ -235,6 +236,7 @@ func TestNewInBoth(t *testing.T) {
 				"__attribute__((visibility(\"hidden\"))) int n; int f(void) { return ++n; }": false,
 			} {
 				t.Run(text+"/"+cc[0]+" "+goos, func(t *testing.T) {
+					t.Parallel()
 					var mods []*Program
 					for i := range uint64(2) {
 						p := apart(goos, "a.c", object(t, cc, old), i<<24)

@@ -8,6 +8,7 @@ import (
 )
 
 func TestHeld(t *testing.T) {
+	t.Parallel()
 	const (
 		callback = "int hit(int *h); int callback(int *h) { return hit(h); }\n"
 		called   = "int called(void) { return 1; }\n"

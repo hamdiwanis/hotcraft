@@ -111,6 +111,7 @@ func leave(t *testing.T, target *Target, c *agent.Conn) {
 
 // TestRegisters borrows a thread that computes, again and again.
 func TestRegisters(t *testing.T) {
+	t.Parallel()
 	cmd, _ := start(t, build(t, "testdata/spin.c"))
 	lib := library(t)
 	for i := range 50 {
@@ -131,6 +132,7 @@ func TestRegisters(t *testing.T) {
 // TestBusy attaches to programs whose threads nearly always hold the locks
 // that loading a library needs.
 func TestBusy(t *testing.T) {
+	t.Parallel()
 	exe, lib := build(t, "testdata/busy.c", "-ldl"), library(t)
 	var worst time.Duration
 	for i := range 50 {
@@ -283,6 +285,7 @@ func TestKilled(t *testing.T) {
 // TestRefused tries programs that the agent can't be loaded into safely. They
 // must go on.
 func TestRefused(t *testing.T) {
+	t.Parallel()
 	lib := library(t)
 	odd := build(t, "testdata/odd.c")
 	fixed := build(t, "testdata/odd.c", "-static")
@@ -358,6 +361,7 @@ func TestRefused(t *testing.T) {
 
 // TestStarting attaches to programs that have hardly begun.
 func TestStarting(t *testing.T) {
+	t.Parallel()
 	exe, lib := build(t, "testdata/busy.c", "-ldl"), library(t)
 	for i := range 30 {
 		cmd, _ := start(t, exe)
