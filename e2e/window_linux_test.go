@@ -1,82 +1,10 @@
 package e2e
 
 import (
-	"encoding/binary"
-	"fmt"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
-
-// screen is an X server without a monitor. It keeps its picture in a file.
-type screen struct {
-	t    *testing.T
-	file string
-}
-
-func openScreen(t *testing.T, width, height int) *screen {
-	t.Helper()
-	if _, err := exec.LookPath("Xvfb"); err != nil {
-		missing(t, "Xvfb")
-	}
-	dir := t.TempDir()
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer r.Close()
-	cmd := exec.Command("Xvfb", "-displayfd", "3", "-screen", "0", fmt.Sprintf("%dx%dx24", width, height), "-nolisten", "tcp", "-fbdir", dir)
-	cmd.ExtraFiles = []*os.File{w}
-	err = cmd.Start()
-	w.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		cmd.Process.Signal(syscall.SIGTERM)
-		cmd.Wait()
-	})
-	var number int
-	if _, err := fmt.Fscan(r, &number); err != nil {
-		t.Fatal("Xvfb didn't start: ", err)
-	}
-	t.Setenv("DISPLAY", fmt.Sprintf(":%d", number))
-	return &screen{t, filepath.Join(dir, "Xvfb_screen0")}
-}
-
-type picture struct {
-	width, height, line int
-	pixels              []byte
-}
-
-// grab reads the picture. The file is a window dump, as xwd makes them.
-func (s *screen) grab() picture {
-	s.t.Helper()
-	b, err := os.ReadFile(s.file)
-	if err != nil {
-		s.t.Fatal(err)
-	}
-	head := func(i int) int { return int(binary.BigEndian.Uint32(b[4*i:])) }
-	const size, width, height, bits, line, colors = 0, 4, 5, 11, 12, 19
-	if head(bits) != 32 {
-		s.t.Fatalf("the screen has %d bits per pixel", head(bits))
-	}
-	return picture{head(width), head(height), head(line), b[head(size)+12*head(colors):]}
-}
-
-func (p picture) near(x, y int, color uint32) bool {
-	got := binary.LittleEndian.Uint32(p.pixels[y*p.line+4*x:])
-	for i := 0; i < 24; i += 8 {
-		if d := int(got>>i&255) - int(color>>i&255); d < -4 || d > 4 {
-			return false
-		}
-	}
-	return true
-}
 
 // top returns how far from the top the color first appears in size by size
 // pixels.
@@ -108,7 +36,6 @@ func (p picture) top(color uint32, size int) int {
 func TestGameWindow(t *testing.T) {
 	const width, height = 960, 540
 	s := openScreen(t, width, height)
-	t.Setenv("SDL_VIDEODRIVER", "x11")
 	t.Setenv("SDL_RENDER_DRIVER", "software")
 	a := startGame(t)
 	const day, evening, scarf, black = 0x3d9be9, 0x2b1b4d, 0x2ec4b6, 0x2b2b3a

@@ -1,7 +1,6 @@
 package e2e
 
 import (
-	"image/png"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -155,7 +154,7 @@ func TestRecipes(t *testing.T) {
 			}
 			screen := display(t)
 			for k, v := range map[string]string{"SDL_RENDER_DRIVER": "software", "LIBGL_ALWAYS_SOFTWARE": "1", "GSK_RENDERER": "cairo", "QT_QPA_PLATFORM": "xcb"} {
-				if screen {
+				if screen != nil {
 					t.Setenv(k, v)
 				}
 			}
@@ -169,8 +168,8 @@ func TestRecipes(t *testing.T) {
 				from := len(a.snapshot(&a.log))
 				a.edit(c[1], c[2], c[3])
 				a.waitLogFrom(from, c[4])
-				if i == 0 && screen {
-					a.poll("the new background", func() bool { return shown(t, 0x80, 0x20, 0x40) > 50000 })
+				if i == 0 && screen != nil {
+					a.poll("the new background", func() bool { return screen.grab().count(0x802040) > 50000 })
 				}
 				if strings.Contains(c[4], "layout") || strings.Contains(c[4], "can't go on") {
 					a.waitLogFrom(from, "● restarted")
@@ -178,30 +177,4 @@ func TestRecipes(t *testing.T) {
 			}
 		})
 	}
-}
-
-// shown counts the pixels of a colour on the screen.
-func shown(t *testing.T, r, g, b uint32) (n int) {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "screen.png")
-	if out, err := exec.Command("import", "-window", "root", path).CombinedOutput(); err != nil {
-		t.Fatalf("%v\n%s", err, out)
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	im, err := png.Decode(f)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for y := range im.Bounds().Dy() {
-		for x := range im.Bounds().Dx() {
-			if cr, cg, cb, _ := im.At(x, y).RGBA(); cr>>8 == r && cg>>8 == g && cb>>8 == b {
-				n++
-			}
-		}
-	}
-	return n
 }

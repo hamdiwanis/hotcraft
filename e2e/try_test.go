@@ -1,21 +1,20 @@
 package e2e
 
 import (
-	"bufio"
 	"bytes"
+	"image"
+	"image/color"
 	"image/png"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
 
-// Runs with HOTCRAFT_TRY=DIR, where screenshots go if there are Xvfb and ImageMagick.
+// Runs with HOTCRAFT_TRY=DIR, where screenshots go if there is Xvfb.
 func TestTryDoom(t *testing.T) {
 	shots := os.Getenv("HOTCRAFT_TRY")
 	if shots == "" {
@@ -26,27 +25,25 @@ func TestTryDoom(t *testing.T) {
 	t.Setenv("SDL_VIDEODRIVER", "dummy")
 	screen := display(t)
 	shoot := func(name string) (brightness uint64) {
-		if !screen {
+		if screen == nil {
 			return 0
 		}
-		path := filepath.Join(shots, name+".png")
-		if out, err := exec.Command("import", "-window", "root", path).CombinedOutput(); err != nil {
-			t.Fatalf("%v\n%s", err, out)
-		}
-		f, err := os.Open(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer f.Close()
-		im, err := png.Decode(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for y := im.Bounds().Min.Y; y < im.Bounds().Max.Y; y++ {
-			for x := im.Bounds().Min.X; x < im.Bounds().Max.X; x++ {
-				r, g, b, _ := im.At(x, y).RGBA()
-				brightness += uint64(r>>8 + g>>8 + b>>8)
+		p := screen.grab()
+		im := image.NewRGBA(image.Rect(0, 0, p.width, p.height))
+		for y := range p.height {
+			for x := range p.width {
+				c := p.at(x, y)
+				r, g, b := uint8(c>>16), uint8(c>>8), uint8(c)
+				im.SetRGBA(x, y, color.RGBA{r, g, b, 255})
+				brightness += uint64(r) + uint64(g) + uint64(b)
 			}
+		}
+		var file bytes.Buffer
+		if err := png.Encode(&file, im); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(shots, name+".png"), file.Bytes(), 0o644); err != nil {
+			t.Fatal(err)
 		}
 		return brightness
 	}
@@ -64,7 +61,7 @@ func TestTryDoom(t *testing.T) {
 		t.Fatalf("it suggests %q", edits)
 	}
 	var before uint64
-	for end := time.Now().Add(time.Minute); screen; time.Sleep(time.Second) {
+	for end := time.Now().Add(time.Minute); screen != nil; time.Sleep(time.Second) {
 		was := before
 		if before = shoot("0 at the start"); before > 0 && before > was*98/100 && before < was*102/100 {
 			break
@@ -89,46 +86,8 @@ func TestTryDoom(t *testing.T) {
 		t.Log(e[3], a.waitLogFrom(from, "✓ patched"))
 		time.Sleep(2 * time.Second)
 		after := shoot(strconv.Itoa(i+1) + " " + e[3])
-		if screen && strings.Contains(e[3], "lights") && after < before*11/10 {
+		if screen != nil && strings.Contains(e[3], "lights") && after < before*11/10 {
 			t.Errorf("brightness %d, and %d before", after, before)
 		}
 	}
-}
-
-func display(t *testing.T) bool {
-	if runtime.GOOS != "linux" || exec.Command("sh", "-c", "command -v Xvfb import").Run() != nil {
-		return false
-	}
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer r.Close()
-	x := exec.Command("Xvfb", "-displayfd", "3", "-screen", "0", "800x600x24")
-	x.ExtraFiles = []*os.File{w}
-	var said bytes.Buffer
-	x.Stdout, x.Stderr = &said, &said
-	err = x.Start()
-	w.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	ended := make(chan error, 1)
-	go func() { ended <- x.Wait() }()
-	t.Cleanup(func() {
-		select {
-		case err := <-ended:
-			t.Logf("Xvfb ended by itself (%v):\n%s", err, said.String())
-		default:
-			x.Process.Signal(os.Signal(sigterm))
-			<-ended
-		}
-	})
-	number, err := bufio.NewReader(r).ReadString('\n')
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("DISPLAY", ":"+strings.TrimSpace(number))
-	t.Setenv("SDL_VIDEODRIVER", "x11")
-	return true
 }

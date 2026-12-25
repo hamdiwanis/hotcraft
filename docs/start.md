@@ -4,6 +4,8 @@
 
 You need gcc or clang, [`hcc`](../README.md#install), hotcraft's command, and Linux on
 x86-64 or a Mac with Apple silicon. On a Mac, [less has been tried](../README.md) so far.
+hotcraft's tests run with gcc 13 and 15, and clang 18 and 21. Other versions may work
+less well.
 
 ## See it work
 
