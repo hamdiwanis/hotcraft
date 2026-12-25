@@ -515,6 +515,12 @@ func static(loc []byte) bool {
 func describe(d *data, e *dwarf.Entry) (string, error) {
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "size %v", e.Val(dwarf.AttrByteSize))
+	aligned := func(e *dwarf.Entry) {
+		if n := e.Val(dwarf.AttrAlignment); n != nil {
+			fmt.Fprintf(&sb, " aligned %v", n)
+		}
+	}
+	aligned(e)
 	if !e.Children {
 		return sb.String(), nil
 	}
@@ -535,6 +541,7 @@ func describe(d *data, e *dwarf.Entry) (string, error) {
 				return "", err
 			}
 			fmt.Fprintf(&sb, "; %v %v @%v bits %v@%v", t, m.Val(dwarf.AttrName), at, m.Val(dwarf.AttrBitSize), cmp.Or(m.Val(dwarf.AttrDataBitOffset), m.Val(dwarf.AttrBitOffset)))
+			aligned(m)
 		}
 		if m.Children {
 			r.SkipChildren()

@@ -21,6 +21,7 @@ enum Unused { UNUSED };
 enum { STEPS } step, steps[2];
 typedef enum { STATES } State;
 struct Machine { State state; } machine;
+struct ALIGN Pair { MEMBER long a, b; } pair;
 struct Bits { unsigned a : 3; BITS };
 struct Pen { Color *color; };
 Plain plain; Row row; Pen pen; Mode mode; Bits bits;
@@ -70,7 +71,7 @@ func TestKinds(t *testing.T) {
 	if _, err := exec.LookPath("clang"); err == nil {
 		compilers = append(compilers, []string{"clang", "-target", "arm64-apple-macos13"}, []string{"clang", "-target", "x86_64-linux-gnu"}, []string{"clang", "-target", "x86_64-linux-gnu", "-gdwarf-4"})
 	}
-	defaults := map[string]string{"PLAIN": "", "TEXT": "", "COLORS": "RED, BLUE, LAST", "MODES": "OFF, ON", "UNUSED": "NONE, ONE", "STEPS": "FIRST, SECOND, THIRD", "STATES": "IDLE, BUSY, GONE", "BITS": "unsigned b : 3, c : 4;"}
+	defaults := map[string]string{"ALIGN": "", "MEMBER": "", "PLAIN": "", "TEXT": "", "COLORS": "RED, BLUE, LAST", "MODES": "OFF, ON", "UNUSED": "NONE, ONE", "STEPS": "FIRST, SECOND, THIRD", "STATES": "IDLE, BUSY, GONE", "BITS": "unsigned b : 3, c : 4;"}
 	for _, c := range compilers {
 		t.Run(strings.Join(c, " "), func(t *testing.T) {
 			read := func(name, value string) Types {
@@ -118,6 +119,8 @@ func TestKinds(t *testing.T) {
 				{"STEPS", "SECOND, FIRST, THIRD", "enum of an array, enum of step"},
 				{"STATES", "BUSY, IDLE, GONE", "enum State"},
 				{"BITS", "unsigned c : 4, b : 3;", "Bits"},
+				{"ALIGN", "alignas(16)", "Pair"},
+				{"MEMBER", "alignas(16)", "Pair"},
 				{"BITS", "unsigned : 1, b : 3, c : 4;", "Bits"},
 			} {
 				if got := strings.Join(Changed(first, read(c.name, c.value)), ", "); got != c.want {
