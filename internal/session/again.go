@@ -63,7 +63,7 @@ var ErrRebuilt = errors.New("the program on disk was built again")
 // own code runs. Until then the old process, if there is one, is left alone.
 // Then stop has to end it. An error before that leaves everything as it was;
 // a link.Restart says that the changes need a build.
-func (s *Session) Again(args []string, stop func() error) error {
+func (s *Session) Again(args []string, stop func() error) (err error) {
 	if !s.disk.current() {
 		return ErrRebuilt
 	}
@@ -72,15 +72,16 @@ func (s *Session) Again(args []string, stop func() error) error {
 	} else if len(why) > 0 {
 		return &link.Restart{Reasons: why}
 	}
+	done, err := s.optimised()
+	if err != nil {
+		return err
+	}
+	defer func() { done(err) }()
 	units, err := s.sources()
 	if err != nil {
 		return err
 	}
-	why := s.outside()
-	for _, f := range s.Deoptimized() {
-		why = append(why, fmt.Sprintf("%s runs without optimisation; \"hcc optimize %[1]s\" ends that", filepath.Base(f)))
-	}
-	if len(why) > 0 {
+	if why := s.outside(); len(why) > 0 {
 		return &link.Restart{Reasons: why}
 	}
 	n := &Session{tmp: s.tmp, settings: s.settings, units: slices.Clone(s.units), entries: s.entries, others: slices.Clone(s.others), exe: s.program(s.disk), still: true}
@@ -143,6 +144,41 @@ func (s *Session) Again(args []string, stop func() error) error {
 	s.disconnect()
 	s.take(n)
 	return nil
+}
+
+// optimised gives the files that run without optimisation their usual commands.
+// done takes that back if the restart failed.
+func (s *Session) optimised() (done func(error), err error) {
+	var from, to []*unit
+	for _, u := range s.units {
+		if u.optimised != nil {
+			v := u.as(*u.optimised, nil)
+			v.keep = s.object(v)
+			from, to = append(from, u), append(to, v)
+		}
+	}
+	if _, errs := s.compile(to); errors.Join(errs...) != nil {
+		for _, v := range to {
+			os.Remove(v.keep)
+		}
+		return nil, errors.Join(errs...)
+	}
+	var kept []string
+	for i, u := range from {
+		kept = append(kept, u.keep)
+		u.keep = ""
+		s.exchange(u, to[i])
+	}
+	return func(err error) {
+		for i, u := range from {
+			if err != nil {
+				s.exchange(to[i], u)
+				u.keep, u.pending = kept[i], u.pending || !u.current()
+			} else if os.Remove(kept[i]); to[i].edited {
+				s.speedUp(to[i])
+			}
+		}
+	}, nil
 }
 
 // take makes a program that was started in another session this one's.

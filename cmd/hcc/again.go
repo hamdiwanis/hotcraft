@@ -43,7 +43,7 @@ func (r *runner) again(saved time.Time) error {
 	if r.command != "" && os.Getenv("HOTCRAFT_RESTART") == "build" {
 		return r.rebuild(saved)
 	}
-	was := r.alive
+	was, plain := r.alive, r.s.Deoptimized()
 	t := time.Now()
 	stop := func() error {
 		if r.returned() {
@@ -82,6 +82,9 @@ func (r *runner) again(saved time.Time) error {
 		r.restarted(saved, was)
 		if r.verbose {
 			say("·", "started with the changes in %v, without a build", time.Since(t).Round(time.Millisecond))
+		}
+		if len(plain) > 0 {
+			say("·", "%s: with the usual optimisation again", files(plain, 0, false))
 		}
 		if r.s.Ahead && !r.ahead {
 			r.ahead = true

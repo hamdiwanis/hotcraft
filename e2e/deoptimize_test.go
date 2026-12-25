@@ -154,6 +154,7 @@ func TestDeoptimizeErrors(t *testing.T) {
 	from := len(a.snapshot(&a.log))
 	a.says("restart", "restarted")
 	a.waitLogFrom(from, "● restarted")
+	a.waitLogFrom(from, "work.cpp: with the usual optimisation again")
 	a.want(a.next(), "how", "fast/fast")
 	if out, err := a.hcc("status"); err != nil || strings.Contains(out, "without optimisation") {
 		t.Errorf("status after a restart: %v %s", err, out)

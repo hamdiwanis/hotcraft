@@ -266,7 +266,6 @@ It still needs a build, or is refused without `-build`, when:
 - a library that the program starts with has another initial value, or runs code
   while it is loaded and has any change: that has happened before hotcraft can
   change it. Other changes of such libraries come along.
-- a file runs without optimisation. `hcc optimize FILE` ends that.
 - code that runs at the end changed, or there is no room left: 16 MiB for code,
   and 2 KB for each thread's new thread-locals. On macOS, new thread-locals always
   need a build.
