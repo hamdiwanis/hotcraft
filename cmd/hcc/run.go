@@ -29,8 +29,9 @@ type runner struct {
 	args    []string // the program and its arguments
 
 	s     *session.Session
-	alive bool              // the program is running
-	seen  map[string]string // the files as they were last handled
+	alive bool                 // the program is running
+	seen  map[string]string    // the files as they were last handled
+	other [2]map[string]string // files of other programs: as last mentioned, and a moment ago
 	term  chan os.Signal
 	intr  chan os.Signal
 	tty   *terminal
@@ -244,6 +245,7 @@ func (r *runner) look() error {
 	now := stamps(r.s.Files())
 	changed := diff(r.seen, now)
 	if len(changed) == 0 {
+		r.elsewhere()
 		if r.last != nil && time.Now().After(r.check) {
 			if names := r.s.Running(r.last); len(names) > 0 && len(r.s.Done) == 0 {
 				say("·", "still running its old code: %s. It gets the new code when it is called again", list(names, r.verbose))
@@ -306,6 +308,19 @@ func (r *runner) look() error {
 		say("·", "pausing threads with signals (%s): after a patch, waiting calls such as poll may return early", res.Signals)
 	}
 	return nil
+}
+
+// elsewhere says so if a file was saved that the program isn't built from.
+func (r *runner) elsewhere() {
+	now := stamps(r.s.Others())
+	changed := diff(r.other[0], now)
+	if r.other[0] == nil || len(changed) == 0 {
+		r.other[0] = now
+	} else if len(diff(r.other[1], now)) == 0 && !emptied(changed, now) {
+		say("·", "%s: not part of this program", files(slices.Sorted(maps.Keys(changed)), 0, false))
+		r.other[0] = now
+	}
+	r.other[1] = now
 }
 
 // settle waits until the editor has finished writing. Many empty the file

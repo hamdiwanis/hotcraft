@@ -15,20 +15,25 @@ type Sym struct {
 	Addr uint64 // as linked; add the slide for the address in the process
 	Size uint64
 	TLS  bool
+	Weak bool // other files may have it too
+	Func bool
 }
 
 type Image struct {
 	Path    string
 	Globals map[string]Sym
 	units   []unit
+	sources []*source // of an ELF program with debug information
+	sized   bool      // the symbols' sizes are exact
 	// TPOff turns the address of a thread-local into its offset from the
 	// thread pointer (Linux).
 	TPOff int64
 }
 
 type unit struct {
-	path string // full path on macOS, base name on Linux
+	path string // a base name if the folder isn't known
 	syms map[string]Sym
+	code [][2]uint64 // where its functions are (Linux, with debug information)
 }
 
 func Open(path string) (*Image, error) {
@@ -54,29 +59,15 @@ func Open(path string) (*Image, error) {
 	return im, nil
 }
 
-// Locals returns the unexported symbols of a source file. It fails if two
-// source files can't be told apart.
-func (im *Image) Locals(src string) (map[string]Sym, error) {
-	var hit []unit
+// Locals returns the unexported symbols of a unit that Find returned.
+func (im *Image) Locals(unit int) map[string]Sym { return im.units[unit].syms }
+
+func (im *Image) paths() []string {
+	var out []string
 	for _, u := range im.units {
-		if u.path == src {
-			hit = append(hit, u)
-		}
+		out = append(out, u.path)
 	}
-	if len(hit) == 0 {
-		for _, u := range im.units {
-			if filepath.Base(u.path) == filepath.Base(src) {
-				hit = append(hit, u)
-			}
-		}
-	}
-	switch len(hit) {
-	case 0:
-		return nil, nil // the linker kept nothing local of it
-	case 1:
-		return hit[0].syms, nil
-	}
-	return nil, fmt.Errorf("the program has %d source files called %s, and its symbol table doesn't tell them apart", len(hit), filepath.Base(src))
+	return out
 }
 
 func (im *Image) readELF() error {
@@ -95,6 +86,7 @@ func (im *Image) readELF() error {
 			im.TPOff = -int64((p.Memsz + p.Align - 1) / p.Align * p.Align)
 		}
 	}
+	im.sized = true
 	var cur *unit
 	for _, s := range syms {
 		t := elf.ST_TYPE(s.Info)
@@ -110,7 +102,7 @@ func (im *Image) readELF() error {
 		if s.Section == elf.SHN_UNDEF || s.Section >= elf.SHN_LORESERVE || t == elf.STT_SECTION || s.Name == "" {
 			continue
 		}
-		v := Sym{Addr: s.Value, Size: s.Size, TLS: t == elf.STT_TLS}
+		v := Sym{Addr: s.Value, Size: s.Size, TLS: t == elf.STT_TLS, Weak: elf.ST_BIND(s.Info) == elf.STB_WEAK, Func: t == elf.STT_FUNC}
 		vis := elf.ST_VISIBILITY(s.Other)
 		switch {
 		case elf.ST_BIND(s.Info) != elf.STB_LOCAL:
@@ -125,6 +117,9 @@ func (im *Image) readELF() error {
 		default:
 			cur.syms[s.Name] = v
 		}
+	}
+	if e.Type != elf.ET_REL {
+		im.nameUnits(e)
 	}
 	return nil
 }
@@ -182,7 +177,7 @@ func (im *Image) readMachO() error {
 		case cur != nil && s.Name != "" && (s.Type == nFUN || s.Type == nSTSYM || s.Type == nLCSYM):
 			cur.syms[s.Name] = Sym{Addr: s.Value, Size: size(s.Value)}
 		case s.Type&0xe0 == 0 && s.Type&0x0e == 0x0e:
-			v := Sym{Addr: s.Value, Size: size(s.Value)}
+			v := Sym{Addr: s.Value, Size: size(s.Value), Weak: s.Desc&0x80 != 0, Func: s.Sect > 0 && int(s.Sect) <= len(m.Sections) && m.Sections[s.Sect-1].Name == "__text"}
 			if s.Type&1 != 0 || s.Type&0x10 != 0 { // external, or hidden
 				im.Globals[s.Name] = v
 			}

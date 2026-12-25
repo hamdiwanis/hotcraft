@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 )
 
@@ -93,6 +94,11 @@ func (e *Entry) Optimised() string {
 		return ""
 	}
 	return last
+}
+
+// Alike reports whether two entries compile the same file in the same way.
+func (e *Entry) Alike(o Entry) bool {
+	return e.Source == o.Source && e.Dir == o.Dir && slices.Equal(e.flags(), o.flags())
 }
 
 // Command returns the command that compiles the entry's file to out and

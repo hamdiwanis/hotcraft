@@ -1,0 +1,212 @@
+package image
+
+import (
+	"debug/dwarf"
+	"debug/elf"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+)
+
+// source is a compiled file in the debug information of an ELF program.
+type source struct {
+	path string
+	code [][2]uint64
+}
+
+func within(code [][2]uint64, y Sym) bool {
+	return y.Func && slices.ContainsFunc(code, func(r [2]uint64) bool { return y.Addr >= r[0] && y.Addr < r[1] })
+}
+
+// nameUnits finds the units' full paths: the symbol table has only base names,
+// but in the same order as the debug information.
+func (im *Image) nameUnits(e *elf.File) {
+	im.sources = readSources(e)
+	named := map[string][]*source{}
+	for _, s := range im.sources {
+		b := filepath.Base(s.path)
+		named[b] = append(named[b], s)
+	}
+	units := map[string][]*unit{}
+	for i := range im.units {
+		u := &im.units[i]
+		units[u.path] = append(units[u.path], u)
+	}
+	for base, us := range units {
+		left := named[base]
+		us = slices.DeleteFunc(us, func(u *unit) bool {
+			i := slices.IndexFunc(left, func(s *source) bool {
+				for _, y := range u.syms {
+					if within(s.code, y) {
+						return true
+					}
+				}
+				return false
+			})
+			if i < 0 {
+				return false
+			}
+			u.path, u.code = left[i].path, left[i].code
+			left = slices.Delete(left, i, i+1)
+			return true
+		})
+		if len(us) == len(left) {
+			for i, u := range us {
+				u.path, u.code = left[i].path, left[i].code
+			}
+		}
+	}
+}
+
+// readSources reads only the start of each unit: the whole can be hundreds of megabytes.
+func readSources(e *elf.File) []*source {
+	load := func(name string) []byte {
+		if s := e.Section(name); s != nil {
+			b, _ := s.Data()
+			return b
+		}
+		return nil
+	}
+	info := e.Section(".debug_info")
+	if info == nil {
+		return nil
+	}
+	var r io.ReaderAt = info
+	if info.Flags&elf.SHF_COMPRESSED != 0 {
+		r = readerAt(load(".debug_info"))
+	}
+	abbrev, line, ranges, str := load(".debug_abbrev"), load(".debug_line"), load(".debug_ranges"), load(".debug_str")
+	more := map[string][]byte{}
+	for _, n := range []string{".debug_addr", ".debug_line_str", ".debug_str_offsets", ".debug_rnglists"} {
+		more[n] = load(n)
+	}
+	var out []*source
+	buf := make([]byte, 2048)
+	for at := int64(0); ; {
+		n, _ := r.ReadAt(buf, at)
+		if n < 12 {
+			return out
+		}
+		size := int64(e.ByteOrder.Uint32(buf)) + 4
+		if size > 0xfffffff0 { // 64-bit DWARF
+			return nil
+		}
+		b := slices.Clone(buf[:min(int64(n), size)])
+		e.ByteOrder.PutUint32(b, uint32(len(b)-4))
+		if s := readSource(b, abbrev, line, ranges, str, more); s != nil {
+			out = append(out, s)
+		}
+		at += size
+	}
+}
+
+func readSource(info, abbrev, line, ranges, str []byte, more map[string][]byte) *source {
+	d, err := dwarf.New(abbrev, nil, nil, info, line, nil, ranges, str)
+	if err != nil {
+		return nil
+	}
+	for n, b := range more {
+		if err := d.AddSection(n, b); err != nil {
+			return nil
+		}
+	}
+	c, err := d.Reader().Next()
+	if err != nil || c == nil || c.Tag != dwarf.TagCompileUnit {
+		return nil
+	}
+	path, _ := c.Val(dwarf.AttrName).(string)
+	if dir, _ := c.Val(dwarf.AttrCompDir).(string); !filepath.IsAbs(path) {
+		path = filepath.Join(dir, path)
+	}
+	code, _ := d.Ranges(c)
+	return &source{filepath.Clean(path), code}
+}
+
+type readerAt []byte
+
+func (b readerAt) ReadAt(p []byte, at int64) (int, error) {
+	if at >= int64(len(b)) {
+		return 0, io.EOF
+	}
+	return copy(p, b[at:]), nil
+}
+
+// pick returns which of the paths may be src, and how many are another file of that name.
+func pick(paths []string, src string) (hits []int, others int) {
+	is, err := os.Stat(src)
+	exact := false
+	for i, p := range paths {
+		if filepath.Base(p) != filepath.Base(src) {
+			continue
+		}
+		fi, ferr := os.Stat(p)
+		known := filepath.IsAbs(p) && ferr == nil
+		switch {
+		case p == src || known && err == nil && os.SameFile(is, fi):
+			if !exact {
+				exact, hits = true, nil
+			}
+			hits = append(hits, i)
+		case known:
+			others++
+		case !exact:
+			hits = append(hits, i)
+		}
+	}
+	return hits, others
+}
+
+// Find returns the units that may be a source file: several if they can't be
+// told apart, none if nothing local was kept. part is false only if the file
+// surely isn't in the program.
+func (im *Image) Find(src string) (units []int, part bool) {
+	units, others := pick(im.paths(), src)
+	if len(units) > 0 || len(im.sources) == 0 && others == 0 {
+		return units, true
+	}
+	var paths []string
+	for _, s := range im.sources {
+		paths = append(paths, s.path)
+	}
+	in, _ := pick(paths, src)
+	return nil, len(in) > 0
+}
+
+// Fits reports whether a unit of the program (-1 if not known) may have been
+// linked from an object file, and how many symbols they share.
+func (im *Image) Fits(object string, unit int) (n int, ok bool) {
+	o, err := Open(object)
+	if err != nil {
+		return 0, false
+	}
+	for name, y := range o.Globals {
+		if y.Weak {
+			continue
+		}
+		p, ok := im.Globals[name]
+		if !ok || o.sized && p.Size != y.Size || unit >= 0 && y.Func && !im.defines(unit, name, p) {
+			return 0, false
+		}
+		n++
+	}
+	for _, u := range o.units {
+		for name, y := range u.syms {
+			if unit >= 0 && im.units[unit].syms[name].Size != y.Size {
+				return 0, false
+			}
+			n++
+		}
+	}
+	return n, true
+}
+
+// defines reports whether an exported function is from this unit, as far as is known.
+func (im *Image) defines(unit int, name string, y Sym) bool {
+	u := &im.units[unit]
+	if len(u.code) > 0 {
+		return within(u.code, y)
+	}
+	_, ok := u.syms[name]
+	return ok || im.sized // macOS lists all functions of a file, Linux only the unexported ones
+}

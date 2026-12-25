@@ -35,6 +35,8 @@ type unit struct {
 	lost   bool // but its unexported ones and its static variables can't be found
 	edited bool // worth a faster compile: saved before, or likely to be
 
+	objects []string // what the project's own build makes from it
+
 	last    compiled           // the latest result
 	made    map[string]version // the files it was made from, or nil if they were changing
 	pending bool               // the program lacks a change in it
@@ -52,11 +54,12 @@ type Session struct {
 	pauser   pause.Pauser // nil if the agent stops the threads
 	fallback string       // why it isn't used, once known
 
-	units []*unit
-	prog  *link.Program
-	next  *build
-	tmp   string
-	sock  net.Listener
+	units  []*unit
+	others []string // sources that aren't part of the program
+	prog   *link.Program
+	next   *build
+	tmp    string
+	sock   net.Listener
 
 	replaced map[uint64]*replaced // by the address of the program's own copy
 
@@ -147,8 +150,9 @@ func (s *Session) Unfit() *Unfit { return unfit(s.units) }
 
 // build is a build of the program that hasn't been started.
 type build struct {
-	units []*unit
-	prog  *link.Program
+	units  []*unit
+	others []string
+	prog   *link.Program
 }
 
 // Prepare gets ready to run a program.
@@ -185,7 +189,7 @@ func (s *Session) Read(db string, exe string) (int, error) {
 		return 0, err
 	}
 	b := &build{}
-	b.prog = &link.Program{Globals: map[string]*link.Known{}, Locals: map[string]map[string]*link.Known{}, Objects: map[string]*obj.File{}, Partial: map[string]bool{}, JumpSize: 4}
+	b.prog = &link.Program{Globals: map[string]*link.Known{}, Locals: map[string]map[string]*link.Known{}, Objects: map[string]*obj.File{}, Partial: map[string]bool{}, Unsure: map[string]*link.Unsure{}, JumpSize: 4}
 	if runtime.GOARCH == "amd64" {
 		b.prog.JumpSize = 5
 	}
@@ -209,23 +213,30 @@ func (s *Session) Read(db string, exe string) (int, error) {
 	}
 	var stale []*unit
 	found := map[*unit]bool{} // in the program's symbol table
-	for _, e := range entries {
-		u := have[key(e)]
-		delete(have, key(e))
+	in, others := members(entries, im)
+	if len(in) == 0 {
+		return 0, fmt.Errorf("%s wasn't built from any of the files in compile_commands.json", exe)
+	}
+	b.others = others
+	unsure := map[*unit]string{}
+	for _, m := range in {
+		u := have[key(m.Entry)]
+		delete(have, key(m.Entry))
 		if u == nil {
-			u = &unit{Entry: e}
+			u = &unit{Entry: m.Entry}
 		}
+		u.objects = m.objects
 		b.units = append(b.units, u)
 		if !u.current() {
 			stale = append(stale, u)
 		}
-		locals, err := im.Locals(u.Source)
-		if err != nil {
-			return 0, err
+		if m.unsure != "" {
+			unsure[u] = m.unsure
+			continue
 		}
-		found[u] = locals != nil
+		found[u] = m.locals != nil
 		t := map[string]*link.Known{}
-		for n, y := range locals {
+		for n, y := range m.locals {
 			if im.Globals[n].Addr != y.Addr {
 				t[n] = known(y)
 			}
@@ -241,6 +252,11 @@ func (s *Session) Read(db string, exe string) (int, error) {
 			if fi, err := os.Stat(d); err == nil && fi.ModTime().After(built.ModTime()) && !slices.Contains(late, d) {
 				late = append(late, d)
 			}
+		}
+		if why := unsure[u]; why != "" {
+			b.prog.Unsure[u.Source] = &link.Unsure{Why: why, File: u.last.file}
+			u.used, u.lost = false, false
+			continue
 		}
 		b.prog.Baseline(u.Source, u.last.file)
 		u.used = slices.ContainsFunc(u.last.file.Atoms, func(a *obj.Atom) bool {
@@ -287,8 +303,10 @@ func (s *Session) Refresh() (wait func()) {
 // during its compile. And make on macOS doesn't see a save in the same second.
 func (s *Session) Discard(files []string) {
 	for _, u := range s.units {
-		if o := u.Object(); o != "" && slices.ContainsFunc(u.files(), func(f string) bool { return slices.Contains(files, f) }) {
-			os.Remove(o)
+		if slices.ContainsFunc(u.files(), func(f string) bool { return slices.Contains(files, f) }) {
+			for _, o := range u.objects {
+				os.Remove(o)
+			}
 		}
 	}
 }
@@ -296,7 +314,7 @@ func (s *Session) Discard(files []string) {
 // use makes the build that was read the current one.
 func (s *Session) use() {
 	gone := s.units
-	s.units, s.prog, s.next, s.replaced = s.next.units, s.next.prog, nil, nil
+	s.units, s.others, s.prog, s.next, s.replaced = s.next.units, s.next.others, s.next.prog, nil, nil
 	for _, u := range s.units {
 		u.types, u.pending = u.last.types, false
 	}
@@ -617,6 +635,9 @@ func (s *Session) Files() []string {
 	}
 	return out
 }
+
+// Others lists the sources that are built for other programs only.
+func (s *Session) Others() []string { return s.others }
 
 // ErrStale means a source changed while it was compiled. Nothing was done.
 var ErrStale = errors.New("a source changed during the compile")

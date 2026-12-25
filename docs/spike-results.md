@@ -286,8 +286,8 @@ On Linux the symbol table has the file names, so `-g` isn't needed.
 - Only `-O0` builds are fully patched. The check for others reads the options in
   `compile_commands.json`, so it misses an optimised program that was built in
   another folder than the one given with `-p`.
-- Two source files with the same name can't be told apart on Linux; hotcraft
-  refuses to start.
+- **Linux without `-g`:** two source files with the same name can't be told
+  apart, so an edit to one of them is refused.
 - A restart loses the program's state, and processes that it started are left
   alone: one that holds a port may keep the new program from using it.
 - Only sources and headers are watched. After a change to `CMakeLists.txt`,

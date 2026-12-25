@@ -31,12 +31,20 @@ type Program struct {
 	Lookup  func(name string) (uint64, error)
 	Partial map[string]bool // source files of which the program may use functions that aren't found in it
 
+	Unsure map[string]*Unsure // source files that may not be what the program has
+
 	absent map[string]map[string]bool // by source file: what it had when the program was built, but isn't found
 
 	Page            uint64
 	Code, CodeEnd   uint64 // free part of the code pool
 	DataAt, DataEnd uint64 // free part of the data pool
 	JumpSize        uint64 // of the jump written over an old function
+}
+
+// Unsure is a source file whose code can't be matched with the program's.
+type Unsure struct {
+	Why  string
+	File *obj.File
 }
 
 type Change struct {
@@ -150,6 +158,16 @@ func (p *Program) Link(changes []Change) (*Patch, error) {
 	for s, f := range p.Objects {
 		l.objects[s] = f
 	}
+	changes = slices.DeleteFunc(slices.Clone(changes), func(c Change) bool {
+		u := p.Unsure[c.Source]
+		if u == nil {
+			return false
+		}
+		if pairs, why := obj.Same(u.File, c.New); why != "" || len(pairs) > 0 {
+			l.reason("%s", u.Why)
+		}
+		return true
+	})
 	for _, c := range changes {
 		l.objects[c.Source] = c.New
 	}
