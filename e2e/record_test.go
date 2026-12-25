@@ -104,7 +104,7 @@ func TestMakefile(t *testing.T) {
 			a.patched(a.edit("extra.cpp", "int more() { return seven;", "static int eight = std::getenv(\"NONE\") ? 0 : 8;\nint more() { return eight;"), "more()")
 			a.want(a.next(), "extra", "8", "pid", third["pid"])
 
-			fourth := a.takenAlong(third, "shape.h", "int side;", "int side, more;")
+			fourth := a.takenAlong(third, "shape.h", "int side, more;", "int side, more, last;")
 			a.want(fourth, "extra", "8", "label", "v2", "util", itoa(5000+fourth.num("tick")))
 			a.patched(a.edit("main.cpp", `"v2"`, `"v3"`), "label()")
 			a.silent()
