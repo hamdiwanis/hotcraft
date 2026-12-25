@@ -337,7 +337,7 @@ func (a *Atom) mention(to uint64) (from uint64, ok bool) {
 // other, and clears their targets. It returns nil for any other function.
 func driver(b []byte, i uint64) []Reloc {
 	skip := func(code string) bool {
-		ok := strings.HasPrefix(string(b[i:]), code)
+		ok := i <= uint64(len(b)) && strings.HasPrefix(string(b[i:]), code)
 		if ok {
 			i += uint64(len(code))
 		}
@@ -364,16 +364,26 @@ func driver(b []byte, i uint64) []Reloc {
 	} else if skip("\x50") {
 		pop = "\x58"
 	}
-	if skip("\x80\x3d") { // a module does it only once
-		i += 5
-		if uint64(len(b)) < i+13 || b[i] != 0x0f || b[i+1] != 0x85 || b[i+6] != 0xc6 || b[i+7] != 0x05 {
+	once, done := skip("\x80\x3d"), uint64(0) // a module does it only once
+	if once {
+		if i += 5; uint64(len(b)) < i+6 {
 			return nil
 		}
-		i += 13
+		if skip("\x75") {
+			done = i + 1 + uint64(b[i])
+			i++
+		} else if skip("\x0f\x85") {
+			done = i + 4 + uint64(le.Uint32(b[i:]))
+			i += 4
+		}
+		if !skip("\xc6\x05") {
+			return nil
+		}
+		i += 5
 	}
 	for call("\xe8", 4) {
 	}
-	if !skip(pop) || !skip("\xc3") && !call("\xe9", 4) && !call("\xeb", 1) {
+	if once && i != done || !skip(pop) || !skip("\xc3") && !call("\xe9", 4) && !call("\xeb", 1) {
 		return nil
 	}
 	return calls
