@@ -39,11 +39,11 @@ func (r *runner) generate(now map[string]string, changed map[string]bool) (map[s
 		if out, err = r.shell(set.Generate, folder); errors.Is(err, errStopped) {
 			return now, changed, false
 		}
-		if used = stamps(read); len(diff(before, used)) == 0 {
+		if used = fresh(read); len(diff(before, used)) == 0 {
 			break
 		}
 	}
-	now = stamps(r.s.Files())
+	now = fresh(r.s.Files())
 	now, made := r.settle(now, diff(r.seen, now))
 	maps.Copy(changed, made)
 	for _, f := range r.s.Inputs {

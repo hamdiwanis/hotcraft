@@ -59,6 +59,9 @@ func TestSettings(t *testing.T) {
 	a.edit("other.cpp", "int spare = 1; ", "")
 	a.edit("util.c", "static int spare(void) { return 1; }\n", "")
 	a.restarted(first, "app.h", "int a, b;", "int a, b, c;")
+	if said := a.edit("hotcraft.json", `"a b"`, `"c"`); !strings.Contains(said, "! hotcraft.json changed, and hcc only reads it when it starts") || strings.Contains(said, "not part of") {
+		t.Errorf("a change of the settings: %s", said)
+	}
 }
 
 func TestIgnore(t *testing.T) {

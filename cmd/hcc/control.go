@@ -23,7 +23,7 @@ var clients = map[string]func(args []string) error{
 	"status":  showStatus,
 	"restart": askRestart,
 	"ran":     askRan,
-	"watch":   watch,
+	"watch":   askWatch,
 }
 
 // fatal is an error of a request that also ends the run.

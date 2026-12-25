@@ -18,6 +18,9 @@ hcc looks for it in the folder where you start it, then in the ones above.
 Paths in it start at its own folder, and the program and the commands run
 there. What you write after `hcc run` wins over the file.
 
+hcc reads the file when it starts. If you change it later, hcc reminds you to
+start it again.
+
 `hcc attach` uses the file too, except for the program and the build. `hcc test`
 and `hcc try` don't.
 

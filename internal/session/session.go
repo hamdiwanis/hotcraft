@@ -63,6 +63,7 @@ type Session struct {
 	fallback string       // why it isn't used, once known
 
 	units  []*unit
+	all    union
 	others []string // sources that aren't part of the program
 	unread unread   // sources that hotcraft can't compile
 	prog   *link.Program
@@ -744,9 +745,7 @@ func (s *Session) Files() []string {
 		}
 	}
 	add(slices.Sorted(maps.Keys(s.foreign)))
-	for _, u := range s.units {
-		add(u.files())
-	}
+	add(s.all.of(s.units))
 	add(s.unread.files)
 	return append(out, s.Inputs...)
 }

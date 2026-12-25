@@ -10,11 +10,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/link"
 	"github.com/hamdiwanis/hotcraft/internal/record"
 	"github.com/hamdiwanis/hotcraft/internal/session"
+	"github.com/hamdiwanis/hotcraft/internal/watch"
 )
 
 const usage = `hcc runs a C or C++ program and patches it on every save.
@@ -301,17 +303,13 @@ func short(name string) string {
 	return name
 }
 
-func stamps(files []string) map[string]string {
-	out := make(map[string]string, len(files))
-	for _, f := range files {
-		if fi, err := os.Stat(f); err == nil {
-			out[f] = fmt.Sprint(fi.Size(), fi.ModTime().UnixNano())
-		} else {
-			out[f] = ""
-		}
-	}
-	return out
-}
+var watched = sync.OnceValue(func() *watch.Files {
+	return watch.New(func(text string) { say("!", "%s", text) })
+})
+
+func stamps(files []string) map[string]string { return watched().Stamps(files) }
+
+func fresh(files []string) map[string]string { return watched().Fresh(files) }
 
 func emptied(changed map[string]bool, now map[string]string) bool {
 	for f := range changed {

@@ -13,9 +13,9 @@ import (
 	"github.com/hamdiwanis/hotcraft/internal/control"
 )
 
-// watch prints the events of all sessions, also of those that start later. It
+// askWatch prints the events of all sessions, also of those that start later. It
 // ends with the editor that started it.
-func watch(args []string) error {
+func askWatch(args []string) error {
 	fs := flag.NewFlagSet("watch", flag.ExitOnError)
 	fs.Usage = func() { fmt.Fprint(os.Stderr, usage) }
 	fs.Parse(args)

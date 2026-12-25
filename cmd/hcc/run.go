@@ -47,6 +47,7 @@ type runner struct {
 	s     *session.Session
 	alive bool                 // the program is running
 	seen  map[string]string    // the files as they were last handled
+	quiet int                  // the news that was looked at without finding a change, or 0
 	other [2]map[string]string // files of other programs: as last mentioned, and a moment ago
 	term  chan os.Signal
 	intr  chan os.Signal
@@ -156,7 +157,7 @@ func (r *runner) watch() error {
 		}
 		r.control.Emit(control.Event{Event: kind, Mark: mark, Message: text})
 	}
-	r.seen, r.other[0] = stamps(r.s.Files()), stamps(r.s.Others())
+	r.seen, r.other[0] = stamps(r.s.Files()), stamps(r.others())
 	if err := r.start(); err != nil {
 		return err
 	}
@@ -172,6 +173,7 @@ func (r *runner) watch() error {
 	defer tick.Stop()
 	var kill <-chan time.Time
 	for {
+		tick.Reset(r.pace())
 		select {
 		case err := <-r.done():
 			if err := r.over(err); err != nil {
@@ -210,6 +212,10 @@ func (r *runner) watch() error {
 			}
 		case <-r.calm:
 			r.calmed(nil)
+		case <-watched().Soon:
+			if err := r.look(); err != nil {
+				return err
+			}
 		case <-tick.C:
 			if err := r.look(); err != nil {
 				return err
@@ -253,6 +259,14 @@ func (r *runner) prepare() error {
 	}
 	r.s.Inputs = r.settings.Inputs()
 	return nil
+}
+
+// pace returns how long to wait until the next look, if no file changes.
+func (r *runner) pace() time.Duration {
+	if r.quiet == 0 || r.waiting {
+		return 20 * time.Millisecond
+	}
+	return watched().Pace()
 }
 
 // warn says so if the program isn't a debug build. Otherwise nothing shows it:
@@ -411,11 +425,18 @@ func crash(sig syscall.Signal) bool {
 
 // look handles a save, if there was one.
 func (r *runner) look() error {
-	now := stamps(r.s.Files())
-	changed := diff(r.seen, now)
+	now, changed := r.seen, map[string]bool{}
+	news := watched().News()
+	if news != r.quiet {
+		r.quiet = 0
+		now = stamps(r.s.Files())
+		changed = diff(r.seen, now)
+	}
 	held := len(changed) == 0 && r.waiting && r.s.Held()
 	if len(changed) == 0 && !held {
-		r.elsewhere()
+		if r.quiet == 0 && !r.elsewhere() {
+			r.quiet = news
+		}
 		if r.last != nil && time.Now().After(r.check) {
 			if names := r.s.Running(r.last); len(names) > 0 && len(r.s.Done) == 0 {
 				r.tell(control.Event{Event: "still_running", Functions: names}, "·", "still running its old code: %s. It gets the new code when it is called again", list(names, r.verbose))
@@ -448,7 +469,7 @@ func (r *runner) look() error {
 	t0 = time.Now()
 	waited := t0.Sub(saved)
 	r.control.Emit(control.Event{Event: "compiling", Files: slices.Sorted(maps.Keys(changed))})
-	res, err := r.s.Patch(changed, func() bool { return len(diff(now, stamps(r.s.Files()))) == 0 })
+	res, err := r.s.Patch(changed, func() bool { return len(diff(now, fresh(r.s.Files()))) == 0 })
 	if errors.Is(err, session.ErrStale) {
 		return nil // it still differs from what was seen, so the next look starts over
 	}
@@ -496,17 +517,33 @@ func (r *runner) look() error {
 	return nil
 }
 
-// elsewhere says so if a file was saved that the program isn't built from.
-func (r *runner) elsewhere() {
-	now := stamps(r.s.Others())
+func (r *runner) others() []string {
+	if r.settings.Path == "" {
+		return r.s.Others()
+	}
+	return append(slices.Clone(r.s.Others()), r.settings.Path)
+}
+
+// elsewhere says so if a file was saved that the program isn't built from. It
+// returns true if one is still being saved.
+func (r *runner) elsewhere() bool {
+	now := stamps(r.others())
 	changed := diff(r.other[0], now)
+	moving := len(diff(r.other[1], now)) > 0
 	if r.other[0] == nil || len(changed) == 0 {
 		r.other[0] = now
-	} else if len(diff(r.other[1], now)) == 0 && !emptied(changed, now) {
-		say("·", "%s: not part of this program", files(slices.Sorted(maps.Keys(changed)), 0, false))
+	} else if !moving && !emptied(changed, now) {
+		if set := r.settings.Path; changed[set] {
+			delete(changed, set)
+			say("!", "%s changed, and hcc only reads it when it starts. Start hcc again to use the change", filepath.Base(set))
+		}
+		if len(changed) > 0 {
+			say("·", "%s: not part of this program", files(slices.Sorted(maps.Keys(changed)), 0, false))
+		}
 		r.other[0] = now
 	}
 	r.other[1] = now
+	return moving
 }
 
 // settle waits until the editor has finished writing. Many empty the file
@@ -525,6 +562,7 @@ func (r *runner) settle(now map[string]string, changed map[string]bool) (map[str
 
 // addNew starts to watch headers that weren't used before.
 func (r *runner) addNew() {
+	r.quiet = 0
 	for f, st := range stamps(r.s.Files()) {
 		if _, ok := r.seen[f]; !ok {
 			r.seen[f] = st
@@ -536,7 +574,7 @@ func (r *runner) addNew() {
 // new one is ready, and goes on if the build fails. saved is when the save
 // was first seen.
 func (r *runner) rebuild(saved time.Time) error {
-	r.building = true
+	r.building, r.quiet = true, 0
 	defer func() { r.building = false }()
 	still := func() string {
 		if r.alive {
@@ -564,7 +602,7 @@ func (r *runner) rebuild(saved time.Time) error {
 		}
 		read = time.Since(t)
 		// What was saved meanwhile may be in the build or not.
-		now := stamps(r.s.Files())
+		now := fresh(r.s.Files())
 		if changed := diff(r.seen, now); len(changed) > 0 {
 			r.seen, changed = r.settle(now, changed)
 			r.s.Discard(slices.Collect(maps.Keys(changed)))
