@@ -119,11 +119,20 @@ func (s *Session) ownUnit(source string) *unit {
 func (s *Session) Lacks() bool {
 	return slices.ContainsFunc(s.units, func(u *unit) bool {
 		gone := false
-		if _, away := s.around.away[u.Source]; away { // or Patch hasn't missed it yet
+		if _, away := s.around.away[u.Source]; away {
 			_, gone = s.vanished(u)
 		}
 		return u.pending || u.waiting || gone && s.exe.part(u) != nil
 	})
+}
+
+// Miss takes note of the sources that don't exist: those without a stamp.
+func (s *Session) Miss(stamps map[string]string) {
+	for _, u := range s.units {
+		if st, ok := stamps[u.Source]; ok && st == "" {
+			s.vanished(u)
+		}
+	}
 }
 
 func objects(list []compdb.Entry) []string {

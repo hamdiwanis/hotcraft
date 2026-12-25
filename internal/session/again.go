@@ -64,6 +64,9 @@ var ErrRebuilt = errors.New("the program on disk was built again")
 // Then stop has to end it. An error before that leaves everything as it was;
 // a link.Restart says that the changes need a build.
 func (s *Session) Again(args []string, stop func() error) error {
+	if !s.disk.current() {
+		return ErrRebuilt
+	}
 	if why, err := s.regrouped(); err != nil {
 		return err
 	} else if len(why) > 0 {
@@ -79,9 +82,6 @@ func (s *Session) Again(args []string, stop func() error) error {
 	}
 	if len(why) > 0 {
 		return &link.Restart{Reasons: why}
-	}
-	if !s.disk.current() {
-		return ErrRebuilt
 	}
 	n := &Session{tmp: s.tmp, settings: s.settings, units: slices.Clone(s.units), entries: s.entries, others: slices.Clone(s.others), exe: s.program(s.disk), still: true}
 	n.fill(n.exe, s.disk.in, func(u *unit) (compiled, string) { return s.disk.built[u.Source], "" })

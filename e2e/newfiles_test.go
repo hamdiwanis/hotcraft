@@ -286,33 +286,44 @@ func TestNewFileHook(t *testing.T) {
 	a.trace("c_other:2:frame;third:3;")
 }
 
-// The program starts again without the patches, and the next save brings new and
-// renamed files back.
+// The build has neither the new file nor the new name of the other, so hcc
+// can't start the program again until somebody builds it.
 func TestNewFileRestart(t *testing.T) {
 	t.Parallel()
 	a := startProgram(t, "files")
-	a.next()
+	first := a.next()
 	a.write("new.h", newHeader)
 	a.write("new.cpp", newFile)
 	a.patched(a.edit("main.cpp", oldExtra, newExtra), "extra()", "*")
 	contains(t, a.hears(func() {
 		os.Rename(filepath.Join(a.dir, "other.cpp"), filepath.Join(a.dir, "renamed.cpp"))
 	}), "renamed.cpp has functions that were in other.cpp")
-	a.hears(func() {
-		b, _ := os.ReadFile(filepath.Join(a.dir, "renamed.cpp"))
-		a.write("renamed.cpp", strings.Replace(string(b), "scale(shape.side)", "scale(8)", 1))
-	})
-	a.want(a.next(), "scaled", "8")
+	a.patched(a.edit("renamed.cpp", "scale(shape.side)", "scale(8)"), "other_scaled()")
 
-	a.restart()
-	a.want(a.next(), "extra", "0", "scaled", "7")
-	said := a.hears(func() { a.write("new.cpp", strings.Replace(newFile, "add(x)", "add(x) + 1", 1)) })
-	contains(t, said, "patched", "new.cpp is new in the program", "renamed.cpp has functions that were in other.cpp")
+	out, err := a.hcc("restart")
+	if err == nil {
+		t.Error("hcc restart started the old build")
+	}
+	contains(t, out, "build the program again", "new.cpp is new, and the build doesn't have it", "other.cpp is gone, and the build still has it")
+	a.patched(a.edit("new.cpp", "add(x)", "add(x) + 1"), "from_new_file(int)")
 	st := a.counts("extra", 3)
-	a.want(st, "scaled", "8")
-	if st.num("other") < 500 {
+	a.want(st, "scaled", "8", "pid", first["pid"])
+	if st.num("other") < 500+st.num("tick") {
 		t.Errorf("counter began again: %v", st)
 	}
+
+	a.builds("new.cpp")
+	a.write("build.sh", strings.ReplaceAll(a.read("build.sh"), "other.cpp", "renamed.cpp"))
+	a.sh("sh", filepath.Join(a.dir, "build.sh"))
+	a.restart()
+	now := a.counts("extra", 3)
+	if now["pid"] == first["pid"] {
+		t.Error("still the old process")
+	}
+	a.want(now, "scaled", "8")
+	a.patched(a.edit("new.cpp", "add(x) + 1", "add(x) + 2"), "from_new_file(int)")
+	a.patched(a.edit("renamed.cpp", "scale(8)", "scale(9)"), "other_scaled()")
+	a.want(a.counts("extra", 4), "scaled", "9", "pid", now["pid"])
 }
 
 func TestStrayFiles(t *testing.T) {

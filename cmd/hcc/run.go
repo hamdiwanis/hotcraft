@@ -473,6 +473,7 @@ func (r *runner) look() error {
 	if news != r.quiet {
 		r.quiet = 0
 		now = stamps(r.s.Files())
+		r.s.Miss(now)
 		changed = diff(r.seen, now)
 	}
 	held := false
