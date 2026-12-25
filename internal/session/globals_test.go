@@ -114,6 +114,8 @@ int use() { return a.v + b.size() + c[1].v + l + make()(); }
 			t.Errorf("%s: %v", c.new, err)
 		case len(p.Inits) != len(names):
 			t.Errorf("%s: %d initialisers for %q", c.new, len(p.Inits), names)
+		case strings.Contains(strings.Join(p.Idle, " "), "Ul"):
+			t.Errorf("%s: nothing uses %q", c.new, p.Idle)
 		}
 	}
 }

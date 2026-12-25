@@ -94,7 +94,7 @@ func TestRefusedThreadLocals(t *testing.T) {
 		{"long work(int id) { return id; }", "alignas(8192) static thread_local char big[1];\nlong work(int id) { return id + big[0]; }", "alignment"},
 	}
 	if runtime.GOOS == "linux" { // libstdc++ has a thread-local for this
-		cases = append(cases, struct{ old, new, why string }{"long work(int id) { return id; }", "#include <mutex>\nstatic void set() {}\nlong work(int id) { static std::once_flag once; std::call_once(once, set); return id; }", "the thread-local variable std::__once_call"})
+		cases = append(cases, struct{ old, new, why string }{"long work(int id) { return id; }", "#include <mutex>\nstatic void set() {}\nlong work(int id) { static std::once_flag once; std::call_once(once, set); return id; }", "thread-local variable std::__once_call"})
 	}
 	for _, c := range cases {
 		a.refused(a.edit("main.cpp", c.old, c.new), c.why)

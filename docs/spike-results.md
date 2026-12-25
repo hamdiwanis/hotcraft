@@ -272,11 +272,11 @@ and its variables keep their values.
 - **Without:** if a save uses a function that nothing has, hotcraft looks for it
   in files next to the known ones that are new, or were saved, since the program
   was built. It does the same if it recorded the commands of the build, and in a
-  program that `hcc attach` took over. It compiles them with the options of the nearest source in the same
-  language, and says which. Exactly one file has to define the function. A file
-  that also defines something the program has, such as a test with its own
-  `main`, doesn't count. A file that the build has, but the program was built
-  without, is taken in the same way.
+  program that `hcc attach` took over. It compiles them with the options of the
+  nearest source in the same language, and says which. Exactly one file has to
+  define the function. A file that also defines something the program has, such as
+  a test with its own `main`, doesn't count. A file that the build has, but the
+  program was built without, is taken in the same way.
 - **In any order:** if the caller is saved first, it is patched as soon as the
   new header and source are there. Other files can be patched meanwhile.
 - **Functions that move** to another file, also with `git mv`, keep their address,
@@ -286,6 +286,7 @@ and its variables keep their values.
   a file's globals, so there only the whole file can move, not some of these.
   If both files have a static variable or function of the same name, the moved
   function uses that of its new file, as in a new build.
+  Functions of optimised files can't move.
 - **A copy in a second file** is refused until the first one is gone. Then it
   takes effect without another save.
 - **A struct that no file uses anymore** is remembered, because the program may
@@ -637,6 +638,9 @@ in all three.
   x86-64, patched code asks `__tls_get_addr` for all of them, which is a little
   slower than what the compiler makes for a program. On Linux arm64, a function
   that uses one isn't patched, only those of libraries that the program starts with.
+- **New source files** only join the program itself. An edit of a library that
+  needs one is refused, and a file that the build puts into a library is never
+  added to the program instead.
 - **A source compiled in several ways,** with other options for each library,
   is matched to its library by comparing the project's object files with it.
 - **The program itself can be somebody else's,** also stripped, if the

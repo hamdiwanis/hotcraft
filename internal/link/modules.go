@@ -70,7 +70,7 @@ func Link(parts []Part) ([]*Patch, error) {
 func linkers(parts []Part) []*linker {
 	var ls []*linker
 	for i, p := range parts {
-		l := &linker{Program: p.Program, index: i, changes: p.Changes, given: map[string]map[string]*Known{}, found: map[string]found{}, edited: map[*Known]bool{}, spent: map[*obj.File]map[*obj.Atom]bool{}, patch: &Patch{},
+		l := &linker{Program: p.Program, index: i, changes: p.Changes, given: map[string]map[string]*Known{}, found: map[string]found{}, edited: map[*Known]bool{}, spent: map[*obj.File]map[*obj.Atom]bool{}, begins: map[*obj.File]map[*obj.Atom]bool{}, patch: &Patch{},
 			placed: map[*obj.Atom]*place{}, slots: map[uint64]uint64{}, stubs: map[uint64]uint64{}, uses: map[string][]uint64{}, externs: map[string]uint64{}, pairs: map[[2]uint64]uint64{}, bound: map[*Known]uint64{},
 			several: map[string]*place{}, apart: map[*obj.File]*obj.File{}, once: map[*obj.Atom]bool{}, blocks: p.blocks, finds: map[uint64]bool{},
 			moved: map[*Known]string{}, leave: map[uint64][][2]uint64{}}

@@ -213,7 +213,7 @@ func TestLibraryNewGlobals(t *testing.T) {
 	a := startLibs(t)
 	a.loads(true)
 	before := a.next()
-	a.patched(a.edit("engine.cpp", "int engine_press() { return 1; }", "int engine_press() { return 1; }\nstatic std::string label = \"label \" + std::to_string(engine_press());",
+	a.patched(a.edit("engine.cpp", "int engine_total = 1000;", "static std::string label = \"label \" + std::to_string(engine_press());\nint engine_total = 1000;",
 		"counter * 1;", "counter * 1 + 100000 * (int)label.size();"), "engine_tick()")
 	st := a.next()
 	a.want(st, "engine", itoa(700500+st.num("tick")), "pid", before["pid"])
@@ -241,9 +241,46 @@ func TestLibraryNewGlobals(t *testing.T) {
 	a.loads(false)
 	from := len(a.snapshot(&a.log))
 	a.want(a.loads(true), "part", "4")
-	a.waitLogFrom(from, "the new global more can't be set up while a library is loaded")
+	a.waitLogFrom(from, "more can't be set up while a library is loaded")
 	a.patched(a.edit("plugin.cpp", "return part.size +", "return part.size + 1 +"), "plugin_part")
 	a.want(a.next(), "part", "7", "pid", before["pid"], "extra", "9", "scaled", "7/907")
+}
+
+// New files can only join the program itself.
+func TestLibraryNewFile(t *testing.T) {
+	t.Parallel()
+	a := startLibs(t)
+	before := a.next()
+	a.quiet(func() { a.write("sound.cpp", "int sound() { static int calls = 0; return ++calls * 1000 + 5; }\n") })
+	press := func(call string) [2]string {
+		return [2]string{"int engine_press() { return 1; }", "int " + call + ";\nint engine_press() { return " + call + "; }"}
+	}
+	use := press("sound()")
+	a.refused(a.edit("engine.cpp", use[0], use[1]), "hotcraft can't add one to a library")
+	a.edit("engine.cpp", use[1], use[0])
+	said := a.edit("main.cpp", "int extra() { return 0; }", "int sound();\nint extra() { return sound(); }")
+	a.patched(said, "extra()", "*")
+	contains(t, said, "sound.cpp is new in the program")
+	a.counts("extra", 5)
+	a.patched(a.edit("sound.cpp", "1000 + 5", "1000 + 6"), "sound()")
+	a.counts("extra", 6)
+	a.patched(a.edit("engine.cpp", use[0], use[1]), "engine_press()") // now the program has it
+	a.touch("press")
+	a.poll("a call of engine_press", func() bool { return a.next()["pressed"] != "0" })
+	a.counts("pressed", 6)
+	a.edit("engine.cpp", use[1], use[0])
+
+	a.write("music.cpp", "int music() { return 7; }\n")
+	c := a.command("music.cpp", "-fPIC")
+	c.Arguments[len(c.Arguments)-1] = library("engine") + ".dir/music.cpp.o"
+	contains(t, a.hears(func() { a.commands(func(db []command) []command { return append(db, c) }) }), "compile_commands.json has music.cpp now")
+	a.refused(a.edit("main.cpp", "int extra() {", "int music();\nint extra() { return music();"), "music.cpp may have it, but it is built into a library")
+	a.edit("main.cpp", "int music();\nint extra() { return music();", "int extra() {")
+	use = press("music()")
+	a.refused(a.edit("engine.cpp", use[0], use[1]), "hotcraft can't add one to a library")
+	a.edit("engine.cpp", use[1], use[0])
+	a.patched(a.edit("engine.cpp", "counter * 1;", "counter * 2;"), "engine_tick()")
+	a.want(a.next(), "pid", before["pid"])
 }
 
 func TestPlugin(t *testing.T) {

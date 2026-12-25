@@ -436,7 +436,7 @@ func (l *linker) others(t transfer) bool {
 // named reports whether a fingerprint has only the name of this, not what's in it.
 func named(a *obj.Atom) bool {
 	n := a.Name()
-	return n != "" && !obj.IsStartup(n) && (a.Kind != obj.ROData || obj.IsVTable(n) || obj.IsTypeInfo(n))
+	return n != "" && !obj.IsStartup(n) && !obj.IsPart(n) && (a.Kind != obj.ROData || obj.IsVTable(n) || obj.IsTypeInfo(n))
 }
 
 // ranIn returns the startup functions of a file that ran in the one that

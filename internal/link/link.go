@@ -228,6 +228,7 @@ type linker struct {
 	inits  []*place
 	once   map[*obj.Atom]bool // code that only runs now
 	spent  map[*obj.File]map[*obj.Atom]bool
+	begins map[*obj.File]map[*obj.Atom]bool
 	blocks uint64
 	finds  map[uint64]bool // calls that find a new thread-local
 
@@ -449,7 +450,7 @@ func (l *linker) compare(source string, f *obj.File, a *obj.Atom) {
 		if l.Partial[source] && l.absent[source][a.Name()] {
 			l.reason("the program has no copy of %s that can be replaced", a.Name())
 		}
-		if !a.Names[0].Weak && l.objects[source] != nil {
+		if !a.Names[0].Weak && l.objects[source] != nil && !l.setsUp(f)[a] {
 			l.idle = append(l.idle, a)
 		}
 	}
@@ -626,9 +627,11 @@ func (l *linker) finish() {
 	for _, pl := range l.order {
 		l.publish(pl)
 	}
-	l.patch.commit = append(l.patch.commit, func() { p.written = append(p.written, written{l.patch.CodeAddr, l.patch.Code}) })
 	end, dend := l.patch.CodeAddr+uint64(len(l.patch.Code)), l.patch.DataAddr+uint64(len(l.patch.Data))
-	l.patch.spend = func() { p.Code, p.DataAt, p.blocks = end, dend, l.blocks }
+	l.patch.spend = func() {
+		p.Code, p.DataAt, p.blocks = end, dend, l.blocks
+		p.written = append(p.written, written{l.patch.CodeAddr, l.patch.Code})
+	}
 }
 
 func (l *linker) record() {

@@ -236,6 +236,30 @@ func (l *linker) findSpent(f *obj.File) map[*obj.Atom]bool {
 	return out
 }
 
+// setsUp returns the functions that a file's startup code uses.
+func (l *linker) setsUp(f *obj.File) map[*obj.Atom]bool {
+	if out := l.begins[f]; out != nil {
+		return out
+	}
+	out := map[*obj.Atom]bool{}
+	var todo []*obj.Atom
+	for _, a := range f.Atoms {
+		if a.Kind == obj.Text && obj.IsStartup(a.Name()) || a.Kind == obj.Init && !a.AtExit() {
+			todo = append(todo, a)
+		}
+	}
+	for ; len(todo) > 0; todo = todo[1:] {
+		for _, r := range todo[0].Relocs {
+			if t := r.Sym.Atom; t != nil && !out[t] {
+				out[t] = true
+				todo = append(todo, t)
+			}
+		}
+	}
+	l.begins[f] = out
+	return out
+}
+
 // folded returns the constant that a function of the file apart sets up, if
 // other code from there uses it. The compiler has put a 0 in its place.
 func folded(apart, main *obj.File, a *obj.Atom) string {

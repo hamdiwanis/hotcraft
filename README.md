@@ -26,7 +26,7 @@ and starts it again. Without `-build`, hotcraft tells you when a restart is
 needed and leaves it to you.
 
 A new source file goes live as soon as something calls it, even if the build
-doesn't know it yet.
+doesn't know it yet. In a shared library, it needs a restart.
 
 From another terminal, `hcc status` shows what runs and which functions are
 patched, and `hcc restart` starts the program again: from a new build if you

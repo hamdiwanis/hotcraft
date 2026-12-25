@@ -125,6 +125,28 @@ func TestSpareFiles(t *testing.T) {
 	}
 }
 
+// Functions can move between the files of a library, but a new file can't join it.
+func TestFilesOfLibrary(t *testing.T) {
+	p := running(t, map[string]string{"main.c": mainC, "f.c": fileF, "b.c": "int b(void) { return 1; }\n"})
+	p.Library = true
+	l := p.live(t, Change{Source: "f.c", New: cfile(t, "int x;\n")}, Change{Source: "b.c", New: cfile(t, fileF+"int b(void) { return 1; }\n")})
+	if len(l.Redirects) > 0 || !slices.Equal(l.Moves, []Move{{"f.c", "b.c"}}) {
+		t.Errorf("patched %q, moves %v", l.Names(), l.Moves)
+	}
+	l = p.live(t, Change{Source: "b.c", New: cfile(t, strings.Replace(fileF, "++m", "--m", 1)+"int b(void) { return 1; }\n")})
+	if symbols(l.Names()) != "f" {
+		t.Errorf("patched %q", l.Names())
+	}
+
+	exe := running(t, map[string]string{"app.c": "int own(void) { return 1; }\n"})
+	new := Change{Source: "new.c", New: cfile(t, "int g(void) { return 2; }\n"), Stray: true}
+	_, err := Link([]Part{{exe, []Change{new}}, {p, []Change{{Source: "main.c", New: cfile(t, callsG)}}}})
+	var re *Restart
+	if !errors.As(err, &re) || len(re.Missing) > 0 || !strings.Contains(err.Error(), "hotcraft can't add one to a library") {
+		t.Errorf("%#v", err)
+	}
+}
+
 // A new file with a function that a library has too.
 func TestLibraryName(t *testing.T) {
 	p := running(t, map[string]string{"main.c": mainC, "f.c": fileF})

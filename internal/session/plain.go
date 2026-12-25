@@ -185,6 +185,11 @@ func (s *Session) switchTo(to map[*unit]*unit, relies map[*unit]func(string) boo
 			}
 		}
 		if len(switched) == 0 && relies != nil {
+			for u := range to {
+				if !u.lib {
+					return fmt.Errorf("nothing in the program uses %s", filepath.Base(u.Source))
+				}
+			}
 			return errors.New("the program hasn't loaded the library that has this file")
 		}
 		res.Compile = time.Since(t0)

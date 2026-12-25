@@ -744,7 +744,7 @@ func (s *Session) hold() error {
 func (s *Session) away(units []*unit, before []compiled, saved map[string]bool, all bool) []string {
 	var out []string
 	for i, u := range units {
-		if u.lib && !s.part(u) && (all || saved[u.Source]) && unlike(before[i].file, u.last.file) && !slices.Contains(out, u.Source) {
+		if u.lib && !u.news && !s.part(u) && (all || saved[u.Source]) && unlike(before[i].file, u.last.file) && !slices.Contains(out, u.Source) {
 			out = append(out, u.Source)
 		}
 	}
