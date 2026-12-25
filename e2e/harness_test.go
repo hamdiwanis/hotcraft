@@ -88,6 +88,7 @@ func buildWith(t *testing.T, program string, options func(name string) []string)
 	return buildFiles(t, files, options)
 }
 
+// buildFiles builds with the options for each file, and links with those for "".
 func buildFiles(t *testing.T, files map[string]string, options func(name string) []string) *app {
 	t.Helper()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
@@ -135,7 +136,7 @@ func buildFiles(t *testing.T, files map[string]string, options func(name string)
 		}()
 	}
 	wg.Wait()
-	link := append([]string{env("CXX", "c++"), "-g", "-o", "app", "-pthread"}, objs...)
+	link := append(append([]string{env("CXX", "c++"), "-g", "-o", "app", "-pthread"}, options("")...), objs...)
 	a.sh(link...)
 	script += "[ ! -e late ] || { echo; sleep 2; touch *.o; }\n" + strings.Join(link, " ") + "\n"
 	if err := os.WriteFile(filepath.Join(dir, "build.sh"), []byte(script), 0o644); err != nil {

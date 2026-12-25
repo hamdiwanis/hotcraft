@@ -96,6 +96,10 @@ func (e *Entry) Made() string { return cmp.Or(e.Product, e.Object()) }
 
 var level = regexp.MustCompile(`^-O(\d*|[sgz]|fast)$`) // not -ObjC
 
+// counts matches options that count calls, with code that runs at startup and
+// at exit. New code isn't counted.
+var counts = regexp.MustCompile(`^(--?coverage|-f(profile-arcs|(test|condition|path)-coverage|coverage-mapping|(cs-)?profile-(instr-)?generate(=.*)?))$`)
+
 // Optimised returns the option that has the compiler optimise the source, or
 // "" if it doesn't.
 func (e *Entry) Optimised() string {
@@ -177,7 +181,7 @@ func (e *Entry) options() []string {
 		case "-gsplit-dwarf", "-gsplit-dwarf=split", "-gsplit-dwarf=single", "-fdebug-types-section": // hides types from hotcraft
 			continue
 		}
-		if i > 0 && !strings.HasPrefix(a, "-") && e.isSource(a) || strings.HasPrefix(a, "-gsplit-dwarf") {
+		if i > 0 && !strings.HasPrefix(a, "-") && e.isSource(a) || strings.HasPrefix(a, "-gsplit-dwarf") || counts.MatchString(a) {
 			continue
 		}
 		args = append(args, a)

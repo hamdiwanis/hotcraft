@@ -67,3 +67,10 @@ func TestUnoptimised(t *testing.T) {
 		}
 	}
 }
+
+func TestCounts(t *testing.T) {
+	e := Entry{Dir: "/b", Source: "/b/a.c", Args: strings.Fields("cc --coverage -fprofile-arcs -ftest-coverage -fprofile-generate=/tmp -fprofile-instr-generate -fcoverage-mapping -fprofile-use=x -c a.c")}
+	if got := e.Command("a.o", "a.d"); !slices.Equal(got[:3], []string{"cc", "-fprofile-use=x", "-g"}) {
+		t.Error(got)
+	}
+}

@@ -1085,6 +1085,7 @@ where threads have them. On Linux, libstdc++ has one for `std::call_once`, which
 
   Most of these go in with a restart
   [without a build](#restart-with-the-changes); that section has the rest.
+- Patched functions aren't counted by `--coverage` or `-fprofile-generate`.
 - A file that `.incbin` reads is only watched if its name is in the source file
   as a string.
 - A restart loses the program's state, and processes that it started are left
