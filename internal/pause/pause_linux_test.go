@@ -119,7 +119,7 @@ func waiting(c *[counters + 1]atomic.Uint64) {
 		}()
 	}
 	time.Sleep(200 * time.Millisecond)
-	c[counters].Store(uint64(sem))
+	c[counters].Store(uint64(uint32(sem)) + 1) // the first one has number 0
 	time.Sleep(time.Hour)
 }
 
@@ -232,7 +232,7 @@ func TestWaits(t *testing.T) {
 	defer p.Close()
 	defer Wait(cmd)
 	defer cmd.Process.Kill()
-	defer func() { syscall.Syscall(syscall.SYS_SEMCTL, uintptr(c[counters].Load()), 0, 0) }()
+	defer func() { syscall.Syscall(syscall.SYS_SEMCTL, uintptr(c[counters].Load()-1), 0, 0) }()
 	for range 50 {
 		if _, err := p.Do(never, func() error { return nil }); errors.Is(err, ErrUnavailable) {
 			t.Skip(err)
@@ -360,7 +360,7 @@ func TestKilled(t *testing.T) {
 		p.Close()
 		defer Wait(cmd)
 		defer cmd.Process.Kill()
-		defer func() { syscall.Syscall(syscall.SYS_SEMCTL, uintptr(c[counters].Load()), 0, 0) }()
+		defer func() { syscall.Syscall(syscall.SYS_SEMCTL, uintptr(c[counters].Load()-1), 0, 0) }()
 		for range 20 {
 			killWhileStopped(t, cmd.Process.Pid)
 			time.Sleep(2 * time.Millisecond)
