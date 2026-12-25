@@ -538,6 +538,10 @@ ends as it would have without it:
 
 - What a function did before it crashed happens twice, such as counting something.
 - Memory that the abandoned calls had allocated is never freed.
+- Files compiled for a newer CPU, such as with `-march=native`, work too. Ubuntu's
+  `amd64v3` gcc does that by default. A function that takes a whole 32-byte vector, or
+  that uses mask registers or registers above `xmm15` as AVX-512 has them, can't
+  run again.
 - hotcraft can't recognise every lock. It looks for calls to functions with
   "unlock" in their name.
 - A program that handles these signals itself, as many crash reporters do, keeps

@@ -189,6 +189,31 @@ func TestCrashDuringCompile(t *testing.T) {
 	a.kept(before)
 }
 
+// With AVX, the code that saves the arguments looks different. A whole vector
+// register can't be filled again.
+func TestCrashVectors(t *testing.T) {
+	t.Parallel()
+	info, _ := os.ReadFile("/proc/cpuinfo")
+	if runtime.GOARCH != "amd64" || !strings.Contains(string(info), " avx2 ") {
+		t.Skip("needs a CPU with AVX2")
+	}
+	const row = "using Row = double __attribute__((vector_size(32))); int wide(Row r) { return (int)r[3]; } int ratio("
+	a := buildWith(t, "crash", func(string) []string { return []string{"-g", "-O0", "-march=x86-64-v3"} })
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+	before := a.next()
+	a.crashes("\tcounter++;\n", null+"\tcounter++;\n")
+	a.matches(a.goesOn(null+"\tcounter++;\n", "\tcounter++;\n"), `args\(.*\) runs again`)
+	before = a.kept(before)
+
+	a.patched(a.edit("main.cpp", "int ratio(", row, "return a / b;", "return a / b + wide(Row{0, 0, 0, 1}) - 1;"), "ratio(int, int)")
+	before = a.kept(before)
+	a.crashes("return (int)r[3];", null+" return (int)r[3];")
+	a.matches(a.saves("the program still waits", "main.cpp", null+" return (int)r[3];", "return (int)r[3];"),
+		"it can't go on with the new code: its arguments may have changed since it was called")
+	a.saves("ratio(int, int) runs again", "main.cpp", "return a / b + wide(Row{0, 0, 0, 1}) - 1;", "return a / b - 1 + wide(Row{0, 0, 0, 1});")
+	a.kept(before)
+}
+
 // The new code crashes before hcc has heard that it is in place.
 func TestCrashAtOnce(t *testing.T) {
 	t.Parallel()
