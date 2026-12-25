@@ -68,7 +68,7 @@ type errand struct {
 // save is a save that some of the programs take part in.
 type save struct {
 	parts []*part
-	over  bool
+	over  chan struct{} // closed when it is
 }
 
 type part struct {
@@ -375,6 +375,8 @@ func (r *runner) together(cmd string) (any, error) {
 			if answers = answers[1:]; ok {
 				others = append(others, o)
 			}
+		case c := <-r.control.Asks():
+			c.Answer(r.status(c.Request, r.facts()))
 		case <-time.After(10 * time.Millisecond):
 			err = r.look()
 		}
@@ -559,7 +561,7 @@ func (t *team) join(r *runner, now map[string]string, fresh bool) bool {
 		s.ready, s.now = time.Now(), maps.Clone(now)
 	}
 	s.fresh = fresh
-	v := &save{}
+	v := &save{over: make(chan struct{})}
 	fresh = false
 	for _, o := range t.seats {
 		switch {
@@ -636,15 +638,21 @@ func (t *team) finish(r *runner, o *attempt) bool {
 		return false
 	}
 	t.mu.Lock()
-	defer t.mu.Unlock()
-	v := t.save
+	v, facts := t.save, r.facts()
 	p := v.part(r.seat)
 	p.out, p.finished = o, true
 	t.finished()
-	for !v.over {
-		t.moved.Wait()
+	t.mu.Unlock()
+	for {
+		select {
+		case <-v.over:
+			return true
+		case c := <-r.control.Asks():
+			t.mu.Lock() // or another program may be telling what came of it
+			c.Answer(r.status(c.Request, facts))
+			t.mu.Unlock()
+		}
 	}
-	return true
 }
 
 // finished ends the save if this was the last program. The lock is held.
@@ -672,7 +680,8 @@ func (t *team) finished() {
 	for _, p := range told {
 		p.told = p.r.result
 	}
-	t.save, v.over = nil, true
+	t.save = nil
+	close(v.over)
 	t.wake(nil)
 }
 

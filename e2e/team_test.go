@@ -242,6 +242,31 @@ func TestPairRefused(t *testing.T) {
 	a.patched(a.edit("server.c", "answered += 1;", "answered += 3;"), "answer in server")
 }
 
+// TestPairStopped has a program that is done with a save, and one that can't take
+// part because it is stopped.
+func TestPairStopped(t *testing.T) {
+	t.Parallel()
+	a := buildPair(t)
+	a.startPair(os.Getenv("HOTCRAFT_FAST"), nil, "client")
+	server, client := a.agree("client")
+	syscall.Kill(server.num("pid"), syscall.SIGSTOP)
+	replace(t, a.dir+"/proto.h", "int width;", "int width, height;")
+	a.waitLog("server: a signal has stopped the program")
+	for range 4 {
+		for pid, state := range map[string]string{server["pid"]: "server · stopped by a signal", client["pid"]: "client · running"} {
+			if out, err := a.hccArgs("status", "-pid", pid); err != nil || !strings.Contains(out, state) {
+				t.Errorf("want %q: %v %s", state, err, out)
+			}
+		}
+		time.Sleep(time.Second)
+	}
+	syscall.Kill(server.num("pid"), syscall.SIGCONT)
+	a.waitLog("server: the old code stays until client has the change too")
+	now, st := a.agree("client")
+	a.went(server, now)
+	a.went(client, st)
+}
+
 // Both have the old header in the file that doesn't compile with the new one, or
 // wait for the program that does.
 func TestPairOlderHeader(t *testing.T) {
