@@ -17,7 +17,7 @@ func (f *File) readELF(b []byte) error {
 	if err != nil {
 		return err
 	}
-	if e.Machine != elf.EM_X86_64 {
+	if e.Machine != elf.EM_X86_64 && e.Machine != elf.EM_AARCH64 {
 		return fmt.Errorf("unsupported CPU %v", e.Machine)
 	}
 	syms, err := e.Symbols()
@@ -81,7 +81,7 @@ func (f *File) readELF(b []byte) error {
 			n.Name = ""
 			continue
 		}
-		if s.Name == "" || strings.HasPrefix(s.Name, ".L") {
+		if s.Name == "" || strings.HasPrefix(s.Name, ".L") || Mapping(e.Machine, s.Name) {
 			n.Name = ""
 			continue
 		}
@@ -108,6 +108,17 @@ func (f *File) readELF(b []byte) error {
 			r := Reloc{Off: le.Uint64(d), Add: int64(le.Uint64(d[16:]))}
 			if i := info >> 32; i < uint64(len(refs)) {
 				r.Sym = refs[i]
+			}
+			if e.Machine == elf.EM_AARCH64 {
+				t := elf.R_AARCH64(uint32(info))
+				k, ok := aarch64[t]
+				if ok {
+					r.Kind = k
+					rs = append(rs, r)
+				} else if t != elf.R_AARCH64_NONE {
+					return fmt.Errorf("unsupported relocation %v in %s", t, e.Sections[s.Info].Name)
+				}
+				continue
 			}
 			t := elf.R_X86_64(uint32(info))
 			switch t {

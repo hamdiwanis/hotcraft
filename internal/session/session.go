@@ -205,7 +205,7 @@ func (s *Session) Read(db string, exe string) (int, error) {
 	}
 	known := func(y image.Sym) *link.Known {
 		if y.TLS {
-			return &link.Known{Addr: y.Addr + uint64(im.TPOff)}
+			return &link.Known{Addr: y.Addr + uint64(im.TPOff), TLS: true}
 		}
 		return &link.Known{Addr: y.Addr, Size: y.Size}
 	}
@@ -519,7 +519,7 @@ func (s *Session) connect(wait time.Duration) error {
 	p.DataAt, p.DataEnd = c.Pool+c.PoolSize/2, c.Pool+c.PoolSize
 	slide := func(t map[string]*link.Known) {
 		for _, k := range t {
-			if k.Size != 0 || runtime.GOOS == "darwin" || int64(k.Addr) > 0 {
+			if !k.TLS {
 				k.Addr += c.Slide
 			}
 		}

@@ -63,6 +63,9 @@ const (
 	TPOffGOT32             // PC-relative address of S's offset from the thread pointer
 	Diff32                 // S + A - Sub
 	Diff64                 // S + A - Sub
+	Offset32               // S + A - P in arm64 data, where no instruction shifts P
+	TPPage21               // ADRP of S's offset from the thread pointer
+	TPPageOff12            // LDR offset of S's offset from the thread pointer
 )
 
 type Reloc struct {

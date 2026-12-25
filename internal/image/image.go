@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+
+	"github.com/hamdiwanis/hotcraft/internal/obj"
 )
 
 type Sym struct {
@@ -82,8 +84,13 @@ func (im *Image) readELF() error {
 	}
 	for _, p := range e.Progs {
 		if p.Type == elf.PT_TLS {
-			// x86-64 puts the program's block right below the thread pointer.
-			im.TPOff = -int64((p.Memsz + p.Align - 1) / p.Align * p.Align)
+			if al := max(p.Align, 1); e.Machine == elf.EM_AARCH64 {
+				// The block comes after 16 bytes that belong to the C library.
+				im.TPOff = int64(16 + (p.Vaddr-16)&(al-1))
+			} else {
+				// x86-64 puts the program's block right below the thread pointer.
+				im.TPOff = -int64((p.Memsz + p.Align - 1) / p.Align * p.Align)
+			}
 		}
 	}
 	im.sized = true
@@ -99,7 +106,7 @@ func (im *Image) readELF() error {
 			cur = &im.units[len(im.units)-1]
 			continue
 		}
-		if s.Section == elf.SHN_UNDEF || s.Section >= elf.SHN_LORESERVE || t == elf.STT_SECTION || s.Name == "" {
+		if s.Section == elf.SHN_UNDEF || s.Section >= elf.SHN_LORESERVE || t == elf.STT_SECTION || s.Name == "" || obj.Mapping(e.Machine, s.Name) {
 			continue
 		}
 		v := Sym{Addr: s.Value, Size: s.Size, TLS: t == elf.STT_TLS, Weak: elf.ST_BIND(s.Info) == elf.STB_WEAK, Func: t == elf.STT_FUNC}

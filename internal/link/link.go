@@ -22,6 +22,7 @@ type Known struct {
 	Addr uint64 // in the process; for an ELF thread-local, its thread pointer offset
 	Size uint64 // 0 if unknown
 	FP   string // fingerprint of what is live; "" if no object describes it
+	TLS  bool   // an ELF thread-local
 }
 
 // Program is what is known about the running program.
@@ -623,7 +624,7 @@ func (l *linker) apply(pl *place, r obj.Reloc, base uint64, unwind bool) error {
 	case obj.PCRel64:
 		le.PutUint64(l.bytes(at), v-at)
 		return nil
-	case obj.PCRel32:
+	case obj.PCRel32, obj.Offset32:
 		return l.put32(at, int64(v-at))
 	case obj.Call32:
 		if d := int64(v - at); d != int64(int32(d)) {
@@ -637,18 +638,18 @@ func (l *linker) apply(pl *place, r obj.Reloc, base uint64, unwind bool) error {
 			v = l.stub(v)
 		}
 		return l.insn(at, 0x03ffffff, uint32(int64(v-at)>>2))
-	case obj.GOTPage21, obj.Page21:
-		if r.Kind == obj.GOTPage21 {
-			v = l.slot(s)
+	case obj.GOTPage21, obj.TPPage21, obj.Page21:
+		if r.Kind != obj.Page21 {
+			v = l.slot(v)
 		}
 		d := int64(v&^0xfff-at&^0xfff) >> 12
 		if d < -(1<<20) || d >= 1<<20 {
 			return fmt.Errorf("%s is out of reach", r.Sym.Name)
 		}
 		return l.insn(at, 3<<29|0x7ffff<<5, uint32(d&3)<<29|uint32(d>>2&0x7ffff)<<5)
-	case obj.GOTPageOff12, obj.PageOff12:
-		if r.Kind == obj.GOTPageOff12 {
-			v = l.slot(s)
+	case obj.GOTPageOff12, obj.TPPageOff12, obj.PageOff12:
+		if r.Kind != obj.PageOff12 {
+			v = l.slot(v)
 		}
 		in, sh := le.Uint32(l.bytes(at)), uint32(0)
 		if in&0x3b000000 == 0x39000000 { // a load or store scales its offset

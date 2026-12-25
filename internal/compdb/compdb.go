@@ -130,6 +130,11 @@ func (e *Entry) flags() []string {
 		// Everything outside the file is reached through a pointer, so it
 		// may be anywhere; the program's thread-locals through their offset.
 		args = append(args, "-fPIC", "-ftls-model=initial-exec")
+		if runtime.GOARCH == "arm64" {
+			// Atomic operations in place: a program has only those of the
+			// compiler's functions for them that it uses itself.
+			args = append(args, "-mno-outline-atomics")
+		}
 	}
 	return args
 }

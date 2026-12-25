@@ -1,0 +1,7 @@
+The objects are made from before.cpp and after.cpp, with gcc 13 and clang 18 and hotcraft's options:
+
+for v in before after; do
+	options="-std=c++17 -O0 -fno-inline -fno-jump-tables -ffunction-sections -fdata-sections -fPIC -ftls-model=initial-exec -c $v.cpp"
+	aarch64-linux-gnu-g++ $options -o $v-gcc.elf
+	clang++ --target=aarch64-linux-gnu $options -o $v-clang.elf
+done
