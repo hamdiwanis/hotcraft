@@ -13,14 +13,20 @@ var oddFiles = map[string]string{
 #include "shared.h"
 int main(void) {
   for (int n = 1;; n++) {
-    printf("n=%d interp=%d\n", n, interp(3));
+    printf("n=%d pair=%d interp=%d\n", n, unpack(pack(5)), interp(3));
     fflush(stdout);
     usleep(20000);
   }
 }
 `,
-	"shared.h": `int interp(int);
+	"shared.h": `#define SCALE 2
+#define MORE
+int pack(int);
+int unpack(int);
+int interp(int);
 `,
+	"pack.c":   "#include \"shared.h\"\nstruct Held { int n; MORE };\nstatic struct Held held;\nint pack(int n) { held.n++; return n * SCALE; }\n",
+	"unpack.c": "#include \"shared.h\"\nint unpack(int n) { return n / SCALE; }\n",
 	"weak.c": `#include "shared.h"
 int interp(int n) {
   static void *steps[] = {&&add, &&twice, &&done};
@@ -76,10 +82,16 @@ func TestOddFiles(t *testing.T) {
 	t.Parallel()
 	a := buildFiles(t, oddFiles)
 	a.start("off", nil)
-	a.want(a.next(), "interp", "8")
+	a.want(a.next(), "pair", "5", "interp", "8")
 
 	a.patched(a.edit("weak.c", "n += 1", "n += 2"), "interp")
 	a.want(a.next(), "interp", "10")
 	a.patched(a.edit("weak.c", "n += 2;", "n += 2; n++;"), "interp")
 	a.want(a.next(), "interp", "12")
+
+	a.edit("shared.h", "#define SCALE 2\n#define MORE", "#define SCALE 4\n#define MORE int more;")
+	a.waitLog("the layout of Held changed")
+	a.want(a.next(), "pair", "5")
+	a.edit("pack.c", "MORE", "")
+	a.want(a.next(), "pair", "5")
 }

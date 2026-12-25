@@ -42,6 +42,7 @@ type unit struct {
 	last    compiled           // the latest result
 	made    map[string]version // the files it was made from, or nil if they were changing
 	pending bool               // the program lacks a change in it
+	with    []*unit            // what was refused together with it last
 	first   layout.Types       // the types in the build, without patches
 }
 
@@ -360,7 +361,7 @@ func (s *Session) use() {
 	gone := s.units
 	s.units, s.others, s.unread, s.prog, s.built, s.exe, s.next = s.next.units, s.next.others, s.next.unread, s.next.prog, s.next.prog, s.next.exe, nil
 	for _, u := range s.units {
-		u.first, u.pending = u.last.types, false
+		u.first, u.pending, u.with = u.last.types, false, nil
 	}
 	for _, u := range gone {
 		if !slices.Contains(s.units, u) {
@@ -746,6 +747,9 @@ func (s *Session) Patch(files map[string]bool, current func() bool) (res *Result
 	hit := map[*unit]bool{}
 	for _, u := range s.units {
 		hit[u] = slices.ContainsFunc(u.files(), func(f string) bool { return files[f] })
+	}
+	s.regroup(hit)
+	for _, u := range s.units {
 		if hit[u] || u.pending {
 			units = append(units, u)
 		}
@@ -790,6 +794,7 @@ func (s *Session) Patch(files map[string]bool, current func() bool) (res *Result
 		for _, u := range units {
 			u.pending = err != nil && keep
 		}
+		s.together(units, err)
 	}()
 	res = &Result{Compile: time.Since(t0)}
 	for i, u := range units {
