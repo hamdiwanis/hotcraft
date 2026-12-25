@@ -123,7 +123,8 @@ type File struct {
 
 	ExecStack bool // it puts code on the stack
 
-	Root string // set for a copy of the project's folders: strings for sanitizers have it
+	Root string    // set for a copy of the project's folders: strings for sanitizers have it
+	Copy [2]string // the path of a copy that was compiled instead of a source, and the source's name
 
 	// Vars and Funcs are what the debug information says about an optimised
 	// file: where each variable is, by its name in the source, which functions

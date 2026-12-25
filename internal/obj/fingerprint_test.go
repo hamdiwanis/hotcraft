@@ -54,6 +54,26 @@ func TestShared(t *testing.T) {
 	}
 }
 
+// TestCopy: gcc 15 writes the path of the file that it compiles into what the
+// address sanitizer runs at startup.
+func TestCopy(t *testing.T) {
+	const temp = "/tmp/hotcraft-1/o2/a.cpp"
+	key := func(text string, copy [2]string) string {
+		names := &Atom{Section: ".rodata", Kind: ROData, Data: []byte("x\x00" + text + "\x00\x00\x00y\x00")}
+		start := &Atom{Kind: Text, Size: 7, Data: []byte{0x48, 0x8d, 5, 0, 0, 0, 0}, Names: []*Sym{{Name: "_GLOBAL__sub_I_a.cpp"}},
+			Relocs: []Reloc{{Off: 3, Kind: PCRel32, Sym: &Sym{Atom: names}, Add: -2}}}
+		f := &File{Atoms: []*Atom{names, start}, Copy: copy}
+		return f.StartKey(start)
+	}
+	was := key("src/a.cpp", [2]string{"", "src/a.cpp"})
+	if key(temp, [2]string{temp, "src/a.cpp"}) != was {
+		t.Error("the path of a copy counts as a change")
+	}
+	if key("src/b.cpp", [2]string{temp, "src/a.cpp"}) == was || key(temp, [2]string{"", "src/a.cpp"}) == was {
+		t.Error("another path doesn't count")
+	}
+}
+
 func TestFingerprintConstructor(t *testing.T) {
 	const text = "int three();\ntemplate <class T> struct S { S() : n(three()) {} T n; };\nstatic S<int> s;\nint f() { BODY }\nint g() { return s.n; }\n"
 	var keys []string

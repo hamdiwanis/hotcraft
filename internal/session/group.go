@@ -127,7 +127,7 @@ func (p *product) store(s *Session, c compiled) bool {
 		return false
 	}
 	defer f.Close()
-	p.object, p.compiled = f.Name(), compiled{deps: c.deps, all: c.all, by: c.by}
+	p.object, p.compiled = f.Name(), compiled{deps: c.deps, all: c.all, by: c.by, copy: c.copy}
 	_, err = f.Write(c.object)
 	return err == nil
 }

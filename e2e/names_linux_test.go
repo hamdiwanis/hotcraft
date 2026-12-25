@@ -15,6 +15,8 @@ import (
 const named = `#include <csignal>
 #include <cstddef>
 #include <cstdio>
+#include <cstring>
+#include <link.h>
 #include <linux/filter.h>
 #include <linux/seccomp.h>
 #include <string>
@@ -25,6 +27,11 @@ const named = `#include <csignal>
 int scale(int n) { return n * 2; }
 int shift(int n) { return n + 1; }
 volatile sig_atomic_t more;
+int count(dl_phdr_info *f, size_t, void *n) {
+  if (std::strstr(f->dlpi_name, "scale(int)")) ++*(int *)n;
+  return 0;
+}
+int listed() { int n = 0; dl_iterate_phdr(count, &n); return n; }
 long spin(long n) { long r = 0; while (n--) r += n; return r; }
 int main(int argc, char **argv) {
   std::string how = argc > 1 ? argv[1] : "";
@@ -54,7 +61,7 @@ int main(int argc, char **argv) {
       more = 0;
       fork();
     }
-    std::printf("n=%d pid=%d scale=%d shift=%d spin=%ld\n", n, getpid(), scale(1), shift(1), spin(1000000) % 7);
+    std::printf("n=%d pid=%d scale=%d shift=%d listed=%d spin=%ld\n", n, getpid(), scale(1), shift(1), listed(), spin(1000000) % 7);
     std::fflush(stdout);
     usleep(20000);
   }
@@ -103,9 +110,9 @@ func TestNamesForSanitizers(t *testing.T) {
 	t.Parallel()
 	a, pid := startNamed(t, named, " -fsanitize=undefined")
 	a.patched(a.edit("main.cpp", "n * 2", "n * 20"), "scale(int)")
-	a.want(a.next(), "scale", "20", "shift", "2")
+	a.want(a.next(), "scale", "20", "shift", "2", "listed", "1")
 	a.patched(a.edit("main.cpp", "n * 20", "n * 30", "n + 1", "n + 2"), "scale(int), shift(int)")
-	a.want(a.next(), "scale", "30", "shift", "3")
+	a.want(a.next(), "scale", "30", "shift", "3", "listed", "2")
 	for name, symbols := range map[string][]string{"scale(int)": {"_Z5scalei"}, "scale(int) and 1 more": {"_Z5scalei", "_Z5shifti"}} {
 		m := a.mapped(pid, name)
 		if m.perm != "r-xp" {
@@ -214,7 +221,7 @@ func TestPerfMap(t *testing.T) {
 	}
 	a.patched(a.edit("main.cpp", "n * 2", "n * 20"), "scale(int)")
 	a.patched(a.edit("main.cpp", "n + 1", "helped(n)", "int shift", "static int helped(int n) { return n + 2; } int shift"), "shift(int)", "*")
-	a.want(a.next(), "scale", "20", "shift", "3")
+	a.want(a.next(), "scale", "20", "shift", "3", "listed", "0")
 	st, err := os.Lstat(path)
 	if err != nil {
 		t.Fatal(err)

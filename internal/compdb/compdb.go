@@ -246,6 +246,8 @@ func (e *Entry) source() string {
 	return e.Source
 }
 
+func (e *Entry) Name() string { return e.source() }
+
 func (e *Entry) isSource(a string) bool {
 	return filepath.Base(a) == filepath.Base(e.Source) && links{}.path(e.Dir, a) == e.Source
 }

@@ -992,8 +992,9 @@ type compiled struct {
 
 	all    []string // deps, and the system's headers
 	object []byte
-	by     *fast // the faster compile that it's from
-	again  bool  // it's the result of an earlier compile
+	by     *fast  // the faster compile that it's from
+	copy   string // of the source, which that one had
+	again  bool   // it's the result of an earlier compile
 }
 
 // compile returns the results and errors of the units.
@@ -1161,7 +1162,7 @@ func (s *Session) compileWith(ctx context.Context, u *unit, f *fast, src, keep s
 		if err := os.WriteFile(rest, []byte(u.Rest(src, f.preamble)), 0o600); err != nil {
 			return c, err
 		}
-		args = u.CommandWith(f.header, rest, o, deps, f.clang)
+		args, c.copy = u.CommandWith(f.header, rest, o, deps, f.clang), rest
 	} else {
 		var p *pch
 		if args, p, err = s.withHeader(ctx, u, args); err != nil {
@@ -1215,7 +1216,7 @@ func (s *Session) read(c compiled, o string, u *unit, f *fast, keep string) (_ c
 	c.file, err = u.open(o)
 	wg.Wait()
 	if err == nil {
-		c.file.Root = u.Root
+		c.file.Root, c.file.Copy = u.Root, [2]string{c.copy, u.Name()}
 	}
 	if err == nil && u.Optimised() == "" && c.file.Merged() {
 		c.globals, err = layout.Globals(o)

@@ -56,6 +56,9 @@ func (f *File) Fingerprint(a *Atom) string {
 }
 
 func (f *File) unrooted(b []byte) []byte {
+	if f.Copy[0] != "" {
+		b = bytes.ReplaceAll(b, []byte(f.Copy[0]), []byte(f.Copy[1]))
+	}
 	if f.Root == "" {
 		return b
 	}
