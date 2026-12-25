@@ -54,6 +54,10 @@ func TestDeafThread(t *testing.T) {
 			t.Errorf("not refused: %s", said)
 		}
 		a.want(a.next(), "label", "v1")
+		if said = a.edit("main.cpp", `"v2"`, `"v3"`); !strings.Contains(said, "blocks signals") {
+			t.Errorf("the second time: %s", said)
+		}
+		a.want(a.next(), "label", "v1")
 		return
 	}
 	a.patched(said, "label()")
