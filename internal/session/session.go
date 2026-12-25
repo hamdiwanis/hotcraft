@@ -858,7 +858,7 @@ func (s *Session) compileOne(u *unit) (c compiled, err error) {
 		c.made = made
 		u.remember(c)
 		if !c.again {
-			s.store(u, c, object, false)
+			s.store(u, c, object, began, false)
 		}
 	}()
 	if c, ok := s.recall(u); ok {

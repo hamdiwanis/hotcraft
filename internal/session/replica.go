@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/compdb"
 )
@@ -15,7 +16,7 @@ import (
 type replica struct {
 	root    string
 	folders map[string]bool // that are in it themselves
-	copies  map[string]bool // files that aren't links
+	copies  map[string]bool // files that aren't links, or weren't there
 	changed []string
 }
 
@@ -38,8 +39,9 @@ func (t *basis) reflect(tmp string) (*replica, error) {
 			m.folders[dir] = true
 		}
 	}
-	for f := range t.files {
+	for f, v := range t.files {
 		within(filepath.Dir(f))
+		m.copies[f] = v == version{}
 	}
 	for _, u := range t.units {
 		within(u.Dir)
@@ -66,6 +68,8 @@ func (t *basis) reflect(tmp string) (*replica, error) {
 		if err := os.WriteFile(root+f, text, 0o600); err != nil {
 			return nil, err
 		}
+		then := time.Unix(0, t.files[f].changed) // for __TIMESTAMP__
+		os.Chtimes(root+f, then, then)
 	}
 	return m, nil
 }

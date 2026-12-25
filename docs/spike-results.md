@@ -251,7 +251,9 @@ How it works:
   and a restart with the changes wait too.
 - **A file that was saved before hotcraft had compiled it** is compiled as it was
   at the start: in a copy of the project's folders, with links to the files that
-  haven't changed.
+  haven't changed. Files have their old times there, and headers that are new are
+  left out. If only a macro names such a new header, hotcraft refuses to patch the
+  source.
 - After a restart with `-build`, only what changed is compiled again.
 
 hotcraft doesn't compare saves with your own object files, although an earlier

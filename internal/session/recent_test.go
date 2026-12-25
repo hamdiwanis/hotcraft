@@ -149,6 +149,17 @@ func TestRecentLooks(t *testing.T) {
 }
 
 // Debuggers read the object file of the code that runs now.
+// The compiler hasn't seen a header that appears while it runs.
+func TestRecentMeanwhile(t *testing.T) {
+	p := newTrial(t, "-I.")
+	p.write("a.cpp", "#if __has_include(<opt.h>)\n#include <opt.h>\n#else\n#define N 1\n#endif\nint value() { return N; }\n")
+	p.write("new.h", "#define N 2\n")
+	p.write("cc", "#!/bin/sh\necho >> "+p.dir+"/runs\n"+cmp.Or(os.Getenv("CXX"), "c++")+" \"$@\" && mv -f new.h opt.h 2>/dev/null; true\n")
+	p.compiles(true, 1)
+	p.compiles(true, 2)
+	p.compiles(false, 2)
+}
+
 func TestRecentDebug(t *testing.T) {
 	p := newTrial(t, "-g", "-O2")
 	p.u.keep = filepath.Join(t.TempDir(), "keep.o")
@@ -271,7 +282,7 @@ func TestRecentOrder(t *testing.T) {
 		u := *p.u
 		c := p.last
 		c.made, c.all = made, []string{p.u.Source}
-		p.store(&u, c, make([]byte, maxRecentSize/3), first)
+		p.store(&u, c, make([]byte, maxRecentSize/3), time.Now(), first)
 		if n == 0 {
 			p.lose(func(a *result) bool { return a.u == p.u })
 		}
@@ -283,11 +294,11 @@ func TestRecentOrder(t *testing.T) {
 	u := *p.u
 	c := p.last
 	c.made, c.all = made, []string{p.u.Source}
-	p.store(&u, c, make([]byte, maxRecentSize/3), true)
+	p.store(&u, c, make([]byte, maxRecentSize/3), time.Now(), true)
 	if !slices.Equal(p.recent.all, kept) {
 		t.Error("one that is less likely to be needed took the place of another")
 	}
-	p.store(&u, c, make([]byte, maxRecentSize/3), false)
+	p.store(&u, c, make([]byte, maxRecentSize/3), time.Now(), false)
 	if !slices.Equal(p.recent.all[:2], kept[1:]) {
 		t.Error("the least likely one wasn't dropped")
 	}

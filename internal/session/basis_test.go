@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -35,14 +36,16 @@ func project(t *testing.T) (dir string, s *Session, write func(name, text string
 	write("src/next.h", "#pragma once\ninline int next(int x) { return x + 1; }\n")
 	write("inc/lib/lib.h", "#pragma once\n#include \"../abs.h\"\ninline const char *where() { return __FILE__; }\n")
 	write("inc/abs.h", "#pragma once\nstatic const double half = 0.5;\n")
+	write("inc/pairs.h", "#pragma once\nstruct Pair { int a, b; };\ninline int (*pick(int n))(const Pair &) {\n\tif (n) return [](const Pair &p) { return p.a; };\n\treturn [](const Pair &p) { return p.b; };\n}\n")
+	write("over/other.h", "")
 	write("inc/named.h", "inline int named() { return 3; }\n")
-	write("src/a.cpp", "#include <cstdio>\n#include \"deep/own.h\"\n#include <lib/lib.h>\n#include \""+dir+"/inc/abs.h\"\n#define NAMED \"named.h\"\n#include NAMED\n"+
-		"Own own{1, 2};\nint f(int x) { return next(x) + own.b + (int)half; }\nvoid g() { std::printf(\"%s %s %d\", where(), __FILE__, named()); }\nint h(int x) { return [x](int y) { return x + y; }(2); }\n")
+	write("src/a.cpp", "#include <cstdio>\n#include \"deep/own.h\"\n#include <lib/lib.h>\n#include \""+dir+"/inc/abs.h\"\n#define NAMED \"named.h\"\n#include NAMED\n#include <pairs.h>\n#if __has_include(\"some.h\") || __has_include(<deep/some.h>)\nstruct Found { int n; } found;\n#endif\n"+
+		"Own own{1, 2};\nint f(int x) { return next(x) + own.b + (int)half; }\nvoid g() { std::printf(\"%s %s %d\", where(), __FILE__, named()); }\nconst char *when() { return __TIMESTAMP__; }\nint p(const Pair &v) { return pick(0)(v) - pick(1)(v); }\nint h(int x) { return [x](int y) { return x + y; }(2); }\n")
 	cxx := os.Getenv("CXX")
 	if cxx == "" {
 		cxx = "c++"
 	}
-	u := &unit{Entry: compdb.Entry{Dir: dir + "/src", Source: dir + "/src/a.cpp", Args: []string{cxx, "-O0", "-I../inc", "-c", "a.cpp", "-o", "a.o"}}}
+	u := &unit{Entry: compdb.Entry{Dir: dir + "/src", Source: dir + "/src/a.cpp", Args: []string{cxx, "-O0", "-I../over", "-I../inc", "-c", "a.cpp", "-o", "a.o"}}}
 	tmp := filepath.Join(dir, "tmp")
 	os.Mkdir(tmp, 0o700)
 	return dir, &Session{tmp: tmp, units: []*unit{u}}, write
@@ -59,45 +62,117 @@ func (s *Session) learn(t *testing.T, change func()) (compiled, error) {
 
 // What is compiled in a replica is what the project had.
 func TestReplica(t *testing.T) {
-	for file, change := range map[string][2]string{
-		"src/a.cpp":     {"next(x)", "next(x +\n\n5)"},
-		"src/next.h":    {"x + 1", "x + 2"},
-		"inc/abs.h":     {"0.5", "1.5"},
-		"inc/lib/lib.h": {"__FILE__", "\"here\""},
+	const one, two = "\tif (n) return [](const Pair &p) { return p.a; };\n", "\treturn [](const Pair &p) { return p.b; };\n"
+	for _, c := range []struct{ file, was, is string }{
+		{"src/a.cpp", "next(x)", "next(x +\n\n5)"},
+		{"src/a.cpp", "return [x](int y) { return x + y; }(2);", "int more = [x](int y) { return x - y; }(2);\nreturn more + [x](int y) { return x + y; }(2);"},
+		{"src/next.h", "x + 1", "x + 2"},
+		{"inc/abs.h", "0.5", "1.5"},
+		{"inc/lib/lib.h", "__FILE__", "\"here\""},
+		{"inc/pairs.h", "int a, b;", "\nint b, a;\nint c;"},
+		{"inc/pairs.h", one + two, "\tif (!n) return [](const Pair &p) { return p.b; };\n\treturn [](const Pair &p) { return p.a; };\n"},
+		{"src/some.h", "", "// new\n"},
+		{"over/deep/some.h", "", "// new\n"},
+		{"over/pairs.h", "", "// new\n"},
+		{"over/named.h", "", "inline int named() { return 5; } // only the compiler knows of it\n"},
 	} {
+		name := fmt.Sprintf("%s: %q", c.file, c.is)
 		dir, s, write := project(t)
 		want, err := s.learn(t, func() {})
 		if err != nil {
 			t.Fatal(err)
 		}
-		b, _ := os.ReadFile(filepath.Join(dir, file))
-		got, err := s.learn(t, func() { write(file, strings.Replace(string(b), change[0], change[1], 1)) })
+		got, err := s.learn(t, func() {
+			if c.was != "" {
+				b, _ := os.ReadFile(filepath.Join(dir, c.file))
+				if !strings.Contains(string(b), c.was) {
+					t.Fatalf("%s has no %q", c.file, c.was)
+				}
+				write(c.file, strings.Replace(string(b), c.was, c.is, 1))
+				return
+			}
+			write("aside", c.is)
+			old, top := time.Now().Add(-time.Hour), filepath.Join(dir, strings.Split(c.file, "/")[0])
+			fi, _ := os.Stat(top)
+			os.Chtimes(filepath.Join(dir, "aside"), old, old)
+			os.MkdirAll(filepath.Dir(filepath.Join(dir, c.file)), 0o755)
+			os.Rename(filepath.Join(dir, "aside"), filepath.Join(dir, c.file))
+			os.Chtimes(top, fi.ModTime(), fi.ModTime()) // as rsync does
+		})
+		if c.file == "over/named.h" {
+			if err == nil {
+				t.Errorf("%s: no doubt about it", name)
+			}
+			continue
+		}
 		if err != nil {
-			t.Fatalf("%s: %v", file, err)
+			t.Fatalf("%s: %v", name, err)
 		}
 		if n := layout.Changed(want.types, got.types); len(n) > 0 {
-			t.Errorf("%s: other types: %v", file, n)
+			t.Errorf("%s: other types: %v", name, n)
 		}
 		if !maps.EqualFunc(want.file.Defs, got.file.Defs, func(a, b *obj.Sym) bool { return want.file.Fingerprint(a.Atom) == got.file.Fingerprint(b.Atom) }) {
-			t.Errorf("%s: other code", file)
+			t.Errorf("%s: other code", name)
 		}
 		if !maps.Equal(want.file.Places, got.file.Places) {
-			t.Errorf("%s: functions at %v, want %v", file, got.file.Places, want.file.Places)
+			t.Errorf("%s: functions at %v, want %v", name, got.file.Places, want.file.Places)
 		}
 		if len(want.file.Lambdas) == 0 || !maps.Equal(want.file.Lambdas, got.file.Lambdas) {
-			t.Errorf("%s: lambdas %v, want %v", file, got.file.Lambdas, want.file.Lambdas)
+			t.Errorf("%s: lambdas %v, want %v", name, got.file.Lambdas, want.file.Lambdas)
 		}
 		slices.Sort(want.deps)
 		slices.Sort(got.deps)
 		if !slices.Equal(want.deps, got.deps) {
-			t.Errorf("%s: headers %v, want %v", file, got.deps, want.deps)
+			t.Errorf("%s: headers %v, want %v", name, got.deps, want.deps)
 		}
 		if !maps.Equal(want.made, got.made) {
-			t.Errorf("%s: made from %v, want %v", file, got.made, want.made)
+			t.Errorf("%s: made from %v, want %v", name, got.made, want.made)
 		}
 		if left, _ := os.ReadDir(s.tmp); len(left) > 0 {
-			t.Errorf("%s: %v is left", file, left[0])
+			t.Errorf("%s: %v is left", name, left[0])
 		}
+	}
+}
+
+// A build may have taken a header that wasn't there before.
+func TestReuse(t *testing.T) {
+	_, s, write := project(t)
+	old, u := newBasis(), s.units[0]
+	defer old.close()
+	old.add(s.units)
+	c, err := s.compileFirst(t.Context(), old, u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old.found[u] = c
+	reused := func() bool {
+		b := newBasis()
+		defer b.close()
+		b.add(s.units)
+		b.reuse(old)
+		return len(b.found) == 1
+	}
+	if !reused() {
+		t.Error("the result is as good as before")
+	}
+	write("src/some.h", "")
+	if reused() {
+		t.Error("the result is from before some.h")
+	}
+}
+
+// Many systems give a save the same time as one right before it.
+func TestJustSaved(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a.c")
+	b := newBasis()
+	defer b.close()
+	os.WriteFile(path, []byte("int a = 1;"), 0o644)
+	if text := string(b.read(path)); text != "int a = 1;" || just(b.files[path].changed) {
+		t.Errorf("read %q, but the next save could go unnoticed", text)
+	}
+	os.WriteFile(path, []byte("int a = 2;"), 0o644)
+	if len(b.changed([]string{path})) != 1 {
+		t.Error("the next save went unnoticed")
 	}
 }
 
@@ -106,6 +181,8 @@ func TestReplicaUnsure(t *testing.T) {
 	for _, together := range []bool{false, true} {
 		_, s, write := project(t)
 		c, err := s.learn(t, func() {
+			write("inc/pairs.h", "#pragma once\nstruct Pair { int a, b; };\ninline int (*pick(int n))(const Pair &) {\n\tif (n) return [](const Pair &p) { return p.a; };\n\treturn [](const Pair &p) { return p.b; };\n}\n")
+			write("over/other.h", "")
 			write("inc/named.h", "inline int named() { return 4; }\n")
 			if together {
 				write("src/next.h", "#pragma once\ninline int next(int x) { return x + 2; }\n")

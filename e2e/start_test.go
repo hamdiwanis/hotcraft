@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -343,6 +344,73 @@ func TestEarlyPlugin(t *testing.T) {
 		t.Errorf("the plugin isn't loaded: %s", said)
 	}
 	a.want(a.loadsPatched("plugin_tick"), "plugin", "9012")
+}
+
+// Each lambda is still the one that the program made, also if the first save
+// moves them to other lines.
+func TestEarlyLambdas(t *testing.T) {
+	t.Parallel()
+	const one, two = "\t*to++ = [a](int x) { return x + a + 7001; };\n", "\t*to++ = [a](int x) { return x * a + 7002; };\n"
+	const more = "\t*to++ = [a](int x) { return x - a * 2 + 7005; };\n"
+	for name, now := range map[string]string{"swapped": two + one, "one more": more + one + two, "both": two + more + one} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := build(t, "closures")
+			a.stalled()
+			a.start("off", nil)
+			c := newClosures(a)
+			time.AfterFunc(500*time.Millisecond, a.release)
+			c.save("early", one+two, now)
+			c.save("a change of one", "x + a + 7001", "x + a + 7101")
+			c.save("the change undone", "7101", "7001")
+			c.save("back", now, one+two)
+		})
+	}
+}
+
+const picks = `
+inline int (*pick(bool first))(ARG) {
+	if (first) return [](ARG) { return FIRST; };
+	return [](ARG) { return SECOND; };
+}
+`
+
+// The new layout gives each lambda the code that the other had.
+func TestEarlyLayoutOfLambdas(t *testing.T) {
+	t.Parallel()
+	a := buildWith(t, "carry", framesOptions(t))
+	replace(t, filepath.Join(a.dir, "carry.h"), "struct Slime {", strings.NewReplacer("ARG", "const Hero &h", "FIRST", "h.x", "SECOND", "h.lives").Replace(picks)+"struct Slime {")
+	replace(t, filepath.Join(a.dir, "main.cpp"), "static void round(int tick) {\n", "static int (*first)(const Hero &) = game::pick(true), (*second)(const Hero &) = game::pick(false);\nstatic void round(int tick) {\n",
+		"extra(world.hero)", "10 * (first(world.hero) == world.hero.x) + (second(world.hero) == world.hero.lives)")
+	a.sh("sh", "build.sh")
+	a.stalled()
+	a.start("off", nil, a.dir)
+	first := a.next()
+	a.want(first, "extra", "11")
+	if runtime.GOOS == "linux" && a.signals() {
+		return
+	}
+	a.patched(a.early("carry.h", "\tint lives = 3;\n", "", "int x = 1;", "int x = 1;\n\tint lives = 3;\n\tint armour = 4;"), "round(int)", "*")
+	a.want(a.next(), "extra", "11", "lives", first["lives"], "pid", first["pid"])
+}
+
+// The program and its library share these lambdas.
+func TestEarlyLambdasOfLibrary(t *testing.T) {
+	t.Parallel()
+	a := buildLibs(t)
+	replace(t, filepath.Join(a.dir, "shared.h"), "int engine_tick();", strings.NewReplacer("ARG", "int x", "FIRST", "x + 701", "SECOND", "x + 702").Replace(picks)+"int engine_tick();")
+	const held = "{ static int (*held)(int) = pick(true); return held(0) * 1000 + pick(false)(0); }"
+	replace(t, filepath.Join(a.dir, "main.cpp"), "int extra() { return 0; }", "int extra() "+held)
+	replace(t, filepath.Join(a.dir, "engine.cpp"), "int engine_scaled() { return scale(7); }", "int engine_scaled() "+held)
+	a.sh("sh", "build.sh")
+	a.stalled()
+	a.start("off", nil, a.dir)
+	first := a.next()
+	a.want(first, "extra", "701702", "scaled", "7/701702")
+	a.patched(a.early("shared.h", "\tif (first)", "\tint more = [](int x) { return x + 703; }(0);\n\tif (first && more)"), "pick(bool)")
+	a.want(a.next(), "extra", "701702", "scaled", "7/701702")
+	a.patched(a.edit("shared.h", "x + 701", "x + 711"), "*")
+	a.want(a.next(), "extra", "711702", "scaled", "7/711702", "pid", first["pid"])
 }
 
 func TestEarlyNewFile(t *testing.T) {

@@ -9,8 +9,8 @@ import (
 )
 
 // Scan finds the headers that sources may use, much faster than a compiler. It
-// takes every #include for true, so there can be too many. Those that only a
-// macro names are missing.
+// takes every #include and __has_include for true, so there can be too many.
+// Those that only a macro names are missing.
 type Scan struct {
 	Read func(path string) []byte // called once for each file
 
@@ -30,20 +30,29 @@ type include struct {
 type group struct {
 	quote, angle []string
 	watched      func(string) bool
-	found        map[string][]string // the files that one includes itself
+	found        map[string]headers // the files that one includes itself
 }
 
-// Headers returns the ones to watch for an entry.
-func (s *Scan) Headers(e *Entry) []string {
+type headers struct {
+	files  []string
+	absent []string // where a file would be taken instead, if there was one
+}
+
+// Headers returns the ones to watch for an entry, and where a new file would
+// make a difference.
+func (s *Scan) Headers(e *Entry) (files, absent []string) {
 	g := s.group(e)
-	seen := map[string]bool{e.Source: true}
-	var out []string
-	var add func(files []string)
-	add = func(files []string) {
-		for _, f := range files {
+	seen, gone := map[string]bool{e.Source: true}, map[string]bool{}
+	var add func(h headers)
+	add = func(h headers) {
+		for _, f := range h.absent {
+			if !gone[f] {
+				gone[f], absent = true, append(absent, f)
+			}
+		}
+		for _, f := range h.files {
 			if !seen[f] {
-				seen[f] = true
-				out = append(out, f)
+				seen[f], files = true, append(files, f)
 				add(s.includes(g, f))
 			}
 		}
@@ -52,7 +61,7 @@ func (s *Scan) Headers(e *Entry) []string {
 		add(s.find(g, include{path: f, quoted: true}, e.Dir))
 	}
 	add(s.includes(g, e.Source))
-	return out
+	return files, absent
 }
 
 func (s *Scan) group(e *Entry) *group {
@@ -70,29 +79,30 @@ func (s *Scan) group(e *Entry) *group {
 		s.files, s.there, s.groups = map[string][]include{}, map[string]bool{}, map[string]*group{}
 	}
 	if s.groups[key] == nil {
-		s.groups[key] = &group{folders[0], folders[1], func(f string) bool { return watched(f, root, system) }, map[string][]string{}}
+		s.groups[key] = &group{folders[0], folders[1], func(f string) bool { return watched(f, root, system) }, map[string]headers{}}
 	}
 	return s.groups[key]
 }
 
-func (s *Scan) includes(g *group, file string) []string {
+func (s *Scan) includes(g *group, file string) headers {
 	if out, ok := g.found[file]; ok {
 		return out
 	}
 	list, ok := s.files[file]
 	if !ok {
-		list = includes(s.Read(file))
+		list, _ = includes(s.Read(file))
 		s.files[file] = list
 	}
-	var out []string
+	var out headers
 	for _, i := range list {
-		out = append(out, s.find(g, i, filepath.Dir(file))...)
+		h := s.find(g, i, filepath.Dir(file))
+		out.files, out.absent = append(out.files, h.files...), append(out.absent, h.absent...)
 	}
 	g.found[file] = out
 	return out
 }
 
-func (s *Scan) find(g *group, i include, dir string) []string {
+func (s *Scan) find(g *group, i include, dir string) (out headers) {
 	folders := g.angle
 	switch {
 	case filepath.IsAbs(i.path):
@@ -100,16 +110,16 @@ func (s *Scan) find(g *group, i include, dir string) []string {
 	case i.quoted:
 		folders = slices.Concat([]string{dir}, g.quote, g.angle)
 	}
-	var out []string
 	for _, d := range folders {
 		f := filepath.Join(d, i.path)
-		if s.exists(f) {
-			if g.watched(f) {
-				out = append(out, f)
-			}
-			if !i.next {
-				break
-			}
+		is, watched := s.exists(f), g.watched(f)
+		if is && watched {
+			out.files = append(out.files, f)
+		} else if watched {
+			out.absent = append(out.absent, f)
+		}
+		if is && !i.next {
+			break
 		}
 	}
 	return out
@@ -125,46 +135,93 @@ func (s *Scan) exists(path string) bool {
 	return is
 }
 
-func includes(text []byte) (out []include) {
+// includes returns the files that a text includes or looks for. whole is false
+// if one has no plain name, such as a macro.
+func includes(text []byte) (out []include, whole bool) {
+	whole = true
+	add := func(at int, next bool) {
+		i, ok := named(text[:at+lineEnd(text[at:])], at)
+		if i.next = next; ok {
+			out = append(out, i)
+		}
+		whole = whole && ok
+	}
 	for at := 0; ; {
 		i := bytes.IndexByte(text[at:], '#')
 		if i < 0 {
-			return out
+			break
 		}
 		at += i + 1
 		before := bytes.TrimRight(text[:at-1], " \t")
-		if n := len(before); n > 0 && before[n-1] != '\n' && before[n-1] != '/' { // the end of a comment
+		if len(before) > 0 && !bytes.HasSuffix(before, []byte("\n")) && !bytes.HasSuffix(before, []byte("*/")) {
 			continue
 		}
-		end := bytes.IndexByte(text[at:], '\n')
-		if end < 0 {
-			end = len(text) - at
+		start := len(text) - len(bytes.TrimLeft(text[at:], " \t"))
+		n := bytes.IndexFunc(text[start:], func(r rune) bool { return (r < 'a' || r > 'z') && r != '_' })
+		if n < 0 {
+			break
 		}
-		line := bytes.TrimLeft(text[at:at+end], " \t")
-		n := bytes.IndexFunc(line, func(r rune) bool { return (r < 'a' || r > 'z') && r != '_' })
-		if n < 0 || !slices.Contains([]string{"include", "include_next", "import", "embed"}, string(line[:n])) {
-			continue
-		}
-		next := string(line[:n]) == "include_next"
-		line = bytes.TrimLeft(line[n:], " \t")
-		if len(line) == 0 || line[0] != '"' && line[0] != '<' {
-			continue
-		}
-		until := byte('"')
-		if line[0] == '<' {
-			until = '>'
-		}
-		if n := bytes.IndexByte(line[1:], until); n > 0 {
-			out = append(out, include{string(line[1 : n+1]), at + end - len(line) + 1, until == '"', next})
+		switch word := string(text[start : start+n]); word {
+		case "include", "include_next", "import", "embed":
+			add(start+n, word == "include_next")
 		}
 	}
+	for at := 0; ; {
+		i := bytes.Index(text[at:], []byte("__has_"))
+		if i < 0 {
+			break
+		}
+		at += i + len("__has_")
+		for _, w := range []string{"include_next", "include", "embed"} {
+			if rest, ok := bytes.CutPrefix(text[at:], []byte(w)); ok {
+				if rest = bytes.TrimLeft(rest, " \t"); len(rest) > 0 && rest[0] == '(' {
+					add(len(text)-len(rest)+1, w == "include_next")
+				}
+				break
+			}
+		}
+	}
+	slices.SortFunc(out, func(a, b include) int { return a.at - b.at })
+	return out, whole
+}
+
+// lineEnd returns where a line ends that may go on after a backslash.
+func lineEnd(text []byte) int {
+	for at := 0; ; {
+		n := bytes.IndexByte(text[at:], '\n')
+		if n < 0 {
+			return len(text)
+		}
+		if at += n; !bytes.HasSuffix(bytes.TrimSuffix(text[:at], []byte("\r")), []byte("\\")) {
+			return at
+		}
+		at++
+	}
+}
+
+// named returns the path in quotes or angle brackets that is next in a text.
+func named(text []byte, at int) (i include, ok bool) {
+	rest := bytes.TrimLeft(text[at:], " \t")
+	if len(rest) == 0 || rest[0] != '"' && rest[0] != '<' {
+		return i, false
+	}
+	until := byte('"')
+	if rest[0] == '<' {
+		until = '>'
+	}
+	n := bytes.IndexByte(rest[1:], until)
+	if n <= 0 {
+		return i, false
+	}
+	return include{path: string(rest[1 : n+1]), at: len(text) - len(rest) + 1, quoted: until == '"'}, true
 }
 
 // Redirect changes the absolute paths in a text's includes.
 func Redirect(text []byte, to func(path string) string) []byte {
 	var out []byte
 	at := 0
-	for _, i := range includes(text) {
+	list, _ := includes(text)
+	for _, i := range list {
 		if filepath.IsAbs(i.path) {
 			out = append(append(out, text[at:i.at]...), to(i.path)...)
 			at = i.at + len(i.path)

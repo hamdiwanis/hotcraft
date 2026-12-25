@@ -60,10 +60,11 @@ type view struct {
 	texts   map[string]*text
 	folders map[string]map[string]bool
 	sums    map[*string][sha256.Size]byte // by list: most results have the same one
+	latest  int64                         // when the last of the other headers appeared that were looked for
 }
 
 func (s *Session) view() *view {
-	return &view{s, map[string]*text{}, map[string]map[string]bool{}, map[*string][sha256.Size]byte{}}
+	return &view{s: s, texts: map[string]*text{}, folders: map[string]map[string]bool{}, sums: map[*string][sha256.Size]byte{}}
 }
 
 func (v *view) text(path string) *text {
@@ -129,12 +130,18 @@ func (v *view) of(u *unit, deps, all []string) (sum [sha256.Size]byte, ok bool) 
 			fmt.Fprintln(h, p, versions([]string{p})[p])
 		}
 	}
-	seen := map[string]bool{}
+	seen, used := map[string]bool{}, map[string]bool{}
+	for _, f := range all {
+		used[f] = true
+	}
 	look := func(path string) {
 		if !seen[path] {
 			seen[path] = true
 			if v.has(path) {
 				fmt.Fprintln(h, "has", path)
+				if !used[path] {
+					v.latest = max(v.latest, touched(path))
+				}
 			}
 		}
 	}
@@ -221,9 +228,10 @@ func (s *Session) recall(u *unit) (compiled, bool) {
 	return compiled{}, false
 }
 
-// store keeps a result that is up to date. The first ones come in the order in
+// store keeps a result that is up to date. began is when its compile did, or
+// when the files were read that it's from. The first ones come in the order in
 // which they are likely to be needed, so there the later ones go first.
-func (s *Session) store(u *unit, c compiled, object []byte, first bool) {
+func (s *Session) store(u *unit, c compiled, object []byte, began time.Time, first bool) {
 	if len(c.all) == 0 || !u.Plain() {
 		return
 	}
@@ -231,7 +239,7 @@ func (s *Session) store(u *unit, c compiled, object []byte, first bool) {
 	a := &result{u: u, size: int64(len(object)), compiled: c, lambdas: c.file.Lambdas, places: c.file.Places, inlined: c.file.Inlined, source: v.text(u.Source).is}
 	a.compiled.file, a.compiled.debug = nil, nil
 	var ok bool
-	if a.is, ok = v.of(u, c.deps, c.all); !ok || !maps.Equal(c.made, versions(slices.Collect(maps.Keys(c.made)))) {
+	if a.is, ok = v.of(u, c.deps, c.all); !ok || v.latest > began.Add(-coarse).UnixNano() || !maps.Equal(c.made, versions(slices.Collect(maps.Keys(c.made)))) {
 		return
 	}
 	r := &s.recent

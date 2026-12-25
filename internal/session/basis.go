@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/agent"
@@ -23,8 +24,11 @@ import (
 type basis struct {
 	began time.Time // a little earlier: file times are coarse
 	scan  *compdb.Scan
-	files map[string]version // sources and headers, as they were then
-	texts map[string][]byte
+	files map[string]version            // sources and headers, as they were then, and where there was none
+	texts map[string][]byte             // of those that there were
+	gaps  map[*unit]map[string][]string // by folder: where the compiler would take a new file
+	dirs  map[string]int64              // when these folders changed
+	lacks map[string]string
 
 	units  []*unit // without a result that still holds
 	in     []*member
@@ -45,26 +49,101 @@ type basis struct {
 	done chan struct{} // closed when those have ended; nil if there are none
 }
 
+// coarse is more than file times are off.
+const coarse = 20 * time.Millisecond
+
 func newBasis() *basis {
-	t := &basis{began: time.Now().Add(-20 * time.Millisecond), files: map[string]version{}, texts: map[string][]byte{}, behind: map[string][]string{}, found: map[*unit]compiled{}, errs: map[*unit]error{}}
+	t := &basis{began: time.Now().Add(-coarse), files: map[string]version{}, texts: map[string][]byte{}, gaps: map[*unit]map[string][]string{}, dirs: map[string]int64{}, lacks: map[string]string{}, behind: map[string][]string{}, found: map[*unit]compiled{}, errs: map[*unit]error{}}
 	t.ctx, t.stop = context.WithCancel(context.Background())
 	t.scan = &compdb.Scan{Read: t.read}
 	return t
 }
 
 func (t *basis) read(path string) []byte {
-	t.files[path] = at(path)
-	t.texts[path], _ = os.ReadFile(path)
+	for range 5 {
+		v := at(path)
+		b, err := os.ReadFile(path)
+		if t.files[path], t.texts[path] = v, b; err != nil {
+			delete(t.texts, path)
+		}
+		if v == at(path) && !just(v.changed) {
+			break
+		}
+		time.Sleep(coarse)
+	}
 	return t.texts[path]
+}
+
+// touched returns when a file was changed or put in its place, whatever time it
+// has.
+func touched(path string) int64 {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return 0
+	}
+	return inode(fi.Sys().(*syscall.Stat_t)).changed
+}
+
+// just reports whether something was changed so lately that its time may not
+// tell of another change right after it.
+func just(changed int64) bool {
+	age := time.Since(time.Unix(0, changed))
+	return age >= 0 && age <= coarse
+}
+
+// lack notes that there is no such file, or no folder for it, and returns
+// which.
+func (t *basis) lack(path string) string {
+	if at, ok := t.lacks[path]; ok {
+		return at
+	}
+	out := path
+	for up := filepath.Dir(path); missing(up); up = filepath.Dir(up) {
+		out = up
+	}
+	if t.lacks[path] = out; !t.known(out) {
+		t.files[out] = version{}
+	}
+	dir := filepath.Dir(out)
+	if _, ok := t.dirs[dir]; !ok {
+		if t.dirs[dir] = touched(dir); just(t.dirs[dir]) {
+			t.dirs[dir] = 0 // to be looked at each time
+		}
+	}
+	return out
+}
+
+func (t *basis) known(path string) bool {
+	_, ok := t.files[path]
+	return ok
+}
+
+// same reports whether a compile of a unit still gives what it did when the
+// program was read. files are those that it takes.
+func (t *basis) same(u *unit, files []string) bool {
+	if len(t.changed(files)) > 0 {
+		return false
+	}
+	for dir, gaps := range t.gaps[u] {
+		if touched(dir) != t.dirs[dir] && slices.ContainsFunc(gaps, func(f string) bool { return !missing(f) }) {
+			return false
+		}
+	}
+	return true
 }
 
 // add looks at more units. The latest change comes first: the next one is
 // likely to be there too.
 func (t *basis) add(units []*unit) {
 	for _, u := range units {
-		u.deps = append(t.scan.Headers(&u.Entry), u.Binaries()...)
+		files, absent := t.scan.Headers(&u.Entry)
+		u.deps, t.gaps[u] = append(files, u.Binaries()...), map[string][]string{}
+		for _, f := range absent {
+			f = t.lack(f)
+			t.gaps[u][filepath.Dir(f)] = append(t.gaps[u][filepath.Dir(f)], f)
+		}
 		for _, f := range u.files() {
-			if _, ok := t.files[f]; !ok {
+			if !t.known(f) {
 				t.read(f)
 			}
 		}
@@ -78,7 +157,7 @@ func (t *basis) add(units []*unit) {
 // changed returns which files aren't as they were.
 func (t *basis) changed(files []string) (out []string) {
 	for f, v := range versions(files) {
-		if was, ok := t.files[f]; ok && was != v || !ok && v.changed > t.began.UnixNano() {
+		if was, ok := t.files[f]; ok && was != v || !ok && v != (version{}) && touched(f) > t.began.UnixNano() {
 			out = append(out, f)
 		}
 	}
@@ -91,7 +170,7 @@ func (s *Session) Changed() []string {
 	if s.basis == nil {
 		return nil
 	}
-	return s.basis.changed(slices.Collect(maps.Keys(s.basis.files)))
+	return s.basis.changed(slices.Collect(maps.Keys(s.basis.texts)))
 }
 
 // Learned is closed when Learn has nothing left to wait for. It is nil if there
@@ -170,15 +249,15 @@ func (s *Session) fetch(ctx context.Context, t *basis) *unit {
 // compileFirst compiles a unit as it was when the program was read.
 func (s *Session) compileFirst(ctx context.Context, t *basis, u *unit) (compiled, error) {
 	files := u.files()
-	if len(t.changed(files)) == 0 {
+	if t.same(u, files) {
 		c, err := s.compileWith(ctx, u, nil, "", "")
 		if err == nil {
 			files = append(c.deps, u.Source)
 		}
-		if len(t.changed(files)) == 0 {
+		if t.same(u, files) {
 			c.made = t.versions(files)
 			if err == nil {
-				s.store(u, c, c.object, true) // an undo brings it back
+				s.store(u, c, c.object, t.began, true) // an undo brings it back
 			}
 			return c, err
 		}
@@ -295,7 +374,7 @@ func (s *Session) accept(t *basis, why map[*unit]string) {
 			u.deps = append(u.deps, c.deps...)
 		}
 		for _, f := range t.changed(c.deps) {
-			if _, ok := t.files[f]; !ok && !slices.Contains(s.around.built, f) {
+			if !t.known(f) && !slices.Contains(s.around.built, f) {
 				s.around.built = append(s.around.built, f) // nobody has seen that save
 			}
 		}
@@ -305,9 +384,9 @@ func (s *Session) accept(t *basis, why map[*unit]string) {
 			seen[f] = true
 		}
 	}
-	for f, v := range t.files {
+	for f := range t.texts {
 		if !seen[f] {
-			s.around.files[f] = v // no unit uses it after all, but it isn't new
+			s.around.files[f] = t.files[f] // no unit uses it after all, but it isn't new
 		}
 	}
 }
@@ -385,7 +464,7 @@ func (t *basis) reuse(old *basis) {
 		return
 	}
 	for _, u := range t.units {
-		if c, ok := old.found[u]; ok && old.errs[u] == nil && maps.Equal(c.made, versions(slices.Collect(maps.Keys(c.made)))) {
+		if c, ok := old.found[u]; ok && old.errs[u] == nil && old.same(u, nil) && maps.Equal(c.made, versions(slices.Collect(maps.Keys(c.made)))) {
 			t.found[u] = c
 		}
 	}
