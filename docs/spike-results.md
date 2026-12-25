@@ -1198,6 +1198,46 @@ hotcraft calls it after the function: `(/tmp/hotcraft-…/scale(int)+0x1023)`, o
 example because the folder allows no programs (`noexec`), the patch works, and
 reports have no names. `-v` says why.
 
+## Small changes to gcc's test programs
+
+Does a patched program do the same as a fresh build of the same source? A script,
+which isn't in this repository, took a third of the programs in gcc's own C and C++
+run tests, not all of them with each compiler. It ran each under hcc without
+optimisation and saved four small changes to it, one after the other: another
+operator or constant, a dropped statement, a new static or function. After each save
+it compared what the program does with a fresh build. All on x86-64 Linux:
+
+| | saves | patched, same | no patch, same | refused | doesn't compile | hcc said that a value was kept | differs |
+|---|---|---|---|---|---|---|---|
+| gcc 13.3, C | 1,064 | 838 | 168 | 36 | 12 | 6 | 4 |
+| gcc 13.3, C++ | 964 | 736 | 129 | 48 | 39 | 6 | 6 |
+| gcc 15.2, C | 1,044 | 814 | 167 | 31 | 23 | 8 | 1 |
+| gcc 15.2, C++ | 1,484 | 1,070 | 260 | 96 | 46 | 10 | 2 |
+| gcc 15.2 with AVX, C | 1,084 | 861 | 167 | 30 | 17 | 5 | 4 |
+| gcc 15.2 with AVX, C++ | 1,000 | 766 | 133 | 49 | 40 | 6 | 6 |
+| clang 18.1, C | 1,036 | 783 | 190 | 44 | 10 | 7 | 2 |
+| clang 18.1, C++ | 896 | 681 | 131 | 26 | 52 | 6 | 0 |
+| clang 21.1, C | 2,216 | 1,681 | 388 | 97 | 33 | 15 | 2 |
+| clang 21.1, C++ | 2,308 | 1,667 | 410 | 89 | 124 | 15 | 3 |
+| **All** | **13,096** | **9,897** | **2,143** | **546** | **396** | **84** | **30** |
+
+The 30 that differ:
+
+- 6 were a mistake: patched functions had another `__FILE__` than the build gives
+  them. It is fixed, and the same changes to these programs are right now. The
+  table is from before that.
+- 4 change a constructor that had only run for global objects, before `main`. hcc
+  says of such a function that it hasn't run since the patch, if the program goes on
+  for a second; these end at once.
+- 20 have no right result: the change makes the program read a variable that was
+  never set, throw out of a signal handler, or count until a number overflows. 5 of
+  14 that depend on the compiler's options were looked at, with gcc 13; the others are
+  the same count in the same part of the tests with other compilers.
+
+An earlier version, with another third of the tests, had two more mistakes, both
+fixed: a pointer that a patch made to a changed function led to the older code, and a
+nested function's jump to a label of the function around it went to the old copy.
+
 ## Known limits
 
 - **A header saved in the first seconds may be refused** if hotcraft hadn't
