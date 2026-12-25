@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hamdiwanis/hotcraft/internal/link"
 	"github.com/hamdiwanis/hotcraft/internal/pause"
 )
 
@@ -30,6 +31,14 @@ static void play(void) {
 int main(int argc, char **argv) {
 	if (chdir(argv[1])) return 1;
 	if (argc > 2) play();
+	switch (argc) { // a table in the program, but not in patches
+	case 11: return 1;
+	case 12: return 2;
+	case 13: return 3;
+	case 14: return 4;
+	case 15: return 5;
+	case 16: return 6;
+	}
 	for (;;) {
 		gate();
 		say("main one");
@@ -208,4 +217,60 @@ func TestCodeChangedMeanwhile(t *testing.T) {
 		}
 	}
 	g.round("main one")
+}
+
+// The program's own copy is used again. The jump in its loop has to go, or it
+// would lead back to the code that was given up.
+func TestBackToOldCode(t *testing.T) {
+	g := startGame(t)
+	at := g.main()
+	b, err := g.Conn.Read(at, g.prog.JumpSize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := [2]uint64{at, word(b)}
+	if r := g.save("main one", "main two"); r.Stays != "" {
+		t.Fatalf("it stays: %v", r.Why)
+	}
+	g.round("main one")
+	g.round("main two")
+
+	f := g.function("main")
+	own, jumps := f.old[0].body, f.old[0].way.is
+	again := []link.Redirect{{At: at, Size: own.to - at, Name: f.name}}
+	g.prepare(&link.Patch{Redirects: again}, nil, nil)
+	if f.next != own {
+		t.Fatalf("%+v isn't the program's own copy", f.next)
+	}
+	if _, err := g.compileLoose(own, f.name); err == nil {
+		t.Error("another version was taken for it")
+	}
+	g.write("main.c", rounds)
+	if _, errs := g.compile(g.units); errs[0] != nil {
+		t.Fatal(errs[0])
+	}
+	g.put(breakpoint(jumps[0], g.prog.JumpSize))
+	if _, _, err := g.undo(again); !blocked(err) {
+		t.Errorf("with a breakpoint: %v", err)
+	}
+	g.put(jumps[0])
+	back, was, err := g.undo(again)
+	if err != nil || !slices.Equal(was, jumps) || len(back) != len(jumps) {
+		t.Fatalf("%x, %x, %v", back, was, err)
+	}
+	g.put(append(back, start)...)
+	g.replace(again[0], false)
+	r := &Result{}
+	if g.moveLoops(r, again); r.Stays != "" {
+		t.Fatalf("it stays: %v", r.Why)
+	}
+	g.round("main two")
+	g.round("main one")
+	g.round("main one")
+
+	if r := g.save("main one", "main three"); r.Stays != "" {
+		t.Fatalf("it stays: %v", r.Why)
+	}
+	g.round("main one")
+	g.round("main three")
 }

@@ -381,6 +381,12 @@ func TestSwitch(t *testing.T) {
 			if p, err := e.Direct(e.new); err != nil || len(p.Jumps) == 0 {
 				t.Errorf("plan %v, error %v", p, err)
 			}
+			if e, err = NewEdit(e.new, e.new, must(cc.compile(was, "-fno-jump-tables"))); err != nil {
+				t.Fatal(err)
+			}
+			if p, err := e.Direct(run); err != nil || len(p.Jumps) == 0 || p.Target != run {
+				t.Errorf("back again: plan %v, error %v", p, err)
+			}
 		})
 	}
 }

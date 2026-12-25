@@ -460,7 +460,7 @@ func (e *Edit) Direct(t *Func) (*Plan, error) {
 
 // plan checks the points and returns those that hold.
 func (e *Edit) plan(t *Func, rows []int, check func(point) error) (*Plan, error) {
-	if t.special() {
+	if t.wild || t.data == nil && t.special() { // the program's own code may have tables for a switch
 		return nil, errUnknown
 	}
 	if e.run.arm && (t.hasFP != e.run.hasFP || t.fp != e.run.fp) {

@@ -1,6 +1,7 @@
 package session
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"runtime"
@@ -104,13 +105,27 @@ type Running struct {
 // means that Look needn't look for the old code.
 func (s *Session) replace(r link.Redirect, known bool) {
 	f := s.replaced[r.At]
-	if f.live.at == r.At {
-		f.live.from += s.prog.JumpSize
+	v := f.next
+	for _, o := range append([]*body{f.live}, f.moved...) {
+		if o.from = o.at; o.at == r.At {
+			o.from += s.prog.JumpSize
+		}
+		f.old = append(f.old, &old{body: o, since: time.Now(), done: known})
 	}
-	for _, v := range append([]*body{f.live}, f.moved...) {
-		f.old = append(f.old, &old{body: v, since: time.Now(), done: known})
+	f.old = slices.DeleteFunc(f.old, func(o *old) bool { return o.body == v })
+	f.live, f.to, f.moved, f.next = v, cmp.Or(r.To, r.At), nil, nil
+	v.from, v.way = v.at, nil
+}
+
+// copy returns the copy of a function that is at an address, or nil.
+func (f *replaced) copy(at uint64) *body {
+	if f.live.at == at {
+		return f.live
 	}
-	f.live, f.to, f.moved, f.next = f.next, r.To, nil, nil
+	if i := slices.IndexFunc(f.old, func(c *old) bool { return c.at == at }); i >= 0 {
+		return f.old[i].body
+	}
+	return nil
 }
 
 // retry makes Look try once more what a restart couldn't change.
@@ -138,7 +153,7 @@ func (s *Session) stays(r link.Redirect) error {
 	}
 	f := s.replaced[r.At]
 	v := f.current()
-	if v.code == r.Is { // the change was taken back
+	if v.code == f.next.code { // the change was taken back
 		return nil
 	}
 	stacks, serr := s.stacks()

@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/binary"
@@ -45,6 +46,7 @@ type way struct {
 	jumps span        // the code between the two copies
 	flag  uint64      // where the program notes that a call went there
 	was   [][2]uint64 // the code in place of the jumps: an address, and bytes of which a jump's size counts
+	is    [][2]uint64 // the jumps
 	taken bool
 	over  bool // no call is left that could
 }
@@ -131,7 +133,8 @@ func (s *Session) fromBuild(r link.Redirect) (*move.Func, error) {
 	return nil, err
 }
 
-// prepare describes the new versions of the functions that a patch replaces.
+// prepare describes the versions of the functions that a patch makes live. One
+// without a new body goes back to the program's own.
 func (s *Session) prepare(p *link.Patch, units []*unit, objs []compiled) {
 	if s.replaced == nil {
 		s.replaced = map[uint64]*replaced{}
@@ -145,6 +148,15 @@ func (s *Session) prepare(p *link.Patch, units []*unit, objs []compiled) {
 				f.live = s.newBody(now, r.Source, r.Name, r.Was, r.At, r.Size)
 			}
 			s.replaced[r.At] = f
+		}
+		at := cmp.Or(r.Body, r.At)
+		if f.next = f.copy(at); f.next != nil {
+			continue
+		}
+		if at == r.At {
+			r.Source = f.source
+			f.next = s.original(r)
+			continue
 		}
 		if i := slices.IndexFunc(units, func(u *unit) bool { return u.Source == r.Source }); i >= 0 {
 			now = objs[i].file
@@ -195,7 +207,11 @@ func (s *Session) lead(v, to *body, at []int) (*lead, error) {
 		return nil, err
 	}
 	l.edit.Whole = !s.traces()
-	l.plan, err = l.edit.Direct(new)
+	there, err := to.run()
+	if err != nil {
+		return nil, err
+	}
+	l.plan, err = l.edit.Direct(there)
 	if new.Loose() && (errors.Is(err, move.ErrMoved) || err == nil && errors.Is(l.stays(at, false), move.ErrMoved)) {
 		var p *move.Plan
 		c, lerr := to.loose()
@@ -381,6 +397,9 @@ func (s *Session) move(f *replaced, v *body, stacks []pause.Stack) error {
 		return cmp.Or(broken, err)
 	}
 	v.way = &way{to: to, edit: l.edit, plan: l.plan, jumps: span{room - 1, room + uint64(size)}, flag: flag, was: was}
+	for _, p := range pairs {
+		v.way.is = append(v.way.is, [2]uint64{p[0], jumpCode(p[0], p[1], s.prog.JumpSize)})
+	}
 	if to != f.live {
 		f.moved = append(f.moved, to)
 	}
@@ -397,11 +416,50 @@ func (s *Session) intact(f *replaced, v *body, run *move.Func, jumps []move.Jump
 			return nil, err
 		}
 		if run.Breakpoint(b, j.At) {
-			return nil, &Debugger{fmt.Sprintf("a debugger has a breakpoint in the loop of %s; delete it and save again", demangle([]string{f.name})[0])}
+			return nil, breakpointIn(f)
 		}
-		was = append(was, [2]uint64{at, binary.LittleEndian.Uint64(append(b, make([]byte, 8)...))})
+		was = append(was, [2]uint64{at, word(b)})
 	}
 	return was, nil
+}
+
+// undo returns the code to put back into old copies that a patch makes live
+// again, and what must be there until then. The jump in such a loop would lead
+// new calls to the version that came after it.
+func (s *Session) undo(rs []link.Redirect) (back, was [][2]uint64, err error) {
+	for _, r := range rs {
+		f := s.replaced[r.At]
+		if f.next.way == nil {
+			continue
+		}
+		for _, is := range f.next.way.is {
+			b, err := s.Conn.Read(is[0], s.prog.JumpSize)
+			if err != nil {
+				return nil, nil, err
+			}
+			if word(b) != is[1] {
+				return nil, nil, breakpointIn(f)
+			}
+		}
+		back, was = append(back, f.next.way.was...), append(was, f.next.way.is...)
+	}
+	return back, was, nil
+}
+
+// word returns a jump's bytes as the agent takes them.
+func word(b []byte) uint64 {
+	return binary.LittleEndian.Uint64(append(bytes.Clone(b), make([]byte, 8)...))
+}
+
+func jumpCode(at, to, size uint64) uint64 {
+	if size == 4 {
+		return 0x14000000 | (to-at)>>2&0x03ffffff
+	}
+	return 0xe9 | uint64(uint32(to-at-size))<<8
+}
+
+func breakpointIn(f *replaced) error {
+	return &Debugger{fmt.Sprintf("a debugger has a breakpoint in the loop of %s; delete it and save again", demangle([]string{f.name})[0])}
 }
 
 // copy loads the copy of the live code whose variables are where the running
@@ -431,7 +489,8 @@ func (s *Session) compileLoose(v *body, name string) (l loose, err error) {
 		return l, errors.Join(err, errors.New("its source is unknown"))
 	}
 	stale, failed := errors.New("its source changed again"), errors.New("its file didn't compile in the way that this needs")
-	if !u.current() {
+	last := find(u.last.file, name)
+	if !u.current() || last == nil || u.last.file.Fingerprint(last) != v.code {
 		return l, stale
 	}
 	dir, err := os.MkdirTemp(s.tmp, "l")
