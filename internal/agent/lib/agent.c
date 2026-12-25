@@ -826,6 +826,27 @@ static int make_exec(uint64_t addr, uint64_t len) {
 	return 0;
 }
 
+// Files that patches are mapped from. The loader doesn't know them, and newer
+// sanitizers only ask it for the names of functions.
+struct mapped {
+	struct mapped *next;
+	struct dl_phdr_info info;
+	ElfW(Phdr) code;
+	char path[];
+};
+static struct mapped *mapped;
+
+static void show(uint64_t at, uint64_t len, uint64_t off, const char *path) {
+	size_t size = sizeof(struct mapped) + strlen(path) + 1;
+	struct mapped *m = mmap(0, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	if (m == MAP_FAILED) return;
+	strcpy(m->path, path);
+	m->code = (ElfW(Phdr)){.p_type = PT_LOAD, .p_flags = PF_R | PF_X, .p_offset = off, .p_vaddr = off, .p_paddr = off, .p_filesz = len, .p_memsz = len, .p_align = page_size};
+	m->info = (struct dl_phdr_info){.dlpi_addr = at - off, .dlpi_name = m->path, .dlpi_phdr = &m->code, .dlpi_phnum = 1};
+	m->next = mapped;
+	__atomic_store_n(&mapped, m, __ATOMIC_RELEASE);
+}
+
 // from_file returns 1 if the memory is lost.
 static int from_file(uint64_t at, uint64_t len, uint64_t off, const char *path) {
 	int fd = open(path, O_RDONLY | O_CLOEXEC);
@@ -838,6 +859,7 @@ static int from_file(uint64_t at, uint64_t len, uint64_t off, const char *path) 
 		p = mmap((void *)at, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
 		if (p == MAP_FAILED) rc = 1;
 	}
+	if (!rc) show(at, len, off, path);
 	close(fd);
 	return rc;
 }
@@ -1551,6 +1573,17 @@ __attribute__((visibility("default"))) void *dlopen(const char *file, int mode) 
 }
 
 __attribute__((visibility("default"))) int dlclose(void *handle) { return close_library(handle); }
+
+__attribute__((visibility("default"))) int dl_iterate_phdr(int (*f)(struct dl_phdr_info *, size_t, void *), void *data) {
+	static int (*next)(int (*)(struct dl_phdr_info *, size_t, void *), void *);
+	if (!next) next = (int (*)(int (*)(struct dl_phdr_info *, size_t, void *), void *))real("dl_iterate_phdr");
+	int rc = next(f, data);
+	for (struct mapped *m = __atomic_load_n(&mapped, __ATOMIC_ACQUIRE); m && !rc; m = m->next) {
+		struct dl_phdr_info info = m->info;
+		rc = f(&info, offsetof(struct dl_phdr_info, dlpi_adds), data);
+	}
+	return rc;
+}
 #endif
 
 // What a fork has to know about its parent. The lock keeps the program from
