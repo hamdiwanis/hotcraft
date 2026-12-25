@@ -1173,6 +1173,23 @@ in patched code are still found, also those that only the replaced `malloc` and
 `strcpy` can see. If a program ends before hotcraft has connected to it,
 hotcraft says so.
 
+**Names of patched functions** (Linux). `perf` finds the names of functions that
+come from no file in `/tmp/perf-PID.map`, where JIT compilers put theirs.
+hotcraft writes one after the first patch, which only the user that the program
+runs as can read, and removes it when it ends or starts the program again, so
+`perf report` has to run before that. If something else is there, such as the
+map of a JIT compiler or a link, hotcraft leaves it alone. Forks get theirs with
+the next patch. Tried with perf 6.8.
+
+Sanitizers look only at files. In a program with one, the memory for a patch
+comes from a small file with the names, in hotcraft's temporary folder. clang's
+reports then name the function, through `llvm-symbolizer`. gcc's only know
+libraries that were there at the start, but they print the name of the file, and
+hotcraft calls it after the function: `(/tmp/hotcraft-…/scale(int)+0x1023)`, or
+`scale(int) and 2 more` if a save changed more. If the file can't be used, for
+example because the folder allows no programs (`noexec`), the patch works, and
+reports have no names. `-v` says why.
+
 ## Known limits
 
 - **A header saved in the first seconds may be refused** if hotcraft hadn't
@@ -1190,9 +1207,13 @@ hotcraft says so.
 - **Modules:** header units (`import <vector>;`) aren't supported, nor is clang
   with `--precompile` as a step of its own. An edit that imports another module
   restarts the program, and a new file that exports one needs a build.
-- **Sanitizers:** reports of AddressSanitizer and ThreadSanitizer have no name
-  for a patched function (`<unknown module>` or `<null>`). Its callers have
-  theirs. AddressSanitizer doesn't notice when code goes past the end of a
+- **Names of patched functions:** sanitizers show the function, but not the line.
+  A program that prints its own stack (`backtrace_symbols`, `dladdr`) gets an
+  address only. So do `sample`, Instruments and sanitizers on macOS, which
+  doesn't run code from a file without a signature. In a fork, sanitizers only
+  know functions that were patched before the `fork`, and `perf` knows none until
+  the next patch.
+- **Sanitizers:** AddressSanitizer doesn't notice when code goes past the end of a
   global that came with a patch. It keeps the address of each global, so
   most new values of constants with a name need a restart. With clang and the
   address or thread sanitizer, so does a new global that code has to set up,

@@ -375,6 +375,14 @@ func (a *Conn) Write(addr uint64, b []byte, code bool) error {
 	return a.change(3, append(le.AppendUint64(body, kind), b...))
 }
 
+// File takes the memory for code from a file at an offset (Linux). What Write
+// puts there doesn't change the file. If it fails, the memory is as before.
+func (a *Conn) File(addr, n, off uint64, path string) error {
+	body := le.AppendUint64(le.AppendUint64(le.AppendUint64(nil, addr), n), off)
+	_, err := a.request(80, append(body, path...))
+	return err
+}
+
 // RegisterUnwind makes exceptions and backtraces work in loaded code. pc is an
 // address in it.
 func (a *Conn) RegisterUnwind(addr, n, pc uint64) error {

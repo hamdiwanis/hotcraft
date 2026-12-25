@@ -27,6 +27,7 @@ This will be the first release.
   `compile_commands.json`.
 - Projects with precompiled headers, unity builds, C++20 modules and sanitizers
   work as they are.
+- On Linux, `perf report` and the reports of sanitizers name patched functions.
 - An undo, or a switch back to another branch, goes live without a compile.
 - `-exe` edits a program that a script starts.
 - `-and` runs more programs under the same hcc, such as a server and its clients. A

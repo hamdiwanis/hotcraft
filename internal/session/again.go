@@ -185,6 +185,7 @@ func (s *Session) take(n *Session) {
 	s.loaded, s.images, s.strange, s.closed, s.free, s.comers, s.held = n.loaded, n.images, n.strange, n.closed, n.free, n.comers, n.held
 	s.hookAt, s.roomSize = n.hookAt, n.roomSize
 	s.around.gone, s.around.left, s.around.said = nil, nil, ""
+	s.naming = n.naming
 	s.replaced, s.gates, s.news, s.frames, s.hooks, s.memo, s.patched, s.old = n.replaced, n.gates, n.news, n.frames, n.hooks, n.memo, nil, olds{}
 	s.mistaken = errors.Join(s.mistaken, n.mistaken)
 	// These use the session.

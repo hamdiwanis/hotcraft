@@ -112,8 +112,8 @@ These need no setting:
 Build with `-fsanitize=address`, `undefined` or `thread` as always. Mistakes in
 patched code are found too. What to know:
 
-- Reports of the address and thread sanitizers have no name for a patched function,
-  only for what called it.
+- On Linux, reports name a patched function, but not the line. gcc's address and
+  thread sanitizers show the name as that of a file: `(…/scale(int)+0x1023)`.
 - With the address sanitizer, most changes to a table of constants need a restart.
 - The address sanitizer ends the program after a mistake, as it does without hcc.
   The program doesn't wait for your fix then.

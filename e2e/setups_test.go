@@ -228,15 +228,15 @@ int main() {
 
 func TestSanitizers(t *testing.T) {
 	t.Parallel()
-	type bug struct{ old, new, report string }
+	type bug struct{ old, new, report, where string }
 	for name, bugs := range map[string][]bug{
 		"address": {
-			{"p[n % 4]", "p[4]", "AddressSanitizer: heap-buffer-overflow"},
-			{"int r = ", "std::strcpy((char *)p, label()); int r = ", "AddressSanitizer: heap-buffer-overflow"},
-			{"return r + n;", "return p[0] + n;", "AddressSanitizer: heap-use-after-free"},
+			{"p[n % 4]", "p[4]", "AddressSanitizer: heap-buffer-overflow", "work(int)+0x"},
+			{"int r = ", "std::strcpy((char *)p, label()); int r = ", "AddressSanitizer: heap-buffer-overflow", "work(int)+0x"},
+			{"return r + n;", "return p[0] + n;", "AddressSanitizer: heap-use-after-free", "work(int)+0x"},
 		},
-		"undefined": {{"return r + n;", "return r + n + most;", "runtime error: signed integer overflow"}},
-		"thread":    {{"tick() {}", "tick() { most++; }", "ThreadSanitizer: data race"}},
+		"undefined": {{"return r + n;", "return r + n + most;", "runtime error: signed integer overflow", "main.cpp:"}},
+		"thread":    {{"tick() {}", "tick() { most++; }", "ThreadSanitizer: data race", "tick()+0x"}},
 	} {
 		for i, b := range bugs {
 			t.Run(name+itoa(i), func(t *testing.T) {
@@ -265,6 +265,9 @@ func TestSanitizers(t *testing.T) {
 				}
 				a.tryEdit("main.cpp", b.old, b.new)
 				a.waitLog(b.report)
+				if runtime.GOOS == "linux" {
+					a.waitLog(b.where)
+				}
 			})
 		}
 	}
@@ -328,6 +331,9 @@ int main() {
 				return
 			}
 			a.waitLog("SEGV on unknown address 0x000000000008")
+			if runtime.GOOS == "linux" {
+				a.waitLog("part()+0x")
+			}
 		})
 	}
 }

@@ -39,7 +39,7 @@
 #endif
 
 enum { OP_DLSYM = 2, OP_WRITE = 3, OP_EHREG = 4, OP_COMMIT = 5, OP_READ = 6, OP_PREPARE = 7, OP_APPLY = 8, OP_THREAD = 9, OP_STACKS = 10, OP_HOLD = 11, OP_CALL = 12, OP_RELEASE = 13, OP_AVOID = 14, OP_TLS = 15, OP_RESTORE = 16, OP_RESUME = 20, OP_SETTLE = 21, OP_MARK = 30, OP_THAW = 35, OP_ORIGINAL = 40, OP_POINTERS = 41, OP_THREADS = 42, OP_BEGIN = 50, OP_SPARE = 51 };
-enum { OP_IMAGES = 60, OP_DLSYM_IN = 61, OP_POOL = 62, OP_HOLD_LOADS = 63, OP_GO = 64, OP_KEEP = 65, OP_CLAIM = 66, OP_DEBUG = 70, OP_FORGET = 71, OP_EXPECT = 72, OP_SIGNAL = 73, OP_MAP = 74 };
+enum { OP_IMAGES = 60, OP_DLSYM_IN = 61, OP_POOL = 62, OP_HOLD_LOADS = 63, OP_GO = 64, OP_KEEP = 65, OP_CLAIM = 66, OP_DEBUG = 70, OP_FORGET = 71, OP_EXPECT = 72, OP_SIGNAL = 73, OP_MAP = 74, OP_FILE = 80 };
 
 struct hello {
 	uint64_t slide, exe, pool, pool_size, page, pid, at_frame;
@@ -820,6 +820,22 @@ static int make_exec(uint64_t addr, uint64_t len) {
 	if (mprotect((void *)addr, len, PROT_READ | PROT_EXEC)) return FAIL("mprotect rx: %s", strerror(errno));
 	__builtin___clear_cache((char *)addr, (char *)addr + len);
 	return 0;
+}
+
+// from_file returns 1 if the memory is lost.
+static int from_file(uint64_t at, uint64_t len, uint64_t off, const char *path) {
+	int fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0) return FAIL("%s: %s", strerror(errno), path);
+	void *p = mmap(0, len, PROT_READ | PROT_EXEC, MAP_PRIVATE, fd, (off_t)off); // fails on a noexec file system
+	int rc = p == MAP_FAILED ? FAIL("%s: %s", strerror(errno), path) : 0;
+	if (!rc) munmap(p, len);
+	if (!rc && mmap((void *)at, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_FIXED, fd, (off_t)off) == MAP_FAILED) {
+		rc = FAIL("mmap: %s", strerror(errno));
+		p = mmap((void *)at, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
+		if (p == MAP_FAILED) rc = 1;
+	}
+	close(fd);
+	return rc;
 }
 
 // x86 requires every core to serialize before it runs code another core wrote.
@@ -1945,6 +1961,16 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 		pthread_mutex_lock(&changing);
 		put((void *)a, p + 16, n - 16);
 		return reply(fd, changed(b ? make_exec(a, (n - 16 + page_size - 1) & ~(page_size - 1)) : 0), 0, 0);
+	}
+	case OP_FILE: { // address, length, offset in the file, its path
+#ifdef __linux__
+		uint64_t off;
+		memcpy(&off, p + 16, 8);
+		int rc = from_file(a, b, off, (char *)p + 24);
+		return rc > 0 ? rc : reply(fd, rc, 0, 0);
+#else
+		return reply(fd, FAIL("not on macOS"), 0, 0);
+#endif
 	}
 	case OP_EHREG: // address, length of a list of CIEs and FDEs ending in a zero word, a pc
 		pthread_mutex_lock(&changing);

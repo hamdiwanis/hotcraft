@@ -38,10 +38,7 @@ func Object(p *link.Patch, f *link.Loaded, steps []uint64) ([]byte, error) {
 		}
 		sec := w.section(name, elf.SHT_PROGBITS, flags, a.Addr, a.Data)
 		for _, n := range a.Names {
-			s := n.Name
-			if n.Raw != "" {
-				s = n.Raw
-			}
+			s := symbol(n)
 			if f.File.MachO {
 				s = strings.TrimPrefix(s, "_")
 			}

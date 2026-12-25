@@ -150,6 +150,7 @@ type Session struct {
 	joined  bool                    // the program was running before
 	asked   int                     // how often the latest save called Agree
 
+	naming naming
 	group  *Group // of programs that run together, or nil
 	pchs   pchs
 	clang  sync.Map // by compiler
@@ -573,6 +574,7 @@ func clean(own bool) {
 	for _, d := range dirs {
 		var pid, n int
 		if _, err := fmt.Sscanf(filepath.Base(d), "hotcraft-%d-%d", &pid, &n); err == nil && (own && pid == os.Getpid() || syscall.Kill(pid, 0) == syscall.ESRCH) {
+			dropMaps(d)
 			os.RemoveAll(d)
 		}
 	}
@@ -611,6 +613,7 @@ func (s *Session) Leave() {
 		s.Conn.Forks.Close()
 		s.Conn.Close()
 	}
+	s.unname()
 	s.pauser, s.Conn, s.fallback, s.hooks, s.calls, s.early, s.stopped = nil, nil, "", hooks{}, calls{}, nil, nil
 	s.replaced, s.looks, s.objects, s.news, s.gates, s.quieted, s.frames, s.old = nil, looks{}, nil, nil, gates{}, false, nil, olds{}
 	s.libs, s.loaded, s.images, s.strange, s.closed, s.free, s.starting, s.comers, s.held, s.joined = nil, nil, nil, nil, nil, nil, nil, nil, false, false
@@ -1385,6 +1388,7 @@ func (s *Session) save(files map[string]bool, hit map[*unit]bool, waiting bool, 
 	if len(did.Jumps) > 0 {
 		s.release()
 		did.Forks, did.Behind = s.forked()
+		s.nameForks()
 	}
 	did.Away = s.away(units, was, files, len(did.Patched) == 0)
 	for _, u := range units {

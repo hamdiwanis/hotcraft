@@ -1466,9 +1466,13 @@ func (s *Session) writeOne(p *link.Patch) error {
 		}
 	}
 	if len(p.Code) > 0 {
+		if err := s.nameForReports(p); err != nil {
+			return err
+		}
 		if err := s.Conn.Write(p.CodeAddr, p.Code, true); err != nil {
 			return err
 		}
+		s.nameForPerf(p)
 	}
 	if p.Unwind != 0 {
 		if err := s.Conn.RegisterUnwind(p.Unwind, p.UnwindLen, p.CodeAddr); err != nil {
