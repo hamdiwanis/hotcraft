@@ -271,13 +271,13 @@ func (r *runner) begin() error {
 
 // attend handles all that happens until the run is over.
 func (r *runner) attend() error {
-	tick := time.NewTicker(20 * time.Millisecond)
+	tick := newBeat(r.pace())
 	defer tick.Stop()
 	for {
 		if err := r.postponed(); err != nil {
 			return err
 		}
-		tick.Reset(r.pace())
+		tick.set(r.pace())
 		look, learned := r.look, r.s.Learned()
 		if r.ordered { // a save could start the program again
 			look, learned = r.farewell, nil
@@ -355,6 +355,7 @@ func (r *runner) attend() error {
 				return err
 			}
 		case <-tick.C:
+			tick.came()
 			if err := look(); err != nil {
 				return err
 			}
@@ -440,6 +441,26 @@ func (r *runner) prepare() error {
 	r.s, s.Inputs = s, r.settings.Inputs()
 	return nil
 }
+
+// beat tells when to look again. Nothing puts that off, such as a program that
+// loads libraries all the time.
+type beat struct {
+	*time.Timer
+	due time.Time
+}
+
+func newBeat(every time.Duration) *beat {
+	return &beat{time.NewTimer(every), time.Now().Add(every)}
+}
+
+func (b *beat) set(every time.Duration) {
+	if due := time.Now().Add(every); b.due.IsZero() || due.Before(b.due) {
+		b.due = due
+		b.Reset(every)
+	}
+}
+
+func (b *beat) came() { b.due = time.Time{} }
 
 // pace returns how long to wait until the next look, if no file changes.
 func (r *runner) pace() time.Duration {

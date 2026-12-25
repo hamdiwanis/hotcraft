@@ -329,3 +329,30 @@ func TestDebuggerLetsGo(t *testing.T) {
 		t.Error("it can go on for good")
 	}
 }
+
+func TestBeat(t *testing.T) {
+	for name, paces := range map[string][]time.Duration{
+		"same":    {20 * time.Millisecond},
+		"changes": {20 * time.Millisecond, 100 * time.Millisecond},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newBeat(time.Hour)
+			defer b.Stop()
+			ticks := 0
+			for end := time.Now().Add(5 * time.Second); ticks < 3 && time.Now().Before(end); time.Sleep(time.Millisecond) {
+				for _, p := range paces {
+					b.set(p)
+				}
+				select {
+				case <-b.C:
+					b.came()
+					ticks++
+				default:
+				}
+			}
+			if ticks < 3 {
+				t.Errorf("%d ticks", ticks)
+			}
+		})
+	}
+}
