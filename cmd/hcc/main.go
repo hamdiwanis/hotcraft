@@ -20,6 +20,7 @@ const usage = `hcc runs a C or C++ program and patches it on every save.
   hcc run [-p DIR] [-build CMD] [-log FILE] [-v] -- PROGRAM [ARGS...]
   hcc status [-pid N]
   hcc restart [-pid N]
+  hcc version
 
   -p DIR     the folder with compile_commands.json (default: the program's folder)
   -build CMD the command that builds the program, such as "cmake --build build".
@@ -50,7 +51,16 @@ func main() {
 		}
 		return
 	}
-	if len(os.Args) < 2 || os.Args[1] != "run" {
+	command := ""
+	if len(os.Args) > 1 {
+		command = os.Args[1]
+	}
+	switch command {
+	case "run":
+	case "version", "-version", "--version":
+		fmt.Println("hcc", versionText())
+		return
+	default:
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
 	}
@@ -59,7 +69,7 @@ func main() {
 	db := fs.String("p", "", "")
 	verbose := fs.Bool("v", false, "")
 	log := fs.String("log", "", "")
-	command := fs.String("build", "", "")
+	build := fs.String("build", "", "")
 	fs.Parse(os.Args[2:])
 	if fs.NArg() == 0 {
 		fs.Usage()
@@ -73,7 +83,7 @@ func main() {
 		}
 		messages = f
 	}
-	r := &runner{db: *db, command: *command, verbose: *verbose, args: fs.Args()}
+	r := &runner{db: *db, command: *build, verbose: *verbose, args: fs.Args()}
 	code, err := r.run()
 	if err != nil {
 		say("✗", "%v", err)

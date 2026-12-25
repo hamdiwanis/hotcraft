@@ -55,7 +55,9 @@ func Library() (string, error) {
 	tmp := fmt.Sprintf("%s.%d", path, os.Getpid())
 	cmd := exec.Command(cc, append(args, "-o", tmp)...)
 	cmd.Stdin = bytes.NewReader(source)
-	if out, err := cmd.CombinedOutput(); err != nil {
+	if out, err := cmd.CombinedOutput(); errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("there is no C compiler %q, which hcc needs once to build the library it loads into programs; install gcc or clang (on a Mac: xcode-select --install), or name yours in CC", cc)
+	} else if err != nil {
 		return "", fmt.Errorf("compiling the agent with %s: %w\n%s", cc, err, out)
 	}
 	return path, os.Rename(tmp, path)

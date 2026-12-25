@@ -42,6 +42,35 @@ A program can choose the moment when it is patched, run code before and after,
 and keep its objects when a struct changes, with one
 [optional header](docs/hooks.md).
 
+## Install
+
+There is no release yet, so build it from source for now. It needs Go 1.25:
+
+```bash
+git clone https://github.com/hamdiwanis/hotcraft && cd hotcraft
+go build -o bin/hcc ./cmd/hcc
+```
+
+From the first release on, there are three more ways. Homebrew:
+
+```bash
+brew install hamdiwanis/tap/hotcraft
+```
+
+A download for Linux x86-64. For a Mac with Apple silicon, take `darwin-arm64`:
+
+```bash
+curl -fsSL https://github.com/hamdiwanis/hotcraft/releases/latest/download/hcc-linux-amd64.tar.gz | tar -xzf - hcc
+sudo mkdir -p /usr/local/bin && sudo install hcc /usr/local/bin/
+```
+
+And Go: `go install github.com/hamdiwanis/hotcraft/cmd/hcc@latest`.
+
+hotcraft needs a C compiler too. At the first start it builds the small library
+that it loads into your program.
+
+## A game to try
+
 The game in the recording is [examples/game](examples/game). It has a list of
 edits to try.
 
