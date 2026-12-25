@@ -78,8 +78,9 @@ After this, hotcraft is an honest alternative for debug builds.
   ran, and edit one.
 - *To do.* **Start before the build ends:** run one test as soon as the files it needs are
   compiled.
-- *To do.* **`hcc try doom`:** one command fetches, builds and starts a famous program,
-  ready to edit.
+- *Done on Linux, not run on a Mac yet.* **`hcc try doom`:** one command fetches,
+  builds and starts a famous program, ready to edit. Another one is a new entry
+  in `internal/try/programs.go`.
 
 ## Not planned
 

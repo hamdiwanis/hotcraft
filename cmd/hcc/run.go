@@ -28,6 +28,7 @@ type runner struct {
 	command string // builds the program; empty if hotcraft shouldn't
 	verbose bool
 	args    []string // the program and its arguments
+	ready   func()   // called once the program runs; may be nil
 
 	s     *session.Session
 	alive bool                 // the program is running
@@ -120,6 +121,9 @@ func (r *runner) watch() error {
 	if r.alive {
 		say("●", "watching %d files · pid %d", len(r.seen), r.s.Conn.PID)
 		r.warn()
+		if r.ready != nil {
+			r.ready()
+		}
 	}
 
 	tick := time.NewTicker(20 * time.Millisecond)

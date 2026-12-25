@@ -181,13 +181,18 @@ func (a *app) start(mode string, flags []string, args ...string) {
 
 // launch runs hotcraft with flags on a program with arguments.
 func (a *app) launch(mode string, flags []string, program ...string) {
+	a.t.Helper()
+	a.begin(mode, append(append(append([]string{"run", "-v"}, flags...), "--"), program...)...)
+}
+
+func (a *app) begin(mode string, args ...string) {
 	t := a.t
 	t.Helper()
 	a.mode = mode
 	if t.Failed() {
 		t.FailNow()
 	}
-	a.cmd = exec.Command(bin, append(append(append([]string{"run", "-v"}, flags...), "--"), program...)...)
+	a.cmd = exec.Command(bin, args...)
 	a.cmd.Env = append(append(os.Environ(), "HOTCRAFT_FAST="+mode), a.env...)
 	a.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: a.group}
 	stdout, _ := a.cmd.StdoutPipe()

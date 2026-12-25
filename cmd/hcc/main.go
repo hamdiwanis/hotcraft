@@ -20,6 +20,7 @@ const usage = `hcc runs a C or C++ program and patches it on every save.
   hcc run [-p DIR] [-build CMD] [-log FILE] [-v] -- PROGRAM [ARGS...]
   hcc status [-pid N]
   hcc restart [-pid N]
+  hcc try [NAME] [-dir DIR] [-log FILE] [-v]
   hcc version
 
   -p DIR     the folder with compile_commands.json (default: the program's folder)
@@ -35,6 +36,9 @@ starts the program again: a new build of it if hcc has -build, otherwise the one
 from before, without the patches. Ctrl-\ in hcc's own terminal does that too.
 
   -pid N     the program to use, if several run under hcc
+
+try fetches, builds and starts a well-known program, ready to edit. Without a
+name it lists them.
 `
 
 // heard gets what say says, if it isn't nil.
@@ -57,6 +61,9 @@ func main() {
 	}
 	switch command {
 	case "run":
+	case "try":
+		r, err := prepareTry(os.Args[2:])
+		finish(r, err)
 	case "version", "-version", "--version":
 		fmt.Println("hcc", versionText())
 		return
@@ -75,16 +82,27 @@ func main() {
 		fs.Usage()
 		os.Exit(2)
 	}
-	if *log != "" {
-		f, err := os.Create(*log)
-		if err != nil {
-			say("✗", "%v", err)
-			os.Exit(1)
-		}
-		messages = f
+	logTo(*log)
+	finish(&runner{db: *db, command: *build, verbose: *verbose, args: fs.Args()}, nil)
+}
+
+func logTo(path string) {
+	if path == "" {
+		return
 	}
-	r := &runner{db: *db, command: *build, verbose: *verbose, args: fs.Args()}
-	code, err := r.run()
+	f, err := os.Create(path)
+	if err != nil {
+		say("✗", "%v", err)
+		os.Exit(1)
+	}
+	messages = f
+}
+
+func finish(r *runner, err error) {
+	code := 0
+	if err == nil {
+		code, err = r.run()
+	}
 	if err != nil {
 		say("✗", "%v", err)
 		if messages != os.Stderr {

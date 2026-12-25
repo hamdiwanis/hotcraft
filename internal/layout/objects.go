@@ -116,6 +116,7 @@ func (s symbols) find(loc []byte) string {
 	return ""
 }
 
+// open returns nil without debug information: compilers write none for an empty source.
 func open(path string) (*dwarf.Data, symbols, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -127,6 +128,9 @@ func open(path string) (*dwarf.Data, symbols, error) {
 	m, err := macho.NewFile(bytes.NewReader(b))
 	if err != nil {
 		return nil, symbols{}, err
+	}
+	if m.Section("__debug_info") == nil {
+		return nil, symbols{}, nil
 	}
 	s := symbols{names: map[uint64]string{}}
 	if m.Symtab != nil {
@@ -153,6 +157,9 @@ func openELF(b []byte) (*dwarf.Data, symbols, error) {
 	e, err := elf.NewFile(bytes.NewReader(b))
 	if err != nil {
 		return nil, s, err
+	}
+	if e.Section(".debug_info") == nil {
+		return nil, s, nil
 	}
 	table := e.SectionByType(elf.SHT_SYMTAB)
 	if table == nil {

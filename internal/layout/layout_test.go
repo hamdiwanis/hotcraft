@@ -89,3 +89,23 @@ func TestTypes(t *testing.T) {
 		})
 	}
 }
+
+func TestEmptySource(t *testing.T) {
+	cc := os.Getenv("CC")
+	if cc == "" {
+		cc = "cc"
+	}
+	dir := t.TempDir()
+	for text, empty := range map[string]bool{"#ifdef OTHER\nint f(void) { return 1; }\n#endif\n": true, "struct s { int a; } v;\n": false} {
+		src, out := filepath.Join(dir, "a.c"), filepath.Join(dir, "a.o")
+		if err := os.WriteFile(src, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if said, err := exec.Command(cc, "-g", "-c", src, "-o", out).CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s", err, said)
+		}
+		if got, err := Read(out); err != nil || (len(got) == 0) != empty {
+			t.Errorf("%q: %v, %v", text, got, err)
+		}
+	}
+}

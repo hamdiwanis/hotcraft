@@ -25,6 +25,9 @@ func Read(path string) (Types, error) {
 	if err != nil {
 		return nil, err
 	}
+	if file == nil {
+		return Types{}, nil // the source is empty
+	}
 	d := &data{file, map[dwarf.Offset]string{}}
 	out := Types{}
 	calls := &operators{class: map[dwarf.Offset]dwarf.Offset{}, body: map[dwarf.Offset]string{}, unnamed: map[string]string{}, count: map[string]int{},

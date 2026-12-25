@@ -69,10 +69,20 @@ And Go: `go install github.com/hamdiwanis/hotcraft/cmd/hcc@latest`.
 hotcraft needs a C compiler too. At the first start it builds the small library
 that it loads into your program.
 
-## A game to try
+## Something to try it on
+
+```bash
+hcc try doom
+```
+
+This fetches [Chocolate Doom](https://github.com/chocolate-doom/chocolate-doom)
+and the free levels of [Freedoom](https://freedoom.github.io) into a folder
+called `doom`, builds them, starts the game and names a few lines to change. It
+needs CMake and SDL2, and says how to install them if they're missing. To start
+over, delete the folder.
 
 The game in the recording is [examples/game](examples/game). It has a list of
-edits to try.
+edits to try too.
 
 Sister project of [hotgraft](https://github.com/hamdiwanis/hotgraft), which
 does the same for Go.
