@@ -955,7 +955,7 @@ What doesn't work:
 - **Some variables of a loop that moved,** if gcc built the program: when a
   variable's place needs more bytes than the debug information has for it, gdb
   says "Asked for position 0 of stack" and lldb "Stack empty after evaluation"
-  instead of its value. The next call of the function shows them all.
+  instead of its value.
 - **lldb stops twice** at a line of a lambda if the loop around it was moved: first
   at the next line of the function around it. That code is a patch of its own,
   without the lambda, and lldb takes the nearest line there.
