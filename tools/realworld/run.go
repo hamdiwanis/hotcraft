@@ -104,6 +104,8 @@ type run struct {
 	out   *output
 	log   string
 	pid   int
+	since time.Time // that it runs
+	ready time.Duration
 	ended chan struct{}
 	trace string
 	notes map[string]string // of the program's own functions
@@ -153,6 +155,7 @@ func (t *tool) try(p *program) (*result, error) {
 	if err := r.start(); err != nil {
 		return nil, err
 	}
+	res.ready = r.ready
 	t.say("%s: built and started in %.0fs", p.name, time.Since(t0).Seconds())
 	for i := range p.edits {
 		e := &p.edits[i]
@@ -171,6 +174,9 @@ func (t *tool) try(p *program) (*result, error) {
 				return nil, err
 			}
 		}
+	}
+	if t.now {
+		return res, r.learned()
 	}
 	return res, nil
 }
@@ -227,24 +233,42 @@ func (r *run) start() error {
 		return fmt.Errorf("hcc didn't start it: %s\n%s", r.said(0), last(r.out.from(0), 2000))
 	}
 	r.pid, _ = strconv.Atoi(at[1])
+	r.since = time.Now()
 	if r.p.setup != nil {
 		if err := r.p.setup(r); err != nil {
 			return fmt.Errorf("setup: %w\n%s", err, last(r.out.from(0), 2000))
 		}
 	}
-	if r.now {
-		return r.p.state(r)
+	if !r.now {
+		if err := r.learned(); err != nil {
+			return err
+		}
+		r.ready = time.Since(r.since)
+		r.say("%s: hcc had compiled every file once after %.0fs", r.p.name, r.ready.Seconds())
 	}
-	t0, ready := time.Now(), false
-	poll(3*time.Hour, func() bool {
-		ready = strings.Contains(r.said(0), "compiled every file once:")
-		return ready || r.over() || strings.Contains(r.said(0), "hcc ✗")
-	})
-	if !ready {
-		return fmt.Errorf("hcc didn't compile every file: %s", last(r.said(0), 2000))
-	}
-	r.say("%s: hcc had compiled every file once %.0fs later", r.p.name, time.Since(t0).Seconds())
 	return r.p.state(r)
+}
+
+const patience = 3 * time.Hour
+
+// learned waits until hcc has compiled every file. Then it also knows whether
+// the patches before that were right.
+func (r *run) learned() error {
+	const early = "was patched before hcc knew the rest of the program, and that was wrong"
+	var said string
+	ready := false
+	poll(patience, func() bool {
+		said = r.said(0)
+		ready = strings.Contains(said, "compiled every file once:")
+		return ready || r.over() || strings.Contains(said, early) || !r.now && strings.Contains(said, "hcc ✗")
+	})
+	if i := strings.Index(said, early); i >= 0 {
+		return fmt.Errorf("a wrong patch: %s", said[strings.LastIndex(said[:i], "\n")+1:])
+	}
+	if !ready {
+		return fmt.Errorf("hcc didn't compile every file: %s", last(said, 2000))
+	}
+	return nil
 }
 
 func (r *run) over() bool {
@@ -309,6 +333,9 @@ func (r *run) save(changes []change, back bool) (says string, took time.Duration
 	at := len(r.said(0))
 	t0 := time.Now()
 	for _, c := range changes {
+		if err := keep(r.dir, c.file); err != nil {
+			return "", 0, err
+		}
 		path := filepath.Join(r.dir, c.file)
 		b, err := os.ReadFile(path)
 		if err != nil {
@@ -325,7 +352,11 @@ func (r *run) save(changes []change, back bool) (says string, took time.Duration
 			return "", 0, err
 		}
 	}
-	if !poll(5*time.Minute, func() bool { return answer.MatchString(r.said(at)) || r.over() }) {
+	limit := 5 * time.Minute
+	if r.now {
+		limit = patience // it may wait for the files that hcc hasn't compiled yet
+	}
+	if !poll(limit, func() bool { return answer.MatchString(r.said(at)) || r.over() }) {
 		return "", 0, errors.New("hcc didn't answer")
 	}
 	took = time.Since(t0)

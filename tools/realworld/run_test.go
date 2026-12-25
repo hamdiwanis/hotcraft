@@ -1,6 +1,56 @@
 package main
 
-import "testing"
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// A run that was interrupted leaves its edits behind, also in files that git
+// doesn't know.
+func TestPutBack(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]string{"sub/a.c": "int a = 1;\n", "made.c": "int b = 1;\n"}
+	os.Mkdir(filepath.Join(dir, "sub"), 0o755)
+	for f, text := range files {
+		if err := os.WriteFile(filepath.Join(dir, f), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git := func(args ...string) string {
+		out, err := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=a", "-c", "user.email=a@example.com", "-c", "commit.gpgsign=false"}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git("init", "-q")
+	git("add", "sub")
+	git("commit", "-qm", "a")
+	p := &program{commit: git("rev-parse", "HEAD")}
+	ended := make(chan struct{})
+	close(ended)
+	r := &run{tool: &tool{}, dir: dir, ended: ended}
+	for f := range files {
+		for _, c := range []change{{f, "= 1", "= 2"}, {f, "= 2", "= 3"}} {
+			if _, _, err := r.save([]change{c}, false); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for range 2 {
+		if err := r.fetch(p, dir); err != nil {
+			t.Fatal(err)
+		}
+		for f, text := range files {
+			if b, _ := os.ReadFile(filepath.Join(dir, f)); string(b) != text {
+				t.Errorf("%s is %q", f, b)
+			}
+		}
+	}
+}
 
 func TestUnrun(t *testing.T) {
 	const note = "hcc · not run since the patch: "
@@ -14,6 +64,22 @@ func TestUnrun(t *testing.T) {
 	} {
 		if got := unrun(says); got != want {
 			t.Errorf("%q: %v", says, got)
+		}
+	}
+}
+
+func TestLearned(t *testing.T) {
+	const ready = "hcc · compiled every file once: from now on a save only needs its own compile\n"
+	for said, want := range map[string]string{
+		"hcc ✓ patched f · 5ms\n" + ready: "",
+		"hcc ✓ patched f · 5ms\nhcc ↻ a restart is needed\na.c was patched before hcc knew the rest of the program, and that was wrong: f\n": "a wrong patch: a.c was patched",
+	} {
+		r := &run{tool: &tool{now: true}, log: filepath.Join(t.TempDir(), "log"), ended: make(chan struct{})}
+		if err := os.WriteFile(r.log, []byte(said), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.learned(); (err == nil) != (want == "") || err != nil && !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: %v", said, err)
 		}
 	}
 }

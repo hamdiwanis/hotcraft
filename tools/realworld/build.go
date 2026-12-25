@@ -53,7 +53,56 @@ func (t *tool) fetch(p *program, dir string) error {
 	if h := strings.TrimSpace(string(head)); h != p.commit {
 		return fmt.Errorf("%s is at %s instead of %s", dir, h, p.commit)
 	}
-	return t.sh(dir, "git checkout -q .")
+	return errors.Join(putBack(dir), t.sh(dir, "git checkout -q ."))
+}
+
+// edited holds what the edited files were before. git can't put back those that
+// the build made, such as SQLite's shell.c.
+const edited = ".git/edited"
+
+func keep(dir, file string) error {
+	kept := filepath.Join(dir, edited, file)
+	if _, err := os.Stat(kept); err == nil {
+		return nil
+	}
+	b, err := os.ReadFile(filepath.Join(dir, file))
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(kept), 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(kept+partly, b, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(kept+partly, kept)
+}
+
+const partly = ".partly"
+
+func putBack(dir string) error {
+	from := filepath.Join(dir, edited)
+	if _, err := os.Stat(from); err != nil {
+		return nil
+	}
+	err := filepath.WalkDir(from, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() || strings.HasSuffix(path, partly) {
+			return err
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		file, err := filepath.Rel(from, path)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(dir, file), b, 0o644)
+	})
+	if err != nil {
+		return err
+	}
+	return os.RemoveAll(from)
 }
 
 // sh runs a command line and shows its output if it fails.

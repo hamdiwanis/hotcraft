@@ -11,6 +11,7 @@ import (
 type result struct {
 	program  *program
 	outcomes []*outcome
+	ready    time.Duration // until hcc had compiled every file, without -now
 	failed   string
 }
 
@@ -77,13 +78,21 @@ func (p *program) version() string {
 
 func (t *tool) markdown(done []*result) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "### %s/%s, %s\n\n", runtime.GOOS, runtime.GOARCH, t.cc)
+	mode := ""
+	if t.now {
+		mode = ", edits from the start"
+	}
+	fmt.Fprintf(&b, "### %s/%s, %s%s\n\n", runtime.GOOS, runtime.GOARCH, t.cc, mode)
 	b.WriteString("| Program | Edits | Of functions | Live | Refused | No effect | Wrong | Save to live |\n|---|---|---|---|---|---|---|---|\n")
 	for _, r := range done {
 		b.WriteString(r.line())
 	}
 	for _, r := range done {
-		fmt.Fprintf(&b, "\n**%s**\n\n| Edit | File | Kind | Result |\n|---|---|---|---|\n", r.program.title())
+		fmt.Fprintf(&b, "\n**%s**\n\n", r.program.title())
+		if r.ready > 0 {
+			fmt.Fprintf(&b, "`hcc` had compiled every file after %s.\n\n", seconds(r.ready))
+		}
+		b.WriteString("| Edit | File | Kind | Result |\n|---|---|---|---|\n")
 		for _, o := range r.outcomes {
 			is := string(o.is)
 			if o.is == live {
