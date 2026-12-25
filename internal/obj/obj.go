@@ -33,6 +33,7 @@ type Atom struct {
 	Relocs  []Reloc
 	Names   []*Sym // named symbols at offset 0
 	EntSize uint64 // of a mergeable constant section
+	Group   string // of all files' sections with this name, a linker takes one file's
 	Index   int
 }
 

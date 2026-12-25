@@ -1,6 +1,7 @@
 package session
 
 import (
+	"cmp"
 	"debug/dwarf"
 	"debug/elf"
 	"encoding/binary"
@@ -274,7 +275,7 @@ func (d *debug) close() {
 }
 
 func (d *debug) find(f *function, pc uint64) (layout.Code, bool) {
-	if runtime.GOOS == "linux" && !f.patched && f.from == f.at {
+	if runtime.GOOS == "linux" && (!f.patched && f.from == f.at || f.patched && d.s.built(f.source)) {
 		if d.open == nil {
 			// The file may have been replaced since the program was started.
 			var err error
@@ -286,7 +287,7 @@ func (d *debug) find(f *function, pc uint64) (layout.Code, bool) {
 		if d.exe == nil {
 			return layout.Code{}, false
 		}
-		return layout.Find(d.exe, runtime.GOARCH, pc-d.s.Conn.Slide)
+		return layout.Find(d.exe, runtime.GOARCH, f.at+pc-f.from-d.s.Conn.Slide)
 	}
 	o := d.object(f)
 	at, ok := o.at[f.name]
@@ -294,6 +295,13 @@ func (d *debug) find(f *function, pc uint64) (layout.Code, bool) {
 		return layout.Code{}, false
 	}
 	return layout.Find(o.data, runtime.GOARCH, at+pc-f.from)
+}
+
+// built reports whether a source has the code of the build. After a restart
+// that took changes along, some of it can be in a new place.
+func (s *Session) built(source string) bool {
+	i := slices.IndexFunc(s.units, func(u *unit) bool { return u.Source == source })
+	return i >= 0 && s.prog.Objects[source] == s.disk.objects[s.units[i]]
 }
 
 // object opens the object file that a function came from.
@@ -308,8 +316,8 @@ func (d *debug) object(f *function) object {
 			continue
 		}
 		b := u.debug
-		if !f.patched {
-			b, _ = os.ReadFile(u.Object())
+		if !f.patched || d.s.built(f.source) {
+			b, _ = os.ReadFile(cmp.Or(u.Product, u.Object()))
 		}
 		if b != nil {
 			o.data, o.at, _ = layout.Debug(b)
@@ -353,7 +361,7 @@ func (s *Session) callee(f *function, ret uint64) string {
 	if !ok {
 		return ""
 	}
-	return s.slots[at-s.Conn.Slide]
+	return s.disk.image.Slots[at-s.Conn.Slide]
 }
 
 // bare drops the underscore that macOS puts before every symbol.
@@ -369,6 +377,10 @@ func bare(name string) string {
 // would be gone without a destructor.
 func (s *Session) abandon(c *Crash, fns map[uint64]*function) (int, error) {
 	if end := c.calls; len(end) == 0 || end[len(end)-1].fn == nil && end[len(end)-1].Name == "" {
+		// After a restart with changes, nobody can look past what calls these.
+		if i := slices.IndexFunc(end, func(f call) bool { return f.fn != nil && obj.IsStartup(f.fn.name) }); i >= 0 {
+			return 0, again(end[i].fn)
+		}
 		return 0, errors.New("its stack is damaged")
 	}
 	for i, f := range c.calls {

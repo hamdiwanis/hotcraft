@@ -24,7 +24,7 @@ version 2.11.5, on 25 December 2026.
 | Headers, new functions, constants | ✅ | ✅ |
 | Program needs no change | ❌ a few lines of code and build options | ✅ |
 | Unsafe changes are refused before anything is patched | not in its documentation | ✅ |
-| Restart with the changes | ✅ when you ask, without linking | 🟡 by itself, but after your whole build |
+| Restart with the changes | ✅ when you ask, without linking | ✅ when you ask or by itself, without a build in most cases |
 | Shared libraries | ✅ | ❌ |
 | Breakpoints in patched code | ✅ | ❌ |
 | Fix a crash and go on | ✅ | ✅ or starts again, if going on isn't safe |
@@ -58,7 +58,7 @@ After this, hotcraft is an honest alternative for debug builds.
 | # | Feature | Live++ calls it | Done when | Size | State |
 |---|---|---|---|---|---|
 | 9 | **Crash, fix, continue** | Hot-Fix | The crashed program waits. You save the fix, and it goes on by running the function again or leaving it. | L, a small experiment first | done on Linux x86-64; written for macOS, but not run there |
-| 10 | **Fast restart** | Hot-Restart | A restart takes the patches along and skips the build. A key restarts on demand. | M | to do |
+| 10 | **Fast restart** | Hot-Restart | A restart takes the patches along and skips the build. A key restarts on demand. | M | done on Linux x86-64; not run on macOS yet, where new thread-locals still need a build. What else needs one is in [spike-results.md](spike-results.md#restart-with-the-changes) |
 | 11 | **Fewer refusals** | – | New globals with a constructor, new thread-locals, safe lambda changes and new source files go live. | L, one at a time | to do |
 | 12 | **Hooks and a safe moment** | Hooks, synchronized agent | A small optional header: run code before and after a patch, and patch only between two frames. | M | done |
 | 13 | **Changed structs** | Structural changes | With hooks from 12, a program can carry its objects over to a new layout. | M | done |
@@ -76,9 +76,8 @@ After this, hotcraft is an honest alternative for debug builds.
   where hcc refuses. That needs more than another stub: the kernel decides earlier how an
   interrupted call goes on, a thread can only restore itself through a signal frame, and
   return addresses may be signed. An attached program ends after a crash; 9 isn't there for
-  it. To test together once they are there: attached programs with 10 and 16 (hcc must
-  not restart a program that it didn't start) and 6 (attaching again only compares the
-  program's own code, so it doesn't notice a patched library).*
+  it. To test together once they are there: attached programs with 16 and 6 (attaching
+  again only compares the program's own code, so it doesn't notice a patched library).*
   **`hcc attach PID`** for programs that are already running. Live++ needs its
   agent in the program, so this isn't needed to match it.
 - *Done on Linux x86-64, not run on macOS.* **"What ran?"** Press a button in your

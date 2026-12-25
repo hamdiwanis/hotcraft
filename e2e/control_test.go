@@ -292,7 +292,7 @@ func TestWatchEndsWithParent(t *testing.T) {
 // The order in which an editor hears about a restart and a crash.
 func TestRestartEvents(t *testing.T) {
 	t.Parallel()
-	a := startBuild(t, "app")
+	a := startRebuild(t, "app")
 	next := a.watch()
 	first := a.next().num("pid")
 
@@ -312,10 +312,10 @@ func TestRestartEvents(t *testing.T) {
 	next("restarting")
 	next("building")
 	next("error")
-	const crash = `static int calls; return ++calls > 200 && *(volatile char *)8 ? "" : "v2";`
+	const crash = `static int calls; if (++calls > 200) free((void *)8); return "v2";` // in the heap, so it can't go on
 	a.edit("main.cpp", `return "v1";`, crash)
 	next("patched")
-	if e := next("crashed"); e.Signal != "segmentation fault" {
+	if e := next("crashed"); e.Signal != "aborted" {
 		t.Errorf("event %+v", e)
 	}
 	next("waiting")
@@ -336,6 +336,64 @@ func TestRestartEvents(t *testing.T) {
 	if e := next("watching"); len(e.Errors) > 0 {
 		t.Errorf("event %+v", e)
 	}
+}
+
+// The same if no build is needed.
+func TestRestartEventsAlong(t *testing.T) {
+	t.Parallel()
+	a := startBuild(t, "app")
+	events := a.follow(a.dir)
+	first := a.next().num("pid")
+	want := func(kinds ...string) (last told) {
+		t.Helper()
+		for _, kind := range kinds {
+			for last = range events.lines {
+				if k := last.Event.Event; k != "warning" && k != "message" && k != "still_running" {
+					break
+				}
+			}
+			if last.Event.Event != kind {
+				t.Fatalf("%+v, want %q", last, kind)
+			}
+		}
+		return last
+	}
+	want("attached")
+
+	a.edit("app.h", "int a, b;", "int a, b, c;")
+	if e := want("compiling", "restarting", "watching"); e.PID == 0 || e.PID == first || e.Duration == 0 {
+		t.Errorf("event %+v", e)
+	}
+	if out, err := a.hcc("restart"); err != nil {
+		t.Errorf("restart said %s", out)
+	}
+	want("restarting", "watching")
+
+	const crash = `static int calls; return ++calls > 200 && *(volatile char *)8 ? "" : "v2";`
+	a.edit("main.cpp", `return "v1";`, crash)
+	if e := want("compiling", "patched", "crashed"); e.Signal != "segmentation fault" || a.status().State != "crashed" {
+		t.Errorf("event %+v", e)
+	}
+	a.edit("main.cpp", crash, `return nothing;`)
+	if e := want("compiling", "compile_error"); len(e.Errors) == 0 || a.status().State != "crashed" {
+		t.Errorf("event %+v", e)
+	}
+	const damage = `static int calls; if (++calls > 200) free((void *)8); return "v3";`
+	a.edit("main.cpp", `return nothing;`, damage)
+	if e := want("compiling", "patched", "continued"); len(e.Functions) != 1 || a.status().State != "running" {
+		t.Errorf("event %+v", e)
+	}
+	want("crashed", "waiting")
+
+	a.edit("main.cpp", damage, `return nowhere;`)
+	if e := want("compiling", "compile_error", "waiting"); a.status().State != "waiting" {
+		t.Errorf("event %+v", e)
+	}
+	a.edit("main.cpp", `return nowhere;`, `return "v4";`)
+	if e := want("compiling", "watching"); len(e.Errors) > 0 {
+		t.Errorf("event %+v", e)
+	}
+	a.want(a.next(), "label", "v4")
 }
 
 // A program that ignores the signal must not outlive the editor or terminal
@@ -431,17 +489,16 @@ func TestRestartOnDemand(t *testing.T) {
 	a := start(t)
 	first := a.next()
 	a.patched(a.edit("main.cpp", `"v1"`, `"v2"`, "total += x;", "total += x * 3;"), "step(int)", "label()")
-	a.restart("What it had in memory is gone, and so are the patches")
+	a.restart("What it had in memory is gone")
 	second := a.next()
-	a.want(second, "label", "v1")
-	if second["pid"] == first["pid"] || second.num("total") != 1000+second.num("tick") {
+	a.want(second, "label", "v2")
+	if second["pid"] == first["pid"] || second.num("total") != 1000+3*second.num("tick") {
 		t.Errorf("before %v, after %v", first, second)
 	}
 	a.says("status", second["pid"], "patched since it started: nothing")
 
-	// The next save has the lost patches too, on top of the original code.
-	said := a.edit("util.c", "n++;", "n++; n += 100000;")
-	a.patched(said, "label()", "step(int)", "c_next", "*")
+	// The next save is patched on top of that.
+	a.patched(a.edit("util.c", "n++;", "n++; n += 100000;"), "c_next")
 	third := a.next()
 	a.want(third, "label", "v2", "pid", second["pid"])
 	c, _, _ := strings.Cut(third["c"], "/")
@@ -449,13 +506,17 @@ func TestRestartOnDemand(t *testing.T) {
 		t.Errorf("state was lost: %v", third)
 	}
 
-	// A refused change doesn't keep other files from being patched.
+	// A refused change comes with the restart.
 	if said := a.edit("main.cpp", "int total = 1000;", "int total = atoi(\"5000\");"); !strings.Contains(said, "not patched") {
 		t.Errorf("not refused: %s", said)
 	}
 	a.restart()
-	a.patched(a.edit("other.cpp", "return scale(7);", "return scale(8);"), "c_next", "other_scaled()", "*")
-	a.want(a.next(), "label", "v1", "scaled", "8")
+	fourth := a.next()
+	if fourth.num("total") != 5000+3*fourth.num("tick") {
+		t.Errorf("want the new initial value: %v", fourth)
+	}
+	a.patched(a.edit("other.cpp", "return scale(7);", "return scale(8);"), "other_scaled()")
+	a.want(a.next(), "label", "v2", "scaled", "8", "pid", fourth["pid"])
 }
 
 // A program that was built by hand meanwhile is a new one.
@@ -474,6 +535,7 @@ func TestRestartOtherBuild(t *testing.T) {
 func TestRestartWithBuild(t *testing.T) {
 	t.Parallel()
 	a := build(t, "app")
+	a.env = []string{"HOTCRAFT_RESTART=build"}
 	hold := filepath.Join(a.dir, "hold")
 	a.start(os.Getenv("HOTCRAFT_FAST"), []string{"-build", "while [ -e '" + hold + "' ]; do sleep 0.05; done; sh '" + a.dir + "/build.sh'"})
 	first := a.next()
@@ -532,6 +594,7 @@ func TestQuitKey(t *testing.T) {
 			var flags []string
 			if name == "with a build" {
 				flags = []string{"-build", "sh '" + a.dir + "/build.sh'"}
+				a.env = append(a.env, "HOTCRAFT_RESTART=build")
 			}
 			a.start(os.Getenv("HOTCRAFT_FAST"), flags)
 			st := a.next()
@@ -556,6 +619,19 @@ func TestQuitKey(t *testing.T) {
 				press()
 				a.waitLogFrom(from, "● restarted")
 				st = a.next()
+			}
+			if flags == nil {
+				if said := a.edit("other.cpp", "return scale(7);", "extern int nowhere(); return nowhere();"); !strings.Contains(said, "not patched") {
+					t.Errorf("not refused: %s", said)
+				}
+				from := len(a.snapshot(&a.log))
+				press()
+				a.waitLogFrom(from, "not restarted: build the program again; the next save tries again")
+				a.says("status", "not running")
+				a.tryEdit("other.cpp", "extern int nowhere(); return nowhere();", "return scale(9);")
+				a.waitLogFrom(from, "● restarted")
+				st = a.next()
+				a.want(st, "scaled", "9")
 			}
 			for _, l := range a.snapshot(&a.log) {
 				if strings.Contains(l, "stopped by") || strings.Contains(l, "crashed") || strings.Contains(l, "didn't end") {

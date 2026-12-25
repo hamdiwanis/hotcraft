@@ -9,8 +9,10 @@ This will be the first release.
 - `hcc run` patches a running C or C++ program on every save, on macOS arm64 and
   Linux x86-64. It refuses what it can't patch, and says why.
 - `hcc attach` does that for a program that is already running, on Linux x86-64.
-- `-build` builds and starts the program again when a change can't be patched, or
-  after a crash.
+- A restart takes along what can't be patched, mostly without a build. With
+  `-build` it comes by itself, and builds if it has to.
+- After a crash the program waits, and goes on when you save the fix. `hcc retry`
+  and `hcc skip` go on without one.
 - It learns the compile commands from your build if there is no
   `compile_commands.json`.
 - `hcc status` and `hcc restart` work from another terminal. `hcc ran` lists the

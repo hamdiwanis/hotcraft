@@ -58,6 +58,23 @@ func (f *File) readELF(b []byte) error {
 		atoms[i] = a
 		f.Atoms = append(f.Atoms, a)
 	}
+	for _, s := range e.Sections {
+		if s.Type != elf.SHT_GROUP || s.Info == 0 || int(s.Info) > len(syms) {
+			continue
+		}
+		d, err := s.Data()
+		if err != nil {
+			return err
+		}
+		if len(d) < 4 || le.Uint32(d)&1 == 0 { // GRP_COMDAT
+			continue
+		}
+		for d = d[4:]; len(d) >= 4; d = d[4:] {
+			if i := le.Uint32(d); int(i) < len(atoms) && atoms[i] != nil {
+				atoms[i].Group = syms[s.Info-1].Name
+			}
+		}
+	}
 	// Symbols() leaves out the null symbol, so symbol n is refs[n].
 	refs := make([]*Sym, len(syms)+1)
 	refs[0] = &Sym{}

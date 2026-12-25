@@ -70,6 +70,7 @@ type runner struct {
 	told    bool            // about pausing with signals
 	advised bool            // about -build
 	waiting bool            // for the program to call hotcraft_frame()
+	old     bool            // the program on disk is, and hcc said so
 	warned  string          // about the kind of build
 	missed  string          // the last warning about files without a command
 
@@ -404,9 +405,9 @@ func (r *runner) over(err error) error {
 	e := control.Event{Event: "crashed", Signal: sig.String()}
 	switch {
 	case crash(sig) && r.command != "" && hopeless != nil:
-		return r.failed(e, "%s\nIt can't go on: %s. The next save builds and starts it again", what(hopeless, r.verbose), hopeless.Hopeless)
+		return r.failed(e, "%s\nIt can't go on: %s. The next save starts it again", what(hopeless, r.verbose), hopeless.Hopeless)
 	case crash(sig) && r.command != "":
-		return r.failed(e, "the program crashed (%v). The next save builds and starts it again", sig)
+		return r.failed(e, "the program crashed (%v). The next save starts it again", sig)
 	case crash(sig) && hopeless != nil:
 		r.tell(e, "✗", "%s\nIt can't go on: %s", what(hopeless, r.verbose), hopeless.Hopeless)
 	case len(waited) > 0 && r.command == "":
@@ -477,12 +478,8 @@ func (r *runner) look() error {
 	if !held {
 		now, changed = r.settle(now, changed)
 	}
-	if !r.alive {
-		if r.command == "" {
-			return nil // it was Ctrl-\, and the restart comes next
-		}
-		r.seen, r.noticed = now, time.Time{}
-		return r.rebuild(saved)
+	if !r.alive && len(r.quit) > 0 {
+		return nil // it was Ctrl-\, and the restart comes next
 	}
 	if !held {
 		var made bool
@@ -490,9 +487,13 @@ func (r *runner) look() error {
 			return nil
 		}
 	}
+	r.control.Emit(control.Event{Event: "compiling", Files: slices.Sorted(maps.Keys(changed))})
+	if !r.alive {
+		r.seen, r.noticed = now, time.Time{}
+		return r.again(saved)
+	}
 	t0 = time.Now()
 	waited := t0.Sub(saved)
-	r.control.Emit(control.Event{Event: "compiling", Files: slices.Sorted(maps.Keys(changed))})
 	res, err := r.s.Patch(changed, func() bool { return len(diff(now, fresh(r.s.Files()))) == 0 })
 	if errors.Is(err, session.ErrStale) {
 		return nil // it still differs from what was seen, so the next look starts over
@@ -529,24 +530,26 @@ func (r *runner) look() error {
 		e.Event = "restarting"
 		r.tell(e, "↻", "not patched, a restart is needed\n%s", strings.Join(e.Reasons, "\n"))
 		r.addNew()
-		return r.rebuild(saved)
+		return r.again(saved)
 	}
 	r.report(res, err, changed, waited, took)
+	restart := errors.As(err, new(*link.Restart))
 	if len(r.crashes) > 0 && res != nil && len(res.Patched) > 0 {
 		if err := r.goOn(func(c *session.Crash) (*session.Way, error) { return r.s.Plan(c, res) }); err != nil && r.command != "" {
 			r.tell(control.Event{Event: "restarting", Reasons: []string{err.Error()}, Diagnostics: r.standing}, "↻", "it can't go on with the new code, a restart is needed\n%v", err)
 			r.addNew()
-			return r.rebuild(saved)
+			return r.again(saved)
 		} else if err != nil {
 			r.tell(control.Event{Event: "refused", Reasons: []string{err.Error()}, Diagnostics: r.standing}, "✗", "it can't go on with the new code: %v", err)
+			restart = true
 		}
 	}
 	if len(r.crashes) > 0 {
 		say("·", "the program still waits")
 	}
-	if !r.advised && errors.As(err, new(*link.Restart)) {
+	if restart && !r.advised {
 		r.advised = true
-		say("·", "hcc can do that itself with -build CMD, where CMD builds the program")
+		say("·", "Ctrl-\\ or hcc restart starts it again with the changes. hcc can do that itself with -build CMD, where CMD builds the program")
 	}
 	if res != nil && len(res.Patched) > 0 {
 		r.last, r.check = res, time.Now().Add(time.Second)
@@ -617,15 +620,6 @@ func (r *runner) addNew() {
 func (r *runner) rebuild(saved time.Time) error {
 	r.building, r.quiet = true, 0
 	defer func() { r.building = false }()
-	still := func() string {
-		if len(r.crashes) > 0 {
-			return "the program still waits"
-		}
-		if r.alive {
-			return "the program goes on with its old code"
-		}
-		return "the next save tries again"
-	}
 	var built, read time.Duration
 	var compiled int
 	again := false
@@ -667,44 +661,27 @@ func (r *runner) rebuild(saved time.Time) error {
 			r.discardMissing()
 			continue
 		case errors.As(err, &old):
-			return r.failed(control.Event{Event: "error"}, "the build command ended well but didn't bring %s up to date: %s is newer; %s", old.Program, old.Files[0], still())
+			return r.failed(control.Event{Event: "error"}, "the build command ended well but didn't bring %s up to date: %s is newer; %s", old.Program, old.Files[0], r.still())
 		case err != nil && out != "":
 			e := control.Event{Event: "error", Diagnostics: control.Diagnose(out, cmp.Or(r.base, "."), cmp.Or(r.from, folder(r.db)))}
 			if len(e.Errors) > 0 {
 				e.Event = "compile_error"
 			}
-			return r.failed(e, "the build failed (%v); %s\n%s", err, still(), out)
+			return r.failed(e, "the build failed (%v); %s\n%s", err, r.still(), out)
 		case err != nil:
 			e := r.outcome(nil, err, nil, 0)
 			if e.Event == "refused" {
 				e.Event = "error"
 			}
-			return r.failed(e, "%v; %s", err, still())
+			return r.failed(e, "%v; %s", err, r.still())
 		}
 		break
 	}
 
 	stopped := time.Now()
-	was := r.alive
-	if err := r.stop(); err != nil {
+	if err := r.replace(saved); err != nil || !r.alive {
 		return err
 	}
-	if err := r.start(); errors.As(err, &ended{}) {
-		return err
-	} else if err != nil {
-		return r.failed(control.Event{Event: "error"}, "%v; %s", err, still())
-	}
-	r.addNew()
-	if !r.alive {
-		return nil // it crashed at once
-	}
-	state := ""
-	if was {
-		state = ". What it had in memory is gone"
-	}
-	took := time.Since(saved)
-	r.watching(took, "restarted · pid %d · %.1fs%s", r.s.Conn.PID, took.Seconds(), state)
-	r.warn()
 	if r.verbose {
 		say("·", "build %v, read the new build %v (%d files compiled again), stop and start %v", built.Round(time.Millisecond), read.Round(time.Millisecond), compiled, time.Since(stopped).Round(time.Millisecond))
 	}
@@ -739,7 +716,7 @@ func (r *runner) end(sig os.Signal) (err error) {
 	for late := time.After(patience); ; {
 		select {
 		case err = <-r.s.Done:
-			r.alive, r.last = false, nil
+			r.alive, r.last, r.hopeless = false, nil, nil
 			return err
 		case <-tick.C:
 			if c := r.s.Crashed(); c != nil {

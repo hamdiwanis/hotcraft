@@ -56,7 +56,7 @@ func (r *runner) generate(now map[string]string, changed map[string]bool) (map[s
 			e.Event = "compile_error"
 		}
 		e.Add(r.diagnostics(nil))
-		r.tell(e, "✗", "the generate command failed (%v); the program goes on with its old code\n%s", err, out)
+		r.failed(e, "the generate command failed (%v); %s\n%s", err, r.still(), out)
 		return now, changed, false
 	}
 	if r.verbose {

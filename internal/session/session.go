@@ -43,7 +43,6 @@ type unit struct {
 	made    map[string]version // the files it was made from, or nil if they were changing
 	pending bool               // the program lacks a change in it
 	with    []*unit            // what was refused together with it last
-	first   layout.Types       // the types in the build, without patches
 	mistake *CompileError      // why the last compile failed, or nil
 	debug   []byte             // the object file that patches were made from last
 }
@@ -60,6 +59,8 @@ type Session struct {
 	settings Settings
 	Inputs   []string // more files to watch, that no compiler reads
 
+	Ahead bool // the program was started with changes that its file lacks
+
 	pauser   pause.Pauser // nil if the agent stops the threads
 	fallback string       // why it isn't used, once known
 
@@ -68,17 +69,14 @@ type Session struct {
 	others []string // sources that aren't part of the program
 	unread unread   // sources that hotcraft can't compile
 	prog   *link.Program
-	slots  map[uint64]string // see image.Image
 	names  map[uint64]string // of the program's functions, for a crash
 
 	stopped map[*Crash]bool // threads that wait after a crash
 	early   []*Crash        // those that crashed before the last patch, until Crashed returns them
 	next    *build
+	disk    *disk
 	tmp     string
 	sock    net.Listener
-
-	built *link.Program // prog before the program started
-	exe   version
 
 	foreign  map[string]string    // the program's files that can't be patched, and why
 	replaced map[uint64]*replaced // by the address of the program's own copy
@@ -183,8 +181,7 @@ type build struct {
 	others []string
 	unread unread
 	prog   *link.Program
-	slots  map[uint64]string
-	exe    version
+	disk   *disk
 
 	foreign map[string]string
 }
@@ -211,30 +208,18 @@ func Prepare(db string, exe string, settings Settings) (*Session, error) {
 // affected.
 func (s *Session) Read(db string, exe string) (int, error) {
 	s.next = nil
-	im, err := image.Open(exe)
+	d, err := openDisk(exe)
 	if err != nil {
 		return 0, err
 	}
+	im := d.image
 	entries, missing, err := commands(db, im, s.settings.jobs())
 	if err != nil {
 		return 0, err
 	}
 	ignorePCH(entries)
 	s.settings.change(entries)
-	b := &build{unread: unread{files: missing}, slots: im.Slots}
-	b.prog = &link.Program{Globals: map[string]*link.Known{}, Locals: map[string]map[string]*link.Known{}, Objects: map[string]*obj.File{}, Partial: map[string]bool{}, Unsure: map[string]*link.Unsure{}, ExecStack: im.ExecStack, JumpSize: 4}
-	if runtime.GOARCH == "amd64" {
-		b.prog.JumpSize = 5
-	}
-	known := func(y image.Sym) *link.Known {
-		if y.TLS {
-			return &link.Known{Addr: y.Addr + uint64(im.TPOff), TLS: true}
-		}
-		return &link.Known{Addr: y.Addr, Size: y.Size, Picks: y.Picks, Also: y.Also}
-	}
-	for n, y := range im.Globals {
-		b.prog.Globals[n] = known(y)
-	}
+	b := &build{unread: unread{files: missing}, prog: program(im), disk: d}
 	built, err := os.Stat(exe)
 	if err != nil {
 		return 0, err
@@ -245,7 +230,6 @@ func (s *Session) Read(db string, exe string) (int, error) {
 		have[key(u.Entry)] = u
 	}
 	var stale []*unit
-	found := map[*unit]bool{} // in the program's symbol table
 	in, others := members(entries, im)
 	if len(in) == 0 {
 		return 0, fmt.Errorf("%s wasn't built from any of the files in compile_commands.json", exe)
@@ -272,18 +256,13 @@ func (s *Session) Read(db string, exe string) (int, error) {
 			unsure[u] = m.unsure
 			continue
 		}
-		found[u] = m.locals != nil
-		t := map[string]*link.Known{}
-		for n, y := range m.locals {
-			if im.Globals[n].Addr != y.Addr {
-				t[n] = known(y)
-			}
-		}
-		b.prog.Locals[u.Source] = t
+		b.disk.locals[u] = m.locals
+		locals(b.prog, im, u.Source, m.locals)
 	}
 	if _, errs := s.compile(stale); errors.Join(errs...) != nil {
 		return 0, errors.Join(errs...)
 	}
+	d.watch(b, s.ignored)
 	late := s.leftOut(db, missing)
 	check := func(files []string, than time.Time) {
 		for _, d := range files {
@@ -304,6 +283,7 @@ func (s *Session) Read(db string, exe string) (int, error) {
 			continue
 		}
 		b.prog.Baseline(u.Source, u.last.file)
+		b.disk.objects[u] = u.last.file
 		u.used = slices.ContainsFunc(u.last.file.Atoms, func(a *obj.Atom) bool {
 			return a.Kind == obj.Text && slices.ContainsFunc(a.Names, func(n *obj.Sym) bool {
 				if n.Global {
@@ -312,7 +292,7 @@ func (s *Session) Read(db string, exe string) (int, error) {
 				return b.prog.Locals[u.Source][n.Name] != nil
 			})
 		})
-		u.lost = u.used && !found[u] && slices.ContainsFunc(u.last.file.Atoms, func(a *obj.Atom) bool {
+		u.lost = u.used && b.disk.locals[u] == nil && slices.ContainsFunc(u.last.file.Atoms, func(a *obj.Atom) bool {
 			return a.Name() != "" && !a.Names[0].Global && (a.Kind == obj.Data || a.Kind == obj.BSS || a.Kind == obj.Text && !obj.IsStartup(a.Name()))
 		})
 		b.prog.Partial[u.Source] = u.lost || u.Optimised() != ""
@@ -320,9 +300,38 @@ func (s *Session) Read(db string, exe string) (int, error) {
 	if len(late) > 0 {
 		return 0, &Outdated{late, exe}
 	}
-	b.exe = version{built.Size(), built.ModTime().UnixNano()}
 	s.next = b
 	return len(stale), nil
+}
+
+// program describes a program that wasn't patched. Addresses are as linked.
+func program(im *image.Image) *link.Program {
+	p := &link.Program{Globals: map[string]*link.Known{}, Locals: map[string]map[string]*link.Known{}, Objects: map[string]*obj.File{}, Partial: map[string]bool{}, Unsure: map[string]*link.Unsure{}, ExecStack: im.ExecStack, JumpSize: 4}
+	if runtime.GOARCH == "amd64" {
+		p.JumpSize = 5
+	}
+	for n, y := range im.Globals {
+		p.Globals[n] = known(im, y)
+	}
+	return p
+}
+
+func known(im *image.Image, y image.Sym) *link.Known {
+	if y.TLS {
+		return &link.Known{Addr: y.Addr + uint64(im.TPOff), TLS: true}
+	}
+	return &link.Known{Addr: y.Addr, Size: y.Size, Picks: y.Picks, Also: y.Also}
+}
+
+// locals adds the unexported symbols of a source.
+func locals(p *link.Program, im *image.Image, source string, syms map[string]image.Sym) {
+	t := map[string]*link.Known{}
+	for n, y := range syms {
+		if im.Globals[n].Addr != y.Addr {
+			t[n] = known(im, y)
+		}
+	}
+	p.Locals[source] = t
 }
 
 // Refresh starts to compile what changed since it was last compiled, to save
@@ -382,9 +391,10 @@ func (s *Session) Discard(files []string) {
 // use makes the build that was read the current one.
 func (s *Session) use() {
 	gone := s.units
-	s.units, s.others, s.unread, s.foreign, s.prog, s.built, s.slots, s.exe, s.next = s.next.units, s.next.others, s.next.unread, s.next.foreign, s.next.prog, s.next.prog, s.next.slots, s.next.exe, nil
+	n := s.next
+	s.units, s.others, s.unread, s.foreign, s.prog, s.disk, s.next, s.replaced, s.patched = n.units, n.others, n.unread, n.foreign, n.prog, n.disk, nil, nil, nil
 	for _, u := range s.units {
-		u.first, u.pending, u.with = u.last.types, false, nil
+		u.types, u.pending, u.with = u.last.types, false, nil
 	}
 	for _, u := range gone {
 		if !slices.Contains(s.units, u) {
@@ -487,22 +497,33 @@ func (s *Session) disconnect() {
 // Done has the reason.
 var ErrEnded = errors.New("the program ended at once")
 
-// Start runs the program with the agent preloaded: the build read last. If that
-// was started before, it starts again as it was built, without the patches. The
-// one before must have ended. If Start fails, the program isn't running.
-// ErrEnded means that it ran and ended at once.
+// Start runs the program with the agent preloaded: the build read last, if it
+// hasn't been started. The one before must have ended. If Start fails, the
+// program isn't running. ErrEnded means that it ran and ended at once.
 func (s *Session) Start(args []string) error {
 	s.disconnect()
 	if s.next != nil {
 		s.use()
 	}
-	s.unpatch()
+	if err := s.launch(args, false); err != nil {
+		return err
+	}
+	s.speedUpAll()
+	return nil
+}
+
+// launch runs the program and connects to it. If held is true, it waits
+// before its own code runs.
+func (s *Session) launch(args []string, held bool) error {
 	lib, err := agent.Library()
 	if err != nil {
 		return err
 	}
-	path := filepath.Join(s.tmp, "s")
-	os.Remove(path)
+	dir, err := os.MkdirTemp(s.tmp, "s")
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(dir, "s")
 	if s.sock, err = net.Listen("unix", path); err != nil {
 		return err
 	}
@@ -513,6 +534,9 @@ func (s *Session) Start(args []string) error {
 		preload = "DYLD_INSERT_LIBRARIES="
 	}
 	s.Cmd.Env = append(os.Environ(), "HOTCRAFT_SOCKET="+path, preload+lib)
+	if held {
+		s.Cmd.Env = append(s.Cmd.Env, "HOTCRAFT_HOLD=1")
+	}
 	if err := s.Cmd.Start(); err != nil {
 		return err
 	}
@@ -526,7 +550,11 @@ func (s *Session) Start(args []string) error {
 		close(ended)
 		sock.Close()
 	}()
-	if err := s.connect(10 * time.Second); err != nil {
+	err = s.connect(10 * time.Second)
+	if err == nil && !held {
+		err = s.equip()
+	}
+	if err != nil {
 		select {
 		case <-ended:
 			return ErrEnded
@@ -536,7 +564,6 @@ func (s *Session) Start(args []string) error {
 		<-ended
 		return err
 	}
-	s.speedUpAll()
 	return nil
 }
 
@@ -550,8 +577,7 @@ func (s *Session) speedUpAll() {
 // Attach takes over the program that was read, which is running already. When
 // the session is closed, it goes on with the code it has then.
 func (s *Session) Attach(t *attach.Target) error {
-	s.unpatch()
-	lib, err := agent.Library()
+	lib, err := agent.LateLibrary()
 	if err != nil {
 		return err
 	}
@@ -564,7 +590,8 @@ func (s *Session) Attach(t *attach.Target) error {
 	if err != nil {
 		return err
 	}
-	if err := s.connected(c); err != nil {
+	s.connected(c)
+	if err := s.equip(); err != nil {
 		return err
 	}
 	s.speedUpAll()
@@ -581,22 +608,12 @@ func (s *Session) connect(wait time.Duration) error {
 		}
 		return err
 	}
-	return s.connected(c)
+	s.connected(c)
+	return nil
 }
 
-func (s *Session) connected(c *agent.Conn) error {
+func (s *Session) connected(c *agent.Conn) {
 	s.Conn = c
-	if runtime.GOOS == "linux" {
-		tid, err := c.Thread()
-		if err != nil {
-			return err
-		}
-		if os.Getenv("HOTCRAFT_PAUSE") == "signals" { // for tests
-			s.fallback = "HOTCRAFT_PAUSE=signals"
-		} else if s.pauser = pause.New(int(c.PID), tid); s.pauser == nil {
-			s.fallback = "this kernel has no pidfd_open"
-		}
-	}
 	p := s.prog
 	p.Lookup = c.Dlsym
 	p.Page = c.Page
@@ -614,7 +631,26 @@ func (s *Session) connected(c *agent.Conn) error {
 		slide(t)
 	}
 	p.DataEnd -= hookRoom
-	return s.arm()
+}
+
+// equip prepares for hooks and for pausing the program's threads.
+func (s *Session) equip() error {
+	if err := s.arm(); err != nil {
+		return err
+	}
+	if runtime.GOOS != "linux" {
+		return nil
+	}
+	tid, err := s.Conn.Thread()
+	if err != nil {
+		return err
+	}
+	if os.Getenv("HOTCRAFT_PAUSE") == "signals" { // for tests
+		s.fallback = "HOTCRAFT_PAUSE=signals"
+	} else if s.pauser = pause.New(int(s.Conn.PID), tid); s.pauser == nil {
+		s.fallback = "this kernel has no pidfd_open"
+	}
+	return nil
 }
 
 type compiled struct {
@@ -657,7 +693,6 @@ func (s *Session) compileOne(u *unit) (c compiled, err error) {
 			return
 		}
 		u.deps, u.last = c.deps, c
-		u.last.debug = nil
 		made := versions(u.files())
 		for f, v := range made {
 			// A header that is new here must be older than the compile.
@@ -761,6 +796,9 @@ func (s *Session) Files() []string {
 	add(s.unread.files)
 	return append(out, s.Inputs...)
 }
+
+// Dir is the session's folder. Only the user can enter it.
+func (s *Session) Dir() string { return s.tmp }
 
 // Others lists the sources that are built for other programs only.
 func (s *Session) Others() []string { return s.others }
@@ -875,11 +913,7 @@ func (s *Session) Patch(files map[string]bool, current func() bool) (res *Result
 			}
 			reasons = append(reasons, r)
 		}
-		c := link.Change{Source: u.Source, New: objs[i].file, Carry: len(carried.types) > 0, Fresh: carried.fresh[u], Recast: recast}
-		if u.used {
-			c.Keep = append(hooksIn(c.New, before), hooksIn(c.New, after)...)
-		}
-		changes = append(changes, c)
+		changes = append(changes, link.Change{Source: u.Source, New: objs[i].file, Carry: len(carried.types) > 0, Fresh: carried.fresh[u], Keep: hooksOf(u, objs[i].file), Recast: recast})
 	}
 	if len(reasons)+len(first) > 0 {
 		// A changed type also changes the variables and lambdas that hold it.

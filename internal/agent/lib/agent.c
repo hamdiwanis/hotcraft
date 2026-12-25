@@ -22,7 +22,7 @@
 #define PAGE_MAX_SIZE 65536
 #define POOL_SIZE (32u << 20) // half code, half data
 
-enum { OP_DLSYM = 2, OP_WRITE = 3, OP_EHREG = 4, OP_COMMIT = 5, OP_READ = 6, OP_PREPARE = 7, OP_APPLY = 8, OP_THREAD = 9, OP_STACKS = 10, OP_HOLD = 11, OP_CALL = 12, OP_RELEASE = 13, OP_AVOID = 14, OP_RESTORE = 16, OP_RESUME = 20, OP_SETTLE = 21, OP_POINTERS = 41 };
+enum { OP_DLSYM = 2, OP_WRITE = 3, OP_EHREG = 4, OP_COMMIT = 5, OP_READ = 6, OP_PREPARE = 7, OP_APPLY = 8, OP_THREAD = 9, OP_STACKS = 10, OP_HOLD = 11, OP_CALL = 12, OP_RELEASE = 13, OP_AVOID = 14, OP_RESTORE = 16, OP_RESUME = 20, OP_SETTLE = 21, OP_POINTERS = 41, OP_BEGIN = 50, OP_SPARE = 51 };
 
 struct hello {
 	uint64_t slide, exe, pool, pool_size, page, pid, at_frame;
@@ -31,6 +31,13 @@ struct hello {
 struct redirect {
 	uint64_t at, to;
 };
+
+// Room for new thread-locals: every thread has its own copy of it.
+struct spare {
+	uint64_t offset, image, here, size; // from the thread pointer; what new threads start with; this thread's
+};
+
+static uint64_t page_size;
 
 static char errbuf[256];
 #define FAIL(...) (snprintf(errbuf, sizeof errbuf, __VA_ARGS__), -1)
@@ -182,6 +189,17 @@ static int write_code(uint64_t at, const unsigned char *src, size_t n, uint64_t 
 	return kr ? FAIL("mach_vm_remap: %d", kr) : 0;
 }
 
+static int write_data(uint64_t at, const unsigned char *src, size_t n, int prot, uint64_t page) {
+	if (prot & VM_PROT_EXECUTE) return write_code(at, src, n, page);
+	mach_vm_address_t start = at & ~(page - 1), end = (at + n + page - 1) & ~(page - 1);
+	kern_return_t kr = 0;
+	if (!(prot & VM_PROT_WRITE)) kr = mach_vm_protect(mach_task_self(), start, end - start, FALSE, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
+	if (kr) return FAIL("mach_vm_protect rw: %d", kr);
+	memcpy((void *)at, src, n);
+	if (!(prot & VM_PROT_WRITE)) mach_vm_protect(mach_task_self(), start, end - start, FALSE, prot);
+	return 0;
+}
+
 static thread_act_t stopped[4096];
 static size_t nstopped;
 
@@ -310,6 +328,7 @@ static int in_old_code(void) {
 
 static void sync_cores(void) {}
 static void agent_init(void) {}
+static void find_spare(struct spare *s) { memset(s, 0, sizeof *s); }
 #endif
 
 // ---------------------------------------------------------------- Linux
@@ -382,6 +401,37 @@ static uint64_t memory_copy(uint64_t at, void *to, uint64_t n) {
 	return got > 0 ? (uint64_t)got : 0;
 }
 
+#ifdef LATE
+static void find_spare(struct spare *s) { memset(s, 0, sizeof *s); }
+#else
+// It comes out of each thread's stack, so it can't be large. The first byte
+// puts it among the thread-locals with an initial value.
+static __thread char spare_mem[2048] __attribute__((aligned(64), tls_model("initial-exec"))) = {1};
+
+static int own_image(struct dl_phdr_info *info, size_t size, void *arg) {
+	(void)size;
+	struct spare *s = arg;
+	uint64_t self = (uint64_t)(uintptr_t)&prog, tls = 0;
+	int mine = 0;
+	for (int i = 0; i < info->dlpi_phnum; i++) {
+		const ElfW(Phdr) *p = &info->dlpi_phdr[i];
+		uint64_t a = info->dlpi_addr + p->p_vaddr;
+		if (p->p_type == PT_LOAD && self >= a && self < a + p->p_memsz) mine = 1;
+		if (p->p_type == PT_TLS) tls = a;
+	}
+	if (mine) s->image = tls;
+	return mine;
+}
+
+static void find_spare(struct spare *s) {
+	s->here = (uint64_t)(uintptr_t)spare_mem;
+	s->offset = s->here - (uint64_t)(uintptr_t)__builtin_thread_pointer();
+	dl_iterate_phdr(own_image, s);
+	uint64_t start = s->image & ~(page_size - 1);
+	if (s->image && !mprotect((void *)start, s->image + sizeof spare_mem - start, PROT_READ | PROT_WRITE)) s->size = sizeof spare_mem;
+}
+#endif
+
 static int find_program(struct hello *h) {
 	dl_iterate_phdr(first_object, &prog);
 	h->exe = prog.lo;
@@ -423,6 +473,14 @@ static int write_code(uint64_t at, const unsigned char *src, size_t n, uint64_t 
 	memcpy((void *)at, src, n);
 	mprotect((void *)start, end - start, PROT_READ | PROT_EXEC);
 	__builtin___clear_cache((char *)at, (char *)at + n);
+	return 0;
+}
+
+static int write_data(uint64_t at, const unsigned char *src, size_t n, int prot, uint64_t page) {
+	uint64_t start = at & ~(page - 1), end = (at + n + page - 1) & ~(page - 1);
+	if (!(prot & PROT_WRITE) && mprotect((void *)start, end - start, prot | PROT_WRITE)) return FAIL("mprotect rw: %s", strerror(errno));
+	memcpy((void *)at, src, n);
+	if (!(prot & PROT_WRITE)) mprotect((void *)start, end - start, prot);
 	return 0;
 }
 
@@ -598,8 +656,6 @@ static void agent_init(void) {
 #endif
 
 // ---------------------------------------------------------------- common
-
-static uint64_t page_size;
 
 // The redirects of one save, ready to be written.
 static struct redirect plan[8192];
@@ -793,6 +849,20 @@ static void release(void) {
 	pthread_mutex_unlock(&safe.lock);
 }
 
+// begin makes the last changes to a program that hasn't begun: a list of
+// address, length, protection and bytes, and the redirects.
+static int begin(const unsigned char *p, size_t n) {
+	uint64_t w[3];
+	for (size_t at = 0; at < n; at += w[1]) {
+		if (n - at < sizeof w) return FAIL("a write is cut short");
+		memcpy(w, p + at, sizeof w);
+		at += sizeof w;
+		if (n - at < w[1]) return FAIL("a write is cut short");
+		if (write_data(w[0], p + at, w[1], (int)w[2], page_size)) return -1;
+	}
+	return apply();
+}
+
 static int read_full(int fd, void *p, size_t n) {
 	for (char *c = p; n;) {
 		ssize_t r = read(fd, c, n);
@@ -949,15 +1019,25 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 		if (crash_settle(fd, a != 0)) return -1;
 		return reply(fd, 0, v, sizeof v);
 	}
+	case OP_SPARE: {
+		struct spare s;
+		find_spare(&s);
+		return reply(fd, 0, &s, sizeof s);
+	}
+	case OP_BEGIN: {
+		int rc = begin(p, n);
+		if (reply(fd, rc, 0, 0) && !rc) return -1;
+		if (rc) _exit(1); // with half of the changes
+		return 0;
+	}
 	}
 	(void)FAIL("unknown request %u", op);
 	return reply(fd, 1, 0, 0);
 }
 
-static void *serve(void *arg) {
-	int fd = (int)(intptr_t)arg;
+// requests carries them out until hotcraft is gone, or lets the program begin.
+static int requests(int fd) {
 	uint32_t head[2];
-	name_thread("hotcraft");
 	while (!crash_poll(fd) && !read_full(fd, head, sizeof head)) {
 		// OP_APPLY comes while the other threads are stopped. One of them may
 		// hold malloc's lock. OP_POINTERS must not find what is left of a patch.
@@ -970,10 +1050,17 @@ static void *serve(void *arg) {
 		if (buf != small) munmap(buf, size);
 		else memset(small, 0, sizeof small);
 		if (rc) break;
+		if (head[0] == OP_BEGIN) return 1;
 	}
 	crash_end();
 	close(fd); // hotcraft is gone; the program goes on with the code it has
 	release();
+	return 0;
+}
+
+static void *serve(void *arg) {
+	name_thread("hotcraft");
+	requests((int)(intptr_t)arg);
 	return 0;
 }
 
@@ -992,6 +1079,7 @@ static int greet(int fd) {
 }
 
 static int early; // the program's own code hasn't run
+static int held;  // it has to wait until hotcraft has changed the program
 
 // hotcraft_connect is also what a debugger calls after loading the agent
 // into a program that is already running. Its crashes stay its own.
@@ -1005,6 +1093,7 @@ __attribute__((visibility("default"))) int hotcraft_connect(const char *path) {
 		return -1;
 	}
 	if (greet(fd)) return -1;
+	if (held && !requests(fd)) return -1;
 	// The agent's thread takes no signals, so the program's handlers run
 	// where they always did.
 	sigset_t all, old;
@@ -1045,8 +1134,10 @@ __attribute__((constructor)) static void start(void) {
 	if (!p) return;
 	char path[256];
 	snprintf(path, sizeof path, "%s", p);
+	held = getenv("HOTCRAFT_HOLD") != 0;
 	// Programs this one starts are not being edited.
 	unsetenv("HOTCRAFT_SOCKET");
+	unsetenv("HOTCRAFT_HOLD");
 	unsetenv("DYLD_INSERT_LIBRARIES");
 	unsetenv("LD_PRELOAD");
 	early = 1;

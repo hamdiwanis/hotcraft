@@ -30,6 +30,16 @@ func (a *app) restarted(was state, file string, pairs ...string) state {
 	return now
 }
 
+// startRebuild starts a program that is built again for every restart, also
+// if the changes could be taken along.
+func startRebuild(t *testing.T, program string) *app {
+	t.Helper()
+	a := build(t, program)
+	a.env = []string{"HOTCRAFT_RESTART=build"}
+	a.startBuild()
+	return a
+}
+
 func (a *app) touch(name string) {
 	a.t.Helper()
 	if err := os.WriteFile(filepath.Join(a.dir, name), nil, 0o644); err != nil {
@@ -58,7 +68,7 @@ func (a *app) ends(code int) {
 
 func TestAutoRestart(t *testing.T) {
 	t.Parallel()
-	a := startBuild(t, "app")
+	a := startRebuild(t, "app")
 	first := a.next()
 	a.patched(a.edit("main.cpp", `"v1"`, `"v2"`), "label()")
 
@@ -94,7 +104,7 @@ func TestAutoRestart(t *testing.T) {
 
 func TestFailedBuild(t *testing.T) {
 	t.Parallel()
-	a := startBuild(t, "app")
+	a := startRebuild(t, "app")
 	before := a.next()
 
 	// A mistake needs no build.
@@ -135,7 +145,16 @@ func TestFailedBuild(t *testing.T) {
 
 func TestCrash(t *testing.T) {
 	t.Parallel()
-	a := startBuild(t, "app")
+	crashes(t, startBuild(t, "app"))
+}
+
+func TestCrashRebuild(t *testing.T) {
+	t.Parallel()
+	crashes(t, startRebuild(t, "app"))
+}
+
+func crashes(t *testing.T, a *app) {
+	t.Helper()
 	before := a.next()
 	const crash = `free((void *)8); return "v1";` // in the heap, so it can't go on
 	a.edit("main.cpp", `return "v1";`, crash)
@@ -170,7 +189,7 @@ func TestCrash(t *testing.T) {
 
 func TestSaveDuringBuild(t *testing.T) {
 	t.Parallel()
-	a := startBuild(t, "app")
+	a := startRebuild(t, "app")
 	before := a.next()
 	a.touch("slow")
 	from := len(a.snapshot(&a.log))
@@ -200,7 +219,7 @@ func TestSaveDuringBuild(t *testing.T) {
 // the save then, but has the old code, and make would leave it at that.
 func TestSaveDuringCompile(t *testing.T) {
 	t.Parallel()
-	a := startBuild(t, "app")
+	a := startRebuild(t, "app")
 	a.touch("late")
 	from := len(a.snapshot(&a.log))
 	a.edit("app.h", "int a, b;", "int a, b, c;")
@@ -262,7 +281,7 @@ func TestEndDuringBuild(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			a := startBuild(t, "app")
+			a := startRebuild(t, "app")
 			a.touch("slow")
 			from := len(a.snapshot(&a.log))
 			a.edit("app.h", "int a, b;", "int a, b, c;")
@@ -275,7 +294,7 @@ func TestEndDuringBuild(t *testing.T) {
 
 func TestStubborn(t *testing.T) {
 	t.Setenv("STUBBORN", "1")
-	a := startBuild(t, "app")
+	a := startRebuild(t, "app")
 	before := a.next()
 	a.restarted(before, "app.h", "int a, b;", "int a, b, c;")
 	a.waitLog("the program didn't end within 3s, so it was killed")

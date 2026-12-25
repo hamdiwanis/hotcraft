@@ -77,7 +77,7 @@ func alive(cmd *exec.Cmd) bool {
 
 func library(t *testing.T) string {
 	t.Helper()
-	lib, err := agent.Library()
+	lib, err := agent.LateLibrary()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -412,7 +412,7 @@ func TestOtherUser(t *testing.T) {
 // attacher is a process that gets killed while it works.
 func attacher(mode string) {
 	mode, pid, _ := strings.Cut(mode, ":")
-	lib, err := agent.Library()
+	lib, err := agent.LateLibrary()
 	n := 0
 	fmt.Sscan(pid, &n)
 	switch {

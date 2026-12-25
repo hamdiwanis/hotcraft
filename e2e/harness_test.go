@@ -172,8 +172,13 @@ func startMode(t *testing.T, program, mode string, args ...string) *app {
 func startBuild(t *testing.T, program string, args ...string) *app {
 	t.Helper()
 	a := build(t, program)
-	a.start(os.Getenv("HOTCRAFT_FAST"), []string{"-build", "sh '" + a.dir + "/build.sh'"}, args...)
+	a.startBuild(args...)
 	return a
+}
+
+func (a *app) startBuild(args ...string) {
+	a.t.Helper()
+	a.start(os.Getenv("HOTCRAFT_FAST"), []string{"-build", "sh '" + a.dir + "/build.sh'"}, args...)
 }
 
 func (a *app) start(mode string, flags []string, args ...string) {
@@ -300,6 +305,13 @@ func (a *app) waitLogFrom(from int, text string) (line string) {
 		return false
 	})
 	return line
+}
+
+// after returns where a line with the text is.
+func (a *app) after(from int, text string) int {
+	a.t.Helper()
+	a.waitLogFrom(from, text)
+	return from + slices.IndexFunc(a.snapshot(&a.log)[from:], func(l string) bool { return strings.Contains(l, text) })
 }
 
 type state map[string]string

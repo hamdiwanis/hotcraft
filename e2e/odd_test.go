@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -201,9 +202,30 @@ func TestOddFiles(t *testing.T) {
 	if said := a.edit("blob.txt", "two", "longer"); strings.Contains(said, "✓") {
 		a.want(a.next(), "blob", "longer")
 	}
+
+	press := func() string {
+		from := len(a.snapshot(&a.log))
+		a.cmd.Process.Signal(syscall.SIGQUIT)
+		return a.waitLogFrom(from, "restarted")
+	}
+	rounds := a.next().num("n")
+	if said := press(); !strings.Contains(said, "● restarted") {
+		t.Errorf("no restart: %s", said)
+	}
+	st := a.next()
+	if st.num("n") >= rounds {
+		t.Errorf("still the old process: %v", st)
+	}
+	a.want(st, "low", "1", "vendor", "60", "blob", "longer", "pair", "5", "hook", "4", "interp", "12")
+
 	a.edit("low.S", "movl $1", "movl $2")
 	a.waitLog("low.S is assembly, which hotcraft can't patch")
 	a.refusedEvent("low.S is assembly, which hotcraft can't patch")
+	from := len(a.snapshot(&a.log))
+	if said := press(); !strings.Contains(said, "not restarted: build the program again") {
+		t.Errorf("a restart without low.S: %s", said)
+	}
+	a.waitLogFrom(from+1, "low.S is assembly")
 	a.want(a.next(), "low", "1")
 }
 

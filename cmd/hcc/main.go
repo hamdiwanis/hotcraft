@@ -40,8 +40,9 @@ const usage = `hcc runs a C or C++ program and patches it on every save.
              folder, or for a test the nearest one above it). Without that
              file, hcc run learns the commands from -build
   -build CMD the command that builds the program, such as "cmake --build build".
-             hcc runs it at the start, and when a change can't be patched
-             or a crash can't be fixed: then it starts the new build
+             hcc runs it at the start. When a change can't be patched or a
+             crash can't be fixed, hcc restarts the program, and builds only
+             if it has to
   -log FILE  write hcc's messages to a file, for a program that uses the
              whole terminal; read them in another one with tail -f FILE
   -v         print timings and compile commands
@@ -65,9 +66,8 @@ and runs it. It works with Ninja and with CMake's Makefiles.
   -n           build it, but don't run it
 
 From another terminal, status shows what runs and what is patched, and restart
-starts the program again: a new build of it if hcc has -build, otherwise the one
-from before, without the patches. Ctrl-\ in hcc's own terminal does that too.
-A program that hcc has attached to isn't restarted.
+starts the program again with everything you saved. Ctrl-\ in hcc's own terminal
+does that too. A program that hcc has attached to isn't restarted.
 
 After a crash the program waits, and goes on when you save the fix. retry goes on
 without a save, and skip leaves the function that crashed: it returns 0.

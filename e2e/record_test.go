@@ -97,6 +97,10 @@ func TestMakefile(t *testing.T) {
 			a.want(third, "extra", "7", "label", "v2")
 			a.patched(a.edit("extra.cpp", "return 7;", "return 8;"), "more()")
 			a.want(a.next(), "extra", "8", "pid", third["pid"])
+
+			fourth := a.takenAlong(third, "shape.h", "int side;", "int side, more;")
+			a.want(fourth, "extra", "8", "label", "v2", "util", itoa(5000+fourth.num("tick")))
+			a.patched(a.edit("main.cpp", `"v2"`, `"v3"`), "label()")
 			a.silent()
 		})
 	}
@@ -105,6 +109,7 @@ func TestMakefile(t *testing.T) {
 func TestOneCommand(t *testing.T) {
 	t.Parallel()
 	a := project(t, "make")
+	a.env = append(a.env, "HOTCRAFT_RESTART=build")
 	command := `"${CC:-cc}" -g -O0 -DWIDTH=3 '-DTITLE="a title"' -c util.c lib/part.c && "${CXX:-c++}" -g -O0 -DWIDTH=3 -std=c++17 -Wall -Werror main.cpp shape.cpp -x c++ part.inc -x none util.o part.o -o app -lm`
 	a.write("part.inc", "extern \"C\" int part_count() { return 5; }\nextern \"C\" const char *part_title() { return \"inc\"; }\n")
 	first := a.running(command)
@@ -123,6 +128,7 @@ func TestOneCommand(t *testing.T) {
 func TestSaveDuringOneCommand(t *testing.T) {
 	t.Parallel()
 	a := project(t, "make")
+	a.env = append(a.env, "HOTCRAFT_RESTART=build")
 	a.write("build.sh", `set -e
 [ app -nt main.cpp ] && [ app -nt shape.h ] || $CXX -g -O0 -std=c++17 main.cpp shape.cpp -x c++ rest.inc -o app
 [ ! -e late ] || { rm late; touch compiled; sleep 2; touch app; }
@@ -201,6 +207,7 @@ func TestBuildLeavesOut(t *testing.T) {
 func TestNoHeaderRules(t *testing.T) {
 	t.Parallel()
 	a := project(t, "make")
+	a.env = append(a.env, "HOTCRAFT_RESTART=build")
 	first := a.running("make DEPS=")
 	second := a.restarted(first, "shape.h", "int side;", "int side, more;", "x * 2", "x * 3")
 	a.want(second, "area", "16", "twice", "3")

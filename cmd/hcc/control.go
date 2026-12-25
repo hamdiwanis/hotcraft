@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/control"
@@ -232,57 +231,25 @@ func mistakes(err error) []*session.CompileError {
 	return nil
 }
 
-// restart starts the program again because the user asked for it: a new build
-// of it with -build, and the same one without.
-func (r *runner) restart() error {
-	if r.pid != 0 {
-		say("✗", "%v", errNotOurs)
-		return nil
-	}
-	asked := control.Event{Event: "restarting", Message: "restarting", Reasons: []string{"you asked for it"}, Diagnostics: r.standing}
-	if r.command != "" {
-		r.note(asked)
-		now := stamps(r.s.Files())
-		r.seen, _ = r.settle(now, diff(r.seen, now))
-		return r.rebuild(time.Now())
-	}
-	t := time.Now()
-	if exe := r.args[0]; r.s.Changed(exe) {
-		if _, err := r.s.Read(r.db, exe); err != nil {
-			if !r.alive {
-				return err
-			}
-			r.tell(control.Event{Event: "refused", Reasons: reasons(err)}, "✗", "%v; the program goes on", err)
-			return nil
-		}
-	}
-	lost := "What it had in memory is gone"
-	if len(r.s.Patched()) > 0 {
-		lost += ", and so are the patches"
-	}
-	r.note(asked)
-	if r.alive {
-		r.end(syscall.SIGTERM)
-	}
-	if err := r.start(); err != nil || !r.alive {
-		return err
-	}
-	r.addNew()
-	took := time.Since(t)
-	r.watching(took, "restarted · pid %d · %.1fs. %s", r.s.Conn.PID, took.Seconds(), lost)
-	r.warn()
-	return nil
-}
-
 func (r *runner) watching(took time.Duration, format string, args ...any) {
 	r.tell(control.Event{Event: "watching", PID: int(r.s.Conn.PID), Duration: milliseconds(took), Diagnostics: r.diagnostics(nil)}, "●", format, args...)
+}
+
+func (r *runner) restarted(since time.Time, was bool) {
+	more := ""
+	if was {
+		more = ". What it had in memory is gone"
+	}
+	took := time.Since(since)
+	r.watching(took, "restarted · pid %d · %.1fs%s", r.s.Conn.PID, took.Seconds(), more)
+	r.warn()
 }
 
 // pressed reports whether SIGQUIT ended the program because of Ctrl-\. hcc
 // gets that too, maybe a moment later, and starts the program again.
 func (r *runner) pressed() bool {
-	if r.command != "" && time.Since(r.quitAt) < 10*time.Second {
-		return true // the program was slow to end, and the build failed meanwhile
+	if time.Since(r.quitAt) < 10*time.Second {
+		return true // the program was slow to end, and the restart failed meanwhile
 	}
 	select {
 	case sig := <-r.quit:
@@ -383,7 +350,7 @@ func describe(st control.Status) string {
 		"running":  "running",
 		"building": "building, then it restarts",
 		"crashed":  "waiting after a crash; the next save goes on from there",
-		"waiting":  "not running; the next save builds and starts it",
+		"waiting":  "not running; the next save starts it",
 	}[st.State]
 	if st.Attached {
 		state += ", and hcc didn't start it"

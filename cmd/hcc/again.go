@@ -1,0 +1,126 @@
+package main
+
+import (
+	"errors"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/hamdiwanis/hotcraft/internal/control"
+	"github.com/hamdiwanis/hotcraft/internal/session"
+)
+
+// restart starts the program again because the user asked for it.
+func (r *runner) restart() error {
+	if r.pid != 0 {
+		say("✗", "%v", errNotOurs)
+		return nil
+	}
+	r.note(control.Event{Event: "restarting", Message: "restarting", Reasons: []string{"you asked for it"}, Diagnostics: r.standing})
+	saved := time.Now()
+	if !r.accept() {
+		return nil
+	}
+	return r.again(saved)
+}
+
+// accept takes note of what was saved until now. It returns false if the
+// generate command failed.
+func (r *runner) accept() bool {
+	now := fresh(r.s.Files())
+	now, changed := r.settle(now, diff(r.seen, now))
+	now, _, made := r.generate(now, changed)
+	if made {
+		r.seen, r.noticed, r.quiet = now, time.Time{}, 0
+	}
+	return made
+}
+
+// again starts the program again with everything that was saved so far. It
+// takes the changes along without a build. If that isn't possible, the build
+// command has to run. saved is when that was asked for.
+func (r *runner) again(saved time.Time) error {
+	if r.command != "" && os.Getenv("HOTCRAFT_RESTART") == "build" {
+		return r.rebuild(saved)
+	}
+	was := r.alive
+	t := time.Now()
+	stop := func() error {
+		if err := r.stop(); err != nil {
+			return err
+		}
+		r.tty.restore()
+		return nil
+	}
+	err := r.s.Again(r.args, stop)
+	for errors.Is(err, session.ErrStale) {
+		if !r.accept() {
+			return nil
+		}
+		err = r.s.Again(r.args, stop)
+	}
+	r.addNew()
+	if errors.As(err, &ended{}) {
+		return err
+	}
+	bad := mistakes(err)
+	if len(bad) > 0 || err != nil && r.command == "" {
+		if err := r.ending(); err != nil {
+			return err
+		}
+	}
+	switch {
+	case err == nil:
+		r.alive, r.quitAt, r.waiting, r.ordered = true, time.Time{}, false, false
+		r.restarted(saved, was)
+		if r.verbose {
+			say("·", "started with the changes in %v, without a build", time.Since(t).Round(time.Millisecond))
+		}
+		if r.s.Ahead && !r.old {
+			r.old = true
+			say("·", "%s on disk is still the old build: build it yourself before you run it without hcc", r.args[0])
+		}
+		return nil
+	case len(bad) > 0:
+		return r.failed(r.outcome(nil, err, nil, 0), "compile error\n%s", bad[0].Output)
+	case r.command != "":
+		if r.verbose {
+			say("·", "this needs a build: %s", strings.Join(reasons(err), "\n"))
+		}
+		return r.rebuild(saved)
+	case errors.Is(err, session.ErrRebuilt):
+		if _, err = r.s.Read(r.db, r.args[0]); err == nil {
+			return r.replace(saved)
+		}
+	}
+	e := r.outcome(nil, err, nil, 0)
+	return r.failed(e, "not restarted: build the program again; %s\n%s", r.still(), strings.Join(e.Reasons, "\n"))
+}
+
+// replace stops the program and starts the build read last.
+func (r *runner) replace(saved time.Time) error {
+	was := r.alive
+	if err := r.stop(); err != nil {
+		return err
+	}
+	if err := r.start(); errors.As(err, &ended{}) {
+		return err
+	} else if err != nil {
+		return r.failed(control.Event{Event: "error"}, "%v; %s", err, r.still())
+	}
+	r.addNew()
+	if r.alive { // or it crashed at once
+		r.restarted(saved, was)
+	}
+	return nil
+}
+
+func (r *runner) still() string {
+	if len(r.crashes) > 0 {
+		return "the program still waits"
+	}
+	if r.alive {
+		return "the program goes on with its old code"
+	}
+	return "the next save tries again"
+}

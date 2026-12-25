@@ -7,7 +7,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"maps"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -92,9 +91,11 @@ type Patch struct {
 	Unwind             uint64 // address of the unwind records in Data, 0 if none
 	UnwindLen          uint64
 	Redirects          []Redirect
-	Added              []string // new functions
-	Kept               []string // variables whose new initial value was not applied
-	Moved              []Moved  // constants with a new address
+	Writes             []Write
+	Startup            []Redirect // new functions that run before main, which nothing jumps to
+	Added              []string   // new functions
+	Kept               []string   // variables whose new initial value was not applied
+	Moved              []Moved    // constants with a new address
 
 	recast []string // functions that weren't redirected: old callers need the old ones
 	spend  func()
@@ -137,6 +138,7 @@ type linker struct {
 	moved   map[*Known]string      // what starts anew, by its old copy
 	leave   map[uint64][][2]uint64 // new entries for Program.left
 	externs map[string]uint64
+	whole   *whole // set if the program hasn't begun
 }
 
 func (p *Program) table(source string, global bool) map[string]*Known {
@@ -217,25 +219,6 @@ func (p *Program) Baseline(source string, f *obj.File) {
 	}
 }
 
-// Clone returns a copy that patches don't change.
-func (p *Program) Clone() *Program {
-	table := func(t map[string]*Known) map[string]*Known {
-		out := make(map[string]*Known, len(t))
-		for n, k := range t {
-			c := *k
-			out[n] = &c
-		}
-		return out
-	}
-	q := *p
-	q.Globals, q.Objects = table(p.Globals), maps.Clone(p.Objects)
-	q.Locals = make(map[string]map[string]*Known, len(p.Locals))
-	for s, t := range p.Locals {
-		q.Locals[s] = table(t)
-	}
-	return &q
-}
-
 // Link prepares one save. It returns a nil patch if nothing changed.
 func (p *Program) Link(changes []Change) (*Patch, error) {
 	l := &linker{Program: p, objects: map[string]*obj.File{}, patch: &Patch{},
@@ -269,10 +252,11 @@ func (p *Program) Link(changes []Change) (*Patch, error) {
 		saved[c.Source] = true
 		if old := p.Objects[c.Source]; old != nil {
 			l.checkLambdas(old, c.New)
-			l.checkOdd(c.Source, old, c.New)
-			if c.New.ExecStack && !old.ExecStack && !p.ExecStack {
-				l.reason("the address of a nested function is used, and the program can't run code on its stack")
+			had := len(l.reasons)
+			if l.checkOdd(c.Source, old, c.New); len(l.reasons) == had {
+				l.checkCollected(c.Source, old, c.New)
 			}
+			l.checkStack(old, c.New)
 			if !slices.Equal(old.Startup(), c.New.Startup()) {
 				l.reason("code that runs at startup changed (a global's constructor or initial value)")
 			}
@@ -353,21 +337,7 @@ func (p *Program) Link(changes []Change) (*Patch, error) {
 		return l.patch, nil
 	}
 
-	// Load what the changed functions need and the program doesn't have.
-	for i := 0; i < len(l.order); i++ {
-		pl := l.order[i]
-		for _, r := range pl.atom.Relocs {
-			l.visit(pl, r, false)
-		}
-		for _, f := range pl.file.Frames[pl.atom] {
-			for _, r := range f.CIE.Relocs {
-				l.visit(pl, r, true)
-			}
-			for _, r := range f.FDE.Relocs {
-				l.visit(pl, r, true)
-			}
-		}
-	}
+	l.gather()
 	if n := len(l.lost); n == 1 {
 		l.reason("the variable %s can't be found in the program, and its value would be lost", l.lost[0])
 	} else if n > 1 {
@@ -382,8 +352,46 @@ func (p *Program) Link(changes []Change) (*Patch, error) {
 		return nil, &Restart{l.reasons, l.also}
 	}
 
-	l.patch.CodeAddr = align(p.Code, p.Page)
-	l.patch.DataAddr = align(p.DataAt, 64)
+	if err := l.emit(); err != nil {
+		return nil, err
+	}
+	for _, c := range funcs {
+		l.patch.Redirects = append(l.patch.Redirects, Redirect{At: c.k.Addr, To: l.guard(c.k, c.pl.addr), Size: c.k.Size, Body: c.pl.addr, ToSize: c.pl.atom.Size, Name: c.pl.atom.Name(), Source: c.pl.source})
+	}
+	if !l.room() {
+		return nil, &Restart{Reasons: []string{"the memory for patched code is full"}}
+	}
+	for _, pl := range l.order {
+		l.publish(pl)
+	}
+	end, dend := l.patch.CodeAddr+uint64(len(l.patch.Code)), l.patch.DataAddr+uint64(len(l.patch.Data))
+	l.patch.spend = func() { p.Code, p.DataAt = end, dend }
+	l.record(changes)
+	return l.patch, nil
+}
+
+// gather loads what the changed functions need and the program doesn't have.
+func (l *linker) gather() {
+	for i := 0; i < len(l.order); i++ {
+		pl := l.order[i]
+		for _, r := range pl.atom.Relocs {
+			l.visit(pl, r, false)
+		}
+		for _, f := range pl.file.Frames[pl.atom] {
+			for _, r := range f.CIE.Relocs {
+				l.visit(pl, r, true)
+			}
+			for _, r := range f.FDE.Relocs {
+				l.visit(pl, r, true)
+			}
+		}
+	}
+}
+
+// emit writes everything that was loaded.
+func (l *linker) emit() error {
+	l.patch.CodeAddr = align(l.Code, l.Page)
+	l.patch.DataAddr = align(l.DataAt, 64)
 	for _, pl := range l.order {
 		a := pl.atom
 		buf, base := &l.patch.Data, l.patch.DataAddr
@@ -400,26 +408,15 @@ func (p *Program) Link(changes []Change) (*Patch, error) {
 	for _, pl := range l.order {
 		for _, r := range pl.atom.Relocs {
 			if err := l.apply(pl, r, pl.addr, false); err != nil {
-				return nil, fmt.Errorf("%s+%#x: %w", pl.atom.Name(), r.Off, err)
+				return fmt.Errorf("%s+%#x: %w", pl.atom.Name(), r.Off, err)
 			}
 		}
 	}
-	if err := l.unwind(); err != nil {
-		return nil, err
-	}
-	for _, c := range funcs {
-		l.patch.Redirects = append(l.patch.Redirects, Redirect{At: c.k.Addr, To: l.guard(c.k, c.pl.addr), Size: c.k.Size, Body: c.pl.addr, ToSize: c.pl.atom.Size, Name: c.pl.atom.Name(), Source: c.pl.source})
-	}
-	if l.patch.CodeAddr+uint64(len(l.patch.Code)) > p.CodeEnd || l.patch.DataAddr+uint64(len(l.patch.Data)) > p.DataEnd {
-		return nil, &Restart{Reasons: []string{"the memory for patched code is full"}}
-	}
-	for _, pl := range l.order {
-		l.publish(pl)
-	}
-	end, dend := l.patch.CodeAddr+uint64(len(l.patch.Code)), l.patch.DataAddr+uint64(len(l.patch.Data))
-	l.patch.spend = func() { p.Code, p.DataAt = end, dend }
-	l.record(changes)
-	return l.patch, nil
+	return l.unwind()
+}
+
+func (l *linker) room() bool {
+	return l.patch.CodeAddr+uint64(len(l.patch.Code)) <= l.CodeEnd && l.patch.DataAddr+uint64(len(l.patch.Data)) <= l.DataEnd
 }
 
 // checkLambdas refuses changes that renumber lambdas. The program may hold
@@ -578,12 +575,15 @@ func (l *linker) visit(pl *place, r obj.Reloc, unwind bool) {
 // the addend. Everything the program has resolves to the program's copy;
 // anything else is loaded.
 func (l *linker) resolve(pl *place, s *obj.Sym, r obj.Reloc, unwind bool) (uint64, error) {
+	if l.whole != nil {
+		return l.whole.resolve(pl, s, r, unwind)
+	}
 	t := s.Atom
 	if t == nil {
 		return l.extern(s)
 	}
 	if s.Picks {
-		return 0, fmt.Errorf("%s is one of several functions, picked at startup (ifunc or target_clones)", s.Name)
+		return 0, picked(s.Name)
 	}
 	k := l.find(pl.source, t)
 	switch {
@@ -628,7 +628,7 @@ func (l *linker) extern(s *obj.Sym) (uint64, error) {
 	}
 	if k := l.Globals[s.Name]; k != nil && l.moved[k] == "" {
 		if k.Picks {
-			return 0, fmt.Errorf("%s is one of several functions, picked at startup (ifunc or target_clones)", s.Name)
+			return 0, picked(s.Name)
 		}
 		return k.Addr, nil
 	}
@@ -739,6 +739,9 @@ func (l *linker) apply(pl *place, r obj.Reloc, base uint64, unwind bool) error {
 func (l *linker) bytes(addr uint64) []byte {
 	if d := addr - l.patch.CodeAddr; addr >= l.patch.CodeAddr && d < uint64(len(l.patch.Code)) {
 		return l.patch.Code[d:]
+	}
+	if i := sort.Search(len(l.patch.Writes), func(i int) bool { return l.patch.Writes[i].Addr > addr }) - 1; i >= 0 && addr-l.patch.Writes[i].Addr < uint64(len(l.patch.Writes[i].Data)) {
+		return l.patch.Writes[i].Data[addr-l.patch.Writes[i].Addr:]
 	}
 	return l.patch.Data[addr-l.patch.DataAddr:]
 }

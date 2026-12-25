@@ -388,7 +388,6 @@ build one_test: link one_test.o area.o
 	if e := editor.next("restarting"); !slices.Contains(e.Reasons, "the layout of Pair changed") {
 		t.Errorf("event %+v", e)
 	}
-	editor.next("building")
 	editor.next("watching")
 	a.edit("area.cpp", "return n", "return *(volatile int *)8 + n")
 	if e := editor.next("crashed"); e.Signal != "segmentation fault" {
@@ -399,8 +398,9 @@ build one_test: link one_test.o area.o
 		t.Errorf("event %+v", e)
 	}
 	a.edit("area.cpp", "nothing", "1")
-	if e := editor.next("watching"); len(e.Errors) > 0 {
+	if e := editor.next("patched"); len(e.Errors) > 0 {
 		t.Errorf("event %+v", e)
 	}
+	editor.next("continued")
 	a.want(a.next(), "area", "7")
 }

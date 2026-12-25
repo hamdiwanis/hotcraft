@@ -19,22 +19,25 @@ hcc run -p build -build "cmake --build build" -- ./build/app
 `hcc` is hotcraft's command.
 
 `-build` is the command that builds your program. hotcraft runs it at the
-start, and when a change can't be patched, such as a new field in a struct. The
-old program runs until the new one is ready, then hotcraft swaps them, and
-what the program had in memory is gone. Without `-build`, hotcraft tells you
-when a restart is needed and leaves it to you.
+start. When a change can't be patched, such as a new field in a struct, hotcraft
+starts the program again with all your changes in it, without a build, and what
+the program had in memory is gone. If only a build can make the change, hotcraft
+runs one: the old program goes on until the new one is ready.
+
+Without `-build`, hotcraft tells you when a restart is needed and leaves it to
+you. The program's file on disk stays as you built it, so build it yourself
+before you run it without hotcraft.
 
 After a crash the program waits, and hotcraft says where it was. Save the fix,
 and it goes on with everything it had in memory: the function you fixed runs
 again. Or leave that function with `hcc skip`. If going on isn't safe, because
 the heap is damaged or a lock would stay taken, hotcraft says why and lets the
-program end, and with `-build` your next save builds and starts it again.
+program end, and with `-build` your next save starts it again.
 
 From another terminal, `hcc status` shows what runs and which functions are
-patched, and `hcc restart` starts the program again: from a new build if you
-gave `-build`, otherwise as it was built, without the patches. Ctrl-\ in hcc's
-own terminal does the same, unless the program takes over the keyboard. If
-several programs run, add `-pid N`.
+patched, and `hcc restart` starts the program again with everything you saved.
+Ctrl-\ in hcc's own terminal does the same, unless the program takes over the
+keyboard. If several programs run, add `-pid N`.
 
 For VS Code there is an [extension](editors/vscode): compile errors in the editor,
 a list of what is patched, and a restart button. Other editors can use

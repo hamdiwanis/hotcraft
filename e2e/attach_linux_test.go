@@ -307,6 +307,22 @@ func TestAttachEnd(t *testing.T) {
 	}
 }
 
+// hotcraft doesn't have its memory, so it ends as it would without.
+func TestAttachCrash(t *testing.T) {
+	t.Parallel()
+	a, cmd := alone(t, "crash")
+	a.attach(cmd)
+	a.waitLog("watching")
+	a.tryEdit("main.cpp", "\tcounter++;\n", null+"\tcounter++;\n")
+	a.ends(0)
+	if err := cmd.Wait(); err == nil || err.Error() != "signal: segmentation fault" && err.Error() != "signal: segmentation fault (core dumped)" {
+		t.Errorf("the program ended with %v", err)
+	}
+	if log := strings.Join(a.snapshot(&a.log), "\n"); !strings.Contains(log, "the program ended") || strings.Contains(log, "waits") {
+		t.Errorf("hotcraft said %s", log)
+	}
+}
+
 func TestAttachRefused(t *testing.T) {
 	t.Parallel()
 	a, cmd := alone(t, "app")

@@ -106,6 +106,24 @@ HOTCRAFT_AFTER_PATCH(z) { say("z:%d;", second()); }`)
 }
 
 // Without hotcraft_frame(), the hooks run on a thread of their own.
+// A hook that the build didn't have is there after a restart too.
+func TestHooksAlong(t *testing.T) {
+	t.Parallel()
+	a := startFrames(t)
+	first := a.next()
+	a.edit("other.cpp", "// EXTRA", `HOTCRAFT_AFTER_PATCH(z) { say("z:%d;", second()); }`)
+	a.waitLog("added the hook z")
+	a.cmd.Process.Signal(syscall.SIGQUIT)
+	a.waitLog("● restarted")
+	second := a.next()
+	if second["pid"] == first["pid"] {
+		t.Errorf("still the old process: %v", second)
+	}
+	a.patched(a.edit("other.cpp", "return 1;", "return 2;"), "second()")
+	a.want(a.next(), "pid", second["pid"], "second", "2")
+	a.trace("a_other,b_main:1:frame,b_main:1:1:second(),c_other:2:frame;z:2;")
+}
+
 func TestHooksWithoutFrames(t *testing.T) {
 	t.Parallel()
 	a := startFrames(t, "-DNO_FRAMES")

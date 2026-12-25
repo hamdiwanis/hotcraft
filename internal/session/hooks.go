@@ -74,18 +74,24 @@ func hooksIn(f *obj.File, kind string) (out []string) {
 	return out
 }
 
+// hooksOf returns all hooks of a file, if the program was built from it.
+func hooksOf(u *unit, f *obj.File) []string {
+	if !u.used {
+		return nil
+	}
+	return append(hooksIn(f, before), hooksIn(f, after)...)
+}
+
 // live returns the hooks that the program has now, by name.
 func (s *Session) live() (map[string]uint64, error) {
 	out := map[string]uint64{}
 	for _, u := range s.units {
-		if f := s.prog.Objects[u.Source]; u.used {
-			for _, n := range append(hooksIn(f, before), hooksIn(f, after)...) {
-				k := s.prog.Globals[n]
-				if k == nil {
-					return nil, &link.Restart{Reasons: []string{"the linker left the hook " + hookName(n) + " out of the program"}}
-				}
-				out[n] = k.Addr
+		for _, n := range hooksOf(u, s.prog.Objects[u.Source]) {
+			k := s.prog.Globals[n]
+			if k == nil {
+				return nil, &link.Restart{Reasons: []string{"the linker left the hook " + hookName(n) + " out of the program"}}
 			}
+			out[n] = k.Addr
 		}
 	}
 	return out, nil

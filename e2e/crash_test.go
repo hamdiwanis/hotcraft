@@ -267,10 +267,13 @@ func TestCrashCommands(t *testing.T) {
 	a.goesOn("a == 85 ? 1 : a / (b - 2)", "a / b")
 	a.kept(before)
 
-	// The program starts again without a save too.
+	// The program starts again without a save too, with the code that crashes.
 	a.crashes("return a / b;", "return a / (b - 2);")
+	from = len(a.snapshot(&a.log))
 	a.restart()
-	if after := a.next(); after["pid"] == before["pid"] || after["quot"] != "42" {
+	a.waitLogFrom(from, "It waits")
+	a.matches(a.goesOn("return a / (b - 2);", "return a / b;"), `ratio\(int, int\) runs again`)
+	if after := a.next(); after["pid"] == before["pid"] || after["quot"] != "42" || after.num("counter") != after.num("tick") {
 		t.Errorf("not a fresh start: %v", after)
 	}
 }
@@ -293,7 +296,7 @@ func TestCrashHopeless(t *testing.T) {
 			t.Parallel()
 			a := startBuild(t, "crash")
 			before := a.next()
-			said := a.saves("The next save builds and starts it again", "main.cpp", c.old, c.crash)
+			said := a.saves("The next save starts it again", "main.cpp", c.old, c.crash)
 			a.matches(said, `the program crashed \(`, "It can't go on: .*"+regexp.QuoteMeta(c.why))
 			from := len(a.snapshot(&a.log))
 			a.edit("main.cpp", c.crash, c.old)
@@ -323,7 +326,7 @@ func TestCrashSmallStack(t *testing.T) {
 
 func TestCrashRestart(t *testing.T) {
 	t.Parallel()
-	a := startBuild(t, "crash")
+	a := startRebuild(t, "crash")
 	before := a.next()
 	a.crashes("a / b", "a / (b - 2)")
 	a.touch("broken")
@@ -338,6 +341,49 @@ func TestCrashRestart(t *testing.T) {
 	a.matches(a.saves("● restarted", "main.cpp", " "+null, ""), "it can't go on with the new code", "its arguments may have changed")
 	if after := a.next(); after["pid"] == second["pid"] {
 		t.Errorf("still the old process: %v", after)
+	}
+}
+
+// The same without a build: what is taken along can crash too, and go on.
+func TestCrashAlong(t *testing.T) {
+	t.Parallel()
+	a := startBuild(t, "whole")
+	first := a.takenAlong(a.next(), "whole.h", "int x = 1, y = 2;", "int x = 1, y = 2, z = 3;")
+
+	// This function moved because of the struct, but its file is the one that was built.
+	said := a.saves("It waits", "one.cpp", "Point origin;", "Point origin;\nextern \"C\" int *step;", "hidden++;", "hidden++;\n\tstep = nullptr;")
+	a.matches(said, `in c_total at four\.c:\d+, called by main at main\.cpp:\d+`)
+	a.matches(a.saves("the program goes on", "four.c", "n += *step;", "n += step ? *step : 1;"), `c_total runs again`)
+	a.want(a.next(), "pid", first["pid"])
+	a.edit("one.cpp", "hidden++;\n\tstep = nullptr;", "hidden++;")
+
+	// The program waits, starts again with another change, and crashes at once.
+	a.saves("It waits", "two.cpp", "return ++hidden", null+"\n\treturn ++hidden")
+	from := len(a.snapshot(&a.log))
+	a.edit("whole.h", "z = 3;", "z = 3, w = 4;")
+	a.waitLogFrom(from, "● restarted")
+	a.waitLogFrom(from, "It waits")
+	a.matches(a.saves("the program goes on", "two.cpp", null+"\n\t", ""), `second\(\) runs again`)
+	second := a.next()
+	if second["pid"] == first["pid"] {
+		t.Errorf("still the old process: %v", second)
+	}
+	a.asBuilt(second)
+
+	a.saves("It waits", "whole.h", "return n += by;", "by++; "+null+" return n += by;")
+	a.matches(a.saves("● restarted", "whole.h", null+" ", ""), "it can't go on with the new code")
+	third := a.next()
+	if third["pid"] == second["pid"] {
+		t.Errorf("still the old process: %v", third)
+	}
+	a.asBuilt(third)
+
+	said = a.saves("The next save starts it again", "two.cpp", "int level = 3;", "int level = *(volatile int *)8;")
+	a.matches(said, "● restarted", `crashed \(segmentation fault\) in .* at two\.cpp:3`, "It can't go on: main and what runs before it can't start over")
+	a.saves("● restarted", "two.cpp", "int level = *(volatile int *)8;", "int level = 4;")
+	a.asBuilt(a.next())
+	if n := strings.Count(strings.Join(a.snapshot(&a.log), "\n"), "building"); n != 1 {
+		t.Errorf("%d builds", n)
 	}
 }
 

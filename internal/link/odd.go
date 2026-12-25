@@ -181,6 +181,16 @@ func (l *linker) checkPlace(k *Known, source string, a *obj.Atom) {
 // Each version of the function needs its own.
 func labels(t, fn *obj.Atom) bool { return fn.Kind == obj.Text && t.Labels(fn) }
 
+func (l *linker) checkStack(old, new *obj.File) {
+	if new.ExecStack && !old.ExecStack && !l.ExecStack {
+		l.reason("the address of a nested function is used, and the program can't run code on its stack")
+	}
+}
+
+func picked(name string) error {
+	return fmt.Errorf("%s is one of several functions, picked at startup (ifunc or target_clones)", name)
+}
+
 // wrapped is the error for a function that calls may go around.
 func (l *linker) wrapped(name string) error {
 	if k := l.Globals["__wrap_"+name]; k != nil {

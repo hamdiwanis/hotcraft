@@ -80,7 +80,7 @@ func (r *unread) saved(files map[string]bool, units []*unit) {
 // Some builds link the program every time, so being newer proves nothing.
 func (s *Session) leftOut(db string, missing []string) (out []string) {
 	for f, v := range versions(missing) {
-		if s.exe != (version{}) && v.changed > s.exe.changed && !record.Compiled(db, f) {
+		if s.disk != nil && v.changed > s.disk.version.changed && !record.Compiled(db, f) {
 			out = append(out, f)
 		}
 	}

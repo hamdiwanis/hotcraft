@@ -208,11 +208,65 @@ How it works:
   folder, and at most 1 GB. They are deleted at the end, or by the next run if
   hotcraft was killed.
 
-## Automatic restart
+## Restart with the changes
 
-With `-build CMD`, a change that can't be patched leads to a restart, so every
-save that builds ends up running. Tried on btop on an Apple silicon Mac, with
-`ninja -C build`:
+A change that can't be patched goes in with a restart, without a build. With
+`-build` that happens by itself, without it when you press Ctrl-\ or run
+`hcc restart`.
+
+Measured with the small test programs, on a busy cloud machine with 4 cores:
+
+| | gcc | clang |
+|---|---|---|
+| Restart, the changed files already compiled: median (longest) | 59 ms (103 ms) | 50 ms (107 ms) |
+| Build command that it replaces: median (longest) | 4.5 s (13.0 s) | 2.7 s (13.7 s) |
+
+After a crash the fix has to be compiled first, as with every save. Larger
+programs aren't measured yet.
+
+- hotcraft starts the file of your last build again. The agent makes it wait
+  before the program's own code runs, so no object exists yet, and links all
+  files that changed into it. The old program runs until that has worked.
+- Changed functions get a jump, as in a patch. Variables get their new initial
+  value. One that grew or got another type moves, together with everything that
+  uses it. Startup code runs in the order a build would give it.
+- If hcc dies while the program waits, the program goes on as it was built.
+- The program's file on disk stays the old build. hotcraft says so once.
+- Later saves are patched as before.
+- A program that waits [after a crash](#crash-fix-continue) can start again too.
+  The new one has all that was saved, so if that still crashes, the new one waits.
+
+The tests compare what the restarted program prints with a real build of the same
+sources: fields, base classes, virtual functions, startup code and its order,
+statics of functions and templates, constants, lambdas, thread-locals, aliases and
+alignment, in C++ and C, with gcc and clang.
+
+It still needs a build, or is refused without `-build`, when:
+
+- only the linker can do it: a new library or source file, or a new entry in a
+  list that the linker collects from a section of its own.
+- it isn't clear what the linker would do: files have different versions of an
+  inline function, or a file gets its first startup code and the order of the
+  others isn't known.
+- something without source, such as a library or assembly, uses what moved.
+- a source in assembly or Objective-C changed, or one that hotcraft has no
+  command for.
+- the change is in a function that picks another one at startup (`ifunc`,
+  `target_clones`), in what that uses, or in a function that calls the result.
+  The choice is made before the program can be made to wait.
+- one of several functions in a section with a name changed, or a function that
+  `--wrap` redirects, or a new function has the name of one in a library.
+- code that runs at the end changed, or there is no room left: 16 MiB for code,
+  and 2 KB for each thread's new thread-locals. On macOS, new thread-locals always
+  need a build.
+
+`HOTCRAFT_RESTART=build` turns this off, and every restart builds.
+
+## Restart with a build
+
+With `-build CMD`, hotcraft builds the program when nothing else is possible, so
+every save that builds ends up running. Tried on btop on an Apple silicon Mac,
+with `ninja -C build`, before restarts could do without:
 
 | Save | Running after | Of that, the build |
 |---|---|---|
@@ -231,16 +285,15 @@ save that builds ends up running. Tried on btop on an Apple silicon Mac, with
   editor is gone. A second signal doesn't wait.
 - If a file is saved during the build, hotcraft builds again.
 - After a crash (SIGSEGV, SIGABRT and the like) that the program can't go on
-  from, hotcraft waits for the next save, then builds and starts the program. If
-  the program ends in any other way, so does hotcraft.
+  from, hotcraft waits for the next save, then starts the program again. If the
+  program ends in any other way, so does hotcraft.
 
 The restart tests also pass on real Linux x86-64 with gcc 15 and clang 21. There,
 stopping the old test program and starting the new one takes about 5 ms; on the
 Mac it's 0.2 to 0.3 s. btop hasn't been restarted on Linux.
 
-**On demand.** `hcc restart` and Ctrl-\ restart without a save. Without
-`-build`, the same program starts again without its patches. The next save brings
-them back, except those of a file with a change that was refused.
+**On demand.** `hcc restart` and Ctrl-\ restart without a save, with all changes
+so far, also those that were refused.
 
 `hcc status` and `hcc restart` reach the running hcc through a Unix socket in a
 folder that only the user can enter. A request waits while a save compiles, but
@@ -394,8 +447,8 @@ When it can still differ from the real program:
 Other limits: only Ninja (tried with CMake and Meson), and Makefiles from CMake.
 `-flto` is refused. With Makefiles, a build that is already running is waited
 for to its end; with Ninja, only until it has made the files that the test
-needs. After a crash, the next save builds and starts the test again, as with
-`-build`.
+needs. After a crash, and when a change can't be patched, it does the same as
+`hcc run` with `-build`.
 
 ## Optimised builds, and builds without `-g`
 
@@ -656,6 +709,9 @@ HOTCRAFT_LARGE=5000 HOTCRAFT_WAIT=30m go test ./e2e -run TestLarge -v -timeout 6
   - a function that puts addresses of its labels (`&&label`) into memory
     itself. A static table of them is fine;
   - a source in assembly or Objective-C.
+
+  Most of these go in with a restart
+  [without a build](#restart-with-the-changes); that section has the rest.
 - A file that `.incbin` reads is only watched if its name is in the source file
   as a string.
 - A restart loses the program's state, and processes that it started are left

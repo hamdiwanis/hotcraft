@@ -50,7 +50,7 @@ for (const build of ['', 'sh build.sh']) {
     await ui.run('restart');
     await says('restarted: you asked for it');
     const next = await until('the next program', () => p.said().pid !== pid && p.said());
-    assert.equal(next.answer, build ? 2 : 1);
+    assert.equal(next.answer, 2);
 
     p.edit('int a, b;', 'int a, b, c;');
     if (build) {

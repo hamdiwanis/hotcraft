@@ -34,6 +34,12 @@ var le = binary.LittleEndian
 
 func Library() (string, error) { return Compile("agent", source) }
 
+// LateLibrary is for a program that runs already, which has little room for
+// another library's thread-locals.
+func LateLibrary() (string, error) {
+	return Compile("agent", slices.Concat([]byte("#define LATE\n"), source))
+}
+
 // It is built with the user's own compiler the first time, and kept.
 func Compile(name string, source []byte) (string, error) {
 	cc := os.Getenv("CC")
@@ -363,6 +369,49 @@ func (a *Conn) Pointers(into [][2]uint64) ([][2]uint64, error) {
 		out[i] = [2]uint64{le.Uint64(b[16*i:]), le.Uint64(b[16*i+8:])}
 	}
 	return out, nil
+}
+
+// Spare is room for new thread-locals (Linux).
+type Spare struct {
+	Offset uint64 // from the thread pointer
+	Image  uint64 // where new threads get their initial values from
+	Here   uint64 // in the thread that answers
+	Size   uint64
+}
+
+func (a *Conn) Spare() (s Spare, err error) {
+	b, err := a.request(51, nil)
+	if err != nil {
+		return s, err
+	}
+	_, err = binary.Decode(b, le, &s)
+	return s, err
+}
+
+// A Write is new content for memory with a protection as mprotect has it.
+type Write struct {
+	Addr uint64
+	Prot int
+	Data []byte
+}
+
+// Begin lets a program that was held go on, after the last changes: the
+// writes, and jumps from pair[0] to pair[1].
+func (a *Conn) Begin(pairs [][2]uint64, writes []Write) error {
+	var body []byte
+	for _, r := range pairs {
+		body = le.AppendUint64(le.AppendUint64(body, r[0]), r[1])
+	}
+	if _, err := a.request(7, body); err != nil {
+		return err
+	}
+	body = nil
+	for _, w := range writes {
+		body = le.AppendUint64(le.AppendUint64(le.AppendUint64(body, w.Addr), uint64(len(w.Data))), uint64(w.Prot))
+		body = append(body, w.Data...)
+	}
+	_, err := a.request(50, body)
+	return err
 }
 
 func (a *Conn) Read(addr, n uint64) ([]byte, error) {
