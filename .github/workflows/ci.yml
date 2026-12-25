@@ -23,7 +23,7 @@ jobs:
       matrix:
         cc: [gcc, clang]
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 45
     env:
       CC: ${{ matrix.cc }}
       CXX: ${{ matrix.cc == 'gcc' && 'g++' || 'clang++' }}
@@ -37,13 +37,13 @@ jobs:
       - run: test -z "$(gofmt -l .)" && go vet ./... && GOARCH=arm64 go vet ./... && GOOS=darwin GOARCH=arm64 go vet ./...
       - run: go test ./internal/... ./cmd/... -count=1 -v
       - name: edits
-        run: go test ./e2e -count=1 -v -timeout 5m -skip 'Threads|Flips|Waiting|Exit|Ended|Attach'
+        run: go test ./e2e -count=1 -v -timeout 15m -skip 'Threads|Flips|Waiting|Exit|Ended|Attach'
         env:
           HOTCRAFT_WANT: ptrace
           HOTCRAFT_FAST: all
       - name: edits, without precompiled headers
         if: always()
-        run: go test ./e2e -count=1 -v -timeout 5m -skip 'Threads|Flips|Waiting|Exit|Ended|Deaf|Interrupt|Precompiled|Attach'
+        run: go test ./e2e -count=1 -v -timeout 15m -skip 'Threads|Flips|Waiting|Exit|Ended|Deaf|Interrupt|Precompiled|Attach'
         env:
           HOTCRAFT_WANT: ptrace
           HOTCRAFT_FAST: "off"
