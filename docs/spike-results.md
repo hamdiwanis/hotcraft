@@ -508,8 +508,8 @@ middle of the 5-byte jump to the new code. Such a function isn't patched any mor
   - the names of an enum get other values, and something in memory is of it.
     Values can be added at the end, also in front of a last one that counts
     them;
-  - a function that picks another one at startup (`ifunc`, `target_clones`),
-    and functions that call those;
+  - a function that ran at startup (`constructor`), or that picks another one
+    then (`ifunc`, `target_clones`), and functions that call those;
   - one of several functions in a section with a name, and a new, larger or
     moved variable in such a section;
   - a new function that a library has too, or that was only declared `weak`,

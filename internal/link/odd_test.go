@@ -113,6 +113,8 @@ func TestOdd(t *testing.T) {
 		{name: "another static in front", a: strings.Replace(warned, "MORE", "", 1), file: "a.c", text: strings.Replace(warned, "MORE", "{ static int m; m += 3; }", 1), patched: []string{"f"}},
 		{name: "static of an inline function", a: strings.Replace(both, "MORE", "", 1), file: "a.c", text: strings.Replace(both, "MORE", "static int m, k; m += ++k;", 1), patched: []string{"f"}},
 
+		{name: "constructor function", a: "int n; __attribute__((constructor)) void start(void) { n = 1; } __attribute__((destructor)) void end(void) { n = 1; }", file: "a.c", text: "int n; __attribute__((constructor)) void start(void) { n = 2; } __attribute__((destructor)) void end(void) { n = 1; }", refused: "constructor function"},
+
 		{name: "ifunc", a: strings.Replace(pick, "ONE", "one", 1), file: "a.c", text: strings.Replace(pick, "ONE", "two", 1), refused: "picks|pick", elf: true},
 		{name: "calls an ifunc", a: strings.Replace(pick, "ONE", "one", 1), b: "int chosen(void); int f(void) { return chosen(); }", file: "b.c", text: "int chosen(void); int f(void) { return chosen() + 1; }", refused: "chosen is one of several", elf: true},
 		{name: "calls an ifunc of its file", a: strings.Replace(pick, "ONE", "one", 1) + "int f(void) { return chosen(); }", file: "a.c", text: strings.Replace(pick, "ONE", "one", 1) + "int f(void) { return chosen() + 1; }", refused: "chosen is one of several", elf: true},
