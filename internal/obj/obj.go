@@ -6,6 +6,7 @@ package obj
 import (
 	"bytes"
 	"cmp"
+	"debug/dwarf"
 	"fmt"
 	"io/fs"
 	"os"
@@ -35,7 +36,9 @@ type Atom struct {
 	Relocs  []Reloc
 	Names   []*Sym // named symbols at offset 0
 	EntSize uint64 // of a mergeable constant section
+	Group   string // of all files' sections with this name, a linker takes one file's
 	Index   int
+	Addr    uint64 // in the debug information
 
 	at func(off uint64) (*Atom, uint64) // what is off bytes after its start
 }
@@ -111,8 +114,8 @@ type File struct {
 	Notes  []string // things the reader could not represent
 	MachO  bool
 
-	// Debug fails with fs.ErrNotExist if the file at Path is gone or another one.
-	Debug func() ([]DebugSection, error)
+	// Sections has the debug information. It fails with fs.ErrNotExist if the file at Path is gone or another one.
+	Sections func() ([]DebugSection, error)
 
 	ExecStack bool // it puts code on the stack
 
@@ -129,6 +132,8 @@ type File struct {
 	fps    map[*Atom]string
 	places places
 	memory map[string]*Sym // of variables, by their name in Vars
+	lines  *dwarf.Data     // only line numbers
+	raw    []byte          // the whole file, or nil
 }
 
 // rank puts the names that other files use first: gcc gives some functions a
@@ -167,6 +172,7 @@ func open(path string, optimised bool) (*File, error) {
 	case bytes.HasPrefix(b, []byte("\x7fELF")):
 		err = f.readELF(b, optimised)
 	case bytes.HasPrefix(b, []byte("\xcf\xfa\xed\xfe")):
+		f.arm64 = true
 		err = f.readMachO(b)
 	default:
 		err = fmt.Errorf("not an ELF or Mach-O object (is -flto on?)")
@@ -185,8 +191,8 @@ func open(path string, optimised bool) (*File, error) {
 	} else {
 		f.nameStatics()
 	}
-	read := f.Debug
-	f.Debug = func() ([]DebugSection, error) {
+	read := f.Sections
+	f.Sections = func() ([]DebugSection, error) {
 		now, err := os.Stat(f.Path)
 		if err != nil {
 			return nil, err
@@ -196,6 +202,7 @@ func open(path string, optimised bool) (*File, error) {
 		}
 		return read()
 	}
+	f.readLines(b)
 	return f, nil
 }
 

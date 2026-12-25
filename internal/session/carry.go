@@ -114,6 +114,7 @@ func (s *Session) carry(todo []*part) (c carry, reasons []string) {
 			reasons = append(reasons, fmt.Sprintf("%s changed, and %s is built with %s", c.names[0], u.Source, o))
 		}
 	}
+	reasons = append(reasons, s.stale(todo, c)...)
 	for _, a := range []struct {
 		missing bool
 		what    string
@@ -131,6 +132,35 @@ func (s *Session) carry(todo []*part) (c carry, reasons []string) {
 		c.notes[0] += "; new memory for " + strings.Join(moved, ", ")
 	}
 	return c, reasons
+}
+
+// stale refuses if the program may still call a function that was removed, now
+// or before, and that may use the old layout.
+func (s *Session) stale(todo []*part, c carry) (reasons []string) {
+	held := map[string][]string{}
+	for _, m := range s.modules() {
+		var changes []link.Change
+		for _, p := range todo {
+			if p.in == m {
+				changes = append(changes, link.Change{Source: p.unit.Source, New: p.unit.last.file, Fresh: c.fresh[p]})
+			}
+		}
+		for _, g := range m.prog.Held(changes) {
+			for _, n := range c.names {
+				if p := m.parts[g.Source]; p != nil && p.types[n] != "" && !slices.Contains(held[n], g.Name) {
+					held[n] = append(held[n], g.Name)
+				}
+			}
+		}
+	}
+	for n, names := range held {
+		if len(names) > 4 {
+			names = append(names[:3], fmt.Sprintf("%d more", len(names)-3))
+		}
+		reasons = append(reasons, fmt.Sprintf("%s changed, and the program may still have a pointer to a function that was removed: %s", n, strings.Join(names, ", ")))
+	}
+	slices.Sort(reasons)
+	return reasons
 }
 
 func carries(program map[*part]layout.Types) map[string]bool {
@@ -234,27 +264,32 @@ func (s *Session) oldCode(patches []*link.Patch, c carry) (*oldCode, error) {
 	if len(c.types) == 0 {
 		return nil, nil
 	}
+	if len(s.stopped) > 0 {
+		return nil, &link.Restart{Reasons: []string{"a layout changed, and a thread waits after a crash"}}
+	}
 	a := &oldCode{Avoid: agent.Avoid{Moment: s.hooks.moment, Own: s.text()}}
-	add := func(name string, o span) {
-		a.Old = append(a.Old, [2]uint64{o.from, o.to})
-		a.names = append(a.names, name)
+	add := func(name string, spans ...[2]uint64) {
+		for _, o := range spans {
+			a.Old = append(a.Old, o)
+			a.names = append(a.names, name)
+		}
 	}
 	for _, f := range s.replaced {
 		for _, o := range f.old {
-			add(f.name, o)
+			add(f.name, o.spans()...)
 		}
 	}
 	for _, o := range s.calls.code {
-		add("a function that was watched", o) // about to go on in it
+		add("a function that was watched", [2]uint64{o.from, o.to}) // about to go on in it
 	}
 	for _, p := range patches {
 		for _, r := range p.Redirects {
-			if f := s.replaced[r.At]; f != nil {
-				add(r.Name, f.live)
-			} else if r.Size == 0 {
+			f := s.replaced[r.At]
+			if f.live.at == r.At && r.Size == 0 {
 				return nil, &link.Restart{Reasons: []string{"a layout changed, and the program doesn't say where " + r.Name + " ends"}}
-			} else {
-				add(r.Name, span{r.At + 1, r.At + r.Size}) // the jump will be at its start
+			}
+			for _, v := range append([]*body{f.live}, f.moved...) {
+				add(r.Name, v.spans()...)
 			}
 		}
 	}
@@ -263,11 +298,16 @@ func (s *Session) oldCode(patches []*link.Patch, c carry) (*oldCode, error) {
 			continue
 		}
 		for _, k := range p.in.prog.Functions(p.unit.Source) {
-			a.Frames = append(a.Frames, [2]uint64{k.Addr, k.Addr + k.Size})
-			if f := s.replaced[k.Addr]; f != nil {
-				for _, o := range append(slices.Clone(f.old), f.live) {
-					a.Frames = append(a.Frames, [2]uint64{o.from, o.to})
-				}
+			f := s.replaced[k.Addr]
+			if f == nil {
+				a.Frames = append(a.Frames, [2]uint64{k.Addr, k.Addr + k.Size})
+				continue
+			}
+			for _, o := range f.old {
+				a.Frames = append(a.Frames, o.spans()...)
+			}
+			for _, v := range append([]*body{f.live}, f.moved...) {
+				a.Frames = append(a.Frames, v.spans()...)
 			}
 		}
 	}

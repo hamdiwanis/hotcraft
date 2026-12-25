@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-const program = `
+const waiter = `
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
@@ -169,7 +169,7 @@ func startWaiting(t *testing.T, flags []string) (Pauser, map[string]Code) {
 	t.Helper()
 	dir := t.TempDir()
 	src, exe := filepath.Join(dir, "a.c"), filepath.Join(dir, "a")
-	if err := os.WriteFile(src, []byte(program), 0o644); err != nil {
+	if err := os.WriteFile(src, []byte(waiter), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	cc := os.Getenv("CC")

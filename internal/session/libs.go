@@ -41,7 +41,8 @@ type part struct {
 	in    *module
 	unit  *unit
 	types layout.Types // what is live
-	first layout.Types // the types in the build, without patches
+	built *obj.File    // what the module was linked from
+	debug []byte       // the object file that patches were made from last
 	used  bool         // the module has functions of it
 	lost  bool         // but its unexported ones and its static variables can't be found
 }
@@ -67,7 +68,7 @@ func (m *module) name() string { return filepath.Base(m.path) }
 func (m *module) known(syms map[string]image.Sym) map[string]*link.Known {
 	t := map[string]*link.Known{}
 	for n, y := range syms {
-		t[n] = &link.Known{Addr: y.Addr, Size: y.Size, TLS: y.TLS, Picks: y.Picks, Shared: m.im.Folded[y.Addr]}
+		t[n] = &link.Known{Addr: y.Addr, Size: y.Size, TLS: y.TLS, Picks: y.Picks, Also: y.Also}
 		if y.TLS && runtime.GOOS != "darwin" {
 			t[n].Addr += m.prog.TLSBase
 		}
@@ -95,7 +96,7 @@ func (s *Session) fill(m *module, in []*member, built func(*unit) (compiled, str
 	was := map[string]compiled{}
 	for _, e := range in {
 		c, why := built(e.of)
-		m.parts[e.Source] = &part{in: m, unit: e.of, types: c.types, first: c.types, lost: e.locals == nil}
+		m.parts[e.Source] = &part{in: m, unit: e.of, types: c.types, lost: e.locals == nil}
 		if e.unsure != "" {
 			why = e.unsure
 		}
@@ -127,6 +128,7 @@ func (s *Session) fill(m *module, in []*member, built func(*unit) (compiled, str
 		if p.used && m.prog.Optimised[src] {
 			m.prog.Foreign[src] = s.differs(p, c)
 		}
+		p.built = m.prog.Objects[src]
 	}
 }
 
@@ -446,7 +448,13 @@ func (s *Session) open(l agent.Loaded) (*module, error) {
 		}
 	}
 	// The library may be made from a save that hotcraft hasn't seen yet.
-	s.compile(stale)
+	_, errs := s.compile(stale)
+	for i, err := range errs {
+		if err != nil {
+			stale[i].pending = true
+			s.mistaken = errors.Join(s.mistaken, err)
+		}
+	}
 	in = slices.DeleteFunc(in, func(e *member) bool {
 		return e.of.last.file != nil && m.foreign(e.of.last.file)
 	})
@@ -492,6 +500,13 @@ func (s *Session) open(l agent.Loaded) (*module, error) {
 	})
 	m.slide(l.Slide)
 	p.Page = s.Conn.Page
+	s.lookups(m)
+	return m, nil
+}
+
+// lookups lets the linker ask the program about a library's symbols.
+func (s *Session) lookups(m *module) {
+	p := m.prog
 	p.Lookup = func(name string) (uint64, error) {
 		if at := s.descriptor(name); at != 0 {
 			return at, nil
@@ -508,7 +523,6 @@ func (s *Session) open(l agent.Loaded) (*module, error) {
 	p.Bound = func(name string, own uint64) (uint64, error) { return s.boundTo(m, name, own) }
 	p.Thread = func(name string) (uint64, uint64, error) { return s.thread(m, name) }
 	p.NewPool = func(*link.Program) error { return s.newPool(m) }
-	return m, nil
 }
 
 // loadedFrom reports whether a library's file is still the one it was loaded
@@ -668,7 +682,7 @@ func (s *Session) thread(m *module, name string) (uint64, uint64, error) {
 // Loaded patches libraries that were just loaded, as their files are older than
 // the edits, and lets the program go on. n is what Loads got.
 func (s *Session) Loaded(n uint32) (*Result, error) {
-	defer s.Conn.Resume(n)
+	defer s.Conn.Go(n)
 	res := &Result{}
 	err := s.update(nil, nil, res)
 	if errors.Is(err, ErrWaiting) {
@@ -678,6 +692,7 @@ func (s *Session) Loaded(n uint32) (*Result, error) {
 	if !errors.As(err, new(*Debugger)) { // or the next save tries again
 		s.settled()
 	}
+	err, s.mistaken = errors.Join(err, s.mistaken), nil
 	return res, err
 }
 
@@ -694,7 +709,7 @@ func (s *Session) Loads() <-chan uint32 {
 	return s.Conn.Loads()
 }
 
-func (s *Session) Skip(n uint32) { s.Conn.Resume(n) }
+func (s *Session) Pass(n uint32) { s.Conn.Go(n) }
 
 func (s *Session) Blocked() []string {
 	var out []string
@@ -746,9 +761,6 @@ func (s *Session) update(units []*unit, saved map[string]bool, res *Result) erro
 		err := s.arm()
 		if err == nil {
 			err = s.patch(units, saved, res)
-		}
-		if err == nil {
-			s.settled()
 		}
 		return err
 	})
@@ -821,7 +833,7 @@ func (s *Session) patch(units []*unit, saved map[string]bool, res *Result) error
 		return err
 	}
 	mods := s.modules()
-	files := map[string]bool{}
+	files, by := map[string]bool{}, map[*part]*unit{}
 	maps.Copy(files, saved)
 	var parts []link.Part
 	for i, m := range mods {
@@ -832,11 +844,9 @@ func (s *Session) patch(units []*unit, saved map[string]bool, res *Result) error
 					files[f] = true
 				}
 			}
-			c := link.Change{Source: p.unit.Source, New: p.unit.last.file, Carry: len(carried.types) > 0, Fresh: carried.fresh[p]}
-			if p.used {
-				c.Keep = append(hooksIn(c.New, before), hooksIn(c.New, after)...)
-			}
-			lp.Changes = append(lp.Changes, c)
+			u := p.unit
+			lp.Changes = append(lp.Changes, link.Change{Source: u.Source, New: u.last.file, Keep: p.hooksOf(u.last.file), Carry: len(carried.types) > 0, Fresh: carried.fresh[p], Recast: recast(p.types, u.last.types, carried.types)})
+			by[p] = u
 		}
 		parts = append(parts, lp)
 	}
@@ -850,15 +860,36 @@ func (s *Session) patch(units []*unit, saved map[string]bool, res *Result) error
 			return &link.Restart{Reasons: []string{why}}
 		}
 	}
-	if err := s.change(mods, patches, res, carried, units != nil || s.joined); err != nil {
+	if err := s.change(mods, patches, by, res, carried, units != nil || s.joined); err != nil {
 		return err
 	}
-	for _, p := range slices.Concat(behind...) {
+	for p, u := range by {
 		live := maps.Clone(p.types)
 		maps.DeleteFunc(live, func(n, _ string) bool { return carried.types[n] })
-		p.types = layout.After(live, p.unit.last.types)
+		p.types, p.debug = layout.After(live, u.last.types), u.last.debug
 	}
-	return nil
+	return s.follow(mods, patches, res)
+}
+
+// follow leads loops that still run old code to the new one, now that the
+// patches are live.
+func (s *Session) follow(mods []*module, patches []*link.Patch, res *Result) error {
+	s.settled()
+	s.retry()
+	s.release()
+	var redirects []link.Redirect
+	for _, p := range patches {
+		redirects = append(append(redirects, p.Redirects...), p.Originals...)
+	}
+	t0 := time.Now()
+	s.moveLoops(res, redirects)
+	res.Load += time.Since(t0)
+	if res.Stays != "" {
+		res.Patched = slices.DeleteFunc(res.Patched, func(n string) bool { return n == res.Stays })
+		res.funcs = slices.DeleteFunc(res.funcs, func(at uint64) bool { return at == s.main() })
+	}
+	s.note(mods, patches, res.Stays)
+	return s.needed(res)
 }
 
 // readable is for an error from the linker.
@@ -874,10 +905,22 @@ func readable(err error) error {
 }
 
 // change makes the patches of all modules live at once, with the program's
-// hooks around it. Unless hotcraft joined the program, a thread that loads a
+// hooks around it. units has what the new code of each part comes from.
+// Unless hotcraft joined the program, a thread that loads a
 // library is waiting, so no hook may run then, and nothing waits for
 // hotcraft_frame().
-func (s *Session) change(mods []*module, patches []*link.Patch, res *Result, carried carry, run bool) error {
+func (s *Session) change(mods []*module, patches []*link.Patch, units map[*part]*unit, res *Result, carried carry, run bool) error {
+	res.Stays, res.Why = "", nil
+	defer func() {
+		for _, f := range s.replaced {
+			f.next = nil
+		}
+	}()
+	if held, err := s.holders(patches); err != nil {
+		return err
+	} else if len(held) > 0 {
+		return &link.Restart{Reasons: demangle(held)}
+	}
 	var names, added, kept []string
 	avoid := false
 	for _, p := range patches {
@@ -899,11 +942,23 @@ func (s *Session) change(mods []*module, patches []*link.Patch, res *Result, car
 	if err := s.gate(mods, patches); err != nil {
 		return err
 	}
+	for i, m := range mods {
+		s.prepare(m, patches[i], units)
+		for _, r := range slices.Concat(patches[i].Redirects, patches[i].Originals) {
+			if err := s.stays(r); err != nil {
+				res.Stays, res.Why = demangle([]string{r.Name})[0], err
+			}
+		}
+	}
+	if err := s.needed(res); err != nil {
+		return err
+	}
 	unique := func(names []string) []string {
 		slices.Sort(names)
 		return demangle(slices.Compact(names))
 	}
-	about := about{functions: unique(names), types: carried.names}
+	about := about{types: carried.names}
+	about.functions = slices.DeleteFunc(unique(names), func(n string) bool { return n == res.Stays })
 	hooked := run && len(names)+len(carried.names) > 0
 	was, err := s.live()
 	if err != nil {
@@ -973,13 +1028,14 @@ func (s *Session) load(patches []*link.Patch, res *Result, old *oldCode) (err er
 		}
 		back, avoid = append(back, p.Originals...), append(avoid, p.Avoid...)
 	}
+	s.introduce()
 	known := len(s.objects)
 	s.news = patches
 	if len(pairs)+len(back) == 0 {
 		return nil
 	}
 	if s.Debugged() {
-		s.Describe() // before a call of the new code can miss a breakpoint
+		s.introduce() // before a call of the new code can miss a breakpoint
 	}
 	empty := codes(avoid)
 	if len(empty) > 0 {
@@ -998,25 +1054,14 @@ func (s *Session) load(patches []*link.Patch, res *Result, old *oldCode) (err er
 		return inUse(avoid, err)
 	}
 	res.Jumps, res.Signals = pairs, s.fallback
-	if s.replaced == nil {
-		s.replaced = map[uint64]*replaced{}
-	}
-	size := s.exe.prog.JumpSize
-	for _, r := range jumps {
-		f := s.replaced[r.At]
-		if f == nil {
-			f = &replaced{name: r.Name, live: span{r.At + size, r.At + r.Size}}
-			s.replaced[r.At] = f
+	if before, err := s.Conn.CrashedBefore(); err == nil {
+		for _, c := range before {
+			s.early = append(s.early, s.describe(c))
 		}
-		f.use(span{r.Body, r.Body + r.ToSize})
-		f.to = r.To
+	}
+	for _, r := range append(jumps, back...) {
+		s.replace(r, res.Stays != "" && r.At == s.main())
 		res.funcs = append(res.funcs, r.At)
-	}
-	for _, o := range back {
-		if f := s.replaced[o.At]; f != nil {
-			f.use(span{o.At + size, o.At + o.Size})
-			f.to = o.At
-		}
 	}
 	return nil
 }
@@ -1034,24 +1079,35 @@ func (s *Session) write(p *link.Patch) error {
 		}
 	}
 	if p.Unwind != 0 {
-		if err := s.Conn.RegisterUnwind(p.Unwind, p.UnwindLen); err != nil {
+		if err := s.Conn.RegisterUnwind(p.Unwind, p.UnwindLen, p.CodeAddr); err != nil {
 			return err
 		}
 	}
+	var frames []pause.Frame
+	for _, f := range p.Frames {
+		frames = append(frames, pause.Frame{From: f.From, To: f.To, Record: f.Record})
+	}
+	s.frames = append(s.frames, frames...)
 	if s.pauser != nil {
-		var frames []pause.Frame
-		for _, f := range p.Frames {
-			frames = append(frames, pause.Frame{From: f.From, To: f.To, Record: f.Record})
-		}
 		s.pauser.Learn(frames)
 	}
 	return nil
 }
 
+// recast lists the functions whose parameters or result changed.
+func recast(old, new layout.Types, carried map[string]bool) (out []string) {
+	for _, n := range layout.Changed(old, new) {
+		if v, ok := strings.CutPrefix(n, "function "); ok && !carried[n] {
+			out = append(out, symbol(v))
+		}
+	}
+	return out
+}
+
 func changedTypes(old, new layout.Types, carried map[string]bool) []string {
 	var out []string
 	for _, n := range layout.Changed(old, new) {
-		if carried[n] {
+		if carried[n] || strings.HasPrefix(n, "function ") {
 			continue
 		}
 		r := "the layout of " + n + " changed"
@@ -1075,12 +1131,25 @@ func changedTypes(old, new layout.Types, carried map[string]bool) []string {
 }
 
 func (s *Session) text() [][2]uint64 {
-	out := [][2]uint64{{s.Conn.Pool, s.Conn.Pool + s.Conn.PoolSize}}
+	out := s.patches()
 	for _, m := range s.modules() {
 		out = append(out, [2]uint64{m.at.From, m.at.To})
-		if m != s.exe && m.prog.CodeEnd != 0 {
+	}
+	return out
+}
+
+// patches returns the memory for new code.
+func (s *Session) patches() [][2]uint64 {
+	out := [][2]uint64{{s.Conn.Pool, s.Conn.Pool + s.Conn.PoolSize}}
+	for _, m := range s.libs {
+		if m.prog.CodeEnd != 0 {
 			out = append(out, [2]uint64{m.prog.CodeEnd - libraryPool/2, m.prog.CodeEnd})
 		}
 	}
 	return out
+}
+
+// pooled reports whether hotcraft put there what is at an address.
+func (s *Session) pooled(at uint64) bool {
+	return slices.ContainsFunc(s.patches(), func(p [2]uint64) bool { return at >= p[0] && at < p[1] })
 }

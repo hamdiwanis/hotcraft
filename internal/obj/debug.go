@@ -1,155 +1,217 @@
 package obj
 
 import (
+	"bytes"
+	"debug/dwarf"
 	"debug/elf"
 	"debug/macho"
-	"fmt"
+	"errors"
+	"os"
 	"strings"
 )
 
-type DebugSection struct {
-	Name   string // as in ELF
-	Data   []byte
-	Relocs []DebugReloc
+// Keep adds the debug information, from the bytes of the whole file. Without
+// it, there are only line numbers.
+func (f *File) Keep(b []byte) { f.raw = b }
+
+// OpenDebug opens a file with its debug information.
+func OpenDebug(path string) (*File, error) {
+	f, err := Open(path)
+	if err == nil {
+		f.raw, err = os.ReadFile(path)
+	}
+	return f, err
 }
 
-type DebugReloc struct {
-	Off     uint64
-	Size    int
-	Sym     *Sym // nil for an offset in another section
-	Section int
-	Add     int64
-	TLS     bool
+// Debug returns the debug information. Every function has its own address in
+// it: Addr of its atom.
+func (f *File) Debug() (*dwarf.Data, error) {
+	switch {
+	case f.raw == nil && f.lines == nil:
+		return nil, errors.New("no debug information")
+	case f.raw == nil:
+		return f.lines, nil
+	case bytes.HasPrefix(f.raw, []byte("\x7fELF")):
+		b, err := spread(f.raw)
+		if err != nil {
+			return nil, err
+		}
+		e, err := elf.NewFile(bytes.NewReader(b))
+		if err != nil {
+			return nil, err
+		}
+		return e.DWARF()
+	}
+	m, err := macho.NewFile(bytes.NewReader(f.raw))
+	if err != nil {
+		return nil, err
+	}
+	return m.DWARF()
 }
 
-// Next returns the place d bytes after s, which can be in another atom.
-func (s *Sym) Next(d uint64) *Sym {
-	off := s.Off + d
-	if s.Atom != nil && s.Atom.at != nil {
-		if a, o := s.Atom.at(d + s.Off); a != nil {
-			return &Sym{Atom: a, Off: o}
+// addressOf returns the address that a section's code gets. In the file, all
+// sections start at 0.
+func addressOf(section int) uint64 { return uint64(section+1) << 32 }
+
+// spread moves the sections of an ELF object file apart, by moving the symbols
+// that the debug information's relocations refer to.
+func spread(b []byte) ([]byte, error) {
+	e, err := elf.NewFile(bytes.NewReader(b))
+	if err != nil {
+		return nil, err
+	}
+	tab := e.SectionByType(elf.SHT_SYMTAB)
+	if tab == nil || tab.Offset+tab.FileSize > uint64(len(b)) {
+		return nil, errors.New("no symbol table")
+	}
+	b = bytes.Clone(b)
+	syms := b[tab.Offset : tab.Offset+tab.FileSize]
+	for ; len(syms) >= elf.Sym64Size; syms = syms[elf.Sym64Size:] {
+		if i := int(le.Uint16(syms[6:])); i > 0 && i < len(e.Sections) && e.Sections[i].Flags&elf.SHF_EXECINSTR != 0 {
+			le.PutUint64(syms[8:], le.Uint64(syms[8:])+addressOf(i))
 		}
 	}
-	return &Sym{Name: s.Name, Atom: s.Atom, Off: off}
+	return b, nil
 }
 
-func isDebug(name string) bool { return strings.HasPrefix(name, ".debug_") }
+// readLines gets the line numbers, which are a small part of the debug
+// information.
+func (f *File) readLines(b []byte) {
+	line, names := lines(b)
+	if line == nil {
+		return
+	}
+	// A compile unit that has nothing but the line numbers.
+	abbrev := []byte{1, 0x11, 0, 0x10, 0x17, 0, 0, 0}
+	info := []byte{12, 0, 0, 0, 4, 0, 0, 0, 0, 0, 8, 1, 0, 0, 0, 0}
+	if d, err := dwarf.New(abbrev, nil, nil, info, line, nil, nil, nil); err == nil && d.AddSection(".debug_line_str", names) == nil {
+		f.lines = d
+	}
+}
 
-func debugELF(e *elf.File, syms []elf.Symbol, refs []*Sym) ([]DebugSection, error) {
-	var out []DebugSection
-	index := map[int]int{}
+func lines(b []byte) (line, names []byte) {
+	if !bytes.HasPrefix(b, []byte("\x7fELF")) {
+		m, err := macho.NewFile(bytes.NewReader(b))
+		if err != nil {
+			return nil, nil
+		}
+		if s := m.Section("__debug_line"); s != nil {
+			line, _ = s.Data()
+		}
+		if s := m.Section("__debug_line_str"); s != nil {
+			names, _ = s.Data()
+		}
+		return line, names
+	}
+	e, err := elf.NewFile(bytes.NewReader(b))
+	if err != nil {
+		return nil, nil
+	}
+	syms, _ := e.Symbols()
 	for i, s := range e.Sections {
-		if !isDebug(s.Name) {
-			continue
-		}
-		b, err := s.Data()
-		if err != nil {
-			return nil, err
-		}
-		index[i] = len(out)
-		out = append(out, DebugSection{Name: s.Name, Data: b})
-	}
-	for _, s := range e.Sections {
-		i, ok := index[int(s.Info)]
-		if s.Type != elf.SHT_RELA || !ok {
-			continue
-		}
-		d, err := s.Data()
-		if err != nil {
-			return nil, err
-		}
-		rs := make([]DebugReloc, 0, len(d)/24)
-		for ; len(d) >= 24; d = d[24:] {
-			info := le.Uint64(d[8:])
-			n := info >> 32
-			r := DebugReloc{Off: le.Uint64(d), Add: int64(le.Uint64(d[16:]))}
-			if r.Size, r.TLS, ok = debugReloc(e.Machine, uint32(info)); !ok {
-				return nil, fmt.Errorf("unsupported relocation %d in %s", uint32(info), out[i].Name)
+		switch s.Name {
+		case ".debug_line_str":
+			names, _ = s.Data()
+		case ".debug_line":
+			if line, err = s.Data(); err != nil {
+				return nil, nil
 			}
-			if r.Size == 0 || n >= uint64(len(refs)) || r.Off+uint64(r.Size) > uint64(len(out[i].Data)) {
+			line = bytes.Clone(line)
+			for _, r := range e.Sections {
+				if r.Type != elf.SHT_RELA || int(r.Info) != i {
+					continue
+				}
+				d, _ := r.Data()
+				for ; len(d) >= 24; d = d[24:] {
+					at, info, add := le.Uint64(d), le.Uint64(d[8:]), le.Uint64(d[16:])
+					n := info >> 32
+					if n == 0 || n > uint64(len(syms)) || at+8 > uint64(len(line)) {
+						continue
+					}
+					y := syms[n-1]
+					switch t := uint32(info); {
+					case e.Machine == elf.EM_X86_64 && t == uint32(elf.R_X86_64_64), e.Machine == elf.EM_AARCH64 && t == uint32(elf.R_AARCH64_ABS64):
+						le.PutUint64(line[at:], y.Value+add+addressOf(int(y.Section)))
+					case e.Machine == elf.EM_X86_64 && t == uint32(elf.R_X86_64_32), e.Machine == elf.EM_AARCH64 && t == uint32(elf.R_AARCH64_ABS32):
+						le.PutUint32(line[at:], uint32(y.Value+add))
+					}
+				}
+			}
+		}
+	}
+	return line, names
+}
+
+// Refs describes what an atom refers to, by offset: a function or a variable
+// by its name, a constant by its content.
+func (f *File) Refs(a *Atom) map[uint64]string {
+	out := map[uint64]string{}
+	for _, r := range a.Relocs {
+		var b bytes.Buffer
+		f.target(&b, a, r, r.Sym)
+		out[r.Off] = b.String()
+	}
+	return out
+}
+
+// Arm64 reports whether the code is for arm64.
+func (f *File) Arm64() bool { return f.arm64 }
+
+// Pad is the code that handles an exception from a part of a function.
+type Pad struct{ From, To, At uint64 }
+
+// Pads reads a function's exception table.
+func (f *File) Pads(a *Atom) ([]Pad, error) {
+	bad := errors.New("an exception table that hotcraft can't read")
+	for _, fr := range f.Frames[a] {
+		for _, r := range fr.FDE.Relocs {
+			if r.Sym == nil || r.Sym.Atom == nil || !strings.Contains(r.Sym.Atom.Section, "gcc_except_tab") {
 				continue
 			}
-			r.Sym = refs[n]
-			if n > 0 {
-				if t, ok := index[int(syms[n-1].Section)]; ok {
-					r.Sym, r.Section, r.Add = nil, t, r.Add+int64(syms[n-1].Value)
+			t, at := r.Sym.Atom.Data, r.Sym.Off+uint64(r.Add)
+			if at >= uint64(len(t)) {
+				return nil, bad
+			}
+			b := t[at:]
+			num := func() (v uint64) {
+				for n := 0; len(b) > 0; n += 7 {
+					c := b[0]
+					b = b[1:]
+					if v |= uint64(c&0x7f) << n; c < 0x80 {
+						break
+					}
+				}
+				return v
+			}
+			if len(b) < 4 || b[0] != 0xff { // landing pads count from the function's start
+				return nil, bad
+			}
+			types := b[1]
+			if b = b[2:]; types != 0xff {
+				num()
+			}
+			if len(b) == 0 || b[0] != 1 { // numbers of variable length
+				return nil, bad
+			}
+			b = b[1:]
+			n := num()
+			if n > uint64(len(b)) {
+				return nil, bad
+			}
+			b = b[:n]
+			var out []Pad
+			for len(b) > 0 {
+				from, n, pad := num(), num(), num()
+				num()
+				if from+n > a.Size || pad >= a.Size {
+					return nil, bad
+				}
+				if pad != 0 {
+					out = append(out, Pad{from, from + n, pad})
 				}
 			}
-			rs = append(rs, r)
+			return out, nil
 		}
-		out[i].Relocs = rs
 	}
-	return out, nil
-}
-
-func debugReloc(m elf.Machine, t uint32) (size int, tls, ok bool) {
-	if m == elf.EM_AARCH64 {
-		switch elf.R_AARCH64(t) {
-		case elf.R_AARCH64_NONE:
-			return 0, false, true
-		case elf.R_AARCH64_ABS64:
-			return 8, false, true
-		case elf.R_AARCH64_ABS32:
-			return 4, false, true
-		case elf.R_AARCH64_TLS_DTPREL64:
-			return 8, true, true
-		}
-		return 0, false, false
-	}
-	switch elf.R_X86_64(t) {
-	case elf.R_X86_64_NONE:
-		return 0, false, true
-	case elf.R_X86_64_64:
-		return 8, false, true
-	case elf.R_X86_64_32:
-		return 4, false, true
-	case elf.R_X86_64_DTPOFF64:
-		return 8, true, true
-	case elf.R_X86_64_DTPOFF32:
-		return 4, true, true
-	}
-	return 0, false, false
-}
-
-// Mach-O cuts section names off after 16 bytes.
-var machoDebug = map[string]string{"__debug_str_offs": ".debug_str_offsets"}
-
-func debugMachO(m *macho.File, secs []*machoSection, refs []*Sym) ([]DebugSection, error) {
-	var out []DebugSection
-	for _, s := range m.Sections {
-		if s.Seg != "__DWARF" || !strings.HasPrefix(s.Name, "__debug_") {
-			continue
-		}
-		name := machoDebug[s.Name]
-		if name == "" {
-			name = "." + strings.TrimPrefix(s.Name, "__")
-		}
-		b, err := s.Data()
-		if err != nil {
-			return nil, err
-		}
-		d := DebugSection{Name: name, Data: b}
-		for _, r := range s.Relocs {
-			end := uint64(r.Addr) + 1<<r.Len
-			if r.Type != 0 || r.Len < 2 || end > uint64(len(b)) {
-				return nil, fmt.Errorf("unsupported relocation type %d in %s", r.Type, s.Name)
-			}
-			o := DebugReloc{Off: uint64(r.Addr), Size: 1 << r.Len}
-			v := uint64(le.Uint32(b[r.Addr:]))
-			if r.Len == 3 {
-				v = le.Uint64(b[r.Addr:])
-			}
-			if r.Extern {
-				o.Sym, o.Add = refs[r.Value], int64(v)
-			} else {
-				o.Sym = &Sym{}
-				if t := secs[r.Value-1]; t != nil && len(t.addrs) > 0 {
-					o.Sym.Atom, o.Sym.Off = t.at(v)
-				}
-			}
-			d.Relocs = append(d.Relocs, o)
-		}
-		out = append(out, d)
-	}
-	return out, nil
+	return nil, nil
 }

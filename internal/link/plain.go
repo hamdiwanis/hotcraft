@@ -235,6 +235,7 @@ func Optimize(parts []Part) ([]*Patch, error) {
 
 // former is what a file was like before Deoptimize.
 type former struct {
+	source     string
 	set, unset func()
 	jumps      map[*Known]string // functions that are redirected now
 }
@@ -279,9 +280,10 @@ func (p *Program) former(source string) *former {
 	before, old := p.Locals[source], p.old
 	then := slices.DeleteFunc(slices.Clone(old), func(o retired) bool { return o.plain && o.source == source })
 	return &former{
-		set:   func() { state(&object, locals, true, nil, then) },
-		unset: func() { state(now, before, false, was, old) },
-		jumps: jumps,
+		source: source,
+		set:    func() { state(&object, locals, true, nil, then) },
+		unset:  func() { state(now, before, false, was, old) },
+		jumps:  jumps,
 	}
 }
 
@@ -296,9 +298,9 @@ func (f *former) back(patch *Patch) {
 		}
 		again[k.Addr] = true
 		if k.jumps {
-			patch.Redirects = append(patch.Redirects, Redirect{At: k.Addr, To: k.spans[0].From, Size: k.Size, Body: k.spans[0].From, ToSize: k.spans[0].To - k.spans[0].From, Name: k.spans[0].Name})
+			patch.Redirects = append(patch.Redirects, Redirect{At: k.Addr, To: k.spans[0].From, Size: k.Size, Body: k.spans[0].From, ToSize: k.spans[0].To - k.spans[0].From, Name: k.spans[0].Name, Source: f.source, Is: k.FP})
 		} else {
-			patch.Originals = append(patch.Originals, Redirect{At: k.Addr, Size: k.Size, Name: n})
+			patch.Originals = append(patch.Originals, Redirect{At: k.Addr, Size: k.Size, Name: n, Source: f.source, Is: k.FP})
 		}
 	}
 	patch.commit = append([]func(){f.set}, patch.commit...)

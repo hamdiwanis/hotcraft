@@ -4,7 +4,6 @@ import (
 	"encoding/binary"
 	"fmt"
 	"os"
-	"strings"
 	"syscall"
 	"time"
 )
@@ -24,7 +23,7 @@ func (t *tracer) Outside(code []Code, since time.Time) error {
 		return err
 	}
 	defer mem.Close()
-	regions := t.regions()
+	regions, _, _, _ := maps(t.pid, nil)
 	u := &unwinder{mem: mem, regions: regions, tables: map[uint64]span{}, loaded: t.loaded}
 	for _, th := range t.now {
 		var r syscall.PtraceRegs
@@ -45,21 +44,6 @@ func (t *tracer) Outside(code []Code, since time.Time) error {
 		}
 	}
 	return nil
-}
-
-func (t *tracer) regions() []region {
-	b, _ := os.ReadFile(fmt.Sprintf("/proc/%d/maps", t.pid))
-	var out []region
-	for l := range strings.Lines(string(b)) {
-		var r region
-		var perm, dev, ino string
-		fmt.Sscanf(l, "%x-%x %s %x %s %s", &r.from, &r.to, &perm, &r.off, &dev, &ino)
-		if i := strings.IndexAny(l, "/["); i >= 0 {
-			r.path = strings.TrimSpace(l[i:])
-		}
-		out = append(out, r)
-	}
-	return out
 }
 
 // inside returns the code that a thread is in or returns to. Where the
@@ -88,7 +72,7 @@ func (u *unwinder) inside(f frame, code []Code) *Code {
 		f = up
 	}
 	if stackReg == 31 { // arm64
-		if n := at(unsigned(f.reg[30]), false); n != nil {
+		if n := at(f.reg[30]&addressBits, false); n != nil {
 			return n
 		}
 	}
@@ -107,7 +91,7 @@ func (u *unwinder) inside(f frame, code []Code) *Code {
 			n, err = u.mem.ReadAt(b[:min(r.to-sp, uint64(len(b)))], int64(sp))
 			read = read || n > 0
 			for i := 0; i+8 <= n; i += 8 {
-				if n := at(unsigned(binary.LittleEndian.Uint64(b[i:])), false); n != nil {
+				if n := at(binary.LittleEndian.Uint64(b[i:])&addressBits, false); n != nil {
 					return n
 				}
 			}

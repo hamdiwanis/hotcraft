@@ -15,19 +15,33 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/pause"
 )
 
 //go:embed lib/agent.c
-var source []byte
+var agentC []byte
+
+//go:embed lib/crash.c
+var crashC []byte
+
+var source = slices.Concat(agentC, crashC)
 
 var le = binary.LittleEndian
 
 func Library() (string, error) { return Compile("agent", source) }
+
+// LateLibrary is for a program that runs already, which has little room for
+// another library's thread-locals.
+func LateLibrary() (string, error) {
+	return Compile("agent", slices.Concat([]byte("#define LATE\n"), source))
+}
 
 // It is built with the user's own compiler the first time, and kept.
 func Compile(name string, source []byte) (string, error) {
@@ -76,6 +90,9 @@ type Conn struct {
 	since   atomic.Int64 // when the unanswered request was made
 	replies chan answer
 	loads   chan uint32
+
+	mu      sync.Mutex
+	crashes []*Crash // not asked for yet
 }
 
 var ErrRefused = errors.New("agent")
@@ -113,42 +130,54 @@ type answer struct {
 	err error
 }
 
+// Messages of the agent. Some answer no request.
+const (
+	done = iota
+	failed
+	loaded
+	crashed
+)
+
 func (a *Conn) read() {
 	for {
 		kind, b, err := a.message()
-		if kind == 2 {
+		switch {
+		case err != nil:
+		case kind == loaded:
 			select { // only the latest counts
 			case <-a.loads:
 			default:
 			}
 			a.loads <- le.Uint32(b)
 			continue
-		}
-		if kind == 1 {
-			err = fmt.Errorf("%w: %s", ErrRefused, b)
+		case kind == crashed:
+			if err = a.addCrash(b); err == nil {
+				continue
+			}
+		case kind == failed:
+			a.replies <- answer{err: fmt.Errorf("%w: %s", ErrRefused, b)}
+			continue
 		}
 		a.replies <- answer{b, err}
-		if kind < 0 {
+		if err != nil {
 			close(a.replies)
 			return
 		}
 	}
 }
 
-func (a *Conn) message() (kind int, b []byte, err error) {
+func (a *Conn) message() (kind uint32, b []byte, err error) {
 	var head [8]byte
 	if _, err := io.ReadFull(a.c, head[:]); err != nil {
-		return -1, nil, err
+		return 0, nil, err
 	}
-	if le.Uint32(head[:]) > 2 { // instead of the agent, the reason why it couldn't be loaded
+	if kind = le.Uint32(head[:]); kind > crashed { // instead of the agent, the reason why it couldn't be loaded
 		text, _ := io.ReadAll(a.c)
-		return -1, nil, fmt.Errorf("the program can't load the agent: %s%s", head, text)
+		return 0, nil, fmt.Errorf("the program can't load the agent: %s%s", head, text)
 	}
 	b = make([]byte, le.Uint32(head[4:]))
-	if _, err := io.ReadFull(a.c, b); err != nil {
-		return -1, nil, err
-	}
-	return int(le.Uint32(head[:])), b, nil
+	_, err = io.ReadFull(a.c, b)
+	return kind, b, err
 }
 
 func (a *Conn) reply() ([]byte, error) {
@@ -165,9 +194,20 @@ func (a *Conn) request(op uint32, body []byte) ([]byte, error) {
 	a.since.Store(time.Now().UnixNano())
 	defer a.since.Store(0)
 	if _, err := a.c.Write(append(msg, body...)); err != nil {
-		return nil, err
+		return nil, gone(err)
 	}
-	return a.reply()
+	b, err := a.reply()
+	return b, gone(err)
+}
+
+// ErrGone means that nothing in the process listens to hotcraft anymore.
+var ErrGone = errors.New("the program closed its connection to hotcraft, or replaced itself with exec, and can't be patched anymore; restart it")
+
+func gone(err error) error {
+	if errors.Is(err, io.EOF) || errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET) {
+		return ErrGone
+	}
+	return err
 }
 
 // Waiting returns how long the agent hasn't answered. It may be called at any time.
@@ -204,9 +244,10 @@ func (a *Conn) Write(addr uint64, b []byte, code bool) error {
 	return err
 }
 
-// RegisterUnwind makes exceptions and backtraces work in loaded code.
-func (a *Conn) RegisterUnwind(addr, n uint64) error {
-	_, err := a.request(4, le.AppendUint64(le.AppendUint64(nil, addr), n))
+// RegisterUnwind makes exceptions and backtraces work in loaded code. pc is an
+// address in it.
+func (a *Conn) RegisterUnwind(addr, n, pc uint64) error {
+	_, err := a.request(4, le.AppendUint64(le.AppendUint64(le.AppendUint64(nil, addr), n), pc))
 	return err
 }
 
@@ -245,16 +286,46 @@ func (a *Conn) Thread() (int, error) {
 	return int(le.Uint64(b)), nil
 }
 
-// Stacks returns where the program's threads are: program counters and
-// return addresses (macOS).
-func (a *Conn) Stacks() ([]uint64, error) {
+// Stacks does what a Pauser does with what it has learnt.
+func (a *Conn) Stacks(own [][2]uint64, learnt []pause.Frame) ([]pause.Stack, error) {
 	b, err := a.request(10, nil)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]uint64, len(b)/8)
-	for i := range out {
-		out[i] = le.Uint64(b[i*8:])
+	if runtime.GOOS == "darwin" {
+		return stacks(b)
+	}
+	regs := make([]uint64, len(b)/8)
+	for i := range regs {
+		regs[i] = le.Uint64(b[i*8:])
+	}
+	walk, err := pause.Copy(int(a.PID), own, learnt, regs)
+	if _, e := a.request(35, nil); e != nil { // the threads go on
+		return nil, e
+	}
+	if err != nil {
+		return nil, err
+	}
+	return walk(), nil
+}
+
+// stacks reads a list of threads: id, CPU time, how many addresses, and those.
+func stacks(b []byte) (out []pause.Stack, err error) {
+	for len(b) > 0 {
+		if len(b) < 24 {
+			return nil, errors.New("unexpected list of threads from the agent")
+		}
+		s := pause.Stack{Thread: le.Uint64(b), Ran: le.Uint64(b[8:])}
+		n := le.Uint64(b[16:])
+		b = b[24:]
+		if n > uint64(len(b)/8) {
+			return nil, errors.New("unexpected list of threads from the agent")
+		}
+		for ; n > 0; n-- {
+			s.At = append(s.At, le.Uint64(b))
+			b = b[8:]
+		}
+		out = append(out, s)
 	}
 	return out, nil
 }
@@ -329,11 +400,18 @@ func (a *Conn) Redirect(c Code, jump uint64, p pause.Pauser, fallback *string, a
 		since := time.Now()
 		d, err := p.Do(busy, func() error {
 			if avoid != nil {
+				// It is in a signal handler now, so its stack says nothing.
+				if yes, err := a.anyCrashed(); err != nil || yes {
+					return errors.Join(&Busy{len(avoid.Old), true}, err)
+				}
 				if n, held := p.Active(avoid.Old, avoid.Frames, avoid.Own, avoid.Thread, avoid.Stack); n >= 0 {
 					return &Busy{n, held}
 				}
 			}
 			if len(empty) > 0 {
+				if yes, err := a.anyCrashed(); err != nil || yes {
+					return errors.Join(&pause.InUse{Code: pause.Code{Name: "a function that crashed"}}, err)
+				}
 				if err := p.Outside(empty, since); err != nil {
 					return err
 				}
@@ -422,6 +500,68 @@ func (a *Conn) Call(hook, arg uint64, timeout time.Duration, library uint64) (bo
 // Release lets the held thread go on.
 func (a *Conn) Release() error {
 	_, err := a.request(13, nil)
+	return err
+}
+
+// Pointers finds what in the program's writable memory looks like a pointer
+// into one of these pieces: where it is, and its value. The program's own
+// thread stacks are part of that memory on Linux.
+func (a *Conn) Pointers(into [][2]uint64) ([][2]uint64, error) {
+	var body []byte
+	for _, p := range into {
+		body = le.AppendUint64(le.AppendUint64(body, p[0]), p[1])
+	}
+	b, err := a.request(41, body)
+	if err != nil {
+		return nil, err
+	}
+	out := make([][2]uint64, len(b)/16)
+	for i := range out {
+		out[i] = [2]uint64{le.Uint64(b[16*i:]), le.Uint64(b[16*i+8:])}
+	}
+	return out, nil
+}
+
+// Spare is room for new thread-locals (Linux).
+type Spare struct {
+	Offset uint64 // from the thread pointer
+	Image  uint64 // where new threads get their initial values from
+	Here   uint64 // in the thread that answers
+	Size   uint64
+}
+
+func (a *Conn) Spare() (s Spare, err error) {
+	b, err := a.request(51, nil)
+	if err != nil {
+		return s, err
+	}
+	_, err = binary.Decode(b, le, &s)
+	return s, err
+}
+
+// A Write is new content for memory with a protection as mprotect has it.
+type Write struct {
+	Addr uint64
+	Prot int
+	Data []byte
+}
+
+// Begin lets a program that was held go on, after the last changes: the
+// writes, and jumps from pair[0] to pair[1].
+func (a *Conn) Begin(pairs [][2]uint64, writes []Write) error {
+	var body []byte
+	for _, r := range pairs {
+		body = le.AppendUint64(le.AppendUint64(body, r[0]), r[1])
+	}
+	if _, err := a.request(7, body); err != nil {
+		return err
+	}
+	body = nil
+	for _, w := range writes {
+		body = le.AppendUint64(le.AppendUint64(le.AppendUint64(body, w.Addr), uint64(len(w.Data))), uint64(w.Prot))
+		body = append(body, w.Data...)
+	}
+	_, err := a.request(50, body)
 	return err
 }
 

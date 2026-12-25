@@ -10,22 +10,30 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/link"
 	"github.com/hamdiwanis/hotcraft/internal/record"
 	"github.com/hamdiwanis/hotcraft/internal/session"
+	"github.com/hamdiwanis/hotcraft/internal/watch"
 )
 
 const usage = `hcc runs a C or C++ program and patches it on every save.
 
-  hcc run [-p DIR] [-build CMD] [-log FILE] [-v] -- PROGRAM [ARGS...]
-  hcc attach [-p DIR] [-log FILE] [-v] PID
+  hcc run [-p DIR] [-build CMD] [-log FILE] [-v] [-notify] [-on-patch CMD]
+          [-- PROGRAM [ARGS...]]
+  hcc attach [-p DIR] [-log FILE] [-v] [-notify] [-on-patch CMD] PID
   hcc test [-p DIR] [-target NAME] [-n] [-log FILE] [-v] FILE [-- ARGS...]
-  hcc status [-pid N]
+  hcc status [-pid N] [-json]
   hcc restart [-pid N]
+  hcc retry [-pid N]
+  hcc skip [-pid N]
   hcc ran [-seconds N] [-edit] [-pid N]
+  hcc doctor [the same as for hcc run]
+  hcc report [the same as for hcc run]
   hcc try [NAME] [-dir DIR] [-log FILE] [-v]
+  hcc watch [DIR...]
   hcc version
   hcc deoptimize [-pid N] FILE
   hcc optimize [-pid N] FILE
@@ -34,14 +42,23 @@ const usage = `hcc runs a C or C++ program and patches it on every save.
              folder, or for a test the nearest one above it). Without that
              file, hcc run learns the commands from -build
   -build CMD the command that builds the program, such as "cmake --build build".
-             hcc runs it at the start, and when a change can't be patched
-             or the program crashed: then it starts the new build
+             hcc runs it at the start. When a change can't be patched or a
+             crash can't be fixed, hcc restarts the program, and builds only
+             if it has to
   -log FILE  write hcc's messages to a file, for a program that uses the
              whole terminal; read them in another one with tail -f FILE
-  -v         print timings
+  -v         print timings and compile commands
+  -notify    show on the desktop what a save led to
+  -on-patch CMD
+             run a command after every save that was patched, was refused or
+             didn't compile, and after every restart. HOTCRAFT_RESULT has
+             "patched", "refused", "error" or "restarted"
 
 hcc attach does the same for a program that is already running, without a
 restart. When hcc ends, the program goes on with the code it has.
+
+A file called hotcraft.json can hold the program and these options, and more.
+Then hcc run alone starts the program. See docs/settings.md.
 
 test builds the program of one test from only the files that the test needs,
 and runs it. It works with Ninja and with CMake's Makefiles.
@@ -51,9 +68,11 @@ and runs it. It works with Ninja and with CMake's Makefiles.
   -n           build it, but don't run it
 
 From another terminal, status shows what runs and what is patched, and restart
-starts the program again: a new build of it if hcc has -build, otherwise the one
-from before, without the patches. Ctrl-\ in hcc's own terminal does that too.
-A program that hcc has attached to isn't restarted.
+starts the program again with everything you saved. Ctrl-\ in hcc's own terminal
+does that too. A program that hcc has attached to isn't restarted.
+
+After a crash the program waits, and goes on when you save the fix. retry goes on
+without a save, and skip leaves the function that crashed: it returns 0.
 
 In an optimised program, deoptimize gives a source file code that a debugger can
 follow, and optimize puts it back.
@@ -66,8 +85,16 @@ such as press a button. It leaves out those that run all the time.
 
   -pid N     the program to use, if several run under hcc
 
+doctor checks what decides whether hcc works here, and says how to repair what
+doesn't. report writes that, the versions of your tools and hcc's messages into
+a file, for a bug report. It sends nothing.
+
 try fetches, builds and starts a well-known program, ready to edit. Without a
 name it lists them.
+
+For editors, watch prints what happens in every running hcc, one JSON object per
+line, until it is stopped. With folders, only programs from there count.
+docs/protocol.md describes it.
 `
 
 // heard gets what say says, if it isn't nil.
@@ -90,7 +117,7 @@ func main() {
 		command = os.Args[1]
 	}
 	switch command {
-	case "run", "attach":
+	case "run", "attach", "doctor", "report":
 	case "test":
 		r, err := prepareTest(os.Args[2:])
 		finish(r, err)
@@ -114,18 +141,37 @@ func main() {
 	if !attaching {
 		build = fs.String("build", "", "")
 	}
+	onPatch := fs.String("on-patch", "", "")
+	notify := fs.Bool("notify", false, "")
 	fs.Parse(os.Args[2:])
-	pid, err := strconv.Atoi(fs.Arg(0))
-	if fs.NArg() == 0 || attaching && (fs.NArg() > 1 || err != nil || pid <= 0) {
+	r := &runner{db: *db, command: *build, verbose: *verbose, args: fs.Args(), informer: informer{command: *onPatch, notify: *notify}}
+	if attaching {
+		pid, err := strconv.Atoi(fs.Arg(0))
+		if fs.NArg() != 1 || err != nil || pid <= 0 {
+			fs.Usage()
+			os.Exit(2)
+		}
+		r.pid = pid
+	}
+	err := r.configure(fs, log)
+	switch {
+	case err != nil:
+	case command == "doctor":
+		messages = os.Stdout
+		os.Exit((&doctor{runner: r}).examine())
+	case command == "report":
+		if err := r.writeReport(); err != nil {
+			say("✗", "%v", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if err == nil && len(r.args) == 0 {
 		fs.Usage()
 		os.Exit(2)
 	}
 	logTo(*log)
-	r := &runner{db: *db, command: *build, verbose: *verbose, args: fs.Args()}
-	if attaching {
-		r.pid = pid
-	}
-	finish(r, nil)
+	finish(r, err)
 }
 
 func logTo(path string) {
@@ -164,7 +210,11 @@ func say(mark, format string, args ...any) {
 }
 
 func write(mark, text string) {
-	fmt.Fprintf(messages, "hcc %s %s\n", mark, strings.ReplaceAll(text, "\n", "\n      "))
+	line := fmt.Sprintf("hcc %s %s\n", mark, strings.ReplaceAll(text, "\n", "\n      "))
+	fmt.Fprint(messages, line)
+	if kept != nil {
+		fmt.Fprint(kept, time.Now().Format("15:04:05.000 ")+line)
+	}
 }
 
 func (h *runner) report(r *session.Result, err error, changed map[string]bool, waited, took time.Duration) {
@@ -188,12 +238,23 @@ func (h *runner) report(r *session.Result, err error, changed map[string]bool, w
 	}
 	switch {
 	case len(r.Patched) > 0:
-		h.tell(e, "✓", "patched %s · %dms", list(r.Patched, h.verbose), took.Milliseconds())
+		moved := ""
+		if n := len(r.Moved); n > 0 {
+			moved = fmt.Sprintf(", and moved %s to the new code", loops(r.Moved, len(r.Patched) == 1, h.verbose))
+		}
+		h.tell(e, "✓", "patched %s%s · %dms", list(r.Patched, h.verbose), moved, took.Milliseconds())
+	case r.Stays != "":
+		h.tell(e, "↻", "%s", again(r))
+	case len(r.Moved) > 0:
+		h.tell(e, "✓", "moved %s to the new code · %dms", loops(r.Moved, false, h.verbose), took.Milliseconds())
 	case len(notes) > 0:
 		h.tell(e, "·", "%s", notes[0])
 		notes = notes[1:]
 	default:
 		h.tell(e, "·", "no function changed")
+	}
+	if w := unsure(r); w != "" {
+		say("!", "%s", w)
 	}
 	for _, n := range notes {
 		say("·", "%s", n)
@@ -208,6 +269,33 @@ func (h *runner) report(r *session.Result, err error, changed map[string]bool, w
 		}
 		say("·", "waited %v for the save, compile %v%s, link %v, load %v, program stopped for %v", waited.Round(time.Millisecond), r.Compile.Round(time.Millisecond), how, r.Link.Round(10*time.Microsecond), r.Load.Round(10*time.Microsecond), r.Stopped.Round(time.Microsecond))
 	}
+}
+
+// unsure says which part of a patch has no effect, or "".
+func unsure(r *session.Result) string {
+	if r.Stays == "" || len(r.Patched) == 0 {
+		return ""
+	}
+	return again(r)
+}
+
+func again(r *session.Result) string {
+	if errors.As(r.Why, new(*session.Debugger)) {
+		return fmt.Sprintf("%s keeps its old code for now: %v", r.Stays, r.Why)
+	}
+	return fmt.Sprintf("%s keeps its old code, because it runs until the program ends and can't go on in the new one (%v): build and start the program again", r.Stays, r.Why)
+}
+
+// loops names the running loops of functions. If only one function was
+// mentioned, it's clear whose loop it is.
+func loops(names []string, clear, verbose bool) string {
+	switch {
+	case clear:
+		return "its running loop"
+	case len(names) == 1:
+		return "the running loop of " + list(names, verbose)
+	}
+	return "the running loops of " + list(names, verbose)
 }
 
 // list names functions. Without -v it leaves out their parameters, and all
@@ -255,17 +343,13 @@ func short(name string) string {
 	return name
 }
 
-func stamps(files []string) map[string]string {
-	out := make(map[string]string, len(files))
-	for _, f := range files {
-		if fi, err := os.Stat(f); err == nil {
-			out[f] = fmt.Sprint(fi.Size(), fi.ModTime().UnixNano())
-		} else {
-			out[f] = ""
-		}
-	}
-	return out
-}
+var watched = sync.OnceValue(func() *watch.Files {
+	return watch.New(func(text string) { say("!", "%s", text) })
+})
+
+func stamps(files []string) map[string]string { return watched().Stamps(files) }
+
+func fresh(files []string) map[string]string { return watched().Fresh(files) }
 
 func emptied(changed map[string]bool, now map[string]string) bool {
 	for f := range changed {

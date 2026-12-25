@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -29,7 +30,7 @@ func (r *runner) record() (err error) {
 	if r.db != "" || r.hasDatabase() {
 		return nil
 	}
-	r.rec, err = record.Open(".")
+	r.rec, err = record.Open(cmp.Or(r.base, "."))
 	return err
 }
 

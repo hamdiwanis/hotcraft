@@ -7,6 +7,7 @@ import (
 	"debug/macho"
 	"encoding/binary"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -24,13 +25,7 @@ func Places(path string) (map[string]Place, error) {
 	if err != nil {
 		return nil, err
 	}
-	var d *dwarf.Data
-	var names map[uint64][]string
-	if bytes.HasPrefix(b, []byte(elf.ELFMAG)) {
-		d, names, err = elfFunctions(b)
-	} else {
-		d, names, err = machoFunctions(b)
-	}
+	d, names, err := functions(b)
 	if err != nil {
 		return nil, err
 	}
@@ -47,7 +42,7 @@ func Places(path string) (map[string]Place, error) {
 		switch e.Tag {
 		case dwarf.TagCompileUnit:
 			unit, files, opening = e, nil, nil
-			if lr, err := d.LineReader(e); err == nil && lr != nil {
+			if lr := lines(d, e); lr != nil {
 				files = lr.Files()
 			}
 		case dwarf.TagSubprogram:
@@ -107,12 +102,28 @@ func place(d *dwarf.Data, e *dwarf.Entry, files []*dwarf.LineFile) (Place, bool)
 	return Place{files[file].Name, int(line)}, true
 }
 
+// lines returns the line table of a unit, or nil, with full file names. clang
+// names headers relative to the folder that it ran in.
+func lines(d *dwarf.Data, unit *dwarf.Entry) *dwarf.LineReader {
+	r, err := d.LineReader(unit)
+	if r == nil || err != nil {
+		return nil
+	}
+	dir, _ := unit.Val(dwarf.AttrCompDir).(string)
+	for _, f := range r.Files() {
+		if f != nil && !filepath.IsAbs(f.Name) {
+			f.Name = filepath.Join(dir, f.Name)
+		}
+	}
+	return r
+}
+
 // openings returns the first line of each function. gcc says nowhere else where
 // the body of a lambda is.
 func openings(d *dwarf.Data, unit *dwarf.Entry, names map[uint64][]string) map[uint64]Place {
 	out := map[uint64]Place{}
-	r, err := d.LineReader(unit)
-	if r == nil || err != nil {
+	r := lines(d, unit)
+	if r == nil {
 		return out
 	}
 	for {
@@ -124,6 +135,13 @@ func openings(d *dwarf.Data, unit *dwarf.Entry, names map[uint64][]string) map[u
 			out[l.Address] = Place{l.File.Name, l.Line}
 		}
 	}
+}
+
+func functions(object []byte) (*dwarf.Data, map[uint64][]string, error) {
+	if bytes.HasPrefix(object, []byte(elf.ELFMAG)) {
+		return elfFunctions(object)
+	}
+	return machoFunctions(object)
 }
 
 // elfFunctions reads the debug information of an object file in which every

@@ -104,10 +104,10 @@ func (l *linker) checkStatics(source string, old, new *obj.File) {
 // checkNew refuses a new function or variable if the program did without it,
 // or uses the one of a library.
 func (l *linker) checkNew(source string, old, new *obj.File) {
-	fresh := map[string]bool{}
+	fresh := map[string]*obj.Sym{}
 	for n, d := range new.Defs {
-		if d.Atom != nil && d.Global && !d.Weak && old.Defs[n] == nil && l.Globals[n] == nil {
-			fresh[n] = true
+		if d.Atom != nil && d.Global && old.Defs[n] == nil && l.Globals[n] == nil {
+			fresh[n] = d
 		}
 	}
 	if len(fresh) == 0 {
@@ -120,11 +120,15 @@ func (l *linker) checkNew(source string, old, new *obj.File) {
 		for _, src := range slices.Sorted(maps.Keys(p.Objects)) {
 			for _, a := range p.Objects[src].Atoms {
 				for _, r := range a.Relocs {
-					if r.Sym == nil || r.Sym.Atom != nil || !fresh[r.Sym.Name] || p.Globals[r.Sym.Name] != nil || a.Name() != "" && p.Program.find(src, a) == nil {
+					if r.Sym == nil || r.Sym.Atom != nil || fresh[r.Sym.Name] == nil || p.Globals[r.Sym.Name] != nil || a.Name() != "" && p.Program.find(src, a) == nil {
 						continue
 					}
-					if p != l && new.Defs[r.Sym.Name].Hidden {
+					d := fresh[r.Sym.Name]
+					if p != l && d.Hidden {
 						continue
+					}
+					if d.Weak && !r.Sym.Weak && (strings.HasPrefix(r.Sym.Name, "_Z") || strings.HasPrefix(r.Sym.Name, "__Z")) {
+						continue // a template or an inline function is the same one in the library
 					}
 					if r.Sym.Weak {
 						l.reason("the program was linked without %s, which is in %s now", r.Sym.Name, filepath.Base(source))
@@ -136,7 +140,7 @@ func (l *linker) checkNew(source string, old, new *obj.File) {
 		}
 	}
 	for _, n := range slices.Sorted(maps.Keys(fresh)) {
-		if new.Defs[n].Hidden || slices.ContainsFunc(l.peers, func(p *linker) bool { return p.defines(source, n) }) {
+		if new.Defs[n].Hidden || new.Defs[n].Weak || slices.ContainsFunc(l.peers, func(p *linker) bool { return p.defines(source, n) }) {
 			continue // or a part of both
 		}
 		if who := l.another(n, false); who != "" {
@@ -249,6 +253,12 @@ func (l *linker) checkPlace(k *Known, source string, a *obj.Atom) {
 // labels reports whether data is the table of labels that a function jumps to.
 // Each version of the function needs its own.
 func labels(t, fn *obj.Atom) bool { return fn.Kind == obj.Text && t.Labels(fn) }
+
+func (l *linker) checkStack(old, new *obj.File) {
+	if new.ExecStack && !old.ExecStack && !l.ExecStack {
+		l.reason("the address of a nested function is used, and the program can't run code on its stack")
+	}
+}
 
 // wrapped is the error for a function that calls may go around.
 func (l *linker) wrapped(name string) error {

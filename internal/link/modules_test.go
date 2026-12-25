@@ -23,7 +23,7 @@ func prefix() string {
 	return ""
 }
 
-func placed(f *obj.File, at uint64) *Program {
+func programAt(f *obj.File, at uint64) *Program {
 	p := &Program{Globals: map[string]*Known{}, Locals: map[string]map[string]*Known{"a.c": {}}, Objects: map[string]*obj.File{}, Partial: map[string]bool{},
 		Page: 4096, Code: at + 1<<20, CodeEnd: at + 2<<20, DataAt: at + 2<<20, DataEnd: at + 3<<20, JumpSize: 5,
 		Lookup: func(string) (uint64, error) { return 0, nil }}
@@ -41,7 +41,7 @@ func TestAllModulesOrNone(t *testing.T) {
 	old := compile(t, "int f(void) { return 1; }")
 	good := compile(t, "int f(void) { return 2; }")
 	bad := compile(t, "static __thread int fresh; int f(void) { return fresh; }")
-	a, b := placed(old, 1<<30), placed(old, 1<<30+1<<24)
+	a, b := programAt(old, 1<<30), programAt(old, 1<<30+1<<24)
 	ps, err := Link([]Part{{a, []Change{{Source: "a.c", New: good}}}, {b, []Change{{Source: "a.c", New: bad}}}})
 	var re *Restart
 	if !errors.As(err, &re) || ps != nil {
@@ -65,7 +65,7 @@ func TestBound(t *testing.T) {
 		t.Skip("reads x86-64 code")
 	}
 	src := "int g(void) { return 1; } int f(void) { return g() + 1; }"
-	p := placed(compile(t, src), 1<<30)
+	p := programAt(compile(t, src), 1<<30)
 	p.Globals["g"].Bind = "g"
 	p.Bound = func(name string, own uint64) (uint64, error) { return own + 1<<20, nil }
 	ps, err := p.Link([]Change{{Source: "a.c", New: compile(t, strings.Replace(src, "+ 1", "+ 2", 1))}})
@@ -95,11 +95,11 @@ func TestMoved(t *testing.T) {
 			t.Errorf("%v, %v", ps, err)
 		}
 	}
-	a := placed(compile(t, src), 1<<30)
-	user := placed(compile(t, "extern int hero; int g(void) { return hero; }"), 1<<30+1<<24)
+	a := programAt(compile(t, src), 1<<30)
+	user := programAt(compile(t, "extern int hero; int g(void) { return hero; }"), 1<<30+1<<24)
 	refused(Link([]Part{move(a), {user, nil}}))
 
-	twin := placed(compile(t, src), 1<<30+1<<25)
+	twin := programAt(compile(t, src), 1<<30+1<<25)
 	twin.Globals[hero].Bind = hero
 	bound := a.Globals[hero].Addr
 	twin.Bound = func(string, uint64) (uint64, error) { return bound, nil }
@@ -129,7 +129,7 @@ void kill(void *p) { *(int *)p = 0; }
 void setup(void) { __cxa_atexit(kill, &hero, 0); }`
 	hero, kill := prefix()+"hero", prefix()+"kill"
 	f := compile(t, src)
-	a, b := placed(f, 1<<30), placed(f, 1<<30+1<<24)
+	a, b := programAt(f, 1<<30), programAt(f, 1<<30+1<<24)
 	for _, p := range []*Program{a, b} {
 		p.Lookup = func(string) (uint64, error) { return 1 << 30, nil }
 	}

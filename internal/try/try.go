@@ -7,10 +7,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"slices"
 	"strings"
+
+	"github.com/hamdiwanis/hotcraft/internal/compdb"
 )
 
 type Ready struct {
@@ -42,7 +43,7 @@ func (p *Program) Get(dir string, note func(format string, args ...any)) (*Ready
 	}
 	r := &Ready{
 		DB:    build,
-		Build: fmt.Sprintf("cmake --build %s --target %s --parallel %d", quote(build), p.target, runtime.NumCPU()),
+		Build: fmt.Sprintf("cmake --build %s --target %s --parallel %d", compdb.Quote(build), p.target, runtime.NumCPU()),
 		Args:  []string{filepath.Join(build, p.path)},
 	}
 	for _, a := range p.args {
@@ -184,11 +185,4 @@ func (p *Program) Suggest(dir string) string {
 		fmt.Fprintf(&out, "\n%s:%d  %s\n  - %s\n  + %s", path, line, e.Effect, e.Old, e.New)
 	}
 	return out.String()
-}
-
-func quote(s string) string {
-	if regexp.MustCompile(`^[\w./+-]+$`).MatchString(s) {
-		return s
-	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

@@ -6,7 +6,6 @@ import (
 	"debug/elf"
 	"debug/macho"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -22,7 +21,8 @@ type Sym struct {
 	Weak bool // other files may have it too
 	Func bool
 
-	Picks bool // an ifunc: a function that picks the one to use, at startup
+	Picks bool     // an ifunc: a function that picks the one to use, at startup
+	Also  []string // other functions at its address: names for it, or the linker merged them
 }
 
 type Image struct {
@@ -34,20 +34,19 @@ type Image struct {
 	units   []unit
 	sources []*source // of an ELF program with debug information
 	sized   bool      // the symbols' sizes are exact
+	// Slots has the names of the pointers to other libraries' functions and
+	// variables, by address (Linux).
+	Slots map[uint64]string
 	// TPOff turns the address of a thread-local into its offset from the
 	// thread pointer (Linux).
 	TPOff     int64
 	ExecStack bool // the program may run code on its stack
 
-	// Folded are functions with the same address: the linker merged those with
-	// equal code, or they are names for one.
-	Folded map[uint64][]string
-
-	code   []segment
+	code   []content
 	stacks string
 }
 
-type segment struct {
+type content struct {
 	addr uint64
 	data []byte
 }
@@ -89,19 +88,7 @@ func Open(path string) (*Image, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	im.Folded = map[uint64][]string{}
-	add := func(syms map[string]Sym) {
-		for n, y := range syms {
-			if y.Func && !slices.Contains(im.Folded[y.Addr], n) {
-				im.Folded[y.Addr] = append(im.Folded[y.Addr], n)
-			}
-		}
-	}
-	add(im.Globals)
-	for _, u := range im.units {
-		add(u.syms)
-	}
-	maps.DeleteFunc(im.Folded, func(_ uint64, names []string) bool { return len(names) < 2 })
+	im.share()
 	return im, nil
 }
 
@@ -132,6 +119,9 @@ func (im *Image) readELF() error {
 		return fmt.Errorf("no symbol table (is the program stripped?): %w", err)
 	}
 	im.ExecStack = !slices.ContainsFunc(e.Progs, func(p *elf.Prog) bool { return p.Type == elf.PT_GNU_STACK && p.Flags&elf.PF_X == 0 })
+	if err := im.readSlots(e); err != nil {
+		return err
+	}
 	for _, p := range e.Progs {
 		if p.Type == elf.PT_TLS {
 			if al := max(p.Align, 1); e.Machine == elf.EM_AARCH64 {
@@ -150,7 +140,7 @@ func (im *Image) readELF() error {
 			if err != nil {
 				return err
 			}
-			im.code = append(im.code, segment{s.Addr, b})
+			im.code = append(im.code, content{s.Addr, b})
 		}
 	}
 	if err := im.readDynamic(e); err != nil {
@@ -194,6 +184,26 @@ func (im *Image) readELF() error {
 	return nil
 }
 
+func (im *Image) readSlots(e *elf.File) error {
+	im.Slots = map[uint64]string{}
+	syms, _ := e.DynamicSymbols() // none if it's linked statically
+	for _, s := range e.Sections {
+		if s.Type != elf.SHT_RELA || s.Flags&elf.SHF_ALLOC == 0 {
+			continue
+		}
+		b, err := s.Data()
+		if err != nil {
+			return err
+		}
+		for ; len(b) >= 24; b = b[24:] {
+			if i := e.ByteOrder.Uint64(b[8:]) >> 32; i > 0 && i <= uint64(len(syms)) {
+				im.Slots[e.ByteOrder.Uint64(b)] = syms[i-1].Name
+			}
+		}
+	}
+	return nil
+}
+
 // Debugger symbol types: they group a Mach-O file's symbols by source file.
 const (
 	nFUN   = 0x24
@@ -230,7 +240,7 @@ func (im *Image) readMachO() error {
 			if err != nil {
 				return err
 			}
-			im.code = append(im.code, segment{s.Addr, b})
+			im.code = append(im.code, content{s.Addr, b})
 		}
 	}
 	sort.Slice(addrs, func(i, j int) bool { return addrs[i] < addrs[j] })

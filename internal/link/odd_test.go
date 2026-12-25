@@ -105,6 +105,9 @@ func TestOdd(t *testing.T) {
 		{name: "weak function that isn't used", a: "__attribute__((weak)) int hook(void) { return 1; }", b: "int hook(void) { return 2; }", file: "a.c", text: "__attribute__((weak)) int hook(void) { return 3; }"},
 		{name: "two strong functions", a: "int f(void) { return 1; }", b: "int b;", file: "b.c", text: "int f(void) { return 2; }", refused: "f is in a.c and in b.c"},
 		{name: "defines what was weakly undefined", a: "extern int maybe(void) __attribute__((weak)); int f(void) { return maybe ? maybe() : 0; }", b: "int b;", file: "b.c", text: "int maybe(void) { return 2; }", refused: "the program was linked without"},
+		{name: "defines it as weak too", a: "extern int maybe(void) __attribute__((weak)); int f(void) { return maybe ? maybe() : 0; }", b: "int b;", file: "b.c", text: "__attribute__((weak)) int maybe(void) { return 2; }", refused: "the program was linked without"},
+		{name: "weak copy of a library's function", a: "int rand(void); int f(void) { return rand(); }", b: "int b;", file: "b.c", text: "__attribute__((weak)) int rand(void) { return 2; }", refused: "the one of a library"},
+		{name: "template that a library has too", a: "int _Z3getv(void); int f(void) { return _Z3getv(); }", b: "int b;", file: "b.c", text: "__attribute__((weak)) int _Z3getv(void) { return 2; }"},
 		{name: "defines a library's function", a: "int rand(void); int f(void) { return rand(); }", b: "int b;", file: "b.c", text: "int rand(void) { return 2; }", refused: "the one of a library"},
 		{name: "wrapped function", a: "int f(void) { return 1; }", b: "int f(void); int __real_f(void); int __wrap_f(void) { return 2; } int g(void) { return f(); }", file: "b.c", text: "int f(void); int __real_f(void); int __wrap_f(void) { return 2; } int g(void) { return f() + 1; }", refused: "--wrap", elf: true},
 		{name: "labels in the same place", a: with("K", "", "MORE", "n = !n;").Replace(interp), file: "a.c", text: with("K", "", "MORE", "n = ~n;").Replace(interp), patched: []string{"f"}},
@@ -187,6 +190,26 @@ func (e edit) check(t *testing.T, goos string, cc []string) {
 			}
 		})); n > 1 {
 			t.Errorf("a new copy of n: %v", p.Locals["a.c"])
+		}
+	}
+}
+
+func TestMerged(t *testing.T) {
+	for goos, cc := range compilers() {
+		f := func(n string) *obj.File {
+			return object(t, cc[0], "int f(void) { return "+n+"; }\nint g(void) { return 1; }")
+		}
+		for also, refused := range map[string]bool{"": false, "g": true, "f.localalias": false, "f in b.c": true} {
+			p := started(goos, map[string]*obj.File{"a.c": f("1")})
+			for n, k := range p.Globals {
+				if strings.TrimPrefix(n, "_") == "f" && also != "" {
+					k.Also = []string{strings.TrimSuffix(n, "f") + also}
+				}
+			}
+			_, err := p.Link([]Change{{Source: "a.c", New: f("2")}})
+			if got := err != nil && strings.Contains(err.Error(), "have the same code in the program"); got != refused || err != nil && !refused {
+				t.Errorf("%s, with %q: %v", goos, also, err)
+			}
 		}
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"github.com/hamdiwanis/hotcraft/internal/debug"
 	"github.com/hamdiwanis/hotcraft/internal/link"
 	"github.com/hamdiwanis/hotcraft/internal/obj"
+	"github.com/hamdiwanis/hotcraft/internal/pause"
 )
 
 type object struct {
@@ -30,14 +31,17 @@ func (s *Session) Describe() {
 			}
 		}
 	}()
-	news := s.news
-	s.news = nil
-	for _, p := range news {
-		s.describe(p)
-	}
+	s.introduce()
 }
 
-func (s *Session) describe(p *link.Patch) {
+func (s *Session) introduce() {
+	for _, p := range s.news {
+		s.describePatch(p)
+	}
+	s.news = nil
+}
+
+func (s *Session) describePatch(p *link.Patch) {
 	for _, f := range p.Loaded {
 		o := object{}
 		var steps []uint64
@@ -73,25 +77,25 @@ func (s *Session) retract(n int) {
 	s.objects, s.news = s.objects[:n], nil
 }
 
-// undescribe drops the descriptions of code that can't run any more. at is where threads are.
-func (s *Session) undescribe(at []uint64) {
+// undescribe drops the descriptions of code that can't run any more.
+func (s *Session) undescribe(stacks []pause.Stack) {
 	dead := map[uint64]bool{}
-	for at, f := range s.replaced {
-		dead[at] = f.live.from != at+s.exe.prog.JumpSize // or it's in use again
+	for _, f := range s.replaced {
 		for _, o := range f.old {
-			dead[o.from] = true
+			dead[o.at] = true
 		}
+	}
+	runs := func(f span) bool {
+		in := func(pc uint64) bool { return pc >= f.from && pc <= f.to }
+		return slices.ContainsFunc(stacks, func(t pause.Stack) bool {
+			return slices.ContainsFunc(t.At, in) || slices.ContainsFunc(t.Maybe, in)
+		})
 	}
 	s.objects = slices.DeleteFunc(s.objects, func(o object) bool {
 		if slices.ContainsFunc(o.funcs, func(f span) bool { return !dead[f.from] }) {
 			return false
 		}
-		for _, f := range slices.Concat(o.funcs, o.parts) {
-			if slices.ContainsFunc(at, func(pc uint64) bool { return pc >= f.from && pc <= f.to }) {
-				return false
-			}
-		}
-		return s.Conn.Forget(o.id) == nil
+		return !slices.ContainsFunc(slices.Concat(o.funcs, o.parts), runs) && s.Conn.Forget(o.id) == nil
 	})
 }
 

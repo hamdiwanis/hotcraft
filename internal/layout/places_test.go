@@ -78,3 +78,83 @@ int main() {
 		t.Errorf("lambdas at %v, want lines 17 and 20", lines)
 	}
 }
+
+func TestPlacesInScopes(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	header, source := filepath.Join(dir, "a.h"), filepath.Join(dir, "a.cpp")
+	os.WriteFile(header, []byte(`#include <vector>
+inline int in_header() { return 1; }
+`), 0o600)
+	os.WriteFile(source, []byte(`#include "a.h"
+namespace n {
+struct S {
+	S();
+	int inside() { return 2; }
+	int outside();
+};
+S::S() {}
+int S::outside() { return 3; }
+}
+static int hidden() { return 4; }
+extern "C" int plain() { return 5; }
+template <class T> T twice(T x) { return x + x; }
+namespace deep { namespace { int secret() { return 6; } } }
+static int same(int x) { return x; }
+static int same(long x) { return x; }
+#line 1 "/elsewhere/b.cpp"
+int moved() {
+	auto f = [](int x) {
+		return x;
+	};
+	n::S s;
+	return f(1) + s.inside() + s.outside() + hidden() + twice(2) + in_header() + deep::secret() + same(1) + same(1L);
+}
+`), 0o600)
+	cxx := os.Getenv("CXX")
+	if cxx == "" {
+		cxx = "c++"
+	}
+	object := filepath.Join(dir, "a.o")
+	cmd := exec.Command(cxx, "-g", "-O0", "-c", "a.cpp", "-o", object)
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	got, err := Places(object)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		symbol string
+		want   Place
+	}{
+		{"_Z9in_headerv", Place{header, 2}},
+		{"_ZN1n1SC2Ev", Place{source, 8}},
+		{"_ZN1n1S6insideEv", Place{source, 5}},
+		{"_ZN1n1S7outsideEv", Place{source, 9}},
+		{"_ZL6hiddenv", Place{source, 11}},
+		{"plain", Place{source, 12}},
+		{"_Z5twiceIiET_S0_", Place{source, 13}},
+		{"_ZN4deep12_GLOBAL__N_16secretEv", Place{source, 14}},
+		{"_ZL4samei", Place{source, 15}},
+		{"_ZL4samel", Place{source, 16}},
+		{"_Z5movedv", Place{"/elsewhere/b.cpp", 1}},
+	} {
+		if runtime.GOOS == "darwin" {
+			c.symbol = "_" + c.symbol
+		}
+		if p := got[c.symbol]; p != c.want {
+			t.Errorf("%s is at %v, want %v", c.symbol, p, c.want)
+		}
+	}
+	lambda := false
+	for n, p := range got {
+		lambda = lambda || strings.Contains(n, "_ZZ5movedv") && p == (Place{"/elsewhere/b.cpp", 2})
+	}
+	if !lambda {
+		t.Errorf("the lambda isn't in %v", got)
+	}
+}

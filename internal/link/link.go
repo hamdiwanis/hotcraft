@@ -7,7 +7,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"maps"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -29,7 +28,9 @@ type Known struct {
 	Bind  string // the name that references find it by, if the loader may have taken another module's
 	Added bool   // by a patch
 
-	Shared []string // functions with the same address
+	Also []string // other functions at the same address
+
+	since int // the patch that gave it a new address, or 0
 
 	jumps bool   // the function has been redirected
 	spans []Span // where its latest code is then
@@ -48,7 +49,6 @@ type Program struct {
 	Optimised map[string]bool             // source files that were compiled with optimisation
 	Foreign   map[string]string           // and those that weren't compiled as expected, with a function that shows it
 	Read      func(addr, n uint64) []byte // the program's own code
-	names     map[string]bool             // of all functions in Objects
 	taken     map[string]map[string]bool  // by source file: functions that the program may have pointers to
 	old       []retired                   // code that may still run
 	written   []written                   // code of patches
@@ -59,6 +59,8 @@ type Program struct {
 	left   map[uint64][][2]uint64     // by destructor: abandoned objects, which it must not touch
 	anew   map[string]bool            // shared symbols that moved: the loader still finds the old ones
 	absent map[string]map[string]bool // by source file: what it had when the program was built, but isn't found
+	past   past
+	moves  int // patches that gave something a new address
 
 	Page            uint64
 	Code, CodeEnd   uint64 // free part of the code pool
@@ -83,6 +85,7 @@ type Change struct {
 	Source string
 	New    *obj.File
 	Keep   []string // functions to load although nothing calls them
+	Recast []string // functions whose parameters or result changed
 
 	// The program carries its objects over to a new layout. These variables
 	// and vtables, which are objects of it or belong to it, start anew.
@@ -102,13 +105,18 @@ type Restart struct {
 
 func (r *Restart) Error() string { return "needs a restart: " + strings.Join(r.Reasons, "; ") }
 
+var errFull = &Restart{Reasons: []string{"the memory for patched code is full"}}
+
 type Redirect struct {
-	At, To uint64
-	Size   uint64 // of the code at At, or 0
-	Body   uint64 // the new function, if To isn't it
-	ToSize uint64 // its size
-	Name   string
-	Old    []byte // what the function was compiled to, without addresses
+	At, To  uint64
+	Size    uint64 // of the code at At, or 0
+	Body    uint64 // the new function, if To isn't it
+	ToSize  uint64 // its size
+	Name    string
+	Source  string // the file that the new code is from
+	Was, Is string // fingerprints of the old code and the new
+	Old     []byte // what the function was compiled to, without addresses
+	Renewed map[uint64]int
 }
 
 type Patch struct {
@@ -117,14 +125,18 @@ type Patch struct {
 	Unwind             uint64 // address of the unwind records in Data, 0 if none
 	UnwindLen          uint64
 	Redirects          []Redirect
-	Added              []string // new functions
-	Kept               []string // variables whose new initial value was not applied
-	Avoid              []Span   // old code that no thread may be in, or return to, meanwhile
+	Writes             []Write
+	Startup            []Redirect // new functions that run before main, which nothing jumps to
+	Added              []string   // new functions
+	Kept               []string   // variables whose new initial value was not applied
+	Moved              []Moved    // constants with a new address
+	Avoid              []Span     // old code that no thread may be in, or return to, meanwhile
 	Frames             []Frame
 	Originals          []Redirect // functions that get their first bytes from the program's file back
 	Stay               []string   // functions that Deoptimize couldn't replace
 	Loaded             []*Loaded
 
+	recast []string // functions that weren't redirected: old callers need the old ones
 	spend  func()
 	commit []func()
 }
@@ -179,6 +191,7 @@ type linker struct {
 	pairs map[[2]uint64]uint64 // module and offset of a thread-local to the address of its slot
 	bound map[*Known]uint64    // where references to Known.Bind go
 	funcs []swap
+	whole *whole // set if the program hasn't begun
 }
 
 func (p *Program) table(source string, global bool) map[string]*Known {
@@ -238,16 +251,8 @@ func (p *Program) Baseline(source string, f *obj.File) {
 		p.absent = map[string]map[string]bool{}
 	}
 	p.absent[source] = map[string]bool{}
-	if p.names == nil {
-		p.names = map[string]bool{}
-	}
 	p.point(source, f.Pointed())
 	for _, a := range f.Atoms {
-		if a.Kind == obj.Text {
-			for _, n := range a.Names {
-				p.names[n.Name] = true
-			}
-		}
 		for _, n := range a.Names {
 			t := p.table(source, n.Global)
 			if n.Raw != "" {
@@ -269,31 +274,6 @@ func (p *Program) Baseline(source string, f *obj.File) {
 	}
 }
 
-// Clone returns a copy that patches don't change.
-func (p *Program) Clone() *Program {
-	table := func(t map[string]*Known) map[string]*Known {
-		out := make(map[string]*Known, len(t))
-		for n, k := range t {
-			c := *k
-			out[n] = &c
-		}
-		return out
-	}
-	q := *p
-	q.Globals, q.Objects = table(p.Globals), maps.Clone(p.Objects)
-	q.Locals = make(map[string]map[string]*Known, len(p.Locals))
-	for s, t := range p.Locals {
-		q.Locals[s] = table(t)
-	}
-	q.Optimised, q.names, q.old = maps.Clone(p.Optimised), maps.Clone(p.names), slices.Clone(p.old)
-	q.written = slices.Clone(p.written)
-	q.taken = make(map[string]map[string]bool, len(p.taken))
-	for s, t := range p.taken {
-		q.taken[s] = maps.Clone(t)
-	}
-	return &q
-}
-
 func (l *linker) refuseUnsure() {
 	l.changes = slices.DeleteFunc(slices.Clone(l.changes), func(c Change) bool {
 		u := l.Unsure[c.Source]
@@ -312,18 +292,20 @@ func (l *linker) refuseUnsure() {
 
 func (l *linker) compare() {
 	p := l.Program
-	seen := map[*Known]bool{}
+	saved, seen := map[string]bool{}, map[*Known]bool{}
 	for _, c := range l.changes {
+		saved[c.Source] = true
 		if old := p.Objects[c.Source]; old != nil {
 			if l.Optimised[c.Source] {
 				l.renumbered(old, c.New)
 			} else {
 				l.checkLambdas(old, c.New)
 			}
-			l.checkOdd(c.Source, old, c.New)
-			if c.New.ExecStack && !old.ExecStack && !p.ExecStack {
-				l.reason("the address of a nested function is used, and the program can't run code on its stack")
+			had := len(l.reasons)
+			if l.checkOdd(c.Source, old, c.New); len(l.reasons) == had {
+				l.checkCollected(c.Source, old, c.New)
 			}
+			l.checkStack(old, c.New)
 			if !slices.Equal(old.Startup(), c.New.Startup()) {
 				l.reason("code that runs at startup changed (a global's constructor or initial value)")
 			}
@@ -349,12 +331,23 @@ func (l *linker) compare() {
 			if k == nil || k.FP == fp || seen[k] || l.moved[k] != "" || l.same(c.Source, a, fp) {
 				continue
 			}
+			recast := !l.carry && slices.Contains(c.Recast, a.Name())
+			if recast && strings.TrimPrefix(a.Name(), "_") == "main" {
+				l.reason("the parameters or the result of main changed, and nothing calls it again")
+			}
 			switch {
+			case a.Kind == obj.Text && recast && !l.Optimised[c.Source]:
+				l.patch.recast = append(l.patch.recast, a.Name())
+				l.moved[k] = a.Name()
+				l.load(c.New, c.Source, a)
 			case a.Kind == obj.Text:
 				if !l.replaceable(c.Source, k, c.New, a) {
 					continue
 				}
 				l.checkOnce(c.Source, c.New, a)
+				if recast {
+					l.recast(c.Source, a)
+				}
 				seen[k] = true
 				l.funcs = append(l.funcs, swap{k, l.load(c.New, c.Source, a), c.Source})
 				l.patch.commit = append(l.patch.commit, func() { k.FP = fp })
@@ -370,10 +363,12 @@ func (l *linker) compare() {
 				seen[k] = true
 				l.patch.Kept = append(l.patch.Kept, a.Name())
 				l.patch.commit = append(l.patch.commit, func() { k.FP = fp })
+			case a.Kind == obj.ROData:
+				l.moveConst(c.New, c.Source, a, k)
 			}
 		}
 	}
-	for _, u := range l.users() {
+	for _, u := range l.users(saved) {
 		k := p.find(u.source, u.atom)
 		if seen[k] {
 			continue
@@ -455,39 +450,65 @@ func (l *linker) layout() error {
 }
 
 func (l *linker) relocate() error {
-	p := l.Program
 	for _, pl := range l.order {
 		for _, r := range pl.atom.Relocs {
-			err := l.apply(pl, r, pl.addr, false)
-			var far farError
-			if errors.As(err, &far) {
-				return &Restart{Reasons: []string{fmt.Sprintf("the program hasn't used %s before, and %s can't reach it without a new build", string(far), pl.atom.Name())}}
-			} else if err != nil {
-				return fmt.Errorf("%s+%#x: %w", pl.atom.Name(), r.Off, err)
+			if err := l.place(pl, r, pl.addr); err != nil {
+				return err
 			}
 		}
 	}
 	if err := l.unwind(); err != nil {
 		return err
 	}
+	since := func(k *Known) int {
+		if l.moved[k] != "" {
+			return l.moves + 1
+		}
+		return k.since
+	}
 	done := map[uint64]bool{}
 	for _, c := range l.funcs {
-		name := c.pl.atom.Name()
+		a, was := c.pl.atom, c.k.FP
 		if !done[c.k.Addr] {
 			done[c.k.Addr] = true
-			l.patch.Redirects = append(l.patch.Redirects, Redirect{At: c.k.Addr, To: l.guard(c.k, c.pl.addr), Size: c.k.Size, Body: c.pl.addr, ToSize: c.pl.atom.Size, Name: name, Old: l.compiled(c.source, name)})
-		}
-		spans := []Span{{From: c.pl.addr, To: c.pl.addr + c.pl.atom.Size, Name: name}}
-		for _, r := range c.pl.atom.Relocs {
-			if t := r.Sym.Atom; t != nil && obj.IsPart(t.Name()) && l.placed[t] != nil {
-				spans = append(spans, Span{From: l.placed[t].addr, To: l.placed[t].addr + t.Size, Name: name})
+			if old := l.Objects[c.source]; old != nil && old.Defs[a.Name()] != nil {
+				was = version(was, l.Renewed(c.source, old.Defs[a.Name()].Atom))
 			}
+			renewed := l.renewed(c.source, a, since)
+			l.patch.Redirects = append(l.patch.Redirects, Redirect{At: c.k.Addr, To: l.guard(c.k, c.pl.addr), Size: c.k.Size, Body: c.pl.addr, ToSize: a.Size,
+				Name: a.Name(), Source: c.source, Was: was, Is: version(c.pl.file.Fingerprint(a), renewed), Old: l.compiled(c.source, a.Name()), Renewed: renewed})
 		}
+		spans := l.spans(c.pl)
 		l.patch.commit = append(l.patch.commit, func() { c.k.jumps, c.k.spans = true, spans })
 	}
+	return l.room()
+}
+
+func (l *linker) spans(pl *place) []Span {
+	out := []Span{{From: pl.addr, To: pl.addr + pl.atom.Size, Name: pl.atom.Name()}}
+	for _, r := range pl.atom.Relocs {
+		if t := r.Sym.Atom; t != nil && obj.IsPart(t.Name()) && l.placed[t] != nil {
+			out = append(out, Span{From: l.placed[t].addr, To: l.placed[t].addr + t.Size, Name: pl.atom.Name()})
+		}
+	}
+	return out
+}
+
+func (l *linker) room() error {
 	l.patch.Code = padCode(l.patch.Code, 16)
-	if l.patch.CodeAddr+uint64(len(l.patch.Code)) > p.CodeEnd || l.patch.DataAddr+uint64(len(l.patch.Data)) > p.DataEnd {
-		return &Restart{Reasons: []string{"the memory for patched code is full"}}
+	if l.patch.CodeAddr+uint64(len(l.patch.Code)) > l.CodeEnd || l.patch.DataAddr+uint64(len(l.patch.Data)) > l.DataEnd {
+		return errFull
+	}
+	return nil
+}
+
+func (l *linker) place(pl *place, r obj.Reloc, at uint64) error {
+	err := l.apply(pl, r, at, false)
+	var far farError
+	if errors.As(err, &far) {
+		return &Restart{Reasons: []string{fmt.Sprintf("the program hasn't used %s before, and %s can't reach it without a new build", string(far), pl.atom.Name())}}
+	} else if err != nil {
+		return fmt.Errorf("%s+%#x: %w", pl.atom.Name(), r.Off, err)
 	}
 	return nil
 }
@@ -551,6 +572,9 @@ func (l *linker) checkLambdas(old, new *obj.File) {
 func (l *linker) record() {
 	l.patch.commit = append(l.patch.commit, func() {
 		for _, c := range l.changes {
+			l.note(&l.past, c)
+		}
+		for _, c := range l.changes {
 			l.Objects[c.Source] = c.New
 		}
 	})
@@ -567,10 +591,15 @@ func (l *linker) publish(pl *place) {
 	if k != nil && a.Kind != obj.ROData {
 		return // a changed function: it keeps its address, which now jumps here
 	}
-	if a.Kind == obj.Text {
+	if a.Kind == obj.Text && !slices.Contains(l.patch.recast, a.Name()) {
 		l.patch.Added = append(l.patch.Added, a.Name())
 	}
+	since := 0
+	if l.moved[l.Program.find(pl.source, a)] != "" {
+		since = l.moves + 1
+	}
 	l.patch.commit = append(l.patch.commit, func() {
+		l.moves = max(l.moves, since)
 		for _, n := range a.Names {
 			if n.Global && l.moved[l.Globals[n.Name]] != "" {
 				if l.anew == nil {
@@ -578,11 +607,11 @@ func (l *linker) publish(pl *place) {
 				}
 				l.anew[n.Name] = true
 			}
-			l.table(pl.source, n.Global)[n.Name] = &Known{Addr: pl.addr, Size: a.Size, FP: fp, Added: !n.Hidden}
+			l.table(pl.source, n.Global)[n.Name] = &Known{Addr: pl.addr, Size: a.Size, FP: fp, Added: !n.Hidden, since: since}
 		}
 		for _, n := range pl.file.Parts(a) {
 			if n.Off > 0 {
-				l.table(pl.source, n.Global)[n.Name] = &Known{Addr: pl.addr + n.Off, FP: fp}
+				l.table(pl.source, n.Global)[n.Name] = &Known{Addr: pl.addr + n.Off, FP: fp, since: since}
 			}
 		}
 	})
@@ -665,7 +694,7 @@ func (l *linker) visit(pl *place, r obj.Reloc, unwind bool) {
 		}
 		var err error
 		if pair(r.Kind) {
-			_, _, err = l.thread(pl, s)
+			_, _, err = l.thread(pl, s, r)
 		} else {
 			_, err = l.target(pl, s, r, unwind)
 		}
@@ -684,6 +713,9 @@ func (l *linker) visit(pl *place, r obj.Reloc, unwind bool) {
 // the addend. Everything the program has resolves to the program's copy;
 // anything else is loaded.
 func (l *linker) resolve(pl *place, s *obj.Sym, r obj.Reloc, unwind bool) (uint64, error) {
+	if l.whole != nil {
+		return l.whole.resolve(pl, s, r, unwind)
+	}
 	t := s.Atom
 	if t == nil {
 		return l.extern(s)
@@ -902,6 +934,9 @@ func (l *linker) bytes(addr uint64) []byte {
 	if d := addr - l.patch.CodeAddr; addr >= l.patch.CodeAddr && d < uint64(len(l.patch.Code)) {
 		return l.patch.Code[d:]
 	}
+	if i := sort.Search(len(l.patch.Writes), func(i int) bool { return l.patch.Writes[i].Addr > addr }) - 1; i >= 0 && addr-l.patch.Writes[i].Addr < uint64(len(l.patch.Writes[i].Data)) {
+		return l.patch.Writes[i].Data[addr-l.patch.Writes[i].Addr:]
+	}
 	return l.patch.Data[addr-l.patch.DataAddr:]
 }
 
@@ -1018,7 +1053,7 @@ func fill(b []byte, a uint64, with byte) []byte {
 
 // Names returns the redirected functions' names, sorted.
 func (p *Patch) Names() []string {
-	var out []string
+	out := slices.Clone(p.recast)
 	for _, r := range slices.Concat(p.Redirects, p.Originals) {
 		out = append(out, r.Name)
 	}

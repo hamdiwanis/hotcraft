@@ -107,7 +107,7 @@ func (f *folder) load(program string) (known map[string]string, missing string) 
 	if err != nil {
 		f.Fatal(err)
 	}
-	entries, lost, err := Load(f.r.Path, program, im.Sources())
+	entries, lost, err := Load(f.r.Path, program, im.Sources(), 2)
 	if err != nil {
 		f.Fatal(err)
 	}

@@ -53,12 +53,65 @@ func Link(parts []Part) ([]*Patch, error) {
 	return finish(ls)
 }
 
+// Copy prepares another copy of a function that a module has, compiled from the
+// same source. Nothing calls it. It returns its address.
+func Copy(mods []*Program, in *Program, source string, f *obj.File, a *obj.Atom) (*Patch, uint64, error) {
+	var parts []Part
+	for _, p := range mods {
+		parts = append(parts, Part{Program: p})
+	}
+	ls := linkers(parts)
+	i := slices.Index(mods, in)
+	pl := ls[i].load(f, source, a)
+	ps, err := finish(ls)
+	if err != nil {
+		return nil, 0, err
+	}
+	for _, l := range ls {
+		for _, o := range l.order {
+			if o != pl && o.atom.Kind != obj.ROData {
+				return nil, 0, fmt.Errorf("it needs its own copy of %s", o.atom.Name())
+			}
+		}
+	}
+	return ps[i], pl.addr, nil
+}
+
+// Room returns where n more bytes of code can go, and where a flag can.
+func (p *Program) Room(n int) (code, flag uint64, err error) {
+	code, flag = align(p.Code, p.Page), align(p.DataAt, 8)
+	if code+uint64(n) > p.CodeEnd || flag+8 > p.DataEnd {
+		return 0, 0, errFull
+	}
+	p.Code, p.DataAt = code+uint64(n), flag+8
+	return code, flag, nil
+}
+
+// Extend adds code that calls of a function can be in, now that it's replaced.
+func (p *Program) Extend(at uint64, s Span) {
+	seen := map[*Known]bool{}
+	for _, t := range append(slices.Collect(maps.Values(p.Locals)), p.Globals) {
+		for _, k := range t {
+			if k.Addr == at && k.jumps && !seen[k] {
+				seen[k] = true
+				k.spans = append(slices.Clip(k.spans), s)
+			}
+		}
+	}
+}
+
+func (p *Program) linker() *linker {
+	return &linker{Program: p, objects: map[string]*obj.File{}, patch: &Patch{},
+		placed: map[*obj.Atom]*place{}, slots: map[uint64]uint64{}, stubs: map[uint64]uint64{}, uses: map[string][]uint64{},
+		externs: map[string]uint64{}, pairs: map[[2]uint64]uint64{}, bound: map[*Known]uint64{},
+		moved: map[*Known]string{}, leave: map[uint64][][2]uint64{}}
+}
+
 func linkers(parts []Part) []*linker {
 	var ls []*linker
 	for i, p := range parts {
-		l := &linker{Program: p.Program, index: i, changes: p.Changes, objects: map[string]*obj.File{}, patch: &Patch{},
-			placed: map[*obj.Atom]*place{}, slots: map[uint64]uint64{}, stubs: map[uint64]uint64{}, uses: map[string][]uint64{}, externs: map[string]uint64{}, pairs: map[[2]uint64]uint64{}, bound: map[*Known]uint64{},
-			moved: map[*Known]string{}, leave: map[uint64][][2]uint64{}}
+		l := p.linker()
+		l.index, l.changes = i, p.Changes
 		for s, f := range p.Objects {
 			l.objects[s] = f
 		}
@@ -243,7 +296,7 @@ func (l *linker) target(pl *place, s *obj.Sym, r obj.Reloc, unwind bool) (uint64
 	if r.Kind != obj.TPOffGOT32 && r.Kind != obj.TPOff32 && r.Kind != obj.TPPage21 && r.Kind != obj.TPPageOff12 {
 		return l.resolve(pl, s, r, unwind)
 	}
-	module, off, err := l.thread(pl, s)
+	module, off, err := l.thread(pl, s, r)
 	if err == nil && (module != l.TLSModule || l.Late) {
 		err = fmt.Errorf("hcc doesn't know where the thread-local variable %s of a library is", s.Name)
 	}
@@ -255,7 +308,13 @@ func pair(k obj.RelocKind) bool {
 	return k == obj.TLSPair32 || k == obj.TLSModule32 || k == obj.TLSOff32
 }
 
-func (l *linker) thread(pl *place, s *obj.Sym) (module, offset uint64, err error) {
+func (l *linker) thread(pl *place, s *obj.Sym, r obj.Reloc) (module, offset uint64, err error) {
+	if l.whole != nil {
+		if it, _, _ := l.whole.target(s); it != nil {
+			at, err := l.whole.resolve(pl, s, r, false)
+			return l.TLSModule, at - l.TLSBase, err
+		}
+	}
 	name, k := s.Name, l.Globals[s.Name]
 	if s.Atom != nil {
 		name = s.Atom.Name()
@@ -271,7 +330,7 @@ func (l *linker) thread(pl *place, s *obj.Sym) (module, offset uint64, err error
 }
 
 func (l *linker) applyPair(pl *place, r obj.Reloc, at uint64) error {
-	module, off, err := l.thread(pl, r.Sym)
+	module, off, err := l.thread(pl, r.Sym, r)
 	if err != nil {
 		return err
 	}

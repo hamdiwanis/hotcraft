@@ -22,6 +22,7 @@ func (f *File) readELF(b []byte, optimised bool) error {
 	if e.Machine != elf.EM_X86_64 && e.Machine != elf.EM_AARCH64 {
 		return fmt.Errorf("unsupported CPU %v", e.Machine)
 	}
+	f.arm64 = e.Machine == elf.EM_AARCH64
 	syms, err := e.Symbols()
 	if err != nil {
 		return err
@@ -34,7 +35,7 @@ func (f *File) readELF(b []byte, optimised bool) error {
 		if s.Flags&elf.SHF_ALLOC == 0 || s.Name == ".eh_frame" || s.Type == elf.SHT_NOTE {
 			continue
 		}
-		a := &Atom{Section: s.Name, Align: max(s.Addralign, 1), Size: s.Size}
+		a := &Atom{Section: s.Name, Align: max(s.Addralign, 1), Size: s.Size, Addr: addressOf(i)}
 		if s.Flags&elf.SHF_MERGE != 0 {
 			a.EntSize = s.Entsize
 		}
@@ -59,6 +60,23 @@ func (f *File) readELF(b []byte, optimised bool) error {
 		}
 		atoms[i] = a
 		f.Atoms = append(f.Atoms, a)
+	}
+	for _, s := range e.Sections {
+		if s.Type != elf.SHT_GROUP || s.Info == 0 || int(s.Info) > len(syms) {
+			continue
+		}
+		d, err := s.Data()
+		if err != nil {
+			return err
+		}
+		if len(d) < 4 || le.Uint32(d)&1 == 0 { // GRP_COMDAT
+			continue
+		}
+		for d = d[4:]; len(d) >= 4; d = d[4:] {
+			if i := le.Uint32(d); int(i) < len(atoms) && atoms[i] != nil {
+				atoms[i].Group = syms[s.Info-1].Name
+			}
+		}
 	}
 	// Symbols() leaves out the null symbol, so symbol n is refs[n].
 	refs := make([]*Sym, len(syms)+1)
@@ -99,7 +117,7 @@ func (f *File) readELF(b []byte, optimised bool) error {
 			n.Atom.Names = append(n.Atom.Names, n)
 		}
 	}
-	f.Debug = func() ([]DebugSection, error) {
+	f.Sections = func() ([]DebugSection, error) {
 		e, err := elf.Open(f.Path)
 		if err != nil {
 			return nil, err
@@ -195,7 +213,14 @@ func (f *File) readELF(b []byte, optimised bool) error {
 			}
 			continue
 		}
-		atoms[s.Info].Relocs = append(atoms[s.Info].Relocs, rs...)
+		a := atoms[s.Info]
+		for i, r := range rs {
+			// For a static function gas writes a call like any other reference.
+			if a.Kind == Text && r.Kind == PCRel32 && r.Off > 0 && r.Off <= uint64(len(a.Data)) && (a.Data[r.Off-1] == 0xe8 || a.Data[r.Off-1] == 0xe9) {
+				rs[i].Kind = Call32
+			}
+		}
+		a.Relocs = append(a.Relocs, rs...)
 	}
 	for _, a := range f.Atoms {
 		slices.SortStableFunc(a.Relocs, func(a, b Reloc) int { return cmp.Compare(a.Off, b.Off) })

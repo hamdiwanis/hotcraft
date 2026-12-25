@@ -77,7 +77,7 @@ func alive(cmd *exec.Cmd) bool {
 
 func library(t *testing.T) string {
 	t.Helper()
-	lib, err := agent.Library()
+	lib, err := agent.LateLibrary()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +180,9 @@ func TestEveryThread(t *testing.T) {
 					return 0, 0, pause.ErrBusy // hcc attach tries for as long as this too
 				}
 				calls, _ := p.calls(&threads[i].Regs)
-				fn = strings.Join(calls[0].mod.names(calls[0].pc), "/")
+				for n := 0; n < len(calls) && fn == ""; n++ {
+					fn = strings.Join(calls[n].mod.names(calls[n].pc), "/") // glibc 2.43 enters the kernel from a function without a name
+				}
 				return i, p.unused(), nil
 			}, func(b *pause.Borrowed) error {
 				defer b.Syscall(syscall.SYS_MUNMAP, b.Region[0], b.Region[1])
@@ -410,7 +412,7 @@ func TestOtherUser(t *testing.T) {
 // attacher is a process that gets killed while it works.
 func attacher(mode string) {
 	mode, pid, _ := strings.Cut(mode, ":")
-	lib, err := agent.Library()
+	lib, err := agent.LateLibrary()
 	n := 0
 	fmt.Sscan(pid, &n)
 	switch {

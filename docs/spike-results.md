@@ -161,7 +161,9 @@ What it brought up:
 - **Functions nobody touched were patched,** because compilers emit slightly
   different copies of an inline function per file.
 - **"Patched", but nothing changed on screen:** a main loop never returns, so
-  it keeps running its old code. hotcraft now says so a second after the patch.
+  it kept running its old code. hotcraft now moves the loop, restarts the program
+  if it can, or says so. See
+  [Functions that never return](#functions-that-never-return).
   With clang on Linux the hint didn't appear at first: most likely an old return
   address left on the stack ended the search. Since that is handled, it does.
 - **Messages drew over the program's screen:** `-log FILE` writes them to a
@@ -208,11 +210,67 @@ How it works:
   folder, and at most 1 GB. They are deleted at the end, or by the next run if
   hotcraft was killed.
 
-## Automatic restart
+## Restart with the changes
 
-With `-build CMD`, a change that can't be patched leads to a restart, so every
-save that builds ends up running. Tried on btop on an Apple silicon Mac, with
-`ninja -C build`:
+A change that can't be patched goes in with a restart, without a build. With
+`-build` that happens by itself, without it when you press Ctrl-\ or run
+`hcc restart`.
+
+Measured with the small test programs, on a busy cloud machine with 4 cores:
+
+| | gcc | clang |
+|---|---|---|
+| Restart, the changed files already compiled: median (longest) | 59 ms (103 ms) | 50 ms (107 ms) |
+| Build command that it replaces: median (longest) | 4.5 s (13.0 s) | 2.7 s (13.7 s) |
+
+After a crash the fix has to be compiled first, as with every save. Larger
+programs aren't measured yet.
+
+- hotcraft starts the file of your last build again. The agent makes it wait
+  before the program's own code runs, so no object exists yet, and links all
+  files that changed into it. The old program runs until that has worked.
+- Changed functions get a jump, as in a patch. Variables get their new initial
+  value. One that grew or got another type moves, together with everything that
+  uses it. Startup code runs in the order a build would give it.
+- If hcc dies while the program waits, the program goes on as it was built.
+- The program's file on disk stays the old build. hotcraft says so once.
+- Later saves are patched as before.
+- A program that waits [after a crash](#crash-fix-continue) can start again too.
+  The new one has all that was saved, so if that still crashes, the new one waits.
+
+The tests compare what the restarted program prints with a real build of the same
+sources: fields, base classes, virtual functions, startup code and its order,
+statics of functions and templates, constants, lambdas, thread-locals, aliases and
+alignment, in C++ and C, with gcc and clang.
+
+It still needs a build, or is refused without `-build`, when:
+
+- only the linker can do it: a new library or source file, or a new entry in a
+  list that the linker collects from a section of its own.
+- it isn't clear what the linker would do: files have different versions of an
+  inline function, or a file gets its first startup code and the order of the
+  others isn't known.
+- something without source, such as a library or assembly, uses what moved.
+- a source in assembly or Objective-C changed, or one that hotcraft has no
+  command for.
+- the change is in a function that picks another one at startup (`ifunc`,
+  `target_clones`), in what that uses, or in a function that calls the result.
+  The choice is made before the program can be made to wait.
+- one of several functions in a section with a name changed, or a function that
+  `--wrap` redirects, or a new function has the name of one in a library.
+- a library that the program starts with was changed after its build.
+- a file runs without optimisation. `hcc optimize FILE` ends that.
+- code that runs at the end changed, or there is no room left: 16 MiB for code,
+  and 2 KB for each thread's new thread-locals. On macOS, new thread-locals always
+  need a build.
+
+`HOTCRAFT_RESTART=build` turns this off, and every restart builds.
+
+## Restart with a build
+
+With `-build CMD`, hotcraft builds the program when nothing else is possible, so
+every save that builds ends up running. Tried on btop on an Apple silicon Mac,
+with `ninja -C build`, before restarts could do without:
 
 | Save | Running after | Of that, the build |
 |---|---|---|
@@ -227,25 +285,24 @@ save that builds ends up running. Tried on btop on an Apple silicon Mac, with
   on with its old code, and the next save tries again with both changes.
 - It gets SIGTERM and 3 seconds to end, then SIGKILL. The terminal's mode is
   put back: btop doesn't handle SIGTERM and would leave it without echo.
+  The same goes when hcc itself gets SIGTERM, or SIGHUP because its terminal or
+  editor is gone. A second signal doesn't wait.
 - If a file is saved during the build, hotcraft builds again.
-- After a crash (SIGSEGV, SIGABRT and the like), hotcraft waits for the next
-  save, then builds and starts the program. If the program ends in any other
-  way, so does hotcraft.
+- After a crash (SIGSEGV, SIGABRT and the like) that the program can't go on
+  from, hotcraft waits for the next save, then starts the program again. If the
+  program ends in any other way, so does hotcraft.
 
 The restart tests also pass on real Linux x86-64 with gcc 15 and clang 21. There,
 stopping the old test program and starting the new one takes about 5 ms; on the
 Mac it's 0.2 to 0.3 s. btop hasn't been restarted on Linux.
 
-**On demand.** `hcc restart` and Ctrl-\ restart without a save. Without
-`-build`, the same program starts again without its patches. The next save brings
-them back, except those of a file with a change that was refused.
+**On demand.** `hcc restart` and Ctrl-\ restart without a save, with all changes
+so far, also those that were refused.
 
-`hcc status` and `hcc restart` reach the running hcc through a Unix socket, one
-JSON object per line, in a folder that only the user can enter. Editors can use
-it too: `{"cmd":"watch"}` gives the status and then an event for everything that
-happens, with the file, line and column of compile errors.
-[internal/control](../internal/control/server.go) has the fields. A request waits
-while a save compiles, but not during a build.
+`hcc status` and `hcc restart` reach the running hcc through a Unix socket in a
+folder that only the user can enter. A request waits while a save compiles, but
+not during a build. Editors use `hcc watch`, which prints an event for everything
+that happens: [protocol.md](protocol.md).
 
 **A build can miss a save.** If a file is saved while the build compiles it, its
 object file is newer than the save but has the old code, and `make` leaves it at
@@ -255,6 +312,163 @@ it deletes the object files of such sources and builds again.
 
 This also fixed a mistake in plain patching: when two files were saved together
 and one didn't compile, the other's change was lost until it was saved again.
+
+## Functions that never return
+
+A call that began before a save goes on with the old code. Most calls end soon,
+and the next one gets the new code. A main loop doesn't end, so hotcraft moves
+the call that runs over to the new code:
+
+```
+✓ patched main, and moved its running loop to the new code · 212ms
+```
+
+At `-O0`, every variable is in memory between two statements. hotcraft looks
+for a statement that every round of the loop passes, and puts a jump there that
+leads to the same statement of the new version. Each thread and each recursive
+call moves when it gets there, and later edits move it again.
+
+It does so only if it can show that the new code finds everything in the
+place it expects. It compares the machine code of the two versions, their line
+numbers and their variables:
+
+- Nothing that ran before that statement may have changed, and the loop has to
+  come to everything that did.
+- If the new version keeps its variables in other places, because one was
+  added for example, the file is compiled a second time and hotcraft gives the
+  variables the places they have in the running call. This works on x86-64
+  only. clang mostly needs no second compile: it puts new variables after the
+  others.
+
+This is what can't move:
+
+- edits before the loop, a changed type, other values for the names of an enum
+  that a variable has, and variables declared in another order
+- functions of optimised files
+- functions with `setjmp`, `vfork`, a computed `goto`, `alloca` or arrays of
+  variable length, and those built with a sanitizer
+- a new variable, if the frame of the call would grow beyond 128 KB, or if
+  hotcraft can't tell a temporary C++ object from the end of the variable
+  before it
+- if threads can only be paused with signals, loops where no such statement
+  begins with an instruction as long as the jump (5 bytes on x86-64)
+
+`TestRandomLoops` writes programs with random loops, edits them at random
+places while they run, and compares every line they print with what the
+edited program should print.
+
+If a call can't move, hotcraft says why:
+
+- **`main` is certain.** It runs until the program ends, so hotcraft doesn't
+  call a change to it "patched". With `-build` it restarts the program at once.
+  Without, it says that a restart is needed, and patches the other functions of
+  the save.
+- **Other functions are watched.** After a second, hotcraft looks at the
+  threads' stacks and names the functions that still run their old code. With
+  `-build`, it restarts the program if such a call has been at work for 3 more
+  seconds.
+- **No restart** for a call that only waits, such as for input: it may end with
+  it. But if it's the function that a thread was started for, waiting makes no
+  difference, because nothing will call it again.
+- **No restart** while a thread waits after a crash.
+- **No restart** because of a debugger's breakpoint in the place of the jump. The
+  function keeps its old code until you delete it and save again. This is known
+  only for breakpoints that are there before the save.
+- **No restart** if the new code was seen running too, as in a function that
+  calls itself, or if you took the change back. And if the old call returns
+  before the new program is ready, the old one goes on.
+- If the restart fails, the program goes on, and the next save tries again.
+
+If a call can move but waits in a function that it called, hotcraft says that it
+goes on in the new code when its loop begins again, and then that it did. This
+needs no restart, however long it takes. A call in an inner loop that comes after
+the edit moves when it leaves that loop, and is watched like the others.
+
+A slow function that works for more than 4 seconds looks like a loop. If it
+can't move, changing it while it runs restarts the program.
+
+On Linux, hotcraft finds the callers with the tables that libraries have for C++
+exceptions. The first version followed frame pointers, which many libraries
+don't keep. In the game, with SDL and OpenGL below it, 9 of 30 looks found none
+of the game's functions. Now 25 of 25 looks agree with gdb. Code that a library
+makes while it runs, such as Mesa's shaders, has no tables; then hotcraft
+guesses as before, and doesn't restart because of a guess.
+
+A fibre that is switched off isn't on any thread's stack, so hotcraft doesn't
+find old code there and gives no hint.
+
+With clang, `main` can change without an edit to it: when a function in the same
+file begins to call something that may throw, `main` gets code for that. Its loop
+then moves like after an edit, or the program restarts.
+
+## Crash, fix, continue
+
+The crashed thread waits. The next save is patched in, and the function that was
+fixed runs again with the arguments it had, in the same process.
+
+**What was tried first,** on Linux x86-64 with gcc 13 and clang 18:
+
+| | A signal handler in the agent | hcc stays attached with `ptrace` |
+|---|---|---|
+| Each signal that the program gets | 2.9 µs, as without hotcraft | 11.4 µs |
+| A debugger can attach | yes | no |
+| Works in containers and on macOS | yes | no |
+
+Both can put a thread back to where it was called. So it's the handler: it
+unwinds the stack, reports it, and waits. hcc decides, and the thread returns
+from the signal with other registers. Unwinding takes 1 to 31 µs, and about 30 ms
+for the 74,700 calls of a full 8 MB stack.
+
+These go on after a fix, with both compilers: a null pointer, a division by zero,
+`strlen` of a null pointer, `assert`, an exception that nobody catches, a call to
+an address without code, endless recursion, and a crash on another thread.
+
+How it works:
+
+- **Which function runs again:** the innermost one that the save changed. If the
+  save changed none of them, it's the one that crashed. After an endless
+  recursion it's the outermost call, so that the stack is free again.
+- **Its arguments** come from where the function saved them at its start.
+  hotcraft reads its machine code to find that place, and to be sure that nothing
+  has changed them since. If something may have, or if its loop
+  [moved to new code](#functions-that-never-return), the function is left
+  instead, if it returns nothing.
+- **A crash and a save at the same time:** each crash knows how many patches were
+  in place. One from before goes on with the save that was just compiled, one of
+  the new code waits for the next.
+- **Other threads go on** while one waits. The waiting one runs no signal handlers
+  of the program.
+- `hcc skip` leaves the function, which then returns 0. `hcc retry` runs it again
+  without a save.
+- If hcc ends or is killed, the program dies of its crash, with the exit status
+  and core dump that it would have had.
+
+**It isn't safe to go on** if the abandoned calls would leave something behind,
+because nothing cleans up after them. hotcraft gives the reason, and the program
+ends as it would have without it:
+
+- the heap is damaged, or the crash is in a library function that may hold a lock
+- a function has a lock, or an object whose destructor does more than free memory
+- a function is from an optimised file
+- the crash is in `main`, in startup code or in a [hook](hooks.md)
+- the program was just told to end
+- the stack is damaged, or a signal handler was running on a very small one
+
+**What to know:**
+
+- What a function did before it crashed happens twice, such as counting something.
+- Memory that the abandoned calls had allocated is never freed.
+- hotcraft can't recognise every lock. It looks for calls to functions with
+  "unlock" in their name.
+- A program that handles these signals itself, as many crash reporters do, keeps
+  doing so, and hotcraft sees nothing of the crash. With AddressSanitizer you get
+  its report, and the program ends. With gcc's `-fsanitize=undefined` the program
+  waits as usual.
+- A program that hcc attached to ends after a crash, as it would without hcc.
+- Only the main thread survives a full stack: it needs a second stack for the
+  handler, and that of other threads is the program's business.
+
+The macOS side is written but hasn't run on a Mac.
 
 ## The game
 
@@ -267,12 +481,18 @@ These were all patched while it ran:
 - changed rules, new drawing code
 - a new struct and a new function with a static `std::vector` in it
 
-A mistake, a new struct field and a crash also went as described above. hotcraft
-needed no change for the game itself. Its main loop calls a function for each
-frame, as games mostly do: code in `main` itself would keep running as it was.
+A mistake and a new struct field also went as described above, and after a crash
+the fix started the game again, as it did then. hotcraft needed no change for the
+game itself. Its main loop calls a function for each
+frame, as games mostly do.
 
-`docs/demo/make.py` makes the recording in the README from a real run. The game
-hasn't been tried on Linux.
+`docs/demo/make.py` makes the recording in the README from a real run.
+
+On Linux, the three edits of the recording work in an X11 window too, drawn with
+OpenGL or without. `TestGameWindow` makes them in a window on a virtual screen
+(Xvfb) and looks at the picture: the hero jumps higher than it ever did before,
+the sky is an evening sky, and the hero wears a hat. All in the same process. It
+hasn't been tried on Wayland or with a real graphics card.
 
 ## One test, before the build ends
 
@@ -326,8 +546,8 @@ When it can still differ from the real program:
 Other limits: only Ninja (tried with CMake and Meson), and Makefiles from CMake.
 `-flto` is refused. With Makefiles, a build that is already running is waited
 for to its end; with Ninja, only until it has made the files that the test
-needs. After a crash, the next save builds and starts the test again, as with
-`-build`.
+needs. After a crash, and when a change can't be patched, it does the same as
+`hcc run` with `-build`.
 
 ## Optimised builds, and builds without `-g`
 
@@ -600,6 +820,63 @@ in all three.
   and patches. One that hcc edited before, or that was built again since it was
   loaded, isn't patched.
 
+## Large projects
+
+hcc used to look at every file 50 times a second. Now the system names the files
+that change, and hcc looks only at those. Both ways on generated C programs
+(Linux, gcc, 4 cores that were very busy with other work, so all times are long):
+
+| Program | | Start | Idle load | Save noticed | Save live | Memory |
+|---|---|---|---|---|---|---|
+| 5,000 sources, 5,000 headers | before | 2 min 6 s | 45 to 63% of a core | 123 to 249 ms | 356 to 493 ms | 62 MB |
+| | now | 2 min 51 s | 0 to 0.4% | 42 to 124 ms | 180 to 240 ms | 73 MB |
+| 20,000 sources, 20,000 headers | now | 20 min 48 s | 0.2% | 347 to 704 ms | 1.4 to 3.5 s | 262 MB |
+| 8 sources, 40,000 headers | before | 1 to 2 s | 44 to 64% | 344 to 511 ms | 0.8 to 1.6 s | 50 MB |
+| | now | 2 s | 0 to 0.4% | 110 to 207 ms | 0.5 to 0.8 s | 79 MB |
+
+"Noticed" is the time until hcc says that a saved file isn't part of the program,
+and "live" is until the program prints the new number. The idle load leaves out
+the first 5 s, when hcc still prepares something. What to know about these
+numbers:
+
+- Nothing else happened in the folders around the project. In a `/tmp` where other
+  programs made files all the time, the idle load was 1 to 3%.
+- The load of the machine changed between the runs, so the start times don't show
+  which way is faster. Both compile the same.
+- The old way wasn't measured with 20,000 sources.
+- The new way with 5,000 and 20,000 sources ran before the last change, which
+  has hcc look at every file once more per save. The last two rows include it.
+
+To repeat it (building 5,000 sources took 3 minutes here, before the start):
+
+```bash
+HOTCRAFT_LARGE=5000 HOTCRAFT_WAIT=30m go test ./e2e -run TestLarge -v -timeout 60m
+```
+
+- **The start is slow and stays so:** hcc compiles every source once, to compare
+  saves with.
+- **Linux** has inotify. hcc watches the folders on the way to each file, and also
+  where symbolic links lead.
+- **macOS** has kqueue. The other choice was FSEvents, which needs no open files.
+  But it calls back into the program, which takes cgo, and it tells of a change
+  only after a delay. With kqueue, each file and folder that hcc watches is an open
+  file. If the limit is reached (`ulimit -n`, `kern.maxfilesperproc`), hcc checks
+  the rest itself. *Not run on a Mac yet.*
+- **Some changes come without an event,** for example a write through a memory
+  map, or by a second name (hard link) that a file got meanwhile. So hcc still
+  looks at all files every 2 s, or less often if that takes more than 1/200 of
+  the time, but at least every 30 s. Once it finds that a save had no event, it
+  checks the files of that file system all the time and says so.
+- It also checks all the time, up to 50 times a second as before, on network drives
+  and folders shared with a virtual machine, and where the system's limit for
+  watches is reached. It says so in the last case. With many files it does that
+  less often, to use about a sixth of a core at most.
+- If more files change at once than fit in the system's queue, hcc looks at all of
+  them once and says so.
+- An event comes a moment after the change. So hcc also looks at every file itself
+  after a compile, before it patches: a save during the compile must not get in by
+  half.
+
 ## Known limits
 
 - **Recording a build** misses compilers that are linked statically (Linux) and
@@ -639,10 +916,17 @@ in all three.
 - **Adding a lambda to a function that has one is refused**, even when it
   would be safe. With clang, so are edits that renumber lambdas elsewhere in
   the file. hotgraft's matching by content is the model for improving this.
-- **A function that never returns keeps its old code,** such as a main loop.
-  Moving the loop's body into a function of its own makes it editable. In an
-  optimised build, that code can hold a copy of the function you edit. hotcraft
-  then names the loop as what still runs its old code.
+- **Some edits of a function that never returns need a restart,** see
+  [Functions that never return](#functions-that-never-return). Moving the loop's
+  body into a function of its own makes all of it editable. In an optimised
+  build every edit of one needs a restart, and its loop can hold a copy of the
+  function you edit. hotcraft then names the loop as what still runs its old code.
+- **New parameters or another result type are refused** for a function that is
+  passed around as a pointer: something may still call it the old way.
+- **A constant can't change while the program keeps a pointer to it** in a
+  variable or on the heap: that pointer would lead to the old one. hotcraft
+  looks through the program's memory and refuses. A call that is still running
+  isn't seen: it goes on with the old constant.
 - **The code that a library runs while it is loaded,** the constructors of its
   globals, is that of its last build. Later saves of it go live afterwards.
 - A library that was changed after its build, replaced on disk after it was
@@ -669,6 +953,8 @@ in all three.
     them;
   - a function that ran at startup (`constructor`), or that picks another one
     then (`ifunc`, `target_clones`), and functions that call those;
+  - a function that the linker made one with others, since their code was the
+    same (`--icf`);
   - one of several functions in a section with a name, and a new, larger or
     moved variable in such a section;
   - the first use of a library's variable, such as `stderr`, in code that gcc
@@ -681,6 +967,9 @@ in all three.
   - a function that puts addresses of its labels (`&&label`) into memory
     itself. A static table of them is fine;
   - a source in assembly or Objective-C.
+
+  Most of these go in with a restart
+  [without a build](#restart-with-the-changes); that section has the rest.
 - A file that `.incbin` reads is only watched if its name is in the source file
   as a string.
 - A restart loses the program's state, and processes that it started are left
@@ -698,10 +987,12 @@ in all three.
 ## Next
 
 1. Run `hcc attach PID` on a Mac.
-2. The game on Linux: no program with a window has run there yet.
 
 ## Running the tests
 
 ```bash
 go test ./e2e
 ```
+
+The tests of the game are skipped without CMake and SDL3, and `TestGameWindow`
+also without Xvfb. CI has them all.

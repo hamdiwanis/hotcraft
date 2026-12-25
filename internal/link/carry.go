@@ -1,6 +1,8 @@
 package link
 
 import (
+	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -105,6 +107,11 @@ func (l *linker) spare(source, name string, args []*obj.Sym, object [2]uint64) {
 	}
 }
 
+type reference struct {
+	to   string
+	call bool
+}
+
 type user struct {
 	file   *obj.File
 	source string
@@ -113,28 +120,50 @@ type user struct {
 
 // users returns the functions that need a new version although their code may
 // be the same: they use something that moves, or destroy what stays behind.
-func (l *linker) users() (out []user) {
+// Constants that point to one that moves have to move too.
+func (l *linker) users(saved map[string]bool) (out []user) {
 	if len(l.moved)+len(l.leave) == 0 {
 		return nil
-	}
-	known := func(source string, s *obj.Sym) *Known {
-		if s == nil {
-			return nil
-		}
-		if s.Atom != nil {
-			return l.Program.find(source, s.Atom)
-		}
-		return l.Globals[s.Name]
 	}
 	var sources []string
 	for s := range l.objects {
 		sources = append(sources, s)
 	}
 	slices.Sort(sources)
+	// refers lists what moves among the things that an atom refers to, also
+	// through constants without a name.
+	var refers func(source string, a *obj.Atom, depth int) []reference
+	refers = func(source string, a *obj.Atom, depth int) (out []reference) {
+		for _, r := range a.Relocs {
+			if n := l.moved[l.present(source, r.Sym)] + l.moved[l.present(source, r.Sub)]; n != "" {
+				out = append(out, reference{n, r.Kind == obj.Call32 || r.Kind == obj.Call26})
+			} else if t := r.Sym.Atom; t != nil && t != a && (t.Kind == obj.ROData && t.Name() == "" || t.Kind == obj.Text && obj.IsPart(t.Name())) && depth < 8 {
+				out = append(out, refers(source, t, depth+1)...)
+			}
+		}
+		return out
+	}
+	recast := func(r reference) bool { return slices.Contains(l.patch.recast, r.to) }
+	for n := 0; n != len(l.patch.Moved); {
+		n = len(l.patch.Moved)
+		for _, source := range sources {
+			f := l.objects[source]
+			for _, a := range f.Atoms {
+				if a.Kind != obj.ROData || obj.IsVTable(a.Name()) {
+					continue
+				}
+				if k := l.Program.find(source, a); k != nil && l.moved[k] == "" {
+					if to := refers(source, a, 0); len(to) > 0 && !slices.ContainsFunc(to, recast) {
+						l.moveConst(f, source, a, k)
+					}
+				}
+			}
+		}
+	}
 	for _, source := range sources {
 		f := l.objects[source]
 		for _, a := range f.Atoms {
-			if a.Kind == obj.Init || a.Kind == obj.Text && obj.IsStartup(a.Name()) {
+			if a.Kind == obj.Init || a.Kind == obj.Text && (obj.IsStartup(a.Name()) || obj.IsPart(a.Name())) {
 				continue
 			}
 			k := l.Program.find(source, a)
@@ -142,10 +171,19 @@ func (l *linker) users() (out []user) {
 			if l.moved[k] != "" || unknown {
 				continue
 			}
+			if a.Kind == obj.ROData && a.Name() == "" {
+				continue
+			}
 			what := ""
-			for _, r := range a.Relocs {
-				if n := l.moved[known(source, r.Sym)] + l.moved[known(source, r.Sub)]; n != "" {
-					what = n
+			for _, r := range refers(source, a, 0) {
+				what = r.to
+				if a.Kind != obj.Text || !recast(r) {
+					continue
+				}
+				if !r.call {
+					l.reason("the parameters or the result of %s changed, and %s takes its address", what, a.Name())
+				} else if !saved[source] {
+					l.reason("the parameters or the result of %s changed, and %s in %s still calls it the old way", what, a.Name(), filepath.Base(source))
 				}
 			}
 			switch {
@@ -156,11 +194,11 @@ func (l *linker) users() (out []user) {
 			case a.Kind == obj.Text && (what != "" || l.leave[k.Addr] != nil):
 				out = append(out, user{f, source, a})
 			case a.Kind != obj.Text && what != "":
-				holder := a.Name()
-				if holder == "" {
-					holder = "a constant in " + source
+				if slices.Contains(l.patch.recast, what) {
+					l.reason("the parameters or the result of %s changed, and %s points to it", what, a.Name())
+				} else {
+					l.reason("%s holds the address of %s, which moves", a.Name(), what)
 				}
-				l.reason("%s holds the address of %s, which moves", holder, what)
 			}
 		}
 	}
@@ -221,4 +259,37 @@ func (l *linker) guard(k *Known, to uint64) uint64 {
 		*b = le.AppendUint32(append(*b, 0xe9), uint32(to-here-5))
 	}
 	return at
+}
+
+// Moved is where the program has the old copy of a constant.
+type Moved struct {
+	Name     string
+	From, To uint64
+}
+
+// moveConst loads a new copy of a constant. Code that is running goes on with
+// the old one.
+func (l *linker) moveConst(f *obj.File, source string, a *obj.Atom, k *Known) {
+	if !l.own(k) {
+		l.reason("%s can't be moved: another part of the program has it", a.Name())
+	}
+	l.moved[k] = a.Name()
+	l.load(f, source, a)
+	size := max(k.Size, 1)
+	if old := l.Objects[source]; old != nil && old.Defs[a.Name()] != nil && old.Defs[a.Name()].Atom != nil {
+		size = max(size, old.Defs[a.Name()].Atom.Size)
+	}
+	l.patch.Moved = append(l.patch.Moved, Moved{a.Name(), k.Addr, k.Addr + size})
+}
+
+// Variable names what the program has at an address.
+func (p *Program) Variable(at uint64) (string, bool) {
+	for _, t := range append(slices.Collect(maps.Values(p.Locals)), p.Globals) {
+		for n, k := range t {
+			if at == k.Addr || at > k.Addr && at < k.Addr+k.Size {
+				return n, true
+			}
+		}
+	}
+	return "", false
 }

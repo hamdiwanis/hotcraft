@@ -1,0 +1,411 @@
+package session
+
+import (
+	"cmp"
+	"errors"
+	"fmt"
+	"runtime"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/hamdiwanis/hotcraft/internal/link"
+	"github.com/hamdiwanis/hotcraft/internal/pause"
+)
+
+// A call that began before its function was replaced goes on with the old
+// code. Most calls end soon. A program's main loop doesn't.
+
+// LookEvery is how often Look should be called.
+const LookEvery = 250 * time.Millisecond
+
+const (
+	soon    = time.Second     // most calls have ended by then
+	forLong = 3 * time.Second // a call that is at work for so much longer is a loop
+	enough  = 3               // looks that settle it if one alone may be wrong
+)
+
+// replaced is a function with old copies. A thread may still be in one.
+type replaced struct {
+	in           *module
+	at           uint64 // the function's address
+	name, source string
+	old          []*old
+	live         *body
+	to           uint64  // where its first bytes jump to; its own address before that
+	moved        []*body // more copies of the live code, for calls that began in an old one
+	next         *body   // what is about to be live
+}
+
+// jumps reports whether the code at a function's address leads elsewhere.
+func (f *replaced) jumps(at uint64) bool { return f != nil && f.to != at }
+
+// entered reports whether calls that began in old code can be in the live one.
+func (f *replaced) entered() bool {
+	return slices.ContainsFunc(f.old, func(c *old) bool { return c.way != nil && c.way.to == f.live })
+}
+
+// old is code that nothing calls any more.
+type old struct {
+	*body
+	why    error // it can't go on in the live code, or nil
+	since  time.Time
+	told   bool // that it still runs
+	done   bool // with looking for it
+	failed bool // to restart because of it; the next save tries again
+
+	threads []uint64 // that are in it
+	first   bool     // it's what one of them was started for
+	busy    time.Duration
+	can     bool // they may still get to new code
+	waits   bool // others are in it, and will get to new code
+	missed  int
+	unsure  int
+}
+
+type span struct{ from, to uint64 }
+
+// in reports whether a thread is in this code, which it gets to only from its
+// start.
+func (s span) in(at []uint64) bool { return s.last(at) >= 0 }
+
+func (s span) last(at []uint64) int {
+	for i := len(at) - 1; i >= 0; i-- {
+		if at[i] > s.from && at[i] <= s.to {
+			return i
+		}
+	}
+	return -1
+}
+
+// looks is what Look remembers.
+type looks struct {
+	at    time.Time
+	ran   map[uint64]uint64 // the CPU time of threads
+	woken bool              // the threads ran because of the last look
+	blind int               // looks in a row that failed
+}
+
+// Old says which functions go on with their old code after a save.
+type Old struct {
+	Moved   []string  // they went on in their new code
+	Waiting []string  // found just now; they will do so
+	Running []Running // found just now
+	Loops   []string  // these don't return
+	Unknown []string  // can't be looked for, because of Why
+	Why     error
+}
+
+// Running is a function that goes on with its old code.
+type Running struct {
+	Name string
+	Why  error // it can't go on in the new one, or nil
+	Can  bool  // but it can if it leaves the loop that it is in
+}
+
+// replace records that calls of a function go to new code from now on. known
+// means that Look needn't look for the old code.
+func (s *Session) replace(r link.Redirect, known bool) {
+	f := s.replaced[r.At]
+	v := f.next
+	for _, o := range append([]*body{f.live}, f.moved...) {
+		if o.from = o.at; o.at == r.At {
+			if h := s.gates.at[r.At]; h != nil {
+				o.from = h.at
+			}
+			o.from += s.exe.prog.JumpSize
+		}
+		f.old = append(f.old, &old{body: o, since: time.Now(), done: known})
+	}
+	f.old = slices.DeleteFunc(f.old, func(o *old) bool { return o.body == v })
+	f.live, f.to, f.moved, f.next = v, cmp.Or(r.To, r.At), nil, nil
+	v.from, v.way = v.at, nil
+}
+
+// copy returns the copy of a function that is at an address, or nil.
+func (f *replaced) copy(at uint64) *body {
+	if f.live.at == at {
+		return f.live
+	}
+	if i := slices.IndexFunc(f.old, func(c *old) bool { return c.at == at }); i >= 0 {
+		return f.old[i].body
+	}
+	return nil
+}
+
+// retry makes Look try once more what a restart couldn't change.
+func (s *Session) retry() {
+	for _, f := range s.replaced {
+		for _, c := range f.old {
+			c.failed = false
+		}
+	}
+}
+
+// main returns the address of the program's main, or 0.
+func (s *Session) main() uint64 {
+	if k := s.exe.prog.Globals[symbol("main")]; k != nil {
+		return k.Addr
+	}
+	return 0
+}
+
+// stays returns why a change can't take effect, if it is in main, which is
+// called only once.
+func (s *Session) stays(r link.Redirect) error {
+	if r.At != s.main() {
+		return nil
+	}
+	f := s.replaced[r.At]
+	v := f.current()
+	if v.code == f.next.code { // the change was taken back
+		return nil
+	}
+	stacks, serr := s.stacks()
+	l, err := s.lead(v, f.next, v.calls(stacks))
+	if err == nil {
+		err = l.stays(v.calls(stacks), true)
+	}
+	if err == nil {
+		return nil
+	}
+	ended := serr == nil && !slices.ContainsFunc(stacks, func(t pause.Stack) bool { return f.has(t.At) })
+	if runtime.GOOS == "linux" {
+		ended = pause.MainEnded(int(s.Conn.PID))
+	}
+	if ended { // only other threads are left
+		return nil
+	}
+	return err
+}
+
+// needed asks for a restart if main can't get its new code without one.
+func (s *Session) needed(r *Result) error {
+	if r.Stays == "" || !s.Rebuilds || blocked(r.Why) {
+		return nil
+	}
+	return &link.Restart{Reasons: []string{fmt.Sprintf("%s runs until the program ends, and can't go on in its new code: %v", r.Stays, r.Why)}}
+}
+
+// blocked reports whether a function only keeps its old code because of a
+// debugger. The next save tries again.
+func blocked(why error) bool { return errors.As(why, new(*Debugger)) }
+
+// has reports whether a thread is in one of the copies, or between two.
+func (f *replaced) has(at []uint64) bool {
+	in := func(v *body) bool { return v.in(at) || v.way != nil && v.way.jumps.in(at) }
+	return in(f.live) || slices.ContainsFunc(f.moved, in) || slices.ContainsFunc(f.old, func(c *old) bool { return in(c.body) })
+}
+
+// Look looks for functions that go on with their old code.
+func (s *Session) Look() (o Old) {
+	if s.Debugged() {
+		return o // it may have stopped the program
+	}
+	type copied struct {
+		*replaced
+		*old
+	}
+	var open []copied
+	for _, f := range s.replaced {
+		for _, c := range f.old {
+			if !c.done && !c.failed && c.code != f.live.code && time.Since(c.since) > soon {
+				open = append(open, copied{f, c})
+			}
+			if w := c.way; w != nil && !w.taken && !w.over && s.taken(w) && !slices.Contains(o.Moved, f.name) {
+				o.Moved = append(o.Moved, f.name)
+			}
+		}
+	}
+	defer func() {
+		o.Moved, o.Waiting, o.Loops, o.Unknown = demangle(o.Moved), demangle(o.Waiting), demangle(o.Loops), demangle(o.Unknown)
+		for i, r := range o.Running {
+			o.Running[i].Name = demangle([]string{r.Name})[0]
+		}
+	}()
+	passed := min(time.Since(s.looks.at), 2*LookEvery)
+	if len(open) == 0 {
+		s.looks = looks{}
+		return o
+	}
+	was, now := s.looks.ran, map[uint64]uint64{}
+	worked := func(t uint64) bool {
+		before, ok := was[t]
+		return ok && (now[t] != before || before == 0) // 0: the system doesn't say
+	}
+	still := true
+	for _, c := range open {
+		for _, t := range c.threads {
+			now[t] = pause.Ran(int(s.Conn.PID), t)
+			still = still && !worked(t)
+		}
+		still = still && c.threads != nil
+	}
+	s.looks.ran = now
+	if s.looks.woken {
+		s.looks.woken = false
+		return o
+	}
+	s.looks.at = time.Now()
+	if !still || runtime.GOOS == "darwin" {
+		stacks, err := s.stacks()
+		if s.looks.blind++; err != nil && s.looks.blind < enough {
+			return o
+		}
+		s.looks.blind, s.looks.woken = 0, runtime.GOOS == "linux"
+		if err == nil {
+			s.undescribe(stacks)
+			s.settle()
+		}
+		for _, t := range stacks {
+			if t.Ran != 0 {
+				now[t.Thread] = t.Ran
+			}
+		}
+		for _, c := range open {
+			if err != nil {
+				c.done, o.Why = true, err
+				if !c.told {
+					o.Unknown = append(o.Unknown, c.name)
+				}
+			} else if c.find(stacks, s.standard); (len(c.threads) > 0 || c.unsure >= enough) && !c.told {
+				c.told = true
+				if c.why == nil && c.way != nil {
+					c.why = c.way.plan.Why
+				}
+				o.Running = append(o.Running, Running{c.name, c.why, c.can && c.way != nil})
+			} else if err == nil && c.waits && !c.told {
+				c.told, c.done = true, true
+				o.Waiting = append(o.Waiting, c.name)
+			}
+			newer := slices.Clone(c.replaced.old)
+			for _, v := range append([]*body{c.live}, c.moved...) {
+				newer = append(newer, &old{body: v, since: time.Now()})
+			}
+			called := slices.ContainsFunc(newer, func(n *old) bool {
+				return n.since.After(c.since) && slices.ContainsFunc(stacks, func(t pause.Stack) bool { return n.in(t.At) })
+			})
+			// Without -build there is nothing more to do, and new code that runs
+			// shows that the save had an effect.
+			c.done = c.done || c.told && (!s.Rebuilds || called || c.unsure >= enough || blocked(c.why))
+		}
+	}
+	for _, c := range open {
+		// Waiting for input, for example, isn't a loop: the call may end with
+		// it. But nothing calls the function that a thread was started for.
+		if c.first || slices.ContainsFunc(c.threads, worked) {
+			c.busy += passed
+		}
+		if !c.done && c.busy >= forLong {
+			c.busy, c.failed = 0, true
+			o.Loops = append(o.Loops, c.name)
+		}
+	}
+	return o
+}
+
+// Returned reports whether the calls that made a restart necessary have ended
+// after all.
+func (s *Session) Returned() bool {
+	for range enough {
+		stacks, err := s.stacks()
+		if err != nil {
+			return false
+		}
+		left := false
+		for _, f := range s.replaced {
+			for _, c := range f.old {
+				if c.failed && !c.done {
+					c.find(stacks, s.standard)
+					left = left || !c.done && !c.waits
+				}
+			}
+		}
+		if !left {
+			return true
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return false
+}
+
+// find looks for old code on the threads' stacks.
+func (c *old) find(stacks []pause.Stack, standard func(pc uint64) bool) {
+	c.threads, c.first, c.can, c.waits = nil, false, true, false
+	maybe, sure := false, true
+	for _, t := range stacks {
+		sure = sure && !t.Cut
+		i := c.last(t.At)
+		can, will := c.leaves(t.At)
+		if i >= 0 && will {
+			c.waits = true
+		} else if i >= 0 {
+			c.can = c.can && can
+			c.threads = append(c.threads, t.Thread)
+			c.first = c.first || !t.Cut && !slices.ContainsFunc(t.At[i+1:], func(pc uint64) bool { return !standard(pc) })
+		}
+		maybe = maybe || c.in(t.Maybe)
+	}
+	switch {
+	case len(c.threads) > 0:
+		c.missed, c.unsure = 0, 0
+	case c.waits:
+		c.missed, c.unsure = 0, 0
+	case maybe:
+		c.missed = 0
+		c.unsure++
+	default:
+		c.unsure = 0
+		c.missed++
+		c.done = sure || c.missed >= enough
+		if c.way != nil {
+			c.way.over = c.done
+		}
+	}
+}
+
+// leaves reports whether all calls of a thread in the old code can get to new
+// code, and whether they are certain to.
+func (c *old) leaves(at []uint64) (can, will bool) {
+	can, will = c.way != nil, c.way != nil
+	for _, pc := range at {
+		if can && c.in([]uint64{pc}) {
+			is, sure := c.way.edit.Reaches(c.way.plan, int(pc-c.at))
+			can, will = is, will && sure
+		}
+	}
+	return can, will && can
+}
+
+func (s *Session) stacks() (out []pause.Stack, err error) {
+	if s.pauser == nil || s.fallback != "" {
+		s.quiet(s.Debugged())
+		out, err = s.Conn.Stacks(s.text(), s.frames)
+	} else {
+		out, err = s.pauser.Stacks(s.text())
+	}
+	// One that waits after a crash is in a signal handler, maybe on another stack.
+	for c := range s.stopped {
+		t := pause.Stack{Cut: c.raw.Middle == nil}
+		for _, f := range c.raw.Frames {
+			t.At = append(t.At, f.PC)
+		}
+		t.At = slices.Insert(t.At, c.raw.Inner, c.raw.Middle...)
+		out = append(out, t)
+	}
+	return out, err
+}
+
+// standard reports whether an address is in the C++ standard library, such as
+// the part of std::thread that is compiled into the program.
+func (s *Session) standard(pc uint64) bool {
+	for _, m := range s.modules() {
+		for n, k := range m.prog.Globals {
+			if pc > k.Addr && pc <= k.Addr+k.Size {
+				n = strings.TrimLeft(n, "_")
+				return strings.HasPrefix(n, "ZNSt") || strings.HasPrefix(n, "ZNKSt") || strings.HasPrefix(n, "ZSt")
+			}
+		}
+	}
+	return false
+}

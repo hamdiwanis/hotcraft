@@ -33,11 +33,17 @@ jobs:
         with:
           go-version: "1.27.x"
           cache: false
+      - name: what the game needs
+        run: sudo apt-get update -qq && sudo apt-get install -qq --no-install-recommends cmake pkg-config libsdl3-dev xvfb
       - run: lscpu | grep -E 'Model name|^CPU\(s\)' && $CXX --version | head -1 && ldd --version | head -1
       - run: sudo apt-get update -q && sudo apt-get install -yq gdb lldb && sudo sysctl kernel.yama.ptrace_scope=0
       - run: test -z "$(gofmt -l .)" && go vet ./... && GOARCH=arm64 go vet ./... && GOOS=darwin GOARCH=arm64 go vet ./...
       - run: go test ./internal/... ./cmd/... -count=1 -v
+      - name: VS Code extension
+        run: npm test
+        working-directory: editors/vscode
       - name: edits
+        if: always()
         run: go test ./e2e -count=1 -v -timeout 15m -skip 'Threads|Flips|Waiting|Exit|Ended|Attach|Levels|Contracts|Deoptimize|Facts'
         env:
           HOTCRAFT_WANT: ptrace
@@ -61,7 +67,7 @@ jobs:
           HOTCRAFT_WANT: ptrace
       - name: threads, paused with signals
         if: always()
-        run: go test ./e2e -count=1 -v -timeout 5m -run 'Threads|Flips|Waiting|Exit|Ended|Deaf'
+        run: go test ./e2e -count=1 -v -timeout 5m -run 'Threads|Flips|Waiting|Exit|Ended|Deaf|Running|Loop'
         env:
           HOTCRAFT_PAUSE: signals
       - name: attach

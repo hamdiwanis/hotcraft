@@ -1,0 +1,102 @@
+{
+  "name": "hotcraft",
+  "displayName": "hotcraft",
+  "description": "Hot reload for C and C++: compile errors from hcc in the editor, what is patched, and a restart button.",
+  "version": "0.1.0",
+  "publisher": "hamdiwanis",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/hamdiwanis/hotcraft.git",
+    "directory": "editors/vscode"
+  },
+  "icon": "icon.png",
+  "categories": ["Programming Languages", "Debuggers", "Other"],
+  "keywords": ["c", "c++", "hot reload", "live coding", "hcc"],
+  "engines": { "vscode": "^1.82.0" },
+  "main": "./extension.js",
+  "extensionKind": ["workspace"],
+  "scripts": {
+    "test": "node --test test/unit.test.js test/hcc.test.js",
+    "test:vscode": "node test/vscode.js"
+  },
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "hotcraft runs the program and the build command that the workspace's settings name."
+    },
+    "virtualWorkspaces": false
+  },
+  "activationEvents": [
+    "onLanguage:c",
+    "onLanguage:cpp",
+    "onLanguage:objective-c",
+    "onLanguage:objective-cpp",
+    "workspaceContains:CMakeLists.txt",
+    "workspaceContains:compile_commands.json",
+    "workspaceContains:build/compile_commands.json"
+  ],
+  "contributes": {
+    "commands": [
+      { "command": "hotcraft.start", "title": "Start", "category": "hotcraft" },
+      { "command": "hotcraft.restart", "title": "Restart the Program", "category": "hotcraft" },
+      { "command": "hotcraft.patched", "title": "What Is Patched", "category": "hotcraft" },
+      { "command": "hotcraft.log", "title": "Show the Log", "category": "hotcraft" }
+    ],
+    "configuration": {
+      "title": "hotcraft",
+      "properties": {
+        "hotcraft.hcc": {
+          "type": "string",
+          "default": "hcc",
+          "scope": "machine",
+          "markdownDescription": "The `hcc` command, or its full path if it isn't in `PATH`."
+        },
+        "hotcraft.program": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "markdownDescription": "The program that *hotcraft: Start* runs, such as `build/app`. A relative path starts at the workspace folder."
+        },
+        "hotcraft.args": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "scope": "resource",
+          "description": "The program's arguments."
+        },
+        "hotcraft.build": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "markdownDescription": "The command that builds the program, such as `cmake --build build`. With it, hcc restarts the program by itself when a change can't be patched."
+        },
+        "hotcraft.compileCommands": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "markdownDescription": "The folder with `compile_commands.json`, if it isn't the program's folder."
+        },
+        "hotcraft.cwd": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "description": "The folder in which the program and the build command run, if it isn't the workspace folder."
+        }
+      }
+    },
+    "taskDefinitions": [
+      {
+        "type": "hotcraft",
+        "required": ["program"],
+        "properties": {
+          "program": { "type": "string", "description": "The program to run." },
+          "args": { "type": "array", "items": { "type": "string" }, "description": "Its arguments." },
+          "build": { "type": "string", "description": "The command that builds it." },
+          "compileCommands": { "type": "string", "description": "The folder with compile_commands.json, if it isn't the program's folder." },
+          "cwd": { "type": "string", "description": "The folder in which both run, if it isn't the workspace folder." }
+        }
+      }
+    ]
+  }
+}

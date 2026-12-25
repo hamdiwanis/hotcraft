@@ -24,10 +24,10 @@ version 2.11.5, on 25 December 2026.
 | Headers, new functions, constants | ✅ | ✅ |
 | Program needs no change | ❌ a few lines of code and build options | ✅ |
 | Unsafe changes are refused before anything is patched | not in its documentation | ✅ |
-| Restart with the changes | ✅ when you ask, without linking | 🟡 by itself, but after your whole build |
+| Restart with the changes | ✅ when you ask, without linking | ✅ when you ask or by itself, without a build in most cases |
 | Shared libraries | ✅ | ✅ also those loaded later |
 | Breakpoints in patched code | ✅ | ✅ gdb and lldb |
-| Fix a crash and go on | ✅ | ❌ starts the program again |
+| Fix a crash and go on | ✅ | ✅ or starts again, if going on isn't safe |
 | Optimised builds | ✅ | 🟡 refuses more saves than in a debug build |
 | Turn optimisation off for one file | ✅ | ✅ |
 | Changed structs | 🟡 with hooks you write | 🟡 with hooks you write |
@@ -35,8 +35,8 @@ version 2.11.5, on 25 December 2026.
 | Choose the moment of the patch | ✅ | ✅ with an optional header |
 | Several processes, other machines | ✅ | ❌ |
 | Unity builds | ✅ | not tried |
-| Visual Studio, Rider | ✅ | ❌ any editor, no plug-in |
-| Code in a function that never returns | ❌ | ❌ says so |
+| Visual Studio, Rider | ✅ | 🟡 an extension for VS Code, and any editor without one |
+| Code in a function that never returns | ❌ | 🟡 most edits of a loop; otherwise restarts with `-build`, or says so |
 
 ## Step 1: a first version people can use
 
@@ -44,11 +44,11 @@ After this, hotcraft is an honest alternative for debug builds.
 
 | # | Feature | Why | Done when | Size | State |
 |---|---|---|---|---|---|
-| 1 | **Loops in `main`** | Small programs, raylib's first example among them, have their loop there. A newcomer edits it and nothing happens. | With `-build`, the program restarts by itself when the changed function never returns. | S | to do |
+| 1 | **Loops in `main`** | Small programs, raylib's first example among them, have their loop there. A newcomer edits it and nothing happens. | With `-build`, the program restarts by itself when the changed function never returns. | S | done |
 | 2 | **Fast start** | Every file is compiled once at the start: 5 to 7 s for btop on a Mac, 52 s in CI. | Watching starts within a second or two, from the object files of your own build. | M | to do |
 | 3 | **No `compile_commands.json` needed** | Projects with a plain Makefile, such as Redis, don't have one. | hotcraft records the commands while `-build` runs. | M | done on Linux, not run on a Mac yet |
 | 4 | **Six real programs** | It decides whether hotcraft can be trusted. | 20 ordinary edits each on Doom, Redis, OpenTTD, Dear ImGui, tmux and SQLite, on both systems: never a wrong "patched", and at least 80% of function edits go live. | M | to do |
-| 5 | **A window on Linux** | No program with a window has run there yet. | The demo game takes its three edits on Linux. | S | to do |
+| 5 | **A window on Linux** | No program with a window has run there yet. | The demo game takes its three edits on Linux. | S | done |
 | 6 | **Shared libraries** | Engines and larger programs are split into them. | An edit in a `.so` or `.dylib` goes live, also if it was loaded later. | L | done on Linux; not run on macOS yet |
 | 7 | **Debugger** | Nobody gives up breakpoints. | gdb and lldb stop, step and show variables in patched code. | L | partly done: works on Linux x86-64. Written but not run on macOS. `step` from a caller into a patched function only works in gdb with gcc builds |
 | 8 | **Release** | C and C++ developers may not have Go. | Ready-made downloads, a Homebrew package and install steps in the README. The repository is public. | S | partly done: everything is prepared. What is left is for the owner, see [release.md](release.md): decide who may download it (the repository stays private for now), publish, create the Homebrew tap |
@@ -57,27 +57,27 @@ After this, hotcraft is an honest alternative for debug builds.
 
 | # | Feature | Live++ calls it | Done when | Size | State |
 |---|---|---|---|---|---|
-| 9 | **Crash, fix, continue** | Hot-Fix | The crashed program waits. You save the fix, and it goes on by running the function again or leaving it. | L, a small experiment first | to do |
-| 10 | **Fast restart** | Hot-Restart | A restart takes the patches along and skips the build. A key restarts on demand. | M | to do |
+| 9 | **Crash, fix, continue** | Hot-Fix | The crashed program waits. You save the fix, and it goes on by running the function again or leaving it. | L, a small experiment first | done on Linux x86-64; written for macOS, but not run there |
+| 10 | **Fast restart** | Hot-Restart | A restart takes the patches along and skips the build. A key restarts on demand. | M | done on Linux x86-64; not run on macOS yet, where new thread-locals still need a build. What else needs one is in [spike-results.md](spike-results.md#restart-with-the-changes) |
 | 11 | **Fewer refusals** | – | New globals with a constructor, new thread-locals, safe lambda changes and new source files go live. | L, one at a time | to do |
 | 12 | **Hooks and a safe moment** | Hooks, synchronized agent | A small optional header: run code before and after a patch, and patch only between two frames. | M | done |
 | 13 | **Changed structs** | Structural changes | With hooks from 12, a program can carry its objects over to a new layout. | M | done |
 | 14 | **Optimised builds** | – | The nine test edits work at `-O2`, or are refused. Never silently without effect. | L | done on Linux x86-64; not run on macOS. An edit that gets into `main()` is refused, and so are `-flto` builds |
 | 15 | **Turn off optimisation for one file** | Hot-Deoptimize | One command makes a file easy to debug in the running program, and another puts it back. | M, after 14 | done on Linux x86-64: `hcc deoptimize FILE` and `hcc optimize FILE`; not run on macOS. Copies of the file's functions inside of other files stay optimised. With clang, a file with a static number that only has two values is refused |
 | 16 | **Several processes** | Multi-process editing | One save patches client and server together. | M | to do |
-| 17 | **VS Code** | Visual Studio and Rider support | Errors show in the editor, with buttons for restart and "what is patched". | M | partly done: hcc sends events with compile errors to editors, and `hcc status`, `hcc restart` and Ctrl-\ work. The extension is missing |
+| 17 | **VS Code** | Visual Studio and Rider support | Errors show in the editor, with buttons for restart and "what is patched". | M | done, not published: [the extension](../editors/vscode), and [`hcc watch`](protocol.md) for other editors |
 | 18 | **Linux on ARM** | – | The test suite passes on Linux arm64. | M | partly done: written, and partly tested in emulation, see [the results](spike-results.md#linux-arm64). Missing: a pass of the whole suite with `tools/linux-arm64.sh`, and any run on a real ARM machine |
 
 ## Step 3: what Live++ doesn't have
 
-- *To do.* **Change a loop while it runs,** without a restart. Live++ says its way of
-  patching can't do this.
+- *Done.* **Change a loop while it runs,** without a restart. Live++ says its way of
+  patching can't do this. [What moves and what doesn't](spike-results.md#functions-that-never-return).
+  Missing: new variables with gcc on arm64, and a run on a Mac or on Linux arm64.
 - *Partly done: works on Linux x86-64. Missing: a first run on macOS, and Linux arm64,
   where hcc refuses. That needs more than another stub: the kernel decides earlier how an
   interrupted call goes on, a thread can only restore itself through a signal frame, and
-  return addresses may be signed. To test together once they are there: attached programs
-  with 9 (a crash, and hcc ending while the program waits for the fix), 10 and 16 (hcc must
-  not restart a program that it didn't start).*
+  return addresses may be signed. An attached program ends after a crash; 9 isn't there for
+  it. To test together once it is there: attached programs with 16.*
   **`hcc attach PID`** for programs that are already running. Live++ needs its
   agent in the program, so this isn't needed to match it.
 - *Done on Linux x86-64, not run on macOS.* **"What ran?"** Press a button in your
@@ -96,3 +96,15 @@ After this, hotcraft is an honest alternative for debug builds.
 - **Consoles.** They need contracts with their makers.
 - **Editing over a network,** until someone asks for it.
 - **An app with its own window.** The terminal and the editor are enough.
+
+## Beyond the list
+
+What other tools have too, found when hotcraft was compared with them.
+
+| Feature | Done when | State |
+|---|---|---|
+| **Settings file** | A project has a `hotcraft.json` with the program, the build and more, and `hcc run` alone starts it. Flags win, and a misspelled setting is an error. | done, see [settings.md](settings.md). It can't name another compiler or map paths of a build on another machine |
+| **`hcc doctor` and `hcc report`** | `doctor` names what keeps hcc from working, each with a fix. `report` puts versions, commands and messages into one file, and sends nothing. `-v` shows the compile commands. | done on Linux. The checks of a Mac's signatures and programs haven't run on one |
+| **Tell others what happened** | After a save was patched, was refused or didn't compile, and after a restart, `-on-patch CMD` runs a command with the result, and `-notify` shows a notification. | done on Linux. `osascript` hasn't run on a Mac |
+| **Papers** | A changelog, how to report a security problem, how to uninstall, and a test for "sends nothing anywhere". | done. The network test runs on Linux only. Private vulnerability reports have to be turned on by the owner, once the repository is public |
+| **Very large projects** | With 5,000 sources, hcc uses under 1% of a core while idle and sees a save as fast as before. Looking at 8,000 files all the time took 18%. Start, load, save times and memory are measured. | done on Linux, not run on a Mac yet. [Numbers](spike-results.md#large-projects) |

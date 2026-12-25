@@ -49,8 +49,8 @@ func (s *Session) Deoptimized() []string {
 	return out
 }
 
-// whole fails if a module doesn't have the part's source as it is now.
-func (s *Session) whole(p *part) error {
+// asBefore fails if a module doesn't have the part's source as it is now.
+func (s *Session) asBefore(p *part) error {
 	u, is := p.unit, p.in.prog.Objects[p.unit.Source]
 	if u.current() && u.last.file == is {
 		return nil
@@ -126,6 +126,11 @@ func (s *Session) exchange(u, v *unit) {
 			p.unit = v
 		}
 	}
+	for _, m := range s.disk.in {
+		if m.of == u {
+			m.of = v
+		}
+	}
 	s.drop(u)
 	if u.keep != "" {
 		os.Remove(u.keep)
@@ -158,7 +163,7 @@ func (s *Session) switchTo(to map[*unit]*unit, relies map[*unit]func(string) boo
 					continue
 				} else if why := m.prog.Unsure[src]; why != nil {
 					return errors.New(why.Why)
-				} else if err := s.whole(p); err != nil {
+				} else if err := s.asBefore(p); err != nil {
 					return err
 				} else if !v.current() {
 					if _, err := s.compileOne(v); err != nil {
@@ -183,27 +188,31 @@ func (s *Session) switchTo(to map[*unit]*unit, relies map[*unit]func(string) boo
 			return readable(err)
 		}
 		res.Link = time.Since(t0)
-		if err := s.change(mods, patches, res, carry{}, true); err != nil {
+		units := map[*part]*unit{}
+		for _, p := range switched {
+			units[p] = to[p.unit]
+		}
+		if err := s.change(mods, patches, units, res, carry{}, true); err != nil {
 			return err
+		}
+		for _, p := range switched {
+			s.exchange(p.unit, units[p])
+			p.types, p.debug = p.unit.last.types, p.unit.last.debug
 		}
 		for _, p := range patches {
 			res.Stay = append(res.Stay, p.Stay...)
 		}
 		slices.Sort(res.Stay)
 		res.Stay = demangle(slices.Compact(res.Stay))
-		return nil
+		return s.follow(mods, patches, res)
 	})
 	if err != nil {
 		return nil, err
 	}
 	for _, p := range switched {
-		if v := to[p.unit]; v != nil {
-			s.exchange(p.unit, v)
-			if v.edited {
-				s.speedUp(v)
-			}
+		if p.unit.edited {
+			s.speedUp(p.unit)
 		}
-		p.types = p.unit.last.types
 	}
 	return res, nil
 }
@@ -212,7 +221,7 @@ func (s *Session) switchTo(to map[*unit]*unit, relies map[*unit]func(string) boo
 // registers that the ones they call leave alone, or to how those use the stack.
 // gcc does that. Without it, the others come out the same.
 func (s *Session) relies(u *unit) (func(string) bool, error) {
-	if clang, err := isClang(context.Background(), u); err != nil || clang {
+	if clang, err := isClang(context.Background(), u.Entry); err != nil || clang {
 		return func(string) bool { return false }, err
 	}
 	v := &unit{Entry: u.Entry}

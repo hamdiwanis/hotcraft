@@ -81,7 +81,7 @@ func (r *runner) ran(q control.Request) (e control.Event, err error) {
 	if r.wait(func() { res, err = r.s.Ran() }); err != nil {
 		return e, err
 	}
-	e = control.Event{Event: "ran", Idle: res.Idle, Warning: missing(res)}
+	e = control.Event{Event: "ran", Idle: res.Idle, Unsure: missing(res)}.Stamp()
 	for _, f := range res.Functions {
 		e.Ran = append(e.Ran, control.Function{Name: f.Name, File: f.File, Line: f.Line, Count: f.Calls})
 	}
@@ -172,8 +172,8 @@ func askRan(args []string) error {
 	case e.Idle > 0:
 		say("·", "left out %d that run all the time", e.Idle)
 	}
-	if e.Warning != "" {
-		say("!", "%s", e.Warning)
+	if e.Unsure != "" {
+		say("!", "%s", e.Unsure)
 	}
 	if !*edit || len(e.Ran) == 0 {
 		return nil

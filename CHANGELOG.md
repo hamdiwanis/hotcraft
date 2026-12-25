@@ -1,0 +1,28 @@
+# Changelog
+
+What changes for people who use hotcraft. The newest version comes first.
+
+## Unreleased
+
+This will be the first release.
+
+- `hcc run` patches a running C or C++ program on every save, on macOS arm64 and
+  Linux x86-64. It refuses what it can't patch, and says why.
+- `hcc attach` does that for a program that is already running, on Linux x86-64.
+- A restart takes along what can't be patched, mostly without a build. With
+  `-build` it comes by itself, and builds if it has to.
+- After a crash the program waits, and goes on when you save the fix. `hcc retry`
+  and `hcc skip` go on without one.
+- It learns the compile commands from your build if there is no
+  `compile_commands.json`.
+- `hcc status` and `hcc restart` work from another terminal. `hcc ran` lists the
+  functions that run while you use the program.
+- `hcc test` builds one test from only the files that it needs, and runs it.
+- An optional header runs your code before and after a patch, and carries objects
+  over to a changed struct.
+- `hotcraft.json` keeps a project's settings, so that `hcc run` alone starts it.
+- `-on-patch` runs a command with the result of each save, and `-notify` shows it
+  on the desktop.
+- `hcc doctor` finds out why hotcraft doesn't work somewhere, and `hcc report`
+  writes a file for a bug report.
+- `hcc try doom` fetches, builds and starts a game to edit.

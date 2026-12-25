@@ -237,7 +237,13 @@ func (s *Session) jump(pairs [][2]uint64, back []link.Redirect, old *agent.Avoid
 
 // jumps returns the jumps to write, and what must still be there when they are.
 func (s *Session) jumps(pairs [][2]uint64, back []link.Redirect, debugged bool) (c agent.Code, err error) {
-	word := func(b []byte) uint64 { return binary.LittleEndian.Uint64(append(bytes.Clone(b), 0, 0, 0, 0)) }
+	lead := slices.Clone(back)
+	for _, p := range pairs {
+		lead = append(lead, link.Redirect{At: p[0]})
+	}
+	if c.Back, c.Was, err = s.undo(lead); err != nil {
+		return c, err
+	}
 	for _, r := range back {
 		h := s.gates.at[r.At]
 		now, err := s.Conn.Read(h.at, s.exe.prog.JumpSize)

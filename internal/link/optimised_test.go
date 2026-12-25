@@ -68,7 +68,7 @@ func built(f *obj.File, funcs map[string]fn) *Program {
 	for i, a := range f.Atoms {
 		k := &Known{Addr: 0x400000 + uint64(i)*0x100, Size: a.Size}
 		if n := a.Name(); funcs[n].folded {
-			k.Addr, k.Shared = 0x409000, same
+			k.Addr, k.Also = 0x409000, same
 		}
 		p.table(source, a.Names[0].Global)[a.Name()] = k
 	}

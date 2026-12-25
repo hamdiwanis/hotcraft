@@ -1,0 +1,575 @@
+package session
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"debug/dwarf"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/hamdiwanis/hotcraft/internal/agent"
+	"github.com/hamdiwanis/hotcraft/internal/link"
+	"github.com/hamdiwanis/hotcraft/internal/move"
+	"github.com/hamdiwanis/hotcraft/internal/obj"
+	"github.com/hamdiwanis/hotcraft/internal/pause"
+)
+
+// body is one copy of a function.
+type body struct {
+	span             // without the jump at its start, if there is one
+	at        uint64 // its start
+	code      string // the fingerprint of the version it is from
+	of        *part
+	optimised bool
+	run       func() (*move.Func, error)
+	like      func() (*move.Func, error) // the same version, compiled as a save is
+	loose     func() (loose, error)      // and for move.Arrange
+	way       *way
+}
+
+type loose struct {
+	file *obj.File
+	atom *obj.Atom
+	fn   *move.Func
+}
+
+// way is where calls that run an old copy go on, once they get there.
+type way struct {
+	to    *body
+	edit  *move.Edit
+	plan  *move.Plan
+	jumps span        // the code between the two copies
+	flag  uint64      // where the program notes that a call went there
+	was   [][2]uint64 // the code in place of the jumps: an address, and bytes of which a jump's size counts
+	is    [][2]uint64 // the jumps
+	taken bool
+	over  bool // no call is left that could
+}
+
+func (s *Session) newBody(p *part, f *obj.File, name, code string, renewed map[uint64]int, at, size uint64) *body {
+	get := sync.OnceValues(func() (*move.Func, error) {
+		if a := find(f, name); a != nil {
+			fn, err := move.FromObject(f, a)
+			if err == nil {
+				fn.Renew(renewed)
+			}
+			return fn, err
+		}
+		return nil, errors.New("its code is unknown")
+	})
+	v := &body{span: span{at, at + size}, at: at, code: code, of: p, run: get, like: get}
+	v.loose = sync.OnceValues(func() (loose, error) { return s.compileLoose(v, name) })
+	return v
+}
+
+// spans returns where calls of a copy can be.
+func (v *body) spans() [][2]uint64 {
+	out := [][2]uint64{{v.from, v.to}}
+	if v.way != nil {
+		out = append(out, [2]uint64{v.way.jumps.from, v.way.jumps.to})
+	}
+	return out
+}
+
+func find(f *obj.File, name string) *obj.Atom {
+	if f == nil {
+		return nil
+	}
+	i := slices.IndexFunc(f.Atoms, func(a *obj.Atom) bool { return a.Name() == name })
+	if i < 0 {
+		return nil
+	}
+	return f.Atoms[i]
+}
+
+// original is the program's own copy of a function.
+func (s *Session) original(p *part, r link.Redirect, code string) *body {
+	v := s.newBody(p, p.built, r.Name, code, nil, r.At, r.Size)
+	v.optimised = p.unit.Optimised() != "" || p.unit.optimised != nil
+	v.run = sync.OnceValues(func() (*move.Func, error) {
+		if runtime.GOOS != "linux" {
+			return s.fromBuild(p, r)
+		}
+		path, err := s.file(p.in)
+		if err != nil {
+			return nil, err
+		}
+		return move.FromProgram(path, r.Name, r.At-p.in.at.Slide, r.Size)
+	})
+	return v
+}
+
+// file returns the path of what the program has loaded (Linux). It may have
+// been replaced since.
+func (s *Session) file(m *module) (string, error) {
+	if m == s.exe {
+		return fmt.Sprintf("/proc/%d/exe", s.Conn.PID), nil
+	}
+	fi, err := os.Stat(m.path)
+	if err == nil && (uint64(fi.Size()) != m.at.Size || uint64(fi.ModTime().UnixNano()) != m.at.ModifiedAt) {
+		err = fmt.Errorf("%s was built again", m.name())
+	}
+	return m.path, err
+}
+
+// fromBuild describes the program's own copy of a function from the object
+// file that the build made (macOS: the program has no debug information).
+func (s *Session) fromBuild(p *part, r link.Redirect) (*move.Func, error) {
+	if len(p.unit.objects) == 0 {
+		return nil, errors.New("the object file it was built from is unknown")
+	}
+	code, err := s.Conn.Read(r.At, r.Size)
+	if err != nil {
+		return nil, err
+	}
+	err = errors.New("the object file it was built from is gone")
+	for _, o := range p.unit.objects {
+		f, oerr := obj.OpenDebug(o)
+		if oerr != nil {
+			continue
+		}
+		if a := find(f, r.Name); a != nil {
+			var fn *move.Func
+			if fn, err = move.FromObject(f, a); err == nil && !fn.Is(code, int(p.in.prog.JumpSize)) {
+				err = errors.New("the program was built again since it started")
+			}
+			if err == nil {
+				return fn, nil
+			}
+		}
+	}
+	return nil, err
+}
+
+// prepare describes the versions of the functions that a patch makes live. One
+// without a new body goes back to the program's own.
+func (s *Session) prepare(m *module, p *link.Patch, units map[*part]*unit) {
+	if s.replaced == nil {
+		s.replaced = map[uint64]*replaced{}
+	}
+	for _, r := range slices.Concat(p.Redirects, p.Originals) {
+		of := m.parts[r.Source]
+		f := s.replaced[r.At]
+		if f == nil {
+			f = &replaced{in: m, at: r.At, name: r.Name, source: r.Source, to: r.At}
+			if s.pooled(r.At) { // an earlier save added it
+				was := m.prog.Objects[r.Source]
+				f.live = s.newBody(of, was, r.Name, r.Was, m.prog.Renewed(r.Source, find(was, r.Name)), r.At, r.Size)
+				f.live.optimised = m.prog.Optimised[r.Source]
+			} else {
+				f.live = s.original(of, r, r.Was)
+			}
+			s.replaced[r.At] = f
+		}
+		at := cmp.Or(r.Body, r.At)
+		if f.next = f.copy(at); f.next != nil {
+			continue
+		}
+		if at == r.At {
+			f.next = s.original(m.parts[f.source], r, r.Is)
+			continue
+		}
+		now := m.prog.Objects[r.Source]
+		if u := units[of]; u != nil {
+			now = u.last.file
+			now.Keep(u.last.debug)
+		}
+		f.next = s.newBody(of, now, r.Name, r.Is, r.Renewed, r.Body, r.ToSize)
+		f.next.optimised = units[of] != nil && units[of].Optimised() != ""
+	}
+}
+
+// current returns the copy that the only call of a function is in, or will be
+// once its loop begins again.
+func (f *replaced) current() *body {
+	v := f.live
+	if len(f.old) > 0 {
+		v = f.old[0].body
+	}
+	for v.way != nil {
+		v = v.way.to
+	}
+	return v
+}
+
+// lead is a plan for a way.
+type lead struct {
+	run, to *body
+	edit    *move.Edit
+	plan    *move.Plan
+	loose   *loose // the copy that it leads to, if that is still to be made
+}
+
+// lead looks for a way from one version to another. at is where calls are, as
+// far as that is known.
+func (s *Session) lead(v, to *body, at []int) (*lead, error) {
+	if v.optimised || to.optimised {
+		return nil, errors.New("its file is built with optimisation")
+	}
+	run, err := v.run()
+	if err != nil {
+		return nil, err
+	}
+	old, err := v.like()
+	if err != nil {
+		return nil, err
+	}
+	new, err := to.like()
+	if err != nil {
+		return nil, err
+	}
+	l := &lead{run: v, to: to}
+	if l.edit, err = move.NewEdit(run, old, new); err != nil {
+		return nil, err
+	}
+	l.edit.Whole = !s.traces()
+	there, err := to.run()
+	if err != nil {
+		return nil, err
+	}
+	l.plan, err = l.edit.Direct(there)
+	if new.Loose() && (errors.Is(err, move.ErrMoved) || err == nil && errors.Is(l.stays(at, false), move.ErrMoved)) {
+		var p *move.Plan
+		c, lerr := to.loose()
+		if lerr == nil {
+			p, lerr = l.edit.Arrange(c.fn)
+		}
+		if lerr == nil && (err != nil || len(p.Jumps) > len(l.plan.Jumps)) {
+			l.plan, l.loose, err = p, &c, nil
+		} else if err != nil {
+			err = lerr
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	return l, nil
+}
+
+// traces reports whether hotcraft pauses the program from outside.
+func (s *Session) traces() bool {
+	return runtime.GOOS == "linux" && s.pauser != nil && s.fallback == ""
+}
+
+// stays returns why one of the calls may not get to a jump, or, if certain is
+// true, why it can't. Otherwise it returns nil.
+func (l *lead) stays(at []int, certain bool) error {
+	if !slices.ContainsFunc(at, func(pc int) bool {
+		can, sure := l.edit.Reaches(l.plan, pc)
+		return !can || !sure && !certain
+	}) {
+		return nil
+	}
+	if l.plan.Why == nil {
+		return errors.New("it has left its loop")
+	}
+	return l.plan.Why
+}
+
+// calls returns where threads are in a copy.
+func (v *body) calls(stacks []pause.Stack) (at []int) {
+	for _, t := range stacks {
+		for _, pc := range t.At {
+			if v.in([]uint64{pc}) {
+				at = append(at, int(pc-v.at))
+			}
+		}
+	}
+	return at
+}
+
+// moveLoops lets calls that run old code go on in the new one, where that is
+// safe: loops that don't end would never get it otherwise.
+func (s *Session) moveLoops(r *Result, redirects []link.Redirect) {
+	var funcs []*replaced
+	for _, d := range redirects {
+		funcs = append(funcs, s.replaced[d.At])
+	}
+	for _, f := range s.replaced {
+		if !slices.Contains(funcs, f) && slices.ContainsFunc(f.old, func(c *old) bool { return blocked(c.why) }) {
+			funcs = append(funcs, f)
+		}
+	}
+	if len(funcs) == 0 {
+		return
+	}
+	stacks, err := s.stacks()
+	known := err == nil
+	main := s.replaced[s.main()]
+	var busy []*replaced
+	brief := false // most calls end soon, and need nothing
+	for _, f := range funcs {
+		if f == main && r.Stays != "" || len(f.stuck(stacks, known)) == 0 {
+			continue
+		}
+		busy, brief = append(busy, f), brief || f != main
+	}
+	if brief && known {
+		time.Sleep(30 * time.Millisecond)
+		if stacks, err = s.stacks(); err != nil {
+			return
+		}
+	}
+	var ways []*way
+	names := map[*way]string{}
+	for _, f := range busy {
+		for _, c := range f.stuck(stacks, known) {
+			c.told, c.done, c.busy, c.since = false, false, 0, time.Now()
+			if f == main {
+				c.since = time.Time{} // nothing to wait for
+			}
+			if c.why = s.move(f, c.body, stacks); c.way != nil {
+				ways, names[c.way] = append(ways, c.way), f.name
+			} else if f == main {
+				r.Stays, r.Why, c.done = demangle([]string{f.name})[0], c.why, !s.Rebuilds || blocked(c.why)
+			}
+		}
+	}
+	for end := time.Now().Add(150 * time.Millisecond); len(ways) > 0 && time.Now().Before(end); time.Sleep(time.Millisecond) {
+		ways = slices.DeleteFunc(ways, func(w *way) bool {
+			if s.taken(w) && !slices.Contains(r.Moved, names[w]) {
+				r.Moved = append(r.Moved, names[w])
+			}
+			return w.taken
+		})
+	}
+	r.Moved = demangle(r.Moved)
+}
+
+// stuck returns the old copies that calls run in, or can still get to, and
+// that they can't leave yet.
+func (f *replaced) stuck(stacks []pause.Stack, known bool) (out []*old) {
+	reached := map[*body]bool{}
+	for _, c := range f.old { // a way leads to a later one
+		there := func(t pause.Stack) bool { return c.in(t.At) || c.in(t.Maybe) }
+		if known && !slices.ContainsFunc(stacks, there) && !reached[c.body] {
+			continue
+		}
+		if c.way != nil {
+			reached[c.way.to] = true
+		} else if c.code != f.live.code {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func (s *Session) taken(w *way) bool {
+	if !w.taken {
+		b, err := s.Conn.Read(w.flag, 4)
+		w.taken = err == nil && len(b) == 4 && b[0] != 0
+	}
+	return w.taken
+}
+
+// move leads the calls that run in v to the live code. It returns why some
+// can't get there.
+func (s *Session) move(f *replaced, v *body, stacks []pause.Stack) error {
+	at := v.calls(stacks)
+	l, err := s.lead(v, f.live, at)
+	if err != nil {
+		return err
+	}
+	to := f.live
+	if l.loose != nil {
+		if to, err = s.copy(l); err != nil {
+			return err
+		}
+	}
+	jumps := l.plan.Jumps
+	run, err := v.run()
+	if err != nil {
+		return err
+	}
+	was, err := s.intact(f, v, run, jumps)
+	if err != nil {
+		return err
+	}
+	size := len(jumps) * move.TrampolineSize
+	room, flag, err := f.in.prog.Room(size)
+	if err != nil {
+		return err
+	}
+	var code []byte
+	var pairs [][2]uint64
+	for i, j := range jumps {
+		here := room + uint64(i*move.TrampolineSize)
+		b, err := l.plan.Trampoline(j, run, here, to.at+uint64(j.To), flag)
+		if err != nil {
+			return err
+		}
+		code = append(code, append(b, make([]byte, move.TrampolineSize-len(b))...)...)
+		pairs = append(pairs, [2]uint64{v.at + uint64(j.At), here})
+	}
+	if err := s.Conn.Write(room, code, true); err != nil {
+		return err
+	}
+	pauser := s.pauser
+	if s.traces() {
+		pauser = only{pauser.Deep()}
+	} else if s.quiet(s.Debugged()); pauser != nil {
+		pauser = pauser.Deep()
+	}
+	if _, err := s.Conn.Redirect(agent.Code{Jumps: pairs, Was: was}, f.in.prog.JumpSize, pauser, &s.fallback, nil); err != nil {
+		_, broken := s.intact(f, v, run, jumps)
+		return cmp.Or(broken, err)
+	}
+	v.way = &way{to: to, edit: l.edit, plan: l.plan, jumps: span{room - 1, room + uint64(size)}, flag: flag, was: was}
+	for _, p := range pairs {
+		v.way.is = append(v.way.is, [2]uint64{p[0], jumpCode(p[0], p[1], f.in.prog.JumpSize)})
+	}
+	f.in.prog.Extend(f.at, link.Span{From: v.way.jumps.from, To: v.way.jumps.to, Name: f.name})
+	if to != f.live {
+		f.in.prog.Extend(f.at, link.Span{From: to.from, To: to.to, Name: f.name})
+		f.moved = append(f.moved, to)
+	}
+	return l.stays(at, false)
+}
+
+// only is for a plan that needs this way of pausing.
+type only struct{ pause.Pauser }
+
+func (p only) Do(busy func(pc uint64) bool, f func() error) (time.Duration, error) {
+	d, err := p.Pauser.Do(busy, f)
+	if errors.Is(err, pause.ErrUnavailable) {
+		err = &Debugger{"a debugger was attached just now; save again"}
+	}
+	return d, err
+}
+
+// intact returns the code that the jumps replace. A debugger would write its
+// byte back into the middle of a jump.
+func (s *Session) intact(f *replaced, v *body, run *move.Func, jumps []move.Jump) (was [][2]uint64, err error) {
+	for _, j := range jumps {
+		at := v.at + uint64(j.At)
+		b, err := s.Conn.Read(at, s.exe.prog.JumpSize)
+		if err != nil {
+			return nil, err
+		}
+		if run.Breakpoint(b, j.At) {
+			return nil, breakpointIn(f)
+		}
+		was = append(was, [2]uint64{at, word(b)})
+	}
+	return was, nil
+}
+
+// undo returns the code to put back into old copies that a patch makes live
+// again, and what must be there until then. The jump in such a loop would lead
+// new calls to the version that came after it.
+func (s *Session) undo(rs []link.Redirect) (back, was [][2]uint64, err error) {
+	for _, r := range rs {
+		f := s.replaced[r.At]
+		if f == nil || f.next == nil || f.next.way == nil {
+			continue
+		}
+		for _, is := range f.next.way.is {
+			b, err := s.Conn.Read(is[0], s.exe.prog.JumpSize)
+			if err != nil {
+				return nil, nil, err
+			}
+			if word(b) != is[1] {
+				return nil, nil, breakpointIn(f)
+			}
+		}
+		back, was = append(back, f.next.way.was...), append(was, f.next.way.is...)
+	}
+	return back, was, nil
+}
+
+// word returns a jump's bytes as the agent takes them.
+func word(b []byte) uint64 {
+	return binary.LittleEndian.Uint64(append(bytes.Clone(b), make([]byte, 8)...))
+}
+
+func jumpCode(at, to, size uint64) uint64 {
+	if size == 4 {
+		return 0x14000000 | (to-at)>>2&0x03ffffff
+	}
+	return 0xe9 | uint64(uint32(to-at-size))<<8
+}
+
+func breakpointIn(f *replaced) error {
+	return &Debugger{fmt.Sprintf("a debugger has a breakpoint in the loop of %s; delete it and save again", demangle([]string{f.name})[0])}
+}
+
+// copy loads the copy of the live code whose variables are where the running
+// call has them.
+func (s *Session) copy(l *lead) (*body, error) {
+	a := l.loose.atom
+	a.Data = l.plan.Target.Code
+	var progs []*link.Program
+	for _, m := range s.modules() {
+		progs = append(progs, m.prog)
+	}
+	patch, at, err := link.Copy(progs, l.to.of.in.prog, l.to.of.unit.Source, l.loose.file, a)
+	if err != nil {
+		return nil, readable(err)
+	}
+	if err := s.write(patch); err != nil {
+		return nil, err
+	}
+	for _, f := range patch.Loaded {
+		f.Correct = func(d *dwarf.Data) error { return l.plan.Target.Correct(d, at) }
+	}
+	s.news = append(s.news, patch)
+	v := *l.to
+	v.span, v.at, v.way = span{at, at + a.Size}, at, nil
+	v.run = func() (*move.Func, error) { return l.plan.Target, nil }
+	return &v, nil
+}
+
+// compileLoose compiles a version of a function so that its variables can be
+// moved in its stack frame.
+func (s *Session) compileLoose(v *body, name string) (l loose, err error) {
+	u := v.of.unit
+	fn, err := v.like()
+	if err != nil {
+		return l, err
+	}
+	stale, failed := errors.New("its source changed again"), errors.New("its file didn't compile in the way that this needs")
+	last := find(u.last.file, name)
+	if !u.current() || last == nil || u.last.file.Fingerprint(last) != v.code {
+		return l, stale
+	}
+	dir, err := os.MkdirTemp(s.tmp, "l")
+	if err != nil {
+		return l, err
+	}
+	defer os.RemoveAll(dir)
+	asm, o := filepath.Join(dir, "a.s"), filepath.Join(dir, "a.o")
+	if _, err := s.exec(context.Background(), u.Dir, u.Assembly(asm, fn.GCC())); err != nil {
+		return l, failed
+	}
+	if !u.current() {
+		return l, stale
+	}
+	b, err := os.ReadFile(asm)
+	if err != nil {
+		return l, err
+	}
+	if err := os.WriteFile(asm, []byte(move.Loosen(string(b), name)), 0o600); err != nil {
+		return l, err
+	}
+	if _, err := s.exec(context.Background(), u.Dir, append(slices.Clone(u.Compiler()), "-c", asm, "-o", o)); err != nil {
+		return l, failed
+	}
+	if l.file, err = obj.OpenDebug(o); err != nil {
+		return l, err
+	}
+	secs, serr := l.file.Sections()
+	l.file.Sections = func() ([]obj.DebugSection, error) { return secs, serr }
+	if l.atom = find(l.file, name); l.atom == nil {
+		return l, errors.New("its code is unknown")
+	}
+	l.fn, err = move.FromObject(l.file, l.atom)
+	return l, err
+}

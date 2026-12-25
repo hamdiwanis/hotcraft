@@ -65,19 +65,21 @@ var restartable = map[uint64]bool{
 	syscall.SYS_ACCEPT4:         true,
 }
 
-const below = 0
-
-func where(r *syscall.PtraceRegs) (pc, sp, fp, link uint64) { return r.Rip, r.Rsp, r.Rbp, 0 }
-
-func unsigned(v uint64) uint64 { return v }
-
 // DWARF's numbers of registers.
 const frameReg, stackReg, pcReg = 6, 7, 16
+
+const registerCount = 17 // with the program counter
+
+const below = 0
+
+const addressBits = ^uint64(0)
 
 func registers(r *syscall.PtraceRegs) frame {
 	return frame{pc: r.Rip, inner: true, reg: [33]uint64{r.Rax, r.Rdx, r.Rcx, r.Rbx, r.Rsi, r.Rdi, r.Rbp, r.Rsp,
 		r.R8, r.R9, r.R10, r.R11, r.R12, r.R13, r.R14, r.R15, r.Rip}}
 }
+
+func (f *frame) link() uint64 { return 0 }
 
 // isCall reports whether the 8 bytes before an address end in a call.
 func isCall(b []byte) bool {
@@ -91,3 +93,7 @@ func isCall(b []byte) bool {
 	}
 	return false
 }
+
+// own returns where a thread keeps its own data. glibc and musl put it at the
+// top of the thread's stack.
+func own(_ int, r *syscall.PtraceRegs) uint64 { return r.Fs_base }

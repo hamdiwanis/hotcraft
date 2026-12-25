@@ -3,6 +3,7 @@ package debug
 
 import (
 	"bytes"
+	"debug/dwarf"
 	"debug/elf"
 	"encoding/binary"
 	"errors"
@@ -60,7 +61,7 @@ func Object(p *link.Patch, f *link.Loaded, steps []uint64) ([]byte, error) {
 		at := p.Unwind - p.DataAddr
 		w.section(".eh_frame", elf.SHT_PROGBITS, elf.SHF_ALLOC, p.Unwind, p.Data[at:at+p.UnwindLen])
 	}
-	if f.File.Debug != nil {
+	if f.File.Sections != nil {
 		secs, err := sections(f)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return nil, err
@@ -78,7 +79,7 @@ type section struct {
 }
 
 func sections(f *link.Loaded) ([]section, error) {
-	raw, err := f.File.Debug()
+	raw, err := f.File.Sections()
 	if err != nil {
 		return nil, err
 	}
@@ -147,6 +148,20 @@ func sections(f *link.Loaded) ([]section, error) {
 			s.data = b
 		} else if f.File.MachO {
 			return nil, err
+		}
+	}
+	if f.Correct != nil {
+		d, err := dwarf.New(get(".debug_abbrev"), nil, nil, get(".debug_info"), get(".debug_line"), nil, get(".debug_ranges"), get(".debug_str"))
+		for _, s := range out {
+			if err == nil {
+				err = d.AddSection(s.name, s.data)
+			}
+		}
+		if err == nil {
+			err = f.Correct(d)
+		}
+		if err != nil {
+			return nil, nil // the variables would be in the wrong places
 		}
 	}
 	if s := at[".debug_abbrev"]; s != nil {

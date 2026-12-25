@@ -40,7 +40,7 @@ func askAboutFile(cmd string, args []string) error {
 	if err := s.Call(cmd, map[string]any{"file": file}, &e, 0); err != nil {
 		return err
 	}
-	fmt.Println(e.Text)
+	fmt.Println(e.Message)
 	return nil
 }
 
@@ -76,20 +76,20 @@ func (r *runner) optimise(q control.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	took := time.Since(t).Milliseconds()
-	e := control.Event{Event: "optimized", Functions: res.Patched, Milliseconds: took}
-	text := fmt.Sprintf("%s has its usual optimisation again · %dms", name, took)
+	took := time.Since(t)
+	e := control.Event{Event: "optimized", Functions: res.Patched, Unsure: unsure(res), Duration: milliseconds(took)}
+	text := fmt.Sprintf("%s has its usual optimisation again · %dms", name, took.Milliseconds())
 	if q.Cmd == "deoptimize" {
 		e.Event = "deoptimized"
-		text = fmt.Sprintf("%s runs without optimisation · %dms\nCopies of its functions inside of other files stay optimised", name, took)
+		text = fmt.Sprintf("%s runs without optimisation · %dms\nCopies of its functions inside of other files stay optimised", name, took.Milliseconds())
 		if len(res.Stay) > 0 {
 			text += "\nThese stay optimised too, since a jump to other code doesn't fit into them: " + list(res.Stay, r.verbose)
 		}
 	}
-	r.tell(e, "✓", "%s", strings.Join(append([]string{text}, res.Notes...), "\n"))
-	if len(res.Patched) > 0 {
-		r.last, r.check = res, time.Now().Add(time.Second)
+	if e.Unsure != "" {
+		text += "\n" + e.Unsure
 	}
+	r.tell(e, "✓", "%s", strings.Join(append([]string{text}, res.Notes...), "\n"))
 	r.wait(r.s.Describe)
 	return r.latest, nil
 }

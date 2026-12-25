@@ -3,7 +3,6 @@ package e2e
 import (
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -223,8 +222,8 @@ func TestStartup(t *testing.T) {
 	}
 }
 
-// TestRunning edits a loop that never ends. A new version can't take over in
-// the middle, so hotcraft has to say that the edit has no effect yet.
+// TestRunning edits a loop in main. Where the new version can't take over in
+// the middle, hotcraft has to say that the edit has no effect.
 func TestRunning(t *testing.T) {
 	t.Parallel()
 	a := startProgram(t, "startup")
@@ -233,16 +232,28 @@ func TestRunning(t *testing.T) {
 	if n := a.snapshot(&a.notes); len(n) > 0 {
 		t.Errorf("word() is called all the time, but: %s", n)
 	}
-	a.patched(a.edit("main.cpp", `"tick=%d word`, `"tock=%d word`), "main")
-	if runtime.GOOS == "linux" && a.signals() {
-		return // looking at the threads' stacks needs ptrace
+	a.moves("main.cpp", `"tick=%d word`, `"tock=%d word`)
+	a.poll("the new loop", func() bool { return a.next()["tock"] != "" })
+	said := a.edit("main.cpp", "int tick = 1;", "int tick = 2;")
+	if strings.Contains(said, "patched") || !strings.Contains(said, "main keeps its old code") || !strings.Contains(said, "its loop doesn't come back there") || !strings.Contains(said, "-build") {
+		t.Errorf("an edit in main has no effect, but: %s", said)
 	}
-	a.poll("the hint about main", func() bool { return len(a.snapshot(&a.notes)) > 0 })
-	if n := a.snapshot(&a.notes)[0]; !strings.Contains(n, "code: main.") {
-		t.Errorf("hotcraft said %q", n)
-	}
-	if st := a.next(); st["tick"] == "" {
+	if st := a.next(); st["tock"] == "" {
 		t.Errorf("the old loop is gone: %v", st)
+	}
+	said = a.edit("main.cpp", "int tick = 2;", "int tick = 3;", `return "UP"; }`, `return "Up"; }`)
+	a.patched(said, "word()")
+	if !strings.Contains(said, "main keeps its old code") {
+		t.Errorf("no word about main: %s", said)
+	}
+	a.want(a.next(), "word", "Up")
+	if said = a.edit("main.cpp", "int tick = 3;", "int tick = 1;"); strings.Contains(said, "keeps its old code") {
+		t.Errorf("main is what it was before, but: %s", said)
+	}
+	a.moves("main.cpp", `"tock=%d word`, `"tack=%d word`)
+	time.Sleep(1500 * time.Millisecond)
+	if n := a.snapshot(&a.notes); strings.Contains(strings.Join(n, "\n"), "old code") {
+		t.Errorf("a hint without a reason: %s", n)
 	}
 }
 

@@ -31,8 +31,8 @@
 #define POOL_SIZE (32u << 20) // half code, half data
 #endif
 
-enum { OP_DLSYM = 2, OP_WRITE = 3, OP_EHREG = 4, OP_COMMIT = 5, OP_READ = 6, OP_PREPARE = 7, OP_APPLY = 8, OP_THREAD = 9, OP_STACKS = 10, OP_HOLD = 11, OP_CALL = 12, OP_RELEASE = 13, OP_AVOID = 14, OP_ORIGINAL = 40, OP_DEBUG = 70, OP_FORGET = 71, OP_EXPECT = 72, OP_SIGNAL = 73, OP_MAP = 74 };
-enum { OP_IMAGES = 60, OP_DLSYM_IN = 61, OP_POOL = 62, OP_HOLD_LOADS = 63, OP_GO = 64, OP_KEEP = 65 };
+enum { OP_DLSYM = 2, OP_WRITE = 3, OP_EHREG = 4, OP_COMMIT = 5, OP_READ = 6, OP_PREPARE = 7, OP_APPLY = 8, OP_THREAD = 9, OP_STACKS = 10, OP_HOLD = 11, OP_CALL = 12, OP_RELEASE = 13, OP_AVOID = 14, OP_RESUME = 20, OP_SETTLE = 21, OP_THAW = 35, OP_ORIGINAL = 40, OP_POINTERS = 41, OP_BEGIN = 50, OP_SPARE = 51 };
+enum { OP_IMAGES = 60, OP_DLSYM_IN = 61, OP_POOL = 62, OP_HOLD_LOADS = 63, OP_GO = 64, OP_KEEP = 65, OP_DEBUG = 70, OP_FORGET = 71, OP_EXPECT = 72, OP_SIGNAL = 73, OP_MAP = 74 };
 
 struct hello {
 	uint64_t slide, exe, pool, pool_size, page, pid, at_frame;
@@ -42,10 +42,29 @@ struct redirect {
 	uint64_t at, to;
 };
 
+// Room for new thread-locals: every thread has its own copy of it.
+struct spare {
+	uint64_t offset, image, here, size; // from the thread pointer; what new threads start with; this thread's
+};
+
+static uint64_t page_size;
+
 static char errbuf[256];
 #define FAIL(...) (snprintf(errbuf, sizeof errbuf, __VA_ARGS__), -1)
 
 extern void __register_frame(const void *);
+#ifndef __APPLE__
+extern const void *_Unwind_Find_FDE(void *pc, void *bases);
+#endif
+
+// In crash.c, which is compiled together with this file.
+static void crash_init(const sigset_t *mask);
+static int crash_tell(int fd);
+static int crash_release(const void *p, uint32_t n);
+static int crash_settle(int fd, int wait);
+static int crashes(void);
+static int crash_owns(uint64_t at);
+static void crash_end(void);
 
 static uint64_t now_ns(void) {
 	struct timespec ts;
@@ -77,8 +96,58 @@ static int make_jump(uint64_t at, uint64_t to, unsigned char *out) {
 #error "hotcraft: unsupported CPU"
 #endif
 
+static int read_full(int fd, void *p, size_t n) {
+	for (char *c = p; n;) {
+		ssize_t r = read(fd, c, n);
+		if (r < 0 && errno == EINTR) continue;
+		if (r <= 0) return -1;
+		c += r;
+		n -= (size_t)r;
+	}
+	return 0;
+}
+
+static int write_full(int fd, const void *p, size_t n) {
+	for (const char *c = p; n;) {
+		ssize_t r = write(fd, c, n);
+		if (r < 0 && errno == EINTR) continue;
+		if (r <= 0) return -1;
+		c += r;
+		n -= (size_t)r;
+	}
+	return 0;
+}
+
+static int reply(int fd, int failed, const void *p, uint32_t n) {
+	uint32_t head[2] = {failed ? 1u : 0u, failed ? (uint32_t)strlen(errbuf) : n};
+	if (write_full(fd, head, sizeof head)) return -1;
+	return write_full(fd, failed ? errbuf : p, head[1]);
+}
+
+// Threads of the program write into this pipe when the agent has to look.
+static int wake[2] = {-1, -1};
+static ino_t wake_ino[2];
+
+static int open_wake(void) {
+	if (wake[0] >= 0) return 0;
+	if (pipe(wake)) return -1;
+	for (int i = 0; i < 2; i++) {
+		struct stat st;
+		fcntl(wake[i], F_SETFD, FD_CLOEXEC);
+		if (!fstat(wake[i], &st)) wake_ino[i] = st.st_ino;
+	}
+	return 0;
+}
+
+// ours reports whether an end of the pipe is still there. The program may have
+// closed files it doesn't know and opened others.
+static int ours(int end) {
+	struct stat st;
+	return !fstat(wake[end], &st) && st.st_ino == wake_ino[end] && S_ISFIFO(st.st_mode);
+}
+
 // What stop_threads returns when it can't stop a thread.
-enum { DEAF = -2 };
+enum { DEAF = -2, UNLISTED = -3 };
 
 // Code that no thread may be in, or return to, when the next jumps are
 // written. On Linux, hotcraft looks from outside.
@@ -226,6 +295,28 @@ static void each_loaded(each_image *f) {
 	pthread_mutex_unlock(&loaded_lock);
 }
 
+static int memory_open(void) { return 0; }
+static void memory_close(void) {}
+
+// memory_next goes on to the next writable memory that isn't a stack.
+static int memory_next(uint64_t *from, uint64_t *to) {
+	for (mach_vm_address_t a = *to;;) {
+		mach_vm_size_t size = 0;
+		natural_t depth = 1024;
+		vm_region_submap_info_data_64_t info;
+		mach_msg_type_number_t n = VM_REGION_SUBMAP_INFO_COUNT_64;
+		if (mach_vm_region_recurse(mach_task_self(), &a, &size, &depth, (vm_region_recurse_info_t)&info, &n)) return 0;
+		*from = a;
+		*to = a += size;
+		if (info.protection & VM_PROT_WRITE && info.user_tag != VM_MEMORY_STACK) return 1;
+	}
+}
+
+static uint64_t memory_copy(uint64_t at, void *to, uint64_t n) {
+	mach_vm_size_t got = 0;
+	return mach_vm_read_overwrite(mach_task_self(), at, n, (mach_vm_address_t)(uintptr_t)to, &got) ? 0 : got;
+}
+
 static int make_exec(uint64_t addr, uint64_t len) {
 	kern_return_t kr = mach_vm_protect(mach_task_self(), addr, len, FALSE, VM_PROT_READ | VM_PROT_EXECUTE);
 	if (kr) return FAIL("mach_vm_protect rx: %d", kr);
@@ -254,6 +345,17 @@ static int write_code(uint64_t at, const unsigned char *src, size_t n, uint64_t 
 	}
 	mach_vm_deallocate(self, copy, size);
 	return kr ? FAIL("mach_vm_remap: %d", kr) : 0;
+}
+
+static int write_data(uint64_t at, const unsigned char *src, size_t n, int prot, uint64_t page) {
+	if (prot & VM_PROT_EXECUTE) return write_code(at, src, n, page);
+	mach_vm_address_t start = at & ~(page - 1), end = (at + n + page - 1) & ~(page - 1);
+	kern_return_t kr = 0;
+	if (!(prot & VM_PROT_WRITE)) kr = mach_vm_protect(mach_task_self(), start, end - start, FALSE, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
+	if (kr) return FAIL("mach_vm_protect rw: %d", kr);
+	memcpy((void *)at, src, n);
+	if (!(prot & VM_PROT_WRITE)) mach_vm_protect(mach_task_self(), start, end - start, FALSE, prot);
+	return 0;
 }
 
 static thread_act_t stopped[4096];
@@ -315,7 +417,8 @@ static int stop_threads(const struct redirect *r, size_t n) {
 	return bad;
 }
 
-// stacks lists where every thread is: its program counter and the return
+// stacks lists where every thread is. For each: its id, the CPU time it has
+// used, the number of addresses that follow, its program counter and the return
 // addresses on its stack. All code on macOS keeps frame pointers.
 static uint64_t frames[65536];
 static int unseen; // whether walk may have missed some
@@ -325,23 +428,37 @@ static size_t walk(void) {
 	task_t self = mach_task_self();
 	unseen = 0;
 	for (size_t i = 0; i < nstopped; i++) {
-#if defined(__aarch64__)
-		arm_thread_state64_t st;
-		mach_msg_type_number_t c = ARM_THREAD_STATE64_COUNT;
-		if (thread_get_state(stopped[i], ARM_THREAD_STATE64, (thread_state_t)&st, &c) || n + 2 > max) {
+		thread_identifier_info_data_t id;
+		thread_basic_info_data_t used;
+		mach_msg_type_number_t c = THREAD_IDENTIFIER_INFO_COUNT, uc = THREAD_BASIC_INFO_COUNT;
+		if (n + 5 > max || thread_info(stopped[i], THREAD_IDENTIFIER_INFO, (thread_info_t)&id, &c) ||
+		    thread_info(stopped[i], THREAD_BASIC_INFO, (thread_info_t)&used, &uc)) {
 			unseen = 1;
 			continue;
 		}
+		uint64_t *head = &frames[n];
+		head[0] = id.thread_id;
+		head[1] = (uint64_t)(used.user_time.seconds + used.system_time.seconds) * 1000000u +
+			  (uint64_t)(used.user_time.microseconds + used.system_time.microseconds);
+#if defined(__aarch64__)
+		arm_thread_state64_t st;
+		c = ARM_THREAD_STATE64_COUNT;
+		if (thread_get_state(stopped[i], ARM_THREAD_STATE64, (thread_state_t)&st, &c)) {
+			unseen = 1;
+			continue;
+		}
+		n += 3;
 		frames[n++] = arm_thread_state64_get_pc(st);
 		frames[n++] = arm_thread_state64_get_lr(st);
 		uint64_t fp = arm_thread_state64_get_fp(st);
 #else
 		x86_thread_state64_t st;
-		mach_msg_type_number_t c = x86_THREAD_STATE64_COUNT;
-		if (thread_get_state(stopped[i], x86_THREAD_STATE64, (thread_state_t)&st, &c) || n + 1 > max) {
+		c = x86_THREAD_STATE64_COUNT;
+		if (thread_get_state(stopped[i], x86_THREAD_STATE64, (thread_state_t)&st, &c)) {
 			unseen = 1;
 			continue;
 		}
+		n += 3;
 		frames[n++] = st.__rip;
 		uint64_t fp = st.__rbp;
 #endif
@@ -363,6 +480,7 @@ static size_t walk(void) {
 			}
 			fp = pair[0];
 		}
+		head[2] = (uint64_t)(&frames[n] - head) - 3;
 	}
 	return n;
 }
@@ -377,10 +495,12 @@ static size_t stacks(void) {
 // in_use returns which code to avoid a stopped thread is in, or returns to: -1
 // is none, and navoid means that it can't tell.
 static long in_use(void) {
-	for (size_t n = navoid ? walk() : 0; n--;)
-		for (size_t i = 0; i < navoid; i++) // a call can be a function's last instruction
-			if (frames[n] >= avoid[i].from && frames[n] <= avoid[i].to) return (long)i;
-	return navoid && unseen ? (long)navoid : -1;
+	size_t end = navoid ? walk() : 0;
+	for (uint64_t *t = frames; t < frames + end; t += 3 + t[2])
+		for (uint64_t *pc = t + 3; pc < t + 3 + t[2]; pc++)
+			for (size_t i = 0; i < navoid; i++) // a call can be a function's last instruction
+				if (*pc >= avoid[i].from && *pc <= avoid[i].to) return (long)i;
+	return navoid && (unseen || crashes()) ? (long)navoid : -1;
 }
 
 static void sync_cores(void) {}
@@ -390,6 +510,7 @@ static void agent_init(void) {
 	_dyld_register_func_for_add_image(image_added);
 	_dyld_register_func_for_remove_image(image_removed);
 }
+static void find_spare(struct spare *s) { memset(s, 0, sizeof *s); }
 #endif
 
 // ---------------------------------------------------------------- Linux
@@ -424,6 +545,74 @@ static int first_object(struct dl_phdr_info *info, size_t size, void *arg) {
 }
 
 static struct span prog;
+
+static FILE *maps;
+static int mem;
+
+static int memory_open(void) {
+	if ((mem = open("/proc/self/mem", O_RDONLY | O_CLOEXEC)) < 0) return FAIL("/proc/self/mem: %s", strerror(errno));
+	if ((maps = fopen("/proc/self/maps", "re"))) return 0;
+	close(mem);
+	return FAIL("/proc/self/maps: %s", strerror(errno));
+}
+
+static void memory_close(void) {
+	fclose(maps);
+	close(mem);
+}
+
+// memory_next goes on to the next writable memory. The main thread's stack
+// doesn't count, nor do the huge reservations of sanitizers.
+static int memory_next(uint64_t *from, uint64_t *to) {
+	char line[512];
+	while (fgets(line, sizeof line, maps)) {
+		unsigned long a, b;
+		char perm[5];
+		if (sscanf(line, "%lx-%lx %4s", &a, &b, perm) != 3 || perm[1] != 'w' || strstr(line, "[stack]") || b - a >= 1ul << 40) continue;
+		*from = a;
+		*to = b;
+		return 1;
+	}
+	return 0;
+}
+
+// memory_copy reads through the kernel: the program may free the memory
+// meanwhile.
+static uint64_t memory_copy(uint64_t at, void *to, uint64_t n) {
+	ssize_t got = pread(mem, to, n, (off_t)at);
+	return got > 0 ? (uint64_t)got : 0;
+}
+
+#ifdef LATE
+static void find_spare(struct spare *s) { memset(s, 0, sizeof *s); }
+#else
+// It comes out of each thread's stack, so it can't be large. The first byte
+// puts it among the thread-locals with an initial value.
+static __thread char spare_mem[2048] __attribute__((aligned(64), tls_model("initial-exec"))) = {1};
+
+static int own_image(struct dl_phdr_info *info, size_t size, void *arg) {
+	(void)size;
+	struct spare *s = arg;
+	uint64_t self = (uint64_t)(uintptr_t)&prog, tls = 0;
+	int mine = 0;
+	for (int i = 0; i < info->dlpi_phnum; i++) {
+		const ElfW(Phdr) *p = &info->dlpi_phdr[i];
+		uint64_t a = info->dlpi_addr + p->p_vaddr;
+		if (p->p_type == PT_LOAD && self >= a && self < a + p->p_memsz) mine = 1;
+		if (p->p_type == PT_TLS) tls = a;
+	}
+	if (mine) s->image = tls;
+	return mine;
+}
+
+static void find_spare(struct spare *s) {
+	s->here = (uint64_t)(uintptr_t)spare_mem;
+	s->offset = s->here - (uint64_t)(uintptr_t)__builtin_thread_pointer();
+	dl_iterate_phdr(own_image, s);
+	uint64_t start = s->image & ~(page_size - 1);
+	if (s->image && !mprotect((void *)start, s->image + sizeof spare_mem - start, PROT_READ | PROT_WRITE)) s->size = sizeof spare_mem;
+}
+#endif
 
 static int find_program(struct hello *h) {
 	dl_iterate_phdr(first_object, &prog);
@@ -493,11 +682,21 @@ static int write_code(uint64_t at, const unsigned char *src, size_t n, uint64_t 
 	return 0;
 }
 
+static int write_data(uint64_t at, const unsigned char *src, size_t n, int prot, uint64_t page) {
+	uint64_t start = at & ~(page - 1), end = (at + n + page - 1) & ~(page - 1);
+	if (!(prot & PROT_WRITE) && mprotect((void *)start, end - start, prot | PROT_WRITE)) return FAIL("mprotect rw: %s", strerror(errno));
+	memcpy((void *)at, src, n);
+	if (!(prot & PROT_WRITE)) mprotect((void *)start, end - start, prot);
+	return 0;
+}
+
 // Threads are stopped with a signal: each one reports where it was and
 // waits in the handler.
 static int stop_sig;
 static volatile uint32_t gen, parked;
 static volatile uint64_t park_pc[4096];
+static ucontext_t *volatile park_uc[4096];
+static volatile pid_t park_tid[4096];
 static pid_t stopped[4096];
 static size_t nstopped;
 
@@ -520,7 +719,11 @@ static void on_stop(int sig, siginfo_t *si, void *uc_) {
 	uint64_t pc = uc->uc_mcontext.pc;
 #endif
 	uint32_t slot = __atomic_fetch_add(&parked, 1, __ATOMIC_SEQ_CST) & 0xffff;
-	if (slot < 4096) park_pc[slot] = pc;
+	if (slot < 4096) {
+		park_pc[slot] = pc;
+		park_uc[slot] = uc;
+		park_tid[slot] = (pid_t)syscall(SYS_gettid);
+	}
 	__atomic_fetch_add(&parked, 0x10000, __ATOMIC_SEQ_CST); // the high half counts finished reports
 	while (__atomic_load_n(&gen, __ATOMIC_SEQ_CST) == g) futex(&gen, FUTEX_WAIT, g, 0);
 	errno = saved;
@@ -556,7 +759,7 @@ static int deaf(pid_t tid) {
 	while (n) *o++ = digits[--n];
 	for (const char *c = "/status"; (*o++ = *c++);) {}
 	int fd = (int)syscall(SYS_openat, AT_FDCWD, path, O_RDONLY);
-	if (fd < 0) return ENDED;
+	if (fd < 0) return errno == ENOENT || errno == ESRCH ? ENDED : UNLISTED;
 	long got = syscall(SYS_read, fd, buf, sizeof buf - 1);
 	close(fd);
 	if (got <= 0) return ENDED;
@@ -591,7 +794,7 @@ static int stop_threads(const struct redirect *r, size_t n) {
 	do {
 		found = 0;
 		int fd = open_tasks();
-		if (fd < 0) return -1;
+		if (fd < 0) return UNLISTED;
 		static char buf[32768];
 		long got;
 		while ((got = syscall(SYS_getdents64, fd, buf, sizeof buf)) > 0) {
@@ -608,7 +811,7 @@ static int stop_threads(const struct redirect *r, size_t n) {
 				if (no == ENDED) continue;
 				if (no) {
 					close(fd);
-					return DEAF;
+					return no == UNLISTED ? no : DEAF;
 				}
 				siginfo_t si;
 				memset(&si, 0, sizeof si);
@@ -637,6 +840,40 @@ static int stop_threads(const struct redirect *r, size_t n) {
 }
 
 static long in_use(void) { return -1; }
+
+// expose stops every other thread until hotcraft, which reads their stacks from
+// outside, says OP_THAW or is gone. It replies with the id of each thread and
+// its registers: by their numbers in DWARF, then the program counter.
+#if defined(__x86_64__)
+enum { REGS = 17 };
+static const int dwarf[REGS] = {REG_RAX, REG_RDX, REG_RCX, REG_RBX, REG_RSI, REG_RDI, REG_RBP, REG_RSP, REG_R8,
+				REG_R9,	 REG_R10, REG_R11, REG_R12, REG_R13, REG_R14, REG_R15, REG_RIP};
+#else
+enum { REGS = 33 };
+#endif
+static uint64_t exposed[4096][1 + REGS];
+
+static int expose(int fd) {
+	int failed = stop_threads(0, 0) ? FAIL("the program's threads didn't stop") : 0;
+	size_t n = failed ? 0 : __atomic_load_n(&parked, __ATOMIC_SEQ_CST) & 0xffff;
+	if (n > 4096) n = 4096;
+	for (size_t i = 0; i < n; i++) {
+		mcontext_t *m = &park_uc[i]->uc_mcontext;
+		exposed[i][0] = (uint64_t)park_tid[i];
+#if defined(__x86_64__)
+		for (int r = 0; r < REGS; r++) exposed[i][1 + r] = (uint64_t)m->gregs[dwarf[r]];
+#else
+		memcpy(&exposed[i][1], m->regs, 31 * 8);
+		exposed[i][32] = m->sp;
+		exposed[i][33] = m->pc;
+#endif
+	}
+	uint32_t head[2];
+	int rc = reply(fd, failed, exposed, (uint32_t)(n * sizeof *exposed));
+	if (!rc && !failed) rc = read_full(fd, head, sizeof head);
+	resume_threads();
+	return rc || failed ? rc : reply(fd, 0, 0, 0);
+}
 
 // x86 requires every core to serialize before it runs code another core wrote.
 static void sync_cores(void) {
@@ -676,7 +913,6 @@ static void agent_init(void) {
 
 // ---------------------------------------------------------------- common
 
-static uint64_t page_size;
 static int joined = 1; // it was running before, so its calls of dlopen and dlclose don't come here
 
 static pthread_mutex_t images_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -749,7 +985,6 @@ static void refresh(int again) {
 }
 
 static uint32_t holding, asked, answered;
-static int wake[2] = {-1, -1};
 static pid_t served; // this process, once connected; a child of it isn't edited
 static __thread int depth;
 
@@ -757,7 +992,7 @@ static __thread int depth;
 static void wait_patched(void) {
 	if (!__atomic_load_n(&holding, __ATOMIC_SEQ_CST)) return;
 	uint32_t mine = __atomic_add_fetch(&asked, 1, __ATOMIC_SEQ_CST);
-	if (write(wake[1], "", 1) != 1) return;
+	if (!ours(1) || write(wake[1], "", 1) != 1) return;
 	for (uint64_t give_up = now_ns() + 5000000000u; now_ns() < give_up; usleep(200)) {
 		if ((int32_t)(__atomic_load_n(&answered, __ATOMIC_SEQ_CST) - mine) >= 0) return;
 		if (!__atomic_load_n(&holding, __ATOMIC_SEQ_CST)) return;
@@ -918,6 +1153,7 @@ static int original(const struct redirect *r, size_t n) {
 	}
 	return 0;
 }
+static volatile uint64_t applied; // how often
 
 // apply writes the jumps. Every other thread is stopped, so it must not take
 // a lock: no malloc, no stdio.
@@ -928,6 +1164,7 @@ static int apply(void) {
 		if (memcmp((void *)expected[i].at, &expected[i].to, JUMP_SIZE)) return FAIL("the code changed meanwhile");
 	for (size_t i = 0; i < nplan && !rc; i++) rc = write_code(plan[i].at, jumps[i], JUMP_SIZE, page_size);
 	sync_cores();
+	applied++;
 	return rc;
 }
 
@@ -954,7 +1191,8 @@ static int commit(uint64_t *ns) {
 		if (!busy) return rc;
 		usleep(1000);
 	}
-	return busy < 0 ? FAIL("the program's threads didn't stop in time")
+	return busy == UNLISTED ? FAIL("the program's threads can't be listed: it has no free file descriptor, or can't see /proc")
+			: busy < 0 ? FAIL("the program's threads didn't stop in time")
 			: FAIL("a thread stayed at the start of a function being replaced");
 }
 
@@ -970,6 +1208,7 @@ static struct {
 	int held, own;      // there is such a thread, or the agent's own
 	uint64_t tid, base; // of the held one, and where its stack was
 	enum { IDLE, ASKED, RUNNING } state;
+	pthread_t runner;
 	void (*hook)(const void *);
 	const void *arg;
 } safe = {.lock = PTHREAD_MUTEX_INITIALIZER, .wake = PTHREAD_COND_INITIALIZER};
@@ -981,6 +1220,7 @@ static void run_hooks(int held) {
 			pthread_cond_wait(&safe.wake, &safe.lock);
 			continue;
 		}
+		safe.runner = pthread_self();
 		safe.state = RUNNING;
 		pthread_mutex_unlock(&safe.lock);
 		safe.hook(safe.arg);
@@ -1128,32 +1368,64 @@ static void drop_object(struct jit_code_entry *e) {
 	munmap(e, sizeof *e + e->symfile_size);
 }
 
-static int read_full(int fd, void *p, size_t n) {
-	for (char *c = p; n;) {
-		ssize_t r = read(fd, c, n);
-		if (r < 0 && errno == EINTR) continue;
-		if (r <= 0) return -1;
-		c += r;
-		n -= (size_t)r;
+// begin makes the last changes to a program that hasn't begun: a list of
+// address, length, protection and bytes, and the redirects.
+static int begin(const unsigned char *p, size_t n) {
+	uint64_t w[3];
+	for (size_t at = 0; at < n; at += w[1]) {
+		if (n - at < sizeof w) return FAIL("a write is cut short");
+		memcpy(w, p + at, sizeof w);
+		at += sizeof w;
+		if (n - at < w[1]) return FAIL("a write is cut short");
+		if (write_data(w[0], p + at, w[1], (int)w[2], page_size)) return -1;
 	}
-	return 0;
+	listed = __atomic_load_n(&closing, __ATOMIC_SEQ_CST); // this is about the program itself, which nothing closes
+	return apply();
 }
 
-static int write_full(int fd, const void *p, size_t n) {
-	for (const char *c = p; n;) {
-		ssize_t r = write(fd, c, n);
-		if (r < 0 && errno == EINTR) continue;
-		if (r <= 0) return -1;
-		c += r;
-		n -= (size_t)r;
-	}
-	return 0;
-}
+struct piece {
+	uint64_t from, to;
+};
 
-static int reply(int fd, int failed, const void *p, uint32_t n) {
-	uint32_t head[2] = {failed ? 1u : 0u, failed ? (uint32_t)strlen(errbuf) : n};
-	if (write_full(fd, head, sizeof head)) return -1;
-	return write_full(fd, failed ? errbuf : p, head[1]);
+static struct {
+	uint64_t at, value;
+} found[4096];
+
+// pointers finds what in writable memory looks like a pointer into one of the
+// pieces. It returns how many it found, and stops when found is full.
+static ssize_t pointers(const struct piece *in, size_t nin) {
+	static unsigned char copy[1 << 20];
+	uint64_t mine[][2] = {
+	    {(uintptr_t)in, (uintptr_t)(in + nin)},
+	    {(uintptr_t)copy, (uintptr_t)(copy + sizeof copy)},
+	    {(uintptr_t)found, (uintptr_t)found + sizeof found},
+	    {(uintptr_t)&in - 65536, (uintptr_t)&in + 65536}, // this thread's stack
+#ifndef __APPLE__
+	    {(uintptr_t)exposed, (uintptr_t)exposed + sizeof exposed},
+#endif
+	};
+	size_t n = 0;
+	if (memory_open()) return -1;
+	for (uint64_t from = 0, to = 0; memory_next(&from, &to);)
+		for (uint64_t at = from, got; at < to; at += got) {
+			got = memory_copy(at, copy, to - at < sizeof copy ? to - at : sizeof copy) & ~7ull;
+			for (uint64_t i = 0; i < got; i += 8) {
+				uint64_t v;
+				memcpy(&v, copy + i, 8);
+				for (size_t j = 0; j < nin; j++) {
+					if (v - in[j].from >= in[j].to - in[j].from) continue;
+					int own = crash_owns(at + i);
+					for (size_t k = 0; k < sizeof mine / sizeof *mine; k++) own |= at + i >= mine[k][0] && at + i < mine[k][1];
+					if (own) continue;
+					found[n].at = at + i;
+					found[n].value = v;
+					if (++n == sizeof found / sizeof *found) return memory_close(), (ssize_t)n;
+				}
+			}
+			if (!got) got = page_size - at % page_size;
+		}
+	memory_close();
+	return (ssize_t)n;
 }
 
 // list_images waits for a dlclose under way, whose images are still there.
@@ -1197,7 +1469,7 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 		}
 		memcpy((void *)a, p + 16, n - 16);
 		return reply(fd, b ? make_exec(a, (n - 16 + page_size - 1) & ~(page_size - 1)) : 0, 0, 0);
-	case OP_EHREG: // address, length of a list of CIEs and FDEs ending in a zero word
+	case OP_EHREG: // address, length of a list of CIEs and FDEs ending in a zero word, a pc
 #ifdef __APPLE__
 		// libunwind takes one FDE at a time.
 		for (uint64_t at = a; at < a + b;) {
@@ -1210,6 +1482,11 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 		}
 #else
 		__register_frame((void *)a);
+		// The first search allocates memory. A crash may be in malloc.
+		uint64_t pc;
+		void *bases[3];
+		memcpy(&pc, p + 16, 8);
+		_Unwind_Find_FDE((void *)pc, bases);
 #endif
 		return reply(fd, 0, 0, 0);
 	case OP_PREPARE:
@@ -1237,11 +1514,11 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 		uint64_t id = thread_id();
 		return reply(fd, 0, &id, 8);
 	}
-	case OP_STACKS: // on Linux, hotcraft looks from outside
+	case OP_STACKS:
 #ifdef __APPLE__
 		return reply(fd, 0, frames, (uint32_t)(stacks() * sizeof *frames));
 #else
-		return reply(fd, 0, 0, 0);
+		return expose(fd); // used only where hotcraft can't stop the threads itself
 #endif
 	case OP_HOLD: { // 1 = hold a thread, milliseconds
 		uint64_t v[4] = {(uint64_t)hold(a != 0, b), (uint64_t)safe.called, safe.tid, safe.base};
@@ -1308,46 +1585,79 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 	case OP_GO:
 		__atomic_store_n(&answered, (uint32_t)a, __ATOMIC_SEQ_CST);
 		return reply(fd, 0, 0, 0);
+	case OP_POINTERS: { // first and last address of each piece of memory
+		ssize_t got = pointers((struct piece *)p, n / sizeof(struct piece));
+		return reply(fd, got < 0, found, got < 0 ? 0 : (uint32_t)((size_t)got * sizeof *found));
+	}
+	case OP_RESUME:
+		return reply(fd, crash_release(p, n), 0, 0);
+	case OP_SETTLE: { // 1 = wait for threads that are still looking where they are
+		uint64_t v[2] = {applied, (uint64_t)crashes()};
+		if (crash_settle(fd, a != 0)) return -1;
+		return reply(fd, 0, v, sizeof v);
+	}
+	case OP_SPARE: {
+		struct spare s;
+		find_spare(&s);
+		return reply(fd, 0, &s, sizeof s);
+	}
+	case OP_BEGIN: {
+		int rc = begin(p, n);
+		if (reply(fd, rc, 0, 0) && !rc) return -1;
+		if (rc) _exit(1); // with half of the changes
+		return 0;
+	}
 	}
 	(void)FAIL("unknown request %u", op);
 	return reply(fd, 1, 0, 0);
 }
 
-static void *serve(void *arg) {
-	int fd = (int)(intptr_t)arg;
+// requests carries them out until hotcraft is gone, or lets the program begin.
+static int requests(int fd) {
 	uint32_t head[2];
 	uint64_t seen = adds();
-	name_thread("hotcraft");
+	uint32_t told = 0;
 	for (;;) {
 		struct pollfd in[2] = {{fd, POLLIN, 0}, {wake[0], POLLIN, 0}};
 		int look = joined && __atomic_load_n(&holding, __ATOMIC_SEQ_CST);
-		if (poll(in, 2, look ? 100 : -1) < 0 && errno != EINTR) break;
+		if (poll(in, 2, look ? 100 : -1) < 0) {
+			if (errno == EINTR) continue;
+			break;
+		}
+		char c[64];
+		if (in[1].revents && (!(in[1].revents & POLLIN) || !ours(0) || read(wake[0], c, sizeof c) <= 0)) wake[0] = -1;
 		uint64_t before = seen;
 		if (look) seen = adds();
-		// The one message nobody asked for: a library was loaded. Unless joined, a thread waits in dlopen.
-		if (in[1].revents & POLLIN || seen != before) {
-			char c[64];
-			uint32_t note[3] = {2, 4, 0};
-			if (in[1].revents & POLLIN && read(wake[0], c, sizeof c) < 0) break;
-			note[2] = __atomic_load_n(&asked, __ATOMIC_SEQ_CST);
-			if (write_full(fd, note, sizeof note)) break;
-		}
-		if (in[1].revents & ~POLLIN) wake[0] = -1;
+		// A library was loaded. Unless joined, a thread waits in dlopen.
+		uint32_t note[3] = {2, 4, __atomic_load_n(&asked, __ATOMIC_SEQ_CST)};
+		if ((note[2] != told || seen != before) && write_full(fd, note, sizeof note)) break;
+		told = note[2];
+		if (crash_tell(fd)) break;
 		if (!in[0].revents) continue;
 		if (read_full(fd, head, sizeof head)) break;
 		// OP_APPLY comes while the other threads are stopped. One of them may
-		// hold malloc's lock.
+		// hold malloc's lock. OP_POINTERS must not find what is left of a patch.
 		static unsigned char small[256];
-		unsigned char *buf = head[1] < sizeof small ? small : malloc((size_t)head[1] + 1);
-		if (!buf || read_full(fd, buf, head[1])) break;
+		size_t size = (size_t)head[1] + 1;
+		unsigned char *buf = size <= sizeof small ? small : mmap(0, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+		if (buf == MAP_FAILED || read_full(fd, buf, head[1])) break;
 		buf[head[1]] = 0;
 		int rc = handle(fd, head[0], buf, head[1]);
-		if (buf != small) free(buf);
+		if (buf != small) munmap(buf, size);
+		else memset(small, 0, sizeof small);
 		if (rc) break;
+		if (head[0] == OP_BEGIN) return 1;
 	}
 	__atomic_store_n(&holding, 0, __ATOMIC_SEQ_CST);
+	crash_end();
 	close(fd); // hotcraft is gone; the program goes on with the code it has
 	release();
+	return 0;
+}
+
+static void *serve(void *arg) {
+	name_thread("hotcraft");
+	requests((int)(intptr_t)arg);
 	return 0;
 }
 
@@ -1366,29 +1676,34 @@ static int greet(int fd) {
 	return -1;
 }
 
+static int held; // the program has to wait until hotcraft has changed it
+
 // hotcraft_connect is also what a debugger calls after loading the agent
-// into a program that is already running.
+// into a program that is already running. Its crashes stay its own.
 __attribute__((visibility("default"))) int hotcraft_connect(const char *path) {
 	struct sockaddr_un sa = {.sun_family = AF_UNIX};
 	snprintf(sa.sun_path, sizeof sa.sun_path, "%s", path);
 	int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-	if (fd < 0 || connect(fd, (struct sockaddr *)&sa, sizeof sa) || (wake[0] < 0 && pipe(wake))) {
+	fcntl(fd, F_SETFD, FD_CLOEXEC); // what the program runs with exec doesn't answer
+	if (fd < 0 || connect(fd, (struct sockaddr *)&sa, sizeof sa) || open_wake()) {
 		if (fd >= 0) close(fd);
 		return -1;
 	}
-	fcntl(wake[0], F_SETFD, FD_CLOEXEC);
-	fcntl(wake[1], F_SETFD, FD_CLOEXEC);
 	if (greet(fd)) return -1;
+	if (held && !requests(fd)) return -1;
 	// The agent's thread takes no signals, so the program's handlers run
 	// where they always did.
 	sigset_t all, old;
 	sigfillset(&all);
 	pthread_sigmask(SIG_SETMASK, &all, &old);
+	if (!joined) crash_init(&old);
 	pthread_t t;
 	int rc = pthread_create(&t, 0, serve, (void *)(intptr_t)fd);
 	pthread_sigmask(SIG_SETMASK, &old, 0);
-	if (rc) close(fd);
-	else pthread_detach(t);
+	if (rc) {
+		crash_end();
+		close(fd);
+	} else pthread_detach(t);
 	return rc;
 }
 
@@ -1416,8 +1731,10 @@ __attribute__((constructor)) static void start(void) {
 	if (!p) return;
 	char path[256];
 	snprintf(path, sizeof path, "%s", p);
+	held = getenv("HOTCRAFT_HOLD") != 0;
 	// Programs this one starts are not being edited.
 	unsetenv("HOTCRAFT_SOCKET");
+	unsetenv("HOTCRAFT_HOLD");
 	unsetenv("DYLD_INSERT_LIBRARIES");
 	unsetenv("LD_PRELOAD");
 	joined = 0;

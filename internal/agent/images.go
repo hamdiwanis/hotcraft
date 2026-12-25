@@ -84,7 +84,7 @@ func (a *Conn) WriteIn(addr uint64, b []byte) error {
 	return closed(err)
 }
 
-// HoldLoads has threads that load a library wait for Resume, 5 seconds at most.
+// HoldLoads has threads that load a library wait for Go, 5 seconds at most.
 func (a *Conn) HoldLoads() error {
 	_, err := a.request(63, le.AppendUint64(nil, 1))
 	return err
@@ -94,7 +94,7 @@ func (a *Conn) HoldLoads() error {
 // program that was running before the agent was in it.
 func (a *Conn) Loads() <-chan uint32 { return a.loads }
 
-func (a *Conn) Resume(n uint32) error {
+func (a *Conn) Go(n uint32) error {
 	_, err := a.request(64, le.AppendUint64(nil, uint64(n)))
 	return err
 }

@@ -1,0 +1,409 @@
+package e2e
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+const ballC = `#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+typedef struct { float x, y; } Vector2;
+
+static int frames;
+static int closed(void) { return frames > 100000000; }
+static void begin(void) { frames++; usleep(3000); }
+static int points(int level) { return level * 2; }
+
+int main(void) {
+	const int width = 100000;
+	Vector2 ball = {10, 20};
+	int score = 0, lives = 3;
+	long history[4] = {0};
+	char title[16] = "ball";
+
+	while (!closed()) {
+		begin();
+		ball.x += 2.0f;
+		if (ball.x > width) {
+			ball.x = 0;
+		}
+		score += 1;
+		history[frames % 4] = score;
+		ball.y += 1.0f;
+		printf("tick=%d pid=%d x=%.0f y=%.0f score=%d lives=%d title=%s sum=%ld\n", frames, (int)getpid(), ball.x, ball.y, score, lives, title,
+		       history[0] + history[1] + history[2] + history[3]);
+		fflush(stdout);
+	}
+	printf("over=1 score=%d title=%s\n", score, title);
+	fflush(stdout);
+	return 7;
+}
+`
+
+const boxCpp = `#include <cstdio>
+#include <string>
+#include <unistd.h>
+#include <vector>
+
+static int alive;
+struct Box {
+	std::string name;
+	Box(std::string n) : name(n) { alive++; }
+	~Box() { alive--; }
+};
+static std::string twice(const std::string &s) { return s + s; }
+
+int main(int argc, char **argv) {
+	Box box("box");
+	std::vector<int> seen;
+	int tick = 0;
+	double speed = 0.5;
+	while (tick < 1000000000) {
+		usleep(3000);
+		tick++;
+		speed += 0.5;
+		seen.push_back(tick);
+		std::printf("tick=%d pid=%d speed=%.1f name=%s seen=%zu alive=%d\n", tick, (int)getpid(), speed, twice(box.name).c_str(), seen.size(), alive);
+		std::fflush(stdout);
+		for (int i = 0; i < 3; i++) {
+			speed += 0.25;
+		}
+	}
+	return argc;
+}
+`
+
+func startSource(t *testing.T, file, source string, args ...string) *app {
+	t.Helper()
+	a := buildFiles(t, map[string]string{file: source}, func(string) []string { return []string{"-g", "-O0"} })
+	for i, arg := range args {
+		args[i] = strings.ReplaceAll(arg, "DIR", a.dir)
+	}
+	a.start("off", nil, args...)
+	return a
+}
+
+// moves makes an edit that changes main, and checks that its loop goes on in
+// the new code.
+func (a *app) moves(file string, pairs ...string) {
+	a.t.Helper()
+	notes := len(a.snapshot(&a.notes))
+	said := a.edit(file, pairs...)
+	if a.patched(said, "main", "*"); strings.Contains(said, " to the new code · ") {
+		return
+	}
+	// On a slow machine the word comes a little later.
+	a.poll("the loop to move", func() bool { return len(a.snapshot(&a.notes)) > notes })
+	if n := a.snapshot(&a.notes)[notes]; !strings.Contains(n, "moved the running loop of main") {
+		a.t.Fatalf("not moved: %s", n)
+	}
+}
+
+// ticks checks that no round of the loop is missing or was run twice.
+func (a *app) ticks() {
+	a.t.Helper()
+	last, pid := 0, ""
+	lines := a.snapshot(&a.out)
+	for _, line := range lines[:len(lines)-1] {
+		st := parse(line)
+		if st["tick"] == "" {
+			continue
+		}
+		if last > 0 && (st.num("tick") != last+1 || st["pid"] != pid) {
+			a.t.Fatalf("after tick %d of process %s: %s", last, pid, line)
+		}
+		last, pid = st.num("tick"), st["pid"]
+	}
+}
+
+func TestLoopC(t *testing.T) {
+	t.Parallel()
+	a := startSource(t, "main.c", ballC)
+	step := func(k string) int {
+		one := a.next()
+		two := a.next()
+		return (two.num(k) - one.num(k)) / (two.num("tick") - one.num("tick"))
+	}
+	check := func(what string, got, want int) {
+		t.Helper()
+		if got != want {
+			t.Errorf("%s: %d, want %d", what, got, want)
+		}
+	}
+	// A constant, a call, a new statement, one less, and conditions.
+	a.moves("main.c", "ball.x += 2.0f", "ball.x += 5.0f")
+	check("x", step("x"), 5)
+	a.moves("main.c", "score += 1", "score += points(8)")
+	check("score", step("score"), 16)
+	a.moves("main.c", "\t\tball.y += 1.0f;\n", "\t\tball.y += 1.0f;\n\t\tlives += 2;\n\t\tstrcpy(title, \"new\");\n")
+	check("lives", step("lives"), 2)
+	a.want(a.next(), "title", "new")
+	a.moves("main.c", "\t\tball.y += 1.0f;\n", "")
+	check("y", step("y"), 0)
+	a.moves("main.c", "ball.x > width", "ball.x > 0 && score > 0")
+	a.want(a.next(), "x", "0")
+	a.moves("main.c", "!closed()", "!closed() && score != 3")
+	check("lives", step("lives"), 2)
+	a.moves("main.c", "\t\tscore += points(8);\n", "\t\tint bonus = frames % 5;\n\t\tlong more[2] = {bonus, 1};\n\t\tscore += points(8) - bonus + (int)more[0] - (int)more[1];\n")
+	check("score", step("score"), 15)
+	a.moves("main.c", "points(8)", "points(9)")
+	check("score", step("score"), 17)
+	a.ticks()
+
+	// The code after the loop is the new one too, and it finds the caller.
+	a.edit("main.c", "over=1", "over=2")
+	a.tryEdit("main.c", "score != 3", "score < 3")
+	a.poll("the program to leave the loop", func() bool {
+		out := a.snapshot(&a.out)
+		return strings.HasPrefix(out[len(out)-1], "over=")
+	})
+	out := a.snapshot(&a.out)
+	if end := parse(out[len(out)-1]); end["over"] != "2" || end["title"] != "new" {
+		t.Errorf("the end: %v", end)
+	}
+	if n := a.snapshot(&a.notes); strings.Contains(strings.Join(n, "\n"), "old code") {
+		t.Errorf("hotcraft said %q", n)
+	}
+}
+
+func TestLoopCpp(t *testing.T) {
+	t.Parallel()
+	a := startSource(t, "main.cpp", boxCpp)
+	a.moves("main.cpp", "speed += 0.5", "speed = 1000 + tick")
+	st := a.next()
+	a.want(st, "speed", fmt.Sprintf("%d.0", 1000+st.num("tick")))
+	a.moves("main.cpp", "i < 3", "i < 2")
+	a.moves("main.cpp", "\t\tseen.push_back(tick);\n", "\t\tseen.push_back(tick);\n\t\tif (tick % 2) {\n\t\t\tseen.pop_back();\n\t\t}\n")
+	// Objects that are made and destroyed in each round.
+	a.moves("main.cpp", "\t\tspeed = 1000 + tick;\n", "\t\tBox extra(twice(\"abc\"));\n\t\tspeed = 2000 + (int)extra.name.size();\n")
+	a.want(a.next(), "alive", "2", "speed", "2006.0", "name", "boxbox")
+	a.moves("main.cpp", "2000 + (int)", "3000 + (int)")
+	a.want(a.next(), "alive", "2", "speed", "3006.0")
+	a.moves("main.cpp", "\t\tBox extra(twice(\"abc\"));\n\t\tspeed = 3000 + (int)extra.name.size();\n", "\t\tspeed = 4;\n")
+	a.want(a.next(), "alive", "1", "speed", "4.0", "name", "boxbox")
+	a.ticks()
+	if n := a.snapshot(&a.notes); strings.Contains(strings.Join(n, "\n"), "old code") {
+		t.Errorf("hotcraft said %q", n)
+	}
+}
+
+// Where the new code can't take over, the old one goes on unharmed.
+func TestLoopStays(t *testing.T) {
+	cases := []struct {
+		name, old, new, why string
+		first               []string // edits of the program before it starts
+	}{
+		{name: "before", old: "lives = 3", new: "lives = 4", why: "line 15 changed, and its loop doesn't come back there"},
+		{name: "type", old: "int score = 0, lives = 3;", new: "int lives = 3; long score = 0;", why: "changed"},
+		{name: "size", old: "history[4] = {0}", new: "history[5] = {0}", why: "changed"},
+		{name: "moved", old: "\twhile (!closed()) {\n", new: "\tlives++;\n\twhile (!closed()) {\n", why: "changed, and its loop doesn't come back there"},
+		{name: "left", old: "score += 1", new: "score += 2", why: "it has left its loop",
+			first: []string{"while (!closed())", "for (int i = 0; !closed() && i < 3; i++)", "\tprintf(\"over", "\tforever();\n\tprintf(\"over", "int main", `static void forever(void) {
+	for (;;) {
+		begin();
+		printf("tick=%d pid=%d score=%d lives=3 title=ball\n", frames, (int)getpid(), frames);
+		fflush(stdout);
+	}
+}
+
+int main`}},
+		{name: "alloca", old: "score += 1", new: "score += 2", why: "alloca",
+			first: []string{"\t\tbegin();\n", "\t\tbegin();\n\t\tchar room[frames % 8 + 1];\n\t\troom[0] = 1;\n\t\tscore += room[0] - 1;\n"}},
+		{name: "setjmp", old: "score += 1", new: "score += 2", why: "setjmp",
+			first: []string{"#include <string.h>\n", "#include <string.h>\n#include <setjmp.h>\n", "\t\tbegin();\n", "\t\tbegin();\n\t\tstatic jmp_buf env;\n\t\tif (setjmp(env)) score = 0;\n"}},
+		{name: "setjmp removed", old: "\t\tif (setjmp(env)) score = 0;\n", new: "", why: "setjmp",
+			first: []string{"#include <string.h>\n", "#include <string.h>\n#include <setjmp.h>\n", "\t\tbegin();\n", "\t\tbegin();\n\t\tstatic jmp_buf env;\n\t\tif (setjmp(env)) score = 0;\n"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			a := startSource(t, "main.c", strings.NewReplacer(c.first...).Replace(ballC))
+			said := a.edit("main.c", c.old, c.new)
+			if strings.Contains(said, "patched") || !strings.Contains(said, "main keeps its old code") || !strings.Contains(said, c.why) {
+				t.Errorf("hotcraft said %q, not %q", said, c.why)
+			}
+			time.Sleep(300 * time.Millisecond)
+			st := a.next()
+			a.want(st, "score", st["tick"], "lives", "3", "title", "ball")
+			a.ticks()
+		})
+	}
+}
+
+// A program that was started with the changes has its loop from an object file.
+func TestLoopRestart(t *testing.T) {
+	t.Parallel()
+	a := startProgram(t, "startup")
+	a.moves("main.cpp", `"tick=%d word`, `"tock=%d word`)
+	first := a.next()
+	a.restart()
+	a.poll("the new process, with the new loop", func() bool {
+		st := a.next()
+		return st["tock"] != "" && st.num("tock") < first.num("tock")
+	})
+	a.moves("main.cpp", `"tock=%d word`, `"tack=%d word`)
+	a.poll("the next one", func() bool { return a.next()["tack"] != "" })
+}
+
+// The old code may have changed the arguments of a call that moved, and a crash
+// hides the call from a look at the stacks.
+func TestLoopCrash(t *testing.T) {
+	t.Parallel()
+	a := startSource(t, "main.c", `#include <stdio.h>
+#include <unistd.h>
+
+static int half(int n) { return n / 2; }
+
+static void play(int from) {
+	int tick = 0;
+	for (;;) {
+		usleep(3000);
+		tick++;
+		from++;
+		printf("tick=%d pid=%d from=%d half=%d\n", tick, (int)getpid(), from, half(tick));
+		fflush(stdout);
+	}
+}
+
+int main(void) {
+	for (;;) play(100);
+}
+`)
+	before := a.next()
+	a.saves("It waits", "main.c", "n / 2", "n / (n - n)")
+	a.matches(a.saves("the program goes on", "main.c", "n / (n - n)", "n / 2", "half=%d", "Half=%d"), `half runs again`)
+	a.poll("the new loop", func() bool { return a.next()["Half"] != "" })
+	after := a.next()
+	a.want(after, "pid", before["pid"])
+	if n := after.num("from") - after.num("tick"); n != 100 {
+		t.Errorf("a new call: %v", after)
+	}
+
+	a.patched(a.edit("main.c", "from++;", "tick += 0;"), "play")
+	a.poll("the loop to move", func() bool { return a.next()["from"] == a.next()["from"] })
+	a.saves("It waits", "main.c", "tick += 0;", "tick += 0; "+null)
+	a.matches(a.saves("the program goes on", "main.c", " "+null, ""), `left play without running it again`)
+	a.want(a.next(), "pid", before["pid"], "from", "100")
+}
+
+// Each thread moves for itself, and so does each call of a recursive function.
+func TestLoopThreads(t *testing.T) {
+	t.Parallel()
+	a := startSource(t, "main.cpp", `#include <atomic>
+#include <cstdio>
+#include <thread>
+#include <unistd.h>
+
+static std::atomic<int> step[6];
+static std::atomic<long> sum[6];
+
+static void worker(int id) {
+	long mine = id;
+	for (;;) {
+		usleep(1000);
+		mine += 10;
+		sum[id] = mine;
+		step[id] = 1;
+	}
+}
+
+static int walk(int depth) {
+	int mine = depth * 100;
+	for (int i = 0; i < 1000000000; i++) {
+		usleep(1000);
+		mine += 10;
+		if (depth < 2) {
+			mine += walk(depth + 1) & 0;
+		} else if (i == 2) {
+			return mine;
+		}
+		sum[4 + depth % 2] = mine;
+		step[4 + depth % 2] = 1;
+	}
+	return 0;
+}
+
+int main() {
+	std::thread threads[] = {std::thread(worker, 0), std::thread(worker, 1), std::thread(worker, 2), std::thread(worker, 3), std::thread(walk, 0)};
+	for (int tick = 1;; tick++) {
+		std::printf("tick=%d pid=%d steps=%d%d%d%d%d%d rest=%ld%ld%ld%ld\n", tick, (int)getpid(), +step[0], +step[1], +step[2], +step[3], +step[4], +step[5],
+			    sum[0] % 10, sum[1] % 10, sum[2] % 10, sum[3] % 10);
+		std::fflush(stdout);
+		usleep(3000);
+	}
+}
+`)
+	for v := 2; v < 5; v++ {
+		var pairs []string
+		for _, of := range []string{"step[id]", "step[4 + depth % 2]"} {
+			pairs = append(pairs, fmt.Sprintf("%s = %d;", of, v-1), fmt.Sprintf("%s = %d;", of, v))
+		}
+		a.patched(a.edit("main.cpp", pairs...), "*")
+		want := strings.Repeat(strconv.Itoa(v), 6)
+		a.poll("all loops to move", func() bool { return a.next()["steps"] == want })
+		a.want(a.next(), "rest", "0123")
+	}
+	a.ticks()
+}
+
+// A loop that waits in a call moves once that returns, or once an inner loop
+// that can't move ends.
+func TestLoopWaits(t *testing.T) {
+	const rest = `while (access(until, F_OK) != 0) {
+		printf("resting=1\n");
+		fflush(stdout);
+		usleep(5000);
+	}
+`
+	for _, c := range []struct{ name, rest, hint string }{
+		{"in a call", "rest(until);", "main goes on in the new code when its loop begins again"},
+		{"in a loop", rest, "still running its old code: main (line 19 changed, and its loop doesn't come back there). It gets the new code when it leaves that loop"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			a := startSource(t, "main.c", `#include <stdio.h>
+#include <unistd.h>
+
+static void rest(const char *until) {
+	`+rest+`}
+
+int main(int argc, char **argv) {
+	const char *until = argv[1];
+	int tick = 0;
+	int v = 0;
+	for (;;) {
+		usleep(5000);
+		tick++;
+		v = 1;
+		if (tick == 5) {
+			`+c.rest+`
+		}
+		printf("tick=%d pid=%d v=%d\n", tick, (int)getpid(), v);
+		fflush(stdout);
+	}
+}
+`, "DIR/go")
+			a.poll("the program to rest", func() bool { return a.next()["resting"] == "1" })
+			a.patched(a.edit("main.c", "v = 1", "v = 2"), "main")
+			a.poll("the hint", func() bool { return len(a.snapshot(&a.notes)) > 0 })
+			if n := a.snapshot(&a.notes)[0]; !strings.Contains(n, c.hint) {
+				t.Errorf("hotcraft said %q", n)
+			}
+			if err := os.WriteFile(filepath.Join(a.dir, "go"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			a.poll("the new code", func() bool { return a.next()["v"] == "2" })
+			a.poll("the word that it moved", func() bool {
+				return strings.Contains(strings.Join(a.snapshot(&a.notes), "\n"), "moved the running loop of main to the new code")
+			})
+			a.ticks()
+		})
+	}
+}

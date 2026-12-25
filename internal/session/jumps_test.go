@@ -114,11 +114,18 @@ func TestOwn(t *testing.T) {
 	}
 }
 
-func TestUse(t *testing.T) {
-	a, b := span{1, 2}, span{3, 4}
-	f := &replaced{live: a}
-	f.use(b)
-	if f.use(a); f.live != a || !slices.Equal(f.old, []span{b}) {
+// Code that is used again isn't old any more.
+func TestReplace(t *testing.T) {
+	a, b := &body{span: span{16, 64}, at: 16}, &body{span: span{128, 256}, at: 128}
+	f := &replaced{live: a, next: b}
+	s := &Session{exe: &module{prog: &link.Program{JumpSize: 5}}, replaced: map[uint64]*replaced{16: f}, gates: gates{at: map[uint64]*gate{16: {at: 17}}}}
+	s.replace(link.Redirect{At: 16, To: 128, Body: 128}, false)
+	if f.live != b || f.to != 128 || len(f.old) != 1 || f.old[0].body != a || a.from != 22 {
+		t.Errorf("%+v", f)
+	}
+	f.next = a
+	s.replace(link.Redirect{At: 16}, false)
+	if f.live != a || f.to != 16 || len(f.old) != 1 || f.old[0].body != b || a.from != 16 {
 		t.Errorf("%+v", f)
 	}
 }

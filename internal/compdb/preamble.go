@@ -2,6 +2,7 @@ package compdb
 
 import (
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -140,4 +141,24 @@ func (e *Entry) CommandWith(header, src, out, deps string, clang bool) []string 
 // source's own folder first.
 func (e *Entry) quote(args []string) []string {
 	return slices.Insert(args, len(e.Compiler()), "-iquote", filepath.Dir(e.Source))
+}
+
+// IgnorePCH has the compiler read the project's headers instead of precompiled
+// ones. Those are as old as the last build, and gcc doesn't say so.
+func (e *Entry) IgnorePCH(clang bool) {
+	e.last = []string{"-Wno-invalid-pch"}
+	if !clang && runtime.GOARCH == "amd64" {
+		e.last = append(e.last, "-mlarge-data-threshold=65534") // no effect, but gcc takes none made without it
+	}
+	at := func(a string) int {
+		for i := 0; i+3 < len(e.Args); i++ {
+			if e.Args[i] == "-Xclang" && e.Args[i+1] == a && e.Args[i+2] == "-Xclang" {
+				return i
+			}
+		}
+		return -1
+	}
+	if i := at("-include-pch"); i >= 0 && at("-include") >= 0 { // CMake gives both
+		e.Args = slices.Delete(slices.Clone(e.Args), i, i+4)
+	}
 }

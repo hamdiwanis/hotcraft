@@ -1,5 +1,7 @@
 package link
 
+import "debug/dwarf"
+
 import (
 	"github.com/hamdiwanis/hotcraft/internal/obj"
 )
@@ -9,6 +11,8 @@ type Loaded struct {
 	File   *obj.File
 	Pieces []Piece
 	Stubs  []uint64 // jumps to functions that are too far for a call
+
+	Correct func(*dwarf.Data) error // for code that isn't as it was compiled
 
 	l *linker
 }

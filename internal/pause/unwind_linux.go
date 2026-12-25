@@ -14,9 +14,10 @@ var errNoTable = errors.New("no unwind table")
 
 // frame is what is known about one call: registers by their DWARF number.
 type frame struct {
-	pc    uint64
-	reg   [33]uint64
-	inner bool // pc is where the thread is, not a return address
+	thread uint64
+	pc     uint64
+	reg    [33]uint64
+	inner  bool // pc is where the thread is, not a return address
 }
 
 type region struct {
@@ -342,7 +343,7 @@ func (u *unwinder) caller(f *frame) (up frame, ok bool, err error) {
 		}
 		up.reg[i] = v
 	}
-	up.pc = unsigned(up.reg[ra])
+	up.pc = up.reg[ra] & addressBits
 	return up, now.regs[ra].kind != undefined && up.pc != 0, nil
 }
 

@@ -1,28 +1,366 @@
 package session
 
-import "slices"
+import (
+	"bufio"
+	"cmp"
+	"debug/elf"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
 
-// Dir is the session's folder. Only the user can enter it.
-func (s *Session) Dir() string { return s.tmp }
+	"github.com/hamdiwanis/hotcraft/internal/agent"
+	"github.com/hamdiwanis/hotcraft/internal/image"
+	"github.com/hamdiwanis/hotcraft/internal/link"
+)
 
-// Changed reports whether the program's file isn't the build that was started
-// last.
-func (s *Session) Changed(exe string) bool { return versions([]string{exe})[exe] != s.file }
+// disk is the program as it was built last, and what it was built from.
+type disk struct {
+	path    string
+	version version
+	image   *image.Image
+	in      []*member
+	built   map[string]compiled // by source file
+	rest    map[string]version  // files that hotcraft can't compile, and headers they may use
+}
 
-// unpatch goes back to the program as it was built. The next save brings the
-// patches back.
-func (s *Session) unpatch() {
-	for _, u := range slices.Clone(s.units) {
-		if u.optimised != nil {
-			v := u.as(*u.optimised, nil)
-			v.pending = true
-			s.exchange(u, v)
+func openDisk(exe string) (*disk, error) {
+	d := &disk{path: exe, version: versions([]string{exe})[exe], built: map[string]compiled{}}
+	var err error
+	d.image, err = image.Open(exe)
+	return d, err
+}
+
+// watch notes the files whose change needs a build.
+func (d *disk) watch(b *build, ignored func(string) bool) {
+	files := append(slices.Collect(maps.Keys(b.foreign)), b.unread.files...)
+	if len(b.unread.files) > 0 {
+		for _, u := range b.units {
+			files = append(files, u.deps...)
 		}
 	}
-	for src, p := range s.exe.parts {
-		u, live := p.unit, s.exe.prog.Objects[src]
-		u.pending = u.pending || live != s.built.Objects[src] && live == u.last.file
-		p.types = p.first
+	d.rest = versions(slices.DeleteFunc(files, ignored))
+	for f, v := range d.rest {
+		if v.changed > d.version.changed {
+			d.rest[f] = version{}
+		}
 	}
-	s.exe.prog, s.exe.armed, s.replaced = s.built.Clone(), 0, nil
+}
+
+func (d *disk) current() bool { return versions([]string{d.path})[d.path] == d.version }
+
+// ErrRebuilt means that the program on disk isn't the one that runs.
+var ErrRebuilt = errors.New("the program on disk was built again")
+
+// Again starts the program again, without a build: the executable it was
+// started from, with the latest version of every source linked in before its
+// own code runs. Until then the old process, if there is one, is left alone.
+// Then stop has to end it. An error before that leaves everything as it was;
+// a link.Restart says that the changes need a build.
+func (s *Session) Again(args []string, stop func() error) error {
+	units, err := s.sources()
+	if err != nil {
+		return err
+	}
+	why := s.outside()
+	for _, f := range s.Deoptimized() {
+		why = append(why, fmt.Sprintf("%s runs without optimisation; \"hcc optimize %[1]s\" ends that", filepath.Base(f)))
+	}
+	if len(why) > 0 {
+		return &link.Restart{Reasons: why}
+	}
+	if !s.disk.current() {
+		return ErrRebuilt
+	}
+	n := &Session{tmp: s.tmp, settings: s.settings, units: slices.Clone(s.units), entries: s.entries, others: slices.Clone(s.others), exe: s.program(s.disk), still: true}
+	n.fill(n.exe, s.disk.in, func(u *unit) (compiled, string) { return s.disk.built[u.Source], "" })
+	var parts []link.Unit
+	for _, u := range units {
+		parts = append(parts, link.Unit{Source: u.Source, Built: s.disk.built[u.Source].file, Latest: u.last.file, Inlined: u.Optimised() != "", Keep: n.exe.parts[u.Source].hooksOf(u.last.file)})
+	}
+	if err := n.launch(args, true); err != nil {
+		return err
+	}
+	p, err := n.whole(parts, s.disk)
+	if err == nil && !s.disk.current() {
+		err = ErrRebuilt
+	}
+	if err == nil {
+		s.release()
+		err = stop()
+	}
+	if err == nil {
+		err = n.begin(p, s.disk)
+	}
+	if err != nil {
+		n.Cmd.Process.Kill()
+		<-n.Done
+		n.disconnect()
+		mark(s.units, s.modules())
+		return err
+	}
+	s.Ahead = len(p.Redirects)+len(p.Writes) > 0
+	n.replaced = map[uint64]*replaced{}
+	for _, r := range slices.Concat(p.Redirects, p.Startup) {
+		if r.Name != "" {
+			f := n.exe.parts[r.Source]
+			now := f.unit.last
+			now.file.Keep(now.debug)
+			v := n.newBody(f, now.file, r.Name, r.Is, nil, r.Body, r.ToSize)
+			v.optimised = f.unit.Optimised() != ""
+			n.replaced[r.At] = &replaced{in: n.exe, at: r.At, name: r.Name, source: r.Source, live: v, to: cmp.Or(r.To, r.At)}
+		}
+	}
+	for src, f := range n.exe.parts {
+		if u := f.unit; n.exe.prog.Unsure[src] == nil {
+			n.exe.prog.Objects[src] = u.last.file
+			f.types, f.debug = u.last.types, u.last.debug
+			u.pending, u.with = false, nil
+		}
+	}
+	n.equip() // if it fails, the program has ended again
+	s.disconnect()
+	s.take(n)
+	return nil
+}
+
+// take makes a program that was started in another session this one's.
+func (s *Session) take(n *Session) {
+	s.Cmd, s.Conn, s.Done, s.pauser, s.fallback, s.sock = n.Cmd, n.Conn, n.Done, n.pauser, n.fallback, n.sock
+	s.units, s.others, s.exe, s.libs = n.units, n.others, n.exe, n.libs
+	s.loaded, s.images, s.strange, s.pools, s.held = n.loaded, n.images, n.strange, n.pools, n.held
+	s.replaced, s.gates, s.news, s.frames, s.hooks, s.patched = n.replaced, n.gates, n.news, n.frames, n.hooks, nil
+	s.mistaken = errors.Join(s.mistaken, n.mistaken)
+	// These use the session.
+	s.connections()
+	for _, m := range s.libs {
+		s.lookups(m)
+	}
+}
+
+// outside says which changes since the build only a build can bring.
+func (s *Session) outside() []string {
+	changed := map[string]bool{}
+	for f, v := range versions(slices.Collect(maps.Keys(s.disk.rest))) {
+		if v != s.disk.rest[f] {
+			changed[f] = true
+		}
+	}
+	r := unread{files: s.unread.files}
+	r.saved(changed, s.units)
+	return append(s.refused(changed), r.changes...)
+}
+
+// sources returns the units the program is linked from, compiled as they are
+// now. Those that can't be matched with it are left out if they didn't change.
+func (s *Session) sources() ([]*unit, error) {
+	var out, late []*unit
+	unsure := s.exe.prog.Unsure
+	named := slices.ContainsFunc(s.disk.in, func(m *member) bool { return m.locals != nil })
+	for _, m := range s.disk.in {
+		u := m.of
+		if unsure[u.Source] == nil && m.locals == nil && (named || !s.exe.parts[u.Source].used) {
+			continue
+		}
+		if out = append(out, u); !u.current() {
+			u.keep = s.object(u)
+			late = append(late, u)
+			u.pending = true // if there is no restart, the next save takes it
+		}
+	}
+	if _, errs := s.compile(late); errors.Join(errs...) != nil {
+		return nil, errors.Join(errs...)
+	}
+	if slices.ContainsFunc(late, func(u *unit) bool { return !u.current() }) {
+		return nil, ErrStale
+	}
+	var reasons []string
+	out = slices.DeleteFunc(out, func(u *unit) bool {
+		why := s.exe.prog.Foreign[u.Source]
+		if unsure[u.Source] != nil {
+			why = unsure[u.Source].Why
+		}
+		if why != "" && unlike(s.disk.built[u.Source].file, u.last.file) && !slices.Contains(reasons, why) {
+			reasons = append(reasons, why)
+		}
+		return unsure[u.Source] != nil
+	})
+	if len(reasons) > 0 {
+		return nil, &link.Restart{Reasons: reasons}
+	}
+	return out, nil
+}
+
+// whole links the latest objects into the program, which is held, and writes
+// everything that doesn't touch the program itself.
+func (s *Session) whole(units []link.Unit, d *disk) (*link.Patch, error) {
+	var late []string
+	for _, m := range s.libs {
+		for _, f := range m.outdated() {
+			late = append(late, fmt.Sprintf("%s was changed after %s was built, and the program uses that from the start", filepath.Base(f), m.name()))
+		}
+	}
+	if len(late) > 0 {
+		return nil, &link.Restart{Reasons: late}
+	}
+	parts, err := d.image.Parts()
+	if err != nil {
+		return nil, err
+	}
+	h, err := s.waiting(parts, d.image)
+	if err != nil {
+		return nil, err
+	}
+	p, err := s.exe.prog.Whole(units, h)
+	if err != nil {
+		return nil, readable(err)
+	}
+	s.news = append(s.news, p)
+	return p, s.write(p)
+}
+
+// outdated lists the sources whose changes a library lacks.
+func (m *module) outdated() (out []string) {
+	for src, p := range m.parts {
+		if len(newer(p.unit.files(), m.builtFrom(p.unit))) > 0 && (m.prog.Unsure[src] != nil || unlike(p.built, p.unit.last.file)) {
+			out = append(out, src)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// begin puts the changes in place and lets the program go on.
+func (s *Session) begin(p *link.Patch, d *disk) error {
+	parts, err := d.image.Parts()
+	if err != nil {
+		return err
+	}
+	var writes []agent.Write
+	for _, w := range p.Writes {
+		writes = append(writes, agent.Write{Addr: w.Addr, Prot: parts.Prot(w.Addr-s.Conn.Slide, s.Conn.Page), Data: w.Data})
+	}
+	var pairs [][2]uint64
+	for _, r := range p.Redirects {
+		code, err := s.Conn.Read(r.At, max(r.Size, s.exe.prog.JumpSize))
+		if err != nil {
+			return err
+		}
+		if _, err := s.enter(s.exe, r, code); err != nil {
+			return err
+		}
+		pairs = append(pairs, [2]uint64{r.At, r.To})
+	}
+	c, err := s.jumps(pairs, nil, false)
+	if err != nil {
+		return err
+	}
+	if err := s.hold(); err != nil {
+		return err
+	}
+	if err := s.Conn.Begin(c.Jumps, writes); err != nil {
+		return err
+	}
+	for _, r := range p.Redirects {
+		s.gates.at[r.At].set = true
+	}
+	s.still = false
+	return nil
+}
+
+// waiting describes the program that waits. The addresses are those in the
+// process.
+func (s *Session) waiting(parts *image.Parts, im *image.Image) (*link.Held, error) {
+	c := s.Conn
+	h := &link.Held{Exports: parts.Exports, Imports: parts.Imports, Read: c.Read, Exact: runtime.GOOS != "darwin"}
+	for _, p := range parts.Code {
+		h.Code = append(h.Code, link.Stretch{Name: p.Name, Addr: p.Addr + c.Slide, Bytes: p.Bytes})
+	}
+	for _, p := range parts.Data {
+		b, err := c.Read(p.Addr+c.Slide, p.Size)
+		if err != nil {
+			return nil, err
+		}
+		h.Data = append(h.Data, link.Stretch{Name: p.Name, Addr: p.Addr + c.Slide, Bytes: b})
+	}
+	spare, err := c.Spare()
+	if err != nil {
+		return nil, err
+	}
+	h.Threads = link.Threads(spare)
+	names := im.Names()
+	for _, p := range parts.Startup {
+		b, err := c.Read(p.Addr+c.Slide, p.Size)
+		if err != nil {
+			return nil, err
+		}
+		size := 8
+		if parts.Offsets {
+			size = 4
+		}
+		for ; len(b) >= size; b = b[size:] {
+			at := c.Exe + uint64(binary.LittleEndian.Uint32(b))
+			if !parts.Offsets {
+				at = binary.LittleEndian.Uint64(b)
+			}
+			h.Startup = append(h.Startup, link.Entry{Addr: at, Name: names[at-c.Slide]})
+		}
+	}
+	var libs map[string]bool
+	h.Mentions = func(name string) (bool, error) {
+		if libs == nil {
+			var err error
+			if libs, err = mentioned(int(c.PID), s.Cmd.Path); err != nil {
+				return false, err
+			}
+		}
+		return libs[name], nil
+	}
+	return h, nil
+}
+
+// mentioned returns all names that the shared libraries of a process define
+// or refer to (Linux). macOS binds a library to other libraries by name, not
+// to the program.
+func mentioned(pid int, exe string) (map[string]bool, error) {
+	out := map[string]bool{}
+	if runtime.GOOS == "darwin" {
+		return out, nil
+	}
+	f, err := os.Open(fmt.Sprintf("/proc/%d/maps", pid))
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	main, err := os.Stat(exe)
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	for sc := bufio.NewScanner(f); sc.Scan(); {
+		i := strings.IndexByte(sc.Text(), '/')
+		if i < 0 || seen[sc.Text()[i:]] {
+			continue
+		}
+		path := sc.Text()[i:]
+		seen[path] = true
+		if fi, err := os.Stat(path); err != nil || os.SameFile(fi, main) {
+			continue
+		}
+		e, err := elf.Open(path)
+		if err != nil {
+			continue
+		}
+		syms, _ := e.DynamicSymbols()
+		e.Close()
+		for _, y := range syms {
+			out[y.Name] = true
+		}
+	}
+	return out, nil
 }

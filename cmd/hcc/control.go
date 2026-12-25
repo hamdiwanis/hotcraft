@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -9,7 +10,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/control"
@@ -20,10 +20,13 @@ import (
 // clients are the commands that talk to a running hcc.
 var clients = map[string]func(args []string) error{
 	"status":     showStatus,
-	"restart":    askRestart,
+	"restart":    order("restart"),
+	"retry":      order("retry"),
+	"skip":       order("skip"),
 	"deoptimize": askDeoptimize,
 	"optimize":   askOptimize,
 	"ran":        askRan,
+	"watch":      askWatch,
 }
 
 // fatal is an error of a request that also ends the run.
@@ -31,27 +34,55 @@ type fatal struct{ error }
 
 func (f fatal) Unwrap() error { return f.error }
 
+var errNotOurs = errors.New("hcc didn't start this program, so it can't restart it")
+
 // request carries out what another terminal or an editor asks for. The run
 // goes on after an error, unless it is fatal.
 func (r *runner) request(q control.Request) (any, error) {
 	switch q.Cmd {
 	case "status", "watch":
+		var args struct{ In []string }
+		if err := q.Args(&args); err != nil {
+			return nil, err
+		}
+		if len(args.In) > 0 && !r.within(args.In) {
+			return nil, errors.New("the program is from another folder")
+		}
 		return r.status(), nil
 	case "restart":
 		if r.building {
+			r.loop = false
 			return nil, errors.New("a build is under way already, and the program restarts after it")
 		}
 		if err := r.restart(); err != nil {
 			return nil, fatal{err}
 		}
-		if r.latest.Event != "restarted" {
-			return nil, errors.New(r.latest.Text)
+		if r.pid != 0 {
+			return nil, errNotOurs
+		}
+		if r.latest.Event != "watching" {
+			return nil, errors.New(r.latest.Message)
 		}
 		return r.latest, nil
 	case "ran-stop":
 		return r.ran(q)
 	case "deoptimize", "optimize":
 		return r.optimise(q)
+	case "retry", "skip":
+		if r.alive && len(r.crashes) == 0 {
+			r.crashed()
+		}
+		if len(r.crashes) == 0 {
+			return nil, errors.New("the program isn't waiting after a crash")
+		}
+		plan := r.s.Skip
+		if q.Cmd == "retry" {
+			plan = func(c *session.Crash) (*session.Way, error) { return r.s.Plan(c, nil) }
+		}
+		if err := r.goOn(plan); err != nil {
+			return nil, err
+		}
+		return r.latest, nil
 	}
 	return nil, fmt.Errorf("this hcc has no command %q", q.Cmd)
 }
@@ -81,12 +112,18 @@ func retry(err error) error {
 }
 
 func (r *runner) status() control.Status {
-	st := control.Status{HCC: os.Getpid(), Program: r.args[0], Args: r.args[1:], Build: r.command, State: "waiting", Files: len(r.seen), Patched: r.patched, Deoptimized: r.s.Deoptimized()}
+	st := control.Status{Version: control.Version, HCC: os.Getpid(), Program: r.args[0], Args: r.args[1:], Attached: r.pid != 0, Build: r.command, State: "waiting", Files: len(r.seen), Diagnostics: r.standing, Deoptimized: r.s.Deoptimized()}
+	for _, f := range r.s.Patched() {
+		st.Patched = append(st.Patched, control.Function{Name: f.Name, File: f.File, Line: f.Line})
+	}
 	if p, err := filepath.Abs(st.Program); err == nil {
 		st.Program = p
 	}
 	if r.alive {
 		st.State, st.PID = "running", int(r.s.Conn.PID)
+	}
+	if len(r.crashes) > 0 {
+		st.State = "crashed"
 	}
 	if r.building {
 		st.State = "building"
@@ -97,38 +134,95 @@ func (r *runner) status() control.Status {
 	return st
 }
 
+// within reports whether the program or one of its files is in one of the
+// folders.
+func (r *runner) within(dirs []string) bool {
+	var starts []string
+	for _, d := range dirs {
+		starts = append(starts, filepath.Clean(d)+"/")
+		if real, err := filepath.EvalSymlinks(d); err == nil {
+			starts = append(starts, real+"/")
+		}
+	}
+	in := func(path string) bool {
+		return slices.ContainsFunc(starts, func(s string) bool { return strings.HasPrefix(path, s) })
+	}
+	if exe, err := filepath.Abs(r.args[0]); err == nil && in(exe) {
+		return true
+	}
+	for f := range r.seen {
+		if in(f) {
+			return true
+		}
+	}
+	return false
+}
+
 // tell says something that watchers get as an event of its own kind.
 func (r *runner) tell(e control.Event, mark, format string, args ...any) {
-	e.Mark, e.Text = mark, fmt.Sprintf(format, args...)
-	write(mark, e.Text)
+	e.Mark, e.Message = mark, fmt.Sprintf(format, args...)
+	write(mark, e.Message)
+	r.note(e)
+}
+
+// note is tell for what the terminal doesn't show.
+func (r *runner) note(e control.Event) {
+	e = e.Stamp()
+	switch e.Event {
+	case "compile_error":
+		if e.Errors == nil {
+			e.Errors = []control.Diagnostic{}
+		}
+		fallthrough
+	case "patched", "unchanged", "refused", "restarting", "error", "watching":
+		r.standing = e.Diagnostics
+	}
 	r.latest = e
 	r.control.Emit(e)
+	r.inform(e)
 }
+
+// failed tells why something failed, and that the next save tries again if no
+// program is left.
+func (r *runner) failed(e control.Event, format string, args ...any) error {
+	r.tell(e, "✗", format, args...)
+	if !r.alive {
+		r.control.Emit(control.Event{Event: "waiting"})
+	}
+	return nil
+}
+
+func milliseconds(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
 
 // outcome is the event for what a save led to.
 func (r *runner) outcome(res *session.Result, err error, changed map[string]bool, took time.Duration) control.Event {
-	e := control.Event{Files: slices.Sorted(maps.Keys(changed)), Milliseconds: took.Milliseconds()}
+	e := control.Event{Files: slices.Sorted(maps.Keys(changed)), Duration: milliseconds(took)}
 	bad := mistakes(err)
+	e.Diagnostics = r.diagnostics(bad)
 	switch {
 	case len(bad) > 0:
-		e.Event = "error"
-		for _, ce := range bad {
-			for _, d := range control.Diagnostics(ce.Output, ce.Dir) {
-				if !slices.Contains(e.Diagnostics, d) {
-					e.Diagnostics = append(e.Diagnostics, d)
-				}
-			}
-		}
+		e.Event = "compile_error"
 	case err != nil:
 		e.Event, e.Reasons = "refused", reasons(err)
-	case len(res.Patched) == 0 && len(res.Away) > 0:
-		e.Event, e.Files = "away", res.Away
+	case len(res.Patched) == 0 && res.Stays != "":
+		e.Event, e.Reasons = "refused", []string{again(res)}
+	case len(res.Patched) == 0 && len(res.Moved) > 0:
+		e.Event, e.Functions, e.Moved = "patched", res.Moved, res.Moved
 	case len(res.Patched) == 0:
 		e.Event, e.Kept = "unchanged", res.Kept
 	default:
-		e.Event, e.Functions, e.Added, e.Kept = "patched", res.Patched, res.Added, res.Kept
+		e.Event, e.Functions, e.Moved, e.Added, e.Kept, e.Unsure = "patched", res.Patched, res.Moved, res.Added, res.Kept, unsure(res)
 	}
 	return e
+}
+
+// diagnostics lists these mistakes, and those that earlier saves left.
+func (r *runner) diagnostics(bad []*session.CompileError) control.Diagnostics {
+	var out control.Diagnostics
+	for _, ce := range append(bad, r.s.Mistakes()...) {
+		out.Add(control.Diagnose(ce.Output, ce.Dir))
+	}
+	return out
 }
 
 func reasons(err error) []string {
@@ -154,56 +248,25 @@ func mistakes(err error) []*session.CompileError {
 	return nil
 }
 
-// restart starts the program again because the user asked for it: a new build
-// of it with -build, and the same one without.
-func (r *runner) restart() error {
-	if r.pid != 0 {
-		why := "hcc didn't start this program, so it can't restart it"
-		r.tell(control.Event{Event: "refused", Reasons: []string{why}}, "✗", "%s", why)
-		return nil
-	}
-	if r.command != "" {
-		now := stamps(r.s.Files())
-		r.seen, _ = r.settle(now, diff(r.seen, now))
-		return r.rebuild(time.Now())
-	}
-	t := time.Now()
-	if exe := r.args[0]; r.s.Changed(exe) {
-		if _, err := r.s.Read(r.db, exe); err != nil {
-			if !r.alive {
-				return err
-			}
-			r.tell(control.Event{Event: "refused", Reasons: reasons(err)}, "✗", "%v; the program goes on", err)
-			return nil
-		}
-	}
-	lost := "What it had in memory is gone"
-	if len(r.patched) > 0 {
-		lost += ", and so are the patches"
-	}
-	if r.alive {
-		r.end(syscall.SIGTERM)
-	}
-	if err := r.start(); err != nil || !r.alive {
-		return err
-	}
-	r.addNew()
-	r.restarted(t, ". "+lost)
-	r.warn()
-	return nil
+func (r *runner) watching(took time.Duration, format string, args ...any) {
+	r.tell(control.Event{Event: "watching", PID: int(r.s.Conn.PID), Duration: milliseconds(took), Diagnostics: r.diagnostics(nil)}, "●", format, args...)
 }
 
-func (r *runner) restarted(since time.Time, more string) {
+func (r *runner) restarted(since time.Time, was bool) {
+	more := ""
+	if was {
+		more = ". What it had in memory is gone"
+	}
 	took := time.Since(since)
-	r.tell(control.Event{Event: "restarted", PID: int(r.s.Conn.PID), Milliseconds: took.Milliseconds()},
-		"●", "restarted · pid %d · %.1fs%s", r.s.Conn.PID, took.Seconds(), more)
+	r.watching(took, "restarted · pid %d · %.1fs%s", r.s.Conn.PID, took.Seconds(), more)
+	r.warn()
 }
 
 // pressed reports whether SIGQUIT ended the program because of Ctrl-\. hcc
 // gets that too, maybe a moment later, and starts the program again.
 func (r *runner) pressed() bool {
-	if r.command != "" && time.Since(r.quitAt) < 10*time.Second {
-		return true // the program was slow to end, and the build failed meanwhile
+	if time.Since(r.quitAt) < 10*time.Second {
+		return true // the program was slow to end, and the restart failed meanwhile
 	}
 	select {
 	case sig := <-r.quit:
@@ -269,11 +332,15 @@ func title(st control.Status) string {
 	return fmt.Sprintf("%d  %s", pid, strings.Join(append([]string{st.Program}, st.Args...), " "))
 }
 
-// pidFlag reads the arguments of a command that has no other ones.
-func pidFlag(cmd string, args []string) int {
+// pidFlag reads the arguments of a command: -pid, and the options that more
+// adds.
+func pidFlag(cmd string, args []string, more ...func(*flag.FlagSet)) int {
 	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
 	fs.Usage = func() { fmt.Fprint(os.Stderr, usage) }
 	pid := fs.Int("pid", 0, "")
+	for _, f := range more {
+		f(fs)
+	}
 	fs.Parse(args)
 	if fs.NArg() > 0 {
 		fs.Usage()
@@ -283,9 +350,14 @@ func pidFlag(cmd string, args []string) int {
 }
 
 func showStatus(args []string) error {
-	_, states, err := sessions(pidFlag("status", args))
+	asJSON := false
+	_, states, err := sessions(pidFlag("status", args, func(fs *flag.FlagSet) { fs.BoolVar(&asJSON, "json", false, "") }))
 	for _, st := range states {
-		fmt.Print(describe(st))
+		if asJSON {
+			json.NewEncoder(os.Stdout).Encode(st)
+		} else {
+			fmt.Print(describe(st))
+		}
 	}
 	return err
 }
@@ -294,31 +366,43 @@ func describe(st control.Status) string {
 	state := map[string]string{
 		"running":  "running",
 		"building": "building, then it restarts",
-		"waiting":  "not running; the next save builds and starts it",
+		"crashed":  "waiting after a crash; the next save goes on from there",
+		"waiting":  "not running; the next save starts it",
 	}[st.State]
-	patched := "nothing"
-	if len(st.Patched) > 0 {
-		patched = strings.Join(st.Patched, ", ")
+	if st.Attached {
+		state += ", and hcc didn't start it"
+	}
+	var names []string
+	for _, f := range st.Patched {
+		if !slices.Contains(names, f.Name) {
+			names = append(names, f.Name)
+		}
+	}
+	patched := strings.Join(names, ", ")
+	if patched == "" {
+		patched = "nothing"
 	}
 	text := fmt.Sprintf("%s\n  %s · %d files watched\n  patched since it started: %s\n", title(st), state, st.Files, patched)
 	if len(st.Deoptimized) > 0 {
 		text += fmt.Sprintf("  without optimisation: %s\n", files(st.Deoptimized, 0, false))
 	}
-	if l := st.Last; l != nil && (l.Event == "error" || l.Event == "refused" || l.Event == "crashed") {
-		text += "  last: " + strings.ReplaceAll(l.Text, "\n", "\n        ") + "\n"
+	if l := st.Last; l != nil && slices.Contains([]string{"compile_error", "error", "refused", "crashed"}, l.Event) {
+		text += "  last: " + strings.ReplaceAll(l.Message, "\n", "\n        ") + "\n"
 	}
 	return text
 }
 
-func askRestart(args []string) error {
-	s, err := choose(pidFlag("restart", args))
-	if err != nil {
-		return err
+func order(cmd string) func(args []string) error {
+	return func(args []string) error {
+		s, err := choose(pidFlag(cmd, args))
+		if err != nil {
+			return err
+		}
+		var e control.Event
+		if err := s.Call(cmd, nil, &e, 0); err != nil {
+			return err
+		}
+		fmt.Println(e.Message)
+		return nil
 	}
-	var e control.Event
-	if err := s.Call("restart", nil, &e, 0); err != nil {
-		return err
-	}
-	fmt.Println(e.Text)
-	return nil
 }

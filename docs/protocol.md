@@ -1,0 +1,155 @@
+<a href="../README.md"><img src="logo.svg" alt="hotcraft" width="200"></a>
+
+# For editors: talking to a running hcc
+
+An editor needs three commands. They print JSON, one object per line, on
+standard output. Mistakes go to standard error, with exit status 1.
+
+| Command | What it does |
+|---|---|
+| `hcc watch [DIR...]` | Prints what happens in every running hcc of this user, until it is stopped. |
+| `hcc status -json [-pid N]` | Prints the status of each running hcc, or of one. |
+| `hcc restart [-pid N]` | Restarts the program, and ends when it runs again. That fails for a program that hcc didn't start (`hcc attach`). The text on standard output is for people. |
+
+Two more are for a program that waits after a crash. `hcc retry` runs the function
+again without a save, and `hcc skip` leaves it.
+
+`N` is the process id of hcc or of the program. `hcc run`, `hcc test` and
+`hcc attach` all count, but only root can reach one that runs with `sudo`.
+
+The [VS Code extension](../editors/vscode) works this way.
+
+## hcc watch
+
+Start it once and keep it running. It finds each hcc by itself, also those that
+start later. With folders, only programs count that are in one of them, or
+are built from a file in one of them. It ends when the process that started it
+ends.
+
+Every line has `version` (1), `time` (UTC), `event`, and `hcc`, the process id of the
+hcc that it is about:
+
+```json
+{"hcc":4711,"version":1,"time":"2026-12-25T09:30:00.120Z","event":"attached","status":{"version":1,"hcc":4711,"pid":4720,"program":"/src/build/app","state":"running","files":12}}
+{"hcc":4711,"version":1,"time":"2026-12-25T09:30:20.031Z","event":"compiling","files":["/src/main.cpp"]}
+{"hcc":4711,"version":1,"time":"2026-12-25T09:30:20.211Z","event":"compile_error","mark":"✗","message":"compile error\n...","files":["/src/main.cpp"],"errors":[{"file":"/src/main.cpp","line":26,"column":9,"message":"expected ';'"}],"duration_ms":180.4}
+{"hcc":4711,"version":1,"time":"2026-12-25T09:30:31.877Z","event":"patched","mark":"✓","message":"patched label() · 210ms","files":["/src/main.cpp"],"functions":["label()"],"duration_ms":210.7}
+{"hcc":4711,"version":1,"time":"2026-12-25T09:31:02.500Z","event":"exited","code":0}
+```
+
+| Event | When | Its own fields |
+|---|---|---|
+| `attached` | First, for each hcc. Again if `hcc watch` fell so far behind that events are missing: forget what you knew. | `status` |
+| `compiling` | A save was seen. | `files` |
+| `patched` | The save is live. | `functions`, `moved`, `added`, `kept`, `unsure`, `files`, `duration_ms`, `errors` |
+| `unchanged` | The save compiled, and no function is different, or only those of a library that the program hasn't loaded. After `restarting`: the old code returned, so the program goes on. | `kept`, `files`, `duration_ms`, `errors` |
+| `compile_error` | A save, the build or the [`generate`](settings.md) command has mistakes. The program goes on. | `errors`, `files`, `duration_ms` |
+| `refused` | The save can't be patched in, and needs a restart. The program goes on. | `reasons`, `files`, `duration_ms`, `errors` |
+| `restarting` | The same with `-build`, or a changed function doesn't return, or somebody asked for a restart. `building` follows if that needs a build, and then `watching`, `unchanged`, `compile_error`, `refused` or `error`. | `reasons`, `functions`, `files`, `duration_ms`, `errors` |
+| `building` | The `-build` command runs. | |
+| `watching` | The program runs again. | `pid`, `duration_ms`, `errors` |
+| `error` | Something else went wrong, such as the build. The program goes on. | `errors` |
+| `waiting_for_frame` | The save waits until the program calls [`hotcraft_frame()`](hooks.md). Its result follows. | `files` |
+| `still_running` | A second after a patch, these functions still run their old code. | `functions`, `reasons` |
+| `waiting_for_loop` | These go on in the new code when their loop begins again. `moved` follows. | `functions` |
+| `moved` | They did. | `functions` |
+| `crashed` | The program crashed. If a save did that at once, no `patched` may have come before. It waits for the fix, and `continued` follows. If it can't go on, `waiting` or `exited` follows. | `signal` |
+| `continued` | The program goes on after a crash: this function runs again, or was left. | `functions` |
+| `deoptimized`, `optimized` | A file runs without optimisation now, or with it again (`hcc deoptimize`, `hcc optimize`). | `functions`, `unsure`, `duration_ms` |
+| `waiting` | No program runs. The next save tries again. | |
+| `ran` | Somebody asked [what ran](#what-ran). | `ran`, `idle`, `unsure` |
+| `warning`, `message` | Anything else that hcc says. | |
+| `exited` | Last, for each hcc. After `hcc attach` the program may go on. | `code`, unless hcc was killed |
+
+| Field | |
+|---|---|
+| `message`, `mark` | What hcc prints in its terminal, and the sign before it. |
+| `errors`, `warnings` | All mistakes that stand after this event, also in files that this save didn't touch. If the fields are missing, there are none. Events without `errors` in the table say nothing about mistakes. |
+| `functions` | Names, as a C++ programmer would write them. |
+| `moved` | Functions whose running loop went on in the new code. |
+| `added` | New functions and variables. |
+| `kept` | Variables whose new initial value waits for a restart. |
+| `unsure` | Why a part of the patch has no effect. In `ran`, why functions that ran may be missing. |
+| `reasons` | Why the save can't be patched in, why the program restarts, or why a running loop keeps its old code. |
+| `files` | Full paths of the saved files. |
+| `duration_ms` | Milliseconds since the save was seen, or since the restart was asked for. |
+| `pid` | The program's process id. |
+| `code` | The exit status of hcc: that of the program, or 128 and the signal that ended it. |
+
+Each of the `errors` and `warnings` has `file` (a full path), `line`, `column` and
+`message`, and may have `notes` of the same form. Lines and columns start at 1. The
+column counts bytes, whichever compiler it is from (gcc itself counts a tab as up to
+8), and is 0 if the compiler gave none. Many editors count characters or UTF-16 units
+instead. A mistake whose file hcc can't find is only in `message`.
+
+This prints mistakes in the form that most editors can jump to, with
+[jq](https://jqlang.org):
+
+```sh
+hcc watch | jq --unbuffered -r 'select(.event == "compile_error").errors[] | "\(.file):\(.line):\(.column): \(.message)"'
+```
+
+## Status
+
+`hcc status -json` prints this for each hcc, and `attached` has it as `status`:
+
+| Field | |
+|---|---|
+| `version` | 1, as in the events. |
+| `hcc` | The process id of hcc. |
+| `pid` | The program's process id. Missing if it isn't running. |
+| `program`, `args`, `build` | What was started, and the `-build` command. `hcc test` has one of its own. |
+| `attached` | `true` if hcc didn't start the program (`hcc attach`). It can't restart it then. |
+| `state` | `running`, `crashed` (it waits, and a save goes on from there), `building`, or `waiting`: no program is left, and the next save starts it. |
+| `files` | How many files are watched. |
+| `patched` | The functions patched since the program started, each with `name`, `file` and `line`. The place is that of the last compile, and missing if it isn't known. |
+| `deoptimized` | The files that run without optimisation. |
+| `errors`, `warnings` | The mistakes that stand. |
+| `last` | The last event, other than `compiling`, `waiting`, `ran`, `warning` and `message`. |
+
+## The socket
+
+The commands use a Unix socket called `control` in hcc's folder,
+`hotcraft-PID-RANDOM` in the temporary folder. Programs can use it directly, but
+have to check that the folder belongs to the user and is closed to others.
+
+A request is one JSON object on a line: `{"cmd":"status"}`, `{"cmd":"restart"}` or
+`{"cmd":"watch"}`. The first and the last take `"in":["/a/folder"]`. The answer is
+one line with `"ok":true` and the fields above, or `"ok":false` and `"error"`. After
+`watch`, the events follow on the same connection, without `hcc` in them. A
+connection that doesn't read is closed when 256 events wait for it.
+
+A request waits while a save compiles, but not during a build.
+
+### What ran
+
+This is how `hcc ran` lists the functions that ran, for example because somebody
+pressed a button in the program:
+
+1. Send `{"cmd":"ran-start"}`, and leave the program alone. After a second the answer
+   is `{"ok":true,"id":1}`. What ran until then runs all the time, and won't be listed.
+2. Use the program.
+3. Send `{"cmd":"ran-stop","id":1}`. The answer is a `ran` event, and all watchers get
+   the same one:
+
+```json
+{"ok":true,"version":1,"time":"2026-12-25T09:32:10.004Z","event":"ran","ran":[{"name":"jump(Game&)","file":"/src/rules.cpp","line":42,"count":1}],"idle":3}
+```
+
+| Field | |
+|---|---|
+| `ran` | The program's own functions that were called, by file and line. `count` says how often. If the field is missing, none were. |
+| `idle` | How many were left out because they run all the time. |
+
+Only one can ask at a time: a new `ran-start` ends the one before, whose `ran-stop`
+fails then. Without an `id`, `ran-stop` ends any. Both fail if the program doesn't
+run, or was started again in between.
+
+## What stays
+
+`version` changes if an event or a field is removed or means something else. New
+ones come without that: ignore those you don't know. If `version` isn't 1, don't
+interpret the event.
+
+[hotgraft](https://github.com/hamdiwanis/hotgraft), hot reload for Go, uses the same
+names in `hgo run -json`, where the meaning is the same.

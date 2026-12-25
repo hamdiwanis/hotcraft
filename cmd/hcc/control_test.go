@@ -20,18 +20,24 @@ func TestOutcome(t *testing.T) {
 		err  error
 		want string
 	}{
-		{&session.Result{Patched: []string{"f()"}, Kept: []string{"n"}}, nil, "patched [f()] [n] [] []"},
-		{&session.Result{Kept: []string{"n"}}, nil, "unchanged [] [n] [] []"},
-		{nil, &link.Restart{Reasons: []string{"one", "two"}}, "refused [] [] [one two] []"},
-		{nil, errors.New("no memory"), "refused [] [] [no memory] []"},
-		{nil, errors.Join(&session.CompileError{Output: shared}, &session.CompileError{Output: shared + "\n/src/a.c:3: error: no"}), "error [] [] [] [{/src/b.h 1 2 error expected ';'} {/src/a.c 3 0 error no}]"},
+		{&session.Result{Patched: []string{"f()"}, Kept: []string{"n"}}, nil, "patched [f()] [n] [] {[] []}"},
+		{&session.Result{Kept: []string{"n"}}, nil, "unchanged [] [n] [] {[] []}"},
+		{&session.Result{Stays: "main", Why: errors.New("a reason")}, nil,
+			"refused [] [] [main keeps its old code, because it runs until the program ends and can't go on in the new one (a reason): build and start the program again] {[] []}"},
+		{&session.Result{Patched: []string{"f()"}, Stays: "main", Why: errors.New("a reason")}, nil,
+			"patched [f()] [] [] {[] []} main keeps its old code, because it runs until the program ends and can't go on in the new one (a reason): build and start the program again"},
+		{&session.Result{Stays: "main", Why: &session.Debugger{Why: "a breakpoint"}}, nil, "refused [] [] [main keeps its old code for now: a breakpoint] {[] []}"},
+		{&session.Result{Moved: []string{"main"}}, nil, "patched [main] [] [] {[] []}"},
+		{nil, &link.Restart{Reasons: []string{"one", "two"}}, "refused [] [] [one two] {[] []}"},
+		{nil, errors.New("no memory"), "refused [] [] [no memory] {[] []}"},
+		{nil, errors.Join(&session.CompileError{Output: shared}, &session.CompileError{Output: shared + "\n/src/a.c:3: error: no"}), "compile_error [] [] [] {[{/src/b.h 1 2 expected ';' []} {/src/a.c 3 0 no []}] []}"},
 	} {
 		e := r.outcome(c.res, c.err, changed, 5*time.Millisecond)
-		got := fmt.Sprintf("%s %v %v %v %v", e.Event, e.Functions, e.Kept, e.Reasons, e.Diagnostics)
+		got := strings.TrimSpace(fmt.Sprintf("%s %v %v %v %v %s", e.Event, e.Functions, e.Kept, e.Reasons, e.Diagnostics, e.Unsure))
 		if got != c.want {
 			t.Errorf("got  %s\nwant %s", got, c.want)
 		}
-		if strings.Join(e.Files, " ") != "/src/a.c /src/b.h" || e.Milliseconds != 5 {
+		if strings.Join(e.Files, " ") != "/src/a.c /src/b.h" || e.Duration != 5 {
 			t.Errorf("%+v", e)
 		}
 	}

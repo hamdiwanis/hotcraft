@@ -48,6 +48,8 @@ type unit struct {
 
 	keep      string        // where the latest object file is, for debuggers, or ""
 	optimised *compdb.Entry // how the program was built, while the unit runs without optimisation
+	mistake   *CompileError // why the last compile failed, or nil
+	debug     []byte        // the object file that patches were made from last
 }
 
 type Session struct {
@@ -59,29 +61,42 @@ type Session struct {
 	// the program, or tries again with the next save.
 	Rebuilds bool
 
+	settings Settings
+	Inputs   []string // more files to watch, that no compiler reads
+
+	Ahead bool // the program was started with changes that its file lacks
+
 	pauser   pause.Pauser // nil if the agent stops the threads
 	fallback string       // why it isn't used, once known
 
 	units   []*unit
 	entries []compdb.Entry
+	all     union
 	others  []string // sources that aren't part of the program
 	unread  unread   // sources that hotcraft can't compile
 	exe     *module
-	libs    []*module // those that have a part of the units
+	libs    []*module         // those that have a part of the units
+	names   map[uint64]string // of the program's functions, for a crash
 	next    *build
+	disk    *disk
 	tmp     string
 	sock    net.Listener
 
-	built *link.Program // exe's before the program started
-	file  version       // the program's
+	stopped map[*Crash]bool // threads that wait after a crash
+	early   []*Crash        // those that crashed before the last patch, until Crashed returns them
 
 	foreign  map[string]string    // the program's files that can't be patched, and why
 	replaced map[uint64]*replaced // by the address of the program's own copy
 	calls    calls
+	patched  []Function
+	looks    looks
 	objects  []object      // what debuggers know
 	news     []*link.Patch // what they don't know yet
 	gates    gates
-	quieted  bool // threads are stopped with a signal that debuggers ignore
+	quieted  bool          // threads are stopped with a signal that debuggers ignore
+	frames   []pause.Frame // of the code that was loaded
+	still    bool          // the program hasn't begun
+	mistaken error         // in sources of a library that was loaded
 
 	hooks hooks
 
@@ -96,24 +111,10 @@ type Session struct {
 	Notice func(string) // told about faster compiles; may be called at any time
 }
 
-// replaced is a function with old copies. A thread may still be in one.
-type replaced struct {
-	name string
-	old  []span
-	live span
-	to   uint64 // where its first bytes jump to
-}
-
-type span struct{ from, to uint64 }
-
-func (f *replaced) use(now span) {
-	f.old = append(slices.DeleteFunc(f.old, func(o span) bool { return o == now }), f.live)
-	f.live = now
-}
-
 // Result says what a save did.
 type Result struct {
 	Patched []string // demangled
+	Moved   []string // those with loops that went over to the new code
 	Added   []string
 	Kept    []string // variables that keep their value although their initial value changed
 	Stay    []string // functions that Deoptimize had to leave as they are
@@ -126,7 +127,9 @@ type Result struct {
 	Jumps   [][2]uint64   // old function and new code
 	Signals string        // why threads were paused with signals, if they were
 	Notes   []string      // about hooks and changed types
-	funcs   []uint64
+	Stays   string        // main, if its change can't take effect because it runs already
+	Why     error         // it can't be moved to the new code
+	funcs   []uint64      // that got new code
 
 	Libraries []string // that something was patched in
 	Away      []string // saved sources that the program doesn't have now
@@ -197,14 +200,14 @@ type build struct {
 	others  []string
 	unread  unread
 	exe     *module
-	file    version
+	disk    *disk
 
 	foreign map[string]string
 }
 
 // Prepare gets ready to run a program.
-func Prepare(db string, exe string) (*Session, error) {
-	s := &Session{}
+func Prepare(db string, exe string, settings Settings) (*Session, error) {
+	s := &Session{settings: settings}
 	clean()
 	var err error
 	if s.tmp, err = os.MkdirTemp("", fmt.Sprintf("hotcraft-%d-", os.Getpid())); err != nil {
@@ -224,30 +227,26 @@ func Prepare(db string, exe string) (*Session, error) {
 // affected.
 func (s *Session) Read(db string, exe string) (int, error) {
 	s.next = nil
-	im, bare := image.Open(exe)
+	d, bare := openDisk(exe)
 	if bare != nil {
-		if im = image.Stripped(exe); im == nil {
+		if d.image = image.Stripped(exe); d.image == nil {
 			return 0, bare
 		}
 	}
+	im := d.image
 	var libs []*image.Image
 	for _, path := range libraries(db, exe) {
 		if lib := openLibrary(path); lib != nil {
 			libs = append(libs, lib)
 		}
 	}
-	entries, missing, err := commands(db, im, libs)
+	entries, missing, err := commands(db, im, libs, s.settings.jobs())
 	if err != nil {
 		return 0, err
 	}
-	b := &build{exe: newModule(exe, im), entries: entries}
-	b.exe.prog.TLSBase, b.exe.prog.Lasting = uint64(im.TPOff), true
-	b.exe.prog.Globals = b.exe.known(im.Globals)
-	built, err := os.Stat(exe)
-	if err != nil {
-		return 0, err
-	}
-	b.exe.built = built.ModTime()
+	ignorePCH(entries)
+	s.settings.change(entries)
+	b := &build{exe: s.program(d), entries: entries, unread: unread{files: missing}, disk: d}
 	in, others := members(entries, im)
 	if bare != nil {
 		in, others = inLibrary(entries, im), nil
@@ -289,10 +288,15 @@ func (s *Session) Read(db string, exe string) (int, error) {
 	if b.foreign, more, err = foreign(db, append(libs, im)); err != nil {
 		return 0, err
 	}
-	b.others = append(slices.DeleteFunc(others, func(f string) bool {
-		return slices.ContainsFunc(b.units, func(u *unit) bool { return u.Source == f })
-	}), more...)
+	b.others = slices.DeleteFunc(append(others, more...), func(f string) bool {
+		return s.ignored(f) || slices.ContainsFunc(b.units, func(u *unit) bool { return u.Source == f })
+	})
+	d.watch(b, s.ignored)
 	s.fill(b.exe, in, func(u *unit) (compiled, string) { return u.last, "" })
+	d.in, d.built = in, map[string]compiled{}
+	for _, m := range in {
+		d.built[m.Source] = m.of.last
+	}
 	mark(b.units, []*module{b.exe})
 	for _, m := range s.libs {
 		if fi, err := os.Stat(m.path); err == nil {
@@ -308,16 +312,24 @@ func (s *Session) Read(db string, exe string) (int, error) {
 		}
 	}
 	add(exe, s.leftOut(db, missing))
-	add(exe, newer(missing, built.ModTime()))
+	add(exe, newer(missing, b.exe.built))
 	for _, m := range append([]*module{b.exe}, s.libs...) {
 		add(m.path, m.late())
 	}
 	if len(old.Files) > 0 {
 		return 0, old
 	}
-	b.file = version{built.Size(), built.ModTime().UnixNano()}
 	s.next = b
 	return len(stale), nil
+}
+
+// program describes a program that wasn't patched. Addresses are as linked.
+func (s *Session) program(d *disk) *module {
+	m := newModule(d.path, d.image)
+	m.built = time.Unix(0, d.version.changed)
+	m.prog.TLSBase, m.prog.Lasting = uint64(d.image.TPOff), true
+	m.prog.Globals = m.known(d.image.Globals)
+	return m
 }
 
 // Refresh starts to compile what changed since it was last compiled, to save
@@ -342,7 +354,7 @@ func (s *Session) Refresh() (wait func()) {
 func (s *Session) Saved(after time.Time) []string {
 	var out []string
 	add := func(f string) {
-		if fi, err := os.Stat(f); err == nil && fi.ModTime().After(after) && !slices.Contains(out, f) {
+		if fi, err := os.Stat(f); err == nil && fi.ModTime().After(after) && !slices.Contains(out, f) && !s.ignored(f) {
 			out = append(out, f)
 		}
 	}
@@ -354,7 +366,7 @@ func (s *Session) Saved(after time.Time) []string {
 			}
 		}
 	}
-	for _, f := range s.unread.files {
+	for _, f := range slices.Concat(s.unread.files, slices.Sorted(maps.Keys(s.foreign)), s.Inputs) {
 		add(f)
 	}
 	return out
@@ -377,8 +389,9 @@ func (s *Session) Discard(files []string) {
 // use makes the build that was read the current one.
 func (s *Session) use() {
 	gone := s.units
-	s.units, s.entries, s.others, s.unread, s.foreign, s.exe = s.next.units, s.next.entries, s.next.others, s.next.unread, s.next.foreign, s.next.exe
-	s.built, s.file, s.next = s.exe.prog, s.next.file, nil
+	n := s.next
+	s.units, s.entries, s.others, s.unread, s.foreign, s.exe, s.disk = n.units, n.entries, n.others, n.unread, n.foreign, n.exe, n.disk
+	s.next, s.patched = nil, nil
 	for _, u := range s.units {
 		u.pending, u.with = false, nil
 	}
@@ -431,36 +444,6 @@ func (s *Session) Redirect(pairs [][2]uint64) (time.Duration, error) {
 	return s.jump(pairs, nil, nil)
 }
 
-// Running returns which of the functions a save replaced still run their old
-// code somewhere. A call that began before the save goes on with it. Asked
-// some time later, these are loops that don't end.
-func (s *Session) Running(r *Result) []string {
-	var at []uint64
-	var err error
-	switch {
-	case runtime.GOOS == "darwin":
-		at, err = s.Conn.Stacks()
-	case s.pauser != nil && s.fallback == "":
-		at, err = s.pauser.Stacks(s.text())
-	}
-	if err != nil {
-		return nil // it only costs a hint
-	}
-	if at != nil {
-		s.undescribe(at)
-		s.settle()
-	}
-	var out []string
-	for _, f := range r.funcs {
-		if f := s.replaced[f]; f != nil && slices.ContainsFunc(at, func(pc uint64) bool {
-			return slices.ContainsFunc(f.old, func(o span) bool { return pc > o.from && pc <= o.to })
-		}) {
-			out = append(out, f.name)
-		}
-	}
-	return demangle(out)
-}
-
 func (s *Session) Close() {
 	if s.faster.stop != nil {
 		s.faster.stop()
@@ -480,7 +463,8 @@ func (s *Session) disconnect() {
 	if s.sock != nil {
 		s.sock.Close()
 	}
-	s.pauser, s.Conn, s.sock, s.fallback, s.hooks, s.calls = nil, nil, nil, "", hooks{}, calls{}
+	s.pauser, s.Conn, s.sock, s.fallback, s.hooks, s.calls, s.early, s.stopped = nil, nil, nil, "", hooks{}, calls{}, nil, nil
+	s.replaced, s.looks, s.objects, s.news, s.gates, s.quieted, s.frames = nil, looks{}, nil, nil, gates{}, false, nil
 	s.libs, s.loaded, s.images, s.strange, s.pools, s.held, s.joined = nil, nil, nil, nil, nil, false, false
 }
 
@@ -488,22 +472,33 @@ func (s *Session) disconnect() {
 // Done has the reason.
 var ErrEnded = errors.New("the program ended at once")
 
-// Start runs the program with the agent preloaded: the build read last. If that
-// was started before, it starts again as it was built, without the patches. The
-// one before must have ended. If Start fails, the program isn't running.
-// ErrEnded means that it ran and ended at once.
+// Start runs the program with the agent preloaded: the build read last, if it
+// hasn't been started. The one before must have ended. If Start fails, the
+// program isn't running. ErrEnded means that it ran and ended at once.
 func (s *Session) Start(args []string) error {
 	s.disconnect()
 	if s.next != nil {
 		s.use()
 	}
-	s.unpatch()
+	if err := s.launch(args, false); err != nil {
+		return err
+	}
+	s.speedUpAll()
+	return nil
+}
+
+// launch runs the program and connects to it. If held is true, it waits
+// before its own code runs.
+func (s *Session) launch(args []string, held bool) error {
 	lib, err := agent.Library()
 	if err != nil {
 		return err
 	}
-	path := filepath.Join(s.tmp, "s")
-	os.Remove(path)
+	dir, err := os.MkdirTemp(s.tmp, "s")
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(dir, "s")
 	if s.sock, err = net.Listen("unix", path); err != nil {
 		return err
 	}
@@ -514,6 +509,9 @@ func (s *Session) Start(args []string) error {
 		preload = "DYLD_INSERT_LIBRARIES="
 	}
 	s.Cmd.Env = append(os.Environ(), "HOTCRAFT_SOCKET="+path, preload+lib)
+	if held {
+		s.Cmd.Env = append(s.Cmd.Env, "HOTCRAFT_HOLD=1")
+	}
 	if err := s.Cmd.Start(); err != nil {
 		return err
 	}
@@ -527,7 +525,11 @@ func (s *Session) Start(args []string) error {
 		close(ended)
 		sock.Close()
 	}()
-	if err := s.connect(10 * time.Second); err != nil {
+	err = s.connect(10 * time.Second)
+	if err == nil && !held {
+		err = s.equip()
+	}
+	if err != nil {
 		select {
 		case <-ended:
 			return ErrEnded
@@ -537,7 +539,6 @@ func (s *Session) Start(args []string) error {
 		<-ended
 		return err
 	}
-	s.speedUpAll()
 	return nil
 }
 
@@ -551,8 +552,7 @@ func (s *Session) speedUpAll() {
 // Attach takes over the program that was read, which is running already. When
 // the session is closed, it goes on with the code it has then.
 func (s *Session) Attach(t *attach.Target) error {
-	s.unpatch()
-	lib, err := agent.Library()
+	lib, err := agent.LateLibrary()
 	if err != nil {
 		return err
 	}
@@ -567,6 +567,9 @@ func (s *Session) Attach(t *attach.Target) error {
 	}
 	s.joined = true
 	if err := s.connected(c); err != nil {
+		return err
+	}
+	if err := s.equip(); err != nil {
 		return err
 	}
 	s.speedUpAll()
@@ -587,27 +590,9 @@ func (s *Session) connect(wait time.Duration) error {
 }
 
 func (s *Session) connected(c *agent.Conn) error {
-	s.Conn, s.objects, s.news, s.gates, s.quieted = c, nil, nil, gates{}, false
-	if runtime.GOOS == "linux" {
-		tid, err := c.Thread()
-		if err != nil {
-			return err
-		}
-		if os.Getenv("HOTCRAFT_PAUSE") == "signals" { // for tests
-			s.fallback = "HOTCRAFT_PAUSE=signals"
-		} else if s.pauser = pause.New(int(c.PID), tid); s.pauser == nil {
-			s.fallback = "this kernel has no pidfd_open"
-		}
-	}
+	s.Conn = c
+	s.connections()
 	p := s.exe.prog
-	p.Lookup = func(name string) (uint64, error) {
-		if at := s.descriptor(name); at != 0 {
-			return at, nil
-		}
-		return c.Dlsym(name)
-	}
-	p.Thread = func(name string) (uint64, uint64, error) { return s.thread(s.exe, name) }
-	p.Another = func(name string, gone bool) (string, error) { return s.another(s.exe, name, gone) }
 	if p.JumpSize == 5 {
 		c.PoolSize /= 2
 		s.gates.regions = []uint64{c.Pool + c.PoolSize}
@@ -623,6 +608,37 @@ func (s *Session) connected(c *agent.Conn) error {
 		m.prog.Lasting = true
 	}
 	p.DataEnd -= hookRoom
+	return nil
+}
+
+// connections lets the linker ask the program about its symbols.
+func (s *Session) connections() {
+	p := s.exe.prog
+	p.Lookup = func(name string) (uint64, error) {
+		if at := s.descriptor(name); at != 0 {
+			return at, nil
+		}
+		return s.Conn.Dlsym(name)
+	}
+	p.Thread = func(name string) (uint64, uint64, error) { return s.thread(s.exe, name) }
+	p.Another = func(name string, gone bool) (string, error) { return s.another(s.exe, name, gone) }
+}
+
+// equip prepares for hooks and for pausing the program's threads.
+func (s *Session) equip() error {
+	if runtime.GOOS == "linux" {
+		tid, err := s.Conn.Thread()
+		if err != nil {
+			return err
+		}
+		if os.Getenv("HOTCRAFT_PAUSE") == "signals" { // for tests
+			s.fallback = "HOTCRAFT_PAUSE=signals"
+		} else if s.pauser = pause.New(int(s.Conn.PID), tid); s.pauser == nil {
+			s.fallback = "this kernel has no pidfd_open"
+		} else {
+			s.pauser.Learn(s.frames)
+		}
+	}
 	if err := s.arm(); err != nil && !errors.Is(err, agent.ErrClosed) {
 		return err
 	}
@@ -636,13 +652,14 @@ type compiled struct {
 	deps   []string
 	fast   bool
 	made   map[string]version // the files it was made from
+	debug  []byte             // the whole object file, if it may be patched in
 }
 
 // compile returns the results and errors of the units.
 func (s *Session) compile(units []*unit) ([]compiled, []error) {
 	out := make([]compiled, len(units))
 	errs := make([]error, len(units))
-	sem := make(chan struct{}, max(1, runtime.NumCPU()-2))
+	sem := make(chan struct{}, s.settings.jobs())
 	var wg sync.WaitGroup
 	for i, u := range units {
 		wg.Add(1)
@@ -664,6 +681,7 @@ func (s *Session) compileOne(u *unit) (c compiled, err error) {
 	began, before := time.Now(), versions(u.files())
 	u.made = nil
 	defer func() {
+		u.judge(err)
 		if err != nil {
 			return
 		}
@@ -733,10 +751,13 @@ func (s *Session) compileWith(ctx context.Context, u *unit, f *fast, src, keep s
 		c.file, err = obj.Open(o)
 	}
 	wg.Wait()
+	if keep != "" {
+		c.debug, _ = os.ReadFile(o)
+	}
 	if err == nil && keep != "" && os.Rename(o, keep) == nil {
 		c.file.Path = keep
 	} else if err == nil {
-		c.file.Debug = nil
+		c.file.Sections = nil
 	}
 	if err = errors.Join(err, terr); err == nil && f != nil {
 		c.fast = true
@@ -764,21 +785,25 @@ func (s *Session) deps(path string, u *unit) []string {
 // Files lists the files whose change matters.
 func (s *Session) Files() []string {
 	seen := map[string]bool{}
-	out := slices.Sorted(maps.Keys(s.foreign))
+	var out []string
 	add := func(files []string) {
 		for _, d := range files {
 			if !seen[d] {
 				seen[d] = true
-				out = append(out, d)
+				if !s.ignored(d) {
+					out = append(out, d)
+				}
 			}
 		}
 	}
-	for _, u := range s.units {
-		add(u.files())
-	}
+	add(slices.Sorted(maps.Keys(s.foreign)))
+	add(s.all.of(s.units))
 	add(s.unread.files)
-	return out
+	return append(out, s.Inputs...)
 }
+
+// Dir is the session's folder. Only the user can enter it.
+func (s *Session) Dir() string { return s.tmp }
 
 // Others lists the sources that are built for other programs only.
 func (s *Session) Others() []string { return s.others }

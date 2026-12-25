@@ -140,16 +140,51 @@ func TestStacks(t *testing.T) {
 	time.Sleep(patience() / 250)
 	fn := c[counters].Load()
 	for i := range 50 {
-		at, err := p.Stacks(nil)
+		stacks, err := p.Stacks(nil)
 		if errors.Is(err, ErrUnavailable) {
 			t.Skip(err)
 		}
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !slices.ContainsFunc(at, func(pc uint64) bool { return pc > fn && pc < fn+128 }) {
-			t.Fatalf("look %d: %d addresses, none in sleeper at %#x: %#x", i, len(at), fn, at)
+		in := 0
+		for _, s := range stacks {
+			if slices.ContainsFunc(s.At, func(pc uint64) bool { return pc > fn && pc < fn+128 }) {
+				in++
+			}
 		}
+		if in != 1 {
+			t.Fatalf("look %d: %d threads in sleeper at %#x: %+v", i, in, fn, stacks)
+		}
+	}
+}
+
+// TestDeep finds code that a thread goes back to only later, as from a signal
+// handler.
+func TestDeep(t *testing.T) {
+	cmd, c, p := startChild(t, 60000)
+	defer p.Close()
+	defer Wait(cmd)
+	defer cmd.Process.Kill()
+	for c[counters].Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(patience() / 250)
+	fn := c[counters].Load()
+	ran := false
+	f := func() error { ran = true; return nil }
+	back := func(pc uint64) bool { return pc > fn && pc < fn+128 }
+	if _, err := p.Do(back, f); errors.Is(err, ErrUnavailable) {
+		t.Skip(err)
+	} else if err != nil || !ran {
+		t.Fatalf("no thread is there now, but: %v", err)
+	}
+	ran = false
+	if _, err := p.Deep().Do(back, f); err == nil || ran {
+		t.Errorf("a thread goes back there, but nothing was in the way (%v)", err)
+	}
+	if _, err := p.Deep().Do(never, f); err != nil || !ran {
+		t.Errorf("nothing is in the way, but: %v", err)
 	}
 }
 

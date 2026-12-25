@@ -17,19 +17,25 @@ type Pauser interface {
 	// thread stopped where busy says it must not be. It returns how long the
 	// process stood still.
 	Do(busy func(pc uint64) bool, f func() error) (time.Duration, error)
-	// Stacks returns where the threads are: program counters and return
-	// addresses in the program itself or in one of the given ranges.
-	Stacks(own [][2]uint64) ([]uint64, error)
+	// Stacks returns where the threads are, in the program itself or in one of
+	// the given ranges.
+	Stacks(own [][2]uint64) ([]Stack, error)
 	// Active returns which piece of code a thread may be in, or return to:
-	// -1 is none, and len(code) means that it can't tell. Do must be running it. The functions in frames, which are sorted,
-	// keep frame pointers. The thread held waits below the frame at stack, in
-	// code that doesn't matter; for it, the second result is true.
+	// -1 is none, and len(code) means that it can't tell. Do must be running it.
+	// The functions in frames, which are sorted, keep frame pointers. The thread
+	// held waits below the frame at stack, in code that doesn't matter; for it,
+	// the second result is true.
 	Active(code, frames, own [][2]uint64, held int, stack uint64) (int, bool)
 	// Learn tells where the unwind records of code are that was loaded later.
 	Learn([]Frame)
 	// Outside is for f: it fails if a thread is in one of these pieces of code,
 	// or returns to it. Do tries again then, for up to a second after since.
 	Outside(code []Code, since time.Time) error
+	// Elsewhere returns which of these addresses aren't in a thread's stack.
+	Elsewhere(at []uint64) ([]uint64, error)
+	// Deep returns a Pauser whose Do also starts over if a thread is in a
+	// signal handler that interrupted it where busy says.
+	Deep() Pauser
 	Close()
 }
 
@@ -46,3 +52,13 @@ type Code struct {
 type InUse struct{ Code }
 
 func (e *InUse) Error() string { return e.Name + " is still running" }
+
+// Stack is where a thread is: its program counter and its return addresses,
+// the latest call first.
+type Stack struct {
+	Thread uint64
+	Ran    uint64 // the CPU time it has used, on macOS
+	At     []uint64
+	Cut    bool     // some may be missing
+	Maybe  []uint64 // then: further ones, which may be left over from earlier calls
+}

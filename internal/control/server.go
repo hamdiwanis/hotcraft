@@ -30,50 +30,66 @@ type Request struct {
 // Args decodes the other fields of the request.
 func (q Request) Args(v any) error { return json.Unmarshal(q.line, v) }
 
-// Event tells watchers what happened. Its kinds are building, patched,
-// unchanged, away (the program hasn't loaded the library), refused, error,
-// restarted, crashed, still-running, deoptimized, optimized, ran, ended, and
-// message for everything else that hcc says.
+// Version changes if an event or a field is removed or means something else.
+const Version = 1
+
+// Event tells watchers what happened. docs/protocol.md describes the kinds and
+// their fields.
 type Event struct {
-	Event        string       `json:"event"`
-	Mark         string       `json:"mark,omitempty"`
-	Text         string       `json:"text,omitempty"` // as in the terminal
-	Files        []string     `json:"files,omitempty"`
-	Functions    []string     `json:"functions,omitempty"`
-	Added        []string     `json:"added,omitempty"`
-	Kept         []string     `json:"kept,omitempty"` // variables whose new initial value waits for a restart
-	Warning      string       `json:"warning,omitempty"`
-	Reasons      []string     `json:"reasons,omitempty"`
-	Diagnostics  []Diagnostic `json:"diagnostics,omitempty"`
-	Milliseconds int64        `json:"ms,omitempty"`
-	PID          int          `json:"pid,omitempty"`
-	Signal       string       `json:"signal,omitempty"`
-	Code         *int         `json:"code,omitempty"` // exit status of hcc
-	Ran          []Function   `json:"ran,omitempty"`
-	Idle         int          `json:"idle,omitempty"` // functions left out of Ran because they run all the time
+	Version   int      `json:"version"`
+	Time      string   `json:"time"`
+	Event     string   `json:"event"`
+	Mark      string   `json:"mark,omitempty"`
+	Message   string   `json:"message,omitempty"` // as in the terminal
+	Files     []string `json:"files,omitempty"`
+	Functions []string `json:"functions,omitempty"`
+	Moved     []string `json:"moved,omitempty"` // functions whose running loop went on in the new code
+	Added     []string `json:"added,omitempty"`
+	Kept      []string `json:"kept,omitempty"` // variables whose new initial value waits for a restart
+	Unsure    string   `json:"unsure,omitempty"`
+	Reasons   []string `json:"reasons,omitempty"`
+	Diagnostics
+	Duration float64 `json:"duration_ms,omitempty"`
+	PID      int     `json:"pid,omitempty"`
+	Signal   string  `json:"signal,omitempty"`
+	Code     *int    `json:"code,omitempty"` // exit status of hcc
+
+	Ran  []Function `json:"ran,omitempty"`
+	Idle int        `json:"idle,omitempty"` // functions left out of Ran because they run all the time
 }
 
-// Function is one of the program's own, and where its source is.
-type Function struct {
-	Name  string `json:"name"`
-	File  string `json:"file"`
-	Line  int    `json:"line"`
-	Count uint64 `json:"count,omitempty"` // of calls
+// Stamp fills in the version and the time, unless they are there.
+func (e Event) Stamp() Event {
+	if e.Version == 0 {
+		e.Version, e.Time = Version, time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
+	}
+	return e
 }
 
 // Status is the reply to "status" and to "watch".
 type Status struct {
-	HCC     int      `json:"hcc"`           // its process id
-	PID     int      `json:"pid,omitempty"` // the program's, while it runs
-	Program string   `json:"program"`
-	Args    []string `json:"args,omitempty"`
-	Build   string   `json:"build,omitempty"`
-	State   string   `json:"state"` // running, building, or waiting for a save
-	Files   int      `json:"files"`
-	Patched []string `json:"patched,omitempty"` // since the program started
-	Last    *Event   `json:"last,omitempty"`
-
+	Version  int        `json:"version"`
+	HCC      int        `json:"hcc"`           // its process id
+	PID      int        `json:"pid,omitempty"` // the program's, while it runs
+	Program  string     `json:"program"`
+	Args     []string   `json:"args,omitempty"`
+	Build    string     `json:"build,omitempty"`
+	Attached bool       `json:"attached,omitempty"` // hcc didn't start the program
+	State    string     `json:"state"`              // running, crashed, building, or waiting for a save
+	Files    int        `json:"files"`
+	Patched  []Function `json:"patched,omitempty"` // since the program started
+	Diagnostics
 	Deoptimized []string `json:"deoptimized,omitempty"` // sources that run without optimisation for now
+	Last        *Event   `json:"last,omitempty"`
+}
+
+// Function is one of the program's own, and where its source is, if that is
+// known.
+type Function struct {
+	Name  string `json:"name"`
+	File  string `json:"file,omitempty"`
+	Line  int    `json:"line,omitempty"`
+	Count uint64 `json:"count,omitempty"` // of calls, in "ran"
 }
 
 // Call is a request that waits for its answer.
@@ -148,7 +164,7 @@ func (s *Server) Emit(e Event) {
 	if s == nil {
 		return
 	}
-	b, _ := json.Marshal(e)
+	b, _ := json.Marshal(e.Stamp())
 	b = append(b, '\n')
 	s.mu.Lock()
 	defer s.mu.Unlock()

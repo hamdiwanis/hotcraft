@@ -8,6 +8,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -109,8 +111,24 @@ func TestRanCommand(t *testing.T) {
 	if !strings.Contains(said, "that run all the time") {
 		t.Errorf("it doesn't say what it left out: %s", said)
 	}
-	if e := events(); len(e.Ran) != strings.Count(list, "\n") || e.Ran[0].Count != 1 || !strings.HasPrefix(e.Ran[0].File, a.dir) {
+	if e := events(); e.Version != 1 || e.Time == "" || len(e.Ran) != strings.Count(list, "\n") || e.Ran[0].Count != 1 || !strings.HasPrefix(e.Ran[0].File, a.dir) {
 		t.Errorf("event %+v", e)
+	}
+
+	// An editor asks without hcc ran.
+	all := control.Sessions()
+	hcc := all[slices.IndexFunc(all, func(s control.Session) bool { return s.PID == a.cmd.Process.Pid })]
+	var turn struct{ ID int }
+	if err := hcc.Call("ran-start", nil, &turn, wait()); err != nil || turn.ID != 2 {
+		t.Errorf("ran-start: %+v %v", turn, err)
+	}
+	a.button()
+	var got control.Event
+	if err := hcc.Call("ran-stop", map[string]any{"id": turn.ID}, &got, wait()); err != nil {
+		t.Error(err)
+	}
+	if e := events(); len(got.Ran) == 0 || !reflect.DeepEqual(got, e) {
+		t.Errorf("answer %+v, event %+v", got, e)
 	}
 
 	// Pick one, and see nothing run.
@@ -133,7 +151,12 @@ func TestRanCommand(t *testing.T) {
 	if list, said = r.ends("\n"); list != want || !strings.Contains(said, "a save ended it early") {
 		t.Errorf("got\n%swant\n%s\n%s", list, want, said)
 	}
-	a.want(st, "points", "80")
+	for e := events(); !strings.Contains(e.Unsure, "a save ended it early"); e = events() {
+		if e.Unsure != "" {
+			t.Errorf("event %+v", e)
+		}
+	}
+	a.want(st, "points", "90")
 
 	// A second one takes over, and a new program has to be asked again.
 	first := a.ran()

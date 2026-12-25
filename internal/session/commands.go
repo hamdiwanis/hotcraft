@@ -1,10 +1,12 @@
 package session
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/hamdiwanis/hotcraft/internal/compdb"
 	"github.com/hamdiwanis/hotcraft/internal/image"
@@ -13,7 +15,7 @@ import (
 
 var ErrUnknown = errors.New("hcc doesn't know how the program is compiled")
 
-func commands(db string, im *image.Image, libs []*image.Image) (entries []compdb.Entry, missing []string, err error) {
+func commands(db string, im *image.Image, libs []*image.Image, jobs int) (entries []compdb.Entry, missing []string, err error) {
 	if !record.Is(db) {
 		entries, err = compdb.Load(db)
 		if err == nil && len(entries) == 0 {
@@ -23,7 +25,7 @@ func commands(db string, im *image.Image, libs []*image.Image) (entries []compdb
 	}
 	have := map[string]bool{}
 	for _, im := range append([]*image.Image{im}, libs...) {
-		some, lost, err := record.Load(db, im.Path, im.Sources())
+		some, lost, err := record.Load(db, im.Path, im.Sources(), jobs)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -43,6 +45,19 @@ func commands(db string, im *image.Image, libs []*image.Image) (entries []compdb
 		return nil, missing, ErrUnknown
 	}
 	return entries, missing, nil
+}
+
+func ignorePCH(entries []compdb.Entry) {
+	clang := map[string]bool{}
+	for i := range entries {
+		e := &entries[i]
+		k := strings.Join(e.Compiler(), " ")
+		if _, ok := clang[k]; !ok {
+			is, err := isClang(context.Background(), *e)
+			clang[k] = is || err != nil
+		}
+		e.IgnorePCH(clang[k])
+	}
 }
 
 // unread are the program's sources that hotcraft has no command for.
@@ -78,7 +93,7 @@ func (r *unread) saved(files map[string]bool, units []*unit) {
 // Some builds link the program every time, so being newer proves nothing.
 func (s *Session) leftOut(db string, missing []string) (out []string) {
 	for f, v := range versions(missing) {
-		if s.file != (version{}) && v.changed > s.file.changed && !record.Compiled(db, f) {
+		if s.disk != nil && v.changed > s.disk.version.changed && !record.Compiled(db, f) {
 			out = append(out, f)
 		}
 	}

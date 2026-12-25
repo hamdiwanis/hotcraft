@@ -3,6 +3,7 @@ package link
 import (
 	"fmt"
 	"maps"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -423,20 +424,42 @@ func (p *Program) point(source string, names map[string]bool) {
 // with equal code.
 func (l *linker) shared(c swap) {
 	a := c.pl.atom
-	for _, n := range c.k.Shared {
-		if slices.ContainsFunc(a.Names, func(s *obj.Sym) bool { return s.Name == n }) {
+	for _, n := range c.k.Also {
+		plain, _, _ := strings.Cut(n, ".") // f.localalias is gcc's
+		if slices.ContainsFunc(a.Names, func(s *obj.Sym) bool { return s.Name == n || s.Name == plain }) {
 			continue
 		}
-		same, other := l.names[n], false
+		found, other := false, false
 		for src, f := range l.objects {
 			if s := f.Defs[n]; s != nil && s.Atom != nil && s.Atom.Kind == obj.Text {
-				if k := l.find(src, s.Atom); k != nil && k.Addr == c.k.Addr && f.Fingerprint(s.Atom) != c.pl.file.Fingerprint(a) {
-					other = true
+				if k := l.find(src, s.Atom); k != nil && k.Addr == c.k.Addr {
+					found, other = true, other || f.Fingerprint(s.Atom) != c.pl.file.Fingerprint(a)
 				}
 			}
 		}
-		if !same || other {
+		if !found || other {
 			l.reason("%s and %s have the same code in the program, and only one of them changed", a.Name(), n)
+		}
+	}
+}
+
+// recast refuses new parameters or a new result of an optimised function that old
+// code of other files may call, or that something may point to.
+func (l *linker) recast(source string, a *obj.Atom) {
+	name := a.Name()
+	if l.taken[source][name] {
+		l.reason("the parameters or the result of %s changed, and the program may have a pointer to it", name)
+	}
+	if !a.Names[0].Global {
+		return
+	}
+	for _, p := range append([]*linker{l}, l.peers...) {
+		for _, src := range slices.Sorted(maps.Keys(p.Objects)) {
+			if (p != l || src != source) && slices.ContainsFunc(p.Objects[src].Atoms, func(b *obj.Atom) bool {
+				return slices.ContainsFunc(b.Relocs, func(r obj.Reloc) bool { return r.Sym != nil && r.Sym.Global && r.Sym.Name == name })
+			}) {
+				l.reason("the parameters or the result of %s changed, and %s uses it", name, filepath.Base(src))
+			}
 		}
 	}
 }

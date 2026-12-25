@@ -6,7 +6,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -124,6 +126,46 @@ func TestAttach(t *testing.T) {
 	a.waitLog("can't restart it")
 	a.patched(a.edit("other.cpp", "side * side", "side * side + 1"), "Square::area() const", "*")
 	a.want(a.next(), "area", "10", "pid", strconv.Itoa(cmd.Process.Pid), "bad", "0")
+}
+
+// TestAttachEvents is what an editor hears about a program that hcc can't
+// restart.
+func TestAttachEvents(t *testing.T) {
+	t.Parallel()
+	a, cmd := alone(t, "app")
+	a.env = []string{"TMPDIR=" + temporary(t)}
+	editor := a.follow(a.dir)
+	a.attach(cmd)
+	if st := editor.next("attached").Status; !st.Attached || st.PID != cmd.Process.Pid || st.Program != filepath.Join(a.dir, "app") || st.Build != "" {
+		t.Errorf("attached to %+v", st)
+	}
+	a.waitLog("watching")
+	a.edit("app.h", "int a, b;", "int a, b, c;")
+	if e := editor.next("refused"); !slices.Contains(e.Reasons, "the layout of Pair changed") {
+		t.Errorf("event %+v", e)
+	}
+	a.edit("app.h", "int a, b, c;", "int a, b;")
+	a.edit("other.cpp", "return scale(7);", "return nothing(7);")
+	editor.next("compile_error")
+
+	before := a.status()
+	if len(before.Errors) == 0 || !before.Attached {
+		t.Errorf("status %+v", before)
+	}
+	for _, ask := range []func(){func() { a.hcc("restart") }, func() { a.cmd.Process.Signal(syscall.SIGQUIT) }} {
+		ask()
+		for e := editor.next("message"); !strings.Contains(e.Message, "can't restart it"); e = editor.next("message") {
+		}
+	}
+	if after := a.status(); !reflect.DeepEqual(before, after) {
+		t.Errorf("status was %+v and is %+v", before, after)
+	}
+	a.says("status", "hcc didn't start it")
+	a.detach()
+	if e := editor.next("exited"); e.Code == nil || *e.Code != 0 {
+		t.Errorf("event %+v", e)
+	}
+	a.want(a.next(), "pid", strconv.Itoa(cmd.Process.Pid))
 }
 
 // TestAttachBlocked attaches to a program whose threads wait in system calls,
@@ -283,6 +325,26 @@ func TestAttachLibraryHooks(t *testing.T) {
 	hero("app", "2")
 }
 
+// TestAttachLoop changes main while it runs, in a program that hotcraft didn't
+// start.
+func TestAttachLoop(t *testing.T) {
+	t.Parallel()
+	a, cmd := alone(t, "startup")
+	a.attach(cmd)
+	a.waitLog("watching")
+	a.moves("main.cpp", `"tick=%d word`, `"tock=%d word`)
+	a.poll("the new loop", func() bool { return a.next()["tock"] != "" })
+	a.ran().ends("\n")
+	a.moves("main.cpp", `"tock=%d word`, `"tack=%d word`)
+	a.poll("the next one", func() bool { return a.next()["tack"] != "" })
+	a.detach()
+	if st := a.next(); st["tack"] == "" {
+		t.Errorf("without hcc: %v", st)
+	}
+	a.attach(cmd)
+	a.turnedAway("hcc has edited it before")
+}
+
 // TestAttachRan asks what runs in a program that hotcraft didn't start, and
 // ends hotcraft meanwhile.
 func TestAttachRan(t *testing.T) {
@@ -366,6 +428,22 @@ func TestAttachEnd(t *testing.T) {
 	}
 }
 
+// hotcraft doesn't have its memory, so it ends as it would without.
+func TestAttachCrash(t *testing.T) {
+	t.Parallel()
+	a, cmd := alone(t, "crash")
+	a.attach(cmd)
+	a.waitLog("watching")
+	a.tryEdit("main.cpp", "\tcounter++;\n", null+"\tcounter++;\n")
+	a.ends(0)
+	if err := cmd.Wait(); err == nil || err.Error() != "signal: segmentation fault" && err.Error() != "signal: segmentation fault (core dumped)" {
+		t.Errorf("the program ended with %v", err)
+	}
+	if log := strings.Join(a.snapshot(&a.log), "\n"); !strings.Contains(log, "the program ended") || strings.Contains(log, "waits") {
+		t.Errorf("hotcraft said %s", log)
+	}
+}
+
 func TestAttachRefused(t *testing.T) {
 	t.Parallel()
 	a, cmd := alone(t, "app")
@@ -417,5 +495,15 @@ func TestAttachForbidden(t *testing.T) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 65534, Gid: 65534}}
 	if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "belongs to root: run hcc as that user or with sudo") {
 		t.Errorf("%v: %s", err, out)
+	}
+}
+
+func TestReportAfterAttach(t *testing.T) {
+	t.Parallel()
+	a, cmd := alone(t, "app")
+	a.attach(cmd)
+	a.waitLog("watching")
+	if out, code := a.in("report", "--", "./app"); code != 0 || !strings.Contains(a.text("hcc-report.txt"), "● watching") {
+		t.Errorf("%d %s\n%s", code, out, a.text("hcc-report.txt"))
 	}
 }

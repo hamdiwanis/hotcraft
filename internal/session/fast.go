@@ -327,17 +327,17 @@ func (q *faster) isClang(u *unit) (bool, error) {
 	if is, ok := q.clang[k]; ok {
 		return is, nil
 	}
-	is, err := isClang(q.ctx, u)
+	is, err := isClang(q.ctx, u.Entry)
 	if err == nil {
 		q.clang[k] = is
 	}
 	return is, err
 }
 
-func isClang(ctx context.Context, u *unit) (bool, error) {
-	c := u.Compiler()
+func isClang(ctx context.Context, e compdb.Entry) (bool, error) {
+	c := e.Compiler()
 	cmd := exec.CommandContext(ctx, c[0], append(slices.Clone(c[1:]), "--version")...)
-	cmd.Dir = u.Dir
+	cmd.Dir = e.Dir
 	b, err := cmd.Output()
 	if err != nil {
 		return false, fmt.Errorf("%s --version: %w", strings.Join(c, " "), err)
@@ -348,12 +348,16 @@ func isClang(ctx context.Context, u *unit) (bool, error) {
 // exec runs a compiler. With a ctx other than the background one, it runs at a
 // low priority, not to slow down a save or the program, and ends with ctx.
 func (s *Session) exec(ctx context.Context, dir string, args []string) (string, error) {
+	if s.settings.Compiling != nil {
+		s.settings.Compiling(dir, args)
+	}
 	low := ctx != context.Background()
 	if low {
 		args = append([]string{"nice", "-n", "10"}, args...)
 	}
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
 	cmd.Dir = dir
+	cmd.Env = plain(cmd.Environ())
 	if low {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }

@@ -74,6 +74,14 @@ func hooksIn(f *obj.File, kind string) (out []string) {
 	return out
 }
 
+// hooksOf returns all hooks of a file, if the module was built from it.
+func (p *part) hooksOf(f *obj.File) []string {
+	if !p.used {
+		return nil
+	}
+	return append(hooksIn(f, before), hooksIn(f, after)...)
+}
+
 // hook is one of the program or of a library, which can have the same names.
 type hook struct {
 	name string
@@ -84,8 +92,7 @@ type hook struct {
 func (s *Session) live() (map[hook]uint64, error) {
 	out := map[hook]uint64{}
 	for _, p := range s.parts() {
-		f := p.in.prog.Objects[p.unit.Source]
-		for _, n := range append(hooksIn(f, before), hooksIn(f, after)...) {
+		for _, n := range p.hooksOf(p.in.prog.Objects[p.unit.Source]) {
 			k := p.in.prog.Globals[n]
 			if k == nil {
 				return nil, &link.Restart{Reasons: []string{"the linker left the hook " + hookName(n) + " out of " + p.in.name()}}
@@ -164,7 +171,7 @@ func (s *Session) wait() error {
 		return nil
 	}
 	s.hooks.holding = true
-	if m, err = s.Conn.Hold(true, frameTime); err == nil && !m.Ready {
+	if m, err = s.Conn.Hold(true, frameTime); err == nil && !m.Ready && len(s.stopped) == 0 {
 		err = ErrWaiting
 	}
 	s.hooks.moment = m
@@ -175,7 +182,7 @@ func (s *Session) wait() error {
 // that came too early.
 func (s *Session) Held() bool {
 	m, err := s.Conn.Hold(true, 0)
-	return err == nil && m.Ready
+	return err == nil && (m.Ready || len(s.stopped) > 0)
 }
 
 func (s *Session) release() {
