@@ -517,7 +517,8 @@ middle of the 5-byte jump to the new code. Such a function isn't patched any mor
   - one more or one fewer of several static variables with the same name in
     one function;
   - a function that puts addresses of its labels (`&&label`) into memory
-    itself. A static table of them is fine.
+    itself. A static table of them is fine;
+  - a source in assembly or Objective-C.
 - A restart loses the program's state, and processes that it started are left
   alone: one that holds a port may keep the new program from using it.
 - Only sources and headers are watched. After a change to `CMakeLists.txt`,

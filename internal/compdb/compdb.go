@@ -22,6 +22,11 @@ type Entry struct {
 }
 
 func Load(dir string) ([]Entry, error) {
+	all, err := load(dir)
+	return slices.DeleteFunc(all, func(e Entry) bool { return Language(e.Source) != "" }), err
+}
+
+func load(dir string) ([]Entry, error) {
 	path := dir
 	if filepath.Ext(path) != ".json" {
 		path = filepath.Join(dir, "compile_commands.json")
@@ -54,10 +59,6 @@ func Load(dir string) ([]Entry, error) {
 			e.Source = filepath.Join(e.Dir, e.Source)
 		}
 		e.Source = filepath.Clean(e.Source)
-		switch filepath.Ext(e.Source) {
-		case ".s", ".S", ".asm", ".m", ".mm":
-			continue
-		}
 		out = append(out, e)
 	}
 	return out, nil

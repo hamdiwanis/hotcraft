@@ -16,7 +16,7 @@ var oddFiles = map[string]string{
 #include "shared.h"
 int main(void) {
   for (int n = 1;; n++) {
-    printf("n=%d pair=%d hook=%d interp=%d\n", n, unpack(pack(5)), hook(), interp(3));
+    printf("n=%d low=%d pair=%d hook=%d interp=%d\n", n, low(), unpack(pack(5)), hook(), interp(3));
     fflush(stdout);
     usleep(20000);
   }
@@ -24,10 +24,29 @@ int main(void) {
 `,
 	"shared.h": `#define SCALE 2
 #define MORE
+int low(void);
 int pack(int);
 int unpack(int);
 int hook(void);
 int interp(int);
+`,
+	"low.S": `#ifdef __APPLE__
+#define low _low
+#endif
+.text
+.globl low
+.p2align 4
+low:
+#ifdef __aarch64__
+  mov w0, #1
+  ret
+#else
+  movl $1, %eax
+  ret
+#endif
+#ifdef __linux__
+.section .note.GNU-stack,"",@progbits
+#endif
 `,
 	"pack.c":   "#include \"shared.h\"\nstruct Held { int n; MORE };\nstatic struct Held held;\nint pack(int n) { held.n++; return n * SCALE; }\n" + steps,
 	"unpack.c": "#include \"shared.h\"\nint unpack(int n) { return n / SCALE; }\n",
@@ -67,7 +86,7 @@ func buildFiles(t *testing.T, files map[string]string) *app {
 		}
 	}
 	for name := range files {
-		if filepath.Ext(name) != ".c" {
+		if ext := filepath.Ext(name); ext != ".c" && ext != ".S" {
 			continue
 		}
 		args := []string{env("CC", "cc"), "-g", "-O0", name}
@@ -88,7 +107,7 @@ func TestOddFiles(t *testing.T) {
 	t.Parallel()
 	a := buildFiles(t, oddFiles)
 	a.start("off", nil)
-	a.want(a.next(), "pair", "5", "hook", "1", "interp", "8")
+	a.want(a.next(), "low", "1", "pair", "5", "hook", "1", "interp", "8")
 
 	a.patched(a.edit("weak.c", "n += 1", "n += 2"), "interp")
 	a.want(a.next(), "interp", "10")
@@ -113,4 +132,8 @@ func TestOddFiles(t *testing.T) {
 	a.edit("pack.c", steps, "")
 	a.edit("pack.c", "#include", strings.Replace(steps, "FIRST", "ZEROTH, FIRST", 1)+"#include")
 	a.waitLog("the values of the enum of step changed")
+
+	a.edit("low.S", "movl $1", "movl $2")
+	a.waitLog("low.S is assembly, which hotcraft can't patch")
+	a.want(a.next(), "low", "1")
 }

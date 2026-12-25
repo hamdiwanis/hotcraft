@@ -69,6 +69,7 @@ type Session struct {
 	built *link.Program // prog before the program started
 	exe   version
 
+	foreign  map[string]string    // the program's files that can't be patched, and why
 	replaced map[uint64]*replaced // by the address of the program's own copy
 	calls    calls
 
@@ -171,6 +172,8 @@ type build struct {
 	unread unread
 	prog   *link.Program
 	exe    version
+
+	foreign map[string]string
 }
 
 // Prepare gets ready to run a program.
@@ -233,6 +236,11 @@ func (s *Session) Read(db string, exe string) (int, error) {
 		return 0, fmt.Errorf("%s wasn't built from any of the files in compile_commands.json", exe)
 	}
 	b.others = others
+	b.foreign, others, err = foreign(db, im)
+	if err != nil {
+		return 0, err
+	}
+	b.others = append(b.others, others...)
 	unsure := map[*unit]string{}
 	for _, m := range in {
 		u := have[key(m.Entry)]
@@ -359,7 +367,7 @@ func (s *Session) Discard(files []string) {
 // use makes the build that was read the current one.
 func (s *Session) use() {
 	gone := s.units
-	s.units, s.others, s.unread, s.prog, s.built, s.exe, s.next = s.next.units, s.next.others, s.next.unread, s.next.prog, s.next.prog, s.next.exe, nil
+	s.units, s.others, s.unread, s.foreign, s.prog, s.built, s.exe, s.next = s.next.units, s.next.others, s.next.unread, s.next.foreign, s.next.prog, s.next.prog, s.next.exe, nil
 	for _, u := range s.units {
 		u.first, u.pending, u.with = u.last.types, false, nil
 	}
@@ -714,7 +722,7 @@ func (s *Session) deps(path string, u *unit) []string {
 // Files lists the files whose change matters.
 func (s *Session) Files() []string {
 	seen := map[string]bool{}
-	var out []string
+	out := slices.Sorted(maps.Keys(s.foreign))
 	add := func(files []string) {
 		for _, d := range files {
 			if !seen[d] {
@@ -811,7 +819,7 @@ func (s *Session) Patch(files map[string]bool, current func() bool) (res *Result
 	if len(carried.names) > 0 && len(broken) > 0 {
 		return nil, errors.Join(broken...)
 	}
-	reasons := slices.Clone(s.unread.changes)
+	reasons := append(slices.Clone(s.unread.changes), s.refused(files)...)
 	var changes []link.Change
 	for i, u := range units {
 		for _, n := range layout.Changed(u.types, objs[i].types) {
