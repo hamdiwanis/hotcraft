@@ -31,7 +31,7 @@ int value(void) { return 1; }
 static jmp_buf back;
 static ucontext_t home, side;
 static char stack[256 << 10];
-static volatile int in_side, handled, inside, jumps;
+static volatile int in_side, handled, jumps;
 
 void waits(int depth) {
   char room[256];
@@ -55,13 +55,17 @@ void leap(int depth) {
   longjmp(back, value());
 }
 
+static void soon(void) {
+  struct itimerval it = {{0, 0}, {0, 10000}};
+  setitimer(ITIMER_REAL, &it, 0);
+}
+
 static void on_alarm(int sig) {
   (void)sig;
   int e = errno;
-  inside = 1;
   for (int i = 0; i < 40; i++) usleep(1000);
   handled = value();
-  inside = 0;
+  soon();
   errno = e;
 }
 
@@ -76,8 +80,7 @@ int main(int argc, char **argv) {
   if (!strcmp(mode, "handler")) {
     struct sigaction sa = {.sa_handler = on_alarm, .sa_flags = SA_RESTART};
     sigaction(SIGALRM, &sa, 0);
-    struct itimerval it = {{0, 50000}, {0, 50000}};
-    setitimer(ITIMER_REAL, &it, 0);
+    soon();
   }
   getcontext(&side);
   side.uc_stack.ss_sp = stack;
