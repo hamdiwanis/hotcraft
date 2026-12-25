@@ -473,6 +473,9 @@ func (s *Session) waiting(parts *image.Parts) (*link.Held, error) {
 	for _, p := range parts.Code {
 		h.Code = append(h.Code, link.Stretch{Name: p.Name, Addr: p.Addr + c.Slide, Bytes: p.Bytes})
 	}
+	for _, r := range parts.Runtime {
+		h.Runtime = append(h.Runtime, [2]uint64{r[0] + c.Slide, r[1] + c.Slide})
+	}
 	for _, p := range parts.Data {
 		b, err := c.Read(p.Addr+c.Slide, p.Size)
 		if err != nil {

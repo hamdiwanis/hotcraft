@@ -23,7 +23,8 @@ type Unit struct {
 type Held struct {
 	Code     []Stretch // with its bytes
 	Data     []Stretch
-	Startup  []Entry // in the order they run
+	Runtime  [][2]uint64 // code that uses nothing of the program
+	Startup  []Entry     // in the order they run
 	Exports  map[string]bool
 	Imports  map[string]bool
 	Mentions func(name string) (bool, error) // whether a library refers to a name

@@ -87,6 +87,9 @@ func (w *whole) strays() error {
 	if len(names) == 0 {
 		return nil
 	}
+	for _, r := range w.held.Runtime {
+		ours = append(ours, old{from: r[0], to: r[1]})
+	}
 	for n, exported := range names {
 		if !exported || !w.held.Exports[n] {
 			continue

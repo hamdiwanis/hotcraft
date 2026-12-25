@@ -30,6 +30,7 @@ type Parts struct {
 	Offsets bool   // these are 32-bit offsets from the program's start
 	Exports map[string]bool
 	Imports map[string]bool // also those that nothing has
+	Runtime [][2]uint64     // code that the compiler adds, which uses nothing of the program
 
 	segments []segment
 	relro    Part
@@ -56,7 +57,7 @@ func (p *Parts) Prot(addr, page uint64) int {
 
 // Parts reads them from the file.
 func (im *Image) Parts() (*Parts, error) {
-	p := &Parts{Exports: map[string]bool{}, Imports: map[string]bool{}}
+	p := &Parts{Exports: map[string]bool{}, Imports: map[string]bool{}, Runtime: im.runtime()}
 	if e, err := elf.Open(im.Path); err == nil {
 		defer e.Close()
 		return p, p.readELF(e)
@@ -67,6 +68,28 @@ func (im *Image) Parts() (*Parts, error) {
 	}
 	defer m.Close()
 	return p, p.readMachO(m)
+}
+
+// runtime finds the code of crtbegin.o. Linkers can list functions of a file
+// without a name after it, so only its own ones count.
+func (im *Image) runtime() (out [][2]uint64) {
+	for _, u := range im.units {
+		switch u.path {
+		case "crtstuff.c": // gcc's functions have no size. frame_dummy, the last one, only calls another
+			const most = 512
+			from, to := u.syms["deregister_tm_clones"].Addr, u.syms["frame_dummy"].Addr
+			if from != 0 && to > from && to-from < most {
+				out = append(out, [2]uint64{from, to})
+			}
+		case "crtbegin.c": // LLVM's
+			for _, n := range []string{"__do_init", "__do_fini"} {
+				if s := u.syms[n]; s.Size > 0 {
+					out = append(out, [2]uint64{s.Addr, s.Addr + s.Size})
+				}
+			}
+		}
+	}
+	return out
 }
 
 // Names returns the names of the program's functions and variables by

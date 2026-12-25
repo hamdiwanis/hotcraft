@@ -212,6 +212,41 @@ func TestBuildAfterAll(t *testing.T) {
 	a.want(st, "sum", "21")
 }
 
+// The compiler's own code uses an address at the end of the initialised data,
+// which can be that of a variable. Code without a source uses another one.
+func TestTakeBesideRuntime(t *testing.T) {
+	t.Parallel()
+	a := buildFiles(t, map[string]string{
+		"main.c": `#include <stdio.h>
+#include <unistd.h>
+int whole = 5;
+static int count;
+int ask(void);
+int main(void) {
+	for (;; usleep(5000)) {
+		count++;
+		printf("tick=%d ask=%d size=%d pid=%d\n", (int)count, ask(), (int)sizeof count, (int)getpid());
+		fflush(0);
+	}
+}
+`,
+		"ask.cc": "extern \"C\" { extern int whole; int ask(void) { return whole; } }\n",
+	}, func(name string) []string {
+		if name == "" {
+			return []string{"-g0", "ask.cc"}
+		}
+		return []string{"-g", "-O0"}
+	})
+	a.startBuild()
+	first := a.next()
+	st := a.takenAlong(first, "main.c", "static int count;", "static long count;")
+	a.want(st, "size", "8", "ask", "5")
+	from := len(a.snapshot(&a.log))
+	st = a.restarted(st, "main.c", "int whole = 5;", "struct { int first, rest[30]; } whole = {6};")
+	a.matches(a.waitLogFrom(from, "this needs a build: "), `something in \.?_*text.* refers to _?whole, which moved or is gone`)
+	a.want(st, "ask", "6")
+}
+
 // Without -build, a restart waits for the user, who asks with Ctrl-\.
 func TestKey(t *testing.T) {
 	t.Parallel()
