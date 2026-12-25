@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -41,6 +42,9 @@ cmake --build build -j$JOBS --target openttd`,
 	db: "build", exe: "build/openttd",
 	args: func(r *run) []string { return []string{"-D", "-c", filepath.Join(r.dir, "realworld.cfg")} },
 	setup: func(r *run) error {
+		if !poll(2*time.Minute, func() bool { return strings.Contains(r.out.from(0), "starting game") || r.over() }) {
+			return errors.New("it makes no map")
+		}
 		got, err := r.openttd("getseed")
 		r.notes["seed"] = seed.FindString(got)
 		return err
@@ -216,8 +220,18 @@ var seed = regexp.MustCompile(`Generation Seed: \d+`)
 // openttd runs console commands. The server reads all lines that are there, but
 // carries out only one, and the next when more input comes.
 func (r *run) openttd(commands string) (string, error) {
-	more := time.AfterFunc(60*time.Millisecond, func() { fmt.Fprintln(r.in, "#") })
-	defer more.Stop()
+	answered := make(chan struct{})
+	defer close(answered)
+	go func() {
+		for {
+			select {
+			case <-answered:
+				return
+			case <-time.After(60 * time.Millisecond):
+				fmt.Fprintln(r.in, "#")
+			}
+		}
+	}()
 	got, err := r.talk(commands+"\necho @@@\n", "@@@\n")
 	return strings.TrimSpace(got), err
 }

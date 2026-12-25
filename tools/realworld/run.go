@@ -149,10 +149,10 @@ func (t *tool) try(p *program) (*result, error) {
 	if err := t.fetch(p, r.dir); err != nil {
 		return nil, err
 	}
+	defer r.stop()
 	if err := r.start(); err != nil {
 		return nil, err
 	}
-	defer func() { r.stop() }()
 	t.say("%s: built and started in %.0fs", p.name, time.Since(t0).Seconds())
 	for i := range p.edits {
 		e := &p.edits[i]
@@ -232,6 +232,15 @@ func (r *run) start() error {
 			return fmt.Errorf("setup: %w\n%s", err, last(r.out.from(0), 2000))
 		}
 	}
+	t0, ready := time.Now(), false
+	poll(3*time.Hour, func() bool {
+		ready = strings.Contains(r.said(0), "compiled every file once:")
+		return ready || r.over() || strings.Contains(r.said(0), "hcc ✗")
+	})
+	if !ready {
+		return fmt.Errorf("hcc didn't compile every file: %s", last(r.said(0), 2000))
+	}
+	r.say("%s: hcc had compiled every file once %.0fs later", r.p.name, time.Since(t0).Seconds())
 	return r.p.state(r)
 }
 
