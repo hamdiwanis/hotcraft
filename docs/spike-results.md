@@ -248,8 +248,10 @@ alignment, in C++ and C, with gcc and clang.
 
 It still needs a build, or is refused without `-build`, when:
 
-- only the linker can do it: a new library or source file, or a new entry in a
-  list that the linker collects from a section of its own.
+- only the linker can do it: a new library, or a new entry in a list that the
+  linker collects from a section of its own.
+- a source file is new, renamed or gone since the build, or has other compiler
+  options than those that a patch can follow.
 - it isn't clear what the linker would do: files have different versions of an
   inline function, or a file gets its first startup code and the order of the
   others isn't known.
