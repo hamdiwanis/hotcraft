@@ -207,6 +207,13 @@ func TestUnknownFile(t *testing.T) {
 		t.Errorf("not refused: %s", said)
 	}
 	a.want(a.next(), "percent", "50/50")
+
+	// The header comes along with the save that ends a mistake.
+	contains(t, a.edit("work.h", "clamp(x) * 2", "clamp(x) * 1"), "no function changed")
+	contains(t, a.edit("work.cpp", "return w * h;", "return w * h"), "compile error")
+	contains(t, a.edit("work.h", "clamp(x) * 1", "clamp(x) * 2"), "compile error")
+	a.refused(a.edit("work.cpp", "return w * h", "return w * h;"), "more.cpp has its own copy of code from work.h")
+	a.want(a.next(), "percent", "50/50")
 }
 
 func TestUnknownLibrary(t *testing.T) {

@@ -240,6 +240,25 @@ func (s *Session) before(u *unit, files map[string]bool) bool {
 	return len(its) > 0 && s.part(u) && len(s.older(u, versions(its))) == 0
 }
 
+// brings adds the files that the program gets another version of with these
+// units: a save that didn't go in may have changed them.
+func (q *search) brings(files map[string]bool, units []*unit, joined []string) map[string]bool {
+	for _, u := range units {
+		for _, f := range q.older(u, madeFrom([]*unit{u}, []error{nil})) {
+			files[f] = true
+		}
+	}
+	v := q.view()
+	for _, src := range joined {
+		u := q.unit(src)
+		for f, is := range madeFrom([]*unit{u}, []error{nil}) {
+			files[f] = files[f] || !v.since(f, q.exe.built.UnixNano(), is)
+		}
+	}
+	maps.DeleteFunc(files, func(_ string, is bool) bool { return !is })
+	return files
+}
+
 // apart returns why files can't join the program with these units, or nil.
 func (q *search) apart(units []*unit, joined []string) error {
 	in := map[*unit]bool{}

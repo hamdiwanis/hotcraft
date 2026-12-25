@@ -94,6 +94,7 @@ type Session struct {
 	all     union
 	others  []string // sources that aren't part of the program
 	unread  unread   // sources that hotcraft can't compile
+	untold  []string // why saves can't be patched that had a mistake too
 	exe     *module
 	libs    []*module         // those that have a part of the units
 	names   map[uint64]string // of the program's functions, for a crash
@@ -486,7 +487,7 @@ func (s *Session) use() {
 	}
 	s.basis = n.basis
 	s.units, s.entries, s.others, s.unread, s.foreign, s.exe, s.disk = n.units, n.entries, n.others, n.unread, n.foreign, n.exe, n.disk
-	s.next, s.patched = nil, nil
+	s.next, s.patched, s.untold = nil, nil, nil
 	for _, u := range s.units {
 		u.pending, u.waiting, u.news, u.with, u.was = false, false, false, nil, compiled{}
 	}
@@ -1320,6 +1321,7 @@ func (s *Session) save(files map[string]bool, hit map[*unit]bool, waiting bool, 
 		}
 	}
 	if n := len(mistakes) + len(held); n > old && (s.Strict || len(hit) > 0 || n == len(units)) {
+		s.untold = append(s.untold, s.refused(files)...)
 		for _, u := range own {
 			u.pending = u.pending || !u.waiting
 		}
@@ -1337,11 +1339,12 @@ func (s *Session) save(files map[string]bool, hit map[*unit]bool, waiting bool, 
 			units, objs, was = slices.Delete(units, i, i+1), slices.Delete(objs, i, i+1), slices.Delete(was, i, i+1)
 		}
 	}
-	did := &Result{Compile: time.Since(t0), broken: join(broken), reasons: append(slices.Clone(s.unread.changes), s.refused(files)...)}
+	did := &Result{Compile: time.Since(t0), broken: join(broken), reasons: slices.Concat(s.unread.changes, s.untold, s.refused(files))}
 	defer func() {
 		if s.cut(err) {
 			return
 		}
+		s.untold = nil
 		// A carried layout must reach every file that uses it, or none.
 		keep := s.Rebuilds || did.carried || errors.Is(err, ErrWaiting) || errors.As(err, new(*Held))
 		var re *link.Restart

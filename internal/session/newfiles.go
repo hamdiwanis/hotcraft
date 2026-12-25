@@ -392,6 +392,10 @@ func (s *Session) Patch(ctx context.Context, files map[string]bool, current func
 		for _, u := range s.units {
 			u.pending = u.pending || !s.cut(err) && slices.ContainsFunc(u.files(), func(f string) bool { return files[f] })
 		}
+		if !s.cut(err) {
+			s.unread.saved(s.known(files), s.units)
+			s.untold = append(s.untold, s.refused(files)...)
+		}
 		return nil, err
 	}
 	n := &s.around

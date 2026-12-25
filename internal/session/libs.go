@@ -1155,7 +1155,7 @@ func (s *Session) patch(units []*unit, saved map[string]bool, res *Result) error
 	res.Compile += q.took
 	res.Sources += len(q.more)
 	if slices.ContainsFunc(patches, func(p *link.Patch) bool { return len(p.Redirects) > 0 }) {
-		if why := s.elsewhere(files); why != "" {
+		if why := s.elsewhere(q.brings(files, units, patches[0].Joined)); why != "" {
 			return &link.Restart{Reasons: []string{why}}
 		}
 	}
