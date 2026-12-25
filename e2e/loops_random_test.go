@@ -40,18 +40,33 @@ func randomLoop(t *testing.T, seed uint64) {
 		file = "loop.cpp"
 	}
 	versions := []*loopProg{p}
-	a := buildFiles(t, map[string]string{file: p.source()}, func(string) []string { return []string{"-g", "-O0"} })
+	other := func(n int) string { return fmt.Sprintf("extern const int other[2];\nconst int other[2] = {%d};\n", n) }
+	a := buildFiles(t, map[string]string{file: p.source(), "other-" + file: other(0)}, func(string) []string { return []string{"-g", "-O0"} })
 	a.start("off", nil)
 	pid := a.next()["pid"]
 	moved := 0
-	const edits = 8
-	for range edits {
-		p = g.edit(p, len(versions))
-		versions = append(versions, p)
+	const edits = 12
+	for i := range edits {
+		name, text, key, tag := file, "", "tag", ""
+		if i%3 == 0 { // the loop's own code stays the same
+			name, text, key, tag = "other-"+file, other(i+1), "other", strconv.Itoa(i+1)
+		} else {
+			p = g.edit(p, len(versions))
+			versions = append(versions, p)
+			text, tag = p.source(), strconv.Itoa(p.tag)
+		}
 		from := len(a.snapshot(&a.log))
 		notes := len(a.snapshot(&a.notes))
-		a.save(filepath.Join(a.dir, file), p.source())
-		said, tag := a.waitLogFrom(from, "hcc "), strconv.Itoa(p.tag)
+		a.save(filepath.Join(a.dir, name), text)
+		var said string
+		a.poll("hotcraft to handle the save", func() bool {
+			log := a.snapshot(&a.log)[from:]
+			i := slices.IndexFunc(log, func(l string) bool { return strings.Contains(l, "hcc ") && !strings.Contains(l, "hcc ·") })
+			if i >= 0 {
+				said = log[i]
+			}
+			return i >= 0
+		})
 		stays := strings.Contains(said, "main keeps its old code")
 		if !stays && !strings.Contains(said, "✓ patched ") {
 			t.Fatalf("not patched: %s", said)
@@ -63,13 +78,13 @@ func randomLoop(t *testing.T, seed uint64) {
 			t.Logf("version %d: %s", p.tag, said)
 		}
 		if stays {
-			if a.next()["tag"] == tag {
+			if a.next()[key] == tag {
 				t.Errorf("version %d runs, but hotcraft said %q", p.tag, said)
 			}
 			continue
 		}
 		moved++
-		a.poll("the new code", func() bool { return a.next()["tag"] == tag })
+		a.poll("the new code", func() bool { return a.next()[key] == tag })
 	}
 	if a.next()["pid"] != pid {
 		t.Errorf("the program was restarted")
@@ -368,6 +383,7 @@ func (p *loopProg) start() vars { return maps.Clone(p.begin) }
 // the round before still had to do.
 func (p *loopProg) round(v vars, m *mix) {
 	var later []func()
+	v["more"] = v["n"]
 	v["n"]++
 	for _, s := range p.body {
 		s.run(v, m, &later)
@@ -397,6 +413,7 @@ func (p *loopProg) source() string {
 typedef unsigned long ul;
 struct big { long a, b, c, d; };
 struct two { int x; long y; };
+extern const int other[2];
 static long mixed(ul a, ul b) { return (long)(((a * 31) + b) ^ 77); }
 static struct big wide(ul n) { struct big r = {(long)(n + 1), 0, 0, (long)(n * 3)}; return r; }
 `
@@ -427,9 +444,11 @@ void needed() { try { throw 5; } catch (int) {} }
 	case 2:
 		b += "\tdo {\n"
 	case 3:
-		b += "\tfor (int more = 0; " + cond + "; more++) {\n"
+		b += "\tfor (int more = 0; more" + cond[1:] + "; more++, n++) {\n"
 	}
-	b += "\t\tn++;\n"
+	if p.shape != 3 {
+		b += "\t\tn++;\n"
+	}
 	for i, s := range p.body {
 		b += "\t\t" + s.c() + "\n"
 		if i == p.nap {
@@ -441,7 +460,7 @@ void needed() { try { throw 5; } catch (int) {} }
 		format += " " + n + "=" + p.kinds[n].format
 		args += ", " + n
 	}
-	b += "\t\tprintf(\"" + format + " pid=%d\\n\"" + args + ", (int)getpid());\n\t\tfflush(stdout);\n"
+	b += "\t\tprintf(\"" + format + " pid=%d other=%d\\n\"" + args + ", (int)getpid(), other[0]);\n\t\tfflush(stdout);\n"
 	if p.shape == 2 {
 		b += "\t} while (" + cond + ");\n"
 	} else {
@@ -464,9 +483,9 @@ type gen struct {
 
 func (g *gen) program() *loopProg {
 	p := &loopProg{cpp: g.cpp, shape: g.IntN(4), static: g.IntN(2) == 0, begin: vars{"n": 0, "pa": 5, "pb": 7}}
-	g.kinds = map[string]kind{"n": kinds[0], "pa": kinds[0], "pb": kinds[1], "s.x": kinds[0], "s.y": kinds[1], "far": kinds[1]}
+	g.kinds = map[string]kind{"n": kinds[0], "pa": kinds[0], "pb": kinds[1], "s.x": kinds[0], "s.y": kinds[1], "far": kinds[1], "more": kinds[0]}
 	names := []string{"a", "b", "c", "d", "e"}
-	p.decls = append(p.decls, "int n = 0;")
+	p.decls = append(p.decls, fmt.Sprintf("int n = %d;", p.shape/3))
 	for i, n := range names {
 		k, v := kinds[g.IntN(len(kinds))], int64(g.IntN(100))
 		g.kinds[n], p.begin[n] = k, v
@@ -483,6 +502,9 @@ func (g *gen) program() *loopProg {
 	p.begin["s.x"], p.begin["s.y"], p.begin["far"] = 3, 4, 6
 	g.outer = append(names, "pa", "pb", "s.x", "s.y", "far")
 	p.shown = append([]string{"n"}, g.outer...)
+	if p.shape == 3 {
+		p.shown = append(p.shown, "more")
+	}
 	p.kinds = g.kinds
 	for range 4 + g.IntN(6) {
 		p.body = append(p.body, g.stmt(p.body))
