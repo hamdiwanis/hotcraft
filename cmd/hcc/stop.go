@@ -164,6 +164,11 @@ func (r *runner) toRestart() bool {
 }
 
 func (r *runner) interrupted() bool {
+	select {
+	case <-r.leftAlone():
+		return true
+	default:
+	}
 	return r.signalled() || r.started && len(r.s.Done) > 0 || r.alive && r.s.Ended()
 }
 

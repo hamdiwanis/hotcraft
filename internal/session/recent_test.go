@@ -279,10 +279,17 @@ func TestRecentFirst(t *testing.T) {
 		}
 		p.run(t.Context(), b)
 		c := b.found[p.u]
-		if c.file == nil || c.object != nil || len(p.recent.all) != map[bool]int{false: 1}[saved] {
+		if c.file == nil || c.object != nil || len(p.recent.all) != 1 {
 			t.Fatalf("saved %v: %v; %d bytes in memory, %d kept", saved, b.errs[p.u], len(c.object), len(p.recent.all))
 		}
 		b.close()
+		kept := p.keptOf(map[*unit]compiled{p.u: c})[p.u]
+		if kept == nil {
+			t.Fatalf("saved %v: what the program has isn't kept", saved)
+		}
+		if is, err := kept.open(p.u); err != nil || unlike(is.file, c.file) || is.file.Root != c.file.Root {
+			t.Errorf("saved %v: another result is kept: %v", saved, err)
+		}
 		runs, _ := os.ReadFile(filepath.Join(p.dir, "runs"))
 		p.runs = len(runs)
 		p.write("a.cpp", "int value() { return 2; }\n")

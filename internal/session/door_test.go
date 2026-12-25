@@ -20,7 +20,6 @@ type visitors struct {
 	path   string
 	socket string
 	lib    string
-	more   chan int
 }
 
 // visiting opens a door for a program that sleeps.
@@ -30,7 +29,7 @@ func visiting(t *testing.T) *visitors {
 		t.Skip("macOS doesn't preload into its own programs")
 	}
 	dir := t.TempDir()
-	v := &visitors{t: t, path: filepath.Join(dir, "app"), socket: filepath.Join(dir, "s"), more: make(chan int, 1)}
+	v := &visitors{t: t, path: filepath.Join(dir, "app"), socket: filepath.Join(dir, "s")}
 	v.build(v.path)
 	fi, err := os.Stat(v.path)
 	if err != nil {
@@ -39,7 +38,7 @@ func visiting(t *testing.T) *visitors {
 	if v.lib, err = agent.Library(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if v.door, err = openDoor(v.socket, v.path, agent.FileOf(fi), func(pid int) { v.more <- pid }); err != nil {
+	if v.door, err = openDoor(v.socket, v.path, agent.FileOf(fi), false); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { v.door.l.Close() })
@@ -116,14 +115,24 @@ func TestDoor(t *testing.T) {
 		t.Errorf("connected to %d instead of %d", c.PID, visit.pid)
 	}
 
-	second := v.run(v.path, "0")
-	late := time.AfterFunc(30*time.Second, func() { second.Process.Kill() })
-	if err := second.Wait(); err != nil {
-		t.Fatalf("the second one: %v", err)
+	short := v.run(v.path, "0")
+	late := time.AfterFunc(30*time.Second, func() { short.Process.Kill() })
+	if err := short.Wait(); err != nil {
+		t.Fatalf("a short one: %v", err)
 	}
 	late.Stop()
-	if pid := <-v.more; pid != second.Process.Pid {
-		t.Errorf("told about %d instead of %d", pid, second.Process.Pid)
+	second := v.run(v.path, "1000")
+	select {
+	case further := <-v.door.more:
+		if further.pid != second.Process.Pid {
+			t.Errorf("told about %d instead of %d", further.pid, second.Process.Pid)
+		}
+		further.Refuse()
+	case <-time.After(30 * time.Second):
+		t.Error("the second one didn't come")
+	}
+	if second.Process.Kill(); v.door.met()[second.Process.Pid] {
+		t.Error("hcc doesn't edit the second one")
 	}
 	v.nobody()
 

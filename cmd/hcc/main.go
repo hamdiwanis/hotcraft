@@ -123,13 +123,21 @@ what the program prints. docs/protocol.md says how to set it up.
 // heard gets what say says.
 var heard struct {
 	sync.Mutex
-	by []func(mark, text string)
+	by map[*runner]bool
 }
 
-func hear(f func(mark, text string)) {
+func hear(r *runner) (undo func()) {
 	heard.Lock()
 	defer heard.Unlock()
-	heard.by = append(heard.by, f)
+	if heard.by == nil {
+		heard.by = map[*runner]bool{}
+	}
+	heard.by[r] = true
+	return func() {
+		heard.Lock()
+		defer heard.Unlock()
+		delete(heard.by, r)
+	}
 }
 
 // messages is where say writes.
@@ -272,8 +280,8 @@ func say(mark, format string, args ...any) {
 	write(mark, text)
 	heard.Lock()
 	defer heard.Unlock()
-	for _, f := range heard.by {
-		f(mark, text)
+	for r := range heard.by {
+		r.heard(mark, text)
 	}
 }
 

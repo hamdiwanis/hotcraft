@@ -37,6 +37,12 @@ func (a *app) also(said, forks string, not ...string) {
 	}
 }
 
+// lonerOld waits until hotcraft says that a fork loaded an old plugin.
+func (a *app) lonerOld(from int, pid string) {
+	a.t.Helper()
+	a.waitLogFrom(from, "pid "+pid+", which the program forked, runs old code: it loaded "+library("plugin")+" itself, which was built with another plugin.cpp")
+}
+
 // Forks have the program's libraries from before the fork, and may load others.
 func TestForksLibraries(t *testing.T) {
 	t.Parallel()
@@ -81,7 +87,9 @@ func TestForksLibraries(t *testing.T) {
 		a.want(a.from(n), "own", "2")
 	}
 
+	from := len(a.snapshot(&a.log))
 	loaded("loner", "41")
+	a.lonerOld(from, first["loner"]["pid"])
 	said = a.edit("plugin.cpp", "part.size + 2", "part.size + 3")
 	a.patched(said, "plugin_value")
 	a.also(said, "also in the process", "it has a "+library("plugin")+" of its own", first["loner"]["pid"])
@@ -125,6 +133,8 @@ func TestForksOwnLibrary(t *testing.T) {
 	a.rewrite("shared.h", "int power();", "int power();\n#define STEP 1")
 	a.rewrite("engine.cpp", "return 1;", "return STEP;")
 	a.rewrite("plugin.cpp", "part.size + 1", "part.size + STEP")
+	a.put("own.h", "#include \"shared.h\"\n")
+	a.rewrite("plugin.cpp", `"shared.h"`, `"own.h"`) // nothing else uses that
 	a.sh("sh", "build.sh")
 	a.launch(os.Getenv("HOTCRAFT_FAST"), []string{"-p", a.dir}, filepath.Join(a.dir, "app"), a.dir, "main")
 	a.waitLog("watching")
@@ -139,7 +149,16 @@ func TestForksOwnLibrary(t *testing.T) {
 	}
 	loads("loner", "41")
 
-	said := a.edit("main.cpp", "int own() { return 1; }", "int own() { return 2; }")
+	// The program itself doesn't have the plugin yet.
+	from := len(a.snapshot(&a.log))
+	said := a.edit("plugin.cpp", "part.size + STEP", "part.size + STEP + 4")
+	if strings.Contains(said, "patched") {
+		t.Errorf("nothing was: %s", said)
+	}
+	a.lonerOld(from, first["loner"]["pid"])
+	a.edit("plugin.cpp", "part.size + STEP + 4", "part.size + STEP")
+
+	said = a.edit("main.cpp", "int own() { return 1; }", "int own() { return 2; }")
 	a.patched(said, "own()")
 	a.also(said, "also in 2 processes")
 	said = a.edit("shared.h", "STEP 1", "STEP 2")
@@ -149,8 +168,11 @@ func TestForksOwnLibrary(t *testing.T) {
 	a.want(a.from("early"), "power", "2")
 	a.want(a.from("loner"), "own", "2", "power", "1", "plugin", "41")
 
-	// This one loads it when the change was already made.
+	// This one loads it when the change was already made, and is told apart at once.
+	from = len(a.snapshot(&a.log))
 	loads("early", "41")
+	a.waitLogFrom(from, "pid "+first["early"]["pid"]+", which the program forked, runs new code with an old library: it loaded "+library("plugin")+" itself, which was built with another shared.h")
+	a.waitLogFrom(from, "build it, and start the program again")
 	said = a.edit("main.cpp", "int own() { return 2; }", "int own() { return 3; }")
 	a.patched(said, "own()")
 	a.also(said, "", "it loaded "+library("plugin")+" itself", first["early"]["pid"], first["loner"]["pid"])
@@ -162,6 +184,40 @@ func TestForksOwnLibrary(t *testing.T) {
 			t.Errorf("%s lost its state: %v, then %v", n, was, st)
 		}
 	}
+}
+
+// With -build, a fork with new code and an old library doesn't last.
+func TestForksOwnLibraryBuild(t *testing.T) {
+	t.Parallel()
+	a := buildSharing(t, "app")
+	a.killForks()
+	a.touch("forks")
+	a.rewrite("shared.h", "int power();", "int power();\n#define STEP 1")
+	a.rewrite("engine.cpp", "return 1;", "return STEP;")
+	a.rewrite("plugin.cpp", "part.size + 1", "part.size + STEP")
+	a.sh("sh", "build.sh")
+	a.launch(os.Getenv("HOTCRAFT_FAST"), []string{"-p", a.dir, "-build", "sh '" + a.dir + "/build.sh'"}, filepath.Join(a.dir, "app"), a.dir, "main")
+	a.waitLog("watching")
+	a.patched(a.edit("shared.h", "STEP 1", "STEP 2"), "power()")
+	from := len(a.snapshot(&a.log))
+	a.says("restart", "restarted")
+	a.waitLogFrom(from, "● restarted")
+	first := a.from("early")
+	a.want(first, "power", "2")
+
+	from = len(a.snapshot(&a.log))
+	a.touch("early.load")
+	a.waitLogFrom(from, "a restart is needed")
+	a.waitLogFrom(from, "● restarted")
+	a.poll("another fork with the new plugin", func() bool {
+		st := a.from("early")
+		return st["pid"] != first["pid"] && st["power"] == "2" && st["plugin"] == "42"
+	})
+	if said := strings.Join(a.snapshot(&a.log)[from:], "\n"); strings.Count(said, "a restart is needed") != 1 {
+		t.Errorf("want one restart: %s", said)
+	}
+	time.Sleep(200 * time.Millisecond)
+	a.want(a.from("main"), "power", "2")
 }
 
 // Two programs have a library in common, and one of them loads another one.

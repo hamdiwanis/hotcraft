@@ -2,7 +2,6 @@ package session
 
 import (
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -36,25 +35,51 @@ func (b *brought) sources(entries []compdb.Entry, l agent.Loaded) []compdb.Entry
 	return b.in[key]
 }
 
-// fitting returns what tells the forks which libraries of their own were built
-// from other versions of files than what the program has with this save.
-func (q *search) fitting(units []*unit, joined []string) func(agent.Loaded) error {
-	s := q.Session
-	var made []map[string]version
-	for _, m := range q.mods {
+// origin says from which files a part of the program was made.
+type origin struct {
+	source string
+	exe    bool // it is in the program itself, not in a library
+	away   bool // the program hasn't loaded it
+	made   map[string]version
+}
+
+// origins returns those of what the program has with a save of units.
+func (s *Session) origins(units []*unit) []origin {
+	var out []origin
+	for _, m := range s.modules() {
 		for _, p := range m.parts {
 			is := s.due(p, units).made
 			if is == nil && slices.Contains(units, p.unit) {
 				is = versions(p.unit.files())
 			}
-			made = append(made, is)
+			out = append(out, origin{p.unit.Source, m == s.exe, false, is})
 		}
 	}
-	for _, src := range joined {
-		made = append(made, q.unit(src).last.made)
+	for _, u := range s.units {
+		if u.lib && !s.part(u) {
+			is := u.live()
+			if s.still || slices.Contains(units, u) {
+				is = u.last
+			}
+			out = append(out, origin{u.Source, false, true, is.made})
+		}
 	}
-	entries := s.entries
-	return func(l agent.Loaded) error {
+	return out
+}
+
+// comparing returns what finds the libraries of forks that were built from
+// other versions of files than the program's code. fits is only about files
+// that both have, and old is about all of them.
+func (s *Session) comparing(from []origin) (fits, old func(agent.Loaded) error) {
+	entries, used := s.entries, map[string][][]string{}
+	for _, u := range s.units {
+		lists := [][]string{{u.Source}, u.deps}
+		for _, c := range u.past {
+			lists = append(lists, c.deps)
+		}
+		used[u.key] = lists
+	}
+	find := func(l agent.Loaded, all bool) error {
 		if system(l.Path) {
 			return nil
 		}
@@ -62,23 +87,47 @@ func (q *search) fitting(units []*unit, joined []string) func(agent.Loaded) erro
 		if len(in) == 0 {
 			return nil
 		}
-		now, v := map[string]version{}, s.view()
-		for _, m := range made {
-			maps.Copy(now, m)
+		now, only := map[string]version{}, map[string]string{} // the one library source that has a file
+		for _, o := range from {
+			if o.away && !all {
+				continue
+			}
+			for f, is := range o.made {
+				if _, ok := now[f]; !ok && !o.exe {
+					only[f] = o.source
+				} else if o.exe || only[f] != o.source {
+					only[f] = ""
+				}
+				now[f] = is
+			}
 		}
+		v, scan := s.view(), compdb.Scan{Read: func(path string) []byte {
+			text, _ := os.ReadFile(path)
+			return text
+		}}
 		for _, e := range in {
 			built := int64(l.ModifiedAt)
 			if fi, err := os.Stat(e.Made()); err == nil {
 				built = min(built, fi.ModTime().UnixNano())
 			}
-			for _, f := range v.named([]string{e.Source}, now) {
-				if is, ok := now[f]; ok && !v.had(f, built, is) {
+			lists := used[e.Key()]
+			if lists == nil {
+				files, _ := scan.Headers(&e)
+				lists = [][]string{{e.Source}, files}
+			}
+			files := slices.Concat(lists...)
+			slices.Sort(files)
+			for _, f := range v.named(slices.Compact(files), now) {
+				if is, ok := now[f]; ok && (all || only[f] != e.Source) && !v.had(f, built, is) {
 					return fmt.Errorf("it loaded %s itself, which was built with another %s", filepath.Base(l.Path), filepath.Base(f))
 				}
 			}
 		}
 		return nil
 	}
+	fits = func(l agent.Loaded) error { return find(l, false) }
+	old = func(l agent.Loaded) error { return find(l, true) }
+	return fits, old
 }
 
 // had reports whether a file had the text of a version at a time.
@@ -128,8 +177,9 @@ func (s *Session) siblings(ps processes) (relatives, strangers []int) {
 	if own == "" {
 		return nil, nil
 	}
+	met := s.visit.at.met()
 	for _, pid := range ps.all() {
-		if pid == program || filepath.Base(ps.name(pid)) != name || ps.exe(pid) != own {
+		if pid == program || met[pid] || filepath.Base(ps.name(pid)) != name || ps.exe(pid) != own {
 			continue
 		}
 		up := pid

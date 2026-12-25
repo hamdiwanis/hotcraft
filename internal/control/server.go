@@ -139,8 +139,6 @@ func reply(v any, err error) []byte {
 
 // Server is the side of the running hcc. A nil Server does nothing.
 type Server struct {
-	Program string // its name, if hcc runs several
-
 	calls chan *Call
 	asks  chan *Call
 	l     net.Listener
@@ -148,6 +146,7 @@ type Server struct {
 	wg    sync.WaitGroup
 
 	mu     sync.Mutex
+	name   string // of the program, if hcc runs several
 	closed bool
 	conns  map[net.Conn]bool
 	feeds  map[chan []byte]bool
@@ -167,6 +166,24 @@ func Listen(dir string) (*Server, error) {
 	s := &Server{calls: make(chan *Call), asks: make(chan *Call), l: l, done: make(chan struct{}), conns: map[net.Conn]bool{}, feeds: map[chan []byte]bool{}}
 	go s.accept()
 	return s, nil
+}
+
+// Call gives the program a name, and Name returns it.
+func (s *Server) Call(name string) {
+	if s != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.name = name
+	}
+}
+
+func (s *Server) Name() string {
+	if s == nil {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.name
 }
 
 // Calls has the requests, one at a time. Each one needs an Answer.
@@ -191,11 +208,11 @@ func (s *Server) Emit(e Event) {
 	if s == nil {
 		return
 	}
-	e.Program = s.Program
-	b, _ := json.Marshal(e.Stamp())
-	b = append(b, '\n')
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	e.Program = s.name
+	b, _ := json.Marshal(e.Stamp())
+	b = append(b, '\n')
 	for f := range s.feeds {
 		select {
 		case f <- b:

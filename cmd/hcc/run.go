@@ -43,7 +43,11 @@ type runner struct {
 	pid     int              // of a program that ran before, or 0
 	target  *attach.Target
 
-	team   *team // of the programs that run with this one, or nil
+	team   *team   // of the programs that run with this one, or nil
+	first  *runner // of the same program, if this one is for another instance
+	more   *instances
+	tried  time.Time     // when the last restart was over
+	mixed  chan struct{} // gets one when a fork runs new code with an old library
 	name   string
 	seat   *seat
 	hush   int      // see quietly
@@ -123,6 +127,7 @@ func (e ended) Error() string { return fmt.Sprintf("exit status %d", e.code) }
 func (r *runner) run() (int, error) {
 	defer r.informer.start()()
 	code, err := r.closed(r.watch())
+	r.letGo()
 	r.close()
 	return code, err
 }
@@ -228,28 +233,37 @@ func ready(rs ...*runner) error {
 	return nil
 }
 
-func (r *runner) equip() {
+func (r *runner) equip() (undo func()) {
 	r.s.Rebuilds = r.command != ""
 	r.s.Brought = func(res *session.Result, err error, took time.Duration) {
 		r.onMain(func() { r.library(res, err, took) })
 	}
 	if r.verbose {
-		r.s.Notice = func(text string) { r.say("·", "%s", text) }
+		r.s.Notice = func(text string) { r.anytime("·", text) }
+	}
+	r.mixed = make(chan struct{}, 1)
+	r.s.Loner = func(pid int, why error, mixed bool) {
+		if !mixed {
+			r.anytime("!", fmt.Sprintf("pid %d, which the program forked, runs old code: %v", pid, why))
+			return
+		}
+		r.anytime("!", fmt.Sprintf("pid %d, which the program forked, runs new code with an old library: %v", pid, why))
+		select {
+		case r.mixed <- struct{}{}:
+		default:
+		}
 	}
 	var err error
 	if r.control, err = control.Listen(r.s.Dir()); err != nil {
 		r.say("!", "hcc status and hcc restart can't reach this program: %v", err)
 	} else {
-		r.control.Program = r.name
+		r.control.Call(r.name)
 	}
-	r.s.Also = func(pid int) {
-		r.say("!", "pid %d runs %s too, but hcc edits only the one that came first", pid, filepath.Base(r.exe))
-	}
-	hear(r.heard)
 	r.seen, r.other[0] = stamps(r.s.Files()), stamps(r.others())
 	for _, f := range r.s.Changed() {
 		r.seen[f] = ""
 	}
+	return hear(r)
 }
 
 func (r *runner) heard(mark, text string) {
@@ -258,6 +272,31 @@ func (r *runner) heard(mark, text string) {
 		kind = "warning"
 	}
 	r.control.Emit(control.Event{Event: kind, Mark: mark, Message: text})
+}
+
+// anytime is say for when the runner may be busy.
+func (r *runner) anytime(mark, text string) {
+	label := text
+	if name := r.control.Name(); name != "" {
+		label = name + ": " + text
+	}
+	write(mark, label)
+	r.heard(mark, text)
+}
+
+// mix is for a fork that would need the library's new code, which only a build
+// brings.
+func (r *runner) mix() error {
+	const why = "a library that a fork loads itself can't be patched"
+	switch {
+	case !r.alive || !r.s.Conn.Forks.AnyMixed():
+		return nil
+	case r.command != "" && !r.hold.on:
+		r.tell(control.Event{Event: "restarting", Reasons: []string{why}, Diagnostics: r.standing}, "↻", "a restart is needed\n%s", why)
+		return r.rebuild(time.Now())
+	}
+	r.say("·", "%s: build it, and start the program again", why)
+	return nil
 }
 
 func (r *runner) begin() error {
@@ -305,6 +344,17 @@ func (r *runner) attend() error {
 			if err := r.left(); err != nil {
 				return err
 			}
+		case v := <-r.further():
+			r.invite(v)
+		case <-r.mixed:
+			if err := r.mix(); err != nil {
+				return err
+			}
+		case err := <-r.prepared():
+			r.admit(err)
+		case <-r.leftAlone():
+			r.wait(func() { r.s.Ran() }) // see detach
+			return ended{0}
 		case <-r.late:
 			r.absent("hasn't started %s yet")
 		case sig := <-r.term:
@@ -330,6 +380,7 @@ func (r *runner) attend() error {
 			if len(r.crashes) > 0 {
 				return r.leave(syscall.SIGINT)
 			}
+			r.drop()
 		case <-r.quit:
 			r.quitAt = time.Now()
 			if err := r.restart(); err != nil {
@@ -689,6 +740,10 @@ func (r *runner) left() error {
 		return r.enter(v)
 	case <-time.After(time.Second):
 		r.lost()
+		if r.more.count() > 0 {
+			r.tell(control.Event{Event: "starting"}, "·", "the program ended")
+			return nil
+		}
 		or, next := "", "the next save"
 		if r.hold.on {
 			next = "hcc restart"
@@ -715,6 +770,9 @@ func (r *runner) over(err error) error {
 	waited, hopeless := r.crashes, r.hopeless
 	r.started, r.alive, r.late, r.crashes, r.hopeless = false, false, nil, nil, nil
 	r.death = death{}
+	if r.first != nil {
+		return r.departed(hopeless)
+	}
 	if r.pid != 0 {
 		r.say("·", "the program ended")
 	}
@@ -793,7 +851,7 @@ func crash(sig syscall.Signal) bool {
 // look handles a save, if there was one.
 func (r *runner) look() error {
 	began := time.Now()
-	if r.started && !r.alive && (r.command == "" || r.came != nil) {
+	if r.started && !r.alive && (r.command == "" || r.came != nil || r.more.count() > 0) {
 		r.team.idle(r, began)
 		return nil // what is saved now goes into the program when it comes
 	}
@@ -915,7 +973,9 @@ func (r *runner) look() error {
 		if !told {
 			r.refuse(did)
 		}
-		r.addNew()
+		if r.addNew(); did.follows {
+			return nil
+		}
 		return r.again(saved)
 	}
 	if !told {
@@ -1245,6 +1305,10 @@ func (r *runner) used() map[string]string {
 // new one is ready, and goes on if the build fails. saved is when the save
 // was first seen.
 func (r *runner) rebuild(saved time.Time) error {
+	if r.first != nil {
+		return r.askFirst()
+	}
+	defer func() { r.tried = time.Now() }()
 	r.building, r.quiet = true, 0
 	r.team.away(r)
 	defer func() {
@@ -1393,6 +1457,7 @@ func (r *runner) stop() error {
 // obey passes on a signal that ends the run, once the program has ended.
 func (r *runner) obey(sig os.Signal) {
 	r.ordered = true
+	r.drop()
 	r.order(sig)
 }
 

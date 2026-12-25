@@ -104,6 +104,7 @@ func (r *runner) leave(sig syscall.Signal) error {
 	if r.command == "" && sig == syscall.SIGINT {
 		code = 128 + int(r.crashes[0].Signal)
 	}
+	r.drop()
 	r.end(sig)
 	return ended{code}
 }

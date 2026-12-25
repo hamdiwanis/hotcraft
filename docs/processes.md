@@ -45,11 +45,32 @@ says in how many, and names those that it can't patch, with [the
 reason](refusals.md#processes-that-the-program-forked). [Hooks](hooks.md) only run
 in the program itself.
 
+If such a process loads a shared library itself, that has the code of its last
+build. If that is older than your changes, hcc says so before the library's functions
+run. If the program was patched with another version of a header that the library
+uses, the two don't fit together, and with `-build` hcc builds and starts the program
+again.
+
 A process that goes on with `exec` runs a program of its own. hcc doesn't patch
 that, and names it if it is the same executable. To patch it too, start it with
 `-and` instead.
 
-## The same program, started by hand
+## A script that starts the program several times
 
-Another instance that you start without hcc only has what was in the last build.
-hcc names it if that is older than the patches.
+With [`-exe`](commands.md#a-script-that-starts-the-program), hcc edits each instance
+that the script starts and that runs for more than a second. They are called `app 2`,
+`app 3` and so on, and get the earlier patches first. A save goes to all of them or to
+none. A restart is one of the script, with everything that it starts.
+
+There can be nine at the same time. hcc names those that come after that, and
+doesn't edit them. With a [generate command](settings.md), hcc has to know what that
+reads (`generate_from`), or it only edits the first one.
+
+## The same program, started in another way
+
+An instance that you start without hcc, or that the program starts itself, only has
+what was in the last build. hcc names it if that is older than the patches.
+
+hcc can't patch those that the program starts, because it takes its own variables
+out of the program's environment. Otherwise its library would be loaded into
+everything that your program runs, such as a shell or a compiler.

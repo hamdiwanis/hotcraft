@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net"
@@ -27,6 +28,10 @@ type Forks struct {
 	met    bool // there was one
 	frames []pause.Frame
 	closed bool
+	fits   func(Loaded) error // of the last change that isn't in the log anymore
+	old    func(Loaded) error
+	checks int // how often that was set
+	told   func(pid int, why error, mixed bool)
 }
 
 // change is a request that changed the program's memory.
@@ -49,6 +54,12 @@ type fork struct {
 	got    int  // the last change that made it run other code
 	wake   chan struct{}
 	asks   []func()
+	fits   func(Loaded) error // of the last change that it has
+	look   bool               // at its libraries
+	loaded uint32             // what Go gets then, if a thread waits
+	mixed  bool               // it runs old code of one with new code of the program
+	checks int                // the last one of Forks that it had
+	named  map[string]bool
 }
 
 // Behind is a process that runs old code.
@@ -78,10 +89,58 @@ func (f *Forks) add(c change) {
 	}
 	if len(f.all) == 0 { // a new fork connects at once
 		n := slices.IndexFunc(f.log, func(o change) bool { return c.at.Sub(o.at) <= 2*patience })
-		if f.first += n; n > 0 {
-			f.log = slices.Clone(f.log[n:])
+		if n > 0 {
+			f.drop(n)
 		}
 	}
+}
+
+// drop forgets the first changes. The lock is held.
+func (f *Forks) drop(n int) {
+	f.fits = fits(f.fits, f.log[:n])
+	f.first, f.log = f.first+n, slices.Clone(f.log[n:])
+}
+
+func fits(was func(Loaded) error, log []change) func(Loaded) error {
+	for _, c := range log {
+		if c.code != nil && c.code.Fits != nil {
+			was = c.code.Fits
+		}
+	}
+	return was
+}
+
+// Tell names a function that is told about each fork that has loaded a library
+// with old code itself. mixed means that the library doesn't go together with
+// the program's new code. The fork waits until the function returns.
+func (f *Forks) Tell(told func(pid int, why error, mixed bool)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.told = told
+}
+
+// Check has the libraries that forks load themselves looked at, from now on and
+// those that they have. old returns an error for one with old code.
+func (f *Forks) Check(old func(Loaded) error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.old = old
+	f.checks++
+	for k := range f.all {
+		k.rouse()
+	}
+}
+
+// AnyMixed reports whether there is such a fork.
+func (f *Forks) AnyMixed() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for k := range f.all {
+		if k.mixed {
+			return true
+		}
+	}
+	return false
 }
 
 // begin starts over for a program that has forked nothing yet.
@@ -89,8 +148,15 @@ func (f *Forks) begin() {
 	if f != nil {
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		f.log, f.first = nil, 0
+		f.fits, f.log, f.first = fits(f.fits, f.log), nil, 0
 	}
+}
+
+// Fit says what goes together with the code that a program starts with.
+func (f *Forks) Fit(fits func(Loaded) error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.fits = fits
 }
 
 // Own notes that something was done to the program or to the library at an
@@ -112,7 +178,7 @@ func (f *Forks) None() bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if !f.met {
-		f.first, f.log = f.first+len(f.log), nil
+		f.drop(len(f.log))
 	}
 	return !f.met
 }
@@ -135,7 +201,7 @@ func (k *fork) rouse() {
 func (f *Forks) Serve(c *net.UnixConn, h *Hello, pid int) {
 	defer c.Close()
 	c.SetDeadline(time.Time{})
-	k := &fork{Conn: listen(c), has: int(h.Changes), wake: make(chan struct{}, 1)}
+	k := &fork{Conn: listen(c), has: int(h.Changes), wake: make(chan struct{}, 1), named: map[string]bool{}}
 	if k.Hello = *h; pid != int(k.PID) {
 		k.err = errors.New("it is in a PID namespace of its own")
 		k.PID = uint64(pid)
@@ -149,6 +215,8 @@ func (f *Forks) Serve(c *net.UnixConn, h *Hello, pid int) {
 		k.err = errors.New("it was slow to connect to hcc, which can't tell any more what it lacks")
 	}
 	k.got = k.has - 1 // whatever came before the fork
+	k.fits = fits(f.fits, f.log[:min(max(k.has-f.first, 0), len(f.log))])
+	k.look = true // one that made it may have loaded some
 	f.all[k], f.met = true, true
 	f.mu.Unlock()
 	defer func() {
@@ -167,6 +235,7 @@ func (f *Forks) Serve(c *net.UnixConn, h *Hello, pid int) {
 		if k.err == nil && k.has < f.first+len(f.log) {
 			next = &f.log[k.has-f.first]
 		}
+		k.look = k.look || k.checks != f.checks
 		f.mu.Unlock()
 		for _, ask := range asks {
 			ask()
@@ -180,27 +249,77 @@ func (f *Forks) Serve(c *net.UnixConn, h *Hello, pid int) {
 			f.mu.Lock()
 			if got {
 				k.got = k.has
+				k.fits = fits(k.fits, []change{*next})
 			}
 			if k.err, k.silent = err, false; err == nil {
 				k.has++
 			}
 			f.mu.Unlock()
+		case k.look:
+			f.compare(k)
 		case len(asks) == 0 && k.gone(nil):
 			return
 		}
 	}
 }
 
+// compare looks at the libraries that a fork loaded itself.
+func (f *Forks) compare(k *fork) {
+	f.mu.Lock()
+	old, told := f.old, f.told
+	k.look, k.checks = false, f.checks
+	f.mu.Unlock()
+	defer func() {
+		if k.loaded != 0 {
+			k.Go(k.loaded)
+			k.loaded = 0
+		}
+	}()
+	if k.mixed || k.fits == nil && old == nil {
+		return
+	}
+	k.Claim()
+	if _, err := k.Images(); err != nil {
+		return
+	}
+	own := slices.DeleteFunc(slices.Clone(k.images), func(l Loaded) bool { return l.ID <= k.LastImage })
+	find := func(is func(Loaded) error) error {
+		for _, l := range own {
+			if err := is(l); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	var err error
+	if k.fits != nil {
+		err = find(k.fits)
+	}
+	if err != nil {
+		f.mu.Lock()
+		k.err, k.mixed = cmp.Or(k.err, err), true
+		f.mu.Unlock()
+	} else if old != nil && k.err == nil {
+		err = find(old)
+	}
+	if err != nil && told != nil && !k.named[err.Error()] {
+		k.named[err.Error()] = true
+		told(int(k.PID), err, k.mixed)
+	}
+}
+
 // gone waits until the connection ends. It returns false if there is something
 // to do, or after the time.
 func (k *fork) gone(late <-chan time.Time) bool {
-	wake := k.wake
+	wake, loads := k.wake, k.loads
 	if late != nil {
-		wake = nil
+		wake, loads = nil, nil
 	}
 	select {
 	case <-k.replies:
 		return true
+	case k.loaded = <-loads:
+		k.look = true
 	case <-wake:
 	case <-late:
 	}

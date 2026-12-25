@@ -2116,8 +2116,9 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 		return reply(fd, rc, &v, 8);
 	}
 	case OP_HOLD_LOADS:
+		pthread_mutex_lock(&changing);
 		__atomic_store_n(&holding, (uint32_t)a, __ATOMIC_SEQ_CST);
-		return reply(fd, 0, 0, 0);
+		return reply(fd, changed(0), 0, 0);
 	case OP_CLAIM: {
 		pthread_mutex_lock(&waiting_lock);
 		uint64_t v = waiting;
@@ -2326,15 +2327,24 @@ static void in_child(void) {
 	safe.state = IDLE;
 	left.n = next.n = 0; // the program's own hooks do that
 	crash_forget();
-	holding = 0;
+	uint32_t hold_loads = holding;
+	holding = asked = answered = waiting = 0;
+	claimed = 0;
+	for (int i = 0; i < 2; i++)
+		if (ours(i)) close(wake[i]);
 	wake[0] = wake[1] = -1;
 	if (!self.last_image) self.last_image = last_id;
 	// What another thread was doing to the libraries never ends here.
 	if (fd >= 0 && !loading && closing == closed && !before && (fd = dial(O_NONBLOCK)) >= 0) {
 		self.pid = (uint64_t)(served = getpid());
 		self.changes = changes;
-		if (reply(fd, 0, &self, sizeof self)) hang_up(fd);
-		else start_serving(fd);
+		if (reply(fd, 0, &self, sizeof self)) {
+			hang_up(fd);
+		} else {
+			// Later, it could take the number of a file that the program expects.
+			if (!open_wake()) holding = hold_loads;
+			if (start_serving(fd)) holding = 0;
+		}
 	}
 	errno = saved;
 }

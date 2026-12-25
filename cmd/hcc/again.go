@@ -17,7 +17,7 @@ func (r *runner) restart() error {
 	if r.pid != 0 {
 		r.say("✗", "%v", errNotOurs)
 		return nil
-	} else if r.ordered {
+	} else if r.ordered || r.first != nil {
 		return nil
 	}
 	r.note(control.Event{Event: "restarting", Message: "restarting", Reasons: []string{"you asked for it"}, Diagnostics: r.standing})
@@ -52,9 +52,13 @@ func (r *runner) usual(plain []string) {
 // takes the changes along without a build. If that isn't possible, the build
 // command has to run. saved is when that was asked for.
 func (r *runner) again(saved time.Time) error {
+	if r.first != nil {
+		return r.askFirst()
+	}
 	if r.command != "" && (r.script() || os.Getenv("HOTCRAFT_RESTART") == "build") {
 		return r.rebuild(saved)
 	}
+	defer func() { r.tried = time.Now() }()
 	r.team.away(r)
 	defer r.team.back(r)
 	if r.command != "" {

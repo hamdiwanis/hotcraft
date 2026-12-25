@@ -282,16 +282,6 @@ func TestScriptManualBuild(t *testing.T) {
 	a.want(a.next(), "label", "v1")
 }
 
-func TestScriptTwice(t *testing.T) {
-	t.Parallel()
-	a := startScript(t, nil, "./app > /dev/null &\n./app > /dev/null &\nwait")
-	edited, other := a.watched(0, "watching"), a.watched(0, "too, but hcc edits only")
-	if edited == other {
-		t.Errorf("pid %s is both", edited)
-	}
-	a.patched(a.edit("main.cpp", `"v1"`, `"v2"`), "label()")
-}
-
 func TestScriptRestarts(t *testing.T) {
 	t.Parallel()
 	a := build(t, "app")

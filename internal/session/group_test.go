@@ -58,8 +58,8 @@ func TestGroupStops(t *testing.T) {
 func TestGroupHeader(t *testing.T) {
 	first, dir := slowly(t, 0, "a.c")
 	os.Remove(filepath.Join(dir, "hang"))
-	first.group = NewGroup()
-	second := &Session{group: first.group, settings: first.settings, tmp: t.TempDir()}
+	second := &Session{settings: first.settings, tmp: t.TempDir()}
+	second.group.Store(first.Lead())
 	u := first.units[0]
 	u.PCH = filepath.Join(dir, "all.h")
 	write(t, u.PCH, "int g(void);\n")

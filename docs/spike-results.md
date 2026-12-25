@@ -1210,8 +1210,6 @@ reports have no names. `-v` says why.
 - **A start script** (`-exe`) reaches the program only if the program inherits
   the environment: `sudo` and `env -i` don't pass it on. On macOS, neither do
   the system's own shells, so hotcraft refuses scripts for them.
-- **If a start script runs the program several times at once,** hotcraft edits
-  the first one and names the others.
 - **A generated file that you edit by hand while the build compiles what uses it**
   may be missing in the program, without a message. That only concerns files
   that say at their start that nobody should edit them.
@@ -1391,7 +1389,12 @@ reports have no names. `-v` says why.
   repeated with the first argument of an earlier call. The compiler must know
   `-mno-outline-atomics`. With 64 KiB pages, 16 MiB are full after 256 patches.
 - **A process that the program starts with `exec` isn't patched.** hotcraft names
-  it if it runs the same executable, and says nothing if it runs another one.
+  it if it runs the same executable, and says nothing if it runs another one. The
+  agent takes its variables out of the program's environment, or it would be loaded
+  into everything that the program starts.
+- **Further instances that a start script brings** have the code of the last build
+  for about a second, until hotcraft has patched them. It edits eight besides the
+  first one. They all end up with the same patches, but not at the same instant.
 - **An instance that hcc didn't start isn't patched** either, but named within
   about four seconds. hotcraft compares the times of the build and the sources
   for that, so it misses a build that began before the save and ended after it.
@@ -1405,8 +1408,13 @@ reports have no names. `-v` says why.
   hotcraft names the fork when it patches the program's own copy, when the library
   was built with another version of a file that the program's code has now, and
   when new code uses a library that the fork doesn't have. Such a fork gets no
-  later patches either. hotcraft finds out with the next patch, not when the
-  library is loaded.
+  later patches either. The fork's `dlopen` waits until hotcraft has looked, so its
+  message comes before the library's functions run. Two cases remain: the library's
+  constructors run inside `dlopen`, before anyone can look, and if hotcraft doesn't
+  answer for 5 seconds, the fork goes on and is named later. hotcraft can't patch the
+  library there: it knows one memory for each program, and the fork's own would clash
+  with the program's next patches. If only the library's own source is newer, the
+  fork is named too, but gets the later patches of the program's other code.
 - Each `fork` takes a little longer, because the child gets a thread and a
   connection to hotcraft.
 - `hcc ran` only counts in the program itself. After a `fork`, hcc doesn't say

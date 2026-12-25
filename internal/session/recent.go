@@ -42,6 +42,7 @@ type result struct {
 	object     string
 	size       int64
 	compiled   compiled // without the contents
+	root       string   // of its file
 	lambdas    layout.Lambdas
 	places     map[string]obj.Place
 	inlined    map[string][]obj.Place
@@ -222,9 +223,8 @@ func (s *Session) recall(u *unit, keep string) (compiled, bool) {
 		if is, ok := v.of(u, a.compiled.deps, a.compiled.all); !ok || is != a.is {
 			continue
 		}
-		c := a.compiled
-		var err error
-		if c.file, err = u.open(a.object); err != nil {
+		c, err := a.open(u)
+		if err != nil {
 			s.lose(func(b *result) bool { return b == a })
 			return c, false
 		}
@@ -235,10 +235,6 @@ func (s *Session) recall(u *unit, keep string) (compiled, bool) {
 			c.file.Path = keep
 		} else {
 			c.file.Sections = nil
-		}
-		c.file.Lambdas, c.file.Places, c.file.Inlined = a.lambdas, a.places, a.inlined
-		if c.by != nil {
-			c.file.Equate(c.by.pairs)
 		}
 		c.again = true
 		r.mu.Lock()
@@ -251,19 +247,35 @@ func (s *Session) recall(u *unit, keep string) (compiled, bool) {
 	return compiled{}, false
 }
 
-// store keeps a result that is up to date. began is when its compile did, or
-// when the files were read that it's from. The first ones come in the order in
-// which they are likely to be needed, so there the later ones go first.
+func (a *result) open(u *unit) (c compiled, err error) {
+	c = a.compiled
+	if c.file, err = u.open(a.object); err != nil {
+		return c, err
+	}
+	c.file.Root, c.file.Lambdas, c.file.Places, c.file.Inlined = a.root, a.lambdas, a.places, a.inlined
+	if c.by != nil {
+		c.file.Equate(c.by.pairs)
+	}
+	return c, nil
+}
+
+// store keeps a result that is up to date, or one that is of the build. began is
+// when its compile did, or when the files were read that it's from. The first
+// ones come in the order in which they are likely to be needed, so there the
+// later ones go first.
 func (s *Session) store(u *unit, c compiled, object []byte, began time.Time, first bool) {
 	if len(c.all) == 0 || !u.Plain() {
 		return
 	}
 	v := s.view()
-	a := &result{u: u, size: int64(len(object)), compiled: c, lambdas: c.file.Lambdas, places: c.file.Places, inlined: c.file.Inlined, source: v.text(u.Source).is}
+	a := &result{u: u, size: int64(len(object)), compiled: c, root: c.file.Root, lambdas: c.file.Lambdas, places: c.file.Places, inlined: c.file.Inlined, source: v.text(u.Source).is}
 	a.compiled.file, a.compiled.debug = nil, nil
 	var ok bool
 	if a.is, ok = v.of(u, c.deps, c.all); !ok || v.latest > began.Add(-coarse).UnixNano() || !maps.Equal(c.made, versions(slices.Collect(maps.Keys(c.made)))) {
-		return
+		if !first {
+			return
+		}
+		a.source, a.is = [sha256.Size]byte{}, [sha256.Size]byte{} // only for a Twin
 	}
 	r := &s.recent
 	r.mu.Lock()

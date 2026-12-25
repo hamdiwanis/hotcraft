@@ -280,7 +280,7 @@ func (s *Session) fetch(ctx context.Context, t *basis) *unit {
 func (s *Session) compileFirst(ctx context.Context, t *basis, u *unit) (compiled, error) {
 	files := u.files()
 	if t.same(u, files) {
-		c, err := s.group.compile(ctx, s, u, "", func() (compiled, error) { return s.compileWith(ctx, u, nil, "", "") })
+		c, err := s.group.Load().compile(ctx, s, u, "", func() (compiled, error) { return s.compileWith(ctx, u, nil, "", "") })
 		if err == nil {
 			files = append(c.deps, u.Source)
 		}
@@ -309,6 +309,7 @@ func (s *Session) compileFirst(ctx context.Context, t *basis, u *unit) (compiled
 		}
 		if len(t.changed(v.in.real(c.deps))) == 0 {
 			c.made = t.versions(append(c.deps, u.Source))
+			s.store(u, c, c.object, t.began, true)
 			return c, nil
 		}
 	}

@@ -69,6 +69,11 @@ type Session struct {
 	// last time when nothing speaks against it anymore. Its error keeps the
 	// save out.
 	Agree func(ctx context.Context, last bool) error
+	// Loner is told about a fork that has loaded a library with old code, before
+	// that runs. mixed means that it doesn't go together with the program's new
+	// code. It may be called at any time.
+	Loner func(pid int, why error, mixed bool)
+
 	// Strict means that a mistake in any file that isn't in the program yet
 	// keeps a save out, not only one in a file of the save.
 	Strict bool
@@ -151,14 +156,13 @@ type Session struct {
 	asked   int                     // how often the latest save called Agree
 
 	naming naming
-	group  *Group // of programs that run together, or nil
+	group  atomic.Pointer[Group] // of programs that run together, or nil
+	guest  bool                  // what it has made is for the others too
 	pchs   pchs
 	clang  sync.Map // by compiler
 	faster faster
 	recent recent
 	Notice func(string) // told about faster compiles; may be called at any time
-	Also   func(int)    // told about others that run the program too; the same
-
 	// Brought is told what a library got that was just loaded, also while Patch
 	// and others compile. The error can be a *Behind.
 	Brought func(*Result, error, time.Duration)
@@ -291,7 +295,8 @@ func Prepare(ctx context.Context, db, exe string, settings Settings) (*Session, 
 
 // Prepare gets ready to run one of the programs.
 func (g *Group) Prepare(ctx context.Context, db, exe string, settings Settings) (*Session, error) {
-	s := &Session{group: g, settings: settings, visit: &Visit{}}
+	s := &Session{settings: settings, visit: &Visit{}}
+	s.group.Store(g)
 	s.Until(context.Background())
 	clean(false)
 	var err error
@@ -593,6 +598,12 @@ func (s *Session) Close() {
 	if s.basis != nil {
 		s.basis.close()
 	}
+	g := s.group.Load()
+	if s.guest {
+		s.Leave()
+		g.keep(s.tmp)
+		return
+	}
 	if s.quick().stop != nil {
 		s.quick().stop()
 		s.quick().wg.Wait()
@@ -602,6 +613,7 @@ func (s *Session) Close() {
 		s.door.l.Close()
 	}
 	os.RemoveAll(s.tmp)
+	g.clean()
 }
 
 // Leave lets go of the program.
@@ -682,7 +694,7 @@ func (s *Session) launch(args []string, held bool) error {
 		return err
 	}
 	path := filepath.Join(dir, "s")
-	if s.door, err = openDoor(path, s.disk.path, agent.FileOf(exe), s.Also); err != nil {
+	if s.door, err = openDoor(path, s.disk.path, agent.FileOf(exe), !os.SameFile(command, exe)); err != nil {
 		return err
 	}
 	s.Cmd = exec.Command(args[0], args[1:]...)
@@ -781,22 +793,52 @@ func (s *Session) Enter(v *Visit) error {
 // connect answers the program that has just started.
 func (s *Session) connect(v *Visit) error {
 	s.visit = v
-	if v.pid != int(v.k.PID) {
+	if err := v.known(); err != nil {
 		v.Refuse()
-		return errors.New("the program runs in a PID namespace of its own, so hcc can't look into it")
-	}
-	defer context.AfterFunc(s.ctx, v.Refuse)()
-	c, err := agent.Welcome(v.c)
-	if err != nil {
 		return err
 	}
-	v.forks = c.Follow(signals())
-	close(v.in)
-	go func() {
+	defer context.AfterFunc(s.ctx, v.Refuse)()
+	if v.conn == nil {
+		if err := v.let(); err != nil {
+			return err
+		}
+	}
+	if s.Loner != nil {
+		v.forks.Tell(s.Loner)
+	}
+	return s.connected(v.conn, nil)
+}
+
+// Further gets other instances of the program that the command started while the
+// first one runs. Each is for a Twin, to Adopt. They have to wait until the
+// program's code is known.
+func (s *Session) Further() <-chan *Visit {
+	if s.door == nil || s.basis != nil {
+		return nil
+	}
+	return s.door.more
+}
+
+// Adopt begins to edit an instance that another session has met.
+func (s *Session) Adopt(ctx context.Context, v *Visit) error {
+	defer s.Until(ctx)()
+	if s.disk.version != (version{int64(v.k.Size), int64(v.k.Changed)}) {
+		return ErrRebuilt
+	}
+	s.Done = make(chan error, 1)
+	go func(done chan error) {
 		<-v.over
-		c.End() // a process that the program started may keep the connection open
-	}()
-	return s.connected(c, nil)
+		done <- nil
+	}(s.Done)
+	err := s.connect(v)
+	if err == nil {
+		err = s.begun()
+	}
+	if err != nil {
+		s.Leave()
+		return cmp.Or(context.Cause(s.ctx), err)
+	}
+	return nil
 }
 
 // begun gets ready for saves once the program runs.
@@ -811,7 +853,7 @@ func (s *Session) begun() error {
 // Over is closed when the program has ended that a command started. The command
 // may go on for long before Done.
 func (s *Session) Over() <-chan struct{} {
-	if s.Cmd != nil && s.visit.pid == s.Cmd.Process.Pid {
+	if s.guest || s.Cmd != nil && s.visit.pid == s.Cmd.Process.Pid {
 		return nil
 	}
 	return s.visit.over
@@ -823,10 +865,10 @@ func (s *Session) Ended() bool { return len(s.Done) > 0 || s.visit.ended() }
 // Signal sends a signal to the program, and to the command that started it.
 func (s *Session) Signal(sig os.Signal) {
 	s.Cmd.Process.Signal(sig)
-	if s.door == nil {
+	if s.door == nil || !s.door.whole {
 		return
 	}
-	if v := s.door.latest(); v != nil && !v.ended() && v.pid != s.Cmd.Process.Pid {
+	for _, v := range s.door.running() {
 		v.proc.Signal(sig)
 	}
 }
@@ -1053,7 +1095,7 @@ func (s *Session) attempt(ctx context.Context, u *unit, more ...string) (c compi
 	if c, ok := s.recall(u, keep); ok {
 		return c, nil, nil
 	}
-	c, err = s.group.compile(ctx, s, u, keep, func() (compiled, error) { return s.compileAny(ctx, u, keep) })
+	c, err = s.group.Load().compile(ctx, s, u, keep, func() (compiled, error) { return s.compileAny(ctx, u, keep) })
 	return c, nil, err
 }
 

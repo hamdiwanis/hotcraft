@@ -62,6 +62,9 @@ func (r *runner) request(q control.Request) (any, error) {
 			r.loop = false
 			return nil, errors.New("a build is under way already, and the program restarts after it")
 		}
+		if r.first != nil {
+			return nil, errAnother
+		}
 		if err := r.restart(); err != nil {
 			return nil, fatal{err}
 		}

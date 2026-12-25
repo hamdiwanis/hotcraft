@@ -1167,10 +1167,16 @@ func (s *Session) patch(units []*unit, saved map[string]bool, res *Result) error
 		}
 		run, res.Late = !waits, !waits
 	}
-	s.fits = q.fitting(units, patches[0].Joined)
+	from := s.origins(units)
+	for _, src := range patches[0].Joined {
+		from = append(from, origin{src, true, false, q.unit(src).last.made})
+	}
+	fits, old := s.comparing(from)
+	s.fits = fits
 	if err := s.change(q.mods, patches, by, res, q.carried, run, func() { q.live(patches, by, res) }); err != nil {
 		return err
 	}
+	s.Conn.Forks.Check(old)
 	return s.follow(q.mods, patches, res, true)
 }
 

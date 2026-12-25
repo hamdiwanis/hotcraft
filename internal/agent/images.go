@@ -93,8 +93,7 @@ func (a *Conn) WriteIn(addr uint64, b []byte) error {
 
 // HoldLoads has threads that load a library wait for Go, 5 seconds at most.
 func (a *Conn) HoldLoads() error {
-	_, err := a.request(63, le.AppendUint64(nil, 1))
-	return err
+	return a.change(63, le.AppendUint64(nil, 1))
 }
 
 // Loads gets a number when a thread waits, or when a library was loaded in a

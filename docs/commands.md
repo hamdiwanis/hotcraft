@@ -68,8 +68,8 @@ script starts the program again, hcc patches that one in the same way, with your
 changes so far. A [restart](restart.md) runs the whole script again.
 
 The program has to inherit the environment from the script, so `sudo` and `env -i`
-in there don't work. If the script runs the program several times at once, hcc edits the
-first one and names the others.
+in there don't work. If the script runs the program several times at once, hcc [edits all
+of them](processes.md#a-script-that-starts-the-program-several-times).
 
 ## Several files at once
 

@@ -74,7 +74,8 @@ func (s *Session) Again(ctx context.Context, args []string, stop func() error) (
 		return err
 	}
 	defer func() { done(err == nil) }()
-	n := &Session{tmp: s.tmp, settings: s.settings, group: s.group, NoInput: s.NoInput, Also: s.Also, units: slices.Clone(s.units), entries: s.entries, others: slices.Clone(s.others), exe: s.asBuilt(), disk: s.disk, still: true}
+	n := &Session{Loner: s.Loner, tmp: s.tmp, settings: s.settings, NoInput: s.NoInput, units: slices.Clone(s.units), entries: s.entries, others: slices.Clone(s.others), exe: s.asBuilt(), disk: s.disk, still: true}
+	n.group.Store(s.group.Load())
 	var parts []link.Unit
 	for _, u := range units {
 		is := link.Unit{Source: u.Source, Built: s.disk.built[u.Source].file, Latest: u.last.file, Inlined: u.Optimised() != ""}
@@ -102,6 +103,13 @@ func (s *Session) Again(ctx context.Context, args []string, stop func() error) (
 		s.release()
 		err = stop()
 	}
+	ahead := err == nil && len(p.Redirects)+len(p.Writes)+len(libs.redirects()) > 0
+	if err == nil {
+		fits, old := s.comparing(n.origins(nil))
+		if n.Conn.Forks.Check(old); ahead {
+			n.Conn.Forks.Fit(fits)
+		}
+	}
 	if err == nil {
 		err = n.begin(p, libs, s.disk)
 	}
@@ -112,7 +120,7 @@ func (s *Session) Again(ctx context.Context, args []string, stop func() error) (
 		mark(s.units, s.modules())
 		return err
 	}
-	s.Ahead = len(p.Redirects)+len(p.Writes)+len(libs.redirects()) > 0
+	s.Ahead = ahead
 	for _, r := range slices.Concat(p.Redirects, p.Startup) {
 		if r.Name != "" {
 			f := n.exe.parts[r.Source]

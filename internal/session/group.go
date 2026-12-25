@@ -12,11 +12,12 @@ import (
 // Group is for programs that run together. What they have in common is compiled
 // once for all of them.
 type Group struct {
-	faster faster
-	pchs   pchs
+	faster *faster
+	pchs   *pchs
 
 	mu   sync.Mutex
 	made map[string]*product // by the unit's key
+	kept []string            // folders of guests that have left
 }
 
 // product is what the compiler made for the first program that needed it. Each
@@ -30,20 +31,50 @@ type product struct {
 	err      error
 }
 
-func NewGroup() *Group { return &Group{made: map[string]*product{}} }
+func NewGroup() *Group { return newGroup(&faster{}, &pchs{}) }
+
+func newGroup(f *faster, p *pchs) *Group {
+	return &Group{faster: f, pchs: p, made: map[string]*product{}}
+}
+
+// Lead returns the group of a session, for others to join.
+func (s *Session) Lead() *Group {
+	if s.group.Load() == nil {
+		s.group.Store(newGroup(&s.faster, &s.pchs))
+	}
+	return s.group.Load()
+}
+
+func (g *Group) keep(folder string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.kept = append(g.kept, folder)
+}
+
+func (g *Group) clean() {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, f := range g.kept {
+		os.RemoveAll(f)
+	}
+	g.kept = nil
+}
 
 // shared has the project's own precompiled headers, and its modules.
 func (s *Session) shared() *pchs {
-	if s.group != nil {
-		return &s.group.pchs
+	if g := s.group.Load(); g != nil {
+		return g.pchs
 	}
 	return &s.pchs
 }
 
 // quick has the headers that hcc precompiles to be faster.
 func (s *Session) quick() *faster {
-	if s.group != nil {
-		return &s.group.faster
+	if g := s.group.Load(); g != nil {
+		return g.faster
 	}
 	return &s.faster
 }

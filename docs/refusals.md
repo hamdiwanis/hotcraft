@@ -261,6 +261,25 @@ the program again when that matters.
 | `it doesn't answer`<br>`it was slow to connect to hcc, which can't tell any more what it lacks` | It is stopped, or the computer is very busy | |
 | `hcc may not stop its threads. A debugger may be attached to it` | A patch needs all threads to stand still | Let the debugger go |
 
+hcc also names a process that has just loaded a library itself:
+
+- `runs old code`: only the library lacks your changes.
+- `runs new code with an old library`: the two were made from different versions of a
+  header. As `a library that a fork loads itself can't be patched`, hcc then builds and
+  restarts the program with `-build`, and tells you to do it without.
+
+## Another instance of the program
+
+A script has started the program [once more](processes.md#a-script-that-starts-the-program-several-times),
+and that one goes on without patches.
+
+| Message | Why | What helps |
+|---|---|---|
+| `hcc edits only 9 at the same time` | Each of them is read and patched on its own | |
+| `hcc has to know when to run the generate command for several programs` | Otherwise it would run for each of them | Set [`generate_from`](settings.md) |
+| `hcc can't edit it: util.c was saved since the build, and hcc hasn't kept what the program has of it` | hcc has to know what a new instance starts with. It keeps that for the files that you change, but not without limit | Restart |
+| `the program is one of several instances. To start all of them again, restart the first one` | A single one can't be started again: only the first one, or the script, knows how | `hcc restart` with the first one's `-pid` |
+
 ## With hooks
 
 A program that [carries its objects over](hooks.md#change-a-struct-and-keep-its-objects)

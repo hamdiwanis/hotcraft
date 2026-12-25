@@ -49,9 +49,10 @@ type seat struct {
 	now    map[string]string // the files then
 	fresh  bool              // it is a new save, not one that had to wait
 
-	waits    bool // for others that couldn't take a change that it can take
-	blocks   bool // others may have to wait for it
-	starting bool // it is about to start again
+	waits    bool      // for others that couldn't take a change that it can take
+	blocks   bool      // others may have to wait for it
+	starting bool      // it is about to start again
+	ending   time.Time // when it was told to end
 
 	told outcome // what the last save together led to
 
@@ -63,6 +64,7 @@ type seat struct {
 type errand struct {
 	cmd    string
 	answer chan outcome // closed if there is none
+	asked  time.Time
 }
 
 // save is a save that some of the programs take part in.
@@ -83,6 +85,7 @@ type attempt struct {
 	res          *session.Result
 	err          error
 	repeated     bool // the error was reported before
+	follows      bool // the first instance starts all of them again
 	changed      map[string]bool
 	waited, took time.Duration
 }
@@ -111,21 +114,36 @@ func newTeam(runners []*runner) *team {
 	t.moved = sync.NewCond(&t.mu)
 	count := map[string]int{}
 	for _, r := range runners {
-		name := filepath.Base(r.args[0])
+		name := filepath.Base(cmp.Or(r.exe, r.args[0]))
 		if count[name]++; count[name] > 1 {
 			name = fmt.Sprintf("%s %d", name, count[name])
 		}
-		r.team, r.name, r.seat = t, name, &seat{r: r, soon: make(chan struct{}, 1), orders: make(chan errand, 16)}
-		t.seats = append(t.seats, r.seat)
+		t.seat(r, name)
 	}
 	return t
 }
 
+func (t *team) seat(r *runner, name string) {
+	r.team, r.name, r.seat = t, name, &seat{r: r, soon: make(chan struct{}, 1), orders: make(chan errand, 16)}
+	t.seats = append(t.seats, r.seat)
+}
+
+func (t *team) agree(r *runner) func(context.Context, bool) error {
+	return func(ctx context.Context, last bool) error { return t.gate(ctx, r, last) }
+}
+
 // write is for what concerns all programs.
 func (t *team) write(r *runner, mark, text string) {
-	if t == nil || r.seat == t.seats[0] {
+	if t == nil || t.leads(r) {
 		write(mark, text)
 	}
+}
+
+func (t *team) leads(r *runner) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	i := slices.IndexFunc(t.seats, func(s *seat) bool { return !s.gone })
+	return i >= 0 && t.seats[i] == r.seat
 }
 
 func (t *team) prepare(ctx context.Context, r *runner) (*session.Session, error) {
@@ -134,7 +152,7 @@ func (t *team) prepare(ctx context.Context, r *runner) (*session.Session, error)
 	}
 	s, err := t.group.Prepare(ctx, r.db, r.exe, r.choices())
 	if err == nil {
-		s.Agree = func(ctx context.Context, last bool) error { return t.gate(ctx, r, last) }
+		s.Agree = t.agree(r)
 		s.NoInput = r.seat != t.seats[0]
 	}
 	return s, err
@@ -191,6 +209,9 @@ func (t *team) run() (code int, err error) {
 			code = c
 		}
 		t.leave(s, c)
+		t.mu.Unlock()
+		s.r.letGo()
+		t.mu.Lock()
 	}
 	var wg sync.WaitGroup
 	for _, s := range t.seats {
@@ -221,7 +242,7 @@ func (t *team) leave(s *seat, code int) {
 	}
 	var rest []string
 	for _, o := range t.seats {
-		if !o.gone {
+		if !o.gone && o.r.first != s.r {
 			rest = append(rest, o.r.name)
 		}
 	}
@@ -322,6 +343,8 @@ func (t *team) wake(but *seat) {
 
 func (t *team) nudge(r *runner) {
 	if t != nil {
+		t.mu.Lock()
+		defer t.mu.Unlock()
 		t.wake(r.seat)
 	}
 }
@@ -346,7 +369,7 @@ func (t *team) pass(r *runner, cmd string) (answers []chan outcome) {
 	defer t.mu.Unlock()
 	for _, s := range t.seats {
 		if s != r.seat && !s.gone {
-			o := errand{cmd, make(chan outcome, 1)}
+			o := errand{cmd: cmd, answer: make(chan outcome, 1)}
 			s.orders <- o
 			answers = append(answers, o.answer)
 		}
@@ -419,8 +442,14 @@ func (t *team) renew(answers []outcome, began string) {
 // serve carries out what another program was asked.
 func (r *runner) serve(o errand) error {
 	defer close(o.answer)
-	if r.ordered {
+	switch {
+	case o.cmd == "end":
+		r.dropped()
 		return nil
+	case r.ordered:
+		return nil
+	case o.cmd == "restart" && o.asked != (time.Time{}):
+		return r.restartAll(o)
 	}
 	v, err := r.saves(o.cmd)
 	switch v := v.(type) {
@@ -673,6 +702,10 @@ func (t *team) finished() {
 		return p.out == nil || errors.Is(p.out.err, session.ErrStale)
 	})
 	for _, p := range told {
+		if p.r.first != nil {
+			f := v.part(p.r.first.seat)
+			p.out.follows = f != nil && f.out != nil && p.r.first.refused(f.out.err)
+		}
 		p.waits = errors.As(p.out.err, new(*heldBack))
 		p.blocks = p.out.err != nil && !p.waits && len(v.parts) > 1
 	}

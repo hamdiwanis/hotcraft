@@ -147,6 +147,7 @@ func TestReplica(t *testing.T) {
 				s.pchs.clean(h.now)
 			}
 			os.Remove(s.empty())
+			s.lose(func(*result) bool { return true })
 			if left, _ := os.ReadDir(s.tmp); len(left) > 0 {
 				t.Errorf("%s: %v is left", name, left[0])
 			}
