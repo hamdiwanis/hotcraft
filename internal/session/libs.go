@@ -924,6 +924,8 @@ func (s *Session) patch(units []*unit, saved map[string]bool, res *Result) error
 	if err == nil {
 		if r := q.strange(patches); len(r) > 0 {
 			err = &link.Restart{Reasons: r}
+		} else {
+			err = q.apart(units, patches[0].Joined)
 		}
 	}
 	if err != nil {

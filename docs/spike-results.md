@@ -1247,6 +1247,11 @@ hotcraft says so.
 - **hcc doesn't see that a function has run** if only a child process that the
   program forked has called it. A function with new parameters counts as run as
   soon as one that was patched with it, or later, has.
+- **A save waits if a header changed that another file has in its old version**,
+  because that file doesn't compile or was refused. Otherwise new code could read an
+  `int` as a `double`. Only the contents count, so the save goes in when the header
+  is as it was. But a new comment in the header makes others wait as well, and a
+  `#define` that both files have on their own isn't noticed.
 - **A constant can't change while the program keeps a pointer to it** in a
   variable, on the heap, or in a call that lasts as long as its thread, such as
   `main`: that pointer would lead to the old one. hotcraft looks through the

@@ -33,6 +33,7 @@ type recent struct {
 	mu    sync.Mutex
 	all   []*result // the one used last is at the end
 	texts map[string]*text
+	sums  map[string]map[version][sha256.Size]byte // of all versions that were read
 }
 
 type result struct {
@@ -89,6 +90,7 @@ func (v *view) text(path string) *text {
 				r.texts = map[string]*text{}
 			}
 			r.texts[path] = t
+			r.note(path, at[0], t.is)
 			r.mu.Unlock()
 		}
 	}

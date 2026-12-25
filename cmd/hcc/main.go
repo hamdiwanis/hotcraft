@@ -242,7 +242,11 @@ func (h *runner) report(r *session.Result, err error, changed map[string]bool, w
 	e := h.outcome(r, err, changed, took)
 	var re *link.Restart
 	var ce *session.CompileError
+	var held *session.Held
 	switch {
+	case errors.As(err, &held):
+		h.tell(e, "✗", "not patched: %v", held)
+		return
 	case errors.As(err, &re):
 		h.tell(e, "↻", "not patched: build and start the program again\n%s", strings.Join(re.Reasons, "\n"))
 		return

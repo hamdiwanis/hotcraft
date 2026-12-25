@@ -1124,7 +1124,7 @@ func (s *Session) save(files map[string]bool, hit map[*unit]bool, waiting bool, 
 	}
 	was := make([]compiled, len(units))
 	for i, u := range units {
-		was[i] = u.last
+		was[i] = u.live()
 	}
 	defer func() {
 		if !errors.Is(err, ErrWaiting) {
@@ -1132,6 +1132,14 @@ func (s *Session) save(files map[string]bool, hit map[*unit]bool, waiting bool, 
 		}
 	}()
 	objs, errs := s.compile(units)
+	own := units
+	for more := s.beside(units, errs); len(more) > 0 && s.ctx.Err() == nil; more = s.beside(units, errs) {
+		for _, u := range more {
+			was = append(was, u.live())
+		}
+		o, e := s.compile(more)
+		units, objs, errs = slices.Concat(units, more), append(objs, o...), append(errs, e...)
+	}
 	if err := context.Cause(s.ctx); err != nil {
 		return nil, err
 	}
@@ -1139,23 +1147,34 @@ func (s *Session) save(files map[string]bool, hit map[*unit]bool, waiting bool, 
 		return nil, ErrStale
 	}
 	s.unread.saved(s.known(files), s.units)
-	var mistakes []error
+	// A mistake in a file that this save didn't touch was reported before.
+	var mistakes, held []error
+	old := 0
+	failed := slices.Clone(errs)
+	s.tie(units, errs)
 	for i, u := range units {
-		if errs[i] != nil && (hit[u] || len(hit) == 0) {
-			mistakes = append(mistakes, errs[i])
+		if errs[i] == nil || !hit[u] && len(hit) > 0 {
+			continue
+		}
+		if failed[i] == nil {
+			held = append(held, errs[i])
+		} else if mistakes = append(mistakes, errs[i]); len(hit) > 0 && s.before(u, files) {
+			old++
 		}
 	}
-	if len(mistakes) > 0 && (len(hit) > 0 || len(mistakes) == len(units)) {
-		for _, u := range units {
+	if n := len(mistakes) + len(held); n > old && (len(hit) > 0 || n == len(units)) {
+		for _, u := range own {
 			u.pending = u.pending || !u.waiting
 		}
-		return nil, join(mistakes)
+		if len(mistakes) > 0 {
+			return nil, join(mistakes)
+		}
+		return nil, held[0]
 	}
-	// A mistake in a file that this save didn't touch was reported before.
 	var broken []error
 	for i := len(units) - 1; i >= 0; i-- {
 		if errs[i] != nil {
-			if units[i].used {
+			if units[i].used && failed[i] != nil {
 				broken = append(broken, errs[i])
 			}
 			units, objs, was = slices.Delete(units, i, i+1), slices.Delete(objs, i, i+1), slices.Delete(was, i, i+1)
@@ -1167,7 +1186,7 @@ func (s *Session) save(files map[string]bool, hit map[*unit]bool, waiting bool, 
 			return
 		}
 		// A carried layout must reach every file that uses it, or none.
-		keep := s.Rebuilds || did.carried || errors.Is(err, ErrWaiting)
+		keep := s.Rebuilds || did.carried || errors.Is(err, ErrWaiting) || errors.As(err, new(*Held))
 		var re *link.Restart
 		for _, u := range units {
 			u.pending = err != nil && keep

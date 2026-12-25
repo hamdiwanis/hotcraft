@@ -189,6 +189,13 @@ running program.
 | `an hcc that has ended (pid 4711) patched libplug.so at 14:05, and only that one knew what it runs now` | After [`hcc attach`](commands.md#hcc-attach). The rest of the program can still be patched | Start the program again |
 | `clear would be destroyed by code of another library`<br>`it needs its own copy of clear` | Two libraries share something that would be in two places | |
 
+## Another file isn't ready
+
+| Message | Why | What helps |
+|---|---|---|
+| `api.h changed, and prog.cpp, which uses it, doesn't compile` | The program still has the old `api.h` in `prog.cpp`. New code beside it could take a type or a function for something else | Correct `prog.cpp`. The save goes in along with it, or as soon as `api.h` is as it was |
+| `api.h changed, and the program has prog.cpp as it was before` | A change of `prog.cpp` was refused earlier, and a new file uses the same new `api.h` | |
+
 ## hcc can't be sure
 
 | Message | Why | What helps |

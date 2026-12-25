@@ -3,6 +3,7 @@ package session
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"maps"
@@ -407,7 +408,10 @@ func (s *Session) accept(t *basis, why map[*unit]string) {
 			seen[f] = true
 		}
 	}
-	for f := range t.texts {
+	s.recent.mu.Lock()
+	defer s.recent.mu.Unlock()
+	for f, text := range t.texts {
+		s.recent.note(f, t.files[f], sha256.Sum256(text))
 		if !seen[f] {
 			s.around.files[f] = t.files[f] // no unit uses it after all, but it isn't new
 		}
