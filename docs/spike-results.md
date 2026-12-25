@@ -342,8 +342,9 @@ numbers and their variables:
 
 This is what can't move:
 
-- edits before the loop, a changed type, other values for the names of an enum
-  that a variable has, and variables declared in another order
+- edits before the loop, or of a constant whose address was taken there, a changed
+  type, other values for the names of an enum that a variable has, and variables
+  declared in another order
 - functions of optimised files
 - functions with `setjmp`, `vfork`, a computed `goto`, `alloca` or arrays of
   variable length, and those built with a sanitizer
@@ -913,6 +914,8 @@ HOTCRAFT_LARGE=5000 HOTCRAFT_WAIT=30m go test ./e2e -run TestLarge -v -timeout 6
   more.
 - **If hotcraft is killed while it attaches,** calls such as `epoll_wait` in other
   threads can return early.
+- **New parameters or another result type of `main` need a restart:** nothing calls
+  it again.
 - **Adding a lambda to a function that has one is refused**, even when it
   would be safe. With clang, so are edits that renumber lambdas elsewhere in
   the file. hotgraft's matching by content is the model for improving this.
@@ -925,8 +928,9 @@ HOTCRAFT_LARGE=5000 HOTCRAFT_WAIT=30m go test ./e2e -run TestLarge -v -timeout 6
   passed around as a pointer: something may still call it the old way.
 - **A constant can't change while the program keeps a pointer to it** in a
   variable or on the heap: that pointer would lead to the old one. hotcraft
-  looks through the program's memory and refuses. A call that is still running
-  isn't seen: it goes on with the old constant.
+  looks through the program's memory and refuses. A pointer that another function
+  gave to a call that is still running isn't seen: the call goes on with the old
+  constant.
 - **The code that a library runs while it is loaded,** the constructors of its
   globals, is that of its last build. Later saves of it go live afterwards.
 - A library that was changed after its build, replaced on disk after it was

@@ -66,6 +66,31 @@ func TestTargets(t *testing.T) {
 	}
 }
 
+// Next to a variable that moves there may be one that code uses.
+func TestOneMore(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		code []byte
+		all  bool
+	}{
+		{"cmpb $0, d(%rip)", []byte{0xf3, 0x0f, 0x1e, 0xfa, 0x80, 0x3d}, false},
+		{"add $1, d(%rip)", []byte{0x90, 0x90, 0x90, 0x48, 0x83, 0x05}, false},
+		{"cmp d(%rip), %eax", []byte{0x90, 0x90, 0x90, 0x90, 0x3b, 0x05}, true},
+		{"cmpl $1, d(%rip)", []byte{0x90, 0x90, 0x90, 0x90, 0x81, 0x3d}, true},
+		{"lock xadd %eax, d(%rip)", []byte{0x90, 0x90, 0xf0, 0x0f, 0xc1, 0x05}, true},
+		{"vpackssdw d(%rip), %xmm0, %xmm0", []byte{0x90, 0x90, 0xc5, 0xf9, 0x6b, 0x05}, true},
+		{"vpackssdw d(%rip), %xmm8, %xmm0", []byte{0x90, 0xc4, 0xe1, 0x39, 0x6b, 0x05}, true},
+		{"vpackssdw d(%rip), %zmm0, %zmm0", []byte{0x62, 0xf1, 0x7d, 0x48, 0x6b, 0x05}, true},
+	} {
+		var got []uint64
+		targetsX86(append(c.code, 0, 1, 0, 0, 0, 0, 0, 0), 0, func(a uint64) { got = append(got, a) })
+		end := uint64(len(c.code)) + 4 + 0x100
+		if !slices.Contains(got, end+1) || slices.Contains(got, end) != c.all || slices.Contains(got, end+4) != c.all {
+			t.Errorf("%s: %#x after %#x", c.name, got, end)
+		}
+	}
+}
+
 func TestRanges(t *testing.T) {
 	r := ranges{{from: 0x500, to: 0x501, name: "f"}, {from: 0x100, to: 0x400, name: "outer"}, {from: 0x200, to: 0x210, name: "inner"}}.sorted()
 	for at, want := range map[uint64]string{0x0: "", 0x100: "outer", 0x208: "inner", 0x300: "outer", 0x400: "", 0x500: "f", 0x501: ""} {
