@@ -149,21 +149,28 @@ func (v *view) had(path string, at int64, is version) bool {
 // It returns how many do, and which of the program's processes don't.
 func (s *Session) forked() (n int, behind []agent.Behind) {
 	forks := s.Conn.Forks
-	var lost []int
-	for range 5 {
+	lost := lasting(func() []int {
 		n, behind = forks.Settle(s.since)
 		met := forks.PIDs()
-		lost, _ = s.siblings(look())
-		lost = slices.DeleteFunc(lost, func(pid int) bool { return met[pid] })
-		if len(lost) == 0 {
-			break
-		}
-		time.Sleep(20 * time.Millisecond) // a new one connects in a moment
-	}
+		lost, _ := s.siblings(look())
+		return slices.DeleteFunc(lost, func(pid int) bool { return met[pid] })
+	})
 	for _, pid := range lost {
 		behind = append(behind, agent.Behind{PID: pid, Why: "it isn't connected to hcc"})
 	}
 	return n, behind
+}
+
+// lasting returns the processes that every look finds. Forks connect in a
+// moment, and those that come later have the patch.
+func lasting(look func() []int) []int {
+	out := look()
+	for try := 1; try < 5 && len(out) > 0; try++ {
+		time.Sleep(20 * time.Millisecond)
+		now := look()
+		out = slices.DeleteFunc(out, func(pid int) bool { return !slices.Contains(now, pid) })
+	}
+	return out
 }
 
 // siblings lists the other processes that run the program's executable: those
