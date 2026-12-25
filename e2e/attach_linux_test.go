@@ -200,6 +200,38 @@ func TestAttachCarry(t *testing.T) {
 	a.want(a.next(), "hooks", "1", "failed", "0")
 }
 
+// TestAttachRan asks what runs in a program that hotcraft didn't start, and
+// ends hotcraft meanwhile.
+func TestAttachRan(t *testing.T) {
+	t.Parallel()
+	a, cmd := alone(t, "ran")
+	for range 2 {
+		a.attach(cmd)
+		a.waitLog("watching")
+		r := a.ran()
+		a.button()
+		if list, said := r.ends("\n"); list != a.listed("1") {
+			t.Errorf("got\n%swant\n%s\n%s", list, a.listed("1"), said)
+		}
+		r = a.ran()
+		a.button()
+		a.detach()
+		if list, said := r.ends("\n"); list != "" || !strings.Contains(said, "hcc ended") {
+			t.Errorf("without hcc: %s\n%s", list, said)
+		}
+		a.want(a.button(), "pid", strconv.Itoa(cmd.Process.Pid), "lives", "3")
+	}
+
+	a.attach(cmd)
+	a.waitLog("watching")
+	a.ran()
+	a.cmd.Process.Kill()
+	a.done <- <-a.done
+	a.want(a.button(), "pid", strconv.Itoa(cmd.Process.Pid), "lives", "3")
+	a.attach(cmd)
+	a.turnedAway("hcc has edited it before")
+}
+
 // TestAttachEnd edits a program until it ends. hotcraft must end too, and the
 // program's own parent hears of it.
 func TestAttachEnd(t *testing.T) {

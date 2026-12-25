@@ -193,6 +193,7 @@ func (r *runner) watch() error {
 
 // leave ends the run without the program, which hotcraft didn't start.
 func (r *runner) leave() error {
+	r.s.Ran() // after a count, hcc can only attach again if the code is as before
 	say("·", "pid %d goes on with the code it has now", r.pid)
 	return ended{0}
 }

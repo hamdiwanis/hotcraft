@@ -440,7 +440,8 @@ and their headers don't count as the program's own.
 - **Why not breakpoints:** a function with one ends the program if its thread
   blocks the breakpoint's signal, and signal handlers often block all of them.
   Breakpoints also clash with a debugger. This way needs no signal, and if hcc is
-  killed meanwhile, the program just goes on.
+  killed meanwhile, the program just goes on. It keeps the jumps then, so `hcc
+  attach` refuses it.
 - **Quiet first:** functions that run in the first second, while you do nothing,
   aren't watched any longer. They run at full speed again.
 - **Debug builds:** all 6,053 functions of Redis and all 1,685 of Doom could be
