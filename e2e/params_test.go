@@ -5,27 +5,30 @@ import (
 	"testing"
 )
 
-// main never returns, so its old code goes on calling functions the old way.
+// keep can't go on in its new code, and its old code goes on calling functions
+// the old way.
 func TestParameters(t *testing.T) {
 	t.Parallel()
 	a := startProgram(t, "params")
 	pid := a.next()["pid"]
-	a.want(a.next(), "step", "2", "outer", "11", "other", "21", "down", "7", "handler", "8")
+	a.want(a.next(), "step", "2", "kept", "2", "outer", "11", "other", "21", "down", "7", "handler", "8")
 	for _, c := range [][]string{
-		{"main.c", "int step(int n) { return n + 1; }", "int step(int n, int by) { return n + by; }", "step(10)", "step(10, 100)", "step(1)", "step(1, 100)"},
+		{"main.c", "int step(int n) { return n + 1; }", "int step(int n, int by) { return n + by; }", "step(10)", "step(10, 100)", "step(1),", "step(1, 100),", "step(1) + 0", "step(1, 100) + 0"},
 		{"other.c", "step(20)", "step(20, 5)"},
 	} {
 		if said := a.edit(c[0], c[1:]...); !strings.Contains(said, "compile error") {
 			t.Errorf("without the header: %q", said)
 		}
 	}
-	a.patched(a.edit("step.h", "int step(int n)", "int step(int n, int by)"), "main", "other", "outer", "step")
-	a.want(a.next(), "step", "2", "outer", "110", "other", "25", "pid", pid)
+	a.patched(a.edit("step.h", "int step(int n)", "int step(int n, int by)"), "keep", "main", "other", "outer", "step")
+	a.poll("the new loop", func() bool { return a.next()["step"] == "101" })
+	a.want(a.next(), "kept", "2", "outer", "110", "other", "25", "pid", pid)
 	a.patched(a.edit("main.c", "return n + by", "return n + by * 2"), "step")
-	a.want(a.next(), "step", "2", "outer", "210", "other", "30", "pid", pid)
+	a.want(a.next(), "step", "201", "kept", "2", "outer", "210", "other", "30", "pid", pid)
 	a.patched(a.edit("main.c", "down(int n) { return n ? down(n - 1) : 7; }", "down(int n, int end) { return n ? down(n - 1, end) : end; }",
 		"down(3)", "down(3, 9)"), "down", "main")
-	a.want(a.next(), "down", "7", "pid", pid)
+	a.poll("the new loop", func() bool { return a.next()["down"] == "9" })
+	a.want(a.next(), "pid", pid)
 
 	for _, c := range []struct {
 		why   string

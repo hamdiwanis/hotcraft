@@ -51,10 +51,14 @@ type way struct {
 	over  bool // no call is left that could
 }
 
-func (s *Session) newBody(f *obj.File, source, name, code string, at, size uint64) *body {
+func (s *Session) newBody(f *obj.File, source, name, code string, renewed map[uint64]int, at, size uint64) *body {
 	get := sync.OnceValues(func() (*move.Func, error) {
 		if a := find(f, name); a != nil {
-			return move.FromObject(f, a)
+			fn, err := move.FromObject(f, a)
+			if err == nil {
+				fn.Renew(renewed)
+			}
+			return fn, err
 		}
 		return nil, errors.New("its code is unknown")
 	})
@@ -92,7 +96,7 @@ func find(f *obj.File, name string) *obj.Atom {
 
 // original is the program's own copy of a function.
 func (s *Session) original(r link.Redirect) *body {
-	v := s.newBody(s.disk.objects[s.unit(r.Source)], r.Source, r.Name, r.Was, r.At, r.Size)
+	v := s.newBody(s.disk.objects[s.unit(r.Source)], r.Source, r.Name, r.Was, nil, r.At, r.Size)
 	pid, slide := s.Conn.PID, s.Conn.Slide
 	v.run = sync.OnceValues(func() (*move.Func, error) {
 		if runtime.GOOS == "linux" {
@@ -145,7 +149,7 @@ func (s *Session) prepare(p *link.Patch, units []*unit, objs []compiled) {
 		if f == nil {
 			f = &replaced{name: r.Name, source: r.Source, live: s.original(r), to: r.At}
 			if r.At >= s.Conn.Pool && r.At < s.Conn.Pool+s.Conn.PoolSize { // an earlier save added it
-				f.live = s.newBody(now, r.Source, r.Name, r.Was, r.At, r.Size)
+				f.live = s.newBody(now, r.Source, r.Name, r.Was, s.prog.Renewed(r.Source, find(now, r.Name)), r.At, r.Size)
 			}
 			s.replaced[r.At] = f
 		}
@@ -162,7 +166,7 @@ func (s *Session) prepare(p *link.Patch, units []*unit, objs []compiled) {
 			now = objs[i].file
 			now.Keep(objs[i].debug)
 		}
-		f.next = s.newBody(now, r.Source, r.Name, r.Is, r.Body, r.ToSize)
+		f.next = s.newBody(now, r.Source, r.Name, r.Is, r.Renewed, r.Body, r.ToSize)
 	}
 }
 

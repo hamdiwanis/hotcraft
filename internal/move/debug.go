@@ -8,6 +8,7 @@ import (
 	"io"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/hamdiwanis/hotcraft/internal/layout"
@@ -49,6 +50,14 @@ func FromObject(f *obj.File, a *obj.Atom) (*Func, error) {
 	}
 	fn := &Func{Name: a.Name(), Code: a.Data, refs: f.Refs(a), pads: pads, arm: f.Arm64()}
 	return fn, fn.describe(d, a.Addr)
+}
+
+// Renew marks references, by offset, to something that has a new address
+// although it's called the same: they aren't equal to those of older code.
+func (f *Func) Renew(refs map[uint64]int) {
+	for off, n := range refs {
+		f.refs[off] += " renewed " + strconv.Itoa(n)
+	}
 }
 
 // FromProgram describes a function in an ELF program, from its address there.

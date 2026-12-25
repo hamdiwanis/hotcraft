@@ -1,3 +1,5 @@
+#include <pthread.h>
+#include <setjmp.h>
 #include <stdio.h>
 #include <unistd.h>
 #include "step.h"
@@ -10,9 +12,18 @@ static int half(int n) { return n / 2; }
 static int by_call(int (*f)(int), int n) { return f(n); }
 static int outer(void) { return step(10) + by_call(half, 0); }
 
+static volatile int kept;
+static void *keep(void *arg) {
+  jmp_buf here;
+  if (setjmp(here)) return arg;
+  for (;; usleep(5000)) kept = step(1) + 0;
+}
+
 int main(void) {
+  pthread_t thread;
+  pthread_create(&thread, 0, keep, 0);
   for (int tick = 1;; tick++) {
-    printf("tick=%d pid=%d step=%d outer=%d other=%d down=%d handler=%d\n", tick, getpid(), step(1), outer(), other(), down(3), handler(4));
+    printf("tick=%d pid=%d step=%d outer=%d other=%d kept=%d down=%d handler=%d\n", tick, getpid(), step(1), outer(), other(), kept, down(3), handler(4));
     fflush(stdout);
     usleep(20000);
   }

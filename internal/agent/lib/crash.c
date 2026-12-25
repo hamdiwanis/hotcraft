@@ -58,6 +58,8 @@ static int wake[2];
 static ino_t wake_ino;
 static pid_t home;
 static sigset_t first_mask;
+static uint64_t spare_stack; // of the main thread, for signals
+#define SPARE_SIZE (256 << 10)
 
 // ours reports whether the pipe is still there. The program may have closed
 // files it doesn't know and opened others.
@@ -331,11 +333,10 @@ static void crash_init(const sigset_t *mask) {
 	// For a stack overflow. Only this thread gets one: the others belong to
 	// the program.
 	stack_t old;
-	size_t size = 256 << 10;
 	if (!sigaltstack(0, &old) && (old.ss_flags & SS_DISABLE)) {
-		void *p = mmap(0, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
-		stack_t st = {.ss_sp = p, .ss_size = size};
-		if (p != MAP_FAILED) sigaltstack(&st, 0);
+		void *p = mmap(0, SPARE_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+		stack_t st = {.ss_sp = p, .ss_size = SPARE_SIZE};
+		if (p != MAP_FAILED && !sigaltstack(&st, 0)) spare_stack = (uintptr_t)p;
 	}
 	for (size_t i = 0; i < NSIGNALS; i++) {
 		struct sigaction sa, was;
@@ -356,6 +357,12 @@ static int crashes(void) {
 	int n = 0;
 	for (int i = 0; i < NSLOTS; i++) n += __atomic_load_n(&slots[i].state, __ATOMIC_SEQ_CST) != FREE;
 	return n;
+}
+
+// crash_owns reports whether an address is where registers of a crash lie
+// around.
+static int crash_owns(uint64_t at) {
+	return at - (uintptr_t)slots < sizeof slots || (spare_stack && at - spare_stack < SPARE_SIZE);
 }
 
 // crash_tell passes on crashes that hotcraft hasn't heard of.

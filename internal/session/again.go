@@ -116,7 +116,7 @@ func (s *Session) Again(args []string, stop func() error) error {
 		if r.Name != "" {
 			f := s.unit(r.Source).last
 			f.file.Keep(f.debug)
-			s.replaced[r.At] = &replaced{name: r.Name, source: r.Source, live: s.newBody(f.file, r.Source, r.Name, r.Is, r.Body, r.ToSize), to: cmp.Or(r.To, r.At)}
+			s.replaced[r.At] = &replaced{name: r.Name, source: r.Source, live: s.newBody(f.file, r.Source, r.Name, r.Is, nil, r.Body, r.ToSize), to: cmp.Or(r.To, r.At)}
 		}
 	}
 	for _, u := range s.units {

@@ -26,6 +26,8 @@ type Known struct {
 
 	Picks bool     // an ifunc: the code there picks the function to use
 	Also  []string // other functions that have the same code
+
+	since int // the patch that gave it a new address, or 0
 }
 
 // Program is what is known about the running program.
@@ -43,6 +45,7 @@ type Program struct {
 	left   map[uint64][][2]uint64     // by destructor: abandoned objects, which it must not touch
 	absent map[string]map[string]bool // by source file: what it had when the program was built, but isn't found
 	past   past
+	moves  int // patches that gave something a new address
 
 	Page            uint64
 	Code, CodeEnd   uint64 // free part of the code pool
@@ -86,6 +89,7 @@ type Redirect struct {
 	Name    string
 	Source  string // the file that the new code is from
 	Was, Is string // fingerprints of the old code and the new
+	Renewed map[uint64]int
 }
 
 type Patch struct {
@@ -282,6 +286,9 @@ func (p *Program) Link(changes []Change) (*Patch, error) {
 			}
 			switch {
 			case a.Kind == obj.Text && !carry && slices.Contains(c.Recast, a.Name()):
+				if strings.TrimPrefix(a.Name(), "_") == "main" {
+					l.reason("the parameters or the result of main changed, and nothing calls it again")
+				}
 				l.patch.recast = append(l.patch.recast, a.Name())
 				l.moved[k] = a.Name()
 				l.load(c.New, c.Source, a)
@@ -338,8 +345,20 @@ func (p *Program) Link(changes []Change) (*Patch, error) {
 	if err := l.complete(); err != nil {
 		return nil, err
 	}
+	since := func(k *Known) int {
+		if l.moved[k] != "" {
+			return p.moves + 1
+		}
+		return k.since
+	}
 	for _, c := range funcs {
-		l.patch.Redirects = append(l.patch.Redirects, Redirect{At: c.k.Addr, To: l.guard(c.k, c.pl.addr), Size: c.k.Size, Body: c.pl.addr, ToSize: c.pl.atom.Size, Name: c.pl.atom.Name(), Source: c.pl.source, Was: c.k.FP, Is: c.pl.file.Fingerprint(c.pl.atom)})
+		a, was := c.pl.atom, c.k.FP
+		if old := p.Objects[c.pl.source]; old != nil && old.Defs[a.Name()] != nil {
+			was = version(was, p.Renewed(c.pl.source, old.Defs[a.Name()].Atom))
+		}
+		renewed := p.renewed(c.pl.source, a, since)
+		l.patch.Redirects = append(l.patch.Redirects, Redirect{At: c.k.Addr, To: l.guard(c.k, c.pl.addr), Size: c.k.Size, Body: c.pl.addr, ToSize: a.Size, Name: a.Name(), Source: c.pl.source,
+			Was: was, Is: version(c.pl.file.Fingerprint(a), renewed), Renewed: renewed})
 	}
 	if !l.room() {
 		return nil, errFull
@@ -527,13 +546,18 @@ func (l *linker) publish(pl *place) {
 	if a.Kind == obj.Text && !slices.Contains(l.patch.recast, a.Name()) {
 		l.patch.Added = append(l.patch.Added, a.Name())
 	}
+	since := 0
+	if l.moved[l.Program.find(pl.source, a)] != "" {
+		since = l.moves + 1
+	}
 	l.patch.commit = append(l.patch.commit, func() {
+		l.moves = max(l.moves, since)
 		for _, n := range a.Names {
-			l.table(pl.source, n.Global)[n.Name] = &Known{Addr: pl.addr, Size: a.Size, FP: fp}
+			l.table(pl.source, n.Global)[n.Name] = &Known{Addr: pl.addr, Size: a.Size, FP: fp, since: since}
 		}
 		for _, n := range pl.file.Parts(a) {
 			if n.Off > 0 {
-				l.table(pl.source, n.Global)[n.Name] = &Known{Addr: pl.addr + n.Off, FP: fp}
+				l.table(pl.source, n.Global)[n.Name] = &Known{Addr: pl.addr + n.Off, FP: fp, since: since}
 			}
 		}
 	})

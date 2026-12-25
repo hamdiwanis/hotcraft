@@ -53,6 +53,7 @@ static int crash_poll(int fd);
 static int crash_release(const void *p, uint32_t n);
 static int crash_settle(int fd, int wait);
 static int crashes(void);
+static int crash_owns(uint64_t at);
 static void crash_end(void);
 
 static uint64_t now_ns(void) {
@@ -691,25 +692,25 @@ static const int dwarf[REGS] = {REG_RAX, REG_RDX, REG_RCX, REG_RBX, REG_RSI, REG
 #else
 enum { REGS = 33 };
 #endif
+static uint64_t exposed[4096][1 + REGS];
 
 static int expose(int fd) {
-	static uint64_t held[4096][1 + REGS];
 	int failed = stop_threads(0, 0) ? FAIL("the program's threads didn't stop") : 0;
 	size_t n = failed ? 0 : __atomic_load_n(&parked, __ATOMIC_SEQ_CST) & 0xffff;
 	if (n > 4096) n = 4096;
 	for (size_t i = 0; i < n; i++) {
 		mcontext_t *m = &park_uc[i]->uc_mcontext;
-		held[i][0] = (uint64_t)park_tid[i];
+		exposed[i][0] = (uint64_t)park_tid[i];
 #if defined(__x86_64__)
-		for (int r = 0; r < REGS; r++) held[i][1 + r] = (uint64_t)m->gregs[dwarf[r]];
+		for (int r = 0; r < REGS; r++) exposed[i][1 + r] = (uint64_t)m->gregs[dwarf[r]];
 #else
-		memcpy(&held[i][1], m->regs, 31 * 8);
-		held[i][32] = m->sp;
-		held[i][33] = m->pc;
+		memcpy(&exposed[i][1], m->regs, 31 * 8);
+		exposed[i][32] = m->sp;
+		exposed[i][33] = m->pc;
 #endif
 	}
 	uint32_t head[2];
-	int rc = reply(fd, failed, held, (uint32_t)(n * sizeof *held));
+	int rc = reply(fd, failed, exposed, (uint32_t)(n * sizeof *exposed));
 	if (!rc && !failed) rc = read_full(fd, head, sizeof head);
 	resume_threads();
 	return rc || failed ? rc : reply(fd, 0, 0, 0);
@@ -973,6 +974,9 @@ static ssize_t pointers(const struct piece *in, size_t nin) {
 	    {(uintptr_t)copy, (uintptr_t)(copy + sizeof copy)},
 	    {(uintptr_t)found, (uintptr_t)found + sizeof found},
 	    {(uintptr_t)&in - 65536, (uintptr_t)&in + 65536}, // this thread's stack
+#ifndef __APPLE__
+	    {(uintptr_t)exposed, (uintptr_t)exposed + sizeof exposed},
+#endif
 	};
 	size_t n = 0;
 	if (memory_open()) return -1;
@@ -984,7 +988,7 @@ static ssize_t pointers(const struct piece *in, size_t nin) {
 				memcpy(&v, copy + i, 8);
 				for (size_t j = 0; j < nin; j++) {
 					if (v - in[j].from >= in[j].to - in[j].from) continue;
-					int own = 0;
+					int own = crash_owns(at + i);
 					for (size_t k = 0; k < sizeof mine / sizeof *mine; k++) own |= at + i >= mine[k][0] && at + i < mine[k][1];
 					if (own) continue;
 					found[n].at = at + i;

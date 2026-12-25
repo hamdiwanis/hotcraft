@@ -114,15 +114,6 @@ func (l *linker) users(saved map[string]bool) (out []user) {
 	if len(l.moved) == 0 {
 		return nil
 	}
-	known := func(source string, s *obj.Sym) *Known {
-		if s == nil {
-			return nil
-		}
-		if s.Atom != nil {
-			return l.Program.find(source, s.Atom)
-		}
-		return l.Globals[s.Name]
-	}
 	var sources []string
 	for s := range l.objects {
 		sources = append(sources, s)
@@ -133,7 +124,7 @@ func (l *linker) users(saved map[string]bool) (out []user) {
 	var refers func(source string, a *obj.Atom, depth int) []reference
 	refers = func(source string, a *obj.Atom, depth int) (out []reference) {
 		for _, r := range a.Relocs {
-			if n := l.moved[known(source, r.Sym)] + l.moved[known(source, r.Sub)]; n != "" {
+			if n := l.moved[l.present(source, r.Sym)] + l.moved[l.present(source, r.Sub)]; n != "" {
 				out = append(out, reference{n, r.Kind == obj.Call32 || r.Kind == obj.Call26})
 			} else if t := r.Sym.Atom; t != nil && t.Kind == obj.ROData && t.Name() == "" && depth < 8 {
 				out = append(out, refers(source, t, depth+1)...)
