@@ -433,8 +433,12 @@ func TestPatchedPlaces(t *testing.T) {
 			t.Fatalf("no %q in %s", text, file)
 		}
 		want := control.Function{Name: name, File: filepath.Join(a.dir, file), Line: strings.Count(before, "\n") + 1}
-		if st := a.status(); !slices.Contains(st.Patched, want) {
-			t.Errorf("patched %+v, want %+v", st.Patched, want)
+		patched := a.status().Patched
+		for i := range patched {
+			patched[i].Unrun = false // or not: it may have run by now
+		}
+		if !slices.Contains(patched, want) {
+			t.Errorf("patched %+v, want %+v", patched, want)
 		}
 	}
 	a.patched(a.edit("main.cpp", `"v1"`, `"v2"`, "return base + x;", "return base + x * 2;"), "label()", "operator()(int) const", "*")
