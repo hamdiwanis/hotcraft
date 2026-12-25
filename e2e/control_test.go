@@ -312,14 +312,15 @@ func TestRestartEvents(t *testing.T) {
 	next("restarting")
 	next("building")
 	next("error")
-	a.edit("main.cpp", `"v1"`, `*(volatile char *)8 ? "v2" : ""`)
+	const crash = `static int calls; return ++calls > 200 && *(volatile char *)8 ? "" : "v2";`
+	a.edit("main.cpp", `return "v1";`, crash)
 	next("patched")
 	if e := next("crashed"); e.Signal != "segmentation fault" {
 		t.Errorf("event %+v", e)
 	}
 	next("waiting")
 
-	a.edit("main.cpp", `*(volatile char *)8 ? "v2" : ""`, `nothing`)
+	a.edit("main.cpp", crash, `return nothing;`)
 	next("building")
 	next("error")
 	next("waiting")

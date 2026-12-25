@@ -48,7 +48,7 @@ hcc that it is about:
 | `error` | Something else went wrong, such as the build. The program goes on. | `errors` |
 | `waiting_for_frame` | The save waits until the program calls [`hotcraft_frame()`](hooks.md). Its result follows. | `files` |
 | `still_running` | A second after a patch, these functions still run their old code. | `functions` |
-| `crashed` | The program crashed. `waiting` or `exited` follows. | `signal` |
+| `crashed` | The program crashed. If a save did that at once, no `patched` came before. `waiting` or `exited` follows. | `signal` |
 | `waiting` | No program runs. The next save tries again. | |
 | `ran` | Somebody asked [what ran](#what-ran). | `ran`, `idle`, `unsure` |
 | `warning`, `message` | Anything else that hcc says. | |
