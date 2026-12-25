@@ -225,11 +225,15 @@ static int pool_near(uint64_t from, uint64_t to, uint64_t size, uint64_t *out) {
 	uint64_t lo = from & ~(uint64_t)(PAGE_MAX_SIZE - 1);
 	uint64_t hi = (to + PAGE_MAX_SIZE - 1) & ~(uint64_t)(PAGE_MAX_SIZE - 1);
 	uint64_t most = JUMP_SIZE == 4 ? 1u << 27 : 0x7ff00000; // on x86-64 also the highest address in a -no-pie program
-	uint64_t reach[2] = {most / 2, most}; // some functions can't have a debugger's breakpoints if it is farther
-	for (int k = 0; k < 2; k++) {
+	uint64_t reach[3] = {most / 2, most / 2, most}; // some functions can't have a debugger's breakpoints if it is farther
+	// What a fork maps for itself goes right below the libraries, where the same
+	// memory has to be free: the first pool near a library is farther away.
+	uint64_t gap = 1u << 28, agent = (uint64_t)(uintptr_t)plan;
+	int far = JUMP_SIZE != 4 && hi - lo < gap && (agent > lo ? agent - lo : lo - agent) < 1ull << 40;
+	for (int k = far ? 0 : 1; k < 3; k++) {
 		uint64_t bottom = hi > reach[k] ? hi - reach[k] : PAGE_MAX_SIZE, top = lo + reach[k];
 		if (hi < most && top > most) top = most;
-		for (uint64_t d = 1u << 20; bottom + d + size <= top; d += 4u << 20) {
+		for (uint64_t d = (1u << 20) + (k ? 0 : gap); bottom + d + size <= top; d += 4u << 20) {
 			// Below it first: the program's heap grows above it.
 			uint64_t try[2] = {lo >= bottom + d + size ? lo - d - size : 0, top - d - size};
 			for (int i = 0; i < 2; i++) {

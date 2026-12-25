@@ -2,6 +2,7 @@ package agent
 
 import (
 	"net"
+	"runtime"
 	"testing"
 )
 
@@ -134,6 +135,49 @@ func TestStopFiles(t *testing.T) {
 	for i := range 100 {
 		if _, err := k.Threads(); err != nil {
 			t.Fatalf("stop %d: %v; the fork ended with status %s", i, err, end())
+		}
+	}
+}
+
+const grows = `
+#include <signal.h>
+#include <stdlib.h>
+#include <sys/mman.h>
+#include <sys/prctl.h>
+#include <unistd.h>
+
+int main(void) {
+	if (!fork()) {
+		prctl(PR_SET_PDEATHSIG, SIGKILL);
+		if (mmap(0, 100 << 20, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) == MAP_FAILED) _exit(1);
+		sleep(30);
+		_exit(0);
+	}
+	sleep(30);
+	return 0;
+}
+`
+
+// What a fork maps for itself goes right below the libraries.
+func TestPoolOfForks(t *testing.T) {
+	if runtime.GOARCH == "arm64" {
+		t.Skip("a jump doesn't reach farther there")
+	}
+	l := door(t)
+	c, _, _ := start(t, l, grows, []string{"-rdynamic", "-pthread"})
+	k := aFork(t, l)
+	images, err := c.Images()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const size = 32 << 20
+	for _, im := range images[1:] {
+		at, err := c.NewPool(im.From, im.To, size)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := k.request(62, le.AppendUint64(le.AppendUint64(le.AppendUint64(nil, at), 0), size)); err != nil {
+			t.Errorf("%s: %v", im.Path, err)
 		}
 	}
 }
