@@ -17,6 +17,11 @@ This will be the first release.
   `-build` it comes by itself, and builds if it has to.
 - After a crash the program waits, and goes on when you save the fix. `hcc retry`
   and `hcc skip` go on without one.
+- Your shared libraries are patched too, also those that the program loads later.
+- Optimised builds are patched, or refused with a reason. `hcc deoptimize` and `hcc
+  optimize` turn optimisation off and on for one file of the running program.
+- gdb and lldb stop, step and show variables in patched code.
+- New source files go live as soon as something calls them.
 - It learns the compile commands from your build if there is no
   `compile_commands.json`.
 - `hcc status` and `hcc restart` work from another terminal. `hcc ran` lists the
@@ -24,6 +29,7 @@ This will be the first release.
 - `hcc pause` and `hcc run -manual` let saves wait until `hcc patch` brings them in
   together.
 - `hcc mcp` lets coding agents patch, restart, and see what came of it.
+- `hcc watch` tells editors what happens, and there is an extension for VS Code.
 - `hcc test` builds one test from only the files that it needs, and runs it.
 - An optional header runs your code before and after a patch, and carries objects
   over to a changed struct.
@@ -33,3 +39,5 @@ This will be the first release.
 - `hcc doctor` finds out why hotcraft doesn't work somewhere, and `hcc report`
   writes a file for a bug report.
 - `hcc try doom` fetches, builds and starts a game to edit.
+- A [manual](docs/README.md), and small projects for SDL3, raylib, Dear ImGui, Qt 6
+  and GTK 4.

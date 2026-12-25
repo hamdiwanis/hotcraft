@@ -1,0 +1,85 @@
+<a href="../README.md"><img src="logo.svg" alt="hotcraft" width="200"></a>
+
+# Troubleshooting
+
+## Ask the doctor
+
+Put `doctor` in place of `run` and leave the rest:
+
+```bash
+hcc doctor -p build -build "cmake --build build" -- build/app
+```
+
+It checks the compiler, the compile commands, debug information, optimisation and
+sanitizers, and patches a small test program. Each problem comes with what to do
+about it. Without a program, it only checks the computer.
+
+## A save has no effect
+
+| What you see | Why |
+|---|---|
+| `waiting for hcc patch: main.cpp` | Somebody has typed `hcc pause`, or started hcc with [`-manual`](commands.md#several-files-at-once) |
+| hcc says nothing | It doesn't watch this file. It says so if the file belongs to another program. After a change in `CMakeLists.txt`, save a source too. `ignore` in the [settings](settings.md) also leaves files out |
+| `no function changed` | The compiled code is the same, for example after a new comment. Or the change is in a macro or template that nothing uses |
+| `still running its old code: serve. It gets the new code when it is called again` | The function hasn't returned since, for example because it waits for input |
+| `main keeps its old code, because it runs until the program ends and can't go on in the new one (line 12 changed): build and start the program again` | The change is outside of its loop, or the loop [can't be moved](refusals.md#code-that-is-running) |
+| `part.cpp was changed after libplug.so was built. Its edits are refused` | hcc doesn't know what the library has. Build before you start the program, or use `-build` |
+| `kept the current value of speed; the new initial value applies after a restart` | A running program goes on with its values |
+| `patched`, but it looks the same | The code ran already, such as the one that opens a window. Or it isn't reached: `hcc ran` shows [what runs](commands.md#hcc-ran) |
+| `not patched` | The message says why, and [here](refusals.md) is what to do |
+
+## hcc doesn't start the program
+
+`hcc doctor` explains most of these. Others:
+
+| Message | What to do |
+|---|---|
+| `main.c was changed after app was built; build it again first` | Give hcc the build command with `-build`, or build first. Some builds don't link again if only a comment changed; add `&& touch app` to the command |
+| `hcc doesn't know how app is compiled, because the build had no reason to do it now.` | Make a clean build once. See [Makefile](build-systems.md#makefile) |
+| `the program ended at once` | Does it run without hcc, from the same folder? |
+| `the program didn't load hotcraft's agent (is it statically linked, or signed with the hardened runtime?)` | Give hcc the program itself, not a script that starts it |
+
+## It is slow
+
+`-v` shows where the time goes. Mostly it is the compiler: a file with large C++
+headers takes a second or more. hcc makes precompiled headers for the files that you
+save, so the second save of a file is faster than the first. After the start, hcc
+compiles every file of the program once in the background. A save that comes earlier
+waits for that.
+
+## When hcc can't attach
+
+| Message | What to do |
+|---|---|
+| `this system lets only root look into a program that is already running (kernel.yama.ptrace_scope): use sudo hcc attach, or start the program with hcc run` | One of the two |
+| `this system lets nobody look into a running program (kernel.yama.ptrace_scope is 3)` | Start the program with `hcc run` |
+| `the system doesn't let hcc look into pid 42 (ptrace); a container needs the capability SYS_PTRACE for that` | See [containers](containers.md#ptrace) |
+| `pid 42 belongs to root: run hcc as that user or with sudo` | Do that |
+| `another program looks into this one: gdb, pid 43. End that first` | Often a debugger |
+| `the program is stopped; let it go on first, with fg or kill -CONT 42` | Do that |
+| `there is no program with pid 42` | It has ended, or the number is wrong |
+| `the program has ended` | Start it again |
+| `pid 42 isn't a program that can be edited: it isn't a 64-bit program, or it hasn't begun yet` | A process of the system, or a 32-bit program |
+| `app isn't the file that the program was started from any more, most likely because it was built again. Start the program again` | Do that |
+| `its code isn't the same as in its file any more: hcc has edited it before, or a debugger has set breakpoints. Start it again` | Do that |
+| `hcc is already editing this program` | End the other hcc first |
+| `the program is statically linked, so it can't load hotcraft's agent. Link it without -static` | Do that |
+| `the program is built for another kind of CPU than hcc` | hcc and the program must be for the same |
+| `the program uses musl; hotcraft's agent needs glibc` | Start the program with `hcc run`, which works with musl |
+| `the program restricts its own system calls (seccomp) and could be killed for loading the agent` | Turn that off in the debug build |
+| `the program runs with a shadow stack (CET), which could end it for loading the agent. Start it with hcc run` | Do that |
+| `the program doesn't load the agent: it may still be loading another library` | Try again |
+| `hcc attach needs Linux 5.6 or newer` | Start the program with `hcc run` |
+| `hcc attach doesn't work on this kind of machine yet; start the program with hcc run` | Do that |
+
+## Report a problem
+
+```bash
+hcc report -p build -build "cmake --build build" -- build/app
+```
+
+This writes `hcc-report.txt`: versions, what the doctor found, the commands, and
+hcc's messages from the last run. It sends nothing. Read it before you pass it on,
+since it can quote your code, then add it to an
+[issue](https://github.com/hamdiwanis/hotcraft/issues). For a security problem, see
+[SECURITY.md](../SECURITY.md).

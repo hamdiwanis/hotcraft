@@ -1,0 +1,268 @@
+<a href="../README.md"><img src="logo.svg" alt="hotcraft" width="200"></a>
+
+# When hcc refuses
+
+If a patch could break the program, or have no effect, hcc leaves the program as
+it is, says `not patched`, and gives the reason. A [restart](restart.md) with the
+change always solves it. With `-build`, hcc does that by itself. Without it, press
+Ctrl-\ in hcc's terminal when it suits you.
+
+So the last column is only about how to need fewer restarts. Where it is empty,
+there is no better way than the restart. Names are examples. Search this page for a few
+words of your message.
+
+## Data that has another shape
+
+Objects in memory have the old layout, and new code would read them wrongly.
+
+| Message | Why | What helps |
+|---|---|---|
+| `the layout of App changed` | A struct or class got, lost or moved a field | [Hooks](hooks.md#change-a-struct-and-keep-its-objects) can carry the objects over |
+| `the type of speed changed`<br>`the size of table changed`<br>`table has to be at a multiple of 16 now` | A variable needs another place, more room, or means something else | Give the new one another name: that is a new variable |
+| `limit was a constant in the program, and is a variable now` | It is in a part of the memory that can't be written, or each thread has its own | The same |
+| `the initial value of table changed, perhaps because of the new layout` | A table that the compiler makes for a class isn't the same any more | |
+| `the program has variables of enum State, and its values changed: Idle was 0 and is 1 now`<br>`the values of the enum of App::state changed: Idle was 0 and is 1 now` | A number in memory would mean something else | Add new values at the end. A last one that counts them may move, if its name says so: `STATE_COUNT`, `MAX`, `LAST` or `NUM` |
+| `Item got or lost a destructor or copy constructor, which changes how functions pass its objects` | Old and new functions would hand each other objects in different ways | Give the type a destructor from the start, even an empty one |
+| `the virtual functions of a class changed: Shape` | One was added, removed or moved. Objects point to the old table | A function that isn't virtual can be added at any time |
+| `the base classes of a class changed: Circle` | Casts would go wrong | |
+| `limits points to steps, which changed`<br>`the program has stored a pointer to steps, which changed`<br>`main keeps a pointer to steps, which changed` | A changed constant gets a new place, and the pointer still leads to the old one | |
+
+## Code that ran at the start
+
+It won't run again, so the change would do nothing.
+
+| Message | Why | What helps |
+|---|---|---|
+| `code that runs at startup changed (a global's constructor or initial value)`<br>`the order in which globals are set up changed` | A global is made by code, such as a `std::string`, and that is different now | |
+| `setup changed, and it only runs at startup` | Only the code that makes globals calls it | |
+| `setup ran at startup (a constructor function), and changed`<br>`a function that runs at startup was added: setup` | A function with `__attribute__((constructor))` | Have it call another function, and change that one |
+| `pick ran at startup, to pick a function (ifunc or target_clones)`<br>`copy is one of several functions, picked at startup (ifunc or target_clones)` | The choice was made at the start | |
+| `the parameters or the result of main changed, and nothing calls it again` | | |
+| `src/part.cpp changes what the linker collects in a section` | Your program goes through a list that the linker makes, such as one of commands or tests. Only a build can add to it | |
+
+## New globals
+
+A new global that is made by code is set up while the program runs. Here that isn't
+safe. A `static` variable inside a function always works: it is made at its first
+use.
+
+| Message | Why | What helps |
+|---|---|---|
+| `the new global names can't be set up while the program runs: it uses count, which the program may be using too` | Another thread could change `count` at that moment | A `static` in a function |
+| `the new global names can't be set up while the program runs: it uses count, which the program may have in another form` | The compiler gave `count` another shape in the program | The same |
+| `it uses count, which is new too; save them one after the other`<br>`it uses table, which changed too; save them one after the other`<br>`the new global names can't be set up together with a changed constant or new parameters: add it in a save of its own` | One needs the other to be there already | Two saves |
+| `the new global limit can't be set up apart from the file's others: it is const, and they use it`<br>`the new global names can't be set up apart from the file's others: the file is optimised` | gcc makes one function for all globals of a file, and most of it ran already. The end of the message says why hcc can't cut the new part out | A `static` in a function |
+| `the initial value of count has to be computed now, and would replace the current one` | It was a plain number before | |
+| `setting up the new global names takes too long` | It has run for 10 seconds. The next save looks again | |
+| `the new global names can't be set up while a library is loaded` | The library that is being loaded has code from before you added it | Save the file again when it is loaded |
+
+## Thread-local variables
+
+| Message | Why | What helps |
+|---|---|---|
+| `new thread-local variable: cache`<br>`new thread-local variable in a library: cache`<br>`new thread-local variable in an optimised file: cache`<br>`draw uses the new thread-local variable cache in a way that only works for those of the build` | New ones work in the program itself, but not in libraries, and on Linux not in optimised files or on arm64 | |
+| `there is no room for more thread-locals`<br>`the alignment of the new thread-local cache is too large` | There are 256 KiB for each thread | Put large ones on the heap |
+| `the code that sets up thread-locals changed, and running threads have done that`<br>`the code that sets up new thread-locals uses cache, which the program has already` | Each thread sets up all of a file's thread-locals at once, and only once | Put the new one inside a function, or in a new file |
+| `hcc doesn't know where the thread-local variable cache of a library is` | The program hasn't used it so far | |
+
+## Something is missing, or there twice
+
+| Message | Why | What helps |
+|---|---|---|
+| `the program has no compress(int), nor do its libraries` | New code calls a function that nobody has. The lines below it say what hcc has found | Write it, or save the file that has it. A new library needs a build |
+| `part.cpp defines it, but also main like the program, so it can't be part of it` | hcc found the function in a new file, but that belongs to another program | |
+| `if it is in a new file: hotcraft can't add one to a library`<br>`part.cpp may have it, but it is built into a library`<br>`part.cpp may have it, but it is next to the files of a library, and hotcraft can't add a file to one` | [New files](patching.md#new-files) only work in the program itself | |
+| `part.cpp has it, but was there before, and compile_commands.json doesn't have it. If it belongs to the program, save it` | | Save it |
+| `part.cpp may have it, but doesn't compile` | The compiler's message follows | |
+| `the compiler options of part.cpp changed: -O2` | Your build changed, and running code has the old options | |
+| `draw is in a.cpp and in b.cpp, and only one of them can be part of the program`<br>`draw is in a.cpp and b.cpp now, and only one of them can be part of the program`<br>`draw changed, and is in b.cpp too now` | Both have it, so your build would fail | Remove one |
+| `draw is in part.cpp now, and the program uses the one of a library`<br>`draw is in part.cpp, and in a library too`<br>`draw is in part.cpp now, and libplug.so has one too, which the loader may take`<br>`draw isn't in part.cpp any more, and libplug.so has one too, which the program would use then`<br>`another library or the program itself has draw too, and the loader took that one` | Two have the same name, and calls would go to another one than before, or not to yours | Give one another name |
+| `the program was linked without draw, which is in part.cpp now` | It was only declared `weak` so far, and old code goes on without it | |
+| `the program has __wrap_malloc, so the linker may have calls of malloc go there (--wrap)` | hcc can't know where the call should go | |
+| `a.cpp and b.cpp each have a function Timer::start(), and the program has only one of them. Give one of them another name` | Two classes share a name, and one of them already gets the other's functions | Give one another name |
+| `draw stands for something else now (an alias)` | Old code goes on using the function that it stood for | |
+| `there are several static variables like count, and one was added or removed` | One function has several with this name, and hcc can't tell which is which | Give them different names |
+
+## Code that moved to another file
+
+This works, except here:
+
+| Message | Why | What helps |
+|---|---|---|
+| `the layout of table changed, and whether it is static, in the same save`<br>`a layout changed, and functions moved to another file in the same save` | Too much at once | Two saves |
+| `draw is in part.cpp now, and main.cpp is optimised`<br>`draw is in part.cpp now, and main.cpp runs without optimisation only for now` | Works at `-O0` only. The second is after [`hcc deoptimize`](restart.md#optimised-code-in-a-debugger) | |
+| `draw is in the section commands now, with others` | Only the linker can put it there | |
+| `draw has moved, and another part of the program uses it too` | hcc can't change that part, for example a library | |
+
+## Parameters and pointers
+
+New parameters are fine if hcc can bring all callers along.
+
+| Message | Why | What helps |
+|---|---|---|
+| `the parameters or the result of draw changed, and frame takes its address`<br>`the parameters or the result of draw changed, and handlers points to it` | Something may still call it the old way | Add a new function, and keep the old one until the next restart |
+| `the parameters or the result of draw changed, and libplug.so, which hcc has no source of, uses it`<br>`the parameters or the result of draw changed, and something that hcc has no source of uses it`<br>`the parameters or the result of draw changed, and other code may have found it by its name (dlsym, dlopen)` | The same | The same |
+| `the parameters or the result of draw changed, and frame in main.cpp still calls it the old way` | C allows that, and it would go wrong | Declare the function in a header that both files include |
+
+## Lambdas
+
+You can add, change, move and remove lambdas. A lambda that is stored somewhere has
+the old captures, and gets the new code. The end of each message names the
+function, or says `outside of functions`.
+
+| Message | Why | What helps |
+|---|---|---|
+| `the captures of a lambda changed: step()`<br>`the parameters of a lambda changed: step()` | Those that exist were made for the old ones | |
+| `several lambdas changed at once, and hotcraft can't tell them apart: step()`<br>`several unnamed types changed at once, and hotcraft can't tell them apart: step()`<br>`a lambda changed, and there were others just like it: step()`<br>`a lambda was added or removed, and others with static variables are just like it: step()` | They have no names, and look too much alike | Change one, save, then the next |
+| `a lambda changed in different ways in the files that have it: step()` | It is in a header, and an `#ifdef` or macro makes it different | |
+| `a lambda changed, and there is no debug information about its captures: step()` | | Build with `-g` |
+| `a lambda was added, removed or moved, and hotcraft can't read the name _ZN4stepEv` | A form of name that hcc doesn't know | [Report it](troubleshooting.md#report-a-problem) |
+
+## Code that is running
+
+hcc leads a loop that never ends, such as the one in `main`, to its new code. If it
+can't, only a restart gets the change in. hcc then says:
+
+`main runs until the program ends, and can't go on in its new code: line 12 changed`
+
+What helps in all of these cases: move the inside of the loop into a function of its
+own. Then you can change all of that.
+
+| End of the message | Why |
+|---|---|
+| `line 12 changed`<br>`line 12 changed, and its loop doesn't come back there`<br>`too much of it changed`<br>`it has left its loop`<br>`it has no loop` | The change is in front of the loop or behind it. That ran already, or is only reached at the end |
+| `its variables would be in other places`<br>`the type of count changed`<br>`there is another count now`<br>`a temporary object has to live on, and it would be in another place`<br>`its stack frame would get too large` | The running call has its variables where the old code put them |
+| `it was compiled in another way`<br>`its file is built with optimisation`<br>`it has no debug information`<br>`it has no line numbers`<br>`its code is unknown`<br>`it has no code` | hcc needs `-O0 -g` for this |
+| `there is no room for a jump in its loop`<br>`its loop is inside an expression`<br>`its loop is in another function's code`<br>`a register has a value there`<br>`a thread may be where the jump has to go`<br>`the new code is out of reach` | No place in the loop is safe to leave it |
+| `it does something that hotcraft can't follow, such as setjmp or a computed goto`<br>`its stack frame changes its size: alloca, an array of variable size, or a large alignment`<br>`its stack frame has an unusual form`<br>`it has a function inside`<br>`it has instructions that hotcraft doesn't know`<br>`hotcraft can't tell where its variables are`<br>`hotcraft can't tell which variables it uses` | The function is too unusual |
+
+And these:
+
+| Message | Why | What helps |
+|---|---|---|
+| `a coroutine changed, and one that waits would go on in the new code: load()` | It has the variables of the old one | Have it call normal functions, and change those |
+| `the change needs a moment when none of the changed functions run, and hcc can't see which functions are running (ptrace is not available)`<br>`steps changed, and hcc can't tell what has a pointer to it: the stacks of the program's threads can't be read` | Only for optimised files, and for constants | [Allow ptrace](containers.md#ptrace), detach a debugger |
+| `load() is running, and its old code doesn't go with the new`<br>`load() is running and may go on with an earlier result of limit()` | hcc waited a second, and the function hasn't returned | Build with `-O0` |
+| `the program has stacks of its own (swapcontext), so hcc can't see which functions are running` | Only in optimised files | Build with `-O0` |
+
+## Optimised files
+
+The compiler makes one piece of code from several functions, and leaves out
+variables. hcc patches every copy, or refuses. `-O0` avoids all of these. For one
+file, [`hcc deoptimize`](restart.md#optimised-code-in-a-debugger) does it in the
+running program.
+
+| Message | Why |
+|---|---|
+| `the change is also in main(), which is running and would go on with its old code` | The compiler copied the function into `main` |
+| `the optimised program has no copy of the variable count, so its value is lost`<br>`the optimised program had no copy of the variable count, so its value is lost`<br>`the optimised program keeps the variable count in another form`<br>`the compiler now stores the variable count in another way, so its value would be lost`<br>`the variable count is a constant in the program, and the new code changes it`<br>`the variable count is a constant in the new code, so its value would be lost` | The compiler found out that it needs no variable there, or only a part of it |
+| `the program may still have a pointer to draw, but the new code calls it in another way`<br>`the program may still have a pointer to draw, but the new code has it only as a part of others`<br>`the program may still call draw, which the new code doesn't have, and which was compiled to fit what changed`<br>`the parameters or the result of draw changed, and the program may have a pointer to it`<br>`the parameters or the result of draw changed, and main.cpp uses it` | Old code may reach a function that has changed its ways |
+| `the program hasn't used stderr before, and frame can't reach it without a new build` | Optimised code reaches the variables of a library in a way that only the linker can prepare |
+| `a lambda was added, removed or moved in step()` | hcc can't tell the lambdas of an optimised file apart |
+| `load() is a coroutine, and its optimised code doesn't show what a suspended one keeps` | |
+| `util.c is built with -flto, which mixes the functions of different files` | Link-time optimisation isn't supported. This also goes for `-O0` |
+| `the program's code of draw isn't what the command for util.c in compile_commands.json gives` | The program was built with other options. Build again, or correct the file |
+| `the program's code of draw can't be read` | It has instructions that hcc doesn't know |
+| `load() is a coroutine, and a suspended one would go on with other code`<br>`the compiler gives the lambda step() another number without optimisation`<br>`the program may have a pointer to draw, which has no unoptimised form` | `hcc deoptimize` doesn't work for this file |
+| `a lambda was added, removed or moved since util.cpp runs without optimisation, and the program may still use the ones from before` | `hcc optimize` can't put this file back. A restart does |
+
+## Functions that can't be replaced
+
+| Message | Why | What helps |
+|---|---|---|
+| `tiny is too small to redirect` | hcc writes a jump at its start, and there is no room | Build with `-O0` |
+| `spin has a loop at its very start, and a call that is still in it would crash` | The jump would be in the middle of the loop | Build with `-O0` |
+| `first and second have the same code in the program, and only one of them changed` | The compiler or linker made one of the two | Link the debug build without `--icf` |
+| `the program has no copy of size() that can be replaced` | The compiler or the linker left nothing that could lead to the new one | Build with `-O0` |
+| `run may keep addresses of its labels (&&label), which are in its old code` | A jump to one of them would mix old and new code | |
+| `the address of a nested function is used, and the program can't run code on its stack` | gcc makes code on the stack for this | Use a normal function |
+| `the section commands has several functions, and one of them changed`<br>`the section commands has several variables, and they changed` | You placed them there by name, and the program may go through them one by one | |
+| `copy.S is assembly, which hotcraft can't patch` | It only knows C and C++. The same goes for Objective-C and others | |
+
+## Shared libraries
+
+| Message | Why | What helps |
+|---|---|---|
+| `part.cpp was changed after libplug.so was built. Its edits are refused` | hcc doesn't know what the library has | Build before you start the program, or use `-build` |
+| `libplug.so was replaced after the program had loaded it`<br>`the code of libplug.so isn't what its file has: hcc has edited it before, or it was built again` | The program and the file don't fit any more | Start the program again |
+| `clear would be destroyed by code of another library`<br>`it needs its own copy of clear` | Two libraries share something that would be in two places | |
+
+## hcc can't be sure
+
+| Message | Why | What helps |
+|---|---|---|
+| `the program has 2 source files called util.c, and hcc can't tell them apart`<br>`the project has 2 source files called util.c, and hcc can't tell which of them is in the program (is it built without -g?)` | Without debug information, the program only has their names | Build with `-g` |
+| `util.c is built 2 times with different options, and hcc can't tell which of them is in the program` | For example for a program and for its tests | Build with `-g`, or give each program a build folder of its own |
+| `the variable count can't be found in the program, and its value would be lost`<br>`3 variables can't be found in the program, and their values would be lost: a, b, c` | The program and its sources don't fit | Build with `-O0`, and don't strip the program |
+| `hcc doesn't know how util.c is compiled`<br>`util.h may be used by files that hcc can't compile, such as util.c` | The build had no reason to compile it while hcc was learning | Make a clean build once, see [Makefile](build-systems.md#makefile) |
+| `util.h was changed after app was built`<br>`util.h was changed after util.c was compiled, and the build didn't notice` | The program is older than its sources, so hcc doesn't know what it has | Build again, or use `-build` |
+| `the memory for patched code is full` | There are 16 MiB for it, and old patches are never removed | |
+
+## The program doesn't stand still
+
+hcc stops all threads for a moment to put a patch in.
+
+| Message | Why | What helps |
+|---|---|---|
+| `agent: the program's threads didn't stop in time` | A thread blocks all signals | [Allow ptrace](containers.md#ptrace) |
+| `agent: a thread stayed at the start of a function being replaced` | It was about to run the code where the jump has to go | Save again |
+| `a debugger has a breakpoint at the start of draw; delete it and save again`<br>`a debugger has a breakpoint in the loop of main; delete it and save again`<br>`a debugger may have a breakpoint at the start of draw; detach it and save again` | The breakpoint is where the jump has to go. Nothing is lost, and hcc doesn't restart the program for this | Do that |
+| `the change needs a moment when none of the changed functions run, and hcc can't see which ones do while a debugger is attached; detach it and save again` | The same, for an optimised file | Do that |
+
+## A restart that needs a build
+
+Most restarts take the program that you built last and put your changes in, without
+a build. In these cases hcc builds, or without `-build` asks you to.
+
+| Message | Why |
+|---|---|
+| `part.cpp is new, and the build doesn't have it`<br>`part.cpp is gone, and the build still has it` | |
+| `draw is also in a library`<br>`draw is also in another part of the program`<br>`draw is new, and another part of the program uses the name`<br>`draw is new, and the program can look up names in itself` | Something that hcc can't compile may use the new function |
+| `a library may use draw, which moved or is gone`<br>`something in .data refers to draw, which moved or is gone`<br>`draw is gone, but util.c still uses it` | Something may still use the old one |
+| `files have different versions of draw, and it isn't clear which one the linker takes`<br>`draw is defined in a.cpp and in b.cpp`<br>`a.cpp is in the program twice` | Only the linker knows |
+| `the startup code of a.cpp changed, and its order isn't clear`<br>`a.cpp has its first startup code, and it isn't clear when it has to run`<br>`a.cpp has its first startup code with this priority`<br>`the startup code of a.cpp is too small to redirect`<br>`the functions that run at the start or the end changed in a.cpp`<br>`the code that runs at the end changed in a.cpp` | Globals must be set up in the order that a build gives them |
+| `pick ran before the changes were there (ifunc, target_clones or .preinit_array)`<br>`table was in use before the program began`<br>`table isn't what its source says` | It was too late for the change |
+| `table can't stay in its section`<br>`there isn't enough room for new thread-local variables` | |
+| `libplug.so has the old initial value of count`<br>`the new global names of libplug.so has to be set up while that is loaded`<br>`libplug.so runs code while it is loaded, and that is still the old one` | A library that the program starts with is loaded before hcc can change it |
+
+## Something hcc doesn't know
+
+Messages such as `target out of reach`, `draw is out of reach`, `draw is misaligned`,
+`unsupported relocation 42`, `unwind information of draw: too long`,
+`draw uses something that hotcraft can't link (relocation type 42)` or
+`the program has no __dso_handle` are about machine code that hcc can't handle.
+Please send the output of [`hcc report`](troubleshooting.md#report-a-problem).
+
+## With hooks
+
+A program that [carries its objects over](hooks.md#change-a-struct-and-keep-its-objects)
+to a new layout sees these:
+
+| Message | What to do |
+|---|---|
+| `Hero changed, but its HOTCRAFT_CARRIES is new: add that first, in a save of its own` | Undo the change to the struct, save, and make it again |
+| `Hero changed, and to carry it over the program needs a call of hotcraft_frame()` | Add the call, as [here](hooks.md#choose-the-moment), and start the program again |
+| `Hero changed, and to carry it over the program needs a HOTCRAFT_AFTER_PATCH` | Write the hook that makes the objects again |
+| `Hero is not the same type in a.cpp and b.cpp` | Two types share the name. Rename one |
+| `Hero would not be the same type in a.cpp and b.cpp` | Often an `#ifdef` that is set in one file only |
+| `Hero changed, and hero can't be moved` | A thread-local variable of the type. Use a global one |
+| `hero can't be moved: another part of the program has it` | A library uses the variable too |
+| `Hero changed, and main.cpp is built with -O2` | Build with `-O0` |
+| `Hero changed, and the program may still have a pointer to a function that was removed: Hero::jump()` | Keep the function until the next restart |
+| `a layout changed, and the program doesn't say where draw ends` | The function comes from assembly or a stripped file |
+| `a layout changed, and code that may use the old one is still running: main` | Move local variables of the type from that function to a global or the heap |
+| `a layout changed, and the stacks of the threads can't be read` | hcc needs ptrace for this, see [containers](containers.md#ptrace) |
+| `a layout changed, and a thread waits after a crash` | Correct the crash first |
+| `heroes holds the address of hero, which moves` | Set that pointer in the hook, not in the initial value |
+| `the objects in heroes are destroyed at exit, which can't be changed` | An array of a type with a destructor. Use a `std::vector`, or make them on the heap |
+| `hero has no old version to compare with` | The variable is new in this file. Save it before you change the type |
+| `the program has no copy of the destructor of Hero that can be replaced` | Build with `-O0` |
+| `the linker left the hook hero out of the program` | Nothing used the file's code. Link without `--gc-sections` |
+
+These come when a hook doesn't end or the program doesn't get to its safe moment:
+
+| Message | What to do |
+|---|---|
+| `waiting for hotcraft_frame(): the program is only patched when it calls it` | Nothing, if the call is still to come. The patch goes in then |
+| `the hook hero hasn't returned after 5s, so nothing was patched` | Find out what it waits for, often a lock |
+| `the hook hero is still running, since an earlier patch` | The same. Until it ends, nothing can be patched |

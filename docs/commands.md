@@ -1,0 +1,133 @@
+<a href="../README.md"><img src="logo.svg" alt="hotcraft" width="200"></a>
+
+# Commands
+
+`hcc` without anything else shows them all in short.
+
+| Command | What it does |
+|---|---|
+| `hcc run` | Starts a program and patches it on every save. See [getting started](start.md) |
+| `hcc attach` | Does that for a program that is [already running](#hcc-attach) |
+| `hcc test` | Builds and runs [one test](#hcc-test) from only the files that it needs |
+| `hcc status` | Shows what runs under hcc, and which functions are patched |
+| `hcc restart` | Starts the program [again](restart.md), with everything you saved |
+| `hcc retry`, `hcc skip` | After a [crash](restart.md#crash): runs the function again, or leaves it |
+| `hcc deoptimize`, `hcc optimize` | Gives one file code that a [debugger](restart.md#optimised-code-in-a-debugger) can follow, and puts it back |
+| `hcc pause`, `hcc patch`, `hcc resume` | Let saves [wait](#several-files-at-once), and bring them in together |
+| `hcc ran` | Lists the [functions that ran](#hcc-ran) while you did something |
+| `hcc doctor` | Checks the computer and the program. See [troubleshooting](troubleshooting.md) |
+| `hcc report` | Writes a file for a bug report |
+| `hcc try` | Fetches, builds and starts a well-known program, ready to edit |
+| `hcc watch` | Tells [editors](protocol.md) what happens |
+| `hcc mcp` | Lets [coding agents](protocol.md#for-coding-agents) patch, restart, and see what came of it |
+| `hcc version` | Shows the version |
+
+`status`, `restart`, `retry`, `skip`, `deoptimize`, `optimize`, `pause`, `patch`,
+`resume` and `ran` are for another terminal, while hcc runs the program.
+
+## Options
+
+For `hcc run`, and with the same meaning for `hcc doctor` and `hcc report`. Most
+also work with `hcc attach`, `hcc test` and `hcc try`; `hcc` shows which. Some can be in a
+[settings file](settings.md) instead.
+
+| Option | What it does |
+|---|---|
+| `-p DIR` | The folder with `compile_commands.json`. Without it, hcc looks in the program's folder, and for a test in the ones above it |
+| `-build CMD` | The command that builds the program. See [your build system](build-systems.md) |
+| `-manual` | Starts paused: saves [wait](#several-files-at-once) for `hcc patch` |
+| `-log FILE` | Writes hcc's messages to a file, for a program that uses the whole terminal. Read them with `tail -f FILE` in another one |
+| `-v` | Shows how long things took, and how hcc compiles your files |
+| `-notify` | Shows on the desktop what a save led to |
+| `-on-patch CMD` | Runs a command [after each save](settings.md#a-command-after-each-save) |
+
+And for single commands:
+
+| Option | For | What it does |
+|---|---|---|
+| `-pid N` | those for another terminal | Which program, if several run under hcc |
+| `-json` | `status` | Prints it for [editors and scripts](protocol.md) |
+| `-seconds N` | `ran` | Watches for so many seconds, not until you press Enter |
+| `-edit` | `ran` | Opens one of the functions in your editor |
+| `-target NAME` | `test` | Which program to build, if the test is part of several |
+| `-n` | `test` | Builds it, but doesn't run it |
+| `-dir DIR` | `try` | Where to put the program |
+
+## Several files at once
+
+`hcc pause` lets saves wait, for example while you change branches. `hcc patch` then
+brings them in as one patch, and says what came of it. `hcc resume` goes back to a
+patch with every save. `hcc run -manual` starts paused. While it is paused, hcc
+doesn't restart the program by itself either.
+
+## hcc attach
+
+```bash
+hcc attach -p build PID
+```
+
+This edits a program that is already running, without a restart. `PID` is its
+process number. Its sources must be the ones it was built from.
+
+When hcc ends, the program goes on with the code it has. hcc can attach again if
+it hasn't patched anything. After a patch, start the program again first. hcc
+never restarts a program that it didn't start, and such a program doesn't wait after a
+crash.
+
+It works on Linux x86-64 with a dynamically linked program. Many systems let only
+root look into a program that is already running: use `sudo hcc attach`, or start
+the program with `hcc run`, which needs no rights. On macOS it goes through `lldb`
+and hasn't been tried yet. What it refuses is in
+[troubleshooting](troubleshooting.md#when-hcc-cant-attach).
+
+## hcc test
+
+After a change to a header that everything includes, a full build can take
+minutes. This compiles only the files that one test needs, and runs the test
+with hot reload:
+
+```bash
+hcc test tests/shapes_test.cpp -- '--gtest_filter=Shapes.*'
+```
+
+What is after `--` goes to the test. The project must have been built once, with
+Ninja or with Makefiles from CMake, and needs a `compile_commands.json`. hcc says
+how many files of the real test program it left out;
+[here](spike-results.md#one-test-before-the-build-ends) is when that can make a
+difference.
+
+## hcc ran
+
+You see a button and want to know which code is behind it. While `hcc run` runs your
+program, type `hcc ran` in a second terminal. Leave the program alone for a
+second, then press the button, and Enter in the terminal:
+
+```
+rules.cpp:42: jump(Game&, float)
+sound.cpp:12: Beep::play(int) ×2
+```
+
+These are your functions that ran, where they are, and how often they were
+called. Those that run all the time, such as the ones that draw a frame, are left
+out. So is a function that was already running, such as `main`. `hcc ran -edit`
+opens the one you pick.
+
+## Environment variables
+
+| Variable | What hcc does with it |
+|---|---|
+| `CC`, `CXX` | `CC` is the compiler for the small library that hcc loads into your program. While it learns the commands of a build, hcc also watches for the compilers that these name |
+| `VISUAL`, `EDITOR` | The editor for `hcc ran -edit` |
+| `XDG_CACHE_HOME` | On Linux, where hcc keeps its files, in a folder called `hotcraft`. Otherwise that is in `~/.cache` |
+| `TMPDIR` | Where hcc puts temporary files. Otherwise that is `/tmp` |
+
+A command from `-on-patch` gets [its own](settings.md#a-command-after-each-save).
+
+Three are for finding a mistake in hcc. If one of them helps, please [report
+it](troubleshooting.md#report-a-problem):
+
+| Variable | What it does |
+|---|---|
+| `HOTCRAFT_FAST=off` | hcc makes no precompiled headers of its own. Saves take longer |
+| `HOTCRAFT_PAUSE=signals` | hcc pauses the threads without ptrace, on Linux |
+| `HOTCRAFT_RESTART=build` | Every restart runs the build |

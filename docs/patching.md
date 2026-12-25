@@ -1,0 +1,60 @@
+<a href="../README.md"><img src="logo.svg" alt="hotcraft" width="200"></a>
+
+# What can be patched
+
+These changes go live at the next save, and the program keeps its memory:
+
+- the body of any function, also in headers, templates and classes
+- new functions, and functions with other parameters
+- new variables, constants and texts, also objects such as a `std::string`
+- lambdas: new ones, changed ones, moved and removed
+- functions that move to another file, and [new files](#new-files)
+- your [shared libraries](#shared-libraries), also those that the program loads later
+- a [loop that never ends](#a-loop-that-never-ends), such as the one in `main`
+
+If a patch isn't safe or would do nothing, hcc doesn't make it, and says why. The
+most common reason is a new field in a struct: objects in memory don't have it.
+The program then [starts again](restart.md) with the change. [When hcc
+refuses](refusals.md) explains every reason.
+
+Three things surprise people at first:
+
+- **A variable keeps its value.** If you change `int speed = 5;` to `7`, the
+  program goes on with the value it has. hcc says `kept the current value of`.
+- **What ran once doesn't run again.** A change in the code that opens a window is
+  patched, but the window is open already.
+- **hcc doesn't know what a number was used for.** After `#define SLOTS 4` becomes
+  `8`, new code counts to 8, but memory from `malloc(SLOTS)` is still as small as it
+  was. Restart after such a change.
+
+## A loop that never ends
+
+A call that is running goes on with its old code, and the next call gets the new one.
+A main loop is never called again, so hcc leads it to the new code while it runs, and says
+`patched main, and moved its running loop to the new code`.
+
+That works if the change is inside the loop. A change in front of it has no effect
+any more, so that needs a restart. If you put what happens in one round into a
+function of its own, you can change all of it.
+
+## New files
+
+A new source file goes live as soon as something calls a function in it, even if your
+build doesn't know the file yet. hcc then compiles it like its neighbours, and says so. Add
+it to your build all the same: a restart needs that.
+
+If your build writes a new `compile_commands.json`, hcc reads it again.
+
+## Shared libraries
+
+The libraries of your project are patched like the program. An edit to one that isn't
+loaded goes live when it is. A new file can't join a library while the program
+runs.
+
+## Optimised builds
+
+Use a debug build, `-g -O0`, if you can. With `-O1` or higher, the compiler copies
+functions into others and leaves out variables. hcc then patches every copy, or
+refuses the save. In a small test program, four of nine edits were refused at
+`-O2`, and none at `-O0`. The [measurements](spike-results.md#optimised-builds-and-builds-without--g) have more.
+Builds with link-time optimisation (`-flto`) can't be patched.

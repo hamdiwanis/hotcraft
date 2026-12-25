@@ -72,6 +72,65 @@ func (a *app) follows(section string) {
 	a.waitLog("● watching")
 }
 
+func TestGettingStarted(t *testing.T) {
+	t.Parallel()
+	a := project(t, "setup")
+	section := page(t, "start.md")["See it work"]
+	if err := os.WriteFile(filepath.Join(a.dir, "main.c"), []byte(block(t, "c", section)+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a.follows(section)
+	a.patched(a.edit("main.c", "hello", "goodbye"), "step")
+}
+
+func TestBuildSystems(t *testing.T) {
+	t.Parallel()
+	needs := map[string][]string{
+		"CMake with Ninja": {"cmake", "ninja"},
+		"CMake with Make":  {"cmake", "make"},
+		"Makefile":         {"make"},
+		"Meson":            {"meson", "ninja"},
+		"Your own script":  nil,
+		"Bazel":            {"bazel", "jq"},
+	}
+	for title, section := range page(t, "build-systems.md") {
+		if !strings.Contains(section, "```bash") {
+			continue
+		}
+		t.Run(title, func(t *testing.T) {
+			t.Parallel()
+			tools, ok := needs[title]
+			if !ok {
+				t.Fatal("no test for this section")
+			}
+			for _, tool := range tools {
+				if _, err := exec.LookPath(tool); err != nil {
+					t.Skip(err)
+				}
+			}
+			a := project(t, "setup")
+			a.follows(section)
+			before := a.next()
+			a.patched(a.edit("main.cpp", `"v1"`, `"v2"`), "step()")
+			a.patched(a.edit("part.h", "x * 2", "x * 3"), "twice()")
+			after := a.next()
+			a.want(after, "label", "v2", "sum", "9", "pid", before["pid"])
+			a.edit("part.h", "int a, b;", "int a, b, c;")
+			a.waitLog("the layout of Pair changed")
+			a.waitLog("● restarted")
+			a.want(a.next(), "label", "v2", "sum", "9")
+			if title == "CMake with Ninja" {
+				if out, code := a.shell("cmake --build build"); code != 0 {
+					t.Fatal(out)
+				}
+				if said, code := a.in(a.setUp(page(t, "containers.md")["CI"])...); code != 0 {
+					t.Error(said)
+				}
+			}
+		})
+	}
+}
+
 var recipeChange = regexp.MustCompile("(?m)^\\| `([^`]+)` \\| `([^`]+)` → `([^`]+)` \\| `([^`]+)` \\|")
 
 // The first change of each recipe makes the background #802040.
