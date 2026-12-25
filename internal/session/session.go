@@ -21,6 +21,7 @@ import (
 	"github.com/hamdiwanis/hotcraft/internal/agent"
 	"github.com/hamdiwanis/hotcraft/internal/attach"
 	"github.com/hamdiwanis/hotcraft/internal/compdb"
+	"github.com/hamdiwanis/hotcraft/internal/entry"
 	"github.com/hamdiwanis/hotcraft/internal/image"
 	"github.com/hamdiwanis/hotcraft/internal/layout"
 	"github.com/hamdiwanis/hotcraft/internal/link"
@@ -824,6 +825,11 @@ func (s *Session) Patch(files map[string]bool, current func() bool) (res *Result
 		}
 		return nil, err
 	}
+	if len(p.Redirects) > 0 {
+		if err := errors.Join(s.unwatch(), s.loops(p.Redirects)); err != nil {
+			return nil, err
+		}
+	}
 	res.Link = time.Since(t0)
 	about := about{functions: demangle(p.Names()), types: carried.names}
 	hooked := len(p.Redirects) > 0 || len(carried.names) > 0
@@ -924,6 +930,32 @@ func (s *Session) load(p *link.Patch, res *Result, old *oldCode) (err error) {
 		res.funcs = append(res.funcs, r.At)
 	}
 	return nil
+}
+
+// loops refuses to replace a function that has a loop at its very start. A call
+// that is still in it would go back into the middle of the jump written there.
+func (s *Session) loops(rs []link.Redirect) error {
+	var names []string
+	for _, r := range rs {
+		if s.replaced[r.At] != nil || s.prog.JumpSize == 4 {
+			continue
+		}
+		code, err := s.Conn.Read(r.At, r.Size)
+		if err != nil {
+			return err
+		}
+		if entry.Loops(runtime.GOARCH, code) {
+			names = append(names, r.Name)
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	names = demangle(names)
+	for i, n := range names {
+		names[i] = n + " has a loop at its very start, and a call that is still in it would crash"
+	}
+	return &link.Restart{Reasons: names}
 }
 
 // demangle makes C++ names readable. It leaves them alone if c++filt is

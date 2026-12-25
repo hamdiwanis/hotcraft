@@ -299,3 +299,25 @@ func TestRanOptimised(t *testing.T) {
 		})
 	}
 }
+
+// TestLoopAtStart edits a function that waits in a loop which begins in its
+// first 5 bytes, where the jump to the new code goes.
+func TestLoopAtStart(t *testing.T) {
+	t.Parallel()
+	a := buildWith(t, "ran", func(string) []string {
+		if runtime.GOARCH != "amd64" {
+			return []string{"-g", "-O0"}
+		}
+		return []string{"-g", "-O0", "-fcf-protection=none"}
+	})
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+	before := a.next()
+	said := a.edit("main.cpp", "idled += nap()", "idled += 2 * nap()")
+	if !strings.Contains(said, "patched idle()") && !strings.Contains(said, "idle() has a loop at its very start") {
+		t.Error(said)
+	}
+	a.want(a.next(), "pid", before["pid"])
+	a.edit("main.cpp", "idled += 2 * nap()", "idled += nap()")
+	a.patched(a.edit("main.cpp", "slept += nap()", "slept += 2 * nap()"), "frame()")
+	a.want(a.next(), "pid", before["pid"])
+}
