@@ -15,7 +15,7 @@ import (
 )
 
 func (r *runner) folder() string {
-	if r.db == "" || r.rec != nil {
+	if r.db == "" || record.Is(r.db) {
 		return filepath.Dir(r.exe)
 	}
 	return r.db
@@ -40,7 +40,11 @@ func (r *runner) findCommands() {
 	case r.rec != nil && !r.hasDatabase():
 		r.db = r.rec.Path
 	default:
-		r.db, r.rec = r.folder(), nil
+		found := ""
+		if r.pid != 0 && !r.hasDatabase() {
+			found = record.Find(r.exe)
+		}
+		r.db, r.rec = cmp.Or(found, r.folder()), nil
 	}
 }
 
@@ -49,6 +53,9 @@ func (r *runner) advise(err error) error {
 	case r.pid == 0 && runs(r.exe) != "":
 		return fmt.Errorf("%s is a script. Name the program that it starts with -exe", r.exe)
 	case errors.Is(err, session.ErrUnknown):
+		if r.pid != 0 {
+			return fmt.Errorf("hcc doesn't know how %s is compiled now: it was built again since hcc watched its build.\n%s", filepath.Base(r.exe), r.needsDatabase())
+		}
 		return fmt.Errorf("hcc doesn't know how %s is compiled, because the build had no reason to do it now.\nTo show it once, %s", filepath.Base(r.exe), r.howToRecord())
 	case errors.Is(err, fs.ErrNotExist) && r.command == "" && !r.hasDatabase():
 		or := ", or the command that builds the program with -build"
@@ -68,6 +75,9 @@ func (r *runner) warnMissing() {
 			names = append(names, here(f))
 		}
 		text = fmt.Sprintf("hcc doesn't know yet how to compile %d of %d files, because the build had no reason to do it now: %s\nA save there, or in a header, restarts the program. To have those patched too, %s", len(missing), of, list(names, r.verbose), r.howToRecord())
+		if r.pid != 0 {
+			text = fmt.Sprintf("hcc doesn't know how to compile %d of %d files: %s\nA save there, or in a header, is refused. For those too, %s", len(missing), of, list(names, r.verbose), r.needsDatabase())
+		}
 	}
 	if text != "" && text != r.missed {
 		say("!", "%s", text)
@@ -96,7 +106,11 @@ func (r *runner) howToRecord() string {
 	if c := cleaning(r.command); c != "" {
 		how = "run `" + c + "` once"
 	}
-	return how + " and start hcc again.\nIf that doesn't help, hcc needs a compile_commands.json and its folder with -p" + r.database()
+	return how + " and start hcc again.\nIf that doesn't help, " + r.needsDatabase()
+}
+
+func (r *runner) needsDatabase() string {
+	return "hcc needs a compile_commands.json and its folder with -p" + r.database()
 }
 
 func cleaning(command string) string {

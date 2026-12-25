@@ -533,6 +533,23 @@ func TestAttachCrash(t *testing.T) {
 	}
 }
 
+// TestAttachRecorded attaches with the commands that an earlier -build showed.
+func TestAttachRecorded(t *testing.T) {
+	t.Parallel()
+	onlyX86(t)
+	a := project(t, "make")
+	a.running("make")
+	a.end()
+	cmd := a.alone()
+	a.cwd = "/"
+	a.log, a.done = nil, make(chan error, 1)
+	a.begin("", "attach", strconv.Itoa(cmd.Process.Pid))
+	a.waitLog("watching")
+	a.silent()
+	a.patched(a.edit("lib/part.c", "* 1", "* 2"), "part_width")
+	a.want(a.next(), "width", "6", "pid", strconv.Itoa(cmd.Process.Pid))
+}
+
 func TestAttachRefused(t *testing.T) {
 	t.Parallel()
 	a, cmd := alone(t, "app")

@@ -84,7 +84,9 @@ hcc attach -p build PID
 ```
 
 This edits a program that is already running, without a restart. `PID` is its
-process number. Its sources must be the ones it was built from.
+process number. Without `-p`, hcc looks for `compile_commands.json` next to the
+program, and otherwise uses the commands that it learned from an earlier `-build`.
+The sources must be the ones the program was built from.
 
 When hcc ends, the program goes on with the code it has. hcc can attach again if
 it hasn't patched anything. After a patch, start the program again first. hcc

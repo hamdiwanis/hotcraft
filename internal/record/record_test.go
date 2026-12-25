@@ -274,6 +274,47 @@ func TestWhichCommand(t *testing.T) {
 	})
 }
 
+func TestFind(t *testing.T) {
+	both(t, func(f *folder) {
+		f.write("main.c", "int main(void) { return 0; }\n")
+		p := filepath.Join(f.dir, "p")
+		if got := Find(p); got != "" {
+			t.Errorf("found %s before the build", got)
+		}
+		f.builds(`$CC -g main.c -o p`)
+		if got := Find(p); got != f.r.Path {
+			t.Errorf("found %q, want %s", got, f.r.Path)
+		}
+		if got := Find(filepath.Join(f.dir, "main.c")); got != "" {
+			t.Errorf("found %s for something else", got)
+		}
+
+		// A newer one, from another folder.
+		r, err := Open(f.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.r = r
+		time.Sleep(20 * time.Millisecond)
+		f.builds(`$CC -g -DNEW main.c -o p`)
+		if got := Find(p); got != r.Path {
+			t.Errorf("found %q, want the newer %s", got, r.Path)
+		}
+
+		// With sudo, root gets a copy.
+		cache, root := filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(r.Path)))), f.TempDir()
+		got := find(p, root, cache)
+		if rel, err := filepath.Rel(root, got); err != nil || !filepath.IsLocal(rel) || !Is(got) {
+			t.Fatalf("found %q, want a copy in %s", got, root)
+		}
+		f.r = &Recorder{Path: got}
+		f.wants("p", map[string]string{"main.c": "-DNEW"}, "")
+		if again := find(p, root, cache); again != got {
+			t.Errorf("found %q, want the copy", again)
+		}
+	})
+}
+
 func TestOtherProgram(t *testing.T) {
 	both(t, func(f *folder) {
 		f.write("main.c", mainFile, "f.c", "int f(void) { return F; }\n")
