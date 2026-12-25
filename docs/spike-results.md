@@ -1146,6 +1146,12 @@ middle of three saves, on a busy machine:
 | a function in a source | 0.4 s | 1.5 s | 0.2 s | 1.0 s |
 | a header inside the precompiled one | 7.9 s | 8.5 s | 3.9 s | 6.5 s |
 
+**Unity builds** need nothing special: each unity file is one source, and an edit
+to a file in it is an edit to that source. With 8 files of 30 functions in one, a
+save took 3.0 s with gcc and 3.1 s with clang. The project's own compile of the
+file took 2.7 s and 3.0 s, its build with the link 3.7 s and 2.9 s. hotcraft's
+own part was under 0.1 s, so splitting the file up again isn't worth it.
+
 ## Known limits
 
 - **A header saved in the first seconds may be refused** if hotcraft hadn't

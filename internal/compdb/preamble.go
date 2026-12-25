@@ -2,10 +2,13 @@ package compdb
 
 import (
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 )
+
+var unity = regexp.MustCompile(`["<][^">]*\.(c|cc|cp|cxx|cpp|CPP|c\+\+|C)[">]`)
 
 // Preamble returns the start of a source file, up to its last include. Only
 // comments, blank lines and directives come before that, and no #if is left
@@ -54,6 +57,9 @@ func Preamble(src string) string {
 				case "endif":
 					depth--
 				case "include":
+					if unity.MatchString(s) {
+						return src[:end] // a save of that source would make the header stale
+					}
 					include = true
 				}
 				if depth == 0 && include {

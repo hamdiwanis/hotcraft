@@ -98,5 +98,5 @@ it compiles.
 
 ## Other set-ups
 
-Precompiled headers of your project work as in your own build. What doesn't is in
+Precompiled headers and unity builds work as in your own build. What doesn't is in
 [the known limits](spike-results.md#known-limits).

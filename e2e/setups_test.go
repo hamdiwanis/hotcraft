@@ -192,3 +192,64 @@ func (a *app) files(folder string) string {
 	})
 	return out.String()
 }
+
+func TestUnity(t *testing.T) {
+	t.Parallel()
+	files := map[string]string{"main.cpp": `#include <cstdio>
+#include <unistd.h>
+int one_a(); int one_b(); int two_a(); int two_b(); int more();
+int main() {
+  for (int n = 1;; n++) {
+    std::printf("n=%d a1=%d b1=%d a2=%d b2=%d more=%d\n", n, one_a() / n, one_b() / n, two_a() / n, two_b() / n, more() - n);
+    std::fflush(stdout);
+    usleep(20000);
+  }
+}
+`, "more.cpp": "static int first() { return 1; }\nint early = first();\nstatic int calls;\nint more() { return ++calls; }\n"}
+	for _, l := range []string{"one", "two"} {
+		include := ""
+		for _, f := range []string{"a", "b"} {
+			files[l+"/"+f+".cpp"] = strings.NewReplacer("LIB", l, "FILE", f).Replace(
+				"static int calls_FILE;\nstatic int step_FILE() { return ++calls_FILE; }\nint LIB_FILE() { return step_FILE() * 10; }\n")
+			include += "#include \"DIR/" + l + "/" + f + ".cpp\"\n"
+		}
+		files["build/"+l+".dir/Unity/unity_0_cxx.cxx"] = include
+	}
+	files["build/app.dir/Unity/unity_0_cxx.cxx"] = "#include \"DIR/main.cpp\"\n#include \"DIR/more.cpp\"\n"
+	a := scratch(t, files)
+	var commands, objs []string
+	for _, l := range []string{"one", "two", "app"} {
+		o := l + ".dir/Unity/unity_0_cxx.cxx.o"
+		commands = append(commands, "CXX -g -std=gnu++17 -o "+o+" -c DIR/build/"+strings.TrimSuffix(o, ".o"))
+		objs = append(objs, o)
+	}
+	a.made("build", append(commands, "CXX -g -o ../app "+strings.Join(objs, " "))...)
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+	a.mode = "" // these files never get faster, so don't wait for that
+	first := a.next()
+	a.want(first, "a1", "10", "b1", "10", "a2", "10", "b2", "10", "more", "0")
+	a.patched(a.edit("one/a.cpp", "* 10", "* 20"), "one_a()")
+	a.want(a.next(), "a1", "20", "b1", "10", "a2", "10", "b2", "10")
+	a.patched(a.edit("two/a.cpp", "* 10", "* 30"), "two_a()")
+	a.want(a.next(), "a1", "20", "b1", "10", "a2", "30", "b2", "10")
+	a.patched(a.edit("two/b.cpp", "return ++calls_b", "calls_b += 2; return --calls_b"), "step_b()")
+	a.want(a.next(), "a1", "20", "b1", "10", "a2", "30", "b2", "10", "more", "0")
+	a.patched(a.edit("more.cpp", "++calls", "++calls + 7"), "more()")
+	a.want(a.next(), "b1", "10", "b2", "10", "more", "7")
+
+	a.patched(a.edit("one/a.cpp", "return step_a() * 20;", "auto twice = [](int n) { return n * 2; }; return twice(step_a()) * 20;"), "one_a()", "*")
+	a.want(a.next(), "a1", "40", "b1", "10")
+	a.patched(a.edit("one/b.cpp", "return step_b() * 10;", "auto more = [](int n) { return n * 3; }; return more(step_b()) * 10;"), "one_b()", "*")
+	a.patched(a.edit("one/a.cpp", "n * 2", "n * 4"), "one_a()", "*")
+	a.want(a.next(), "a1", "80", "b1", "30", "a2", "30")
+	a.refused(a.edit("more.cpp", "return 1;", "return 2;"), "only runs at startup")
+	a.edit("more.cpp", "return 2;", "return 1;")
+	a.write("one/c.cpp", "static int calls;\nint one_c() { return ++calls * 0 + 1; }\n")
+	a.patched(a.edit("one/a.cpp", "return twice", "return one_c() + twice", "static int calls_a;", "int one_c();\nstatic int calls_a;"), "one_a()", "*")
+	a.want(a.next(), "a1", "80", "b1", "30", "pid", first["pid"])
+	for _, l := range a.snapshot(&a.fast) {
+		if strings.Contains(l, "faster now") {
+			t.Errorf("hotcraft said %q, but each save changes what it precompiled", l)
+		}
+	}
+}

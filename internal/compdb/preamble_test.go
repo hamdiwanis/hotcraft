@@ -24,6 +24,8 @@ func TestPreamble(t *testing.T) {
 		"windows":                  "#include <a>\r\n\r\n#include <b>\r\n|int x;\r\n",
 		"no last newline":          "#include <a>\n|#include <b>",
 		"one-line comment":         "/* c */\n#include <a>\n|int x;\n",
+		"unity build":              "|/* c */\n\n#include \"/p/a.cpp\"\n#include \"/p/b.cpp\"\n",
+		"headers of a unity build": "#include <a.h>\n|#include \"b.c\"\n#include <c.h>\n",
 	} {
 		want, rest, _ := strings.Cut(src, "|")
 		if got := Preamble(want + rest); got != want {

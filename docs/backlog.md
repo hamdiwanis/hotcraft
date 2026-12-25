@@ -34,7 +34,7 @@ version 2.11.5, on 25 December 2026.
 | New globals with a constructor | 🟡 not with Clang | 🟡 restarts if they use the program's other variables |
 | Choose the moment of the patch | ✅ | ✅ with an optional header |
 | Several processes, other machines | ✅ | ❌ |
-| Unity builds | ✅ | not tried |
+| Unity builds | ✅ | ✅ |
 | Visual Studio, Rider | ✅ | 🟡 an extension for VS Code, and any editor without one |
 | Code in a function that never returns | ❌ | 🟡 most edits of a loop; otherwise restarts with `-build`, or says so |
 
@@ -129,3 +129,4 @@ What other tools have too, found when hotcraft was compared with them.
 | **hcc is killed** | From any moment, the program goes on, and no patch is there by half. The next hcc says what was patched. | done on Linux x86-64, not run on a Mac yet. [Moment by moment](spike-results.md#when-hotcraft-is-killed), with two short gaps that are left |
 | **Stop and time out a compile** | Ctrl-C, SIGTERM and SIGHUP end hcc within a second, with every compiler and build that it started. A newer save stops the compile of the older one. A compile that hangs is stopped after 10 minutes, or as `compile_limit` says, and hcc names the file. | done on Linux, not run on a Mac yet. A newer save doesn't stop your own build: it runs again afterwards. [What can take longer](spike-results.md#known-limits) |
 | **Precompiled headers** of the project | A project with CMake's `target_precompile_headers` starts and takes an edit, no slower than its own build. An edit to a header inside goes live or is refused. | done on Linux, with CMake, Meson and plain commands. Not run on a Mac yet |
+| **Unity builds** with several targets | Edits go live in each, and statics with the same name keep their values. | done on Linux. A save takes as long as the project's own compile of that file, so hotcraft doesn't split it |

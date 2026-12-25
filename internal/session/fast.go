@@ -208,7 +208,7 @@ func (s *Session) precompile(u *unit) (done bool, err error) {
 	}
 
 	if pre == "" {
-		return refuse("it doesn't start with includes")
+		return refuse("it doesn't start with headers")
 	}
 
 	dir, err := os.MkdirTemp(s.tmp, "p")
