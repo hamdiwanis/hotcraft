@@ -91,7 +91,10 @@ stood still for 0.3 s.
 
 - **Lambdas:** adding one before another renumbers them, and an existing
   `std::function` then ran the wrong body: it returned -32616578 instead of
-  612. Lambdas added, removed, reordered or with other captures are refused.
+  612. Lambdas are told apart by their code now, whatever their number.
+- **Structs without a name of their own,** `typedef struct { … } Point;` as in
+  much C code: a new field was patched in, and the objects the program had were
+  too small for it. It's refused now, as for other structs.
 - **Linux, threads that block all signals:** the patch hung. They are paused
   with `ptrace` now, which works.
 - **Linux, late stop signals:** a thread that got its signal after the stop
@@ -374,15 +377,15 @@ that is now called in another way, one of two functions that share their code
 (`-Wl,--icf=all`, `-fipa-icf`), a header whose code is also in a file that isn't
 in `compile_commands.json`, and `-flto`. If the program switches stacks itself
 (`swapcontext`, Boost.Context), so is every edit that needs the look at the
-stacks. With clang, so is a change in a coroutine: its optimised code doesn't say
-what a suspended one keeps.
+stacks.
 
 **Turning it off for one file.** `hcc deoptimize FILE` compiles the file with
 `-O0` and replaces its functions in the running program. Saves of it stay
 unoptimised until `hcc optimize FILE`, which puts the original bytes back, or
 optimised code of what was edited meanwhile. What stays optimised: the copies of
 its functions inside of other files, a function that is running until it is
-called again, and functions too small for a jump. A restart ends it. Two kinds
+called again, and functions too small for a jump. A restart ends it. If lambdas
+were added, removed or moved meanwhile, `hcc optimize` is refused. Two kinds
 of files are refused: those with coroutines, and with clang those with a static
 number that only ever has two values, because clang keeps it as a single byte. A
 `bool` is fine.
@@ -636,9 +639,16 @@ in all three.
   more.
 - **If hotcraft is killed while it attaches,** calls such as `epoll_wait` in other
   threads can return early.
-- **Adding a lambda to a function that has one is refused**, even when it
-  would be safe. With clang, so are edits that renumber lambdas elsewhere in
-  the file. hotgraft's matching by content is the model for improving this.
+- **Lambdas:** adding, removing, moving and changing them goes live. A closure
+  that exists runs its lambda's new code, or keeps the old code if the lambda
+  was removed. Refused are other captures or parameters, and several changes in
+  one function that leave it unclear which lambda is which, such as two constants
+  that change places. Two saves often work then. A lambda replaced by another with
+  the same captures and parameters, in the same place, counts as changed. In an
+  optimised file, only the code of a lambda can change: adding, removing or moving
+  one is refused, because such a file doesn't have the code of each.
+- **A changed coroutine is refused:** one that waits would go on in the new code
+  with the variables of the old.
 - **A function that never returns keeps its old code,** such as a main loop.
   Moving the loop's body into a function of its own makes it editable. In an
   optimised build, that code can hold a copy of the function you edit. hotcraft

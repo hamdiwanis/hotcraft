@@ -21,7 +21,7 @@ func (s *Session) unpatch() {
 	}
 	for src, p := range s.exe.parts {
 		u, live := p.unit, s.exe.prog.Objects[src]
-		u.pending = u.pending || live != s.built.Objects[src] && live == u.last.file
+		u.pending = u.pending || live != s.built.Objects[src] && live.Compiled() == u.last.file
 		p.types = p.first
 	}
 	s.exe.prog, s.exe.armed, s.replaced = s.built.Clone(), 0, nil

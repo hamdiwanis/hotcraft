@@ -2,6 +2,7 @@ package link
 
 import (
 	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -16,6 +17,7 @@ type plain struct {
 	globals map[string]*Known
 	half    map[string]bool // variables that the program never read, so what was written to them is lost
 	fixed   map[string]bool // variables that nothing wrote; true if they are in read-only memory
+	unnamed []string        // the lambdas and other types without a name in the unoptimised file
 }
 
 // Plain reports whether a file runs without optimisation for now.
@@ -60,7 +62,13 @@ func (l *linker) deoptimize(c Change) (show func()) {
 			break
 		}
 	}
-	was := &plain{object: old, locals: maps.Clone(p.Locals[source]), globals: map[string]*Known{}, half: map[string]bool{}, fixed: map[string]bool{}}
+	for _, n := range slices.Sorted(maps.Keys(old.Lambdas)) {
+		is, ok := f.Lambdas[n]
+		if was := old.Lambdas[n]; ok && (is.Line != was.Line || is.Column != was.Column || is.Captures != was.Captures) {
+			l.reason("the compiler gives the lambda %s another number without optimisation", n)
+		}
+	}
+	was := &plain{unnamed: unnamed(f), object: old, locals: maps.Clone(p.Locals[source]), globals: map[string]*Known{}, half: map[string]bool{}, fixed: map[string]bool{}}
 	l.exposed(old, f, was)
 
 	own := map[string]*Known{}
@@ -210,6 +218,13 @@ func (l *linker) lostHalf(changes []Change) {
 // the rest its old one.
 func Optimize(parts []Part) ([]*Patch, error) {
 	was := make([]*former, len(parts))
+	for _, p := range parts {
+		for _, c := range p.Changes {
+			if f := p.Objects[c.Source]; f != f.Compiled() || !slices.Equal(unnamed(f), p.plain[c.Source].unnamed) {
+				return nil, &Restart{Reasons: []string{"a lambda was added, removed or moved since " + filepath.Base(c.Source) + " runs without optimisation, and the program may still use the ones from before"}}
+			}
+		}
+	}
 	for i, p := range parts {
 		for _, c := range p.Changes {
 			was[i] = p.former(c.Source)
@@ -231,6 +246,12 @@ func Optimize(parts []Part) ([]*Patch, error) {
 		}
 	}
 	return out, nil
+}
+
+// unnamed lists a file's types without a name, with the program's numbers.
+func unnamed(f *obj.File) []string {
+	types, _ := f.Unnamed()
+	return slices.Sorted(maps.Keys(types))
 }
 
 // former is what a file was like before Deoptimize.

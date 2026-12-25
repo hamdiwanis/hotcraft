@@ -630,12 +630,11 @@ func (s *Session) connected(c *agent.Conn) error {
 }
 
 type compiled struct {
-	file   *obj.File
-	types  layout.Types
-	places map[string]layout.Place // of its functions, by symbol
-	deps   []string
-	fast   bool
-	made   map[string]version // the files it was made from
+	file  *obj.File
+	types layout.Types
+	deps  []string
+	fast  bool
+	made  map[string]version // the files it was made from
 }
 
 // compile returns the results and errors of the units.
@@ -718,14 +717,16 @@ func (s *Session) compileWith(ctx context.Context, u *unit, f *fast, src, keep s
 	c.deps = s.deps(deps, u)
 	var wg sync.WaitGroup
 	var terr error
+	var lambdas layout.Lambdas
+	var places map[string]obj.Place
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		c.types, terr = layout.Read(o)
+		c.types, lambdas, terr = layout.Read(o)
 	}()
 	go func() {
 		defer wg.Done()
-		c.places, _ = layout.Places(o) // without them, only "what ran?" has less to say
+		places, _ = layout.Places(o) // without them, only "what ran?" has less to say
 	}()
 	if u.Optimised() != "" || u.optimised != nil {
 		c.file, err = obj.OpenOptimised(o)
@@ -738,7 +739,10 @@ func (s *Session) compileWith(ctx context.Context, u *unit, f *fast, src, keep s
 	} else if err == nil {
 		c.file.Debug = nil
 	}
-	if err = errors.Join(err, terr); err == nil && f != nil {
+	if err = errors.Join(err, terr); err == nil {
+		c.file.Lambdas, c.file.Places = lambdas, places
+	}
+	if err == nil && f != nil {
 		c.fast = true
 		c.file.Equate(f.pairs)
 		for n, l := range f.missing {
@@ -860,7 +864,7 @@ func (s *Session) Patch(files map[string]bool, current func() bool) (res *Result
 	}
 	did.Sources = len(units)
 	if s.Debugged() {
-		if _, _, err := s.plan(units, did); err != nil {
+		if _, _, _, err := s.plan(units, did); err != nil {
 			return nil, err // before waiting for a program that is stopped
 		}
 	}

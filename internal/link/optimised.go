@@ -371,6 +371,11 @@ func (l *linker) renumbered(old, new *obj.File) {
 			l.reason("a lambda was added, removed or moved in _Z%s", strings.TrimSuffix(strings.TrimSuffix(fn, "NK"), "E"))
 		}
 	}
+	for _, n := range slices.Sorted(maps.Keys(old.Lambdas)) {
+		if is, ok := new.Lambdas[n]; ok && is.Captures != old.Lambdas[n].Captures {
+			l.reason("the captures of a lambda changed: %s", n)
+		}
+	}
 }
 
 // Symbols have _ZZ4mainENKUliE0_clEi for the second lambda in main, or with

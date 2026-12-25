@@ -60,6 +60,9 @@ type Program struct {
 	anew   map[string]bool            // shared symbols that moved: the loader still finds the old ones
 	absent map[string]map[string]bool // by source file: what it had when the program was built, but isn't found
 
+	gone  map[string][]*kind // by source file: unnamed types that aren't in it anymore
+	twins map[string]bool    // unnamed types that could be another just like them
+
 	Page            uint64
 	Code, CodeEnd   uint64 // free part of the code pool
 	DataAt, DataEnd uint64 // free part of the data pool
@@ -92,6 +95,8 @@ type Change struct {
 	// Relies says for Deoptimize which old functions were fitted to registers
 	// or to a stack that the ones they call leave alone. They must not be running.
 	Relies func(name string) bool
+
+	matched func() // what Match found, for when it's live
 }
 
 // Restart is the error for a save that can't be patched in.
@@ -317,8 +322,6 @@ func (l *linker) compare() {
 		if old := p.Objects[c.Source]; old != nil {
 			if l.Optimised[c.Source] {
 				l.renumbered(old, c.New)
-			} else {
-				l.checkLambdas(old, c.New)
 			}
 			l.checkOdd(c.Source, old, c.New)
 			if c.New.ExecStack && !old.ExecStack && !p.ExecStack {
@@ -350,6 +353,8 @@ func (l *linker) compare() {
 				continue
 			}
 			switch {
+			case a.Kind == obj.Text && obj.IsCoroutine(a.Name()):
+				l.reason("a coroutine changed, and one that waits would go on in the new code: %s", a.Name())
 			case a.Kind == obj.Text:
 				if !l.replaceable(c.Source, k, c.New, a) {
 					continue
@@ -507,51 +512,13 @@ func (l *linker) finish() {
 	l.patch.spend = func() { p.Code, p.DataAt = end, dend }
 }
 
-// checkLambdas refuses changes that renumber lambdas. The program may hold
-// closures of the old ones, in a std::function for example, and they call a
-// body by its number: they would run another lambda's code.
-func (l *linker) checkLambdas(old, new *obj.File) {
-	type group map[string]string // number to fingerprint
-	groups := func(f *obj.File) map[string]group {
-		out := map[string]group{}
-		for _, a := range f.Atoms {
-			if a.Kind != obj.Text {
-				continue
-			}
-			if fn, id, ok := obj.Lambda(a.Name()); ok {
-				if out[fn] == nil {
-					out[fn] = group{}
-				}
-				out[fn][id] = f.Fingerprint(a)
-			}
-		}
-		return out
-	}
-	now := groups(new)
-	for fn, was := range groups(old) {
-		is := now[fn]
-		same := len(is) == len(was)
-		for id, fp := range was {
-			nfp, ok := is[id]
-			same = same && ok
-			if ok && nfp != fp {
-				for other, ofp := range was {
-					if other != id && ofp == nfp {
-						same = false // they changed places
-					}
-				}
-			}
-		}
-		if !same {
-			l.reason("a lambda was added, removed or moved in %s", strings.TrimSuffix(strings.Replace(fn, "_ZZ", "_Z", 1), "E"))
-		}
-	}
-}
-
 func (l *linker) record() {
 	l.patch.commit = append(l.patch.commit, func() {
 		for _, c := range l.changes {
 			l.Objects[c.Source] = c.New
+			if c.matched != nil {
+				c.matched()
+			}
 		}
 	})
 }

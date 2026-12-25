@@ -32,12 +32,10 @@ func TestLambdas(t *testing.T) {
 	a.want(a.next(), "callback", "606")
 	a.patched(a.edit("main.cpp", "return base + x;", "return base + x * 2;"), "operator()(int) const", "*")
 	a.want(a.next(), "callback", "612")
-	said := a.edit("main.cpp", "// LAMBDAS", "auto first = [](int x) { return x - 1; };\n\tbase = first(base);")
-	if !strings.Contains(said, "not patched") || !strings.Contains(said, "lambda") {
-		t.Errorf("a lambda before another: %s", said)
-	}
+	a.patched(a.edit("main.cpp", "// LAMBDAS", "auto first = [](int x) { return x - 1; };\n\tbase = first(base);"), "make_callback(int)", "*")
+	a.want(a.next(), "callback", "612")
 	a.edit("main.cpp", "auto first = [](int x) { return x - 1; };\n\tbase = first(base);", "// LAMBDAS")
-	said = a.edit("main.cpp", "return [base](int x) { return base + x * 2; };", "long more = 5;\n\treturn [more, base](int x) { return base + x + (int)more; };")
+	said := a.edit("main.cpp", "return [base](int x) { return base + x * 2; };", "long more = 5;\n\treturn [more, base](int x) { return base + x + (int)more; };")
 	if !strings.Contains(said, "not patched") || !strings.Contains(said, "lambda") {
 		t.Errorf("a lambda with other captures: %s", said)
 	}

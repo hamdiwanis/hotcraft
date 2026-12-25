@@ -238,7 +238,6 @@ func (s *Session) own(m *module) []*counted {
 	}
 	var out []*counted
 	for _, src := range slices.Sorted(maps.Keys(m.parts)) {
-		u := m.parts[src].unit
 		if !m.parts[src].used {
 			continue
 		}
@@ -247,7 +246,7 @@ func (s *Session) own(m *module) []*counted {
 				continue
 			}
 			name := f.Names[0].Name
-			p, ok := u.last.places[name]
+			p, ok := m.prog.Objects[src].Places[name]
 			if p.File = filepath.Clean(p.File); !ok || !files[p.File] || seen[f.Addr] {
 				continue
 			}

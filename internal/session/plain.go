@@ -52,13 +52,13 @@ func (s *Session) Deoptimized() []string {
 // whole fails if a module doesn't have the part's source as it is now.
 func (s *Session) whole(p *part) error {
 	u, is := p.unit, p.in.prog.Objects[p.unit.Source]
-	if u.current() && u.last.file == is {
+	if u.current() && u.last.file == is.Compiled() {
 		return nil
 	}
 	if _, err := s.compileOne(u); err != nil {
 		return err
 	}
-	if pairs, why := obj.Same(is, u.last.file); why != "" || len(pairs) > 0 {
+	if pairs, why := obj.Same(is.Compiled(), u.last.file); why != "" || len(pairs) > 0 {
 		return fmt.Errorf("%s has changes that aren't in the program", filepath.Base(u.Source))
 	}
 	return nil

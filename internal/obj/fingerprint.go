@@ -3,7 +3,6 @@ package obj
 import (
 	"bytes"
 	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"io"
 	"regexp"
@@ -15,6 +14,9 @@ import (
 // private labels: a reference to a string or an unnamed constant counts by
 // content, one to a function or a variable by name. A named constant counts
 // by both, so changing a const table changes the functions that read it.
+//
+// The types without a name that it mentions follow after a space each: their
+// numbers aren't part of what it does, but which ones they are is.
 func (f *File) Fingerprint(a *Atom) string {
 	if f.fps == nil {
 		f.fps = map[*Atom]string{}
@@ -23,7 +25,7 @@ func (f *File) Fingerprint(a *Atom) string {
 		return s
 	}
 	f.fps[a] = "cycle:" + a.Name() // while it is being computed
-	h := sha256.New()
+	h := &text{Writer: sha256.New()}
 	switch a.Kind {
 	case Data, BSS, TLS:
 		// A Mach-O variable reaches to the next one, padding included, and so
@@ -47,14 +49,14 @@ func (f *File) Fingerprint(a *Atom) string {
 			f.handlers(h, fr)
 		}
 	}
-	s := hex.EncodeToString(h.Sum(nil)[:16])
+	s := h.sum()
 	f.fps[a] = s
 	return s
 }
 
 // handlers adds which exceptions a function catches. Its code only has numbers
 // for their types.
-func (f *File) handlers(w io.Writer, fr *Frame) {
+func (f *File) handlers(w *text, fr *Frame) {
 	for _, r := range fr.FDE.Relocs {
 		t := r.Sym.Atom
 		if r.Off == 8 || t == nil { // where the function is
@@ -78,10 +80,10 @@ func (f *File) handlers(w io.Writer, fr *Frame) {
 	}
 }
 
-func (f *File) target(w io.Writer, from *Atom, r Reloc, s *Sym) {
+func (f *File) target(w *text, from *Atom, r Reloc, s *Sym) {
 	t := s.Atom
 	if t == nil {
-		fmt.Fprintf(w, "extern %s %d", s.Name, r.Add)
+		fmt.Fprintf(w, "extern %s %d", f.neutral(w, s.Name), r.Add)
 		return
 	}
 	off := int64(s.Off) + r.Add
@@ -90,20 +92,20 @@ func (f *File) target(w io.Writer, from *Atom, r Reloc, s *Sym) {
 	case t == from:
 		fmt.Fprintf(w, "self %d", off)
 	case IsPart(name):
-		fmt.Fprintf(w, "part %d %s", off, f.Fingerprint(t))
+		fmt.Fprintf(w, "part %d %s", off, w.part(f.Fingerprint(t)))
 	case IsStartup(name):
 		// Their names are numbered, and any new string shifts the numbers.
-		fmt.Fprintf(w, "startup %d %s", off, f.Fingerprint(t))
+		fmt.Fprintf(w, "startup %d %s", off, w.part(f.Fingerprint(t)))
 	case name != "" && (t.Kind != ROData || IsVTable(name) || IsTypeInfo(name)):
-		fmt.Fprintf(w, "name %s %d", name, off)
+		fmt.Fprintf(w, "name %s %d", f.neutral(w, name), off)
 	case name != "":
-		fmt.Fprintf(w, "const %s %d %s", name, off, f.Fingerprint(t))
+		fmt.Fprintf(w, "const %s %d %s", f.neutral(w, name), off, w.part(f.Fingerprint(t)))
 	case t.Kind == ROData && len(t.Relocs) == 0 && len(t.Data) > 0 && t.shared():
 		// ELF keeps all strings of a file in one section. Hash what the
 		// reference points at.
 		w.Write(f.piece(t, constant(r, s)))
 	default:
-		fmt.Fprintf(w, "private %d %s", off, f.Fingerprint(t))
+		fmt.Fprintf(w, "private %d %s", off, w.part(f.Fingerprint(t)))
 	}
 }
 

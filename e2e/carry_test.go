@@ -124,6 +124,34 @@ func TestCarryRefused(t *testing.T) {
 	a.carried(first, 32)
 }
 
+// The program holds two lambdas. When the fields change places, each has the
+// code that the other had.
+func TestCarryLambdas(t *testing.T) {
+	t.Parallel()
+	a, first := startCarry(t)
+	if a.unseen(first) {
+		return
+	}
+	const x = "\tfirst = [](const Hero &h) { return h.x; };\n"
+	a.patched(a.edit("main.cpp", "static void round(int tick) {\n", `static int (*first)(const Hero &), (*second)(const Hero &);
+static void keep() {
+	if (first) return;
+`+x+`	second = [](const Hero &h) { return h.lives; };
+}
+static void round(int tick) {
+	keep();
+`, "extra(world.hero)", "10 * (first(world.hero) == world.hero.x) + (second(world.hero) == world.hero.lives)"), "round(int)", "*")
+	a.want(a.next(), "extra", "11")
+	a.patched(a.edit("carry.h", "\tint lives = 3;\n", "", "int x = 1;", "int x = 1;\n\tint lives = 3;"), "*")
+	a.want(a.next(), "extra", "11", "hooks", "1")
+	a.carried(first, 16)
+
+	a.patched(a.edit("main.cpp", x, ""), "keep()")
+	a.want(a.next(), "extra", "11")
+	a.refused(a.edit("carry.h", "// NEW", "int hats[4] = {4};"), "a lambda that was removed may still use the old one: keep()")
+	a.want(a.next(), "extra", "11", "hooks", "1")
+}
+
 func TestCarryImpossible(t *testing.T) {
 	t.Parallel()
 	a, first := startCarry(t, "-DREFUSED")

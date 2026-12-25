@@ -7,19 +7,16 @@ import (
 	"debug/macho"
 	"encoding/binary"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
-)
 
-// Place is where a function is in the sources.
-type Place struct {
-	File string
-	Line int
-}
+	"github.com/hamdiwanis/hotcraft/internal/obj"
+)
 
 // Places finds the functions of an object file in the sources. The keys are
 // their symbols.
-func Places(path string) (map[string]Place, error) {
+func Places(path string) (map[string]obj.Place, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -34,10 +31,10 @@ func Places(path string) (map[string]Place, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]Place{}
-	var files []*dwarf.LineFile
+	out := map[string]obj.Place{}
+	var all []*dwarf.LineFile
 	var unit *dwarf.Entry
-	var opening map[uint64]Place
+	var opening map[uint64]obj.Place
 	r := d.Reader()
 	for {
 		e, err := r.Next()
@@ -46,16 +43,13 @@ func Places(path string) (map[string]Place, error) {
 		}
 		switch e.Tag {
 		case dwarf.TagCompileUnit:
-			unit, files, opening = e, nil, nil
-			if lr, err := d.LineReader(e); err == nil && lr != nil {
-				files = lr.Files()
-			}
+			unit, all, opening = e, files(d, e), nil
 		case dwarf.TagSubprogram:
 			pc, ok := e.Val(dwarf.AttrLowpc).(uint64)
 			if !ok || names[pc] == nil {
 				continue
 			}
-			p, ok := place(d, e, files)
+			p, ok := place(d, e, all)
 			if n, _ := e.Val(dwarf.AttrName).(string); !ok && strings.HasPrefix(n, "operator()") {
 				if opening == nil {
 					opening = openings(d, unit, names)
@@ -71,14 +65,29 @@ func Places(path string) (map[string]Place, error) {
 	}
 }
 
+// files returns the files that a unit's entries refer to by number.
+func files(d *dwarf.Data, unit *dwarf.Entry) []*dwarf.LineFile {
+	r, err := d.LineReader(unit)
+	if r == nil || err != nil {
+		return nil
+	}
+	out := r.Files()
+	// debug/dwarf puts the build's directory before the absolute name that clang
+	// writes for a source outside of it.
+	if n, _ := unit.Val(dwarf.AttrName).(string); filepath.IsAbs(n) && len(out) > 0 && out[0] != nil {
+		out[0].Name = n
+	}
+	return out
+}
+
 // place looks at a function's entry, and at those that it refers to for what
 // it doesn't say itself. The compiler's own functions, such as a destructor
 // that nobody wrote, have no place.
-func place(d *dwarf.Data, e *dwarf.Entry, files []*dwarf.LineFile) (Place, bool) {
+func place(d *dwarf.Data, e *dwarf.Entry, files []*dwarf.LineFile) (obj.Place, bool) {
 	var file, line int64
 	for range 4 {
 		if own, _ := e.Val(dwarf.AttrArtificial).(bool); own {
-			return Place{}, false
+			return obj.Place{}, false
 		}
 		if v, ok := e.Val(dwarf.AttrDeclFile).(int64); ok && file == 0 {
 			file = v
@@ -102,15 +111,15 @@ func place(d *dwarf.Data, e *dwarf.Entry, files []*dwarf.LineFile) (Place, bool)
 		e = next
 	}
 	if line == 0 || file < 0 || file >= int64(len(files)) || files[file] == nil {
-		return Place{}, false
+		return obj.Place{}, false
 	}
-	return Place{files[file].Name, int(line)}, true
+	return obj.Place{File: files[file].Name, Line: int(line)}, true
 }
 
 // openings returns the first line of each function. gcc says nowhere else where
 // the body of a lambda is.
-func openings(d *dwarf.Data, unit *dwarf.Entry, names map[uint64][]string) map[uint64]Place {
-	out := map[uint64]Place{}
+func openings(d *dwarf.Data, unit *dwarf.Entry, names map[uint64][]string) map[uint64]obj.Place {
+	out := map[uint64]obj.Place{}
 	r, err := d.LineReader(unit)
 	if r == nil || err != nil {
 		return out
@@ -121,7 +130,7 @@ func openings(d *dwarf.Data, unit *dwarf.Entry, names map[uint64][]string) map[u
 			return out
 		}
 		if _, ok := out[l.Address]; !ok && names[l.Address] != nil && l.File != nil {
-			out[l.Address] = Place{l.File.Name, l.Line}
+			out[l.Address] = obj.Place{File: l.File.Name, Line: l.Line}
 		}
 	}
 }

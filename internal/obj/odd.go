@@ -124,13 +124,13 @@ func (f *File) Once(fn *Atom) map[string]string {
 		case n == "cxa_guard_acquire":
 			guard, from, first = last, r.Off, i+1
 		case n == "cxa_guard_release" && guard != "":
-			h := sha256.New()
+			h := &text{Writer: sha256.New()}
 			h.Write(fn.Data[from:r.Off])
 			for _, r := range rs[first:i] {
 				fmt.Fprintf(h, "\n%d %d ", r.Off-from, r.Kind)
 				f.target(h, fn, r, r.Sym)
 			}
-			out[guard], guard = string(h.Sum(nil)), ""
+			out[guard], guard = h.sum(), ""
 		}
 	}
 	return out
