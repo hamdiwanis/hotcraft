@@ -1423,6 +1423,9 @@ nested function's jump to a label of the function around it went to the old copy
   fail, many saves of optimised files are refused, and changed structs need a
   restart in spite of [hooks](hooks.md). hotcraft then can't say either which
   functions still run their old code.
+- **Linux without `ptrace`, and a program that replaces itself with `exec`** in the
+  same moment as a patch: the signal can come too late and end the new program. A
+  process that the program forked is safe from that.
 - **`hcc attach` refuses** programs that are statically linked, stopped or held
   by a debugger, that restrict their own system calls (seccomp), that run with a
   shadow stack (CET), that use musl or ThreadSanitizer, that were patched

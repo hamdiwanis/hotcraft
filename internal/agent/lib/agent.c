@@ -2598,6 +2598,7 @@ static void in_child(void) {
 			hang_up(fd);
 		} else {
 			// Later, it could take the number of a file that the program expects.
+			use_signal(SIGURG); // ignored by default, so a late one doesn't end what the fork runs with exec
 			if (!open_wake()) holding = hold_loads;
 			if (start_serving(fd)) holding = 0;
 		}
