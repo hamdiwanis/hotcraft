@@ -85,11 +85,12 @@ type Session struct {
 
 	hooks hooks
 
-	loaded []agent.Loaded     // all that the program has loaded, in that order
-	images map[uint64]*module // the same by number; nil if hotcraft leaves it alone
-	pools  []pool             // of libraries that were closed
-	held   bool               // the program waits when it loads a library
-	joined bool               // the program was running before
+	loaded  []agent.Loaded          // all that the program has loaded, in that order
+	images  map[uint64]*module      // the same by number; nil if hotcraft leaves it alone
+	strange map[uint64]*image.Image // those that it leaves alone, once elsewhere has read them
+	pools   []pool                  // of libraries that were closed
+	held    bool                    // the program waits when it loads a library
+	joined  bool                    // the program was running before
 
 	faster faster
 	Notice func(string) // told about faster compiles; may be called at any time
@@ -480,7 +481,7 @@ func (s *Session) disconnect() {
 		s.sock.Close()
 	}
 	s.pauser, s.Conn, s.sock, s.fallback, s.hooks, s.calls = nil, nil, nil, "", hooks{}, calls{}
-	s.libs, s.loaded, s.images, s.pools, s.held, s.joined = nil, nil, nil, nil, false, false
+	s.libs, s.loaded, s.images, s.strange, s.pools, s.held, s.joined = nil, nil, nil, nil, nil, false, false
 }
 
 // ErrEnded means that the program ended before hotcraft could connect to it.

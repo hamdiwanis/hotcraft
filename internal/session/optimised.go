@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/agent"
+	"github.com/hamdiwanis/hotcraft/internal/image"
 	"github.com/hamdiwanis/hotcraft/internal/link"
 	"github.com/hamdiwanis/hotcraft/internal/obj"
 	"github.com/hamdiwanis/hotcraft/internal/pause"
@@ -73,13 +74,39 @@ func (s *Session) elsewhere(files map[string]bool) string {
 		if known[f] {
 			continue
 		}
-		for _, m := range s.modules() {
-			if n := m.im.Copies(f, known); n != "" {
+		for _, im := range s.allImages() {
+			if n := im.Copies(f, known); n != "" {
 				return fmt.Sprintf("%s has its own copy of code from %s, and isn't in compile_commands.json", filepath.Base(n), filepath.Base(f))
 			}
 		}
 	}
 	return ""
+}
+
+// allImages returns the files of all that the program has loaded, except for the
+// system's: some may have no source that hcc knows.
+func (s *Session) allImages() []*image.Image {
+	var out []*image.Image
+	for _, m := range s.modules() {
+		out = append(out, m.im)
+	}
+	for _, l := range s.loaded {
+		if s.images[l.ID] != nil || l.From == s.Conn.Exe || system(l.Path) {
+			continue
+		}
+		im, ok := s.strange[l.ID]
+		if !ok {
+			if s.strange == nil {
+				s.strange = map[uint64]*image.Image{}
+			}
+			im = openLibrary(l.Path)
+			s.strange[l.ID] = im
+		}
+		if im != nil {
+			out = append(out, im)
+		}
+	}
+	return out
 }
 
 func codes(spans []link.Span) []pause.Code {

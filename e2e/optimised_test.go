@@ -154,25 +154,45 @@ func TestLinkTimeOptimisation(t *testing.T) {
 func TestUnknownFile(t *testing.T) {
 	t.Parallel()
 	a := buildWith(t, "opt", func(string) []string { return []string{"-g", "-O2"} })
-	db := filepath.Join(a.dir, "compile_commands.json")
-	b, err := os.ReadFile(db)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var entries []map[string]any
-	if err := json.Unmarshal(b, &entries); err != nil {
-		t.Fatal(err)
-	}
-	b, _ = json.Marshal(slices.DeleteFunc(entries, func(e map[string]any) bool { return e["file"] == filepath.Join(a.dir, "more.cpp") }))
-	if err := os.WriteFile(db, b, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	a.unlist("more.cpp")
 	a.start(os.Getenv("HOTCRAFT_FAST"), nil)
 	said := a.edit("work.h", "clamp(x) * 1", "clamp(x) * 2")
 	if !strings.Contains(said, "more.cpp has its own copy of code from work.h, and isn't in compile_commands.json") {
 		t.Errorf("not refused: %s", said)
 	}
 	a.want(a.next(), "percent", "50/50")
+}
+
+func TestUnknownLibrary(t *testing.T) {
+	t.Parallel()
+	a := buildHeroes(t)
+	a.unlist("tools.cpp")
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil, a.dir)
+	said := a.edit("shared.h", "return h->power();", "return h->power() * 2;")
+	if !strings.Contains(said, "tools.cpp has its own copy of code from shared.h, and isn't in compile_commands.json") {
+		t.Errorf("not refused: %s", said)
+	}
+	if st := a.next(); !strings.HasSuffix(st["app"], ",5") || !strings.HasSuffix(st["tools"], ",5") {
+		t.Errorf("something changed: %v", st)
+	}
+}
+
+// unlist takes a file out of compile_commands.json.
+func (a *app) unlist(name string) {
+	a.t.Helper()
+	db := filepath.Join(a.dir, "compile_commands.json")
+	b, err := os.ReadFile(db)
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	var entries []map[string]any
+	if err := json.Unmarshal(b, &entries); err != nil {
+		a.t.Fatal(err)
+	}
+	b, _ = json.Marshal(slices.DeleteFunc(entries, func(e map[string]any) bool { return e["file"] == filepath.Join(a.dir, name) }))
+	if err := os.WriteFile(db, b, 0o644); err != nil {
+		a.t.Fatal(err)
+	}
 }
 
 // Some linkers keep one copy of functions with the same code.
