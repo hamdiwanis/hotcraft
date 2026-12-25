@@ -20,6 +20,7 @@ func (f *File) readELF(b []byte) error {
 	if e.Machine != elf.EM_X86_64 && e.Machine != elf.EM_AARCH64 {
 		return fmt.Errorf("unsupported CPU %v", e.Machine)
 	}
+	f.arm64 = e.Machine == elf.EM_AARCH64
 	syms, err := e.Symbols()
 	if err != nil {
 		return err
@@ -32,7 +33,7 @@ func (f *File) readELF(b []byte) error {
 		if s.Flags&elf.SHF_ALLOC == 0 || s.Name == ".eh_frame" || s.Type == elf.SHT_NOTE {
 			continue
 		}
-		a := &Atom{Section: s.Name, Align: max(s.Addralign, 1), Size: s.Size}
+		a := &Atom{Section: s.Name, Align: max(s.Addralign, 1), Size: s.Size, Addr: place(i)}
 		if s.Flags&elf.SHF_MERGE != 0 {
 			a.EntSize = s.Entsize
 		}

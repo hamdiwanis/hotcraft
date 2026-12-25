@@ -107,7 +107,7 @@ int main(int argc, char **argv) {
 
 func lives(t *testing.T, mode string, env ...string) *app {
 	t.Helper()
-	a := buildFiles(t, lifeFiles)
+	a := buildFiles(t, lifeFiles, func(string) []string { return []string{"-g", "-O0"} })
 	a.env, a.cwd = env, a.dir
 	a.start("off", nil, mode)
 	return a

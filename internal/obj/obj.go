@@ -5,6 +5,7 @@ package obj
 
 import (
 	"bytes"
+	"debug/dwarf"
 	"fmt"
 	"os"
 	"regexp"
@@ -35,6 +36,7 @@ type Atom struct {
 	EntSize uint64 // of a mergeable constant section
 	Group   string // of all files' sections with this name, a linker takes one file's
 	Index   int
+	Addr    uint64 // in the debug information
 }
 
 // A Sym is a named place. Atom is nil if another object defines it. A
@@ -103,6 +105,9 @@ type File struct {
 	starts map[*Atom][]int64 // where constants begin in shared sections
 	parts  map[*Atom][]*Sym
 	fps    map[*Atom]string
+	lines  *dwarf.Data // only line numbers
+	raw    []byte      // the whole file, or nil
+	arm64  bool
 }
 
 // Name returns the atom's name: that of its first symbol, or "".
@@ -123,6 +128,7 @@ func Open(path string) (*File, error) {
 	case bytes.HasPrefix(b, []byte("\x7fELF")):
 		err = f.readELF(b)
 	case bytes.HasPrefix(b, []byte("\xcf\xfa\xed\xfe")):
+		f.arm64 = true
 		err = f.readMachO(b)
 	default:
 		err = fmt.Errorf("not an ELF or Mach-O object (is -flto on?)")
@@ -134,6 +140,7 @@ func Open(path string) (*File, error) {
 		a.Index = i
 	}
 	f.nameStatics()
+	f.readLines(b)
 	return f, nil
 }
 

@@ -242,6 +242,26 @@ func TestAttachCarry(t *testing.T) {
 	a.want(a.next(), "hooks", "1", "failed", "0")
 }
 
+// TestAttachLoop changes main while it runs, in a program that hotcraft didn't
+// start.
+func TestAttachLoop(t *testing.T) {
+	t.Parallel()
+	a, cmd := alone(t, "startup")
+	a.attach(cmd)
+	a.waitLog("watching")
+	a.moves("main.cpp", `"tick=%d word`, `"tock=%d word`)
+	a.poll("the new loop", func() bool { return a.next()["tock"] != "" })
+	a.ran().ends("\n")
+	a.moves("main.cpp", `"tock=%d word`, `"tack=%d word`)
+	a.poll("the next one", func() bool { return a.next()["tack"] != "" })
+	a.detach()
+	if st := a.next(); st["tack"] == "" {
+		t.Errorf("without hcc: %v", st)
+	}
+	a.attach(cmd)
+	a.turnedAway("hcc has edited it before")
+}
+
 // TestAttachRan asks what runs in a program that hotcraft didn't start, and
 // ends hotcraft meanwhile.
 func TestAttachRan(t *testing.T) {

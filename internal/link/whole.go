@@ -170,7 +170,7 @@ func (p *Program) Whole(units []Unit, held *Held) (*Patch, error) {
 	}
 	w.redirect()
 	if !w.room() {
-		return nil, &Restart{Reasons: []string{"the memory for patched code is full"}}
+		return nil, errFull
 	}
 	w.publish()
 	p.Code, p.DataAt = w.patch.CodeAddr+uint64(len(w.patch.Code)), w.patch.DataAddr+uint64(len(w.patch.Data))

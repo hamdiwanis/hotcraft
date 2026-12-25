@@ -8,6 +8,7 @@ import (
 	"debug/dwarf"
 	"fmt"
 	"maps"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -76,6 +77,7 @@ type data struct {
 	named  map[dwarf.Offset]string
 	enums  map[dwarf.Offset]string
 	stored map[string]string
+	found  *[]string // gets the values of enums instead of stored
 }
 
 // operators collects the operator() of unnamed classes, which is what a
@@ -139,7 +141,7 @@ func (o *operators) member(class dwarf.Offset, m *dwarf.Entry) {
 func Changed(old, new Types) []string {
 	var out []string
 	for n, l := range new {
-		if o, ok := old[n]; ok && o != l && !strings.HasPrefix(n, "object ") && (!strings.HasPrefix(n, "enum ") || renumbered(o, l)) {
+		if o, ok := old[n]; ok && o != l && !strings.HasPrefix(n, "object ") && (!strings.HasPrefix(n, "enum ") || renumbered(o, l, true)) {
 			out = append(out, n)
 		}
 	}
@@ -437,4 +439,111 @@ func typeName(d *data, e *dwarf.Entry, behind bool, depth int) (string, error) {
 	behind = behind || t.Tag == dwarf.TagPointerType || t.Tag == dwarf.TagReferenceType || t.Tag == dwarf.TagRvalueReferenceType
 	in, err := typeName(d, t, behind, depth+1)
 	return fmt.Sprintf("%v(%s)", t.Tag, in), err
+}
+
+// Type is the type of a variable with everything in it.
+type Type struct {
+	Name  string
+	Size  int64    // or 0 if the debug information doesn't tell
+	enums []string // the values of each one in it
+}
+
+// Same reports whether a value of one means the same as the other.
+func (t Type) Same(o Type) bool {
+	return t.Name == o.Name && t.Size == o.Size && slices.EqualFunc(t.enums, o.enums, func(a, b string) bool { return !renumbered(a, b, false) })
+}
+
+func TypeOf(d *dwarf.Data, e *dwarf.Entry) (t Type, err error) {
+	t.Name, err = whole(&data{Data: d, found: &t.enums}, e, map[dwarf.Offset]bool{})
+	t.Size = sizeOf(d, e, 0)
+	return t, err
+}
+
+// whole names an entry's type and describes the structs in it.
+func whole(d *data, e *dwarf.Entry, seen map[dwarf.Offset]bool) (string, error) {
+	s, err := typeName(d, e, false, 0)
+	if err != nil {
+		return "", err
+	}
+	r := d.Reader()
+	for {
+		off, ok := e.Val(dwarf.AttrType).(dwarf.Offset)
+		if !ok {
+			return s, nil
+		}
+		r.Seek(off)
+		if e, err = r.Next(); err != nil || e == nil {
+			return s, err
+		}
+		switch e.Tag {
+		case dwarf.TagPointerType, dwarf.TagReferenceType, dwarf.TagRvalueReferenceType, dwarf.TagPtrToMemberType:
+			return s, nil // to something that stays where it is
+		case dwarf.TagStructType, dwarf.TagClassType, dwarf.TagUnionType:
+			if seen[off] || !e.Children {
+				return s, nil
+			}
+			seen[off] = true
+			in, err := describe(d, e)
+			if err != nil {
+				return "", err
+			}
+			s += " {" + in
+			for {
+				m, err := r.Next()
+				if err != nil {
+					return "", err
+				}
+				if m == nil || m.Tag == 0 {
+					return s + "}", nil
+				}
+				if m.Tag == dwarf.TagInheritance || m.Tag == dwarf.TagMember && (m.Val(dwarf.AttrDataMemberLoc) != nil || e.Tag == dwarf.TagUnionType) {
+					in, err := whole(d, m, seen)
+					if err != nil {
+						return "", err
+					}
+					s += "; " + in
+				}
+				if m.Children {
+					r.SkipChildren()
+				}
+			}
+		}
+	}
+}
+
+func sizeOf(d *dwarf.Data, e *dwarf.Entry, depth int) int64 {
+	off, ok := e.Val(dwarf.AttrType).(dwarf.Offset)
+	if !ok || depth > 16 {
+		return 0
+	}
+	r := d.Reader()
+	r.Seek(off)
+	t, err := r.Next()
+	if err != nil || t == nil {
+		return 0
+	}
+	if n, ok := t.Val(dwarf.AttrByteSize).(int64); ok {
+		return n
+	}
+	switch t.Tag {
+	case dwarf.TagPointerType, dwarf.TagReferenceType, dwarf.TagRvalueReferenceType:
+		return int64(d.Reader().AddressSize())
+	case dwarf.TagArrayType:
+		n := sizeOf(d, t, depth+1)
+		for t.Children {
+			c, err := r.Next()
+			if err != nil || c == nil || c.Tag == 0 {
+				break
+			}
+			if count, ok := c.Val(dwarf.AttrCount).(int64); ok {
+				n *= count
+			} else if upper, ok := c.Val(dwarf.AttrUpperBound).(int64); ok {
+				n *= upper + 1
+			} else {
+				return 0
+			}
+		}
+		return n
+	}
+	return sizeOf(d, t, depth+1)
 }

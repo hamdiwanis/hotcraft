@@ -230,7 +230,11 @@ func (h *runner) report(r *session.Result, err error, changed map[string]bool, w
 	notes := r.Notes
 	switch {
 	case len(r.Patched) > 0:
-		h.tell(e, "✓", "patched %s · %dms", list(r.Patched, h.verbose), took.Milliseconds())
+		moved := ""
+		if n := len(r.Moved); n > 0 {
+			moved = fmt.Sprintf(", and moved %s to the new code", loops(r.Moved, len(r.Patched) == 1, h.verbose))
+		}
+		h.tell(e, "✓", "patched %s%s · %dms", list(r.Patched, h.verbose), moved, took.Milliseconds())
 	case r.Stays != "":
 		h.tell(e, "↻", "%s", again(r))
 	case len(notes) > 0:
@@ -269,7 +273,19 @@ func warnings(r *session.Result) (out []string) {
 }
 
 func again(r *session.Result) string {
-	return r.Stays + " keeps its old code, because it runs until the program ends: build and start the program again"
+	return fmt.Sprintf("%s keeps its old code, because it runs until the program ends and can't go on in the new one (%v): build and start the program again", r.Stays, r.Why)
+}
+
+// loops names the running loops of functions. If only one function was
+// mentioned, it's clear whose loop it is.
+func loops(names []string, clear, verbose bool) string {
+	switch {
+	case clear:
+		return "its running loop"
+	case len(names) == 1:
+		return "the running loop of " + list(names, verbose)
+	}
+	return "the running loops of " + list(names, verbose)
 }
 
 // list names functions. Without -v it leaves out their parameters, and all

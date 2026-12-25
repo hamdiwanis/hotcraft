@@ -110,7 +110,15 @@ func (s *Session) Again(args []string, stop func() error) error {
 	s.Ahead = len(p.Redirects)+len(p.Writes) > 0
 	n.equip() // if it fails, the program has ended again
 	s.disconnect()
-	s.Cmd, s.Conn, s.Done, s.pauser, s.fallback, s.sock, s.prog, s.replaced, s.patched, s.hooks = n.Cmd, n.Conn, n.Done, n.pauser, n.fallback, n.sock, n.prog, n.replaced, nil, n.hooks
+	s.Cmd, s.Conn, s.Done, s.pauser, s.fallback, s.sock, s.prog, s.patched, s.hooks = n.Cmd, n.Conn, n.Done, n.pauser, n.fallback, n.sock, n.prog, nil, n.hooks
+	s.replaced = map[uint64]*replaced{}
+	for _, r := range slices.Concat(p.Redirects, p.Startup) {
+		if r.Name != "" {
+			f := s.unit(r.Source).last
+			f.file.Keep(f.debug)
+			s.replaced[r.At] = &replaced{name: r.Name, source: r.Source, live: s.newBody(f.file, r.Source, r.Name, r.Is, r.Body, r.ToSize), to: cmp.Or(r.To, r.At)}
+		}
+	}
 	for _, u := range s.units {
 		if s.prog.Unsure[u.Source] == nil {
 			s.prog.Objects[u.Source] = u.last.file
@@ -213,15 +221,9 @@ func (s *Session) whole(units []link.Unit, d *disk) (*link.Patch, []agent.Write,
 
 // begin puts the changes in place and lets the program go on.
 func (s *Session) begin(p *link.Patch, writes []agent.Write) error {
-	s.replaced = map[uint64]*replaced{}
 	pairs := make([][2]uint64, len(p.Redirects))
 	for i, r := range p.Redirects {
 		pairs[i] = [2]uint64{r.At, r.To}
-	}
-	for _, r := range slices.Concat(p.Redirects, p.Startup) {
-		if r.Name != "" {
-			s.replaced[r.At] = &replaced{name: r.Name, source: r.Source, live: span{r.Body, r.Body + r.ToSize}, to: cmp.Or(r.To, r.At), code: r.Is}
-		}
 	}
 	return s.Conn.Begin(pairs, writes)
 }

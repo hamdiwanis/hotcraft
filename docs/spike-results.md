@@ -161,8 +161,9 @@ What it brought up:
 - **Functions nobody touched were patched,** because compilers emit slightly
   different copies of an inline function per file.
 - **"Patched", but nothing changed on screen:** a main loop never returns, so
-  it keeps running its old code. hotcraft now says so, and restarts the program
-  if it can. See [Functions that never return](#functions-that-never-return).
+  it kept running its old code. hotcraft now moves the loop, restarts the program
+  if it can, or says so. See
+  [Functions that never return](#functions-that-never-return).
   With clang on Linux the hint didn't appear at first: most likely an old return
   address left on the stack ended the search. Since that is handled, it does.
 - **Messages drew over the program's screen:** `-log FILE` writes them to a
@@ -313,7 +314,47 @@ and one didn't compile, the other's change was lost until it was saved again.
 ## Functions that never return
 
 A call that began before a save goes on with the old code. Most calls end soon,
-and the next one gets the new code. A main loop doesn't end.
+and the next one gets the new code. A main loop doesn't end, so hotcraft moves
+the call that runs over to the new code:
+
+```
+✓ patched main, and moved its running loop to the new code · 212ms
+```
+
+At `-O0`, every variable is in memory between two statements. hotcraft looks
+for a statement that every round of the loop passes, and puts a jump there that
+leads to the same statement of the new version. Each thread and each recursive
+call moves when it gets there, and later edits move it again.
+
+It does so only if it can show that the new code finds everything in the
+place it expects. It compares the machine code of the two versions, their line
+numbers and their variables:
+
+- Nothing that ran before that statement may have changed, and the loop has to
+  come to everything that did.
+- If the new version keeps its variables in other places, because one was
+  added for example, the file is compiled a second time and hotcraft gives the
+  variables the places they have in the running call. This works on x86-64
+  only. clang mostly needs no second compile: it puts new variables after the
+  others.
+
+This is what can't move:
+
+- edits before the loop, a changed type, other values for the names of an enum
+  that a variable has, and variables declared in another order
+- functions with `setjmp`, `vfork`, a computed `goto`, `alloca` or arrays of
+  variable length, and those built with a sanitizer
+- a new variable, if the frame of the call would grow beyond 128 KB, or if
+  hotcraft can't tell a temporary C++ object from the end of the variable
+  before it
+- if threads can only be paused with signals, loops where no such statement
+  begins with an instruction as long as the jump (5 bytes on x86-64)
+
+`TestRandomLoops` writes programs with random loops, edits them at random
+places while they run, and compares every line they print with what the
+edited program should print.
+
+If a call can't move, hotcraft says why:
 
 - **`main` is certain.** It runs until the program ends, so hotcraft doesn't
   call a change to it "patched". With `-build` it restarts the program at once.
@@ -332,8 +373,13 @@ and the next one gets the new code. A main loop doesn't end.
   before the new program is ready, the old one goes on.
 - If the restart fails, the program goes on, and the next save tries again.
 
-A slow function that works for more than 4 seconds looks like a loop, so
-changing it while it runs restarts the program.
+If a call can move but waits in a function that it called, hotcraft says that it
+goes on in the new code when its loop begins again, and then that it did. This
+needs no restart, however long it takes. A call in an inner loop that comes after
+the edit moves when it leaves that loop, and is watched like the others.
+
+A slow function that works for more than 4 seconds looks like a loop. If it
+can't move, changing it while it runs restarts the program.
 
 On Linux, hotcraft finds the callers with the tables that libraries have for C++
 exceptions. The first version followed frame pointers, which many libraries
@@ -346,8 +392,8 @@ A fibre that is switched off isn't on any thread's stack, so hotcraft doesn't
 find old code there and gives no hint.
 
 With clang, `main` can change without an edit to it: when a function in the same
-file begins to call something that may throw, `main` gets code for that. This
-leads to a restart too.
+file begins to call something that may throw, `main` gets code for that. Its loop
+then moves like after an edit, or the program restarts.
 
 ## Crash, fix, continue
 
@@ -430,7 +476,7 @@ These were all patched while it ran:
 A mistake and a new struct field also went as described above, and after a crash
 the fix started the game again, as it did then. hotcraft needed no change for the
 game itself. Its main loop calls a function for each
-frame, as games mostly do: code in `main` itself needs a restart.
+frame, as games mostly do.
 
 `docs/demo/make.py` makes the recording in the README from a real run.
 
@@ -720,10 +766,9 @@ HOTCRAFT_LARGE=5000 HOTCRAFT_WAIT=30m go test ./e2e -run TestLarge -v -timeout 6
 - **Adding a lambda to a function that has one is refused**, even when it
   would be safe. With clang, so are edits that renumber lambdas elsewhere in
   the file. hotgraft's matching by content is the model for improving this.
-- **A function that never returns keeps its old code,** such as a main loop,
-  until the program is restarted. Moving the loop's body into a function of its
-  own makes it editable. See
-  [Functions that never return](#functions-that-never-return).
+- **Some edits of a function that never returns need a restart,** see
+  [Functions that never return](#functions-that-never-return). Moving the loop's
+  body into a function of its own makes all of it editable.
 - **New parameters or another result type are refused** for a function that is
   passed around as a pointer: something may still call it the old way.
 - **A constant can't change while the program keeps a pointer to it** in a

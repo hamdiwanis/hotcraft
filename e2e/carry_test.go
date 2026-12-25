@@ -85,6 +85,24 @@ func TestCarry(t *testing.T) {
 	}
 }
 
+// The loop in main went on in new code before the layout changes.
+func TestCarryMoved(t *testing.T) {
+	t.Parallel()
+	a, first := startCarry(t)
+	a.moves("main.cpp", "\t\tframe(tick);\n", "\t\tint more = tick % 2;\n\t\tframe(tick);\n\t\tusleep(more);\n")
+	a.moves("main.cpp", "usleep(more)", "usleep(more + 1)")
+	a.carried(first, 16)
+	if a.unseen(first) {
+		return
+	}
+	a.patched(a.edit("carry.h", "// NEW", "// NEW\n\tint hats[3] = {4, 5, 6};"), "round(int)", "*")
+	a.carried(first, 32)
+	a.moves("main.cpp", "usleep(more + 1)", "usleep(more)")
+	a.moves("main.cpp", "int more = tick % 2;", "Hero one = world.hero;\n\t\tint more = one.x % 2;")
+	a.refused(a.edit("carry.h", "\n\tint hats[3] = {4, 5, 6};", ""), "still running: main")
+	a.carried(first, 32)
+}
+
 func TestCarryRefused(t *testing.T) {
 	t.Parallel()
 	a, first := startCarry(t)
@@ -100,6 +118,8 @@ func TestCarryRefused(t *testing.T) {
 
 	a.touch("nested")
 	a.refused(a.edit("carry.h", coin[1], coin[0]), "still running: nested()")
+	a.carried(first, 16)
+	a.ran().ends("\n") // the functions of the refused patch still have their own code
 	a.carried(first, 16)
 	a.remove("nested")
 	a.touch("busy")

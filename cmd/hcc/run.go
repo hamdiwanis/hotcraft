@@ -595,12 +595,37 @@ func (r *runner) old() error {
 	if len(old.Unknown) > 0 {
 		say("!", "can't tell whether the program still runs the old code of %s: %v", list(old.Unknown, r.verbose), old.Why)
 	}
-	if len(old.Running) > 0 {
-		then := ""
-		if r.command != "" {
-			then = ". If it goes on for long, hcc restarts the program"
+	if len(old.Moved) > 0 {
+		r.tell(control.Event{Event: "moved", Functions: old.Moved}, "·", "moved %s to the new code", loops(old.Moved, false, r.verbose))
+	}
+	if len(old.Waiting) > 0 {
+		r.tell(control.Event{Event: "waiting_for_loop", Functions: old.Waiting}, "·", "%s goes on in the new code when its loop begins again", list(old.Waiting, r.verbose))
+	}
+	for _, can := range []bool{false, true} {
+		e := control.Event{Event: "still_running"}
+		var names []string
+		for _, f := range old.Running {
+			if f.Can != can {
+				continue
+			}
+			n := list([]string{f.Name}, r.verbose)
+			if f.Why != nil {
+				n += fmt.Sprintf(" (%v)", f.Why)
+				e.Reasons = append(e.Reasons, n)
+			}
+			names, e.Functions = append(names, n), append(e.Functions, f.Name)
 		}
-		r.tell(control.Event{Event: "still_running", Functions: old.Running}, "·", "still running its old code: %s. It gets the new code when it is called again%s", list(old.Running, r.verbose), then)
+		if len(names) == 0 {
+			continue
+		}
+		then := "is called again"
+		if can {
+			then = "leaves that loop"
+		}
+		if r.command != "" {
+			then += ". If it goes on for long, hcc restarts the program"
+		}
+		r.tell(e, "·", "still running its old code: %s. It gets the new code when it %s", strings.Join(names, ", "), then)
 	}
 	if len(old.Loops) > 0 {
 		why := "it keeps its old code because it doesn't return: " + list(old.Loops, r.verbose)

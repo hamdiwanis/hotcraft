@@ -1,7 +1,6 @@
 package e2e
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -95,48 +94,17 @@ done:
 	"strong.c": "#include \"shared.h\"\nint strong(void) { return 2; }\n",
 }
 
-func buildFiles(t *testing.T, files map[string]string) *app {
+func buildOdd(t *testing.T) *app {
 	t.Helper()
-	dir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	a := &app{t: t, dir: dir, done: make(chan error, 1)}
-	var db []map[string]any
-	link := []string{env("CC", "cc"), "-g", "-o", "app"}
-	for name, src := range files {
-		p := filepath.Join(dir, name)
-		os.MkdirAll(filepath.Dir(p), 0o755)
-		if err := os.WriteFile(p, []byte(src), 0o644); err != nil {
-			t.Fatal(err)
+	return buildFiles(t, oddFiles, func(name string) []string {
+		switch {
+		case name == "vendor.c":
+			return []string{"-g", "-O0", "@vendor.rsp"}
+		case name == "pack.c" && runtime.GOOS == "linux":
+			return []string{"-g", "-O0", "-gsplit-dwarf"}
 		}
-	}
-	for name := range files {
-		if ext := filepath.Ext(name); ext != ".c" && ext != ".S" {
-			continue
-		}
-		args := []string{env("CC", "cc"), "-g", "-O0", name}
-		if name == "pre.c" {
-			args = append(args, a.precompile("pre.h")...)
-		}
-		if name == "pack.c" && runtime.GOOS == "linux" {
-			args = append(args, "-gsplit-dwarf")
-		}
-		if name == "vendor.c" {
-			args = append(args, "@vendor.rsp")
-		} else {
-			args = append(args, "-c", "-o", name+".o")
-		}
-		a.sh(args...)
-		link = append(link, name+".o")
-		db = append(db, map[string]any{"directory": dir, "file": name, "arguments": args})
-	}
-	a.sh(link...)
-	b, _ := json.Marshal(db)
-	if err := os.WriteFile(filepath.Join(dir, "compile_commands.json"), b, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	return a
+		return []string{"-g", "-O0"}
+	})
 }
 
 // precompile returns the options that use the header, as CMake gives them.
@@ -162,7 +130,7 @@ func (a *app) refusedEvent(why string) {
 
 func TestOddFiles(t *testing.T) {
 	t.Parallel()
-	a := buildFiles(t, oddFiles)
+	a := buildOdd(t)
 	a.start("off", nil)
 	a.want(a.next(), "low", "1", "vendor", "50", "pre", "7", "blob", "one", "pair", "5", "hook", "1", "interp", "8")
 
@@ -233,7 +201,7 @@ func TestOddFiles(t *testing.T) {
 // source that editors do.
 func TestEditors(t *testing.T) {
 	t.Parallel()
-	a := buildFiles(t, oddFiles)
+	a := buildOdd(t)
 	real := a.dir
 	link := filepath.Join(t.TempDir(), "link")
 	check := func(err error) {

@@ -41,7 +41,7 @@ hcc that it is about:
 |---|---|---|
 | `attached` | First, for each hcc. Again if `hcc watch` fell so far behind that events are missing: forget what you knew. | `status` |
 | `compiling` | A save was seen. | `files` |
-| `patched` | The save is live. | `functions`, `added`, `kept`, `unsure`, `files`, `duration_ms`, `errors` |
+| `patched` | The save is live. | `functions`, `moved`, `added`, `kept`, `unsure`, `files`, `duration_ms`, `errors` |
 | `unchanged` | The save compiled, and no function is different. After `restarting`: the old code returned, so the program goes on. | `kept`, `files`, `duration_ms`, `errors` |
 | `compile_error` | A save, the build or the [`generate`](settings.md) command has mistakes. The program goes on. | `errors`, `files`, `duration_ms` |
 | `refused` | The save can't be patched in, and needs a restart. The program goes on. | `reasons`, `files`, `duration_ms`, `errors` |
@@ -50,7 +50,9 @@ hcc that it is about:
 | `watching` | The program runs again. | `pid`, `duration_ms`, `errors` |
 | `error` | Something else went wrong, such as the build. The program goes on. | `errors` |
 | `waiting_for_frame` | The save waits until the program calls [`hotcraft_frame()`](hooks.md). Its result follows. | `files` |
-| `still_running` | A second after a patch, these functions still run their old code. | `functions` |
+| `still_running` | A second after a patch, these functions still run their old code. | `functions`, `reasons` |
+| `waiting_for_loop` | These go on in the new code when their loop begins again. `moved` follows. | `functions` |
+| `moved` | They did. | `functions` |
 | `crashed` | The program crashed. If a save did that at once, no `patched` may have come before. It waits for the fix, and `continued` follows. If it can't go on, `waiting` or `exited` follows. | `signal` |
 | `continued` | The program goes on after a crash: this function runs again, or was left. | `functions` |
 | `waiting` | No program runs. The next save tries again. | |
@@ -63,10 +65,11 @@ hcc that it is about:
 | `message`, `mark` | What hcc prints in its terminal, and the sign before it. |
 | `errors`, `warnings` | All mistakes that stand after this event, also in files that this save didn't touch. If the fields are missing, there are none. Events without `errors` in the table say nothing about mistakes. |
 | `functions` | Names, as a C++ programmer would write them. |
+| `moved` | Functions whose running loop went on in the new code. |
 | `added` | New functions and variables. |
 | `kept` | Variables whose new initial value waits for a restart. |
 | `unsure` | Why the patch may have no effect, such as an optimised build. In `ran`, why functions that ran may be missing. |
-| `reasons` | Why the save can't be patched in, or why the program restarts. |
+| `reasons` | Why the save can't be patched in, why the program restarts, or why a running loop keeps its old code. |
 | `files` | Full paths of the saved files. |
 | `duration_ms` | Milliseconds since the save was seen, or since the restart was asked for. |
 | `pid` | The program's process id. |

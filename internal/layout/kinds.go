@@ -141,13 +141,17 @@ func (d *data) store(e, user *dwarf.Entry) error {
 			fmt.Fprintf(&sb, "%v=%v ", m.Val(dwarf.AttrName), m.Val(dwarf.AttrConstValue))
 		}
 	}
-	d.stored["enum "+name] = sb.String()
+	if d.found != nil {
+		*d.found = append(*d.found, sb.String())
+	} else {
+		d.stored["enum "+name] = sb.String()
+	}
 	return nil
 }
 
 // renumbered reports whether a name of an enum has another value than before.
-// The last one may: it often says how many there are.
-func renumbered(old, new string) bool {
+// If count is true, the last one may: it often says how many there are.
+func renumbered(old, new string, count bool) bool {
 	was, is := strings.Fields(old), strings.Fields(new)
 	values := map[string]string{}
 	for _, v := range was {
@@ -156,7 +160,7 @@ func renumbered(old, new string) bool {
 	}
 	for i, v := range is {
 		n, v, _ := strings.Cut(v, "=")
-		if o, ok := values[n]; ok && o != v && (i < len(is)-1 || !strings.HasPrefix(was[len(was)-1], n+"=")) {
+		if o, ok := values[n]; ok && o != v && (!count || i < len(is)-1 || !strings.HasPrefix(was[len(was)-1], n+"=")) {
 			return true
 		}
 	}

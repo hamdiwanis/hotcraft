@@ -260,25 +260,27 @@ func (s *Session) oldCode(p *link.Patch, c carry) (*oldCode, error) {
 		return nil, &link.Restart{Reasons: []string{"a layout changed, and a thread waits after a crash"}}
 	}
 	a := &oldCode{Avoid: agent.Avoid{Moment: s.hooks.moment}}
-	add := func(name string, o span) {
-		a.Old = append(a.Old, [2]uint64{o.from, o.to})
-		a.names = append(a.names, name)
+	add := func(name string, spans ...[2]uint64) {
+		for _, o := range spans {
+			a.Old = append(a.Old, o)
+			a.names = append(a.names, name)
+		}
 	}
 	for _, f := range s.replaced {
 		for _, o := range f.old {
-			add(f.name, o.span)
+			add(f.name, o.spans()...)
 		}
 	}
 	for _, o := range s.calls.code {
-		add("a function that was watched", o) // about to go on in it
+		add("a function that was watched", [2]uint64{o.from, o.to}) // about to go on in it
 	}
 	for _, r := range p.Redirects {
-		if f := s.replaced[r.At]; f != nil {
-			add(r.Name, f.live)
-		} else if r.Size == 0 {
+		f := s.replaced[r.At]
+		if f.live.at == r.At && r.Size == 0 {
 			return nil, &link.Restart{Reasons: []string{"a layout changed, and the program doesn't say where " + r.Name + " ends"}}
-		} else {
-			add(r.Name, span{r.At, r.At + r.Size})
+		}
+		for _, v := range append([]*body{f.live}, f.moved...) {
+			add(r.Name, v.spans()...)
 		}
 	}
 	for _, u := range s.units {
@@ -286,12 +288,16 @@ func (s *Session) oldCode(p *link.Patch, c carry) (*oldCode, error) {
 			continue
 		}
 		for _, k := range s.prog.Functions(u.Source) {
-			a.Frames = append(a.Frames, [2]uint64{k.Addr, k.Addr + k.Size})
-			if f := s.replaced[k.Addr]; f != nil {
-				for _, o := range f.old {
-					a.Frames = append(a.Frames, [2]uint64{o.from, o.to})
-				}
-				a.Frames = append(a.Frames, [2]uint64{f.live.from, f.live.to})
+			f := s.replaced[k.Addr]
+			if f == nil {
+				a.Frames = append(a.Frames, [2]uint64{k.Addr, k.Addr + k.Size})
+				continue
+			}
+			for _, o := range f.old {
+				a.Frames = append(a.Frames, o.spans()...)
+			}
+			for _, v := range append([]*body{f.live}, f.moved...) {
+				a.Frames = append(a.Frames, v.spans()...)
 			}
 		}
 	}

@@ -24,7 +24,7 @@ func TestFind(t *testing.T) {
 		{"started by the library", pause.Stack{At: []uint64{loop, library}}, 1, true, false},
 		{"its caller isn't known", pause.Stack{At: []uint64{loop}, Cut: true}, 1, false, false},
 	} {
-		o := &old{span: span{0x100, 0x200}}
+		o := &old{body: &body{span: span{0x100, 0x200}}}
 		o.find([]pause.Stack{c.stack}, standard)
 		if len(o.threads) != c.in || o.first != c.first || o.done != c.done {
 			t.Errorf("%s: %d threads, first %v, done %v", c.name, len(o.threads), o.first, o.done)

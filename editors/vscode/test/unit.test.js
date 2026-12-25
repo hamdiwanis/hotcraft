@@ -60,6 +60,12 @@ test('the status bar follows the program', async () => {
   send({ event: 'patched', functions: ['g()'] });
   send({ event: 'still_running', functions: ['main'] });
   await says('old code still runs');
+  send({ event: 'waiting_for_loop', functions: ['main'] });
+  await says('patched 2 functions');
+  send({ event: 'still_running', functions: ['main'] });
+  await says('old code still runs');
+  send({ event: 'moved', functions: ['main'] });
+  await says('patched 2 functions');
   send({ event: 'patched', functions: ['h()'], unsure: 'main.cpp is built with -O2' });
   await says('patched 3 functions, maybe without effect');
   send({ event: 'something_new', message: 'from a later version' });

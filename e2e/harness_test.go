@@ -9,9 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -74,12 +76,25 @@ func build(t *testing.T, program string) *app {
 // buildWith builds with other options for each file.
 func buildWith(t *testing.T, program string, options func(name string) []string) *app {
 	t.Helper()
+	files := map[string]string{}
+	paths, _ := filepath.Glob("testdata/" + program + "/*")
+	for _, p := range paths {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[filepath.Base(p)] = string(b)
+	}
+	return buildFiles(t, files, options)
+}
+
+func buildFiles(t *testing.T, files map[string]string, options func(name string) []string) *app {
+	t.Helper()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	a := &app{t: t, dir: dir, done: make(chan error, 1)}
-	files, _ := filepath.Glob("testdata/" + program + "/*")
 	type entry struct {
 		Directory string   `json:"directory"`
 		File      string   `json:"file"`
@@ -89,28 +104,27 @@ func buildWith(t *testing.T, program string, options func(name string) []string)
 	var objs []string
 	script := "set -e\ncd '" + dir + "'\n[ ! -e slow ] || sleep 2\n[ ! -e broken ] || { echo this build is broken; exit 3; }\n"
 	var wg sync.WaitGroup
-	for _, f := range files {
-		b, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		name := filepath.Base(f)
-		if err := os.WriteFile(filepath.Join(dir, name), b, 0o644); err != nil {
+	for name, text := range files {
+		os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755)
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for _, f := range files {
-		name := filepath.Base(f)
+	for _, name := range slices.Sorted(maps.Keys(files)) {
 		var args []string
 		switch filepath.Ext(name) {
 		case ".cpp":
 			args = []string{env("CXX", "c++"), "-std=c++17"}
-		case ".c":
+		case ".c", ".S":
 			args = []string{env("CC", "cc")}
 		default:
 			continue
 		}
-		args = append(append(args, options(name)...), "-c", name, "-o", name+".o")
+		args = append(args, options(name)...)
+		if name == "pre.c" {
+			args = append(args, a.precompile("pre.h")...)
+		}
+		args = append(args, "-c", name, "-o", name+".o")
 		db = append(db, entry{dir, filepath.Join(dir, name), args})
 		objs = append(objs, name+".o")
 		script += "[ " + name + ".o -nt " + name + " ] && [ -z \"$(find . -name '*.h' -newer " + name + ".o)\" ] || " + strings.Join(args, " ") + "\n"
@@ -188,6 +202,8 @@ func (a *app) start(mode string, flags []string, args ...string) {
 	a.next()
 }
 
+var aside = regexp.MustCompile(`still running its old code|^hcc · (moved the running|.* goes on in the new code)`)
+
 // launch runs hotcraft with flags on a program with arguments.
 func (a *app) launch(mode string, flags []string, program ...string) {
 	a.t.Helper()
@@ -217,7 +233,7 @@ func (a *app) begin(mode string, args ...string) {
 		for sc.Scan() {
 			a.mu.Lock()
 			// Some kinds of lines come at their own time, and answer no save.
-			if strings.Contains(sc.Text(), "still running its old code") {
+			if aside.MatchString(sc.Text()) {
 				a.notes = append(a.notes, sc.Text())
 			} else if strings.HasPrefix(sc.Text(), "hcc · saves of ") {
 				a.fast = append(a.fast, sc.Text())
@@ -395,6 +411,7 @@ func (a *app) patched(said string, funcs ...string) {
 		a.t.Fatalf("not patched: %s", said)
 	}
 	list, _, _ := strings.Cut(strings.TrimPrefix(line, "hcc ✓ patched "), " · ")
+	list, _, _ = strings.Cut(list, ", and moved ")
 	if n := len(funcs) - 1; n >= 0 && funcs[n] == "*" {
 		for _, f := range funcs[:n] {
 			if !strings.Contains(list, f) {

@@ -59,6 +59,7 @@ type function struct {
 	from, to uint64
 	patched  bool // hotcraft loaded this code
 	old      bool // and replaced it since
+	entered  bool // by calls that began in old code
 	file     *obj.File
 	atom     *obj.Atom
 	code     *code.Func
@@ -89,16 +90,21 @@ func (s *Session) functions(pcs []uint64) map[uint64]*function {
 			out[pcs[i]] = fn
 		}
 	}
+	in := func(at uint64) bool { return at >= s.Conn.Pool && at < s.Conn.Pool+s.Conn.PoolSize }
 	for at, r := range s.replaced {
-		add(function{name: r.name, source: r.source, at: at, from: r.live.from, to: r.live.to, patched: true})
+		if in(r.live.at) {
+			add(function{name: r.name, source: r.source, at: at, from: r.live.at, to: r.live.to, patched: true, entered: r.entered()})
+		}
 		for _, o := range r.old {
-			add(function{name: r.name, source: r.source, at: at, from: o.from, to: o.to, old: true})
+			add(function{name: r.name, source: r.source, at: at, from: o.at, to: o.to, old: true})
+		}
+		for _, v := range r.moved {
+			add(function{name: r.name, source: r.source, at: at, from: v.at, to: v.to, old: true})
 		}
 	}
 	known := func(source string, t map[string]*link.Known) {
 		for n, k := range t {
-			in := k.Addr >= s.Conn.Pool && k.Addr < s.Conn.Pool+s.Conn.PoolSize
-			add(function{name: n, source: source, at: k.Addr, from: k.Addr, to: k.Addr + k.Size, patched: in, old: s.replaced[k.Addr] != nil})
+			add(function{name: n, source: source, at: k.Addr, from: k.Addr, to: k.Addr + k.Size, patched: in(k.Addr), old: s.replaced[k.Addr].jumps(k.Addr)})
 		}
 	}
 	for src, t := range s.prog.Locals {
@@ -275,6 +281,9 @@ func (d *debug) close() {
 }
 
 func (d *debug) find(f *function, pc uint64) (layout.Code, bool) {
+	if f.old && f.from != f.at {
+		return layout.Code{}, false // the object file has newer code
+	}
 	if runtime.GOOS == "linux" && (!f.patched && f.from == f.at || f.patched && d.s.built(f.source)) {
 		if d.open == nil {
 			// The file may have been replaced since the program was started.
@@ -576,11 +585,11 @@ func (s *Session) rerun(c *Crash, i int) (*Way, error) {
 	switch pc := c.calls[i].PC; {
 	case f.code == nil:
 		return nil, fmt.Errorf("the code of %s is unusual", w.Func)
-	case c.calls[i].Exact && pc < f.from+f.code.End, f.debug == nil, f.debug.Copies, f.code.Lost():
+	case c.calls[i].Exact && pc < f.from+f.code.End, f.debug == nil, f.debug.Copies, f.code.Lost(), f.entered:
 		return nil, errArguments
 	}
-	if r := s.replaced[f.at]; r != nil && r.live.from != f.from {
-		b, err := s.Conn.Read(r.live.from, r.live.to-r.live.from)
+	if r := s.replaced[f.at]; r != nil && r.live.at != f.from {
+		b, err := s.Conn.Read(r.live.at, r.live.to-r.live.at)
 		if err != nil {
 			return nil, err
 		}

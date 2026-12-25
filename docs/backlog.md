@@ -36,7 +36,7 @@ version 2.11.5, on 25 December 2026.
 | Several processes, other machines | ✅ | ❌ |
 | Unity builds | ✅ | not tried |
 | Visual Studio, Rider | ✅ | 🟡 an extension for VS Code, and any editor without one |
-| Code in a function that never returns | ❌ | 🟡 restarts with `-build`, or says so |
+| Code in a function that never returns | ❌ | 🟡 most edits of a loop; otherwise restarts with `-build`, or says so |
 
 ## Step 1: a first version people can use
 
@@ -70,8 +70,9 @@ After this, hotcraft is an honest alternative for debug builds.
 
 ## Step 3: what Live++ doesn't have
 
-- *To do.* **Change a loop while it runs,** without a restart. Live++ says its way of
-  patching can't do this.
+- *Done.* **Change a loop while it runs,** without a restart. Live++ says its way of
+  patching can't do this. [What moves and what doesn't](spike-results.md#functions-that-never-return).
+  Missing: new variables with gcc on arm64, and a run on a Mac or on Linux arm64.
 - *Partly done: works on Linux x86-64. Missing: a first run on macOS, and Linux arm64,
   where hcc refuses. That needs more than another stub: the kernel decides earlier how an
   interrupted call goes on, a thread can only restore itself through a signal frame, and

@@ -27,6 +27,9 @@ type Pauser interface {
 	Active(code, frames [][2]uint64, pool uint64, held int, stack uint64) (int, bool)
 	// Elsewhere returns which of these addresses aren't in a thread's stack.
 	Elsewhere(at []uint64) ([]uint64, error)
+	// Deep returns a Pauser whose Do also starts over if a thread is in a
+	// signal handler that interrupted it where busy says.
+	Deep() Pauser
 	Close()
 }
 

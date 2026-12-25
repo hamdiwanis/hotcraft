@@ -161,6 +161,8 @@ function enter(s, e) {
     case 'compile_error':
     case 'error':
     case 'still_running':
+    case 'waiting_for_loop':
+    case 'moved':
     case 'waiting_for_frame':
       break;
     default:

@@ -93,6 +93,7 @@ type Session struct {
 // Result says what a save did.
 type Result struct {
 	Patched []string // demangled
+	Moved   []string // those with loops that went over to the new code
 	Added   []string
 	Kept    []string // variables that keep their value although their initial value changed
 	Compile time.Duration
@@ -106,6 +107,7 @@ type Result struct {
 	Notes   []string      // about hooks and changed types
 	Unfit   *Unfit        // where the old code may still be in use, or nil
 	Stays   string        // main, if its change can't take effect because it runs already
+	Why     error         // it can't be moved to the new code
 	funcs   []uint64      // that got new code
 }
 
@@ -910,14 +912,15 @@ func (s *Session) Patch(files map[string]bool, current func() bool) (res *Result
 			return nil, err
 		}
 	}
+	s.prepare(p, units, objs)
 	res.Link = time.Since(t0)
 	for _, r := range p.Redirects {
-		if s.stays(r) {
-			res.Stays = demangle([]string{r.Name})[0]
+		if err := s.stays(r); err != nil {
+			res.Stays, res.Why = demangle([]string{r.Name})[0], err
 		}
 	}
-	if res.Stays != "" && s.Rebuilds {
-		return nil, &link.Restart{Reasons: []string{res.Stays + " runs until the program ends, so it can't get its new code"}}
+	if err := s.needed(res); err != nil {
+		return nil, err
 	}
 	names := demangle(p.Names())
 	about := about{types: carried.names}
@@ -969,14 +972,20 @@ func (s *Session) Patch(files map[string]bool, current func() bool) (res *Result
 	}
 	res.Patched, res.Added, res.Kept = about.functions, demangle(p.Added), demangle(p.Kept)
 	res.Unfit = unfit(units)
+	s.release()
+	t0 = time.Now()
+	s.moveLoops(res, p.Redirects)
+	res.Load += time.Since(t0)
+	if res.Stays != "" {
+		res.Patched = slices.DeleteFunc(res.Patched, func(n string) bool { return n == res.Stays })
+		res.funcs = slices.DeleteFunc(res.funcs, func(at uint64) bool { return at == s.main() })
+	}
 	s.note(p, names, res.Stays, units, objs)
-	return res, nil
+	return res, s.needed(res)
 }
 
-// load writes a patch into the program and lets the old functions jump to it.
-func (s *Session) load(p *link.Patch, res *Result, old *oldCode) (err error) {
-	t0 := time.Now()
-	defer func() { res.Load = time.Since(t0) }()
+// write puts the code and data of a patch into the program.
+func (s *Session) write(p *link.Patch) error {
 	if len(p.Data) > 0 {
 		if err := s.Conn.Write(p.DataAddr, p.Data, false); err != nil {
 			return err
@@ -989,9 +998,17 @@ func (s *Session) load(p *link.Patch, res *Result, old *oldCode) (err error) {
 	}
 	p.Spend()
 	if p.Unwind != 0 {
-		if err := s.Conn.RegisterUnwind(p.Unwind, p.UnwindLen, p.CodeAddr); err != nil {
-			return err
-		}
+		return s.Conn.RegisterUnwind(p.Unwind, p.UnwindLen, p.CodeAddr)
+	}
+	return nil
+}
+
+// load writes a patch into the program and lets the old functions jump to it.
+func (s *Session) load(p *link.Patch, res *Result, old *oldCode) (err error) {
+	t0 := time.Now()
+	defer func() { res.Load = time.Since(t0) }()
+	if err := s.write(p); err != nil {
+		return err
 	}
 	if len(p.Redirects) == 0 {
 		return nil
@@ -1016,11 +1033,8 @@ func (s *Session) load(p *link.Patch, res *Result, old *oldCode) (err error) {
 		}
 	}
 	for _, r := range p.Redirects {
-		stays := res.Stays != "" && r.At == s.main()
-		s.replace(r, stays)
-		if !stays {
-			res.funcs = append(res.funcs, r.At)
-		}
+		s.replace(r, res.Stays != "" && r.At == s.main())
+		res.funcs = append(res.funcs, r.At)
 	}
 	return nil
 }
@@ -1030,7 +1044,7 @@ func (s *Session) load(p *link.Patch, res *Result, old *oldCode) (err error) {
 func (s *Session) loops(rs []link.Redirect) error {
 	var names []string
 	for _, r := range rs {
-		if s.replaced[r.At] != nil || s.prog.JumpSize == 4 {
+		if s.replaced[r.At].jumps(r.At) || s.prog.JumpSize == 4 {
 			continue
 		}
 		code, err := s.Conn.Read(r.At, r.Size)

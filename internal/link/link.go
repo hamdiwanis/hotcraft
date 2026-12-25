@@ -76,13 +76,15 @@ type Restart struct {
 
 func (r *Restart) Error() string { return "needs a restart: " + strings.Join(r.Reasons, "; ") }
 
+var errFull = &Restart{Reasons: []string{"the memory for patched code is full"}}
+
 type Redirect struct {
 	At, To  uint64
 	Size    uint64 // of the code at At, or 0
 	Body    uint64 // the new function, if To isn't it
 	ToSize  uint64 // its size
 	Name    string
-	Source  string
+	Source  string // the file that the new code is from
 	Was, Is string // fingerprints of the old code and the new
 }
 
@@ -222,12 +224,7 @@ func (p *Program) Baseline(source string, f *obj.File) {
 
 // Link prepares one save. It returns a nil patch if nothing changed.
 func (p *Program) Link(changes []Change) (*Patch, error) {
-	l := &linker{Program: p, objects: map[string]*obj.File{}, patch: &Patch{},
-		placed: map[*obj.Atom]*place{}, slots: map[uint64]uint64{}, stubs: map[uint64]uint64{}, externs: map[string]uint64{},
-		moved: map[*Known]string{}, leave: map[uint64][][2]uint64{}}
-	for s, f := range p.Objects {
-		l.objects[s] = f
-	}
+	l := p.linker()
 	changes = slices.DeleteFunc(slices.Clone(changes), func(c Change) bool {
 		u := p.Unsure[c.Source]
 		if u == nil {
@@ -338,6 +335,36 @@ func (p *Program) Link(changes []Change) (*Patch, error) {
 		return l.patch, nil
 	}
 
+	if err := l.complete(); err != nil {
+		return nil, err
+	}
+	for _, c := range funcs {
+		l.patch.Redirects = append(l.patch.Redirects, Redirect{At: c.k.Addr, To: l.guard(c.k, c.pl.addr), Size: c.k.Size, Body: c.pl.addr, ToSize: c.pl.atom.Size, Name: c.pl.atom.Name(), Source: c.pl.source, Was: c.k.FP, Is: c.pl.file.Fingerprint(c.pl.atom)})
+	}
+	if !l.room() {
+		return nil, errFull
+	}
+	for _, pl := range l.order {
+		l.publish(pl)
+	}
+	end, dend := l.patch.CodeAddr+uint64(len(l.patch.Code)), l.patch.DataAddr+uint64(len(l.patch.Data))
+	l.patch.spend = func() { p.Code, p.DataAt = end, dend }
+	l.record(changes)
+	return l.patch, nil
+}
+
+func (p *Program) linker() *linker {
+	l := &linker{Program: p, objects: map[string]*obj.File{}, patch: &Patch{},
+		placed: map[*obj.Atom]*place{}, slots: map[uint64]uint64{}, stubs: map[uint64]uint64{}, externs: map[string]uint64{},
+		moved: map[*Known]string{}, leave: map[uint64][][2]uint64{}}
+	for s, f := range p.Objects {
+		l.objects[s] = f
+	}
+	return l
+}
+
+// complete links the functions that were loaded, and what they need.
+func (l *linker) complete() error {
 	l.gather()
 	if n := len(l.lost); n == 1 {
 		l.reason("the variable %s can't be found in the program, and its value would be lost", l.lost[0])
@@ -350,25 +377,9 @@ func (p *Program) Link(changes []Change) (*Patch, error) {
 		l.reason("%d variables can't be found in the program, and their values would be lost: %s%s", n, strings.Join(l.lost, ", "), more)
 	}
 	if len(l.reasons) > 0 {
-		return nil, &Restart{l.reasons, l.also}
+		return &Restart{l.reasons, l.also}
 	}
-
-	if err := l.emit(); err != nil {
-		return nil, err
-	}
-	for _, c := range funcs {
-		l.patch.Redirects = append(l.patch.Redirects, Redirect{At: c.k.Addr, To: l.guard(c.k, c.pl.addr), Size: c.k.Size, Body: c.pl.addr, ToSize: c.pl.atom.Size, Name: c.pl.atom.Name(), Source: c.pl.source, Was: c.k.FP, Is: c.pl.file.Fingerprint(c.pl.atom)})
-	}
-	if !l.room() {
-		return nil, &Restart{Reasons: []string{"the memory for patched code is full"}}
-	}
-	for _, pl := range l.order {
-		l.publish(pl)
-	}
-	end, dend := l.patch.CodeAddr+uint64(len(l.patch.Code)), l.patch.DataAddr+uint64(len(l.patch.Data))
-	l.patch.spend = func() { p.Code, p.DataAt = end, dend }
-	l.record(changes)
-	return l.patch, nil
+	return l.emit()
 }
 
 // gather loads what the changed functions need and the program doesn't have.
@@ -418,6 +429,36 @@ func (l *linker) emit() error {
 
 func (l *linker) room() bool {
 	return l.patch.CodeAddr+uint64(len(l.patch.Code)) <= l.CodeEnd && l.patch.DataAddr+uint64(len(l.patch.Data)) <= l.DataEnd
+}
+
+// Copy prepares another copy of a function that the program has, compiled from
+// the same source. Nothing calls it. It returns its address.
+func (p *Program) Copy(source string, f *obj.File, a *obj.Atom) (*Patch, uint64, error) {
+	l := p.linker()
+	pl := l.load(f, source, a)
+	if err := l.complete(); err != nil {
+		return nil, 0, err
+	}
+	if !l.room() {
+		return nil, 0, errFull
+	}
+	for _, o := range l.order {
+		if o != pl && o.atom.Kind != obj.ROData {
+			return nil, 0, fmt.Errorf("it needs its own copy of %s", o.atom.Name())
+		}
+	}
+	p.Code, p.DataAt = l.patch.CodeAddr+uint64(len(l.patch.Code)), l.patch.DataAddr+uint64(len(l.patch.Data))
+	return l.patch, pl.addr, nil
+}
+
+// Room returns where n more bytes of code can go, and where a flag can.
+func (p *Program) Room(n int) (code, flag uint64, err error) {
+	code, flag = align(p.Code, p.Page), align(p.DataAt, 8)
+	if code+uint64(n) > p.CodeEnd || flag+8 > p.DataEnd {
+		return 0, 0, errFull
+	}
+	p.Code, p.DataAt = code+uint64(n), flag+8
+	return code, flag, nil
 }
 
 // checkLambdas refuses changes that renumber lambdas. The program may hold

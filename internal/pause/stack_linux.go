@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 )
 
 type span struct{ from, to uint64 }
@@ -278,3 +279,58 @@ func Ran(pid int, thread uint64) (ns uint64) {
 // MainEnded reports whether the main thread of a process is over. The others
 // may go on.
 func MainEnded(pid int) bool { return ended(pid, pid) }
+
+type deep struct{ *tracer }
+
+func (t *tracer) Deep() Pauser { return deep{t} }
+
+func (d deep) Do(busy func(pc uint64) bool, f func() error) (time.Duration, error) {
+	return d.tracer.Do(busy, func() error {
+		if in, err := d.interrupted(busy); err != nil {
+			return err
+		} else if in {
+			return fmt.Errorf("%w: a signal handler stayed on top of code being replaced", errAgain)
+		}
+		return f()
+	})
+}
+
+// interrupted looks for the place where a signal handler returns to. The
+// kernel leaves it on the stack that the handler uses.
+func (t *tracer) interrupted(busy func(pc uint64) bool) (bool, error) {
+	mem, err := os.Open(fmt.Sprintf("/proc/%d/mem", t.pid))
+	if err != nil {
+		return false, err
+	}
+	defer mem.Close()
+	_, _, _, stacks := maps(t.pid, 0)
+	for _, th := range t.now {
+		var r syscall.PtraceRegs
+		if th.gone || syscall.PtraceGetRegs(th.tid, &r) != nil {
+			continue
+		}
+		sp := registers(&r).reg[stackReg]
+		for _, s := range stacks {
+			if sp < s.from || sp >= s.to {
+				continue
+			}
+			b := make([]byte, 1<<20)
+			for at := sp &^ 7; at < s.to; at += uint64(len(b)) {
+				b = b[:min(uint64(len(b)), s.to-at)]
+				n, err := mem.ReadAt(b, int64(at))
+				if n == 0 && at == sp&^7 {
+					return false, err
+				}
+				for i := 0; i+8 <= n; i += 8 {
+					if busy(binary.LittleEndian.Uint64(b[i:])) {
+						return true, nil
+					}
+				}
+				if err != nil {
+					break // a guard page ends the stack, but maps may not show it
+				}
+			}
+		}
+	}
+	return false, nil
+}

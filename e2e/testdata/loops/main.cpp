@@ -21,8 +21,9 @@ static void nap() { usleep(10000); }
 
 // Waits for work that never comes.
 static void worker() {
+	int working = 1;
 	for (;;) {
-		works = 1;
+		works = working;
 		pause();
 	}
 }
@@ -55,8 +56,9 @@ static void stay() {
 }
 
 static void run() {
+	int running = 1;
 	for (;;) {
-		runs = 1;
+		runs = running;
 		nap();
 	}
 }

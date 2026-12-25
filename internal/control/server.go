@@ -43,6 +43,7 @@ type Event struct {
 	Message   string   `json:"message,omitempty"` // as in the terminal
 	Files     []string `json:"files,omitempty"`
 	Functions []string `json:"functions,omitempty"`
+	Moved     []string `json:"moved,omitempty"` // functions whose running loop went on in the new code
 	Added     []string `json:"added,omitempty"`
 	Kept      []string `json:"kept,omitempty"` // variables whose new initial value waits for a restart
 	Unsure    string   `json:"unsure,omitempty"`

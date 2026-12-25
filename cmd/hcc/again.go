@@ -107,12 +107,16 @@ func (r *runner) again(saved time.Time) error {
 var errReturned = errors.New("no restart")
 
 // returned reports whether a restart isn't needed any more, because the call
-// that it was for has returned.
+// that it was for has returned, or has to wait for the next save.
 func (r *runner) returned() bool {
-	if !r.loop || !r.alive || !r.s.Returned() {
+	why := "the old code returned in the meantime"
+	if len(r.crashes) > 0 {
+		why = "the program waits after a crash"
+	}
+	if !r.loop || !r.alive || len(r.crashes) == 0 && !r.s.Returned() {
 		return false
 	}
-	r.tell(control.Event{Event: "unchanged", Diagnostics: r.standing}, "·", "no restart: the old code returned in the meantime")
+	r.tell(control.Event{Event: "unchanged", Diagnostics: r.standing}, "·", "no restart: %s", why)
 	return true
 }
 

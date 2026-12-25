@@ -1,0 +1,589 @@
+package e2e
+
+import (
+	"fmt"
+	"maps"
+	"math/rand/v2"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// TestRandomLoops makes programs that never leave a loop, edits them while
+// they run, and works out by itself what each round of the loop has to print.
+func TestRandomLoops(t *testing.T) {
+	rounds := 4
+	if n, err := strconv.Atoi(os.Getenv("HOTCRAFT_ROUNDS")); err == nil {
+		rounds = n
+	}
+	first := uint64(1)
+	if n, err := strconv.ParseUint(os.Getenv("HOTCRAFT_SEED"), 10, 64); err == nil {
+		first = n
+	}
+	for i := range rounds {
+		seed := first + uint64(i)
+		t.Run(fmt.Sprint(seed), func(t *testing.T) {
+			t.Parallel()
+			randomLoop(t, seed)
+		})
+	}
+}
+
+func randomLoop(t *testing.T, seed uint64) {
+	g := &gen{Rand: rand.New(rand.NewPCG(seed, 0)), cpp: seed%2 == 0}
+	p := g.program()
+	file := "loop.c"
+	if g.cpp {
+		file = "loop.cpp"
+	}
+	versions := []*loopProg{p}
+	a := buildFiles(t, map[string]string{file: p.source()}, func(string) []string { return []string{"-g", "-O0"} })
+	a.start("off", nil)
+	pid := a.next()["pid"]
+	moved := 0
+	const edits = 8
+	for range edits {
+		p = g.edit(p, len(versions))
+		versions = append(versions, p)
+		from := len(a.snapshot(&a.log))
+		notes := len(a.snapshot(&a.notes))
+		a.save(filepath.Join(a.dir, file), p.source())
+		said, tag := a.waitLogFrom(from, "hcc "), strconv.Itoa(p.tag)
+		stays := strings.Contains(said, "main keeps its old code")
+		if !stays && !strings.Contains(said, "✓ patched ") {
+			t.Fatalf("not patched: %s", said)
+		}
+		if !stays && !strings.Contains(said, "moved") {
+			a.poll("a word about the old code", func() bool { return len(a.snapshot(&a.notes)) > notes })
+			said = a.snapshot(&a.notes)[notes]
+			stays = strings.Contains(said, "still running its old code") && !strings.Contains(said, "leaves that loop")
+			t.Logf("version %d: %s", p.tag, said)
+		}
+		if stays {
+			if a.next()["tag"] == tag {
+				t.Errorf("version %d runs, but hotcraft said %q", p.tag, said)
+			}
+			continue
+		}
+		moved++
+		a.poll("the new code", func() bool { return a.next()["tag"] == tag })
+	}
+	if a.next()["pid"] != pid {
+		t.Errorf("the program was restarted")
+	}
+	t.Logf("%d of %d edits moved the loop", moved, edits)
+
+	var last vars
+	n := 0
+	lines := a.snapshot(&a.out)
+	for _, line := range lines[:len(lines)-1] { // the last one may not be complete
+		tag := parse(line).num("tag")
+		if tag < 0 || tag >= len(versions) {
+			t.Fatalf("garbage: %s", line)
+		}
+		line, _, _ = strings.Cut(line, " pid=")
+		if last == nil {
+			last = versions[tag].start()
+		}
+		want := possible(versions, int(last["tag"]), tag, last)
+		if !slices.ContainsFunc(want, func(w vars) bool { return versions[tag].shows(w) == line }) {
+			dir, _ := os.MkdirTemp("", "loop-")
+			for i, v := range versions {
+				os.WriteFile(filepath.Join(dir, fmt.Sprint(i, "-", file)), []byte(v.source()), 0o644)
+			}
+			t.Fatalf("round %d with version %d after %d:\n%s\nwant\n%s\nsources in %s", n, tag, last["tag"], line, versions[tag].shows(want[0]), dir)
+		}
+		i := slices.IndexFunc(want, func(w vars) bool { return versions[tag].shows(w) == line })
+		last = want[i]
+		n++
+	}
+}
+
+// possible returns what a round may lead to if it began in version from and
+// ended in version to. An inner loop may have been left in the middle of its
+// rounds.
+func possible(versions []*loopProg, from, to int, last vars) []vars {
+	is := versions[to]
+	step := func(m *mix) vars {
+		v := maps.Clone(last)
+		v["tag"] = int64(to)
+		is.round(v, m)
+		return v
+	}
+	out := []vars{step(nil)}
+	if from == to {
+		return out
+	}
+	for _, s := range is.body {
+		if l, ok := s.(*inner); ok {
+			for _, o := range versions[from].body {
+				if was, ok := o.(*inner); ok && was.id == l.id {
+					for k := range 9 {
+						out = append(out, step(&mix{l.id, k, was}))
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+type vars map[string]int64
+
+// mix makes the first rounds of an inner loop run another version of it.
+type mix struct {
+	id, rounds int
+	was        *inner
+}
+
+type kind struct {
+	c, format string
+	fit       func(uint64) int64
+}
+
+var kinds = []kind{
+	{"int", "%d", func(v uint64) int64 { return int64(int32(v)) }},
+	{"long", "%ld", func(v uint64) int64 { return int64(v) }},
+	{"short", "%d", func(v uint64) int64 { return int64(int16(v)) }},
+	{"unsigned char", "%d", func(v uint64) int64 { return int64(uint8(v)) }},
+}
+
+type expr interface {
+	c() string
+	of(v vars) uint64
+	names() []string
+}
+
+type num uint64
+
+func (n num) c() string       { return fmt.Sprint(uint64(n), "ul") }
+func (n num) of(vars) uint64  { return uint64(n) }
+func (n num) names() []string { return nil }
+
+type ref string
+
+func (r ref) c() string        { return "(ul)" + string(r) }
+func (r ref) of(v vars) uint64 { return uint64(v[string(r)]) }
+func (r ref) names() []string  { return []string{string(r)} }
+
+type item struct{ at expr }
+
+func (x item) c() string        { return "(ul)arr[(" + x.at.c() + ") % 4]" }
+func (x item) of(v vars) uint64 { return uint64(v[fmt.Sprintf("arr[%d]", x.at.of(v)%4)]) }
+func (x item) names() []string  { return x.at.names() }
+
+type op struct {
+	how  string
+	a, b expr
+}
+
+func (o op) c() string { return "(" + o.a.c() + " " + o.how + " " + o.b.c() + ")" }
+func (o op) of(v vars) uint64 {
+	a, b := o.a.of(v), o.b.of(v)
+	switch o.how {
+	case "+":
+		return a + b
+	case "-":
+		return a - b
+	case "*":
+		return a * b
+	case "^":
+		return a ^ b
+	}
+	return a & b
+}
+func (o op) names() []string { return append(o.a.names(), o.b.names()...) }
+
+// call is mixed(a, b), a function of the program.
+type call struct{ a, b expr }
+
+func (x call) c() string        { return "(ul)mixed(" + x.a.c() + ", " + x.b.c() + ")" }
+func (x call) of(v vars) uint64 { return x.a.of(v)*31 + x.b.of(v) ^ 77 }
+func (x call) names() []string  { return append(x.a.names(), x.b.names()...) }
+
+type stmt interface {
+	c() string
+	run(v vars, m *mix, later *[]func())
+	uses() []string
+	declares() string
+}
+
+type assign struct {
+	to   string
+	kind kind
+	e    expr
+	new  bool
+	via  bool // through a pointer
+}
+
+func (s assign) c() string {
+	switch {
+	case s.new:
+		return s.kind.c + " " + s.to + " = " + s.e.c() + ";"
+	case s.via:
+		return "*way = " + s.e.c() + ";"
+	}
+	return s.to + " = " + s.e.c() + ";"
+}
+func (s assign) run(v vars, _ *mix, _ *[]func()) { v[s.to] = s.kind.fit(s.e.of(v)) }
+func (s assign) uses() []string {
+	if s.new {
+		return s.e.names()
+	}
+	return append(s.e.names(), s.to)
+}
+func (s assign) declares() string {
+	if s.new {
+		return s.to
+	}
+	return ""
+}
+
+type choice struct {
+	e         expr
+	yes, no   stmt
+	exception bool
+}
+
+func (s choice) c() string {
+	if s.exception {
+		return "try {\n\t\t\tif (" + s.e.c() + " & 1) throw 5;\n\t\t\t" + s.no.c() + "\n\t\t} catch (int) {\n\t\t\t" + s.yes.c() + "\n\t\t}"
+	}
+	return "if (" + s.e.c() + " & 1) {\n\t\t\t" + s.yes.c() + "\n\t\t} else {\n\t\t\t" + s.no.c() + "\n\t\t}"
+}
+func (s choice) run(v vars, m *mix, l *[]func()) {
+	if s.e.of(v)&1 != 0 {
+		s.yes.run(v, m, l)
+	} else {
+		s.no.run(v, m, l)
+	}
+}
+func (s choice) uses() []string   { return append(append(s.e.names(), s.yes.uses()...), s.no.uses()...) }
+func (s choice) declares() string { return "" }
+
+type inner struct {
+	id, count int
+	do        stmt
+}
+
+func (s *inner) c() string {
+	return fmt.Sprintf("for (int i = 0; i < %d; i++) {\n\t\t\t%s\n\t\t}", s.count, s.do.c())
+}
+func (s *inner) run(v vars, m *mix, l *[]func()) {
+	for i := 0; ; i++ {
+		x := s
+		if m != nil && m.id == s.id && i < m.rounds {
+			x = m.was
+		}
+		if i >= x.count {
+			return
+		}
+		v["i"] = int64(i)
+		x.do.run(v, m, l)
+	}
+}
+func (s *inner) uses() []string   { return s.do.uses() }
+func (s *inner) declares() string { return "" }
+
+type many struct {
+	e     expr
+	cases []stmt
+}
+
+func (s many) c() string {
+	b := fmt.Sprintf("switch (%s %% %d) {\n", s.e.c(), len(s.cases)+1)
+	for i, x := range s.cases {
+		b += fmt.Sprintf("\t\tcase %d:\n\t\t\t%s\n\t\t\tbreak;\n", i, x.c())
+	}
+	return b + "\t\t}"
+}
+func (s many) run(v vars, m *mix, l *[]func()) {
+	if n := s.e.of(v) % uint64(len(s.cases)+1); n < uint64(len(s.cases)) {
+		s.cases[n].run(v, m, l)
+	}
+}
+func (s many) uses() []string {
+	out := s.e.names()
+	for _, x := range s.cases {
+		out = append(out, x.uses()...)
+	}
+	return out
+}
+func (s many) declares() string { return "" }
+
+// guard is an object that changes a variable again when its scope ends.
+type guard struct {
+	name, of string
+	kind     kind
+}
+
+func (s guard) c() string { return fmt.Sprintf("Guard<%s> %s(&%s);", s.kind.c, s.name, s.of) }
+func (s guard) run(v vars, _ *mix, later *[]func()) {
+	v[s.of] = s.kind.fit(uint64(v[s.of]) + 3)
+	*later = append(*later, func() { v[s.of] = s.kind.fit(uint64(v[s.of]) ^ 9) })
+}
+func (s guard) uses() []string   { return nil }
+func (s guard) declares() string { return s.name }
+
+// pair is a function's result that doesn't fit into registers.
+type pair struct {
+	name string
+	a    expr
+	to   assign
+}
+
+func (s pair) c() string {
+	return fmt.Sprintf("struct big %s = wide(%s);\n\t\t%s", s.name, s.a.c(), s.to.c())
+}
+func (s pair) run(v vars, m *mix, l *[]func()) {
+	n := s.a.of(v)
+	v[s.name+".a"], v[s.name+".d"] = int64(n+1), int64(n*3)
+	s.to.run(v, m, l)
+}
+func (s pair) uses() []string {
+	return slices.DeleteFunc(append(s.a.names(), s.to.uses()...), func(n string) bool { return strings.HasPrefix(n, s.name+".") })
+}
+func (s pair) declares() string { return s.name }
+
+type loopProg struct {
+	cpp    bool
+	shape  int
+	static bool // the loop isn't in main
+	tag    int
+	limit  int
+	decls  []string
+	begin  vars
+	kinds  map[string]kind
+	shown  []string
+	body   []stmt
+	nap    int // after which statement it sleeps
+}
+
+func (p *loopProg) start() vars { return maps.Clone(p.begin) }
+
+// round runs the loop's body once, up to its last line of output, after what
+// the round before still had to do.
+func (p *loopProg) round(v vars, m *mix) {
+	var later []func()
+	v["n"]++
+	for _, s := range p.body {
+		s.run(v, m, &later)
+	}
+	shown := vars{}
+	for _, n := range p.shown {
+		shown["show "+n] = v[n]
+	}
+	slices.Reverse(later)
+	for _, f := range later {
+		f()
+	}
+	maps.Copy(v, shown)
+}
+
+func (p *loopProg) shows(v vars) string {
+	b := fmt.Sprintf("tag=%d", v["tag"])
+	for _, n := range p.shown {
+		b += fmt.Sprintf(" %s=%d", n, v["show "+n])
+	}
+	return b
+}
+
+func (p *loopProg) source() string {
+	b := `#include <stdio.h>
+#include <unistd.h>
+typedef unsigned long ul;
+struct big { long a, b, c, d; };
+struct two { int x; long y; };
+static long mixed(ul a, ul b) { return (long)(((a * 31) + b) ^ 77); }
+static struct big wide(ul n) { struct big r = {(long)(n + 1), 0, 0, (long)(n * 3)}; return r; }
+`
+	if p.cpp {
+		b += `template <class T> struct Guard {
+	T *p;
+	Guard(T *p) : p(p) { *p = (T)((ul)*p + 3); }
+	~Guard() { *p = (T)((ul)*p ^ 9); }
+};
+// gcc leaves the C++ library out of a program that doesn't need it.
+void needed() { try { throw 5; } catch (int) {} }
+`
+	}
+	if p.static {
+		b += "static int spin(int pa, long pb) {\n"
+	} else {
+		b += "int main(void) {\n\tint pa = 5;\n\tlong pb = 7;\n"
+	}
+	for _, d := range p.decls {
+		b += "\t" + d + "\n"
+	}
+	cond := fmt.Sprintf("n < %d", 1000000000+p.limit)
+	switch p.shape {
+	case 0:
+		b += "\twhile (" + cond + ") {\n"
+	case 1:
+		b += "\tfor (;;) {\n"
+	case 2:
+		b += "\tdo {\n"
+	case 3:
+		b += "\tfor (int more = 0; " + cond + "; more++) {\n"
+	}
+	b += "\t\tn++;\n"
+	for i, s := range p.body {
+		b += "\t\t" + s.c() + "\n"
+		if i == p.nap {
+			b += "\t\tusleep(500);\n"
+		}
+	}
+	format, args := fmt.Sprintf("tag=%d", p.tag), ""
+	for _, n := range p.shown {
+		format += " " + n + "=" + p.kinds[n].format
+		args += ", " + n
+	}
+	b += "\t\tprintf(\"" + format + " pid=%d\\n\"" + args + ", (int)getpid());\n\t\tfflush(stdout);\n"
+	if p.shape == 2 {
+		b += "\t} while (" + cond + ");\n"
+	} else {
+		b += "\t}\n"
+	}
+	b += "\treturn n;\n}\n"
+	if p.static {
+		b += "int main(void) { return spin(5, 7); }\n"
+	}
+	return b
+}
+
+type gen struct {
+	*rand.Rand
+	cpp   bool
+	outer []string
+	kinds map[string]kind
+	count int
+}
+
+func (g *gen) program() *loopProg {
+	p := &loopProg{cpp: g.cpp, shape: g.IntN(4), static: g.IntN(2) == 0, begin: vars{"n": 0, "pa": 5, "pb": 7}}
+	g.kinds = map[string]kind{"n": kinds[0], "pa": kinds[0], "pb": kinds[1], "s.x": kinds[0], "s.y": kinds[1], "far": kinds[1]}
+	names := []string{"a", "b", "c", "d", "e"}
+	p.decls = append(p.decls, "int n = 0;")
+	for i, n := range names {
+		k, v := kinds[g.IntN(len(kinds))], int64(g.IntN(100))
+		g.kinds[n], p.begin[n] = k, v
+		p.decls = append(p.decls, fmt.Sprintf("%s %s = %d;", k.c, n, v))
+		if i == 2 {
+			p.decls = append(p.decls, "int arr[4] = {1, 2, 3, 4};", "struct two s = {3, 4};", "long far = 6;", "long *way = &far;")
+		}
+	}
+	for i := range 4 {
+		n := fmt.Sprintf("arr[%d]", i)
+		g.kinds[n], p.begin[n] = kinds[0], int64(i+1)
+		names = append(names, n)
+	}
+	p.begin["s.x"], p.begin["s.y"], p.begin["far"] = 3, 4, 6
+	g.outer = append(names, "pa", "pb", "s.x", "s.y", "far")
+	p.shown = append([]string{"n"}, g.outer...)
+	p.kinds = g.kinds
+	for range 4 + g.IntN(6) {
+		p.body = append(p.body, g.stmt(p.body))
+	}
+	p.nap = g.IntN(len(p.body))
+	return p
+}
+
+func (g *gen) expr(names []string, depth int) expr {
+	switch n := g.IntN(10); {
+	case depth == 0 && n < 3:
+		return num(g.IntN(200))
+	case depth == 0:
+		return ref(names[g.IntN(len(names))])
+	case n < 1:
+		return item{g.expr(names, depth-1)}
+	case n < 3:
+		return call{g.expr(names, depth-1), g.expr(names, depth-1)}
+	}
+	how := []string{"+", "-", "*", "^", "&", "+"}[g.IntN(6)]
+	return op{how, g.expr(names, depth-1), g.expr(names, depth-1)}
+}
+
+func (g *gen) assign(names []string) assign {
+	to := g.outer[g.IntN(len(g.outer))]
+	return assign{to: to, kind: g.kinds[to], e: g.expr(names, 1+g.IntN(2)), via: to == "far" && g.IntN(2) == 0}
+}
+
+// stmt makes a statement that may use what the body declares before it.
+func (g *gen) stmt(before []stmt) stmt {
+	names := slices.Clone(g.outer)
+	for _, s := range before {
+		if _, ok := s.(assign); ok && s.declares() != "" {
+			names = append(names, s.declares())
+		}
+	}
+	g.count++
+	id := g.count
+	switch n := g.IntN(20); {
+	case n < 4:
+		k := kinds[g.IntN(len(kinds))]
+		return assign{to: fmt.Sprint("t", id), kind: k, e: g.expr(names, 1), new: true}
+	case n < 7:
+		return &inner{id, 1 + g.IntN(6), g.assign(append(names, "i"))}
+	case n < 10:
+		return choice{g.expr(names, 1), g.assign(names), g.assign(names), g.cpp && g.IntN(2) == 0}
+	case n < 12:
+		s := many{e: g.expr(names, 1)}
+		for range 3 + g.IntN(4) {
+			s.cases = append(s.cases, g.assign(names))
+		}
+		return s
+	case n < 14:
+		s := pair{name: fmt.Sprint("t", id), a: g.expr(names, 1), to: g.assign(names)}
+		s.to.e = op{"+", ref(s.name + ".a"), op{"^", ref(s.name + ".d"), s.to.e}}
+		return s
+	case n < 16 && g.cpp:
+		of := g.outer[g.IntN(len(g.outer))]
+		return guard{fmt.Sprint("t", id), of, g.kinds[of]}
+	}
+	return g.assign(names)
+}
+
+// edit changes a program as someone who works on it might.
+func (g *gen) edit(p *loopProg, tag int) *loopProg {
+	for {
+		q := *p
+		q.tag, q.body = tag, slices.Clone(p.body)
+		i := g.IntN(len(q.body))
+		switch n := g.IntN(10); {
+		case n < 4:
+			q.body = slices.Insert(q.body, i, g.stmt(q.body[:i]))
+			q.nap += 1 - min(1, max(0, i-q.nap))
+		case n < 6 && len(q.body) > 2:
+			q.body = slices.Delete(q.body, i, i+1)
+			q.nap = min(q.nap, len(q.body)-1)
+		case n < 7 && i > 0:
+			q.body[i], q.body[i-1] = q.body[i-1], q.body[i]
+		case n < 8:
+			q.limit++
+		default:
+			if l, ok := q.body[i].(*inner); ok {
+				c := *l
+				c.count = 1 + g.IntN(6)
+				q.body[i] = &c
+			} else {
+				q.body[i] = g.stmt(q.body[:i])
+			}
+		}
+		known := map[string]bool{}
+		fine := true
+		for _, s := range q.body {
+			for _, n := range s.uses() {
+				if n, _, _ = strings.Cut(n, "."); n[0] == 't' {
+					fine = fine && known[n]
+				}
+			}
+			known[s.declares()] = true
+		}
+		if fine {
+			return &q
+		}
+	}
+}

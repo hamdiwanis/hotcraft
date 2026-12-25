@@ -29,25 +29,26 @@ func (a *app) loops(from int, was state, name string) state {
 	return now
 }
 
-// A function that never returns gets its new code with a restart.
+// A function that never returns, and whose loop can't go on in the new code,
+// gets it with a restart.
 func TestLoop(t *testing.T) {
 	t.Parallel()
 	a := startBuild(t, "loops")
 	first := a.see("runs", "1")
 	from := len(a.snapshot(&a.log))
-	a.patched(a.edit("main.cpp", "runs = 1;", "runs = 2;"), "run()")
+	a.patched(a.edit("main.cpp", "running = 1;", "running = 2;"), "run()")
 	time.Sleep(500 * time.Millisecond)
 	a.patched(a.edit("main.cpp", `"v1"`, `"v2"`), "label()")
 	a.want(a.next(), "label", "v2", "runs", "1", "pid", first["pid"])
 	second := a.loops(from, first, "run()")
 	a.want(a.see("runs", "2"), "label", "v2", "pid", second["pid"])
-	if n := a.snapshot(&a.notes); len(n) != 1 || !strings.Contains(n[0], "old code: run().") {
+	if n := a.snapshot(&a.notes); len(n) != 1 || !strings.Contains(n[0], "old code: run() (") {
 		t.Errorf("want one hint about run(): %q", n)
 	}
 
 	// It waits all the time, but nothing will call it again.
 	from = len(a.snapshot(&a.log))
-	a.patched(a.edit("main.cpp", "works = 1;", "works = 2;"), "worker()")
+	a.patched(a.edit("main.cpp", "working = 1;", "working = 2;"), "worker()")
 	a.loops(from, second, "worker()")
 	a.see("works", "2")
 }
@@ -59,7 +60,7 @@ func TestLoopFailedBuild(t *testing.T) {
 	first := a.see("runs", "1")
 	a.touch("broken")
 	from := len(a.snapshot(&a.log))
-	a.patched(a.edit("main.cpp", "runs = 1;", "runs = 2;"), "run()")
+	a.patched(a.edit("main.cpp", "running = 1;", "running = 2;"), "run()")
 	a.waitLogFrom(from, "the build failed (exit status 3); the program goes on with its old code")
 	n := len(a.snapshot(&a.log))
 	time.Sleep(5 * time.Second)
@@ -84,8 +85,8 @@ func TestNoLoop(t *testing.T) {
 	a.patched(a.edit("main.cpp", "slows = 1;", "slows = 2;"), "slow()")
 	a.patched(a.edit("main.cpp", "asks = 1;", "asks = 2;"), "ask()")
 	a.patched(a.edit("main.cpp", "dives = 1;", "dives = 2;"), "dive(int)")
-	a.patched(a.edit("main.cpp", "runs = 1;", "runs = 2;"), "run()")
-	a.patched(a.edit("main.cpp", "runs = 2;", "runs = 1;"), "run()")
+	a.patched(a.edit("main.cpp", "running = 1;", "running = 2;"), "run()")
+	a.patched(a.edit("main.cpp", "running = 2;", "running = 1;"), "run()")
 	time.Sleep(7 * time.Second)
 	a.want(a.next(), "pid", first["pid"], "runs", "1", "asks", "1", "slows", "2", "dives", "2")
 	hints := strings.Join(a.snapshot(&a.notes), "\n")
@@ -102,13 +103,21 @@ func TestNoLoop(t *testing.T) {
 func TestMainLoop(t *testing.T) {
 	t.Parallel()
 	a := startBuild(t, "startup")
+	a.moves("main.cpp", `"tick=%d word`, `"tock=%d word`)
+	time.Sleep(5 * time.Second)
+	if st := a.next(); st["tock"] == "" {
+		t.Errorf("still the old loop: %v", st)
+	}
 	from := len(a.snapshot(&a.log))
-	said := a.edit("main.cpp", `"tick=%d word`, `"tock=%d word`)
+	if log := strings.Join(a.snapshot(&a.log), "\n"); strings.Contains(log, "restart") {
+		t.Errorf("no restart was needed: %s", log)
+	}
+	said := a.edit("main.cpp", "int tick = 1;", "int tick = 1000000;")
 	if !strings.Contains(said, "not patched, a restart is needed") || !strings.Contains(said, "main runs until the program ends") {
 		t.Errorf("no restart: %s", said)
 	}
 	a.waitLogFrom(from, "● restarted")
-	if st := a.next(); st["tock"] == "" {
+	if st := a.next(); st.num("tock") < 1000000 {
 		t.Errorf("still the old loop: %v", st)
 	}
 }
