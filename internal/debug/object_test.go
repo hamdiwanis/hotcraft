@@ -214,62 +214,106 @@ func TestObject(t *testing.T) {
 
 // gcc describes these inside the function around them, where gdb looks for no addresses.
 func TestInnerFunctions(t *testing.T) {
-	const text = `int work(int a) {
+	const text = `struct S {
+	int v;
+	S(int);
+	int get(int);
+};
+S::S(int a) {
+	auto f = [](int made) {
+		return made * 1000;
+	};
+	v = f(a);
+}
+int S::get(int a) {
+	auto f = [this](int got) {
+		return got * 1000 + v;
+	};
+	return f(a);
+}
+static int hidden(int a) {
 	struct Local {
 		int get(int less) {
-			return less - 7;
+			return less - 1000;
 		}
 	};
-	auto f = [](int more) {
-		return more * 1000;
-	};
-	return f(a) + Local().get(a);
+	return Local().get(a);
 }
-int last(int a) {
-	return a;
+template <class T> T any(T a) {
+	return [](T typed) {
+		return typed + 1000;
+	}(a);
+}
+int work(int a) {
+	auto f = [](int more) {
+		auto g = [](int deep) {
+			return deep + 1000;
+		};
+		return g(more);
+	};
+	return f(a) + hidden(a) + any(a);
 }
 `
+	inner := []string{"made", "got", "less", "typed", "deep"}
 	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
 		t.Skip("another object format")
 	}
 	for _, cc := range [][]string{{"g++", "-gdwarf-5"}, {"g++", "-gdwarf-4"}, {"clang++", "-gdwarf-5"}, {"clang++", "-gdwarf-4"}} {
-		t.Run(strings.Join(cc, " "), func(t *testing.T) {
-			for _, tool := range []string{cc[0], "gdb"} {
-				if _, err := exec.LookPath(tool); err != nil {
-					t.Skip(err)
+		for what, edit := range map[string]*strings.Replacer{
+			"only them": strings.NewReplacer("1000", "2000"), "with the others": strings.NewReplacer("1000", "2000", "(a)", "(a + 1)"),
+		} {
+			t.Run(strings.Join(cc, " ")+" "+what, func(t *testing.T) {
+				for _, tool := range []string{cc[0], "gdb"} {
+					if _, err := exec.LookPath(tool); err != nil {
+						t.Skip(err)
+					}
 				}
-			}
-			p := &link.Program{
-				Globals: map[string]*link.Known{"_Z4worki": {Addr: old, Size: 64}, "_Z4lasti": {Addr: last, Size: 32}},
-				Locals:  map[string]map[string]*link.Known{}, Objects: map[string]*obj.File{}, Partial: map[string]bool{},
-				Lookup: func(string) (uint64, error) { return 1 << 20, nil },
-				Page:   0x4000, Code: code, CodeEnd: code + 1<<20, DataAt: data, DataEnd: data + 1<<20, JumpSize: 4,
-			}
-			p.Baseline("a.c", compile(t, cc, "int work(int a) {\n\treturn a;\n}\nint last(int a) {\n\treturn a;\n}\n"))
-			out, err := p.Link([]link.Change{{Source: "a.c", New: compile(t, cc, text)}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			b, err := Object(out, out.Loaded[0], nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			file := filepath.Join(t.TempDir(), "a.elf")
-			if err := os.WriteFile(file, b, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			for name, want := range map[string][2]string{"Local": {"less", "Line 4 "}, "clEi": {"more", "Line 8 "}} {
-				i := slices.IndexFunc(out.Loaded[0].Pieces, func(a link.Piece) bool { return a.Kind == obj.Text && strings.Contains(a.Name(), name) })
-				if i < 0 {
-					t.Fatalf("%s wasn't loaded", name)
+				was := compile(t, cc, text)
+				p := &link.Program{
+					Globals: map[string]*link.Known{}, Locals: map[string]map[string]*link.Known{"a.c": {}},
+					Objects: map[string]*obj.File{}, Partial: map[string]bool{},
+					Lookup: func(string) (uint64, error) { return 1 << 20, nil },
+					Page:   0x4000, Code: code, CodeEnd: code + 1<<20, DataAt: data, DataEnd: data + 1<<20, JumpSize: 4,
 				}
-				at := fmt.Sprintf("*%#x", out.Loaded[0].Pieces[i].Addr+16)
-				said, err := exec.Command("gdb", "-nx", "-batch", file, "-ex", "info line "+at, "-ex", "info scope "+at).CombinedOutput()
-				if err != nil || !strings.Contains(string(said), want[0]) || !strings.Contains(string(said), want[1]) {
-					t.Errorf("gdb doesn't know %s at %s: %v\n%s", want[0], at, err, said)
+				for name, s := range was.Defs {
+					k := &link.Known{Addr: same + uint64(s.Atom.Index)<<12, Size: s.Atom.Size}
+					if s.Global {
+						p.Globals[name] = k
+					} else {
+						p.Locals["a.c"][name] = k
+					}
 				}
-			}
-		})
+				p.Baseline("a.c", was)
+				out, err := p.Link([]link.Change{{Source: "a.c", New: compile(t, cc, edit.Replace(text))}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				b, err := Object(out, out.Loaded[0], nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				file := filepath.Join(t.TempDir(), "a.elf")
+				if err := os.WriteFile(file, b, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				args := []string{"-nx", "-batch", file}
+				for _, a := range out.Loaded[0].Pieces {
+					if a.Kind == obj.Text {
+						at := fmt.Sprintf("*%#x", a.Addr+a.Size/2)
+						args = append(args, "-ex", "info line "+at, "-ex", "info scope "+at)
+					}
+				}
+				said, err := exec.Command("gdb", args...).CombinedOutput()
+				if err != nil || strings.Contains(string(said), "No line number") {
+					t.Errorf("gdb misses lines: %v\n%s", err, said)
+				}
+				for _, name := range inner {
+					if n := strings.Count(string(said), "Symbol "+name+" is a "); n != 1 {
+						t.Errorf("gdb knows %d of %s\n%s", n, name, said)
+					}
+				}
+			})
+		}
 	}
 }
 

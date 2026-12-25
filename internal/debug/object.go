@@ -171,6 +171,9 @@ func sections(f *link.Loaded) ([]section, error) {
 	if s := at[".debug_abbrev"]; s != nil && (f.File.MachO || err != nil || !bounded(f, d)) {
 		unbound(s.data, f.File.MachO)
 	}
+	if i, a := at[".debug_info"], at[".debug_abbrev"]; i != nil && a != nil && err == nil && !f.File.MachO {
+		i.data, a.data = inner(f, d, i.data, a.data)
+	}
 	res := make([]section, len(out))
 	for i, s := range out {
 		res[i] = *s
@@ -205,21 +208,39 @@ func bounded(f *link.Loaded, d *dwarf.Data) bool {
 		return false
 	}
 	ranges, err := d.Ranges(cu)
-	return err == nil && !slices.ContainsFunc(ranges, func(r [2]uint64) bool {
-		return r[0] != r[1] && !slices.ContainsFunc(f.Pieces, func(a link.Piece) bool {
-			return a.Kind == obj.Text && a.Addr <= r[0] && r[0] < r[1] && r[1] <= a.Addr+a.Size
-		})
+	return err == nil && !slices.ContainsFunc(ranges, func(r [2]uint64) bool { return r[0] != r[1] && !loads(f, r[0], r[1]) })
+}
+
+func loads(f *link.Loaded, from, to uint64) bool {
+	return slices.ContainsFunc(f.Pieces, func(a link.Piece) bool {
+		return a.Kind == obj.Text && a.Addr <= from && from < to && to <= a.Addr+a.Size
 	})
 }
 
 // unbound hides the address range of the whole file.
 func unbound(b []byte, bounds bool) {
+	abbrevs(b, func(tag, attr uint64, at int) {
+		switch {
+		case tag != 0x11: // DW_TAG_compile_unit
+		case attr == 0x55: // DW_AT_ranges
+			b[at] = 6
+		case bounds && (attr == 0x11 || attr == 0x12): // DW_AT_low_pc, DW_AT_high_pc
+			b[at] = byte(attr) - 0x11 + 4
+		}
+	})
+}
+
+// abbrevs calls f for each attribute of a table, and returns its last code and where it ends.
+func abbrevs(b []byte, f func(tag, attr uint64, at int)) (last uint64, end int) {
 	r := &reader{b: b}
 	for {
 		code := r.uleb()
-		if code == 0 || r.bad {
-			return
+		if r.bad {
+			return 0, 0
+		} else if code == 0 {
+			return last, r.at
 		}
+		last = max(last, code)
 		tag := r.uleb()
 		r.skip(1)
 		for {
@@ -231,14 +252,7 @@ func unbound(b []byte, bounds bool) {
 			if attr == 0 && form == 0 || r.bad {
 				break
 			}
-			if tag == 0x11 { // DW_TAG_compile_unit
-				switch {
-				case attr == 0x55: // DW_AT_ranges
-					b[at] = 6
-				case bounds && (attr == 0x11 || attr == 0x12): // DW_AT_low_pc, DW_AT_high_pc
-					b[at] = byte(attr) - 0x11 + 4
-				}
-			}
+			f(tag, attr, at)
 		}
 	}
 }

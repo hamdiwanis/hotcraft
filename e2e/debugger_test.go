@@ -275,14 +275,23 @@ func TestDebuggerLambda(t *testing.T) {
 		a.patched(a.edit("main.cpp", "\treturn calls;", "\tauto far = [](int more) {\n\t\treturn more * 1000;\n\t};\n\treturn calls + far(x);"), "step(int)", "*")
 		d := a.debug(name)
 		at := a.line("main.cpp", "return more")
-		d.breakAt("main.cpp", at)
-		d.want(d.do("continue"), fmt.Sprintf("main.cpp:%d", at), "return more * 1000;")
-		if more := d.print("more"); more != 1 {
-			t.Errorf("more is %d", more)
+		stops := func() {
+			t.Helper()
+			d.breakAt("main.cpp", at)
+			d.want(d.do("continue"), fmt.Sprintf("main.cpp:%d", at), "return more * ")
+			if more := d.print("more"); more != 1 {
+				t.Errorf("more is %d", more)
+			}
+			d.want(d.do("bt"), "step", "main.cpp:"+itoa(at+2))
+			d.deleteAll()
+			d.want(d.do("finish"), "step")
 		}
-		d.want(d.do("bt"), "step", "main.cpp:"+itoa(at+2))
-		d.deleteAll()
-		d.want(d.do("finish"), "step")
+		stops()
+		d.run(func() {
+			a.patched(a.editBeside("main.cpp", "more * 1000", "more * 2000"), "*")
+			a.next()
+		})
+		stops()
 		d.detach()
 		a.next()
 	})
