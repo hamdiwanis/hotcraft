@@ -276,9 +276,7 @@ func (s *Session) gone(m *module) {
 	s.gates.forget(inside)
 	maps.DeleteFunc(s.replaced, func(at uint64, _ *replaced) bool { return inside(at) })
 	maps.DeleteFunc(s.calls.stubs, func(at [2]uint64, _ stub) bool { return inside(at[0]) })
-	for _, f := range s.calls.now {
-		f.on = f.on && f.in != m
-	}
+	maps.DeleteFunc(s.calls.on, func(f *counted, _ bool) bool { return f.in == m })
 }
 
 type pool struct{ code, codeEnd, data, dataEnd uint64 }

@@ -40,6 +40,7 @@ type calls struct {
 	stubs map[[2]uint64]stub // by the address of a function and that of its live code
 	code  []span             // where they are
 	now   []*counted         // the functions that are watched, or nil
+	on    map[*counted]bool  // whose jump is there
 	in    []*module          // that were there when it began
 	blind []string
 	cut   bool
@@ -56,7 +57,6 @@ type counted struct {
 	live   uint64
 	start  uint64 // the counter then
 	idle   bool
-	on     bool // the jump is there
 }
 
 // atOnce is how many functions are changed in one stop of the program. It
@@ -86,6 +86,9 @@ func (s *Session) watch() error {
 		return err
 	}
 	c.now, c.in, c.blind, c.cut = nil, s.modules(), nil, false
+	if c.on == nil {
+		c.on = map[*counted]bool{}
+	}
 	var list []*counted
 	for _, m := range c.in {
 		some, err := s.stubs(m, s.own(m))
@@ -114,7 +117,7 @@ func (s *Session) watch() error {
 			return err
 		}
 		for _, f := range part {
-			f.on = true
+			c.on[f] = true
 		}
 	}
 	return nil
@@ -204,26 +207,36 @@ func (s *Session) Ran() (*Ran, error) {
 // unwatch is for whoever changes the start of functions next.
 func (s *Session) unwatch() error {
 	s.calls.cut = s.calls.now != nil
-	return s.unhook(s.calls.now)
+	return s.unhook(slices.Collect(maps.Keys(s.calls.on)))
 }
 
+// unhook leaves functions alone that a debugger may have a breakpoint in. They
+// go on counting until it is gone.
 func (s *Session) unhook(list []*counted) error {
-	list = slices.DeleteFunc(slices.Clone(list), func(f *counted) bool { return !f.on })
+	list = slices.DeleteFunc(slices.Clone(list), func(f *counted) bool { return !s.calls.on[f] })
+	debugged := s.Debugged()
 	for part := range slices.Chunk(list, atOnce) {
 		var pairs [][2]uint64
 		var back []link.Redirect
 		for _, f := range part {
-			if f.live == f.Addr {
-				back = append(back, link.Redirect{At: f.Addr})
-			} else {
+			if f.live != f.Addr {
 				pairs = append(pairs, [2]uint64{f.Addr, f.live})
+				continue
 			}
+			h := s.gates.at[f.Addr]
+			now, err := s.Conn.Read(h.at, f.in.prog.JumpSize)
+			if err != nil {
+				return err
+			}
+			if _, ok := h.own(now, debugged); ok || !debugged {
+				back = append(back, link.Redirect{At: f.Addr})
+			}
+		}
+		if len(pairs)+len(back) == 0 {
+			continue
 		}
 		if _, err := s.jump(pairs, back, nil); err != nil {
 			return err
-		}
-		for _, f := range part {
-			f.on = false
 		}
 	}
 	return nil

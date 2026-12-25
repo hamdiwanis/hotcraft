@@ -208,14 +208,18 @@ func (s *Session) jump(pairs [][2]uint64, back []link.Redirect, old *agent.Avoid
 		}
 		d, err := s.Conn.Redirect(c, s.exe.prog.JumpSize, s.pauser, &s.fallback, old, empty...)
 		if err == nil {
+			done := map[uint64]bool{}
 			for _, p := range pairs {
+				done[p[0]] = true
 				if h := s.gates.at[p[0]]; h != nil {
 					h.set = true
 				}
 			}
 			for _, r := range back {
+				done[r.At] = true
 				s.gates.at[r.At].set = false
 			}
+			maps.DeleteFunc(s.calls.on, func(f *counted, _ bool) bool { return done[f.Addr] })
 			if debugged && s.fallback != "" {
 				s.fallback = "a debugger is attached"
 			}
