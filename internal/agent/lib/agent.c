@@ -23,6 +23,9 @@
 #include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <sys/syscall.h>
+#endif
 
 #define PAGE_MAX_SIZE 65536
 #ifdef __x86_64__
@@ -109,7 +112,11 @@ static int read_full(int fd, void *p, size_t n) {
 
 static int write_full(int fd, const void *p, size_t n) {
 	for (const char *c = p; n;) {
+#ifdef __APPLE__
 		ssize_t r = write(fd, c, n);
+#else
+		ssize_t r = syscall(SYS_write, fd, c, n); // the memory sanitizer's write() takes what the agent made for uninitialised
+#endif
 		if (r < 0 && errno == EINTR) continue;
 		if (r <= 0) return -1;
 		c += r;
@@ -518,7 +525,6 @@ static void find_spare(struct spare *s) { memset(s, 0, sizeof *s); }
 #include <link.h>
 #include <linux/futex.h>
 #include <linux/membarrier.h>
-#include <sys/syscall.h>
 #include <ucontext.h>
 
 #ifndef MAP_FIXED_NOREPLACE
