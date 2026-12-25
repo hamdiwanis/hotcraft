@@ -135,6 +135,15 @@ func TestFailedBuild(t *testing.T) {
 	}
 	a.want(a.next(), "pid", after["pid"])
 
+	// A build that fails without a word.
+	os.WriteFile(filepath.Join(a.dir, "build.sh"), []byte("exit 4\n"), 0o644)
+	from = len(a.snapshot(&a.log))
+	a.edit("app.h", "int a, b, c;", "int a, b, c, e;")
+	a.waitLogFrom(from, "the build failed (exit status 4); the program goes on with its old code")
+	a.waitLogFrom(from, "it printed nothing: sh '"+filepath.Join(a.dir, "build.sh")+"'")
+	a.edit("app.h", "int a, b, c, e;", "int a, b, c;")
+	a.want(a.next(), "pid", after["pid"])
+
 	// A build that does nothing.
 	os.WriteFile(filepath.Join(a.dir, "build.sh"), nil, 0o644)
 	from = len(a.snapshot(&a.log))

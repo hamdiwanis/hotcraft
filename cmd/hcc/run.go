@@ -1276,6 +1276,8 @@ func (r *runner) rebuild(saved time.Time) error {
 				return err
 			})
 			out = ""
+		} else if strings.TrimSpace(out) == "" && errors.As(err, new(*exec.ExitError)) {
+			out = "it printed nothing: " + r.command
 		}
 		r.noticed = time.Time{}
 		read = time.Since(t)
