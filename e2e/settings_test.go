@@ -59,7 +59,11 @@ func TestSettings(t *testing.T) {
 	a.edit("other.cpp", "int spare = 1; ", "")
 	a.edit("util.c", "static int spare(void) { return 1; }\n", "")
 	a.restarted(first, "app.h", "int a, b;", "int a, b, c;")
-	if said := a.edit("hotcraft.json", `"a b"`, `"c"`); !strings.Contains(said, "! hotcraft.json changed, and hcc only reads it when it starts") || strings.Contains(said, "not part of") {
+	from := len(a.snapshot(&a.log))
+	a.save(filepath.Join(a.dir, "hotcraft.json"), strings.Replace(a.text("hotcraft.json"), `"a b"`, `"c"`, 1))
+	a.waitLogFrom(from, "! hotcraft.json changed, and hcc only reads it when it starts")
+	a.patched(a.edit("main.cpp", `"v1"`, `"v2"`), "label()")
+	if said := strings.Join(a.snapshot(&a.log)[from:], "\n"); strings.Contains(said, "not part of") {
 		t.Errorf("a change of the settings: %s", said)
 	}
 }
