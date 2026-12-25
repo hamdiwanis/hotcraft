@@ -129,7 +129,7 @@ static void on_segv(int) {
 }
 
 static void on_term(int) {
-	*(volatile int *)8 = 1;
+	*(volatile int *)24 = 1;
 }
 
 static int divisor() {

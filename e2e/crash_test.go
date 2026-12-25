@@ -43,6 +43,15 @@ func (a *app) crashes(pairs ...string) string {
 	return said
 }
 
+// crashesAgain is for a thread that waits already: the save lets it go on, but
+// doesn't fix it.
+func (a *app) crashesAgain(pairs ...string) string {
+	a.t.Helper()
+	said := a.saves("It waits", "main.cpp", pairs...)
+	a.matches(said, `(?s)the program goes on: .*It waits`)
+	return said
+}
+
 func (a *app) goesOn(pairs ...string) string {
 	a.t.Helper()
 	return a.saves("the program goes on", "main.cpp", pairs...)
@@ -102,9 +111,9 @@ func TestCrashAgain(t *testing.T) {
 	a.matches(a.saves("the program still waits", "main.cpp", "a / (b - 2)", "a / (b - 2) +"), "compile error")
 	a.matches(a.saves("the program still waits", "main.cpp", "a / (b - 2) +", "a / (b - 2)"), "no function changed")
 
-	a.matches(a.crashes("a / (b - 2)", "a / (b * 0)"), `ratio\(int, int\) runs again`, `floating point exception\) in ratio`)
+	a.matches(a.crashesAgain("a / (b - 2)", "a / (b * 0)"), `ratio\(int, int\) runs again`, `floating point exception\) in ratio`)
 	// The cause may be elsewhere.
-	a.matches(a.crashes("return n + opened;", "int more = 0; return n + opened + more;"), `ratio\(int, int\) runs again`, `floating point exception\) in ratio`)
+	a.matches(a.crashesAgain("return n + opened;", "int more = 0; return n + opened + more;"), `ratio\(int, int\) runs again`, `floating point exception\) in ratio`)
 	a.goesOn("a / (b * 0)", "a / b")
 	a.kept(before)
 }
@@ -154,7 +163,7 @@ func TestCrashThread(t *testing.T) {
 	}
 
 	// Another one crashes meanwhile.
-	a.matches(a.crashes("a / b", "a / (b - 2)"), `side\(int\) runs again`)
+	a.matches(a.crashesAgain("a / b", "a / (b - 2)"), `side\(int\) runs again`)
 	a.waitLog("It waits like the one before")
 	said := a.saves(`ratio(int, int) runs again`, "main.cpp", "a / (b - 2)", "a / b", null+" side_runs++;", "\tside_runs++;")
 	a.matches(said, `side\(int\) runs again`)
@@ -204,7 +213,7 @@ func TestCrashFrame(t *testing.T) {
 	a.matches(a.goesOn(null+" int a = first()", "int a = first()"), `round\(int\) runs again`)
 	st := a.next()
 	a.want(st, "pid", first["pid"], "first", "1", "torn", "0")
-	a.matches(st["trace"], `b_main:1:own,.*b_main:1:1:own,`)
+	a.matches(st["trace"], `b_main:1:own,b_main:1:1:round\(int\),c_other:1:own;$`)
 	a.patched(a.edit("main.cpp", "return 1;", "return 3;"), "first()")
 	a.want(a.next(), "first", "3", "torn", "0")
 }
