@@ -1154,8 +1154,14 @@ func (s *Session) patch(units []*unit, saved map[string]bool, res *Result) error
 	res.Link = time.Since(t0) - q.took
 	res.Compile += q.took
 	res.Sources += len(q.more)
+	note := ""
 	if slices.ContainsFunc(patches, func(p *link.Patch) bool { return len(p.Redirects) > 0 }) {
-		if why := s.elsewhere(q.brings(files, units, patches[0].Joined)); why != "" {
+		files = q.brings(files, units, patches[0].Joined)
+		why := s.elsewhere(files)
+		if why == "" {
+			why, note = q.left(files, patches)
+		}
+		if why != "" {
 			return &link.Restart{Reasons: []string{why}}
 		}
 	}
@@ -1177,6 +1183,9 @@ func (s *Session) patch(units []*unit, saved map[string]bool, res *Result) error
 		return err
 	}
 	s.Conn.Forks.Check(old)
+	if note != "" {
+		res.Notes = append(res.Notes, note)
+	}
 	return s.follow(q.mods, patches, res, true)
 }
 

@@ -129,6 +129,42 @@ int offsets() {
 	a.want(a.next(), "made", "77", "offsets", "7777")
 }
 
+// A file that hcc has no command for keeps the constants of a header.
+func TestUnlisted(t *testing.T) {
+	t.Parallel()
+	a := buildFiles(t, map[string]string{
+		"api.h": `#pragma once
+#define STEP 7
+enum { SCALE = 3 };
+inline int half(int n) { return n / 2; }
+`,
+		"prog.cpp":    "#include \"api.h\"\nint prog() { return STEP * 10 + SCALE + half(2) * 100; }\n",
+		"strange.cpp": "#include \"api.h\"\nint strange() { return STEP * 10 + SCALE; }\n",
+		"other.cpp":   "int other() { return 1; }\n",
+		"main.cpp": `#include <cstdio>
+#include <unistd.h>
+int prog(), strange(), other();
+int main() {
+	for (int tick = 1;; tick++) {
+		printf("tick=%d prog=%d strange=%d other=%d\n", tick, prog(), strange(), other());
+		fflush(stdout);
+		usleep(5000);
+	}
+}
+`}, func(string) []string { return []string{"-g", "-O0"} })
+	a.unlist("strange.cpp")
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+	a.want(a.next(), "prog", "173", "strange", "73")
+	a.refused(a.edit("api.h", "STEP 7", "STEP 8"), "strange.cpp uses api.h too, and isn't in compile_commands.json")
+	a.want(a.next(), "prog", "173", "strange", "73")
+	contains(t, a.edit("other.cpp", "return 1", "return 2"), "✓ patched")
+	contains(t, a.edit("api.h", "STEP 8", "STEP 7"), "no function changed")
+	contains(t, a.edit("api.h", "n / 2", "n / 2 + 1"), "✓ patched half(int)", "strange.cpp uses api.h too, but isn't in compile_commands.json")
+	a.want(a.next(), "prog", "273", "strange", "73", "other", "2")
+	contains(t, a.edit("prog.cpp", "SCALE +", "SCALE + 1 +"), "✓ patched prog()")
+	a.want(a.next(), "prog", "274", "strange", "73")
+}
+
 // Lambdas are numbered within their function. An existing std::function
 // must never end up running another lambda's body.
 func TestLambdas(t *testing.T) {

@@ -196,6 +196,7 @@ running program.
 |---|---|---|
 | `api.h changed, and prog.cpp, which uses it, doesn't compile` | The program still has the old `api.h` in `prog.cpp`. New code beside it could take a type or a function for something else | Correct `prog.cpp`. The save goes in along with it, or as soon as `api.h` is as it was |
 | `api.h changed, and the program has prog.cpp as it was before` | A change of `prog.cpp` was refused earlier, and a new file uses the same new `api.h` | |
+| `tools.cpp uses api.h too, and isn't in compile_commands.json`<br>`tools.cpp has its own copy of code from api.h, and isn't in compile_commands.json` | hcc can't compile `tools.cpp`, so it would keep the old constants, macros and code of `api.h` | Build and start the program again, or add `tools.cpp` to the file |
 
 ## hcc can't be sure
 

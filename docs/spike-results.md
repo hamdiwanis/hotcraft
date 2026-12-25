@@ -1360,6 +1360,14 @@ reports have no names. `-v` says why.
   [without a build](#restart-with-the-changes); that section has the rest.
 - Patched functions aren't counted by `--coverage` or `-fprofile-generate`, and
   the address sanitizer doesn't guard the space around new variables.
+- **A source that isn't in `compile_commands.json`** keeps the constants and macros
+  of a header, since hcc can't compile it. An edit of the header is refused if
+  functions elsewhere change with it. If they were saved too, or only functions in
+  the header change, the edit goes in and hcc names the file. If nothing but that
+  file uses what changed, hcc says "no function changed".
+- **Constants that come with a patch can be written,** unlike those of a build. A
+  program that writes to a new string literal goes on, and crashes once it is
+  built and started again.
 - hotcraft doesn't see what the program did with a number: after `#define SLOTS 4`
   becomes 8, memory from `malloc(SLOTS)` is still the old size, and a state that
   was saved as a `#define`d number keeps it.
