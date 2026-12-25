@@ -94,6 +94,8 @@ func TestOdd(t *testing.T) {
 		{name: "weak function, now also a strong one", a: "__attribute__((weak)) int hook(void) { return 1; }", b: "int b;", file: "b.c", text: "int hook(void) { return 2; }", patched: []string{"hook"}},
 		{name: "weak function that isn't used", a: "__attribute__((weak)) int hook(void) { return 1; }", b: "int hook(void) { return 2; }", file: "a.c", text: "__attribute__((weak)) int hook(void) { return 3; }"},
 		{name: "two strong functions", a: "int f(void) { return 1; }", b: "int b;", file: "b.c", text: "int f(void) { return 2; }", refused: "f is in a.c and in b.c"},
+		{name: "defines what was weakly undefined", a: "extern int maybe(void) __attribute__((weak)); int f(void) { return maybe ? maybe() : 0; }", b: "int b;", file: "b.c", text: "int maybe(void) { return 2; }", refused: "the program was linked without"},
+		{name: "defines a library's function", a: "int rand(void); int f(void) { return rand(); }", b: "int b;", file: "b.c", text: "int rand(void) { return 2; }", refused: "the one of a library"},
 		{name: "labels in the same place", a: with("K", "", "MORE", "n = !n;").Replace(interp), file: "a.c", text: with("K", "", "MORE", "n = ~n;").Replace(interp), patched: []string{"f"}},
 		{name: "labels elsewhere", a: with("K", "", "MORE", "").Replace(interp), file: "a.c", text: with("K", "", "MORE", "n = ~n;").Replace(interp), patched: []string{"f"}},
 		{name: "constant labels", a: with("K", "const", "MORE", "n = !n;").Replace(interp), file: "a.c", text: with("K", "const", "MORE", "n = ~n;").Replace(interp), patched: []string{"f"}},

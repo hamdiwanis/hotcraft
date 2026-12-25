@@ -256,6 +256,7 @@ func (p *Program) Link(changes []Change) (*Patch, error) {
 	for _, c := range changes {
 		if old := p.Objects[c.Source]; old != nil {
 			l.checkLambdas(old, c.New)
+			l.checkOdd(c.Source, old, c.New)
 			if c.New.ExecStack && !old.ExecStack && !p.ExecStack {
 				l.reason("the address of a nested function is used, and the program can't run code on its stack")
 			}
