@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"syscall"
 	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/pause"
@@ -124,9 +125,20 @@ func (a *Conn) request(op uint32, body []byte) ([]byte, error) {
 	msg := le.AppendUint32(nil, op)
 	msg = le.AppendUint32(msg, uint32(len(body)))
 	if _, err := a.c.Write(append(msg, body...)); err != nil {
-		return nil, err
+		return nil, gone(err)
 	}
-	return a.reply()
+	b, err := a.reply()
+	return b, gone(err)
+}
+
+// ErrGone means that nothing in the process listens to hotcraft anymore.
+var ErrGone = errors.New("the program closed its connection to hotcraft, or replaced itself with exec, and can't be patched anymore; restart it")
+
+func gone(err error) error {
+	if errors.Is(err, io.EOF) || errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET) {
+		return ErrGone
+	}
+	return err
 }
 
 // Dlsym returns the address of an exported symbol, or 0.

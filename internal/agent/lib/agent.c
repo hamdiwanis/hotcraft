@@ -6,6 +6,7 @@
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdint.h>
@@ -280,7 +281,6 @@ static void agent_init(void) {}
 
 // ---------------------------------------------------------------- Linux
 #ifdef __linux__
-#include <fcntl.h>
 #include <link.h>
 #include <linux/futex.h>
 #include <linux/membarrier.h>
@@ -862,6 +862,7 @@ __attribute__((visibility("default"))) int hotcraft_connect(const char *path) {
 	struct sockaddr_un sa = {.sun_family = AF_UNIX};
 	snprintf(sa.sun_path, sizeof sa.sun_path, "%s", path);
 	int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+	fcntl(fd, F_SETFD, FD_CLOEXEC); // what the program runs with exec doesn't answer
 	if (fd < 0 || connect(fd, (struct sockaddr *)&sa, sizeof sa)) {
 		if (fd >= 0) close(fd);
 		return -1;

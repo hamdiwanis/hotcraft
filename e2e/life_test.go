@@ -3,6 +3,7 @@ package e2e
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -83,6 +84,10 @@ int main(int argc, char **argv) {
   side.uc_stack.ss_size = sizeof stack;
   makecontext(&side, coroutine, 0);
   for (volatile int n = 1;; n++) {
+    if (!strcmp(mode, "exec") && access("go", F_OK) == 0) {
+      unlink("go");
+      execv(argv[0], argv);
+    }
     int jumped = 0;
     if (!strcmp(mode, "jumps")) {
       swapcontext(&home, &side);
@@ -142,6 +147,23 @@ func TestLife(t *testing.T) {
 			})
 		}
 	}
+}
+
+// TestExec has the program replace itself. What was patched is gone then, and
+// the addresses mean something else.
+func TestExec(t *testing.T) {
+	t.Parallel()
+	a := lives(t, "exec")
+	a.set("value", 1, 2)
+	pid := a.next()["pid"]
+	if err := os.WriteFile(filepath.Join(a.dir, "go"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a.poll("the new program", func() bool { return a.next()["value"] == "1" })
+	if said := a.edit("life.c", "value(void) { return 2; }", "value(void) { return 3; }"); !strings.Contains(said, "exec") {
+		t.Errorf("not refused: %s", said)
+	}
+	a.want(a.next(), "pid", pid, "value", "1")
 }
 
 func TestManyPatches(t *testing.T) {
