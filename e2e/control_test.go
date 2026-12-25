@@ -513,7 +513,7 @@ func TestRestartWithBuild(t *testing.T) {
 		t.Errorf("still the old process: %v", third)
 	}
 
-	const crash = `*(volatile int *)8 = 1; return "v2";`
+	const crash = `free((void *)8); return "v2";` // it can't go on after that
 	from = len(a.snapshot(&a.log))
 	a.edit("main.cpp", `return "v2";`, crash)
 	a.waitLogFrom(from, "the program crashed (")

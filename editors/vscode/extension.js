@@ -111,6 +111,7 @@ function handle(e) {
     sessions.set(e.hcc, s);
     if (last && SHOWN.includes(last.event)) enter(s, last);
     if (state === 'building') s.phase = 'building';
+    s.waits = state === 'crashed';
     Object.assign(s, { errors: e.status.errors || [], warnings: e.status.warnings || [] });
   } else if (!s) {
     return;
@@ -140,13 +141,20 @@ function enter(s, e) {
       s.reasons = e.reasons;
       break;
     case 'watching':
+      s.waits = false;
       s.patched.clear();
       s.status.pid = e.pid;
       break;
     case 'crashed':
+      s.waits = true;
       s.signal = e.signal;
       break;
+    case 'continued':
+      s.waits = false;
+      if (s.phase === 'crashed') break;
+      return true;
     case 'waiting':
+      s.waits = false;
       s.status.pid = undefined;
       return true;
     case 'unchanged':
@@ -208,16 +216,19 @@ function status(s) {
     case 'waiting_for_frame':
       return ['watch', 'waiting for hotcraft_frame()'];
     case 'crashed':
-      return ['error', `crashed (${s.signal})`, 'error'];
+      return crashed(s);
     case 'error':
       return ['error', s.message || 'error', 'error'];
   }
   if (s.errors.length > 0) return ['error', count(s.errors.length, 'error'), 'error'];
   if (s.phase === 'compile_error') return ['error', "doesn't compile", 'error'];
+  if (s.waits) return crashed(s);
   if (s.phase === 'watching' && why) return ['debug-restart', `restarted${why}`];
   if (s.unsure) return ['warning', `patched ${count(s.patched.size, 'function')}, maybe without effect`, 'warning'];
   return ['flame', s.patched.size > 0 ? `patched ${count(s.patched.size, 'function')}` : 'watching'];
 }
+
+const crashed = (s) => ['error', s.signal ? `crashed (${s.signal})` : 'crashed', 'error'];
 
 function describe(s) {
   const lines = [[s.status.program, ...(s.status.args || [])].join(' '), `hcc ${s.hcc}, program ${s.status.pid || 'not running'}`];

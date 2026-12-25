@@ -79,6 +79,16 @@ test('the status bar follows the program', async () => {
   send({ event: 'unchanged' });
   await says('watching');
 
+  send({ event: 'crashed', signal: 'bus error', message: 'the program crashed (bus error) in f()\nIt waits. The next save goes on from here' });
+  send({ event: 'unchanged' });
+  await says('crashed (bus error)');
+  send({ event: 'continued', functions: ['f()'] });
+  await says('watching');
+  send({ event: 'crashed', signal: 'bus error' });
+  send({ event: 'patched', functions: ['f()'], unsure: 'main.cpp is built with -O2' });
+  send({ event: 'continued', functions: ['f()'] });
+  await says('patched 1 function, maybe without effect');
+
   send({ event: 'crashed', signal: 'segmentation fault', message: 'the program crashed (segmentation fault). The next save starts it again' });
   send({ event: 'waiting' });
   await until('the end of the program', () => /not running/.test(ui.bars['hotcraft.status'].tooltip));
@@ -155,6 +165,8 @@ test('what was there before', async () => {
   await says('restart needed: why');
   send(status({ state: 'waiting', pid: undefined, last: { event: 'crashed', signal: 'aborted' } }));
   await says('crashed (aborted)');
+  send(status({ state: 'crashed', last: { event: 'unchanged' } }));
+  await says('crashed');
   send(status({ state: 'building', last: { event: 'building' } }));
   await says('building');
   send(status({ patched: [{ name: 'f()' }], last: { event: 'patched', functions: ['f()'] } }));

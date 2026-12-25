@@ -230,9 +230,9 @@ save that builds ends up running. Tried on btop on an Apple silicon Mac, with
   The same goes when hcc itself gets SIGTERM, or SIGHUP because its terminal or
   editor is gone. A second signal doesn't wait.
 - If a file is saved during the build, hotcraft builds again.
-- After a crash (SIGSEGV, SIGABRT and the like), hotcraft waits for the next
-  save, then builds and starts the program. If the program ends in any other
-  way, so does hotcraft.
+- After a crash (SIGSEGV, SIGABRT and the like) that the program can't go on
+  from, hotcraft waits for the next save, then builds and starts the program. If
+  the program ends in any other way, so does hotcraft.
 
 The restart tests also pass on real Linux x86-64 with gcc 15 and clang 21. There,
 stopping the old test program and starting the new one takes about 5 ms; on the
@@ -256,6 +256,71 @@ it deletes the object files of such sources and builds again.
 This also fixed a mistake in plain patching: when two files were saved together
 and one didn't compile, the other's change was lost until it was saved again.
 
+## Crash, fix, continue
+
+The crashed thread waits. The next save is patched in, and the function that was
+fixed runs again with the arguments it had, in the same process.
+
+**What was tried first,** on Linux x86-64 with gcc 13 and clang 18:
+
+| | A signal handler in the agent | hcc stays attached with `ptrace` |
+|---|---|---|
+| Each signal that the program gets | 2.9 µs, as without hotcraft | 11.4 µs |
+| A debugger can attach | yes | no |
+| Works in containers and on macOS | yes | no |
+
+Both can put a thread back to where it was called. So it's the handler: it
+unwinds the stack, reports it, and waits. hcc decides, and the thread returns
+from the signal with other registers. Unwinding takes 1 to 31 µs, and about 30 ms
+for the 74,700 calls of a full 8 MB stack.
+
+These go on after a fix, with both compilers: a null pointer, a division by zero,
+`strlen` of a null pointer, `assert`, an exception that nobody catches, a call to
+an address without code, endless recursion, and a crash on another thread.
+
+How it works:
+
+- **Which function runs again:** the innermost one that the save changed. If the
+  save changed none of them, it's the one that crashed. After an endless
+  recursion it's the outermost call, so that the stack is free again.
+- **Its arguments** come from where the function saved them at its start.
+  hotcraft reads its machine code to find that place, and to be sure that nothing
+  has changed them since. If something may have, the function is left instead,
+  if it returns nothing.
+- **A crash and a save at the same time:** each crash knows how many patches were
+  in place. One from before goes on with the save that was just compiled, one of
+  the new code waits for the next.
+- **Other threads go on** while one waits. The waiting one runs no signal handlers
+  of the program.
+- `hcc skip` leaves the function, which then returns 0. `hcc retry` runs it again
+  without a save.
+- If hcc ends or is killed, the program dies of its crash, with the exit status
+  and core dump that it would have had.
+
+**It isn't safe to go on** if the abandoned calls would leave something behind,
+because nothing cleans up after them. hotcraft gives the reason, and the program
+ends as it would have without it:
+
+- the heap is damaged, or the crash is in a library function that may hold a lock
+- a function has a lock, or an object whose destructor does more than free memory
+- the crash is in `main`, in startup code or in a [hook](hooks.md)
+- the program was just told to end
+- the stack is damaged, or a signal handler was running on a very small one
+
+**What to know:**
+
+- What a function did before it crashed happens twice, such as counting something.
+- Memory that the abandoned calls had allocated is never freed.
+- hotcraft can't recognise every lock. It looks for calls to functions with
+  "unlock" in their name.
+- A program that handles these signals itself, as many crash reporters and
+  sanitizers do, keeps doing so, and hotcraft sees nothing of the crash.
+- A program that hcc attached to ends after a crash, as it would without hcc.
+- Only the main thread survives a full stack: it needs a second stack for the
+  handler, and that of other threads is the program's business.
+
+The macOS side is written but hasn't run on a Mac.
+
 ## The game
 
 [examples/game](../examples/game) is a platformer in C++ and SDL3, and the first
@@ -267,8 +332,9 @@ These were all patched while it ran:
 - changed rules, new drawing code
 - a new struct and a new function with a static `std::vector` in it
 
-A mistake, a new struct field and a crash also went as described above. hotcraft
-needed no change for the game itself. Its main loop calls a function for each
+A mistake and a new struct field also went as described above, and after a crash
+the fix started the game again, as it did then. hotcraft needed no change for the
+game itself. Its main loop calls a function for each
 frame, as games mostly do: code in `main` itself would keep running as it was.
 
 `docs/demo/make.py` makes the recording in the README from a real run. The game

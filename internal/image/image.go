@@ -31,6 +31,9 @@ type Image struct {
 	units   []unit
 	sources []*source // of an ELF program with debug information
 	sized   bool      // the symbols' sizes are exact
+	// Slots has the names of the pointers to other libraries' functions and
+	// variables, by address (Linux).
+	Slots map[uint64]string
 	// TPOff turns the address of a thread-local into its offset from the
 	// thread pointer (Linux).
 	TPOff int64
@@ -90,6 +93,9 @@ func (im *Image) readELF() error {
 		return fmt.Errorf("no symbol table (is the program stripped?): %w", err)
 	}
 	im.ExecStack = !slices.ContainsFunc(e.Progs, func(p *elf.Prog) bool { return p.Type == elf.PT_GNU_STACK && p.Flags&elf.PF_X == 0 })
+	if err := im.readSlots(e); err != nil {
+		return err
+	}
 	for _, p := range e.Progs {
 		if p.Type == elf.PT_TLS {
 			if al := max(p.Align, 1); e.Machine == elf.EM_AARCH64 {
@@ -135,6 +141,26 @@ func (im *Image) readELF() error {
 	}
 	if e.Type != elf.ET_REL {
 		im.nameUnits(e)
+	}
+	return nil
+}
+
+func (im *Image) readSlots(e *elf.File) error {
+	im.Slots = map[uint64]string{}
+	syms, _ := e.DynamicSymbols() // none if it's linked statically
+	for _, s := range e.Sections {
+		if s.Type != elf.SHT_RELA || s.Flags&elf.SHF_ALLOC == 0 {
+			continue
+		}
+		b, err := s.Data()
+		if err != nil {
+			return err
+		}
+		for ; len(b) >= 24; b = b[24:] {
+			if i := e.ByteOrder.Uint64(b[8:]) >> 32; i > 0 && i <= uint64(len(syms)) {
+				im.Slots[e.ByteOrder.Uint64(b)] = syms[i-1].Name
+			}
+		}
 	}
 	return nil
 }

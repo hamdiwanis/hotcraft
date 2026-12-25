@@ -49,9 +49,9 @@ func TestGame(t *testing.T) {
 
 	from := len(a.snapshot(&a.log))
 	a.edit("rules.cpp", "game.time += dt", "game.time += dt; *(int *)8 = 1;")
-	a.waitLogFrom(from, "the program crashed (")
+	a.waitLogFrom(from, "It waits")
 	a.edit("rules.cpp", " *(int *)8 = 1;", "")
-	a.waitLogFrom(from, "● restarted")
+	a.waitLogFrom(from, "the program goes on")
 	from = len(a.snapshot(&a.log))
 	a.edit("game.h", "int facing; // -1 or 1", "int facing; // -1 or 1\n\tint lives;")
 	a.waitLogFrom(from, "the layout of Hero changed")

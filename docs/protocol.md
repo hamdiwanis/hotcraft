@@ -11,6 +11,9 @@ standard output. Mistakes go to standard error, with exit status 1.
 | `hcc status -json [-pid N]` | Prints the status of each running hcc, or of one. |
 | `hcc restart [-pid N]` | Restarts the program, and ends when it runs again. That fails for a program that hcc didn't start (`hcc attach`). The text on standard output is for people. |
 
+Two more are for a program that waits after a crash. `hcc retry` runs the function
+again without a save, and `hcc skip` leaves it.
+
 `N` is the process id of hcc or of the program. `hcc run`, `hcc test` and
 `hcc attach` all count, but only root can reach one that runs with `sudo`.
 
@@ -48,7 +51,8 @@ hcc that it is about:
 | `error` | Something else went wrong, such as the build. The program goes on. | `errors` |
 | `waiting_for_frame` | The save waits until the program calls [`hotcraft_frame()`](hooks.md). Its result follows. | `files` |
 | `still_running` | A second after a patch, these functions still run their old code. | `functions` |
-| `crashed` | The program crashed. If a save did that at once, no `patched` came before. `waiting` or `exited` follows. | `signal` |
+| `crashed` | The program crashed. If a save did that at once, no `patched` may have come before. It waits for the fix, and `continued` follows. If it can't go on, `waiting` or `exited` follows. | `signal` |
+| `continued` | The program goes on after a crash: this function runs again, or was left. | `functions` |
 | `waiting` | No program runs. The next save tries again. | |
 | `ran` | Somebody asked [what ran](#what-ran). | `ran`, `idle`, `unsure` |
 | `warning`, `message` | Anything else that hcc says. | |
@@ -92,7 +96,7 @@ hcc watch | jq --unbuffered -r 'select(.event == "compile_error").errors[] | "\(
 | `pid` | The program's process id. Missing if it isn't running. |
 | `program`, `args`, `build` | What was started, and the `-build` command. `hcc test` has one of its own. |
 | `attached` | `true` if hcc didn't start the program (`hcc attach`). It can't restart it then. |
-| `state` | `running`, `building`, or `waiting`: the program crashed, and the next save starts it. |
+| `state` | `running`, `crashed` (it waits, and a save goes on from there), `building`, or `waiting`: no program is left, and the next save starts it. |
 | `files` | How many files are watched. |
 | `patched` | The functions patched since the program started, each with `name`, `file` and `line`. The place is that of the last compile, and missing if it isn't known. |
 | `errors`, `warnings` | The mistakes that stand. |

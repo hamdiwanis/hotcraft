@@ -45,6 +45,7 @@ type unit struct {
 	with    []*unit            // what was refused together with it last
 	first   layout.Types       // the types in the build, without patches
 	mistake *CompileError      // why the last compile failed, or nil
+	debug   []byte             // the object file that patches were made from last
 }
 
 type Session struct {
@@ -67,9 +68,14 @@ type Session struct {
 	others []string // sources that aren't part of the program
 	unread unread   // sources that hotcraft can't compile
 	prog   *link.Program
-	next   *build
-	tmp    string
-	sock   net.Listener
+	slots  map[uint64]string // see image.Image
+	names  map[uint64]string // of the program's functions, for a crash
+
+	stopped map[*Crash]bool // threads that wait after a crash
+	early   []*Crash        // those that crashed before the last patch, until Crashed returns them
+	next    *build
+	tmp     string
+	sock    net.Listener
 
 	built *link.Program // prog before the program started
 	exe   version
@@ -87,10 +93,10 @@ type Session struct {
 
 // replaced is a function with old copies. A thread may still be in one.
 type replaced struct {
-	name string
-	old  []span
-	live span
-	to   uint64 // where its first bytes jump to
+	name, source string
+	old          []span
+	live         span
+	to           uint64 // where its first bytes jump to
 }
 
 type span struct{ from, to uint64 }
@@ -177,6 +183,7 @@ type build struct {
 	others []string
 	unread unread
 	prog   *link.Program
+	slots  map[uint64]string
 	exe    version
 
 	foreign map[string]string
@@ -214,7 +221,7 @@ func (s *Session) Read(db string, exe string) (int, error) {
 	}
 	ignorePCH(entries)
 	s.settings.change(entries)
-	b := &build{unread: unread{files: missing}}
+	b := &build{unread: unread{files: missing}, slots: im.Slots}
 	b.prog = &link.Program{Globals: map[string]*link.Known{}, Locals: map[string]map[string]*link.Known{}, Objects: map[string]*obj.File{}, Partial: map[string]bool{}, Unsure: map[string]*link.Unsure{}, ExecStack: im.ExecStack, JumpSize: 4}
 	if runtime.GOARCH == "amd64" {
 		b.prog.JumpSize = 5
@@ -375,7 +382,7 @@ func (s *Session) Discard(files []string) {
 // use makes the build that was read the current one.
 func (s *Session) use() {
 	gone := s.units
-	s.units, s.others, s.unread, s.foreign, s.prog, s.built, s.exe, s.next = s.next.units, s.next.others, s.next.unread, s.next.foreign, s.next.prog, s.next.prog, s.next.exe, nil
+	s.units, s.others, s.unread, s.foreign, s.prog, s.built, s.slots, s.exe, s.next = s.next.units, s.next.others, s.next.unread, s.next.foreign, s.next.prog, s.next.prog, s.next.slots, s.next.exe, nil
 	for _, u := range s.units {
 		u.first, u.pending, u.with = u.last.types, false, nil
 	}
@@ -473,7 +480,7 @@ func (s *Session) disconnect() {
 	if s.sock != nil {
 		s.sock.Close()
 	}
-	s.pauser, s.Conn, s.sock, s.fallback, s.hooks, s.calls = nil, nil, nil, "", hooks{}, calls{}
+	s.pauser, s.Conn, s.sock, s.fallback, s.hooks, s.calls, s.early, s.stopped = nil, nil, nil, "", hooks{}, calls{}, nil, nil
 }
 
 // ErrEnded means that the program ended before hotcraft could connect to it.
@@ -616,6 +623,7 @@ type compiled struct {
 	places map[string]layout.Place // of its functions, by symbol
 	deps   []string
 	fast   bool
+	debug  []byte // the whole object file, if it may be patched in
 }
 
 // compile returns the results and errors of the units.
@@ -649,6 +657,7 @@ func (s *Session) compileOne(u *unit) (c compiled, err error) {
 			return
 		}
 		u.deps, u.last = c.deps, c
+		u.last.debug = nil
 		made := versions(u.files())
 		for f, v := range made {
 			// A header that is new here must be older than the compile.
@@ -707,6 +716,9 @@ func (s *Session) compileWith(ctx context.Context, u *unit, f *fast, src string)
 	}()
 	c.file, err = obj.Open(o)
 	wg.Wait()
+	if u.types != nil {
+		c.debug, _ = os.ReadFile(o)
+	}
 	if err = errors.Join(err, terr); err == nil && f != nil {
 		c.fast = true
 		c.file.Equate(f.pairs)
@@ -941,7 +953,7 @@ func (s *Session) Patch(files map[string]bool, current func() bool) (res *Result
 	for i, u := range units {
 		was := maps.Clone(u.types)
 		maps.DeleteFunc(was, func(n, _ string) bool { return carried.types[n] })
-		u.types = layout.After(was, objs[i].types)
+		u.types, u.debug = layout.After(was, objs[i].types), objs[i].debug
 	}
 	res.Patched, res.Added, res.Kept = about.functions, demangle(p.Added), demangle(p.Kept)
 	res.Unfit = unfit(units)
@@ -965,7 +977,7 @@ func (s *Session) load(p *link.Patch, res *Result, old *oldCode) (err error) {
 	}
 	p.Spend()
 	if p.Unwind != 0 {
-		if err := s.Conn.RegisterUnwind(p.Unwind, p.UnwindLen); err != nil {
+		if err := s.Conn.RegisterUnwind(p.Unwind, p.UnwindLen, p.CodeAddr); err != nil {
 			return err
 		}
 	}
@@ -986,13 +998,18 @@ func (s *Session) load(p *link.Patch, res *Result, old *oldCode) (err error) {
 		return err
 	}
 	res.Signals = s.fallback
+	if before, err := s.Conn.CrashedBefore(); err == nil {
+		for _, c := range before {
+			s.early = append(s.early, s.describe(c))
+		}
+	}
 	if s.replaced == nil {
 		s.replaced = map[uint64]*replaced{}
 	}
 	for _, r := range p.Redirects {
 		f := s.replaced[r.At]
 		if f == nil {
-			f = &replaced{name: r.Name, live: span{r.At + s.prog.JumpSize, r.At + r.Size}}
+			f = &replaced{name: r.Name, source: r.Source, live: span{r.At + s.prog.JumpSize, r.At + r.Size}}
 			s.replaced[r.At] = f
 		}
 		f.old = append(f.old, f.live)

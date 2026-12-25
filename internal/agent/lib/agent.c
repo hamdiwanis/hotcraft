@@ -22,7 +22,7 @@
 #define PAGE_MAX_SIZE 65536
 #define POOL_SIZE (32u << 20) // half code, half data
 
-enum { OP_DLSYM = 2, OP_WRITE = 3, OP_EHREG = 4, OP_COMMIT = 5, OP_READ = 6, OP_PREPARE = 7, OP_APPLY = 8, OP_THREAD = 9, OP_STACKS = 10, OP_HOLD = 11, OP_CALL = 12, OP_RELEASE = 13, OP_AVOID = 14, OP_RESTORE = 16, OP_POINTERS = 40 };
+enum { OP_DLSYM = 2, OP_WRITE = 3, OP_EHREG = 4, OP_COMMIT = 5, OP_READ = 6, OP_PREPARE = 7, OP_APPLY = 8, OP_THREAD = 9, OP_STACKS = 10, OP_HOLD = 11, OP_CALL = 12, OP_RELEASE = 13, OP_AVOID = 14, OP_RESTORE = 16, OP_RESUME = 20, OP_SETTLE = 21, OP_POINTERS = 41 };
 
 struct hello {
 	uint64_t slide, exe, pool, pool_size, page, pid, at_frame;
@@ -36,6 +36,17 @@ static char errbuf[256];
 #define FAIL(...) (snprintf(errbuf, sizeof errbuf, __VA_ARGS__), -1)
 
 extern void __register_frame(const void *);
+#ifndef __APPLE__
+extern const void *_Unwind_Find_FDE(void *pc, void *bases);
+#endif
+
+// In crash.c, which is compiled together with this file.
+static void crash_init(const sigset_t *mask);
+static int crash_poll(int fd);
+static int crash_release(const void *p, uint32_t n);
+static int crash_settle(int fd, int wait);
+static int crashes(void);
+static void crash_end(void);
 
 static uint64_t now_ns(void) {
 	struct timespec ts;
@@ -294,7 +305,7 @@ static int in_old_code(void) {
 	for (size_t n = navoid ? walk() : 0; n--;)
 		for (size_t i = 0; i < navoid; i++)
 			if (frames[n] > avoid[i].from && frames[n] < avoid[i].to) return 1;
-	return navoid && unseen;
+	return navoid && (unseen || crashes());
 }
 
 static void sync_cores(void) {}
@@ -616,6 +627,7 @@ static int restore(const struct redirect *r, size_t n) {
 	nplan = n;
 	return 0;
 }
+static volatile uint64_t applied; // how often
 
 // apply writes the jumps. Every other thread is stopped, so it must not take
 // a lock: no malloc, no stdio.
@@ -623,6 +635,7 @@ static int apply(void) {
 	int rc = 0;
 	for (size_t i = 0; i < nplan && !rc; i++) rc = write_code(plan[i].at, jumps[i], JUMP_SIZE, page_size);
 	sync_cores();
+	applied++;
 	return rc;
 }
 
@@ -665,6 +678,7 @@ static struct {
 	int held, own;      // there is such a thread, or the agent's own
 	uint64_t tid, base; // of the held one, and where its stack was
 	enum { IDLE, ASKED, RUNNING } state;
+	pthread_t runner;
 	void (*hook)(const void *);
 	const void *arg;
 } safe = {.lock = PTHREAD_MUTEX_INITIALIZER, .wake = PTHREAD_COND_INITIALIZER};
@@ -676,6 +690,7 @@ static void run_hooks(int held) {
 			pthread_cond_wait(&safe.wake, &safe.lock);
 			continue;
 		}
+		safe.runner = pthread_self();
 		safe.state = RUNNING;
 		pthread_mutex_unlock(&safe.lock);
 		safe.hook(safe.arg);
@@ -860,7 +875,7 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 	case OP_WRITE: // address, 1 = code, bytes
 		memcpy((void *)a, p + 16, n - 16);
 		return reply(fd, b ? make_exec(a, (n - 16 + page_size - 1) & ~(page_size - 1)) : 0, 0, 0);
-	case OP_EHREG: // address, length of a list of CIEs and FDEs ending in a zero word
+	case OP_EHREG: // address, length of a list of CIEs and FDEs ending in a zero word, a pc
 #ifdef __APPLE__
 		// libunwind takes one FDE at a time.
 		for (uint64_t at = a; at < a + b;) {
@@ -873,6 +888,11 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 		}
 #else
 		__register_frame((void *)a);
+		// The first search allocates memory. A crash may be in malloc.
+		uint64_t pc;
+		void *bases[3];
+		memcpy(&pc, p + 16, 8);
+		_Unwind_Find_FDE((void *)pc, bases);
 #endif
 		return reply(fd, 0, 0, 0);
 	case OP_PREPARE:
@@ -922,6 +942,13 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 	}
 	case OP_READ:
 		return reply(fd, 0, (void *)a, (uint32_t)b);
+	case OP_RESUME:
+		return reply(fd, crash_release(p, n), 0, 0);
+	case OP_SETTLE: { // 1 = wait for threads that are still looking where they are
+		uint64_t v[2] = {applied, (uint64_t)crashes()};
+		if (crash_settle(fd, a != 0)) return -1;
+		return reply(fd, 0, v, sizeof v);
+	}
 	}
 	(void)FAIL("unknown request %u", op);
 	return reply(fd, 1, 0, 0);
@@ -931,7 +958,7 @@ static void *serve(void *arg) {
 	int fd = (int)(intptr_t)arg;
 	uint32_t head[2];
 	name_thread("hotcraft");
-	while (!read_full(fd, head, sizeof head)) {
+	while (!crash_poll(fd) && !read_full(fd, head, sizeof head)) {
 		// OP_APPLY comes while the other threads are stopped. One of them may
 		// hold malloc's lock. OP_POINTERS must not find what is left of a patch.
 		static unsigned char small[256];
@@ -944,6 +971,7 @@ static void *serve(void *arg) {
 		else memset(small, 0, sizeof small);
 		if (rc) break;
 	}
+	crash_end();
 	close(fd); // hotcraft is gone; the program goes on with the code it has
 	release();
 	return 0;
@@ -963,8 +991,10 @@ static int greet(int fd) {
 	return -1;
 }
 
+static int early; // the program's own code hasn't run
+
 // hotcraft_connect is also what a debugger calls after loading the agent
-// into a program that is already running.
+// into a program that is already running. Its crashes stay its own.
 __attribute__((visibility("default"))) int hotcraft_connect(const char *path) {
 	struct sockaddr_un sa = {.sun_family = AF_UNIX};
 	snprintf(sa.sun_path, sizeof sa.sun_path, "%s", path);
@@ -980,11 +1010,14 @@ __attribute__((visibility("default"))) int hotcraft_connect(const char *path) {
 	sigset_t all, old;
 	sigfillset(&all);
 	pthread_sigmask(SIG_SETMASK, &all, &old);
+	if (early) crash_init(&old);
 	pthread_t t;
 	int rc = pthread_create(&t, 0, serve, (void *)(intptr_t)fd);
 	pthread_sigmask(SIG_SETMASK, &old, 0);
-	if (rc) close(fd);
-	else pthread_detach(t);
+	if (rc) {
+		crash_end();
+		close(fd);
+	} else pthread_detach(t);
 	return rc;
 }
 
@@ -1016,5 +1049,6 @@ __attribute__((constructor)) static void start(void) {
 	unsetenv("HOTCRAFT_SOCKET");
 	unsetenv("DYLD_INSERT_LIBRARIES");
 	unsetenv("LD_PRELOAD");
+	early = 1;
 	hotcraft_connect(path);
 }

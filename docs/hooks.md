@@ -28,6 +28,8 @@ threads run on, and stand still only while the functions are switched.
   hotcraft_frame()" and puts the patch in as soon as it does.
 - hotcraft waits if your code calls it anywhere, even if this run of the program
   never gets there.
+- If a thread waits after a crash and the call doesn't come within a second, the
+  fix is patched in without it.
 
 ## Run code before and after
 
@@ -53,7 +55,8 @@ HOTCRAFT_AFTER_PATCH(sound) {
   stopped, the "after" hooks run too, with the old code and with `patch->failed`
   set.
 - A hook has 5 seconds. If one before the patch takes longer, nothing is
-  patched. An exception that leaves a hook ends the program.
+  patched. An exception that leaves a hook ends the program, and so does a crash
+  in one.
 
 ## Change a struct and keep its objects
 
@@ -106,7 +109,7 @@ What the hooks have to do:
 At exit, neither the old nor the new copy of a moved variable is destroyed.
 
 hotcraft patches such a change only during `hotcraft_frame()`, and only if no
-thread is in a function that it replaces. So `main` can't have a local `Hero`
+thread waits after a crash or is in a function that it replaces. So `main` can't have a local `Hero`
 if it also calls `hotcraft_frame()`; put it in a global, or on the heap. A
 coroutine or fiber that is waiting is invisible to hotcraft: make sure that none
 of them uses the type.

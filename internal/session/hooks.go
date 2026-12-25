@@ -153,7 +153,7 @@ func (s *Session) wait() error {
 		return nil
 	}
 	s.hooks.holding = true
-	if m, err = s.Conn.Hold(true, frameTime); err == nil && !m.Ready {
+	if m, err = s.Conn.Hold(true, frameTime); err == nil && !m.Ready && len(s.stopped) == 0 {
 		err = ErrWaiting
 	}
 	s.hooks.moment = m
@@ -164,7 +164,7 @@ func (s *Session) wait() error {
 // that came too early.
 func (s *Session) Held() bool {
 	m, err := s.Conn.Hold(true, 0)
-	return err == nil && m.Ready
+	return err == nil && (m.Ready || len(s.stopped) > 0)
 }
 
 func (s *Session) release() {

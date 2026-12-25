@@ -25,13 +25,7 @@ func Places(path string) (map[string]Place, error) {
 	if err != nil {
 		return nil, err
 	}
-	var d *dwarf.Data
-	var names map[uint64][]string
-	if bytes.HasPrefix(b, []byte(elf.ELFMAG)) {
-		d, names, err = elfFunctions(b)
-	} else {
-		d, names, err = machoFunctions(b)
-	}
+	d, names, err := functions(b)
 	if err != nil {
 		return nil, err
 	}
@@ -141,6 +135,13 @@ func openings(d *dwarf.Data, unit *dwarf.Entry, names map[uint64][]string) map[u
 			out[l.Address] = Place{l.File.Name, l.Line}
 		}
 	}
+}
+
+func functions(object []byte) (*dwarf.Data, map[uint64][]string, error) {
+	if bytes.HasPrefix(object, []byte(elf.ELFMAG)) {
+		return elfFunctions(object)
+	}
+	return machoFunctions(object)
 }
 
 // elfFunctions reads the debug information of an object file in which every

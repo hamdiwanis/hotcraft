@@ -74,7 +74,7 @@ type Status struct {
 	Args     []string   `json:"args,omitempty"`
 	Build    string     `json:"build,omitempty"`
 	Attached bool       `json:"attached,omitempty"` // hcc didn't start the program
-	State    string     `json:"state"`              // running, building, or waiting for a save
+	State    string     `json:"state"`              // running, crashed, building, or waiting for a save
 	Files    int        `json:"files"`
 	Patched  []Function `json:"patched,omitempty"` // since the program started
 	Diagnostics

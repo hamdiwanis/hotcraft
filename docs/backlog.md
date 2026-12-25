@@ -27,7 +27,7 @@ version 2.11.5, on 25 December 2026.
 | Restart with the changes | ✅ when you ask, without linking | 🟡 by itself, but after your whole build |
 | Shared libraries | ✅ | ❌ |
 | Breakpoints in patched code | ✅ | ❌ |
-| Fix a crash and go on | ✅ | ❌ starts the program again |
+| Fix a crash and go on | ✅ | ✅ or starts again, if going on isn't safe |
 | Optimised builds | ✅ | ❌ warns |
 | Turn optimisation off for one file | ✅ | ❌ |
 | Changed structs | 🟡 with hooks you write | 🟡 with hooks you write |
@@ -57,7 +57,7 @@ After this, hotcraft is an honest alternative for debug builds.
 
 | # | Feature | Live++ calls it | Done when | Size | State |
 |---|---|---|---|---|---|
-| 9 | **Crash, fix, continue** | Hot-Fix | The crashed program waits. You save the fix, and it goes on by running the function again or leaving it. | L, a small experiment first | to do |
+| 9 | **Crash, fix, continue** | Hot-Fix | The crashed program waits. You save the fix, and it goes on by running the function again or leaving it. | L, a small experiment first | done on Linux x86-64; written for macOS, but not run there |
 | 10 | **Fast restart** | Hot-Restart | A restart takes the patches along and skips the build. A key restarts on demand. | M | to do |
 | 11 | **Fewer refusals** | – | New globals with a constructor, new thread-locals, safe lambda changes and new source files go live. | L, one at a time | to do |
 | 12 | **Hooks and a safe moment** | Hooks, synchronized agent | A small optional header: run code before and after a patch, and patch only between two frames. | M | done |
@@ -75,8 +75,8 @@ After this, hotcraft is an honest alternative for debug builds.
 - *Partly done: works on Linux x86-64. Missing: a first run on macOS, and Linux arm64,
   where hcc refuses. That needs more than another stub: the kernel decides earlier how an
   interrupted call goes on, a thread can only restore itself through a signal frame, and
-  return addresses may be signed. To test together once they are there: attached programs
-  with 9 (a crash, and hcc ending while the program waits for the fix), 10 and 16 (hcc must
+  return addresses may be signed. An attached program ends after a crash; 9 isn't there for
+  it. To test together once they are there: attached programs with 10 and 16 (hcc must
   not restart a program that it didn't start) and 6 (attaching again only compares the
   program's own code, so it doesn't notice a patched library).*
   **`hcc attach PID`** for programs that are already running. Live++ needs its

@@ -21,9 +21,14 @@ hcc run -p build -build "cmake --build build" -- ./build/app
 `-build` is the command that builds your program. hotcraft runs it at the
 start, and when a change can't be patched, such as a new field in a struct. The
 old program runs until the new one is ready, then hotcraft swaps them, and
-what the program had in memory is gone. After a crash, your next save builds
-and starts it again. Without `-build`, hotcraft tells you when a restart is
-needed and leaves it to you.
+what the program had in memory is gone. Without `-build`, hotcraft tells you
+when a restart is needed and leaves it to you.
+
+After a crash the program waits, and hotcraft says where it was. Save the fix,
+and it goes on with everything it had in memory: the function you fixed runs
+again. Or leave that function with `hcc skip`. If going on isn't safe, because
+the heap is damaged or a lock would stay taken, hotcraft says why and lets the
+program end, and with `-build` your next save builds and starts it again.
 
 From another terminal, `hcc status` shows what runs and which functions are
 patched, and `hcc restart` starts the program again: from a new build if you
@@ -72,7 +77,7 @@ hcc attach -p build PID
 Its sources must be the ones it was built from. When hotcraft ends, the program
 goes on with the code it has. hotcraft can attach again if it hasn't patched
 anything; after a patch, start the program again first. It never restarts a
-program that it didn't start.
+program that it didn't start, and such a program doesn't wait after a crash.
 
 `hcc attach` works on Linux x86-64 with a dynamically linked program. Many
 systems let only root look into a program that is already running: use `sudo hcc

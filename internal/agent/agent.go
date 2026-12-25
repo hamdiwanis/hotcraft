@@ -23,7 +23,12 @@ import (
 )
 
 //go:embed lib/agent.c
-var source []byte
+var agentC []byte
+
+//go:embed lib/crash.c
+var crashC []byte
+
+var source = slices.Concat(agentC, crashC)
 
 var le = binary.LittleEndian
 
@@ -73,6 +78,7 @@ type Hello struct {
 type Conn struct {
 	c net.Conn
 	Hello
+	crashes []*Crash // not asked for yet
 }
 
 // Accept waits for the agent to connect.
@@ -103,22 +109,35 @@ func Greet(c net.Conn) (*Conn, error) {
 func (a *Conn) Close() error { return a.c.Close() }
 
 func (a *Conn) reply() ([]byte, error) {
+	for {
+		kind, b, err := a.receive()
+		switch {
+		case err != nil:
+			return nil, err
+		case kind == crashed:
+			if err := a.addCrash(b); err != nil {
+				return nil, err
+			}
+		case kind != 0:
+			return nil, fmt.Errorf("agent: %s", b)
+		default:
+			return b, nil
+		}
+	}
+}
+
+func (a *Conn) receive() (uint32, []byte, error) {
 	var head [8]byte
 	if _, err := io.ReadFull(a.c, head[:]); err != nil {
-		return nil, err
+		return 0, nil, err
 	}
-	if le.Uint32(head[:]) > 1 { // instead of the agent, the reason why it couldn't be loaded
+	if le.Uint32(head[:]) > crashed { // instead of the agent, the reason why it couldn't be loaded
 		text, _ := io.ReadAll(a.c)
-		return nil, fmt.Errorf("the program can't load the agent: %s%s", head, text)
+		return 0, nil, fmt.Errorf("the program can't load the agent: %s%s", head, text)
 	}
 	b := make([]byte, le.Uint32(head[4:]))
-	if _, err := io.ReadFull(a.c, b); err != nil {
-		return nil, err
-	}
-	if le.Uint32(head[:]) != 0 {
-		return nil, fmt.Errorf("agent: %s", b)
-	}
-	return b, nil
+	_, err := io.ReadFull(a.c, b)
+	return le.Uint32(head[:]), b, err
 }
 
 func (a *Conn) request(op uint32, body []byte) ([]byte, error) {
@@ -163,9 +182,10 @@ func (a *Conn) Write(addr uint64, b []byte, code bool) error {
 	return err
 }
 
-// RegisterUnwind makes exceptions and backtraces work in loaded code.
-func (a *Conn) RegisterUnwind(addr, n uint64) error {
-	_, err := a.request(4, le.AppendUint64(le.AppendUint64(nil, addr), n))
+// RegisterUnwind makes exceptions and backtraces work in loaded code. pc is an
+// address in it.
+func (a *Conn) RegisterUnwind(addr, n, pc uint64) error {
+	_, err := a.request(4, le.AppendUint64(le.AppendUint64(le.AppendUint64(nil, addr), n), pc))
 	return err
 }
 
@@ -244,6 +264,10 @@ func (a *Conn) replace(op uint32, pairs [][2]uint64, jump uint64, p pause.Pauser
 		}
 		d, err := p.Do(busy, func() error {
 			if avoid != nil {
+				// It is in a signal handler now, so its stack says nothing.
+				if yes, err := a.anyCrashed(); err != nil || yes {
+					return errors.Join(&Busy{len(avoid.Old), true}, err)
+				}
 				if n, held := p.Active(avoid.Old, avoid.Frames, a.Pool, avoid.Thread, avoid.Stack); n >= 0 {
 					return &Busy{n, held}
 				}
@@ -330,7 +354,7 @@ func (a *Conn) Pointers(into [][2]uint64) ([][2]uint64, error) {
 	for _, p := range into {
 		body = le.AppendUint64(le.AppendUint64(body, p[0]), p[1])
 	}
-	b, err := a.request(40, body)
+	b, err := a.request(41, body)
 	if err != nil {
 		return nil, err
 	}

@@ -21,7 +21,9 @@ import (
 // clients are the commands that talk to a running hcc.
 var clients = map[string]func(args []string) error{
 	"status":  showStatus,
-	"restart": askRestart,
+	"restart": order("restart"),
+	"retry":   order("retry"),
+	"skip":    order("skip"),
 	"ran":     askRan,
 	"watch":   askWatch,
 }
@@ -62,6 +64,21 @@ func (r *runner) request(q control.Request) (any, error) {
 		return r.latest, nil
 	case "ran-stop":
 		return r.ran(q)
+	case "retry", "skip":
+		if r.alive && len(r.crashes) == 0 {
+			r.crashed()
+		}
+		if len(r.crashes) == 0 {
+			return nil, errors.New("the program isn't waiting after a crash")
+		}
+		plan := r.s.Skip
+		if q.Cmd == "retry" {
+			plan = func(c *session.Crash) (*session.Way, error) { return r.s.Plan(c, nil) }
+		}
+		if err := r.goOn(plan); err != nil {
+			return nil, err
+		}
+		return r.latest, nil
 	}
 	return nil, fmt.Errorf("this hcc has no command %q", q.Cmd)
 }
@@ -92,6 +109,9 @@ func (r *runner) status() control.Status {
 	}
 	if r.alive {
 		st.State, st.PID = "running", int(r.s.Conn.PID)
+	}
+	if len(r.crashes) > 0 {
+		st.State = "crashed"
 	}
 	if r.building {
 		st.State = "building"
@@ -362,6 +382,7 @@ func describe(st control.Status) string {
 	state := map[string]string{
 		"running":  "running",
 		"building": "building, then it restarts",
+		"crashed":  "waiting after a crash; the next save goes on from there",
 		"waiting":  "not running; the next save builds and starts it",
 	}[st.State]
 	if st.Attached {
@@ -384,15 +405,17 @@ func describe(st control.Status) string {
 	return text
 }
 
-func askRestart(args []string) error {
-	s, err := choose(pidFlag("restart", args))
-	if err != nil {
-		return err
+func order(cmd string) func(args []string) error {
+	return func(args []string) error {
+		s, err := choose(pidFlag(cmd, args))
+		if err != nil {
+			return err
+		}
+		var e control.Event
+		if err := s.Call(cmd, nil, &e, 0); err != nil {
+			return err
+		}
+		fmt.Println(e.Message)
+		return nil
 	}
-	var e control.Event
-	if err := s.Call("restart", nil, &e, 0); err != nil {
-		return err
-	}
-	fmt.Println(e.Message)
-	return nil
 }

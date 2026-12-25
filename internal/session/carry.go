@@ -256,6 +256,9 @@ func (s *Session) oldCode(p *link.Patch, c carry) (*oldCode, error) {
 	if len(c.types) == 0 {
 		return nil, nil
 	}
+	if len(s.stopped) > 0 {
+		return nil, &link.Restart{Reasons: []string{"a layout changed, and a thread waits after a crash"}}
+	}
 	a := &oldCode{Avoid: agent.Avoid{Moment: s.hooks.moment}}
 	add := func(name string, o span) {
 		a.Old = append(a.Old, [2]uint64{o.from, o.to})

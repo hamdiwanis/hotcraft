@@ -1,0 +1,410 @@
+package e2e
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+const null = "*(volatile int *)8 = 1;"
+
+// matches checks a text for patterns.
+func (a *app) matches(said string, patterns ...string) {
+	a.t.Helper()
+	for _, p := range patterns {
+		if !regexp.MustCompile(p).MatchString(said) {
+			a.t.Errorf("want %q in\n%s", p, said)
+		}
+	}
+}
+
+// saves makes an edit and returns what hotcraft says until a text.
+func (a *app) saves(until, file string, pairs ...string) string {
+	a.t.Helper()
+	from := len(a.snapshot(&a.log))
+	a.edit(file, pairs...)
+	a.waitLogFrom(from, until)
+	time.Sleep(30 * time.Millisecond)
+	return strings.Join(a.snapshot(&a.log)[from:], "\n")
+}
+
+func (a *app) crashes(pairs ...string) string {
+	a.t.Helper()
+	said := a.saves("It waits", "main.cpp", pairs...)
+	if strings.Contains(said, "goes on:") {
+		a.t.Errorf("the save that made it crash can't fix it:\n%s", said)
+	}
+	return said
+}
+
+func (a *app) goesOn(pairs ...string) string {
+	a.t.Helper()
+	return a.saves("the program goes on", "main.cpp", pairs...)
+}
+
+// kept checks that the program goes on in the same process, and that every
+// call since the start counts once.
+func (a *app) kept(before state) state {
+	a.t.Helper()
+	after := a.next()
+	for k, v := range before {
+		switch k {
+		case "tick", "side", "runs":
+			if after.num(k) <= before.num(k) {
+				a.t.Errorf("%s=%s after %s", k, after[k], v)
+			}
+		case "counter", "size", "lines":
+			if after.num(k) != after.num("tick") {
+				a.t.Errorf("%s=%s after %d ticks", k, after[k], after.num("tick"))
+			}
+		default:
+			a.want(after, k, v)
+		}
+	}
+	return after
+}
+
+func TestCrashContinue(t *testing.T) {
+	t.Parallel()
+	a := startProgram(t, "crash")
+	before := a.next()
+	for _, c := range []struct{ name, old, crash, said, goes string }{
+		{"arguments", "\tcounter++;\n", null + "\tcounter++;\n", `\(segmentation fault\) in args\(int, .*\) at main\.cpp:\d+, called by main at main\.cpp:\d+\n`, `args\(.*\) runs again`},
+		{"method", "size += steps[3];", null, `in Shape::grow\(int\) at main\.cpp`, `Shape::grow\(int\) runs again`},
+		{"division", "a / b", "a / (b - 2)", `\(floating point exception\) in ratio\(int, int\) at`, `ratio\(int, int\) runs again`},
+		{"library", "strlen(text)", "strlen(text - (size_t)text)", `in \w*strlen\w*, called by length\(char const\*\) at main\.cpp:\d+, called by main at`, `length\(char const\*\) runs again`},
+		{"assert", "n < 8", "n < 7", `\((aborted|abort trap)\) in __assert\w+, called by checked\(int\) at main\.cpp`, `checked\(int\) runs again`},
+		{"exception", "n == 8", "n == 7", `\((aborted|abort trap)\) in __cxa_throw, called by thrower\(int\) at main\.cpp`, `thrower\(int\) runs again`},
+		{"jump to nowhere", "p = {n, n * 2.0};", "p = {n, n * 2.0}; ((void (*)())0)();", `\(segmentation fault\) in both\(int\) at main\.cpp`, `both\(int\) runs again`},
+		{"overflow", "depth(here - 1)", "depth(here + 1)", `, the stack is full\) in depth\(int\).* at main\.cpp:\d+`, `depth\(int\).* runs again`},
+		{"deep", "n <= 0 ? 0", "n <= 0 ? *(volatile int *)8", `in depth\(int\).* at main\.cpp:\d+, called by main`, `depth\(int\).* runs again`},
+	} {
+		t.Log(c.name)
+		a.matches(a.crashes(c.old, c.crash), c.said)
+		a.matches(a.goesOn(c.crash, c.old), c.goes)
+		before = a.kept(before)
+	}
+}
+
+func TestCrashAgain(t *testing.T) {
+	t.Parallel()
+	a := startProgram(t, "crash")
+	before := a.next()
+	a.crashes("a / b", "a / (b - 2)")
+
+	// These leave it waiting.
+	a.matches(a.saves("the program still waits", "main.cpp", "a / (b - 2)", "a / (b - 2) +"), "compile error")
+	a.matches(a.saves("the program still waits", "main.cpp", "a / (b - 2) +", "a / (b - 2)"), "no function changed")
+
+	a.matches(a.crashes("a / (b - 2)", "a / (b * 0)"), `ratio\(int, int\) runs again`, `floating point exception\) in ratio`)
+	// The cause may be elsewhere.
+	a.matches(a.crashes("return n + opened;", "int more = 0; return n + opened + more;"), `ratio\(int, int\) runs again`, `floating point exception\) in ratio`)
+	a.goesOn("a / (b * 0)", "a / b")
+	a.kept(before)
+}
+
+// The fix is in a function further up, or the function has lost its arguments.
+func TestCrashLeave(t *testing.T) {
+	t.Parallel()
+	a := startProgram(t, "crash")
+	before := a.next()
+	a.crashes("n == 8) throw", "n == 7) return length((char *)8); if (n == 8) throw")
+	a.matches(a.goesOn("n == 7) return length((char *)8);", "n == 9) return 0;"), `thrower\(int\) runs again`)
+	before = a.kept(before)
+
+	a.crashes("lines += n - 1;", null+" lines += n - 1;")
+	a.matches(a.goesOn(null+" lines += n - 1;", "lines += n - 1;"), `left note\(int\) without running it again`)
+	after := a.next()
+	a.want(after, "pid", before["pid"])
+	if after.num("lines") != after.num("tick")-1 {
+		t.Errorf("want one call without its effect: %v", after)
+	}
+
+	// Its argument has nothing in it any more.
+	a.crashes("owner = std::move(name);", "owner = std::move(name); "+null)
+	a.matches(a.goesOn(" "+null, ""), `left hand_over\(.*\) without running it again`)
+	a.want(a.next(), "pid", before["pid"], "owner", "somebody")
+
+	// A signal handler of the program.
+	const title = "const char *title() {"
+	a.crashes(title, "static void on_usr1(int) {\n\t"+null+"\n}\n\n"+title+"\n\tsignal(SIGUSR1, on_usr1);\n\traise(SIGUSR1);")
+	a.matches(a.goesOn("(int) {\n\t"+null, "(int) {"), `on_usr1\(int\) runs again`)
+	a.want(a.next(), "pid", before["pid"], "title", "one")
+
+	a.crashes("return sum;\n}\n\nvoid", null+" return sum;\n}\n\nvoid")
+	a.matches(a.saves("the program still waits", "main.cpp", null+" return sum;\n}\n\nvoid", "return sum;\n}\n\nvoid"),
+		"it can't go on with the new code: its arguments may have changed since it was called")
+}
+
+func TestCrashThread(t *testing.T) {
+	t.Parallel()
+	a := startProgram(t, "crash")
+	before := a.next()
+	a.matches(a.crashes("\tside_runs++;", null+" side_runs++;"), `in side\(int\) at main\.cpp:\d+, called by side_loop\(\) at main\.cpp:\d+\n`)
+	one := a.next()
+	two := a.next()
+	if two.num("tick") <= one.num("tick") || two["side"] != one["side"] {
+		t.Errorf("want one thread to wait, and one to go on: %v, then %v", one, two)
+	}
+
+	// Another one crashes meanwhile.
+	a.matches(a.crashes("a / b", "a / (b - 2)"), `side\(int\) runs again`)
+	a.waitLog("It waits like the one before")
+	said := a.saves(`ratio(int, int) runs again`, "main.cpp", "a / (b - 2)", "a / b", null+" side_runs++;", "\tside_runs++;")
+	a.matches(said, `side\(int\) runs again`)
+	a.kept(before)
+}
+
+// The program crashes while the save that fixes it is compiled.
+func TestCrashDuringCompile(t *testing.T) {
+	t.Parallel()
+	a := build(t, "crash")
+	zero, slow := filepath.Join(a.dir, "zero"), filepath.Join(a.dir, "slow")
+	compiler := filepath.Join(a.dir, "compiler")
+	os.WriteFile(compiler, []byte("#!/bin/sh\n[ ! -e '"+slow+"' ] || { rm '"+slow+"'; : > '"+zero+"'; sleep 1; }\nexec "+env("CXX", "c++")+" \"$@\"\n"), 0o755)
+	db := filepath.Join(a.dir, "compile_commands.json")
+	b, _ := os.ReadFile(db)
+	a.save(db, strings.Replace(string(b), `"arguments":["`+env("CXX", "c++")+`"`, `"arguments":["`+compiler+`"`, 1))
+	a.env = []string{"ZERO=" + zero}
+	a.start("off", nil)
+	before := a.next()
+	os.WriteFile(slow, nil, 0o644)
+	said := a.goesOn("a / b", "b ? a / b : 42")
+	a.matches(said, `(?s)crashed \(floating point exception\) in ratio\(int, int\) at .*It waits.*✓ patched ratio.*goes on: ratio\(int, int\) runs again`)
+	a.kept(before)
+}
+
+// The new code crashes before hcc has heard that it is in place.
+func TestCrashAtOnce(t *testing.T) {
+	t.Parallel()
+	a := build(t, "crash")
+	a.env = []string{"BUSY=1"}
+	a.start("", nil)
+	before := a.next()
+	for range 3 {
+		a.crashes("side_ticks += step;", null+" side_ticks += step;")
+		a.goesOn(null+" side_ticks += step;", "side_ticks += step;")
+		a.kept(before)
+	}
+}
+
+// The crashed thread is the one that should call hotcraft_frame().
+func TestCrashFrame(t *testing.T) {
+	t.Parallel()
+	a := buildWith(t, "frames", framesOptions(t))
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil, a.dir)
+	first := a.next()
+	a.crashes("int a = first()", null+" int a = first()")
+	a.matches(a.goesOn(null+" int a = first()", "int a = first()"), `round\(int\) runs again`)
+	st := a.next()
+	a.want(st, "pid", first["pid"], "first", "1", "torn", "0")
+	a.matches(st["trace"], `b_main:1:own,.*b_main:1:1:own,`)
+	a.patched(a.edit("main.cpp", "return 1;", "return 3;"), "first()")
+	a.want(a.next(), "first", "3", "torn", "0")
+}
+
+// Its stack still has the old layout.
+func TestCrashCarry(t *testing.T) {
+	t.Parallel()
+	a, first := startCarry(t)
+	if a.unseen(first) {
+		return
+	}
+	a.crashes("world.hero.x++;", null+" world.hero.x++;")
+	a.refused(a.edit("carry.h", "// NEW", "int hats[4] = {4};"), "a thread waits after a crash")
+	a.edit("carry.h", "int hats[4] = {4};", "// NEW")
+	a.goesOn(null+" world.hero.x++;", "world.hero.x++;")
+	a.carried(first, 16)
+	a.patched(a.edit("carry.h", "// NEW", "int hats[4] = {4};"), "*")
+	a.carried(first, 32)
+}
+
+func TestCrashCommands(t *testing.T) {
+	t.Parallel()
+	a := startProgram(t, "crash")
+	before := a.next()
+	if out, err := a.hcc("skip"); err == nil || !strings.Contains(out, "the program isn't waiting after a crash") {
+		t.Errorf("nothing to skip: %v, %s", err, out)
+	}
+	next := a.watch()
+	a.crashes("return a / b;", "return a == 85 ? 1 : a / (b - 2);")
+	next("patched")
+	if e := next("crashed"); e.Signal == "" || !strings.Contains(e.Message, "in ratio(int, int) at main.cpp:") {
+		t.Errorf("event %+v", e)
+	}
+	a.says("status", "waiting after a crash", "last: the program crashed (floating point exception) in ratio(int, int)")
+
+	from := len(a.snapshot(&a.log))
+	a.says("retry", "the program goes on: ratio(int, int) runs again")
+	next("continued")
+	next("crashed")
+	a.waitLogFrom(from, "It waits")
+
+	from = len(a.snapshot(&a.log))
+	a.says("skip", "the program goes on: left ratio(int, int) without running it again")
+	if e := next("continued"); len(e.Functions) != 1 {
+		t.Errorf("event %+v", e)
+	}
+	a.waitLogFrom(from, "It waits") // at the next call
+	out := a.snapshot(&a.out)
+	a.want(parse(out[len(out)-1]), "quot", "0", "pid", before["pid"])
+
+	a.goesOn("a == 85 ? 1 : a / (b - 2)", "a / b")
+	a.kept(before)
+
+	// The program starts again without a save too.
+	a.crashes("return a / b;", "return a / (b - 2);")
+	a.restart()
+	if after := a.next(); after["pid"] == before["pid"] || after["quot"] != "42" {
+		t.Errorf("not a fresh start: %v", after)
+	}
+}
+
+// These end the program, as without hotcraft.
+func TestCrashHopeless(t *testing.T) {
+	t.Parallel()
+	cases := []struct{ name, old, crash, why string }{
+		{"lock", "l(mutex);", "l(mutex); " + null, "std::lock_guard<std::mutex>"},
+		{"object", "g(&opened);", "g(&opened); " + null, "guarded(int) has an object that must be destroyed (it calls Guard::~Guard())"},
+		{"heap", "return \"one\";", "free((void *)8); return \"one\";", "so the heap is damaged"},
+		{"stack", "return \"one\";", "volatile char b[8]; for (int i = 0; i < 64; i++) b[i] = 'A'; " + null + " return \"one\";", "its stack is damaged"},
+	}
+	if runtime.GOOS == "linux" { // malloc finds the damage while it holds its lock
+		cases = append(cases, struct{ name, old, crash, why string }{"heap lock", "return \"one\";",
+			"char *p = (char *)malloc(40000); memset(p + 40000, 0xff, 32); return malloc(60000) ? \"one\" : \"\";", "malloc"})
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			a := startBuild(t, "crash")
+			before := a.next()
+			said := a.saves("The next save builds and starts it again", "main.cpp", c.old, c.crash)
+			a.matches(said, `the program crashed \(`, "It can't go on: .*"+regexp.QuoteMeta(c.why))
+			from := len(a.snapshot(&a.log))
+			a.edit("main.cpp", c.crash, c.old)
+			a.waitLogFrom(from, "● restarted")
+			if after := a.next(); after["pid"] == before["pid"] {
+				t.Errorf("still the old process: %v", after)
+			}
+		})
+	}
+	t.Run("without a build", func(t *testing.T) {
+		t.Parallel()
+		a := startProgram(t, "crash")
+		a.tryEdit("main.cpp", "l(mutex);", "l(mutex); "+null)
+		a.ends(139)
+	})
+}
+
+// The program has a stack for its signal handlers that is too small for hotcraft.
+func TestCrashSmallStack(t *testing.T) {
+	t.Parallel()
+	a := build(t, "crash")
+	a.env = []string{"SMALL=1"}
+	a.start("", nil)
+	a.tryEdit("main.cpp", "a / b", "a / (b - 2)")
+	a.ends(136)
+}
+
+func TestCrashRestart(t *testing.T) {
+	t.Parallel()
+	a := startBuild(t, "crash")
+	before := a.next()
+	a.crashes("a / b", "a / (b - 2)")
+	a.touch("broken")
+	from := len(a.snapshot(&a.log))
+	a.edit("main.cpp", "struct Big {\n\tlong v[4];", "struct Big {\n\tlong v[4], w;", "big = {{1, 2, 3, 4}}", "big = {{1, 2, 3, 4}, 5}")
+	a.waitLogFrom(from, "the build failed (exit status 3); the program still waits")
+	os.Remove(filepath.Join(a.dir, "broken"))
+	second := a.restarted(before, "main.cpp", "a / (b - 2)", "a / b")
+
+	// Patched, but there is no way back into it.
+	a.crashes("while (n > 0) sum += n--;", "while (n > 0) sum += n--; "+null)
+	a.matches(a.saves("● restarted", "main.cpp", " "+null, ""), "it can't go on with the new code", "its arguments may have changed")
+	if after := a.next(); after["pid"] == second["pid"] {
+		t.Errorf("still the old process: %v", after)
+	}
+}
+
+func gone(pid int) func() bool {
+	return func() bool { return syscall.Kill(pid, 0) != nil }
+}
+
+func TestCrashQuit(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		build bool
+		sig   syscall.Signal
+		code  int
+	}{
+		{false, syscall.SIGINT, 136}, // the crash's own
+		{true, syscall.SIGINT, 130},
+		{false, syscall.SIGTERM, 143},
+		{false, syscall.SIGKILL, -1},
+	} {
+		t.Run(fmt.Sprint(c.sig, c.build), func(t *testing.T) {
+			t.Parallel()
+			start := startProgram
+			if c.build {
+				start = startBuild
+			}
+			a := start(t, "crash")
+			pid := a.next().num("pid")
+			a.crashes("a / b", "a / (b - 2)")
+			if syscall.Kill(pid, 0) != nil {
+				t.Fatal("the program doesn't wait")
+			}
+			a.cmd.Process.Signal(c.sig)
+			for end := time.Now().Add(wait()); !gone(pid)(); time.Sleep(5 * time.Millisecond) {
+				if time.Now().After(end) {
+					syscall.Kill(pid, syscall.SIGKILL)
+					t.Fatal("the program still waits")
+				}
+			}
+			a.ends(c.code)
+		})
+	}
+}
+
+// A program that crashes when it is told to end doesn't wait for a fix.
+func TestCrashWhileEnding(t *testing.T) {
+	t.Parallel()
+	a := build(t, "crash")
+	a.env = []string{"CLUMSY=1"}
+	a.start("", nil)
+	before := a.next()
+	a.restart()
+	if after := a.next(); after["pid"] == before["pid"] {
+		t.Errorf("not a fresh start: %v", after)
+	}
+	if log := strings.Join(a.snapshot(&a.log), "\n"); strings.Contains(log, "killed") {
+		t.Errorf("it waited while it was restarted:\n%s", log)
+	}
+	a.cmd.Process.Signal(syscall.SIGTERM)
+	a.ends(139)
+}
+
+// The program's own handler comes first, a crash that somebody sends is
+// theirs, and children end as they would.
+func TestCrashOthers(t *testing.T) {
+	t.Setenv("HANDLER", "1")
+	t.Setenv("CHILD", "1")
+	a := startProgram(t, "crash")
+	st := a.next()
+	a.want(st, "rescued", "0", "child", "11")
+	a.patched(a.edit("main.cpp", "\tcounter++;\n", null+"\tcounter++;\n"), "args", "*")
+	a.poll("the program's handler", func() bool { return a.next().num("rescued") > 0 })
+	syscall.Kill(st.num("pid"), syscall.SIGFPE)
+	a.ends(136)
+	for _, l := range a.snapshot(&a.log) {
+		if strings.Contains(l, "waits") {
+			t.Error(l)
+		}
+	}
+}

@@ -72,6 +72,11 @@ type runner struct {
 	waiting bool            // for the program to call hotcraft_frame()
 	warned  string          // about the kind of build
 	missed  string          // the last warning about files without a command
+
+	crashes  []*session.Crash // threads that wait after a crash
+	hopeless *session.Crash   // a crash that the program is ending of
+	ordered  bool             // SIGTERM was passed on to the program
+	mode     *terminal        // the terminal's, when it crashed
 }
 
 // ended ends the run with an exit status.
@@ -181,14 +186,18 @@ func (r *runner) watch() error {
 			}
 		case sig := <-r.term:
 			if r.pid != 0 {
-				return r.leave()
+				return r.detach()
 			}
 			if !r.alive {
 				return ended{128 + int(sig.(syscall.Signal))}
 			}
+			if len(r.crashes) > 0 {
+				return r.leave(sig.(syscall.Signal))
+			}
 			if kill != nil {
 				sig = os.Kill // asked twice
 			}
+			r.ordered = true
 			r.s.Cmd.Process.Signal(sig)
 			kill = time.After(patience)
 		case <-kill:
@@ -196,10 +205,13 @@ func (r *runner) watch() error {
 			r.s.Cmd.Process.Kill()
 		case <-r.intr:
 			if r.pid != 0 {
-				return r.leave()
+				return r.detach()
 			}
 			if !r.alive {
 				return ended{128 + int(syscall.SIGINT)}
+			}
+			if len(r.crashes) > 0 {
+				return r.leave(syscall.SIGINT)
 			}
 		case <-r.quit:
 			r.quitAt = time.Now()
@@ -224,8 +236,8 @@ func (r *runner) watch() error {
 	}
 }
 
-// leave ends the run without the program, which hotcraft didn't start.
-func (r *runner) leave() error {
+// detach ends the run without the program, which hotcraft didn't start.
+func (r *runner) detach() error {
 	r.s.Ran() // after a count, hcc can only attach again if the code is as before
 	say("·", "pid %d goes on with the code it has now", r.pid)
 	return ended{0}
@@ -356,7 +368,7 @@ func (r *runner) start() error {
 		return err
 	}
 	r.tty.restore()
-	r.quitAt, r.waiting = time.Time{}, false
+	r.quitAt, r.waiting, r.ordered = time.Time{}, false, false
 	err := r.s.Start(r.args)
 	if errors.Is(err, session.ErrEnded) {
 		return r.over(<-r.s.Done)
@@ -368,7 +380,8 @@ func (r *runner) start() error {
 // over handles the end of the program. The run is over too, unless it crashed
 // and hotcraft can build it again.
 func (r *runner) over(err error) error {
-	r.alive, r.last = false, nil
+	waited, hopeless := r.crashes, r.hopeless
+	r.alive, r.last, r.crashes, r.hopeless = false, nil, nil, nil
 	if r.pid != 0 {
 		say("·", "the program ended")
 	}
@@ -390,12 +403,18 @@ func (r *runner) over(err error) error {
 	sig := ws.Signal()
 	e := control.Event{Event: "crashed", Signal: sig.String()}
 	switch {
-	case !crash(sig):
-		say("✗", "the program was stopped by %v", sig)
-	case r.command == "":
+	case crash(sig) && r.command != "" && hopeless != nil:
+		return r.failed(e, "%s\nIt can't go on: %s. The next save builds and starts it again", what(hopeless, r.verbose), hopeless.Hopeless)
+	case crash(sig) && r.command != "":
+		return r.failed(e, "the program crashed (%v). The next save builds and starts it again", sig)
+	case crash(sig) && hopeless != nil:
+		r.tell(e, "✗", "%s\nIt can't go on: %s", what(hopeless, r.verbose), hopeless.Hopeless)
+	case len(waited) > 0 && r.command == "":
+		sig = waited[0].Signal
+	case crash(sig):
 		r.tell(e, "✗", "the program was stopped by %v", sig)
 	default:
-		return r.failed(e, "the program crashed (%v). The next save builds and starts it again", sig)
+		say("✗", "the program was stopped by %v", sig)
 	}
 	return ended{128 + int(sig)}
 }
@@ -425,6 +444,11 @@ func crash(sig syscall.Signal) bool {
 
 // look handles a save, if there was one.
 func (r *runner) look() error {
+	if r.alive {
+		if r.crashed(); r.hopeless != nil {
+			return nil
+		}
+	}
 	now, changed := r.seen, map[string]bool{}
 	news := watched().News()
 	if news != r.quiet {
@@ -476,6 +500,11 @@ func (r *runner) look() error {
 	r.seen, r.noticed = now, time.Time{}
 	took := time.Since(t0)
 	defer r.addNew()
+	for range r.s.Early() {
+		if r.crashed(); r.hopeless != nil {
+			return nil
+		}
+	}
 	if r.waiting = errors.Is(err, session.ErrWaiting); r.waiting {
 		r.tell(control.Event{Event: "waiting_for_frame", Files: slices.Sorted(maps.Keys(changed))}, "·", "%v", err)
 		return nil
@@ -503,6 +532,18 @@ func (r *runner) look() error {
 		return r.rebuild(saved)
 	}
 	r.report(res, err, changed, waited, took)
+	if len(r.crashes) > 0 && res != nil && len(res.Patched) > 0 {
+		if err := r.goOn(func(c *session.Crash) (*session.Way, error) { return r.s.Plan(c, res) }); err != nil && r.command != "" {
+			r.tell(control.Event{Event: "restarting", Reasons: []string{err.Error()}, Diagnostics: r.standing}, "↻", "it can't go on with the new code, a restart is needed\n%v", err)
+			r.addNew()
+			return r.rebuild(saved)
+		} else if err != nil {
+			r.tell(control.Event{Event: "refused", Reasons: []string{err.Error()}, Diagnostics: r.standing}, "✗", "it can't go on with the new code: %v", err)
+		}
+	}
+	if len(r.crashes) > 0 {
+		say("·", "the program still waits")
+	}
 	if !r.advised && errors.As(err, new(*link.Restart)) {
 		r.advised = true
 		say("·", "hcc can do that itself with -build CMD, where CMD builds the program")
@@ -577,6 +618,9 @@ func (r *runner) rebuild(saved time.Time) error {
 	r.building, r.quiet = true, 0
 	defer func() { r.building = false }()
 	still := func() string {
+		if len(r.crashes) > 0 {
+			return "the program still waits"
+		}
 		if r.alive {
 			return "the program goes on with its old code"
 		}
@@ -684,16 +728,28 @@ func (r *runner) stop() error {
 
 // end asks the program to end, or makes it.
 func (r *runner) end(sig os.Signal) (err error) {
-	r.s.Cmd.Process.Signal(sig)
-	select {
-	case err = <-r.s.Done:
-	case <-time.After(patience):
-		say("·", "the program didn't end within %v, so it was killed", patience)
-		r.s.Cmd.Process.Kill()
-		err = <-r.s.Done
+	if len(r.crashes) > 0 {
+		r.s.Drop(r.crashes[0]) // it listens to nothing else
+		r.crashes = nil
+	} else {
+		r.s.Cmd.Process.Signal(sig)
 	}
-	r.alive, r.last = false, nil
-	return err
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	for late := time.After(patience); ; {
+		select {
+		case err = <-r.s.Done:
+			r.alive, r.last = false, nil
+			return err
+		case <-tick.C:
+			if c := r.s.Crashed(); c != nil {
+				r.s.Drop(c)
+			}
+		case <-late:
+			say("·", "the program didn't end within %v, so it was killed", patience)
+			r.s.Cmd.Process.Kill()
+		}
+	}
 }
 
 // build runs the build command and returns its output, or shows it if live is
@@ -739,8 +795,14 @@ func (r *runner) build(live bool) (string, error) {
 			<-done
 		}
 	}
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
 	for {
 		select {
+		case <-tick.C:
+			if r.alive && r.hopeless == nil {
+				r.crashed()
+			}
 		case err := <-done:
 			if cmd.ProcessState != nil && cmd.ProcessState.Success() {
 				err = nil
@@ -756,11 +818,18 @@ func (r *runner) build(live bool) (string, error) {
 			if !r.alive {
 				return "", ended{128 + int(sig.(syscall.Signal))}
 			}
+			if len(r.crashes) > 0 {
+				return "", r.leave(sig.(syscall.Signal))
+			}
 			return "", ended{exitCode(r.end(sig))}
 		case <-r.intr:
 			if !r.alive {
 				cancel()
 				return "", ended{128 + int(syscall.SIGINT)}
+			}
+			if len(r.crashes) > 0 {
+				cancel()
+				return "", r.leave(syscall.SIGINT)
 			}
 		case <-r.quit:
 			if live {

@@ -137,7 +137,7 @@ func TestCrash(t *testing.T) {
 	t.Parallel()
 	a := startBuild(t, "app")
 	before := a.next()
-	const crash = `*(volatile int *)8 = 1; return "v1";`
+	const crash = `free((void *)8); return "v1";` // in the heap, so it can't go on
 	a.edit("main.cpp", `return "v1";`, crash)
 	a.waitLog("the program crashed (")
 	from := len(a.snapshot(&a.log))
