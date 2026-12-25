@@ -768,6 +768,15 @@ func (r *runner) loaded(n uint32) error {
 		return nil
 	}
 	defer r.addNew()
+	if errors.Is(err, session.ErrWaiting) && len(r.hold.files) > 0 {
+		r.s.GiveUp()
+		why := "a library was loaded without the latest changes. hcc patch brings them in"
+		if why != r.brought {
+			r.brought = why
+			r.tell(control.Event{Event: "refused", Reasons: []string{why}, Diagnostics: r.standing}, "·", "%s", why)
+		}
+		return nil
+	}
 	if errors.Is(err, session.ErrWaiting) {
 		r.waiting = true
 		r.tell(control.Event{Event: "waiting_for_frame"}, "·", "%v", err)

@@ -379,6 +379,41 @@ func TestAttachLibraryHooks(t *testing.T) {
 	hero("app", "2")
 }
 
+// The library comes on a thread that isn't the one of hotcraft_frame(), so its
+// patch has to wait too. The saves that wait for hcc patch don't go with it.
+func TestAttachLibraryPaused(t *testing.T) {
+	t.Parallel()
+	a := buildLibsWith(t, framesOptions(t)("")...)
+	a.rewrite("main.cpp", "#include \"shared.h\"", "#include \"shared.h\"\n#include \"hotcraft.h\"")
+	a.rewrite("main.cpp", "\t\tcounter += 1;", "\t\tif (!exists(\"pause\")) hotcraft_frame();\n\t\tcounter += 1;")
+	a.rewrite("main.cpp", "std::thread(churn);", "std::thread([] { dlopen(PLUGIN, RTLD_NOW); });")
+	a.sh("sh", "build.sh")
+	a.attach(a.alone(a.dir))
+	a.waitLog("watching")
+	a.next()
+	a.says("pause", "paused")
+	a.change("plugin.cpp", "counter * 10 + 1", "counter * 10 + 2")
+	a.says("patch")
+	a.touch("pause")
+	a.next()
+	a.change("engine.cpp", "counter * 1", "counter * 1 + 100000")
+	a.waits("engine.cpp")
+	from := len(a.snapshot(&a.log))
+	a.touch("churn")
+	a.waitLogFrom(from, "a library was loaded without the latest changes. hcc patch brings them in")
+	os.Remove(filepath.Join(a.dir, "pause"))
+	a.next()
+	a.next()
+	if st := a.next(); st.num("engine") > 100000 {
+		t.Errorf("patched while paused: %v", st)
+	}
+	a.waits("engine.cpp")
+	a.says("patch", "engine_tick()", "plugin_tick")
+	if st := a.loads(true); st.num("plugin")%10 != 2 || st.num("engine") < 100000 {
+		t.Errorf("not patched: %v", st)
+	}
+}
+
 // TestAttachLoop changes main while it runs, in a program that hotcraft didn't
 // start.
 func TestAttachLoop(t *testing.T) {
