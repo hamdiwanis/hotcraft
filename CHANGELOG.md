@@ -9,6 +9,8 @@ This will be the first release.
 - `hcc run` patches a running C or C++ program on every save, on macOS arm64 and
   Linux x86-64. It refuses what it can't patch, and says why.
 - `hcc attach` does that for a program that is already running, on Linux x86-64.
+- A loop that never ends, such as the one in `main`, goes on in the new code. If it
+  can't, hotcraft says so, or restarts the program with `-build`.
 - A restart takes along what can't be patched, mostly without a build. With
   `-build` it comes by itself, and builds if it has to.
 - After a crash the program waits, and goes on when you save the fix. `hcc retry`

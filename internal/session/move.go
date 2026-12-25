@@ -494,7 +494,7 @@ func (s *Session) compileLoose(v *body, name string) (l loose, err error) {
 	}
 	stale, failed := errors.New("its source changed again"), errors.New("its file didn't compile in the way that this needs")
 	last := find(u.last.file, name)
-	if !u.current() || last == nil || u.last.file.Fingerprint(last) != v.code {
+	if !u.current() || last == nil || s.prog.Version(v.source, u.last.file, last) != v.code {
 		return l, stale
 	}
 	dir, err := os.MkdirTemp(s.tmp, "l")
@@ -525,6 +525,8 @@ func (s *Session) compileLoose(v *body, name string) (l loose, err error) {
 	if l.atom = find(l.file, name); l.atom == nil {
 		return l, errors.New("its code is unknown")
 	}
-	l.fn, err = move.FromObject(l.file, l.atom)
+	if l.fn, err = move.FromObject(l.file, l.atom); err == nil {
+		l.fn.Renew(s.prog.Renewed(v.source, l.atom))
+	}
 	return l, err
 }
