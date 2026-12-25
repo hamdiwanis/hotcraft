@@ -67,6 +67,8 @@ type Session struct {
 
 	replaced map[uint64]*replaced // by the address of the program's own copy
 
+	hooks hooks
+
 	faster faster
 	Notice func(string) // told about faster compiles; may be called at any time
 }
@@ -93,6 +95,7 @@ type Result struct {
 	Stopped time.Duration // how long the program stood still
 	Jumps   [][2]uint64   // old function and new code
 	Signals string        // why threads were paused with signals, if they were
+	Hooks   []string      // what is new about the program's hooks
 	Unfit   *Unfit        // where the old code may still be in use, or nil
 	funcs   []uint64
 }
@@ -418,7 +421,7 @@ func (s *Session) disconnect() {
 	if s.sock != nil {
 		s.sock.Close()
 	}
-	s.pauser, s.Conn, s.sock, s.fallback = nil, nil, nil, ""
+	s.pauser, s.Conn, s.sock, s.fallback, s.hooks = nil, nil, nil, "", hooks{}
 }
 
 // ErrEnded means that the program ended before hotcraft could connect to it.
@@ -519,7 +522,8 @@ func (s *Session) connect(wait time.Duration) error {
 	for _, t := range p.Locals {
 		slide(t)
 	}
-	return nil
+	p.DataEnd -= hookRoom
+	return s.arm()
 }
 
 type compiled struct {
@@ -549,6 +553,9 @@ func (s *Session) compile(units []*unit) ([]compiled, []error) {
 }
 
 func (s *Session) compileOne(u *unit) (c compiled, err error) {
+	if u.pending && u.current() {
+		return u.last, nil
+	}
 	began, before := time.Now(), versions(u.files())
 	u.made = nil
 	defer func() {
@@ -668,6 +675,11 @@ func (s *Session) Patch(files map[string]bool, current func() bool) (res *Result
 			units = append(units, u)
 		}
 	}
+	defer func() {
+		if !errors.Is(err, ErrWaiting) {
+			s.release()
+		}
+	}()
 	objs, errs := s.compile(units)
 	if current != nil && !current() {
 		return nil, ErrStale
@@ -692,7 +704,7 @@ func (s *Session) Patch(files map[string]bool, current func() bool) (res *Result
 	}
 	defer func() {
 		for _, u := range units {
-			u.pending = err != nil && s.Rebuilds
+			u.pending = err != nil && s.Rebuilds || errors.Is(err, ErrWaiting)
 		}
 	}()
 	res = &Result{Compile: time.Since(t0)}
@@ -721,7 +733,11 @@ func (s *Session) Patch(files map[string]bool, current func() bool) (res *Result
 			}
 			reasons = append(reasons, r)
 		}
-		changes = append(changes, link.Change{Source: u.Source, New: objs[i].file})
+		c := link.Change{Source: u.Source, New: objs[i].file}
+		if u.used {
+			c.Keep = append(hooksIn(c.New, before), hooksIn(c.New, after)...)
+		}
+		changes = append(changes, c)
 	}
 	if len(reasons) > 0 {
 		// A changed type also changes the variables and lambdas that hold it.
@@ -742,52 +758,96 @@ func (s *Session) Patch(files map[string]bool, current func() bool) (res *Result
 		return nil, err
 	}
 	res.Link = time.Since(t0)
-	t0 = time.Now()
+	names := demangle(p.Names())
+	was, err := s.live()
+	if err != nil {
+		return nil, err
+	}
 	if len(p.Redirects) > 0 {
-		if len(p.Data) > 0 {
-			if err := s.Conn.Write(p.DataAddr, p.Data, false); err != nil {
-				return nil, err
-			}
-		}
-		if err := s.Conn.Write(p.CodeAddr, p.Code, true); err != nil {
+		if err := s.wait(); err != nil {
 			return nil, err
 		}
-		if p.Unwind != 0 {
-			if err := s.Conn.RegisterUnwind(p.Unwind, p.UnwindLen); err != nil {
-				return nil, err
-			}
-		}
-		pairs := make([][2]uint64, len(p.Redirects))
-		for i, r := range p.Redirects {
-			pairs[i] = [2]uint64{r.At, r.To}
-		}
-		res.Jumps = pairs
-		if res.Stopped, err = s.Redirect(pairs); err != nil {
+		if err := s.runHooks(before, was, names, false); err != nil {
 			return nil, err
-		}
-		res.Signals = s.fallback
-		if s.replaced == nil {
-			s.replaced = map[uint64]*replaced{}
-		}
-		for _, r := range p.Redirects {
-			f := s.replaced[r.At]
-			if f == nil {
-				f = &replaced{name: r.Name, live: span{r.At + s.prog.JumpSize, r.At + r.Size}}
-				s.replaced[r.At] = f
-			}
-			f.old = append(f.old, f.live)
-			f.live = span{r.To, r.To + r.ToSize}
-			res.funcs = append(res.funcs, r.At)
 		}
 	}
+	if err := s.load(p, res); err != nil {
+		if len(p.Redirects) > 0 {
+			err = errors.Join(err, s.runHooks(after, was, names, true))
+		}
+		return nil, err
+	}
 	p.Commit()
+	if err := s.arm(); err != nil {
+		return nil, err
+	}
+	is, err := s.live()
+	if err != nil {
+		return nil, err
+	}
+	res.Hooks = changedHooks(was, is)
+	if len(p.Redirects) > 0 {
+		err := s.runHooks(after, is, names, false)
+		if errors.As(err, new(*HookEnded)) {
+			return nil, err
+		} else if err != nil {
+			res.Hooks = append(res.Hooks, err.Error())
+		}
+	}
 	for i, u := range units {
 		u.types = objs[i].types
 	}
-	res.Load = time.Since(t0)
-	res.Patched, res.Added, res.Kept = demangle(p.Names()), demangle(p.Added), demangle(p.Kept)
+	res.Patched, res.Added, res.Kept = names, demangle(p.Added), demangle(p.Kept)
 	res.Unfit = unfit(units)
 	return res, nil
+}
+
+// load writes a patch into the program and lets the old functions jump to it.
+func (s *Session) load(p *link.Patch, res *Result) (err error) {
+	t0 := time.Now()
+	defer func() { res.Load = time.Since(t0) }()
+	if len(p.Data) > 0 {
+		if err := s.Conn.Write(p.DataAddr, p.Data, false); err != nil {
+			return err
+		}
+	}
+	if len(p.Code) > 0 {
+		if err := s.Conn.Write(p.CodeAddr, p.Code, true); err != nil {
+			return err
+		}
+	}
+	p.Spend()
+	if p.Unwind != 0 {
+		if err := s.Conn.RegisterUnwind(p.Unwind, p.UnwindLen); err != nil {
+			return err
+		}
+	}
+	if len(p.Redirects) == 0 {
+		return nil
+	}
+	pairs := make([][2]uint64, len(p.Redirects))
+	for i, r := range p.Redirects {
+		pairs[i] = [2]uint64{r.At, r.To}
+	}
+	res.Jumps = pairs
+	if res.Stopped, err = s.Redirect(pairs); err != nil {
+		return err
+	}
+	res.Signals = s.fallback
+	if s.replaced == nil {
+		s.replaced = map[uint64]*replaced{}
+	}
+	for _, r := range p.Redirects {
+		f := s.replaced[r.At]
+		if f == nil {
+			f = &replaced{name: r.Name, live: span{r.At + s.prog.JumpSize, r.At + r.Size}}
+			s.replaced[r.At] = f
+		}
+		f.old = append(f.old, f.live)
+		f.live = span{r.To, r.To + r.ToSize}
+		res.funcs = append(res.funcs, r.At)
+	}
+	return nil
 }
 
 // demangle makes C++ names readable. It leaves them alone if c++filt is

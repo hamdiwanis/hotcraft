@@ -51,6 +51,7 @@ type Unsure struct {
 type Change struct {
 	Source string
 	New    *obj.File
+	Keep   []string // functions to load although nothing calls them
 }
 
 // Restart is the error for a save that can't be patched in.
@@ -74,7 +75,16 @@ type Patch struct {
 	Added              []string // new functions
 	Kept               []string // variables whose new initial value was not applied
 
+	spend  func()
 	commit []func()
+}
+
+// Spend records that the patch was written to the program's memory. A part of
+// the code pool can be written only once.
+func (p *Patch) Spend() {
+	if p.spend != nil {
+		p.spend()
+	}
 }
 
 // Commit records that the patch is live.
@@ -237,7 +247,14 @@ func (p *Program) Link(changes []Change) (*Patch, error) {
 			}
 		}
 	}
-	if len(funcs) == 0 && len(l.reasons) == 0 {
+	for _, c := range changes {
+		for _, n := range c.Keep {
+			if d := c.New.Defs[n]; p.table(c.Source, d.Global)[n] == nil {
+				l.load(c.New, c.Source, d.Atom)
+			}
+		}
+	}
+	if len(l.order) == 0 && len(l.reasons) == 0 {
 		l.record(changes)
 		return l.patch, nil
 	}
@@ -306,7 +323,7 @@ func (p *Program) Link(changes []Change) (*Patch, error) {
 		l.publish(pl)
 	}
 	end, dend := l.patch.CodeAddr+uint64(len(l.patch.Code)), l.patch.DataAddr+uint64(len(l.patch.Data))
-	l.patch.commit = append(l.patch.commit, func() { p.Code, p.DataAt = end, dend })
+	l.patch.spend = func() { p.Code, p.DataAt = end, dend }
 	l.record(changes)
 	return l.patch, nil
 }

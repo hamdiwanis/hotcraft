@@ -49,6 +49,7 @@ type runner struct {
 	check   time.Time       // when to do that
 	told    bool            // about pausing with signals
 	advised bool            // about -build
+	waiting bool            // for the program to call hotcraft_frame()
 	warned  string          // about the kind of build
 }
 
@@ -234,7 +235,7 @@ func (r *runner) done() chan error {
 // the run is over.
 func (r *runner) start() error {
 	r.tty.restore()
-	r.patched, r.quitAt = nil, time.Time{}
+	r.patched, r.quitAt, r.waiting = nil, time.Time{}, false
 	err := r.s.Start(r.args)
 	if errors.Is(err, session.ErrEnded) {
 		return r.over(<-r.s.Done)
@@ -297,7 +298,8 @@ func crash(sig syscall.Signal) bool {
 func (r *runner) look() error {
 	now := stamps(r.s.Files())
 	changed := diff(r.seen, now)
-	if len(changed) == 0 {
+	held := len(changed) == 0 && r.waiting && r.s.Held()
+	if len(changed) == 0 && !held {
 		r.elsewhere()
 		if r.last != nil && time.Now().After(r.check) {
 			if names := r.s.Running(r.last); len(names) > 0 && len(r.s.Done) == 0 {
@@ -312,7 +314,9 @@ func (r *runner) look() error {
 		r.noticed = t0
 	}
 	saved := r.noticed
-	now, changed = r.settle(now, changed)
+	if !held {
+		now, changed = r.settle(now, changed)
+	}
 	if !r.alive {
 		if r.command == "" {
 			return nil // it was Ctrl-\, and the restart comes next
@@ -329,6 +333,10 @@ func (r *runner) look() error {
 	r.seen, r.noticed = now, time.Time{}
 	took := time.Since(t0)
 	defer r.addNew()
+	if r.waiting = errors.Is(err, session.ErrWaiting); r.waiting {
+		say("·", "%v", err)
+		return nil
+	}
 	if err != nil && len(r.s.Done) == 0 && !expected(err) {
 		// If the program just ended, that is why.
 		select {
@@ -338,6 +346,9 @@ func (r *runner) look() error {
 		}
 	}
 	if len(r.s.Done) > 0 {
+		if errors.As(err, new(*session.HookEnded)) {
+			say("✗", "%v", err)
+		}
 		return nil
 	}
 	var ce *session.CompileError
@@ -348,7 +359,7 @@ func (r *runner) look() error {
 		return r.rebuild(saved)
 	}
 	r.report(res, err, changed, waited, took)
-	if err != nil && !r.advised && !errors.As(err, &ce) {
+	if !r.advised && errors.As(err, new(*link.Restart)) {
 		r.advised = true
 		say("·", "hcc can do that itself with -build CMD, where CMD builds the program")
 	}

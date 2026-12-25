@@ -62,6 +62,7 @@ func Library() (string, error) {
 
 type Hello struct {
 	Slide, Exe, Pool, PoolSize, Page, PID uint64
+	AtFrame                               uint64 // what hotcraft_frame() has to call
 }
 
 type Conn struct {
@@ -201,6 +202,46 @@ func (a *Conn) Redirect(pairs [][2]uint64, jump uint64, p pause.Pauser, fallback
 		return 0, err
 	}
 	return time.Duration(le.Uint64(b)), nil
+}
+
+// Moment says whether the program can be patched now.
+type Moment struct {
+	Ready  bool // no hook is running, and a thread is held if one was asked for
+	Called bool // the program has called hotcraft_frame()
+	Thread int  // the held one (Linux)
+	Stack  uint64
+}
+
+// Hold waits until no hook of the program is running. With want, it also makes
+// the next thread that calls hotcraft_frame() stay there until Release, and
+// waits for that. After the timeout, a thread that calls it is still held.
+func (a *Conn) Hold(want bool, timeout time.Duration) (Moment, error) {
+	w := uint64(0)
+	if want {
+		w = 1
+	}
+	b, err := a.request(11, le.AppendUint64(le.AppendUint64(nil, w), uint64(timeout.Milliseconds())))
+	if err != nil {
+		return Moment{}, err
+	}
+	at := func(i int) uint64 { return le.Uint64(b[i*8:]) }
+	return Moment{at(0) == 1, at(1) == 1, int(at(2)), at(3)}, nil
+}
+
+// Call runs a hook of the program. It reports false if the hook hasn't
+// returned after the timeout.
+func (a *Conn) Call(hook, arg uint64, timeout time.Duration) (bool, error) {
+	b, err := a.request(12, le.AppendUint64(le.AppendUint64(le.AppendUint64(nil, hook), arg), uint64(timeout.Milliseconds())))
+	if err != nil {
+		return false, err
+	}
+	return le.Uint64(b) == 1, nil
+}
+
+// Release lets the held thread go on.
+func (a *Conn) Release() error {
+	_, err := a.request(13, nil)
+	return err
 }
 
 func (a *Conn) Read(addr, n uint64) ([]byte, error) {

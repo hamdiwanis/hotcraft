@@ -112,13 +112,16 @@ func (h *runner) report(r *session.Result, err error, changed map[string]bool, w
 		h.tell(e, "✗", "%v", err)
 		return
 	}
-	if len(r.Patched) == 0 {
+	if len(r.Patched) == 0 && len(r.Hooks) == 0 {
 		h.tell(e, "·", "no function changed")
-	} else {
+	} else if len(r.Patched) > 0 {
 		h.tell(e, "✓", "patched %s · %dms", list(r.Patched, h.verbose), took.Milliseconds())
 	}
 	if text := unsure(r); text != "" {
 		say("!", "%s", text)
+	}
+	for _, n := range r.Hooks {
+		say("·", "%s", n)
 	}
 	if len(r.Kept) > 0 {
 		say("·", "kept the current value of %s; the new initial value applies after a restart", strings.Join(r.Kept, ", "))

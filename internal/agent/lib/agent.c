@@ -21,10 +21,10 @@
 #define PAGE_MAX_SIZE 65536
 #define POOL_SIZE (32u << 20) // half code, half data
 
-enum { OP_DLSYM = 2, OP_WRITE = 3, OP_EHREG = 4, OP_COMMIT = 5, OP_READ = 6, OP_PREPARE = 7, OP_APPLY = 8, OP_THREAD = 9, OP_STACKS = 10 };
+enum { OP_DLSYM = 2, OP_WRITE = 3, OP_EHREG = 4, OP_COMMIT = 5, OP_READ = 6, OP_PREPARE = 7, OP_APPLY = 8, OP_THREAD = 9, OP_STACKS = 10, OP_HOLD = 11, OP_CALL = 12, OP_RELEASE = 13 };
 
 struct hello {
-	uint64_t slide, exe, pool, pool_size, page, pid;
+	uint64_t slide, exe, pool, pool_size, page, pid, at_frame;
 };
 
 struct redirect {
@@ -534,6 +534,122 @@ static int commit(uint64_t *ns) {
 			: FAIL("a thread stayed at the start of a function being replaced");
 }
 
+// The program's hooks (include/hotcraft.h) run on the thread that is held in
+// hotcraft_frame(). If the program has no such call, they run on a thread of
+// the agent's own.
+static struct {
+	pthread_mutex_t lock;
+	pthread_cond_t wake;
+	pid_t pid;
+	int called;         // the program has called hotcraft_frame()
+	int want;           // hold the next thread that does
+	int held, own;      // there is such a thread, or the agent's own
+	uint64_t tid, base; // of the held one, and where its stack was
+	enum { IDLE, ASKED, RUNNING } state;
+	void (*hook)(const void *);
+	const void *arg;
+} safe = {.lock = PTHREAD_MUTEX_INITIALIZER, .wake = PTHREAD_COND_INITIALIZER};
+
+// run_hooks runs what OP_CALL asks for, with the lock held in between.
+static void run_hooks(int held) {
+	while (!held || safe.want) {
+		if (safe.state != ASKED || held != safe.held) {
+			pthread_cond_wait(&safe.wake, &safe.lock);
+			continue;
+		}
+		safe.state = RUNNING;
+		pthread_mutex_unlock(&safe.lock);
+		safe.hook(safe.arg);
+		pthread_mutex_lock(&safe.lock);
+		safe.state = IDLE;
+	}
+}
+
+static uint64_t thread_id(void) {
+#ifdef __linux__
+	return (uint64_t)syscall(SYS_gettid);
+#else
+	return 0;
+#endif
+}
+
+// at_frame is what hotcraft_frame() calls.
+static void at_frame(void) {
+	if (!safe.called) safe.called = 1;
+	if (!__atomic_load_n(&safe.want, __ATOMIC_ACQUIRE) || getpid() != safe.pid) return; // or it's a fork
+	int saved = errno, cancel;
+	pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &cancel);
+	pthread_mutex_lock(&safe.lock);
+	if (safe.want && !safe.held) {
+		safe.held = 1;
+		safe.tid = thread_id();
+		safe.base = (uint64_t)(uintptr_t)__builtin_frame_address(0);
+		run_hooks(1);
+		safe.held = 0;
+	}
+	pthread_mutex_unlock(&safe.lock);
+	pthread_setcancelstate(cancel, 0);
+	errno = saved;
+}
+
+static void *own_thread(void *arg) {
+	(void)arg;
+	// Like the agent's other thread, but it can be stopped, and a crash in a
+	// hook looks like any other.
+	sigset_t some;
+	sigfillset(&some);
+	const int keep[] = {SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGTRAP, SIGABRT, SIGSYS};
+	for (size_t i = 0; i < sizeof keep / sizeof *keep; i++) sigdelset(&some, keep[i]);
+#ifdef __linux__
+	sigdelset(&some, stop_sig);
+#endif
+	pthread_sigmask(SIG_SETMASK, &some, 0);
+	pthread_mutex_lock(&safe.lock);
+	run_hooks(0);
+	return 0;
+}
+
+// hold waits until a thread is in hotcraft_frame(), if want says so, and no
+// hook is running.
+static int hold(int want, uint64_t ms) {
+	pthread_mutex_lock(&safe.lock);
+	if (want) __atomic_store_n(&safe.want, 1, __ATOMIC_RELEASE);
+	for (uint64_t end = now_ns() + ms * 1000000;;) {
+		int ready = safe.state == IDLE && (!want || safe.held);
+		pthread_mutex_unlock(&safe.lock);
+		if (ready || now_ns() >= end) return ready;
+		usleep(100);
+		pthread_mutex_lock(&safe.lock);
+	}
+}
+
+// call runs a hook. It returns 0 if the hook takes longer than ms.
+static int call(uint64_t hook, uint64_t arg, uint64_t ms) {
+	pthread_mutex_lock(&safe.lock);
+	if (!safe.held && !safe.own) {
+		pthread_t t;
+		if (pthread_create(&t, 0, own_thread, 0)) {
+			pthread_mutex_unlock(&safe.lock);
+			return FAIL("no thread for the program's hooks");
+		}
+		pthread_detach(t);
+		safe.own = 1;
+	}
+	safe.arg = (const void *)(uintptr_t)arg;
+	safe.hook = (void (*)(const void *))(uintptr_t)hook;
+	safe.state = ASKED;
+	pthread_cond_broadcast(&safe.wake);
+	pthread_mutex_unlock(&safe.lock);
+	return hold(0, ms);
+}
+
+static void release(void) {
+	pthread_mutex_lock(&safe.lock);
+	__atomic_store_n(&safe.want, 0, __ATOMIC_RELEASE);
+	pthread_cond_broadcast(&safe.wake);
+	pthread_mutex_unlock(&safe.lock);
+}
+
 static int read_full(int fd, void *p, size_t n) {
 	for (char *c = p; n;) {
 		ssize_t r = read(fd, c, n);
@@ -599,10 +715,7 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 	case OP_APPLY: // hotcraft has stopped them
 		return reply(fd, apply(), 0, 0);
 	case OP_THREAD: { // the one thread hotcraft must not stop
-		uint64_t id = 0;
-#ifdef __linux__
-		id = (uint64_t)syscall(SYS_gettid);
-#endif
+		uint64_t id = thread_id();
 		return reply(fd, 0, &id, 8);
 	}
 	case OP_STACKS: // on Linux, hotcraft looks from outside
@@ -611,6 +724,20 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 #else
 		return reply(fd, 0, 0, 0);
 #endif
+	case OP_HOLD: { // 1 = hold a thread, milliseconds
+		uint64_t v[4] = {(uint64_t)hold(a != 0, b), (uint64_t)safe.called, safe.tid, safe.base};
+		return reply(fd, 0, v, sizeof v);
+	}
+	case OP_CALL: { // function, argument, milliseconds
+		uint64_t ms = 0;
+		if (n >= 24) memcpy(&ms, p + 16, 8);
+		int rc = call(a, b, ms);
+		uint64_t v = rc == 1;
+		return reply(fd, rc < 0, &v, 8);
+	}
+	case OP_RELEASE:
+		release();
+		return reply(fd, 0, 0, 0);
 	case OP_READ:
 		return reply(fd, 0, (void *)a, (uint32_t)b);
 	}
@@ -633,6 +760,7 @@ static void *serve(void *arg) {
 		if (rc) break;
 	}
 	close(fd); // hotcraft is gone; the program goes on with the code it has
+	release();
 	return 0;
 }
 
@@ -643,6 +771,8 @@ __attribute__((visibility("default"))) int hotcraft_connect(const char *path) {
 	page_size = h.page = (uint64_t)sysconf(_SC_PAGESIZE);
 	h.pid = (uint64_t)getpid();
 	h.pool_size = POOL_SIZE;
+	h.at_frame = (uint64_t)(uintptr_t)at_frame;
+	safe.pid = getpid();
 	agent_init();
 	int failed = find_program(&h) || make_pool(&h);
 

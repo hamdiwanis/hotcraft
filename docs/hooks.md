@@ -1,0 +1,56 @@
+<a href="../README.md"><img src="logo.svg" alt="hotcraft" width="200"></a>
+
+# Hooks and a safe moment
+
+hotcraft works without any change to your program. If you want more control, copy
+[include/hotcraft.h](../include/hotcraft.h) into your project. It is one small
+header for C99 and C++11, with nothing to link. Without `hcc` its calls do
+nothing, so it can stay in your code.
+
+## Choose the moment
+
+```c
+#include "hotcraft.h"
+
+while (running) {
+	frame();
+	hotcraft_frame();
+}
+```
+
+A program that calls `hotcraft_frame()` is only patched during that call, so a
+frame never runs half old and half new code. The call waits until the patch is
+in, which takes about a millisecond plus the time of your hooks. The other
+threads run on, and stand still only while the functions are switched.
+
+- Call it from one thread, usually the one with the main loop.
+- If the call doesn't come within a second, hotcraft says "waiting for
+  hotcraft_frame()" and puts the patch in as soon as it does.
+- hotcraft waits if your code calls it anywhere, even if this run of the program
+  never gets there.
+
+## Run code before and after
+
+```c
+HOTCRAFT_BEFORE_PATCH(sound) { pause_sound(); }
+
+HOTCRAFT_AFTER_PATCH(sound) {
+	printf("%d functions changed, the first is %s\n", patch->count, patch->functions[0]);
+	resume_sound();
+}
+```
+
+- The name is yours. It has to be unique in the program, for each of the two
+  kinds. Hooks can be in several files, and run in the order of their names.
+- Hooks before a patch run the old code, and hooks after it the new code. So
+  if you change a "before" hook, the old version runs once more. A new "after"
+  hook runs for the save that brings it, a new "before" hook from the next save
+  on.
+- They run on the thread that is in `hotcraft_frame()`. Without that call, they
+  run on a thread of their own, while your program goes on.
+- They only run when a function gets new code.
+- If something goes wrong between the two, such as a thread that can't be
+  stopped, the "after" hooks run too, with the old code and with `patch->failed`
+  set.
+- A hook has 5 seconds. If one before the patch takes longer, nothing is
+  patched. An exception that leaves a hook ends the program.

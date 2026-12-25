@@ -38,6 +38,9 @@ messages to a file.
 build (`-g -O0`), and nothing else about it changes. If it isn't one, hotcraft
 says so at the start.
 
+A program can choose the moment when it is patched, and run code before and
+after, with one [optional header](docs/hooks.md).
+
 The game in the recording is [examples/game](examples/game). It has a list of
 edits to try.
 

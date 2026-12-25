@@ -32,7 +32,7 @@ version 2.11.5, on 25 December 2026.
 | Turn optimisation off for one file | ✅ | ❌ |
 | Changed structs | 🟡 with hooks you write | ❌ restarts |
 | New globals with a constructor | 🟡 not with Clang | ❌ restarts |
-| Choose the moment of the patch | ✅ | ❌ |
+| Choose the moment of the patch | ✅ | ✅ with an optional header |
 | Several processes, other machines | ✅ | ❌ |
 | Unity builds | ✅ | not tried |
 | Visual Studio, Rider | ✅ | ❌ any editor, no plug-in |
@@ -60,7 +60,7 @@ After this, hotcraft is an honest alternative for debug builds.
 | 9 | **Crash, fix, continue** | Hot-Fix | The crashed program waits. You save the fix, and it goes on by running the function again or leaving it. | L, a small experiment first | to do |
 | 10 | **Fast restart** | Hot-Restart | A restart takes the patches along and skips the build. A key restarts on demand. | M | to do |
 | 11 | **Fewer refusals** | – | New globals with a constructor, new thread-locals, safe lambda changes and new source files go live. | L, one at a time | to do |
-| 12 | **Hooks and a safe moment** | Hooks, synchronized agent | A small optional header: run code before and after a patch, and patch only between two frames. | M | to do |
+| 12 | **Hooks and a safe moment** | Hooks, synchronized agent | A small optional header: run code before and after a patch, and patch only between two frames. | M | done |
 | 13 | **Changed structs** | Structural changes | With hooks from 12, a program can carry its objects over to a new layout. | M | to do |
 | 14 | **Optimised builds** | – | The nine test edits work at `-O2`, or are refused. Never silently without effect. | L | to do |
 | 15 | **Turn off optimisation for one file** | Hot-Deoptimize | One command makes a file easy to debug in the running program, and another puts it back. | M, after 14 | to do |
