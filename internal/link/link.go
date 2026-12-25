@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -64,7 +65,10 @@ type Change struct {
 }
 
 // Restart is the error for a save that can't be patched in.
-type Restart struct{ Reasons []string }
+type Restart struct {
+	Reasons []string
+	Also    []string // source files that weren't saved, where a change may help
+}
 
 func (r *Restart) Error() string { return "needs a restart: " + strings.Join(r.Reasons, "; ") }
 
@@ -120,6 +124,7 @@ type linker struct {
 	slots   map[uint64]uint64 // pointer value to the address of its slot
 	stubs   map[uint64]uint64
 	reasons []string
+	also    []string
 	lost    []string               // variables that the program should have
 	moved   map[*Known]string      // what starts anew, by its old copy
 	leave   map[uint64][][2]uint64 // new entries for Program.left
@@ -350,7 +355,7 @@ func (p *Program) Link(changes []Change) (*Patch, error) {
 		l.reason("%d variables can't be found in the program, and their values would be lost: %s%s", n, strings.Join(l.lost, ", "), more)
 	}
 	if len(l.reasons) > 0 {
-		return nil, &Restart{l.reasons}
+		return nil, &Restart{l.reasons, l.also}
 	}
 
 	l.patch.CodeAddr = align(p.Code, p.Page)
@@ -382,7 +387,7 @@ func (p *Program) Link(changes []Change) (*Patch, error) {
 		l.patch.Redirects = append(l.patch.Redirects, Redirect{At: c.k.Addr, To: l.guard(c.k, c.pl.addr), Size: c.k.Size, Body: c.pl.addr, ToSize: c.pl.atom.Size, Name: c.pl.atom.Name()})
 	}
 	if l.patch.CodeAddr+uint64(len(l.patch.Code)) > p.CodeEnd || l.patch.DataAddr+uint64(len(l.patch.Data)) > p.DataEnd {
-		return nil, &Restart{[]string{"the memory for patched code is full"}}
+		return nil, &Restart{Reasons: []string{"the memory for patched code is full"}}
 	}
 	for _, pl := range l.order {
 		l.publish(pl)
@@ -468,12 +473,23 @@ func (l *linker) publish(pl *place) {
 // that uses it. The program has one of them, and compilers may emit slightly
 // different code for the others.
 func (l *linker) same(source string, a *obj.Atom, fp string) bool {
-	if old := l.oldFP(source, a.Name()); old != "" {
+	old := l.oldFP(source, a.Name())
+	if old == fp || !a.Names[0].Global {
 		return old == fp
 	}
-	// New in this file. If another file has it too, it's the same function.
+	// The linker takes one that isn't weak. If all are, it's the same function
+	// everywhere, so one that is new in this file didn't change if it's in
+	// another file that didn't.
 	for src, f := range l.objects {
-		if d := f.Defs[a.Name()]; src != source && d != nil && d.Global && d.Atom != nil {
+		d := f.Defs[a.Name()]
+		if src == source || d == nil || !d.Global || d.Atom == nil {
+			continue
+		}
+		if !d.Weak && !a.Names[0].Weak && old == "" {
+			l.reason("%s is in %s and in %s, and only one of them can be part of the program", a.Name(), filepath.Base(src), filepath.Base(source))
+			l.also = append(l.also, src)
+		}
+		if !d.Weak || a.Names[0].Weak && old == "" && l.oldFP(src, a.Name()) == f.Fingerprint(d.Atom) {
 			return true
 		}
 	}

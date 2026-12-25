@@ -91,6 +91,9 @@ func TestOdd(t *testing.T) {
 	)
 	with := strings.NewReplacer
 	for _, e := range []edit{
+		{name: "weak function, now also a strong one", a: "__attribute__((weak)) int hook(void) { return 1; }", b: "int b;", file: "b.c", text: "int hook(void) { return 2; }", patched: []string{"hook"}},
+		{name: "weak function that isn't used", a: "__attribute__((weak)) int hook(void) { return 1; }", b: "int hook(void) { return 2; }", file: "a.c", text: "__attribute__((weak)) int hook(void) { return 3; }"},
+		{name: "two strong functions", a: "int f(void) { return 1; }", b: "int b;", file: "b.c", text: "int f(void) { return 2; }", refused: "f is in a.c and in b.c"},
 		{name: "labels in the same place", a: with("K", "", "MORE", "n = !n;").Replace(interp), file: "a.c", text: with("K", "", "MORE", "n = ~n;").Replace(interp), patched: []string{"f"}},
 		{name: "labels elsewhere", a: with("K", "", "MORE", "").Replace(interp), file: "a.c", text: with("K", "", "MORE", "n = ~n;").Replace(interp), patched: []string{"f"}},
 		{name: "constant labels", a: with("K", "const", "MORE", "n = !n;").Replace(interp), file: "a.c", text: with("K", "const", "MORE", "n = ~n;").Replace(interp), patched: []string{"f"}},

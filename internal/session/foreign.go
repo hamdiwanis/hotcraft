@@ -26,4 +26,9 @@ func (s *Session) together(units []*unit, err error) {
 			u.with = units
 		}
 	}
+	for _, u := range s.units {
+		if re != nil && slices.Contains(re.Also, u.Source) {
+			u.with = append(slices.Clone(u.with), units...)
+		}
+	}
 }
