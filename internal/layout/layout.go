@@ -6,6 +6,7 @@ package layout
 import (
 	"debug/dwarf"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 )
@@ -134,6 +135,18 @@ func Changed(old, new Types) []string {
 		}
 	}
 	sort.Strings(out)
+	return out
+}
+
+// After returns the types that a program may have objects of after a patch: also
+// those that are gone from its source, because their objects aren't.
+func After(old, new Types) Types {
+	out := maps.Clone(new)
+	for n, l := range old {
+		if _, ok := new[n]; !ok && !strings.HasPrefix(n, "object ") && !strings.HasPrefix(n, "carries ") {
+			out[n] = l
+		}
+	}
 	return out
 }
 

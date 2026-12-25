@@ -63,3 +63,21 @@ func TestDeafThread(t *testing.T) {
 	a.patched(said, "label()")
 	a.want(a.next(), "label", "v2")
 }
+
+// A variable that was taken out of the source is still in the program, and
+// comes back with the memory it had.
+func TestComesBack(t *testing.T) {
+	t.Parallel()
+	a := start(t)
+	const was, now = "static int counter = 90;", "static char counter[100000];"
+	a.patched(a.edit("util.c", was, "", "\tcounter++;\n", ""), "c_next")
+	said := a.edit("util.c", "int c_next(void) {", now+"\nint c_next(void) {", "n++;", "n++;\n\tcounter[99999]++;")
+	if !strings.Contains(said, "the type of counter changed") {
+		t.Errorf("not refused: %s", said)
+	}
+	a.patched(a.edit("util.c", now, was, "\tcounter[99999]++;", "\tn += 100 * (counter > 90);"), "c_next")
+	a.poll("counter to have its old value", func() bool {
+		n, _, _ := strings.Cut(a.next()["c"], "/")
+		return len(n) > 4
+	})
+}

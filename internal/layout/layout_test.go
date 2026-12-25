@@ -134,3 +134,15 @@ func TestVariables(t *testing.T) {
 		}
 	}
 }
+
+func TestAfter(t *testing.T) {
+	old := Types{"S": "size 4", "T": "size 8", "variable n": "int/4", "object n": "S", "carries S": ""}
+	new := Types{"T": "size 16"}
+	want := Types{"S": "size 4", "T": "size 16", "variable n": "int/4"}
+	if got := After(old, new); !maps.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+	if len(new) != 1 {
+		t.Errorf("changed its argument: %v", new)
+	}
+}

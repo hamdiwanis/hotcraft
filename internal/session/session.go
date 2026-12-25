@@ -895,7 +895,9 @@ func (s *Session) Patch(files map[string]bool, current func() bool) (res *Result
 		}
 	}
 	for i, u := range units {
-		u.types = objs[i].types
+		was := maps.Clone(u.types)
+		maps.DeleteFunc(was, func(n, _ string) bool { return carried.types[n] })
+		u.types = layout.After(was, objs[i].types)
 	}
 	res.Patched, res.Added, res.Kept = about.functions, demangle(p.Added), demangle(p.Kept)
 	res.Unfit = unfit(units)
