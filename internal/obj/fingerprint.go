@@ -7,6 +7,7 @@ import (
 	"io"
 	"regexp"
 	"slices"
+	"strings"
 )
 
 // Fingerprint identifies what an atom does. Two atoms with equal
@@ -70,7 +71,9 @@ func (f *File) target(w *text, from *Atom, r Reloc, s *Sym) {
 		// Their names are numbered, and any new string shifts the numbers.
 		fmt.Fprintf(w, "startup %d %s", off, w.part(f.Fingerprint(t)))
 	case name != "" && (t.Kind != ROData || IsVTable(name) || IsTypeInfo(name)):
-		fmt.Fprintf(w, "name %s %d", f.neutral(w, name), off)
+		// Which of a constructor's names comes first depends on the other functions.
+		least := slices.MinFunc(t.Names, func(a, b *Sym) int { return strings.Compare(a.Name, b.Name) })
+		fmt.Fprintf(w, "name %s %d", f.neutral(w, least.Name), off)
 	case name != "":
 		fmt.Fprintf(w, "const %s %d %s", f.neutral(w, name), off, w.part(f.Fingerprint(t)))
 	case t.Kind == ROData && len(t.Data) > 0 && t.shared():

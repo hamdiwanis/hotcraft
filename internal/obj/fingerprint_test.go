@@ -52,3 +52,19 @@ func TestShared(t *testing.T) {
 		}
 	}
 }
+
+func TestFingerprintConstructor(t *testing.T) {
+	const text = "int three();\ntemplate <class T> struct S { S() : n(three()) {} T n; };\nstatic S<int> s;\nint f() { BODY }\nint g() { return s.n; }\n"
+	var keys []string
+	for _, body := range []string{"S<int> a; return a.n;", "return 1;"} {
+		f := compile(t, ".cpp", strings.Replace(text, "BODY", body, 1), "-O0", "-ffunction-sections")
+		fns, ok := f.Starts()
+		if !ok || len(fns) != 1 {
+			t.Fatalf("%d startup functions", len(fns))
+		}
+		keys = append(keys, f.StartKey(fns[0]))
+	}
+	if keys[0] != keys[1] {
+		t.Error("another function changes how s is set up")
+	}
+}
