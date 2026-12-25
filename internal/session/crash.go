@@ -453,7 +453,7 @@ func (s *Session) abandon(c *Crash, fns map[uint64]*function) (int, error) {
 		}
 		if f.fn == nil {
 			if allocator.MatchString(f.Name) {
-				return i, fmt.Errorf("%s crashed, so the heap is damaged", strings.TrimPrefix(f.Name, "__libc_"))
+				return i, damaged(f.Name)
 			}
 			continue
 		}
@@ -465,6 +465,9 @@ func (s *Session) abandon(c *Crash, fns map[uint64]*function) (int, error) {
 			if name == "?" {
 				name = "a library"
 			}
+			if allocator.MatchString(name) { // it went on in a hidden function
+				return i, damaged(name)
+			}
 			if !harmless(name) {
 				return i, fmt.Errorf("it was in %s, which may hold a lock", demangle([]string{name})[0])
 			}
@@ -474,6 +477,10 @@ func (s *Session) abandon(c *Crash, fns map[uint64]*function) (int, error) {
 		}
 	}
 	return len(c.calls), nil
+}
+
+func damaged(name string) error {
+	return fmt.Errorf("%s crashed, so the heap is damaged", strings.TrimPrefix(demangle([]string{name})[0], "__libc_"))
 }
 
 // middle checks the calls between the innermost and the outermost ones.

@@ -41,7 +41,7 @@ func TestHarmless(t *testing.T) {
 			t.Errorf("harmless(%q) = %v", name, got)
 		}
 	}
-	for name, want := range map[string]bool{"malloc": true, "_int_free": true, "cfree": true, "__libc_calloc": true, "szone_malloc_should_clear": true, "tiny_free_no_lock": true, "strlen": false} {
+	for name, want := range map[string]bool{"malloc": true, "_int_free": true, "cfree": true, "__libc_calloc": true, "szone_malloc_should_clear": true, "tiny_free_no_lock": true, "_ZdlPvm": true, "_Znwm": false, "strlen": false} {
 		if got := allocator.MatchString(name); got != want {
 			t.Errorf("allocator %q: %v", name, got)
 		}

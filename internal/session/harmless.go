@@ -10,7 +10,7 @@ import (
 )
 
 var (
-	allocator = regexp.MustCompile(`malloc|calloc|realloc|memalign|aligned_alloc|free|^(tiny|small|medium|large|nanov?2?|szone)_`)
+	allocator = regexp.MustCompile(`malloc|calloc|realloc|memalign|aligned_alloc|free|^_Zd[al]P|^(tiny|small|medium|large|nanov?2?|szone)_`)
 	unlocks   = regexp.MustCompile(`(?i)unlock|^sem_post$|^LeaveCriticalSection$`)
 
 	destructor = regexp.MustCompile(`^_ZN.*D[0-2](B\w+)?Ev$`)
