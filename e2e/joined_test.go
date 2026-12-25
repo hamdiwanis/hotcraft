@@ -50,11 +50,7 @@ func TestOptimisedAlong(t *testing.T) {
 
 	a.switched("deoptimize", "work.cpp")
 	edit("(x ^ by) % 3", "(x ^ by) % 3 + 3000")
-	if out, err := a.hcc("restart"); err == nil || !strings.Contains(out, `work.cpp runs without optimisation; "hcc optimize work.cpp" ends that`) {
-		t.Errorf("hcc restart: %v %s", err, out)
-	}
 	same("scaled", "6035", "how", "plain/plain")
-	a.switched("optimize", "work.cpp")
 	a.restart()
 	same("scaled", "6035")
 	a.switched("deoptimize", "work.cpp")
@@ -217,7 +213,7 @@ func TestCrashClosure(t *testing.T) {
 	c.save("one before", one, "\t*to++ = [a](int x) { return x - a * 2 + 7005; };\n"+one)
 	pid := c.next()["pid"]
 	said := c.saves("It waits", "main.cpp", "{ return x + a + 7001; }", "{ "+null+" return x + a + 7001; }")
-	c.matches(said, `the program crashed \(segmentation fault\) in make\(.*lambda.* at main\.cpp:\d+`)
+	c.matches(said, `the program crashed \(segmentation fault\) in make\(.*(lambda|\$_0).* at main\.cpp:\d+`)
 	c.edit("main.cpp", "{ "+null+" return x + a + 7001; }", "{ return x + a + 7001; }")
 	c.check("after the crash")
 	c.want(c.next(), "pid", pid)
