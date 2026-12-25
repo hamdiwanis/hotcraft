@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -22,6 +23,7 @@ var clients = map[string]func(args []string) error{
 	"status":  showStatus,
 	"restart": askRestart,
 	"ran":     askRan,
+	"watch":   watch,
 }
 
 // fatal is an error of a request that also ends the run.
@@ -34,6 +36,13 @@ func (f fatal) Unwrap() error { return f.error }
 func (r *runner) request(q control.Request) (any, error) {
 	switch q.Cmd {
 	case "status", "watch":
+		var args struct{ In []string }
+		if err := q.Args(&args); err != nil {
+			return nil, err
+		}
+		if len(args.In) > 0 && !r.within(args.In) {
+			return nil, errors.New("the program is from another folder")
+		}
 		return r.status(), nil
 	case "restart":
 		if r.building {
@@ -69,7 +78,10 @@ func (r *runner) answer(c *control.Call) error {
 }
 
 func (r *runner) status() control.Status {
-	st := control.Status{HCC: os.Getpid(), Program: r.args[0], Args: r.args[1:], Build: r.command, State: "waiting", Files: len(r.seen), Patched: r.patched}
+	st := control.Status{HCC: os.Getpid(), Program: r.args[0], Args: r.args[1:], Build: r.command, State: "waiting", Files: len(r.seen), Diagnostics: r.standing}
+	for _, f := range r.s.Patched() {
+		st.Patched = append(st.Patched, control.Function{Name: f.Name, File: f.File, Line: f.Line})
+	}
 	if p, err := filepath.Abs(st.Program); err == nil {
 		st.Program = p
 	}
@@ -85,11 +97,39 @@ func (r *runner) status() control.Status {
 	return st
 }
 
+// within reports whether the program or one of its files is in one of the
+// folders.
+func (r *runner) within(dirs []string) bool {
+	var starts []string
+	for _, d := range dirs {
+		starts = append(starts, filepath.Clean(d)+"/")
+		if real, err := filepath.EvalSymlinks(d); err == nil {
+			starts = append(starts, real+"/")
+		}
+	}
+	in := func(path string) bool {
+		return slices.ContainsFunc(starts, func(s string) bool { return strings.HasPrefix(path, s) })
+	}
+	if exe, err := filepath.Abs(r.args[0]); err == nil && in(exe) {
+		return true
+	}
+	for f := range r.seen {
+		if in(f) {
+			return true
+		}
+	}
+	return false
+}
+
 // tell says something that watchers get as an event of its own kind.
 func (r *runner) tell(e control.Event, mark, format string, args ...any) {
 	e.Mark, e.Text = mark, fmt.Sprintf(format, args...)
 	write(mark, e.Text)
 	r.latest = e
+	switch e.Event {
+	case "patched", "unchanged", "refused", "error", "restarted":
+		r.standing = e.Diagnostics
+	}
 	r.control.Emit(e)
 	r.inform(e)
 }
@@ -98,16 +138,10 @@ func (r *runner) tell(e control.Event, mark, format string, args ...any) {
 func (r *runner) outcome(res *session.Result, err error, changed map[string]bool, took time.Duration) control.Event {
 	e := control.Event{Files: slices.Sorted(maps.Keys(changed)), Milliseconds: took.Milliseconds()}
 	bad := mistakes(err)
+	e.Diagnostics = r.diagnostics(bad)
 	switch {
 	case len(bad) > 0:
 		e.Event = "error"
-		for _, ce := range bad {
-			for _, d := range control.Diagnostics(ce.Output, ce.Dir) {
-				if !slices.Contains(e.Diagnostics, d) {
-					e.Diagnostics = append(e.Diagnostics, d)
-				}
-			}
-		}
 	case err != nil:
 		e.Event, e.Reasons = "refused", reasons(err)
 	case len(res.Patched) == 0:
@@ -116,6 +150,19 @@ func (r *runner) outcome(res *session.Result, err error, changed map[string]bool
 		e.Event, e.Functions, e.Added, e.Kept, e.Warning = "patched", res.Patched, res.Added, res.Kept, unsure(res)
 	}
 	return e
+}
+
+// diagnostics lists these mistakes, and those that earlier saves left.
+func (r *runner) diagnostics(bad []*session.CompileError) []control.Diagnostic {
+	var out []control.Diagnostic
+	for _, ce := range append(bad, r.s.Mistakes()...) {
+		for _, d := range control.Diagnostics(ce.Output, ce.Dir) {
+			if !slices.Contains(out, d) {
+				out = append(out, d)
+			}
+		}
+	}
+	return out
 }
 
 func reasons(err error) []string {
@@ -165,7 +212,7 @@ func (r *runner) restart() error {
 		}
 	}
 	lost := "What it had in memory is gone"
-	if len(r.patched) > 0 {
+	if len(r.s.Patched()) > 0 {
 		lost += ", and so are the patches"
 	}
 	if r.alive {
@@ -182,7 +229,7 @@ func (r *runner) restart() error {
 
 func (r *runner) restarted(since time.Time, more string) {
 	took := time.Since(since)
-	r.tell(control.Event{Event: "restarted", PID: int(r.s.Conn.PID), Milliseconds: took.Milliseconds()},
+	r.tell(control.Event{Event: "restarted", PID: int(r.s.Conn.PID), Milliseconds: took.Milliseconds(), Diagnostics: r.diagnostics(nil)},
 		"●", "restarted · pid %d · %.1fs%s", r.s.Conn.PID, took.Seconds(), more)
 }
 
@@ -256,11 +303,15 @@ func title(st control.Status) string {
 	return fmt.Sprintf("%d  %s", pid, strings.Join(append([]string{st.Program}, st.Args...), " "))
 }
 
-// pidFlag reads the arguments of a command that has no other ones.
-func pidFlag(cmd string, args []string) int {
+// pidFlag reads the arguments of a command: -pid, and the options that more
+// adds.
+func pidFlag(cmd string, args []string, more ...func(*flag.FlagSet)) int {
 	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
 	fs.Usage = func() { fmt.Fprint(os.Stderr, usage) }
 	pid := fs.Int("pid", 0, "")
+	for _, f := range more {
+		f(fs)
+	}
 	fs.Parse(args)
 	if fs.NArg() > 0 {
 		fs.Usage()
@@ -270,9 +321,14 @@ func pidFlag(cmd string, args []string) int {
 }
 
 func showStatus(args []string) error {
-	_, states, err := sessions(pidFlag("status", args))
+	asJSON := false
+	_, states, err := sessions(pidFlag("status", args, func(fs *flag.FlagSet) { fs.BoolVar(&asJSON, "json", false, "") }))
 	for _, st := range states {
-		fmt.Print(describe(st))
+		if asJSON {
+			json.NewEncoder(os.Stdout).Encode(st)
+		} else {
+			fmt.Print(describe(st))
+		}
 	}
 	return err
 }
@@ -283,9 +339,15 @@ func describe(st control.Status) string {
 		"building": "building, then it restarts",
 		"waiting":  "not running; the next save builds and starts it",
 	}[st.State]
-	patched := "nothing"
-	if len(st.Patched) > 0 {
-		patched = strings.Join(st.Patched, ", ")
+	var names []string
+	for _, f := range st.Patched {
+		if !slices.Contains(names, f.Name) {
+			names = append(names, f.Name)
+		}
+	}
+	patched := strings.Join(names, ", ")
+	if patched == "" {
+		patched = "nothing"
 	}
 	text := fmt.Sprintf("%s\n  %s · %d files watched\n  patched since it started: %s\n", title(st), state, st.Files, patched)
 	if l := st.Last; l != nil && (l.Event == "error" || l.Event == "refused" || l.Event == "crashed") {

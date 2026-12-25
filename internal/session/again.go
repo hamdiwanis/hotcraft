@@ -15,5 +15,5 @@ func (s *Session) unpatch() {
 		u.pending = u.pending || live != s.built.Objects[u.Source] && live == u.last.file
 		u.types = u.first
 	}
-	s.prog, s.replaced = s.built.Clone(), nil
+	s.prog, s.replaced, s.patched = s.built.Clone(), nil, nil
 }

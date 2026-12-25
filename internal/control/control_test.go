@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -222,5 +223,48 @@ func TestDiagnostics(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got  %v\nwant %v", got, want)
+	}
+}
+
+// Both compilers are asked, because they count differently.
+func TestColumns(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := "int f() {\n\treturn nope1;\n\t\tint x = nope2;\n  /* \u00e9\u4e2d */ int y = nope3;\n \tint z = nope4;\n\treturn 1 +;\n}\n"
+	file := filepath.Join(dir, "a.c")
+	os.WriteFile(file, []byte(source), 0o600)
+	cc := os.Getenv("CC")
+	if cc == "" {
+		cc = "cc"
+	}
+	cmd := exec.Command(cc, "-c", "a.c", "-o", os.DevNull)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "LC_ALL=C.UTF-8")
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatal("it compiles")
+	}
+	lines := strings.Split(source, "\n")
+	seen := map[int]bool{}
+	for _, d := range Diagnostics(string(out), dir) {
+		if d.Severity != "error" || d.File != file {
+			continue
+		}
+		seen[d.Line] = true
+		want := strings.Index(lines[d.Line-1], "nope") + 1
+		if want == 0 {
+			want = strings.Index(lines[d.Line-1], ";") + 1
+		}
+		if d.Column != want {
+			t.Errorf("line %d: column %d, want %d", d.Line, d.Column, want)
+		}
+	}
+	if len(seen) != 5 {
+		t.Errorf("errors are missing: %v\n%s", seen, out)
+	}
+	if got := bytesTo("\tx", 2); got != 2 {
+		t.Errorf("a column of an older gcc became %d", got)
 	}
 }

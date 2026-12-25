@@ -2,10 +2,12 @@ package e2e
 
 import (
 	"encoding/json"
+	"errors"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -80,7 +82,7 @@ func (a *app) watch() func(kind string) control.Event {
 			if e.Event == kind {
 				return e
 			}
-			if e.Event != "message" {
+			if e.Event != "message" && e.Event != "compiling" {
 				a.t.Errorf("event %+v before %q", e, kind)
 			}
 		}
@@ -123,6 +125,156 @@ func TestWatchEvents(t *testing.T) {
 	if e = next("ended"); e.Code == nil || *e.Code != 143 {
 		t.Errorf("event %+v", e)
 	}
+}
+
+type told struct {
+	control.Event
+	HCC    int
+	Status control.Status
+}
+
+type watcher struct {
+	a     *app
+	lines chan told
+}
+
+// follow runs "hcc watch".
+func (a *app) follow(dirs ...string) watcher {
+	a.t.Helper()
+	c := exec.Command(bin, append([]string{"watch"}, dirs...)...)
+	c.Env = append(os.Environ(), a.env...)
+	out, _ := c.StdoutPipe()
+	if err := c.Start(); err != nil {
+		a.t.Fatal(err)
+	}
+	a.t.Cleanup(func() {
+		c.Process.Kill()
+		c.Wait()
+	})
+	lines := make(chan told, 1000)
+	go func() {
+		for in := json.NewDecoder(out); ; {
+			var w told
+			if in.Decode(&w) != nil {
+				close(lines)
+				return
+			}
+			lines <- w
+		}
+	}()
+	return watcher{a, lines}
+}
+
+// next waits for the next line of a kind.
+func (w watcher) next(kind string) told {
+	w.a.t.Helper()
+	end := time.After(wait())
+	for {
+		select {
+		case l, ok := <-w.lines:
+			if !ok {
+				w.a.t.Fatalf("hcc watch ended before %q", kind)
+			}
+			if l.Event.Event == kind {
+				return l
+			}
+		case <-end:
+			w.a.t.Fatalf("no %q", kind)
+		}
+	}
+}
+
+func TestWatchCommand(t *testing.T) {
+	t.Parallel()
+	tmp, err := os.MkdirTemp("", "hc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(tmp) })
+	a := build(t, "app")
+	a.env = []string{"TMPDIR=" + tmp}
+	link := filepath.Join(tmp, "link")
+	os.Symlink(a.dir, link)
+	here, elsewhere, all := a.follow(link), a.follow(tmp), a.follow()
+
+	a.start("", nil)
+	first := a.next()
+	if w := here.next("attached"); w.HCC != a.cmd.Process.Pid || w.Status.PID != first.num("pid") || w.Status.Program != filepath.Join(a.dir, "app") {
+		t.Errorf("attached to %+v", w)
+	}
+	all.next("attached")
+	mistake := func(d []control.Diagnostic) bool {
+		return len(d) > 0 && d[0].File == filepath.Join(a.dir, "other.cpp") && d[0].Severity == "error"
+	}
+	a.edit("other.cpp", "return scale(7);", "return nothing(7);")
+	if w := here.next("error"); !mistake(w.Diagnostics) || w.HCC != a.cmd.Process.Pid {
+		t.Errorf("error %+v", w)
+	}
+
+	// The mistake stands while another file is patched, also for a new watcher.
+	a.patched(a.edit("util.c", "n++;", "n++; n += 100000;"), "c_next")
+	if w := here.next("patched"); !mistake(w.Diagnostics) {
+		t.Errorf("patched %+v", w)
+	}
+	if w := a.follow(link).next("attached"); !mistake(w.Status.Diagnostics) || len(w.Status.Patched) != 1 {
+		t.Errorf("attached late %+v", w)
+	}
+	a.edit("other.cpp", "return nothing(7);", "return scale(7);")
+	if w := here.next("unchanged"); len(w.Diagnostics) > 0 {
+		t.Errorf("after the fix %+v", w)
+	}
+
+	a.cmd.Process.Kill()
+	here.next("ended")
+	syscall.Kill(first.num("pid"), syscall.SIGKILL)
+	<-a.done
+	a.sh("sh", "build.sh")
+	a.start("", nil)
+	if w := here.next("attached"); w.HCC != a.cmd.Process.Pid {
+		t.Errorf("attached again to %+v", w)
+	}
+	syscall.Kill(a.cmd.Process.Pid, syscall.SIGTERM)
+	if w := here.next("ended"); w.Code == nil {
+		t.Errorf("ended %+v", w)
+	}
+	all.next("ended")
+	if n := len(elsewhere.lines); n > 0 {
+		t.Errorf("%d lines about a program from another folder", n)
+	}
+}
+
+// The functions are listed with the place where their source is now.
+func TestPatchedPlaces(t *testing.T) {
+	t.Parallel()
+	a := start(t)
+	check := func(file, name, text string) {
+		t.Helper()
+		b, _ := os.ReadFile(filepath.Join(a.dir, file))
+		before, _, ok := strings.Cut(string(b), text)
+		if !ok {
+			t.Fatalf("no %q in %s", text, file)
+		}
+		want := control.Function{Name: name, File: filepath.Join(a.dir, file), Line: strings.Count(before, "\n") + 1}
+		out, err := a.hccArgs("status", "-json", "-pid", itoa(a.cmd.Process.Pid))
+		var st control.Status
+		if err := errors.Join(err, json.Unmarshal([]byte(out), &st)); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		if !slices.Contains(st.Patched, want) {
+			t.Errorf("patched %+v, want %+v", st.Patched, want)
+		}
+	}
+	a.patched(a.edit("main.cpp", `"v1"`, `"v2"`, "return base + x;", "return base + x * 2;"), "label()", "operator()(int) const", "*")
+	check("main.cpp", "label()", "const char *label()")
+	if out, _ := a.hccArgs("status", "-json", "-pid", itoa(a.cmd.Process.Pid)); strings.Count(out, `"line":`) != strings.Count(out, `"name":`) {
+		t.Errorf("a function has no place: %s", out)
+	}
+	a.edit("main.cpp", "int extra() {", "\n\nint extra() {", "int step(int x) {", "\n\nint step(int x) {")
+	check("main.cpp", "label()", "const char *label()")
+	a.patched(a.edit("util.c", "n++;", "n++; n += 100000;"), "c_next")
+	check("util.c", "c_next", "int c_next(void)")
+	a.edit("other.cpp", "return scale(7);", "return scale(8);", "static int counter", "static int plus(int x) { return x + 1; }\nstatic int counter")
+	check("other.cpp", "other_scaled()", "int other_scaled()")
 }
 
 func TestStatus(t *testing.T) {

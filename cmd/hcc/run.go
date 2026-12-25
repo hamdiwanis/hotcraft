@@ -53,10 +53,10 @@ type runner struct {
 	tty   *terminal
 
 	control  *control.Server
-	latest   control.Event // the last one that isn't only a message
-	patched  []string      // since the program started
-	building bool          // a new build, to restart with
-	quitAt   time.Time     // when Ctrl-\ was pressed for the running program
+	latest   control.Event        // the last one that isn't only a message
+	standing []control.Diagnostic // mistakes in the source as it was last seen
+	building bool                 // a new build, to restart with
+	quitAt   time.Time            // when Ctrl-\ was pressed for the running program
 
 	asked *control.Call    // waits until the program was left alone for a moment
 	calm  <-chan time.Time // when it was
@@ -324,7 +324,7 @@ func (r *runner) start() error {
 		return err
 	}
 	r.tty.restore()
-	r.patched, r.quitAt, r.waiting = nil, time.Time{}, false
+	r.quitAt, r.waiting = time.Time{}, false
 	err := r.s.Start(r.args)
 	if errors.Is(err, session.ErrEnded) {
 		return r.over(<-r.s.Done)
@@ -424,6 +424,7 @@ func (r *runner) look() error {
 	}
 	t0 = time.Now()
 	waited := t0.Sub(saved)
+	r.control.Emit(control.Event{Event: "compiling", Files: slices.Sorted(maps.Keys(changed))})
 	res, err := r.s.Patch(changed, func() bool { return len(diff(now, stamps(r.s.Files()))) == 0 })
 	if errors.Is(err, session.ErrStale) {
 		return nil // it still differs from what was seen, so the next look starts over
@@ -463,11 +464,6 @@ func (r *runner) look() error {
 	}
 	if res != nil && len(res.Patched) > 0 {
 		r.last, r.check = res, time.Now().Add(time.Second)
-		for _, n := range res.Patched {
-			if !slices.Contains(r.patched, n) {
-				r.patched = append(r.patched, n)
-			}
-		}
 	}
 	if res != nil && res.Signals != "" && !r.told {
 		r.told = true

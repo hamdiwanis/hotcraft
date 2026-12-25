@@ -7,6 +7,7 @@ import (
 	"debug/macho"
 	"encoding/binary"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -47,7 +48,7 @@ func Places(path string) (map[string]Place, error) {
 		switch e.Tag {
 		case dwarf.TagCompileUnit:
 			unit, files, opening = e, nil, nil
-			if lr, err := d.LineReader(e); err == nil && lr != nil {
+			if lr := lines(d, e); lr != nil {
 				files = lr.Files()
 			}
 		case dwarf.TagSubprogram:
@@ -107,12 +108,28 @@ func place(d *dwarf.Data, e *dwarf.Entry, files []*dwarf.LineFile) (Place, bool)
 	return Place{files[file].Name, int(line)}, true
 }
 
+// lines returns the line table of a unit, or nil, with full file names. clang
+// names headers relative to the folder that it ran in.
+func lines(d *dwarf.Data, unit *dwarf.Entry) *dwarf.LineReader {
+	r, err := d.LineReader(unit)
+	if r == nil || err != nil {
+		return nil
+	}
+	dir, _ := unit.Val(dwarf.AttrCompDir).(string)
+	for _, f := range r.Files() {
+		if f != nil && !filepath.IsAbs(f.Name) {
+			f.Name = filepath.Join(dir, f.Name)
+		}
+	}
+	return r
+}
+
 // openings returns the first line of each function. gcc says nowhere else where
 // the body of a lambda is.
 func openings(d *dwarf.Data, unit *dwarf.Entry, names map[uint64][]string) map[uint64]Place {
 	out := map[uint64]Place{}
-	r, err := d.LineReader(unit)
-	if r == nil || err != nil {
+	r := lines(d, unit)
+	if r == nil {
 		return out
 	}
 	for {

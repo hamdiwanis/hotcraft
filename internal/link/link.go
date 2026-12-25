@@ -83,6 +83,7 @@ type Redirect struct {
 	Body   uint64 // the new function, if To isn't it
 	ToSize uint64 // its size
 	Name   string
+	Source string
 }
 
 type Patch struct {
@@ -407,7 +408,7 @@ func (p *Program) Link(changes []Change) (*Patch, error) {
 		return nil, err
 	}
 	for _, c := range funcs {
-		l.patch.Redirects = append(l.patch.Redirects, Redirect{At: c.k.Addr, To: l.guard(c.k, c.pl.addr), Size: c.k.Size, Body: c.pl.addr, ToSize: c.pl.atom.Size, Name: c.pl.atom.Name()})
+		l.patch.Redirects = append(l.patch.Redirects, Redirect{At: c.k.Addr, To: l.guard(c.k, c.pl.addr), Size: c.k.Size, Body: c.pl.addr, ToSize: c.pl.atom.Size, Name: c.pl.atom.Name(), Source: c.pl.source})
 	}
 	if l.patch.CodeAddr+uint64(len(l.patch.Code)) > p.CodeEnd || l.patch.DataAddr+uint64(len(l.patch.Data)) > p.DataEnd {
 		return nil, &Restart{Reasons: []string{"the memory for patched code is full"}}

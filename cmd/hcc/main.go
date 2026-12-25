@@ -23,12 +23,13 @@ const usage = `hcc runs a C or C++ program and patches it on every save.
           [-- PROGRAM [ARGS...]]
   hcc attach [-p DIR] [-log FILE] [-v] [-notify] [-on-patch CMD] PID
   hcc test [-p DIR] [-target NAME] [-n] [-log FILE] [-v] FILE [-- ARGS...]
-  hcc status [-pid N]
+  hcc status [-pid N] [-json]
   hcc restart [-pid N]
   hcc ran [-seconds N] [-edit] [-pid N]
   hcc doctor [the same as for hcc run]
   hcc report [the same as for hcc run]
   hcc try [NAME] [-dir DIR] [-log FILE] [-v]
+  hcc watch [DIR...]
   hcc version
 
   -p DIR     the folder with compile_commands.json (default: the program's
@@ -78,6 +79,10 @@ a file, for a bug report. It sends nothing.
 
 try fetches, builds and starts a well-known program, ready to edit. Without a
 name it lists them.
+
+For editors, watch prints what happens in every running hcc, one JSON object per
+line, until it is stopped. With folders, only programs from there count.
+docs/protocol.md describes it.
 `
 
 // heard gets what say says, if it isn't nil.

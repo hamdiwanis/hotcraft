@@ -44,6 +44,7 @@ type unit struct {
 	pending bool               // the program lacks a change in it
 	with    []*unit            // what was refused together with it last
 	first   layout.Types       // the types in the build, without patches
+	mistake *CompileError      // why the last compile failed, or nil
 }
 
 type Session struct {
@@ -75,6 +76,7 @@ type Session struct {
 	foreign  map[string]string    // the program's files that can't be patched, and why
 	replaced map[uint64]*replaced // by the address of the program's own copy
 	calls    calls
+	patched  []Function
 
 	hooks hooks
 
@@ -641,6 +643,7 @@ func (s *Session) compileOne(u *unit) (c compiled, err error) {
 	began, before := time.Now(), versions(u.files())
 	u.made = nil
 	defer func() {
+		u.judge(err)
 		if err != nil {
 			return
 		}
@@ -943,6 +946,7 @@ func (s *Session) Patch(files map[string]bool, current func() bool) (res *Result
 	}
 	res.Patched, res.Added, res.Kept = about.functions, demangle(p.Added), demangle(p.Kept)
 	res.Unfit = unfit(units)
+	s.note(p, res.Patched, units, objs)
 	return res, nil
 }
 

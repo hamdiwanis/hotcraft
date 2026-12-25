@@ -1,6 +1,7 @@
 package control
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -51,11 +52,41 @@ func private(dir string) bool {
 // Call sends a request and decodes its reply. It waits as long as it takes if
 // wait is 0.
 func (s Session) Call(cmd string, args map[string]any, reply any, wait time.Duration) error {
-	c, err := net.Dial("unix", s.path)
+	c, _, line, err := s.ask(cmd, args, wait)
 	if err != nil {
-		return ErrGone
+		return err
+	}
+	c.Close()
+	if reply == nil {
+		return nil
+	}
+	return json.Unmarshal(line, reply)
+}
+
+// Watch calls f with the reply to "watch", which is a Status, and then with
+// each event, until the connection ends.
+func (s Session) Watch(args map[string]any, f func(line []byte)) error {
+	c, in, line, err := s.ask("watch", args, 0)
+	if err != nil {
+		return err
 	}
 	defer c.Close()
+	for err == nil {
+		f(line)
+		line, err = in.ReadBytes('\n')
+	}
+	return nil
+}
+
+func (s Session) ask(cmd string, args map[string]any, wait time.Duration) (c net.Conn, in *bufio.Reader, line []byte, err error) {
+	if c, err = net.Dial("unix", s.path); err != nil {
+		return nil, nil, nil, ErrGone
+	}
+	defer func() {
+		if err != nil {
+			c.Close()
+		}
+	}()
 	if wait > 0 {
 		c.SetDeadline(time.Now().Add(wait))
 	}
@@ -63,27 +94,25 @@ func (s Session) Call(cmd string, args map[string]any, reply any, wait time.Dura
 	maps.Copy(q, args)
 	q["cmd"] = cmd
 	if err := json.NewEncoder(c).Encode(q); err != nil {
-		return ErrGone
+		return c, nil, nil, ErrGone
 	}
-	var line json.RawMessage
+	in = bufio.NewReader(c)
+	line, err = in.ReadBytes('\n')
 	var ne net.Error
-	if err := json.NewDecoder(c).Decode(&line); errors.As(err, &ne) && ne.Timeout() {
-		return fmt.Errorf("hcc (pid %d) didn't answer within %v; it may be busy with a compile", s.PID, wait)
+	if errors.As(err, &ne) && ne.Timeout() {
+		return c, nil, nil, fmt.Errorf("hcc (pid %d) didn't answer within %v; it may be busy with a compile", s.PID, wait)
 	} else if err != nil {
-		return ErrGone
+		return c, nil, nil, ErrGone
 	}
 	var head struct {
 		OK    bool   `json:"ok"`
 		Error string `json:"error"`
 	}
 	if err := json.Unmarshal(line, &head); err != nil {
-		return err
+		return c, nil, nil, err
 	}
 	if !head.OK {
-		return errors.New(head.Error)
+		return c, nil, nil, errors.New(head.Error)
 	}
-	if reply == nil {
-		return nil
-	}
-	return json.Unmarshal(line, reply)
+	return c, in, line, nil
 }
