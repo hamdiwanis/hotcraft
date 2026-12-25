@@ -1,6 +1,7 @@
 package obj
 
 import (
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -66,5 +67,28 @@ func TestFingerprintConstructor(t *testing.T) {
 	}
 	if keys[0] != keys[1] {
 		t.Error("another function changes how s is set up")
+	}
+}
+
+func TestFingerprintUnread(t *testing.T) {
+	if runtime.GOARCH != "amd64" {
+		t.Skip("x86-64")
+	}
+	const text = `__asm__(".pushsection .rodata.str1.1,\"aMS\",@progbits,1\n.string \"abc\"\n.Ltext: .string \"TEXT\"\n.popsection");
+void f(void) { __asm__("MORE\ncmpl $1000, .Ltext(%rip)"); }
+void g(void) { __asm__("lea .Ltext(%rip), %rax"); }`
+	for _, more := range []string{"nop", ".byte 6"} { // 6 is no instruction
+		print := func(text string) string {
+			f := compile(t, ".c", text, "-O0")
+			a := f.Defs["f"].Atom
+			if len(a.Relocs) != 1 || a.Relocs[0].Unread != (more != "nop") {
+				t.Fatalf("%s: %+v", more, a.Relocs)
+			}
+			return f.Fingerprint(a)
+		}
+		with := func(s string) string { return strings.NewReplacer("MORE", more, "TEXT", s).Replace(text) }
+		if print(with("one")) == print(with("two")) {
+			t.Errorf("%s: it doesn't see the other text", more)
+		}
 	}
 }

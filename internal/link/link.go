@@ -843,6 +843,10 @@ func (l *linker) load(f *obj.File, source string, a *obj.Atom) *place {
 }
 
 func (l *linker) visit(pl *place, r obj.Reloc, unwind bool) {
+	if r.Unread {
+		l.reason("%s has an instruction that hotcraft doesn't know", pl.atom.Name())
+		return
+	}
 	if r.Kind == obj.Unknown {
 		l.reason("%s uses something that hotcraft can't link (relocation type %d)", pl.atom.Name(), r.Add)
 		return

@@ -330,3 +330,11 @@ func TestNewPool(t *testing.T) {
 		}
 	}
 }
+
+func TestUnread(t *testing.T) {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("x86-64")
+	}
+	const text = "static int n; int f(void) { __asm__(\".byte 0x06\"); n = 1; return 1; }"
+	edit{a: text, file: "a.c", text: strings.Replace(text, "return 1", "return 2", 1), refused: "f has an instruction that hotcraft doesn't know"}.check(t, "linux", compilers()["linux"][0])
+}

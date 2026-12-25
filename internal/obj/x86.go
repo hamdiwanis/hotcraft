@@ -13,7 +13,8 @@ import (
 // its addend counts from the end of the instruction.
 func (a *Atom) tails() {
 	ends := map[uint64]int{} // where a place ends, to what follows
-	for at := 0; at < len(a.Data); {
+	at := 0
+	for at < len(a.Data) {
 		in, ok := x86.Decode(a.Data[at:])
 		if !ok {
 			break
@@ -25,7 +26,7 @@ func (a *Atom) tails() {
 	}
 	for i := range a.Relocs {
 		if r := &a.Relocs[i]; r.Kind == PCRel32 {
-			r.Tail = uint8(ends[r.Off+4])
+			r.Tail, r.Unread = uint8(ends[r.Off+4]), r.Off >= uint64(at)
 		}
 	}
 }

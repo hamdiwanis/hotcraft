@@ -94,6 +94,7 @@ type Reloc struct {
 	Tail uint8 // x86-64: bytes of the instruction after a PC-relative place
 
 	ThreadLocal bool // S is one, and its address won't do
+	Unread      bool // it's in or behind an instruction that hotcraft doesn't know, so Tail may be wrong
 }
 
 // A Frame is the unwind information of one function: a DWARF FDE, and the
