@@ -83,3 +83,17 @@ func TestLearned(t *testing.T) {
 		}
 	}
 }
+
+func TestAnswer(t *testing.T) {
+	const says = "hcc ↻ main keeps its old code, because it runs until the program ends and can't go on in the new one (line 98 changed): build and start the program again\n"
+	if !answer.MatchString(says) || !strings.HasPrefix(reason(says), "main keeps its old code") {
+		t.Errorf("not an answer, or without a reason: %q", reason(says))
+	}
+}
+
+func TestReason(t *testing.T) {
+	const says = "hcc $ cd /tmp && gcc -c a.c\nhcc · waited 5ms for the save\nhcc ↻ not patched: build and start the program again\n      the layout of player changed\nhcc $ cd /tmp && gcc -c b.c\n"
+	if got := reason(says); got != "the layout of player changed" {
+		t.Errorf("%q", got)
+	}
+}

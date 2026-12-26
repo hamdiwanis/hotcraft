@@ -305,7 +305,7 @@ func (r *run) said(at int) string {
 }
 
 // answer is hcc's last word on a save.
-var answer = regexp.MustCompile(`(?m)^hcc (✓ patched .*|↻ not patched.*|✗ .*|· no function changed.*)\n`)
+var answer = regexp.MustCompile(`(?m)^hcc (✓ patched .*|↻ .*|✗ .*|· no function changed.*)\n`)
 
 // told is what hcc says after a patch about what it didn't change.
 var told = regexp.MustCompile(`(kept the current value of|still running its old code|still using the old).*`)
@@ -466,7 +466,7 @@ func (r *run) healthy() error {
 	return nil
 }
 
-var skip = regexp.MustCompile(`^hcc · (waited|hcc can do that|saves of)|not patched: build and start|no function changed`)
+var skip = regexp.MustCompile(`^hcc \$ |^hcc · (waited|hcc can do that|saves of)|not patched: build and start|no function changed`)
 
 // reason is what hcc said, in one line and without the timings.
 func reason(says string) string {
@@ -476,7 +476,8 @@ func reason(says string) string {
 		if l == "" || skip.MatchString(l) {
 			continue
 		}
-		out = append(out, strings.TrimPrefix(strings.TrimPrefix(l, "hcc "), "· "))
+		l = strings.TrimPrefix(l, "hcc ")
+		out = append(out, strings.TrimPrefix(strings.TrimPrefix(l, "· "), "↻ "))
 	}
 	if n := len(out); n > 4 {
 		out = append(out[:3], fmt.Sprintf("and %d more", n-3))
