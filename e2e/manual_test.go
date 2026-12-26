@@ -198,6 +198,7 @@ func TestManualRestart(t *testing.T) {
 	a.change("app.h", "int a, b, c, d;", "int a, b;")
 	a.waitLogFrom(from, "building")
 	a.says("pause", "paused")
+	a.waitLogFrom(from, "· paused")
 	log := strings.Join(a.snapshot(&a.log)[from:], "\n")
 	if !strings.Contains(log, "● restarted") || strings.Index(log, "● restarted") > strings.Index(log, "· paused") {
 		t.Errorf("paused before the restart: %s", log)
