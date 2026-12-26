@@ -34,6 +34,8 @@ var symbols = []struct{ is, as, ids string }{
 	{"c_name", "c_name", ""},
 }
 
+func own(u *Unnamed) int { return u.Number }
+
 func TestRename(t *testing.T) {
 	for _, c := range symbols {
 		s, err := Parse(c.is)

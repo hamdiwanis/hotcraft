@@ -54,8 +54,6 @@ func (s *Symbol) Unnamed() []*Unnamed {
 // Numbers returns the number a type gets instead of its own.
 type Numbers func(*Unnamed) int
 
-func own(u *Unnamed) int { return u.Number }
-
 // Scope writes out what the type is in: a function, a class, a variable, or ""
 // for a whole file.
 func (u *Unnamed) Scope(n Numbers) string { return u.scope.string(n) }
