@@ -353,7 +353,7 @@ and that one goes on without patches.
 | `hcc edits only 9 at the same time` | Each of them is read and patched on its own | |
 | `hcc has to know when to run the generate command for several programs` | Otherwise it would run for each of them | Set [`generate_from`](settings.md) |
 | `hcc can't edit it: util.c was saved since the build, and hcc hasn't kept what the program has of it` | hcc has to know what a new instance starts with. It keeps that for the files that you change, but not without limit | Restart |
-| `the program is one of several instances. To start all of them again, restart the first one` | A single one can't be started again: only the first one, or the script, knows how | `hcc restart` with the first one's `-pid` |
+| `the program is one of several instances. To start all of them again, restart the first one: hcc restart -pid 42` | A single one can't be started again: only the first one, or the script, knows how | That command |
 
 ## With hooks
 

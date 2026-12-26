@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -256,11 +257,20 @@ func TestAnew(t *testing.T) {
 		{&runner{first: &runner{}}, call},
 		{&runner{pid: 42}, "a restart is needed: build and start the program again"},
 	} {
+		cmp.Or(c.r.first, c.r).args = []string{""}
 		if got := c.r.anew(); got != c.want {
 			t.Errorf("%q, want %q", got, c.want)
 		}
 		if got := c.r.advice(&link.Restart{Reasons: []string{"the layout of A changed"}}); got != c.want {
 			t.Errorf("%q, want %q", got, c.want)
+		}
+		if c.r.first == nil && c.r.pid == 0 && c.r.command == "" {
+			script := *c.r
+			script.exe = "app"
+			want := strings.Replace(c.want, ": ", ": build the program, then ", 1)
+			if got := script.advice(&link.Restart{Reasons: []string{"the layout of A changed"}}); got != want {
+				t.Errorf("a script: %q, want %q", got, want)
+			}
 		}
 		for _, re := range []*link.Restart{{Missing: []string{"f"}}, {Broken: true}} {
 			if got := c.r.advice(re); got != "and a restart doesn't help. The change goes live once this is solved:" {

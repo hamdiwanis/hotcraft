@@ -45,15 +45,16 @@ type runner struct {
 	pid     int              // of a program that ran before, or 0
 	target  *attach.Target
 
-	team   *team   // of the programs that run with this one, or nil
-	first  *runner // of the same program, if this one is for another instance
-	more   *instances
-	tried  time.Time     // when the last restart was over
-	mixed  chan struct{} // gets one when a fork runs new code with an old library
-	name   string
-	seat   *seat
-	hush   int      // see quietly
-	locked *os.File // the build folder
+	team     *team   // of the programs that run with this one, or nil
+	first    *runner // of the same program, if this one is for another instance
+	firstPID uint64  // its process
+	more     *instances
+	tried    time.Time     // when the last restart was over
+	mixed    chan struct{} // gets one when a fork runs new code with an old library
+	name     string
+	seat     *seat
+	hush     int      // see quietly
+	locked   *os.File // the build folder
 
 	settings config.Settings
 	base     string          // the folder where the build command runs; empty for here

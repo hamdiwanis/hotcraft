@@ -116,3 +116,21 @@ func TestShortInstances(t *testing.T) {
 	a.patched(a.edit("main.cpp", `"v2"`, `"v3"`), "label()")
 	a.want(a.of(first), "label", "v3")
 }
+
+// Without -build, a script starts the old program again.
+func TestInstancesNeedBuild(t *testing.T) {
+	t.Parallel()
+	a := startScript(t, nil, "./app &\n./app &\nwait")
+	first, second := a.instances(0)
+	contains(t, a.edit("app.h", "int a, b;", "int a, b, c;"), "a restart is needed: build the program, then type hcc restart")
+	if out, err := a.hccArgs("restart", "-pid", second); err == nil || !strings.Contains(out, "restart the first one: hcc restart -pid "+first) {
+		t.Errorf("%v: %s", err, out)
+	}
+	a.sh("sh", "build.sh")
+	from := len(a.snapshot(&a.log))
+	if out, err := a.hccArgs("restart", "-pid", first); err != nil {
+		t.Errorf("%v: %s", err, out)
+	}
+	a.watched(from, "● app: restarted")
+	a.want(a.next(), "area", "9")
+}

@@ -60,7 +60,8 @@ that, and names it if it is the same executable. To patch it too, start it with
 With [`-exe`](commands.md#a-script-that-starts-the-program), hcc edits each instance
 that the script starts and that runs for more than a second. They are called `app 2`,
 `app 3` and so on, and get the earlier patches first. A save goes to all of them or to
-none. A restart is one of the script, with everything that it starts.
+none. A restart is one of the script, with everything that it starts. Without `-build`,
+that starts the program as you last built it, so build it first if hcc asks for that.
 
 There can be nine at the same time. hcc names those that come after that, and
 doesn't edit them. With a [generate command](settings.md), hcc has to know what that

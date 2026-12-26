@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -126,6 +125,7 @@ func (r *runner) admit(err error) {
 		r.control.Call(r.name)
 		r.s.Agree = t.agree(r)
 	}
+	o.firstPID = r.s.Conn.PID
 	r.team.add(o)
 	o.s.Agree, o.s.Inputs = r.team.agree(o), r.settings.Inputs()
 	paused := r.hold.on
@@ -288,4 +288,6 @@ func (t *team) stopping(r *runner) bool {
 	return r.seat.starting || r.seat.gone || time.Since(r.seat.ending) < patience
 }
 
-var errAnother = errors.New("the program is one of several instances. To start all of them again, restart the first one")
+func (r *runner) errAnother() error {
+	return fmt.Errorf("the program is one of several instances. To start all of them again, restart the first one: hcc restart -pid %d", r.firstPID)
+}

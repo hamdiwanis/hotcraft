@@ -1,7 +1,9 @@
 package main
 
 import (
+	"cmp"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/control"
@@ -78,6 +80,9 @@ func (r *runner) anew() string {
 func (r *runner) advice(re *link.Restart) string {
 	if re.Futile() {
 		return "and a restart doesn't help. The change goes live once this is solved:"
+	}
+	if first := cmp.Or(r.first, r); first.command == "" && first.pid == 0 && first.script() {
+		return strings.Replace(r.anew(), ": ", ": build the program, then ", 1) // the script starts the old one
 	}
 	return r.anew()
 }
