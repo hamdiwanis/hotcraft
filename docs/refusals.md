@@ -228,6 +228,7 @@ running program.
 | `agent: the program's memory at 0x404040 can't be read` | The program gave back a part of its own memory | |
 | `agent: the program can't get more memory: Cannot allocate memory`<br>`agent: the program can't start a thread: Resource temporarily unavailable` | The program is at a limit that was set for it. hcc needs some memory and a thread in it | Raise the limit, for example with `ulimit -v` |
 | `the program doesn't allow new code in its memory` | It has asked the system for that (`PR_SET_MDWE` or seccomp), or what started it has, such as `MemoryDenyWriteExecute` of systemd | Turn that off in the debug build |
+| `the program restricts its own system calls (seccomp) and could be killed for a patch` | It has done that since it started, for all its threads, so also for the one that hcc has in it. hcc can't see which calls are left | Turn that off in the debug build |
 
 ## The program doesn't stand still
 

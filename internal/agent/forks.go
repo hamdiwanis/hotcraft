@@ -216,6 +216,7 @@ func (f *Forks) Serve(c *net.UnixConn, h *Hello, pid int) {
 		k.err = errors.New("it is in a PID namespace of its own")
 		k.PID = uint64(pid)
 	}
+	k.filters = f.program.filters
 	f.mu.Lock()
 	if f.closed {
 		f.mu.Unlock()
@@ -226,7 +227,7 @@ func (f *Forks) Serve(c *net.UnixConn, h *Hello, pid int) {
 	}
 	k.got = k.has - 1 // whatever came before the fork
 	k.fits = fits(f.fits, f.log[:min(max(k.has-f.first, 0), len(f.log))])
-	k.look = true // one that made it may have loaded some
+	k.look, k.checks = h.NewestImage != h.LastImage, f.checks // one that made it may have loaded some
 	f.all[k], f.met = true, true
 	f.mu.Unlock()
 	go k.untilAlone()

@@ -894,7 +894,11 @@ func (s *Session) Adopt(ctx context.Context, v *Visit) error {
 
 // begun gets ready for saves once the program runs.
 func (s *Session) begun() error {
-	if err := s.equip(); err != nil {
+	err := s.equip()
+	if err == nil {
+		err = s.Conn.Begun()
+	}
+	if err := started(err); err != nil {
 		return err
 	}
 	s.ready()
@@ -973,7 +977,19 @@ func (s *Session) connected(c *agent.Conn, patched []agent.Edited) error {
 	p.Page = c.Page
 	s.firstRoom(c)
 	s.exe.slide(c.Slide)
-	return s.steady(func() error { return nil })
+	if runtime.GOOS == "linux" {
+		c.Thread() // so that each request can soon see whether the thread is restricted
+	}
+	return started(s.steady(func() error { return nil }))
+}
+
+// started leaves out that the program restricts its own system calls. It can
+// run, and each save says that.
+func started(err error) error {
+	if errors.Is(err, agent.ErrRestricted) {
+		return nil
+	}
+	return err
 }
 
 // connections lets the linker ask the program about its symbols.
@@ -1495,6 +1511,7 @@ func (s *Session) save(files map[string]bool, hit map[*unit]bool, waiting bool, 
 		if s.cut(err) {
 			return
 		}
+		err = forbidden(err)
 		s.untold = nil
 		// A carried layout must reach every file that uses it, or none.
 		keep := s.Rebuilds || did.carried || errors.Is(err, ErrWaiting) || errors.As(err, new(*Held))

@@ -1,6 +1,11 @@
 package e2e
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
 
 const manners = `#include <cstdint>
 #include <cstdio>
@@ -56,4 +61,104 @@ func TestNoNewCode(t *testing.T) {
 	a = buildManners(t)
 	a.startBuild("no new code")
 	a.want(a.restarted(a.next(), "main.cpp", "n * 2", "n * 20"), "scale", "20")
+}
+
+const restricted = `#include <cstddef>
+#include <cstdio>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
+#include <string>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+int scale(int n) { return n * 2; }
+void restrict_calls() {
+  sock_filter few[] = {
+      BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, nr)),
+      BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_write, 3, 0),
+      BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_clock_nanosleep, 2, 0),
+      BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_exit_group, 1, 0),
+      BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS),
+      BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+  };
+  sock_fprog p = {6, few};
+  prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+  if (syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, SECCOMP_FILTER_FLAG_TSYNC, &p)) _exit(1);
+}
+int main(int argc, char **argv) {
+  std::string how = argc > 1 ? argv[1] : "";
+  while (argc > 2 && access(argv[2], F_OK)) usleep(20000);
+  int worker = how == "worker" && fork() == 0, pid = getpid();
+  if (worker || how == "itself") restrict_calls();
+  for (int n = 1;; n++) {
+    std::string line = "n=" + std::to_string(n) + " worker=" + std::to_string(worker) + " pid=" + std::to_string(pid) + " scale=" + std::to_string(scale(1)) + "\n";
+    if (write(1, line.data(), line.size()) < 0) _exit(1);
+    usleep(20000);
+  }
+}
+`
+
+func TestRestricted(t *testing.T) {
+	t.Parallel()
+	const why = "the program restricts its own system calls (seccomp) and could be killed for a patch"
+	begin := func(t *testing.T, how string, builds, atOnce bool) *app {
+		t.Helper()
+		t.Parallel()
+		a := buildFiles(t, map[string]string{"main.cpp": restricted}, func(string) []string { return []string{"-g", "-O0"} })
+		now := filepath.Join(a.dir, "now")
+		if atOnce {
+			now = a.dir
+		}
+		flags := []string{"-p", a.dir}
+		if builds {
+			flags = append(flags, "-build", "sh '"+a.dir+"/build.sh'")
+		}
+		a.launch("", flags, filepath.Join(a.dir, "app"), how, now)
+		a.waitLog("watching")
+		if !atOnce {
+			if err := os.WriteFile(now, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return a
+	}
+	for name, atOnce := range map[string]bool{"later": false, "at once": true} {
+		t.Run(name, func(t *testing.T) {
+			a := begin(t, "itself", false, atOnce)
+			first := a.next()
+			for range 2 {
+				a.refused(a.edit("main.cpp", "n * 2", "n * 20"), why)
+				a.want(a.next(), "scale", "2", "pid", first["pid"])
+				a.edit("main.cpp", "n * 20", "n * 2")
+			}
+		})
+	}
+	t.Run("with a build", func(t *testing.T) {
+		a := begin(t, "itself", true, false)
+		a.want(a.restarted(a.next(), "main.cpp", "n * 2", "n * 20"), "scale", "20")
+	})
+	t.Run("a fork", func(t *testing.T) {
+		a := begin(t, "worker", false, false)
+		a.next()
+		said := a.edit("main.cpp", "n * 2", "n * 20")
+		a.patched(said, "scale(int)")
+		a.waitLog("still runs its old code")
+		a.waitLog(why)
+		scale := func(worker string) (last string) {
+			for _, l := range a.snapshot(&a.out) {
+				if st := parse(l); st["worker"] == worker {
+					last = st["scale"]
+				}
+			}
+			return last
+		}
+		a.next()
+		a.poll("the program to run its new code", func() bool { return scale("0") == "20" })
+		lines := func() int { return strings.Count(strings.Join(a.snapshot(&a.out), " "), "worker=1") }
+		n := lines()
+		a.poll("its worker to go on", func() bool { return lines() > n+2 })
+		if got := scale("1"); got != "2" {
+			t.Errorf("the worker has scale=%s", got)
+		}
+	})
 }

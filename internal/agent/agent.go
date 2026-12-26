@@ -131,6 +131,7 @@ type Hello struct {
 	Root, Changes        uint64 // of a fork: the program's pid, and how many changes it has
 	LastImage            uint64 // of a fork: up to this ID, its libraries are the program's
 	FirstImages          uint64 // up to this ID, libraries were there before the agent, and stay
+	NewestImage          uint64 // of a fork: if this is another ID than LastImage, it has libraries of its own
 }
 
 type Conn struct {
@@ -147,6 +148,8 @@ type Conn struct {
 	latest    sync.Mutex                 // for sending to loads
 	partly    atomic.Bool
 	broken    atomic.Bool
+	filters   int // that the program began with, for its system calls
+	tid       int // of the agent's thread, or 0 if it hasn't said that
 
 	mu      sync.Mutex
 	crashes []*Crash // not asked for yet
@@ -191,12 +194,17 @@ func ReadKnock(c *net.UnixConn) (k Knock, fork *Hello, pid int, err error) {
 	return k, fork, pid, err
 }
 
-// Welcome connects to the program that has knocked.
-func Welcome(c *net.UnixConn) (*Conn, error) {
+// Welcome connects to the program that has knocked. If wait is true, its own
+// code begins after Begun, or after a second or two (Linux).
+func Welcome(c *net.UnixConn, wait bool) (*Conn, error) {
 	c.SetDeadline(time.Now().Add(patience))
 	defer c.SetDeadline(time.Time{})
 	pid := peer(c)
-	if _, err := c.Write([]byte{1}); err != nil {
+	yes := byte(1)
+	if wait {
+		yes = 2
+	}
+	if _, err := c.Write([]byte{yes}); err != nil {
 		c.Close()
 		return nil, err
 	}
@@ -205,6 +213,12 @@ func Welcome(c *net.UnixConn) (*Conn, error) {
 		return nil, a.damaged()
 	}
 	return a, err
+}
+
+// Begun lets a program begin that waits for that.
+func (a *Conn) Begun() error {
+	_, err := a.request(53, nil)
+	return err
 }
 
 // patience is how long a process may take to answer when it starts.
@@ -226,6 +240,7 @@ func greet(a *Conn) (*Conn, error) {
 		a.Close()
 		return nil, err
 	}
+	a.filters = filters(int(a.PID), int(a.PID))
 	go a.untilAlone()
 	return a, nil
 }
@@ -376,7 +391,16 @@ func (a *Conn) reply() ([]byte, error) {
 	return r.b, r.err
 }
 
+// ErrRestricted means that the program could be killed for what a request does.
+var ErrRestricted = errors.New("the program restricts its own system calls (seccomp) and could be killed for a patch")
+
+// goesOn is what lets threads go on that wait for hcc.
+func goesOn(op uint32) bool { return op == 13 || op == 20 || op == 35 || op == 64 }
+
 func (a *Conn) request(op uint32, body []byte) ([]byte, error) {
+	if !goesOn(op) && a.restricted() {
+		return nil, ErrRestricted
+	}
 	msg := le.AppendUint32(nil, op)
 	msg = le.AppendUint32(msg, uint32(len(body)))
 	a.since.Store(time.Now().UnixNano())
@@ -510,6 +534,9 @@ func (a *Conn) ThreadLocal(offset, addr, n uint64) error {
 // Thread returns the id of the agent's thread (Linux).
 func (a *Conn) Thread() (int, error) {
 	id, err := a.number(9, nil)
+	if err == nil {
+		a.met(int(id))
+	}
 	return int(id), err
 }
 

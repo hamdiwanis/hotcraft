@@ -152,6 +152,8 @@ func (s *Session) Again(ctx context.Context, args []string, stop func() error) (
 	n.equip() // if it fails, the program has ended again
 	s.Leave()
 	s.take(n)
+	s.introduce()
+	s.Conn.Begun()
 	return nil
 }
 

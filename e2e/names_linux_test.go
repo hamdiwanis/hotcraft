@@ -45,7 +45,7 @@ int main(int argc, char **argv) {
     };
     sock_fprog p = {4, no_files};
     prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
-    if (syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, SECCOMP_FILTER_FLAG_TSYNC, &p)) return 1;
+    if (syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0, &p)) return 1; // only for this thread
   }
   if (how == "few files") {
     int next = dup(0);

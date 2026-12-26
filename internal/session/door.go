@@ -49,7 +49,7 @@ func (v *Visit) known() error {
 
 // let lets the program go on, and hotcraft talk to it.
 func (v *Visit) let() error {
-	c, err := agent.Welcome(v.c)
+	c, err := agent.Welcome(v.c, true)
 	if err != nil {
 		return err
 	}

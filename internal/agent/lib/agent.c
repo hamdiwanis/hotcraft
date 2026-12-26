@@ -40,7 +40,7 @@
 #define POOL_SIZE (32u << 20) // half code, half data
 #endif
 
-enum { OP_DLSYM = 2, OP_WRITE = 3, OP_EHREG = 4, OP_COMMIT = 5, OP_READ = 6, OP_PREPARE = 7, OP_APPLY = 8, OP_THREAD = 9, OP_STACKS = 10, OP_HOLD = 11, OP_CALL = 12, OP_RELEASE = 13, OP_AVOID = 14, OP_TLS = 15, OP_RESTORE = 16, OP_RESUME = 20, OP_SETTLE = 21, OP_MARK = 30, OP_THAW = 35, OP_ORIGINAL = 40, OP_POINTERS = 41, OP_THREADS = 42, OP_BEGIN = 50, OP_SPARE = 51, OP_STILL = 52 };
+enum { OP_DLSYM = 2, OP_WRITE = 3, OP_EHREG = 4, OP_COMMIT = 5, OP_READ = 6, OP_PREPARE = 7, OP_APPLY = 8, OP_THREAD = 9, OP_STACKS = 10, OP_HOLD = 11, OP_CALL = 12, OP_RELEASE = 13, OP_AVOID = 14, OP_TLS = 15, OP_RESTORE = 16, OP_RESUME = 20, OP_SETTLE = 21, OP_MARK = 30, OP_THAW = 35, OP_ORIGINAL = 40, OP_POINTERS = 41, OP_THREADS = 42, OP_BEGIN = 50, OP_SPARE = 51, OP_STILL = 52, OP_BEGUN = 53 };
 enum { OP_IMAGES = 60, OP_DLSYM_IN = 61, OP_POOL = 62, OP_HOLD_LOADS = 63, OP_GO = 64, OP_KEEP = 65, OP_CLAIM = 66, OP_DEBUG = 70, OP_FORGET = 71, OP_EXPECT = 72, OP_SIGNAL = 73, OP_MAP = 74, OP_FILE = 80 };
 
 struct hello {
@@ -48,6 +48,7 @@ struct hello {
 	uint64_t root, changes; // of a fork: the program it comes from, and how many changes it has
 	uint64_t last_image;	// of a fork: up to this id, its images are the program's
 	uint64_t first_images;	// up to this id, they were there before the agent
+	uint64_t newest_image;	// of a fork: if this is another id, it has some of its own
 };
 
 // knock says which file a process runs.
@@ -2400,7 +2401,7 @@ static int uses(uint32_t op, const unsigned char *p, uint32_t n) {
 	case OP_DLSYM: case OP_DLSYM_IN: case OP_PREPARE: case OP_ORIGINAL: case OP_EXPECT: case OP_AVOID: case OP_SIGNAL:
 	case OP_THREAD: case OP_THREADS: case OP_STACKS: case OP_THAW: case OP_HOLD: case OP_RELEASE: case OP_READ:
 	case OP_IMAGES: case OP_KEEP: case OP_HOLD_LOADS: case OP_CLAIM: case OP_GO: case OP_POINTERS: case OP_RESUME:
-	case OP_SETTLE: case OP_SPARE: case OP_STILL:
+	case OP_SETTLE: case OP_SPARE: case OP_STILL: case OP_BEGUN:
 		return 0;
 	}
 	return 1;
@@ -2478,6 +2479,8 @@ static int send_memory(int fd, uint64_t at, uint64_t n) {
 	if (to != few) munmap(to, n);
 	return rc;
 }
+
+static uint32_t begun; // 1 once hotcraft has asked all that it needs at the start, 2 if the agent only waits then
 
 static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 	uint64_t a = 0, b = 0;
@@ -2658,6 +2661,9 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 		pthread_mutex_unlock(&waiting_lock);
 		return reply(fd, 0, &v, 8);
 	}
+	case OP_BEGUN:
+		begun = 1;
+		return reply(fd, 0, 0, 0);
 	case OP_GO:
 		if ((int32_t)((uint32_t)a - answered) > 0) __atomic_store_n(&answered, (uint32_t)a, __ATOMIC_SEQ_CST);
 		return reply(fd, 0, 0, 0);
@@ -2722,6 +2728,7 @@ static int requests(int fd) {
 		int called = !still && ours(0) && ours(1);
 		struct pollfd in[2] = {{fd, POLLIN, 0}, {called ? wake[0] : -1, POLLIN, 0}};
 		int look = joined && !still && __atomic_load_n(&holding, __ATOMIC_SEQ_CST);
+		if (begun) __atomic_store_n(&begun, 2, __ATOMIC_SEQ_CST);
 		if (still) {
 			in[0].revents = POLLIN;
 		} else if (poll(in, 2, look || !called ? 100 : OFTEN) < 0) {
@@ -2763,6 +2770,7 @@ static int requests(int fd) {
 	crash_end();
 	hang_up(fd); // hotcraft is gone; the program goes on with the code it has
 	finish();
+	__atomic_store_n(&begun, 2, __ATOMIC_SEQ_CST);
 	return 0;
 }
 
@@ -2844,6 +2852,15 @@ static int dial(int mode) {
 	return -1;
 }
 
+// wait_begun waits until the agent only waits for hotcraft, but not for more than
+// a second or two. The program's own code comes next, and it may restrict what
+// all threads can do (seccomp): what the agent did then would end the program.
+static void wait_begun(void) {
+#ifdef __linux__
+	for (int i = 0; i < 10000 && __atomic_load_n(&begun, __ATOMIC_SEQ_CST) != 2; i++) usleep(100);
+#endif
+}
+
 static int start_serving(int fd) {
 	// The agent's thread takes no signals, so the program's handlers run
 	// where they always did.
@@ -2916,6 +2933,7 @@ static void in_child(void) {
 		if (ours(i)) close(wake[i]);
 	wake[0] = wake[1] = -1;
 	if (!self.last_image) self.last_image = last_id;
+	self.newest_image = last_id;
 	// What another thread was doing to the libraries never ends here.
 	if (fd >= 0 && !opening && closing == closed && !before && (fd = dial(O_NONBLOCK)) >= 0) {
 		self.pid = (uint64_t)(served = getpid());
@@ -2926,7 +2944,9 @@ static void in_child(void) {
 			// Later, it could take the number of a file that the program expects.
 			use_signal(SIGURG); // ignored by default, so a late one doesn't end what the fork runs with exec
 			if (!open_wake()) holding = hold_loads;
+			begun = 1;
 			if (start_serving(fd)) holding = 0;
+			else wait_begun();
 		}
 	}
 	errno = saved;
@@ -3014,5 +3034,7 @@ __attribute__((constructor)) static void start(void) {
 	leave_list("DYLD_INSERT_LIBRARIES", ":");
 	leave_list("LD_PRELOAD", ": ");
 	joined = 0;
-	if (!enter(fd)) follow_forks();
+	if (enter(fd)) return;
+	follow_forks();
+	if (yes == 2) wait_begun();
 }

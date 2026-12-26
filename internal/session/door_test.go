@@ -106,7 +106,7 @@ func TestDoor(t *testing.T) {
 	if visit.New || visit.pid == first.Process.Pid {
 		t.Errorf("not the program that the script started: %+v", visit)
 	}
-	c, err := agent.Welcome(visit.c)
+	c, err := agent.Welcome(visit.c, false)
 	if err != nil {
 		t.Fatal(err)
 	}

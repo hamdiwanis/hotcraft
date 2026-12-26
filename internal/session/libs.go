@@ -1195,8 +1195,10 @@ func (s *Session) update(units []*unit, saved map[string]bool, res *Result) erro
 
 // forbidden asks for a restart if the program can't be patched as it runs.
 func forbidden(err error) error {
-	if errors.Is(err, agent.ErrForbidden) {
-		return &link.Restart{Reasons: []string{agent.ErrForbidden.Error()}}
+	for _, why := range []error{agent.ErrForbidden, agent.ErrRestricted} {
+		if errors.Is(err, why) {
+			return &link.Restart{Reasons: []string{why.Error()}}
+		}
 	}
 	return err
 }
