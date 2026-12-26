@@ -81,6 +81,19 @@ func strong(f *obj.File, name string) bool {
 	return defines(f, name) && f.Defs[name].Global && !f.Defs[name].Weak
 }
 
+func tentative(s *obj.Sym) bool { return s.Atom != nil && s.Atom.Section == obj.Tentative }
+
+// largest returns the one of the variables without an initial value that the
+// linker makes the program's.
+func (l *linker) largest(source string, a *obj.Atom) (string, *obj.Atom) {
+	for _, src := range slices.Sorted(maps.Keys(l.objects)) {
+		if d := l.objects[src].Defs[a.Name()]; d != nil && tentative(d) && d.Atom.Size > a.Size {
+			source, a = src, d.Atom
+		}
+	}
+	return source, a
+}
+
 func (l *linker) file(source string) *obj.File {
 	if f := l.objects[source]; f != nil {
 		return f
@@ -162,8 +175,10 @@ func (l *linker) homes(name string, fresh bool) []string {
 				out = append(out, src)
 			}
 		}
-		if len(out) > 0 {
-			return out
+		if set := slices.DeleteFunc(slices.Clone(out), func(src string) bool { return tentative(files[src].Defs[name]) }); len(set) > 0 {
+			return set
+		} else if len(out) > 0 {
+			return out[:1]
 		}
 	}
 	return weak[:min(1, len(weak))]
@@ -550,12 +565,20 @@ func (l *linker) copied(source string, a *obj.Atom) bool {
 	if !n.Global || n.Weak || l.oldFP(source, n.Name) != "" {
 		return false
 	}
+	most := uint64(0)
 	for _, src := range slices.Sorted(maps.Keys(l.objects)) {
-		if src != source && strong(l.objects[src], n.Name) {
+		if f := l.objects[src]; src != source && strong(f, n.Name) {
+			if o := f.Defs[n.Name].Atom; tentative(n) && o.Kind != obj.Text {
+				most = max(most, o.Size)
+				continue
+			}
 			l.reason("%s is in %s and in %s, and only one of them can be part of the program", n.Name, filepath.Base(src), filepath.Base(source))
 			l.also = append(l.also, src)
 			return true
 		}
+	}
+	if most > 0 && most < a.Size && l.Globals[n.Name] != nil {
+		l.reason("the size of %s changed", n.Name)
 	}
 	return false
 }

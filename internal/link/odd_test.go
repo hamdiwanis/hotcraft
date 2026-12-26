@@ -384,6 +384,45 @@ func TestThunks(t *testing.T) {
 	}
 }
 
+func TestTentative(t *testing.T) {
+	t.Parallel()
+	const a, b = "int f(void) { return 1; }", "int g(void) { return 1; }"
+	for goos, ccs := range compilers() {
+		for _, cc := range ccs {
+			make := func(src string) *obj.File { return object(t, append(slices.Clone(cc), "-fcommon"), src) }
+			name := func(n string) string { return map[bool]string{true: "_"}[goos == "darwin"] + n }
+			p := started(goos, map[string]*obj.File{"a.c": make(a), "b.c": make(b)})
+			l, err := p.Link([]Change{
+				{Source: "a.c", New: make("int fresh, big[2], *pa = big; int f(void) { return fresh + *pa; }")},
+				{Source: "b.c", New: make("int fresh, big[9], *pb = big, small[2]; int g(void) { return fresh + *pb + small[1]; }")},
+			})
+			if err != nil {
+				t.Fatalf("%s: %v", cc, err)
+			}
+			l.Commit()
+			l.Keep()
+			big := p.Globals[name("big")]
+			for _, n := range []string{"pa", "pb"} {
+				if got := le.Uint64(l.Data[p.Globals[name(n)].Addr-l.DataAddr:]); got != big.Addr || big.Size != 36 {
+					t.Errorf("%s: %s points to %#x, not to %+v", cc, n, got, big)
+				}
+			}
+			for _, c := range []struct{ a, refused string }{
+				{"int fresh, big[2], *pa = big; int g(void); int f(void) { return fresh + *pa + 1; }", ""},
+				{"int fresh, big[2], *pa = big, small[1]; int f(void) { return fresh + *pa + small[0]; }", ""},
+				{"int fresh, big[2], *pa = big, small[99]; int f(void) { return fresh + *pa; }", "size of"},
+				{"int fresh = 5, big[2], *pa = big; int f(void) { return fresh + *pa; }", ""},
+				{"int fresh, big[2], *pa = big, g; int f(void) { return fresh + *pa; }", "only one of them"},
+			} {
+				_, err := p.Link([]Change{{Source: "a.c", New: make(c.a)}})
+				if (err == nil) != (c.refused == "") || err != nil && !strings.Contains(err.Error(), c.refused) {
+					t.Errorf("%s: %s: %v, want %q", cc, c.a, err, c.refused)
+				}
+			}
+		}
+	}
+}
+
 func TestAlign(t *testing.T) {
 	t.Parallel()
 	const text = "int f(void) { return 1; } int g(void) { return 1; }"

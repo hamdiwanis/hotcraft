@@ -254,7 +254,7 @@ func (w *whole) pick(name string, all []def) (def, bool) {
 		switch {
 		case d.sym.Weak:
 			return 0
-		case d.sym.Atom.Section == "COMMON" || d.sym.Atom.Section == "__common":
+		case d.sym.Atom.Section == obj.Tentative:
 			return 1
 		}
 		return 2

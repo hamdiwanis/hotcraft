@@ -26,6 +26,10 @@ const (
 	Init // pointers to functions that run at startup
 )
 
+// Tentative is the Section of a variable of C without an initial value, with
+// -fcommon: the linker makes one of all those with its name.
+const Tentative = "COMMON"
+
 // An Atom is a piece of an object file that is linked as a whole.
 type Atom struct {
 	Section string

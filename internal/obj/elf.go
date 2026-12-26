@@ -96,7 +96,7 @@ func (f *File) readELF(b []byte, optimised bool) error {
 		refs[i+1] = n
 		if s.Section == Common {
 			// A C tentative definition: Value is its alignment.
-			a := &Atom{Section: "COMMON", Kind: BSS, Align: max(s.Value, 1), Size: s.Size, Names: []*Sym{n}}
+			a := &Atom{Section: Tentative, Kind: BSS, Align: max(s.Value, 1), Size: s.Size, Names: []*Sym{n}}
 			n.Atom, n.Off = a, 0
 			f.Atoms = append(f.Atoms, a)
 			f.Defs[s.Name] = n

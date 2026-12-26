@@ -833,6 +833,12 @@ func (l *linker) reason(format string, args ...any) {
 
 func (l *linker) load(f *obj.File, source string, a *obj.Atom) *place {
 	pl := l.placed[a]
+	if pl == nil && a.Section == obj.Tentative {
+		if src, b := l.largest(source, a); b != a {
+			l.placed[a] = l.load(l.objects[src], src, b)
+			return l.placed[a]
+		}
+	}
 	if pl == nil && len(a.Names) > 0 && a.Names[0].Global {
 		pl = l.several[a.Name()] // from another file of this save
 		l.placed[a] = pl

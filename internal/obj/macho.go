@@ -151,7 +151,7 @@ func (f *File) readMachO(b []byte) error {
 		if s.Type&nType != nSect {
 			n.Weak = s.Desc&nWeakRef != 0
 			if s.Type&nType == 0 && s.Value != 0 { // a C tentative definition
-				a := &Atom{Section: "__common", Kind: BSS, Align: 1 << (s.Desc >> 8 & 15), Size: s.Value, Names: []*Sym{n}}
+				a := &Atom{Section: Tentative, Kind: BSS, Align: 1 << (s.Desc >> 8 & 15), Size: s.Value, Names: []*Sym{n}}
 				n.Atom = a
 				f.Atoms = append(f.Atoms, a)
 				f.Defs[s.Name] = n
