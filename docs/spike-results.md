@@ -40,7 +40,7 @@ clang.
 |---|---|---|
 | 64 functions, 8 busy threads | 1.6–2.0 ms on average, 27 ms at worst | 6.1–6.8 ms, 29 ms |
 | 1 function, about 20 threads that wait, start and end | 0.5–0.8 ms, 5 ms | 0.8–1.2 ms, 10 ms |
-| Waiting calls that return early | none | after every patch |
+| Waiting calls that return early | none, with [a rare exception](#known-limits) | after every patch |
 | A thread that blocks all signals | patched | refused |
 
 `TestWaiting` and `TestWaitingFlips` check this with threads waiting in ten
@@ -1546,6 +1546,17 @@ nested function's jump to a label of the function around it went to the old copy
   still stopping threads: those that it hadn't prepared yet return `EINTR`. That
   takes milliseconds, so it is rare. Only a second process could avoid it, one
   that does the stopping and isn't killed along with hotcraft.
+- **Linux with `ptrace`, and signals that the program ignores:** the
+  kernel drops those, such as the one for a child process that ended, but not
+  while a thread is traced. Then they end waiting calls of threads that still run.
+  So the main thread and those with child processes stop last, and all go on at
+  the same moment. What is left: `epoll_wait` can return `EINTR` if several
+  threads start processes and wait there themselves, or if a thread starts
+  while the last ones are stopped. With four such threads and 17 children for
+  each pause, that happened in about 1 of 70 pauses. During `hcc attach`, and on
+  Linux arm64, the threads go on one after the other, so it is less rare there.
+  With glibc 2.43 (Ubuntu 26.04), a program that calls `fork` gets such an `EINTR`
+  without hotcraft too.
 - **New parameters or another result type of `main` need a restart:** nothing calls
   it again.
 - **Lambdas:** adding, removing, moving and changing them goes live. A closure

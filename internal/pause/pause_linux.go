@@ -45,10 +45,12 @@ type tracer struct {
 	loaded   []Frame
 	patience time.Duration // for a thread that waits in the kernel
 	over     bool          // the program ended or replaced itself
+	leaves   bool          // all threads are to go on at the same moment
 }
 
 type thread struct {
 	tid     int
+	told    bool // the kernel asks it whether the program ignores a signal
 	stopped bool
 	gone    bool
 	signal  int // to deliver when it goes on
@@ -105,10 +107,10 @@ func (t *tracer) run(before int) {
 		case <-tick:
 			t.settle()
 		}
-		if t.over || len(t.late) > 0 && !slices.ContainsFunc(t.late, func(th *thread) bool { return !th.inside() }) {
-			// Ending is the only way to let go of a thread without waking it, or
-			// of one that has another number since an exec.
-			t.late, t.over = nil, false
+		if t.over || t.leaves || len(t.late) > 0 && !slices.ContainsFunc(t.late, func(th *thread) bool { return !th.inside() }) {
+			// Ending is the only way to let go of a thread without waking it, of
+			// one that has another number since an exec, or of all at once.
+			t.late, t.over, t.leaves = nil, false, false
 			go t.run(me)
 			return
 		}
@@ -119,20 +121,31 @@ func (t *tracer) Close() { close(t.calls) }
 
 func (t *tracer) Do(busy Busy, f func() error) (d time.Duration, err error) {
 	patience := stuck
-	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
-		done := make(chan struct{})
-		t.calls <- func() {
-			defer close(done)
+	for last := time.Now().Add(5 * time.Second); time.Now().Before(last); time.Sleep(time.Millisecond) {
+		var leaves bool
+		var end time.Time
+		t.call(func() {
 			t.patience = patience
 			d, err = t.do(busy, f)
-			patience = t.patience
+			patience, leaves, end = t.patience, t.leaves, time.Now()
+		})
+		if leaves { // the next call comes when it has
+			t.call(func() { d += time.Since(end) })
 		}
-		<-done
 		if !errors.Is(err, errAgain) {
 			return d, err
 		}
 	}
 	return 0, err
+}
+
+func (t *tracer) call(f func()) {
+	done := make(chan struct{})
+	t.calls <- func() {
+		defer close(done)
+		f()
+	}
+	<-done
 }
 
 func (t *tracer) do(busy Busy, f func() error) (time.Duration, error) {
@@ -149,7 +162,10 @@ func (t *tracer) do(busy Busy, f func() error) (time.Duration, error) {
 		err = f()
 		t.now = nil
 	}
-	t.resume(threads)
+	ready := t.ready(threads)
+	if t.leaves = len(t.late) == 0; !t.leaves {
+		t.detach(ready)
+	}
 	d := time.Since(start)
 	t.repeat()
 	return d, err
@@ -175,34 +191,54 @@ func (t *tracer) stop() ([]*thread, error) {
 	var all []*thread
 	seen, refused := map[int]bool{t.except: true}, 0
 	var deadline time.Time // for those that start while the others are stopped
-	for {
+	for n := 0; ; n++ {
 		tids, err := t.tids()
 		if err != nil {
 			return all, err
 		}
-		// This takes a moment, so it comes before the first of them stops.
-		others := slices.DeleteFunc(slices.Clone(tids), func(tid int) bool { return seen[tid] || still(t.pid, tid) })
-		var fresh []*thread
-		for _, tid := range others {
-			e := t.seize(tid, all)
+		// The kernel drops a signal that the program ignores, but not if the
+		// thread that is told is traced. Then the signal ends a waiting call of
+		// any thread that isn't. So those that are told come when all others have
+		// stopped. In the end, all are let go at the same moment, or these first.
+		var others, told []*thread
+		for _, tid := range tids {
+			if seen[tid] || still(t.pid, tid) {
+				continue
+			}
+			th := &thread{tid: tid, told: tid == t.pid || forked(t.pid, tid)}
+			if th.told {
+				told = append(told, th)
+			} else {
+				others = append(others, th)
+			}
+		}
+		if len(others) == 0 || n > 2 { // these may be what starts the others
+			others = append(others, told...)
+		}
+		first := len(all)
+		for _, th := range others {
+			e := t.seize(th.tid, all)
 			if t.over {
 				return all, ErrGone
 			}
-			if e != 0 {
+			if e == 0 {
+				seen[th.tid] = true
+				all = append(all, th)
+			} else if e != syscall.ESRCH && !ended(t.pid, th.tid) {
 				// If it ended just now, another one may have its number, as after an exec.
-				if e != syscall.ESRCH && !ended(t.pid, tid) {
-					if refused++; refused > 3 {
-						return all, fmt.Errorf("%w: %v", ErrUnavailable, e)
-					}
+				if refused++; refused > 3 {
+					err = fmt.Errorf("%w: %v", ErrUnavailable, e)
+					break
 				}
-				continue
 			}
-			seen[tid] = true
-			th := &thread{tid: tid}
-			th.look(t.pid, tid)
-			ptrace(ptraceInterrupt, tid, 0)
-			all = append(all, th)
-			fresh = append(fresh, th)
+		}
+		fresh := all[first:]
+		for _, th := range fresh {
+			th.look(t.pid, th.tid)
+			ptrace(ptraceInterrupt, th.tid, 0)
+		}
+		if err != nil {
+			return all, err
 		}
 		for _, th := range fresh {
 			if err := t.wait(th); err != nil {
@@ -317,6 +353,18 @@ func still(pid, tid int) bool {
 	return f[0] == "Z" || flags&ioWorker != 0
 }
 
+// forked reports whether a thread has started processes that aren't collected yet.
+func forked(pid, tid int) bool {
+	fd, err := syscall.Open(fmt.Sprintf("/proc/%d/task/%d/children", pid, tid), syscall.O_RDONLY|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return false
+	}
+	defer syscall.Close(fd)
+	var b [1]byte
+	n, _ := syscall.Read(fd, b[:])
+	return n > 0
+}
+
 var errEnded = errors.New("the program ended")
 
 // poll looks whether a thread has stopped or ended.
@@ -416,14 +464,37 @@ func (t *tracer) check(threads []*thread, busy Busy) error {
 }
 
 // resume lets the threads go on as if nothing had happened.
-func (t *tracer) resume(threads []*thread) {
-	// Those that sleep don't notice that they come last, and take longer.
-	for _, asleep := range []bool{false, true} {
+func (t *tracer) resume(threads []*thread) { t.detach(t.ready(threads)) }
+
+// ready prepares the threads to go on, and returns those that only have to be
+// let go.
+func (t *tracer) ready(threads []*thread) (ready []*thread) {
+	for _, th := range threads {
+		switch {
+		case th.gone:
+		case !th.stopped || t.restart(th):
+			th.stopped = false
+			t.late = append(t.late, th)
+		default:
+			ready = append(ready, th)
+		}
+	}
+	return ready
+}
+
+func (t *tracer) detach(threads []*thread) {
+	turn := func(th *thread) int {
+		switch {
+		case th.told:
+			return 0 // see stop
+		case th.resumes:
+			return 2 // it sleeps: it doesn't notice, and takes longer
+		}
+		return 1
+	}
+	for now := range 3 {
 		for _, th := range threads {
-			if th.gone || th.resumes != asleep {
-				continue
-			}
-			if !th.stopped || !t.release(th) {
+			if turn(th) == now && !th.detach() {
 				t.late = append(t.late, th)
 			}
 		}
@@ -447,6 +518,10 @@ func (t *tracer) release(th *thread) bool {
 		th.stopped = false
 		return false
 	}
+	return th.detach()
+}
+
+func (th *thread) detach() bool {
 	if e := ptrace(syscall.PTRACE_DETACH, th.tid, uintptr(th.signal)); e != 0 {
 		th.stopped = false // killed: poll will see it end
 		return false
