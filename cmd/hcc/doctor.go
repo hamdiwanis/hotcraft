@@ -295,6 +295,8 @@ func (d *doctor) commands(exe string) {
 		fix := "Build with -g. If that doesn't help, give the files different names, or build each only once"
 		if strings.HasSuffix(unsure[f], "in compile_commands.json gives") {
 			fix = d.again("Build the program again. If that doesn't help, compile_commands.json has other options than the build")
+		} else if strings.HasSuffix(unsure[f], " at all") {
+			fix = "Build with -g, and without -gsplit-dwarf. Then hcc can tell"
 		}
 		d.doubt(fix, "saves of %s will be refused: %s", here(f), unsure[f])
 	}

@@ -184,6 +184,7 @@ func TestOtherCompiler(t *testing.T) {
 func TestOtherCommands(t *testing.T) {
 	t.Parallel()
 	const gives = " isn't what the command for FILE in compile_commands.json gives"
+	const without = ", and hcc can't tell whether the program has FILE at all"
 	holds, bare := "the size of the program's held, 8 bytes,", map[string]string{"reads.cpp": "the program's code of _Z5readsPv"}
 	if runtime.GOOS == "darwin" { // its files don't have the sizes of variables
 		holds = "the layout of the program's S"
@@ -204,6 +205,10 @@ func TestOtherCommands(t *testing.T) {
 			t.Parallel()
 			o := strings.Fields(c.options)
 			got := unsure(t, "", o, o, strings.Fields(c.later))
+			gives := gives
+			if c.options == "" && runtime.GOOS == "linux" {
+				gives += without
+			}
 			for f, why := range c.want {
 				if ok, _ := regexp.MatchString("^("+why+")"+strings.ReplaceAll(gives, "FILE", f)+"$", got[f]); !ok {
 					t.Errorf("%s: %q, want %q", f, got[f], why)
@@ -230,7 +235,7 @@ func TestTentativeSizes(t *testing.T) {
 	}{
 		{"-g", "", map[string]string{}},
 		{"-g", "-DN=7", map[string]string{"main.c": "the layout of the program's many isn't what the command for main.c in compile_commands.json gives"}},
-		{"", "", map[string]string{"small.c": "the size of the program's many, 40 bytes, isn't what the command for small.c in compile_commands.json gives"}},
+		{"", "", map[string]string{"small.c": "the size of the program's many, 40 bytes, isn't what the command for small.c in compile_commands.json gives, and hcc can't tell whether the program has small.c at all"}},
 	} {
 		if c.options == "" && runtime.GOOS == "darwin" {
 			continue // its files don't have the sizes

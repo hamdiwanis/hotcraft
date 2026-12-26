@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/hamdiwanis/hotcraft/internal/compdb"
 	"github.com/hamdiwanis/hotcraft/internal/obj"
@@ -27,7 +28,7 @@ func within(code [][2]uint64, y Sym) bool {
 // nameUnits finds the units' full paths: the symbol table has only base names,
 // but in the same order as the debug information.
 func (im *Image) nameUnits(e *elf.File) {
-	im.sources = readSources(e)
+	im.sources, im.split = readSources(e)
 	named := map[string][]*source{}
 	for _, s := range im.sources {
 		b := filepath.Base(s.path)
@@ -65,7 +66,7 @@ func (im *Image) nameUnits(e *elf.File) {
 }
 
 // readSources reads only the start of each unit: the whole can be hundreds of megabytes.
-func readSources(e *elf.File) []*source {
+func readSources(e *elf.File) (out []*source, split []string) {
 	load := func(name string) []byte {
 		if s := e.Section(name); s != nil {
 			b, _ := s.Data()
@@ -75,7 +76,7 @@ func readSources(e *elf.File) []*source {
 	}
 	info := e.Section(".debug_info")
 	if info == nil {
-		return nil
+		return nil, nil
 	}
 	var r io.ReaderAt = info
 	if info.Flags&elf.SHF_COMPRESSED != 0 {
@@ -86,20 +87,21 @@ func readSources(e *elf.File) []*source {
 	for _, n := range []string{".debug_addr", ".debug_line_str", ".debug_str_offsets", ".debug_rnglists"} {
 		more[n] = load(n)
 	}
-	var out []*source
 	buf := make([]byte, 2048)
 	for at := int64(0); ; {
 		n, _ := r.ReadAt(buf, at)
 		if n < 12 {
-			return out
+			return out, split
 		}
 		size := int64(e.ByteOrder.Uint32(buf)) + 4
 		if size > 0xfffffff0 { // 64-bit DWARF
-			return nil
+			return nil, nil
 		}
 		b := slices.Clone(buf[:min(int64(n), size)])
 		e.ByteOrder.PutUint32(b, uint32(len(b)-4))
-		if s := readSource(b, abbrev, line, ranges, str, more); s != nil {
+		if s, dwo := readSource(b, abbrev, line, ranges, str, more); dwo != "" {
+			split = append(split, dwo)
+		} else if s != nil {
 			s.at, s.size = at, size
 			out = append(out, s)
 		}
@@ -107,29 +109,26 @@ func readSources(e *elf.File) []*source {
 	}
 }
 
-func readSource(info, abbrev, line, ranges, str []byte, more map[string][]byte) *source {
+func readSource(info, abbrev, line, ranges, str []byte, more map[string][]byte) (s *source, dwo string) {
 	d, err := dwarf.New(abbrev, nil, nil, info, line, nil, ranges, str)
 	if err != nil {
-		return nil
+		return nil, ""
 	}
 	for n, b := range more {
 		if err := d.AddSection(n, b); err != nil {
-			return nil
+			return nil, ""
 		}
 	}
 	c, err := d.Reader().Next()
-	if err != nil || c == nil || c.Tag != dwarf.TagCompileUnit {
-		return nil
+	if err != nil || c == nil || c.Tag != dwarf.TagCompileUnit && c.Tag != dwarf.TagSkeletonUnit {
+		return nil, ""
 	}
-	dir, _ := c.Val(dwarf.AttrCompDir).(string)
-	abs := func(path string) string {
-		if !filepath.IsAbs(path) {
-			path = filepath.Join(dir, path)
-		}
-		return filepath.Clean(path)
+	abs := func(path string) string { return absolute(c, path) }
+	if dwo := splitOff(c); dwo != "" {
+		return nil, dwo
 	}
 	path, _ := c.Val(dwarf.AttrName).(string)
-	s := &source{path: abs(path)}
+	s = &source{path: abs(path)}
 	s.code, _ = d.Ranges(c)
 	if lines, err := d.LineReader(c); err == nil && lines != nil {
 		for _, f := range lines.Files() {
@@ -138,7 +137,90 @@ func readSource(info, abbrev, line, ranges, str []byte, more map[string][]byte) 
 			}
 		}
 	}
-	return s
+	return s, ""
+}
+
+func absolute(unit *dwarf.Entry, path string) string {
+	if !filepath.IsAbs(path) {
+		dir, _ := unit.Val(dwarf.AttrCompDir).(string)
+		path = filepath.Join(dir, path)
+	}
+	return filepath.Clean(path)
+}
+
+// splitOff returns the file that has the rest of a unit (-gsplit-dwarf), or "".
+func splitOff(unit *dwarf.Entry) string {
+	const gnu = dwarf.Attr(0x2130) // before DWARF 5
+	for _, a := range []dwarf.Attr{dwarf.AttrDwoName, gnu} {
+		if name, _ := unit.Val(a).(string); name != "" {
+			return absolute(unit, name)
+		}
+	}
+	return ""
+}
+
+// Splits reports whether the program has units that only name the file with
+// their debug information.
+func (im *Image) Splits() bool { return len(im.split) > 0 }
+
+// Knows reports whether the program names a source file, or its object file,
+// as something that it has.
+func (im *Image) Knows(src, object string) bool {
+	return im.Machine == 0 || im.Describes(src) || slices.ContainsFunc(im.split, func(n string) bool { return slices.Contains(splitNames(object), n) })
+}
+
+func splitNames(object string) []string {
+	return []string{object, strings.TrimSuffix(object, filepath.Ext(object)) + ".dwo"}
+}
+
+// Without returns the object files that the program surely wasn't linked from.
+// debug says of each whether it has debug information, in a file of its own.
+func (im *Image) Without(objects map[string]bool) map[string]bool {
+	left, in, out := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	for _, n := range im.split {
+		left[n] = true
+	}
+	for o := range objects {
+		for _, n := range splitNames(o) {
+			if slices.Contains(im.split, n) {
+				in[o] = true
+				delete(left, n)
+			}
+		}
+	}
+	for o, debug := range objects {
+		if in[o] {
+			continue
+		} else if debug && len(left) == 0 { // every unit is from one of the others
+			out[o] = true
+			continue
+		}
+		names := splitOf(o)
+		out[o] = len(names) > 0 && !slices.ContainsFunc(names, func(n string) bool { hits, _ := pick(im.split, n); return len(hits) > 0 })
+	}
+	return out
+}
+
+// splitOf returns the files with the debug information of an object file.
+func splitOf(object string) (out []string) {
+	e, err := elf.Open(object)
+	if err != nil {
+		return nil
+	}
+	defer e.Close()
+	d, err := e.DWARF()
+	if err != nil {
+		return nil
+	}
+	for r := d.Reader(); ; r.SkipChildren() {
+		c, err := r.Next()
+		if err != nil || c == nil {
+			return out
+		}
+		if n := splitOff(c); n != "" {
+			out = append(out, n)
+		}
+	}
 }
 
 // Shared reports whether another source file that the program describes includes
@@ -209,7 +291,7 @@ func (im *Image) Find(src string) (units []int, part bool) {
 		paths = append(paths, s.path)
 	}
 	in, _ := pick(paths, src)
-	return nil, len(in) > 0
+	return nil, len(in) > 0 || im.Splits()
 }
 
 func (im *Image) Called(name string) (units []int) {

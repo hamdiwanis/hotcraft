@@ -118,6 +118,9 @@ func (s *Session) proves(ctx context.Context, t *basis, p *proof, e *member, c c
 	}
 	if f.done = true; what != "" {
 		f.why = fmt.Sprintf("%s isn't what the command for %s in compile_commands.json gives", what, filepath.Base(e.Source))
+		if !p.im.Knows(e.Source, e.Object()) {
+			f.why = fmt.Sprintf("%s isn't what the command for %s in compile_commands.json gives, and hcc can't tell whether the program has %[2]s at all", what, filepath.Base(e.Source))
+		}
 		f.is = is
 	} else if now.object.changed <= p.built.UnixNano() && now.object == at(e.Made()) {
 		s.proved.Store(key, now)

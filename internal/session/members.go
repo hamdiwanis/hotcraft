@@ -26,8 +26,10 @@ type member struct {
 func members(entries []compdb.Entry, im *image.Image) (in []*member, others []string) {
 	groups := map[string][]*member{}
 	var order []string
+	without := elsewhere(entries, im)
 	for _, e := range entries {
 		units, part := im.Find(e.Source)
+		part = part && !without[e.Source]
 		if !part {
 			others = append(others, e.Source)
 			continue
@@ -60,6 +62,26 @@ func members(entries []compdb.Entry, im *image.Image) (in []*member, others []st
 	})
 	slices.Sort(others)
 	return in, slices.Compact(others)
+}
+
+// elsewhere returns the sources whose object files the program wasn't linked from,
+// as far as that can be told with -gsplit-dwarf.
+func elsewhere(entries []compdb.Entry, im *image.Image) map[string]bool {
+	if !im.Splits() {
+		return nil
+	}
+	objects, out := map[string]bool{}, map[string]bool{}
+	for _, e := range entries {
+		if o := e.Object(); o != "" {
+			objects[o] = e.Splits()
+		}
+	}
+	without := im.Without(objects)
+	for _, e := range entries {
+		is, ok := out[e.Source]
+		out[e.Source] = without[e.Object()] && (is || !ok && !im.Describes(e.Source))
+	}
+	return out
 }
 
 // choose returns the entry that the program was built from. If it can't tell,

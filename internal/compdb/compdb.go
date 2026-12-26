@@ -113,6 +113,24 @@ func (e *Entry) Object() string {
 	return ""
 }
 
+// Splits reports whether the debug information goes to a file of its own.
+func (e *Entry) Splits() bool {
+	debug, split := false, false
+	for _, a := range e.Args {
+		switch {
+		case strings.HasPrefix(a, "-gsplit-dwarf"):
+			split = true
+		case a == "-gno-split-dwarf":
+			split = false
+		case debugs.MatchString(a):
+			debug = !strings.HasSuffix(a, "0")
+		}
+	}
+	return debug && split
+}
+
+var debugs = regexp.MustCompile(`^-g(gdb|lldb)?[0-3]?$|^-gdwarf(-[2-5])?$`)
+
 // Made is the object file, or the library or program if one command makes that.
 func (e *Entry) Made() string { return cmp.Or(e.Product, e.Object()) }
 

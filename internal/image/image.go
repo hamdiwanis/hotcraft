@@ -37,6 +37,7 @@ type Image struct {
 	Makers  []string // the compilers of its files, if they say so (Linux)
 	units   []unit
 	sources []*source // of an ELF program with debug information
+	split   []string  // files with the debug information of other units
 	sized   bool      // the symbols' sizes are exact
 	// Slots has the names of the pointers to other libraries' functions and
 	// variables, by address (Linux).

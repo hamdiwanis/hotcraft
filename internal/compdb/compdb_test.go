@@ -86,6 +86,15 @@ func TestAsBuilt(t *testing.T) {
 	}
 }
 
+func TestSplits(t *testing.T) {
+	for args, want := range map[string]bool{"-g -gsplit-dwarf": true, "-gsplit-dwarf=single -gdwarf-4": true, "-gsplit-dwarf": false, "-gsplit-dwarf -g -g0": false,
+		"-g -gsplit-dwarf -gno-split-dwarf": false, "-g": false, "-gsplit-dwarf -ggdb3": true, "-gsplit-dwarf -gno-pubnames": false} {
+		if got := (&Entry{Args: strings.Fields("cc " + args + " -c a.c")}).Splits(); got != want {
+			t.Errorf("%s: %v", args, got)
+		}
+	}
+}
+
 func TestRepeats(t *testing.T) {
 	for args, want := range map[string]bool{"cc -O2 -c a.c": true, "cc -flto -c a.c": false, "cc -flto=thin -c a.c": false, "cc -fno-lto -c a.c": true,
 		"cc --coverage -c a.c": false, "cc -fprofile-generate=d -c a.c": false, "cc -fprofile-use -c a.c": true,
