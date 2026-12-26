@@ -268,7 +268,7 @@ func finish(r *runner, err error) {
 	} else if err != nil {
 		say("✗", "%v", err)
 		if messages != os.Stderr {
-			fmt.Fprintf(os.Stderr, "hcc ✗ %v\n", err)
+			fmt.Fprintf(os.Stderr, "hcc ✗ %s\n", printable(err.Error()))
 		}
 		os.Exit(1)
 	}
@@ -286,7 +286,7 @@ func say(mark, format string, args ...any) {
 }
 
 func write(mark, text string) {
-	line := fmt.Sprintf("hcc %s %s\n", mark, strings.ReplaceAll(text, "\n", "\n      "))
+	line := fmt.Sprintf("hcc %s %s\n", mark, strings.ReplaceAll(printable(text), "\n", "\n      "))
 	fmt.Fprint(messages, line)
 	if kept != nil {
 		fmt.Fprint(kept, time.Now().Format("15:04:05.000 ")+line)

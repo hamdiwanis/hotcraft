@@ -534,7 +534,7 @@ func describe(st control.Status) string {
 	if l := st.Last; l != nil && slices.Contains(failures, l.Event) {
 		text += "  last: " + strings.ReplaceAll(l.Message, "\n", "\n        ") + "\n"
 	}
-	return text
+	return printable(text)
 }
 
 func order(cmd string) func(args []string) error {
@@ -558,7 +558,7 @@ func order(cmd string) func(args []string) error {
 				continue
 			}
 			for _, e := range append([]control.Event{o.Event}, o.Then...) {
-				fmt.Println(who + e.Message)
+				fmt.Println(printable(who + e.Message))
 			}
 		}
 		return failed

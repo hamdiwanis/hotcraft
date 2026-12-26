@@ -33,7 +33,7 @@ func askWatch(args []string) error {
 	print := func(format string, args ...any) {
 		mu.Lock()
 		defer mu.Unlock()
-		fmt.Printf(format+"\n", args...)
+		fmt.Println(printable(fmt.Sprintf(format, args...)))
 	}
 	for parent := os.Getppid(); os.Getppid() == parent; time.Sleep(300 * time.Millisecond) {
 		for _, s := range control.Sessions() {

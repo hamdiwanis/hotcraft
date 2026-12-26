@@ -226,7 +226,7 @@ func printRan(w io.Writer, dir string, fs []control.Function, numbered bool) {
 		if f.Count > 1 {
 			times = fmt.Sprintf(" ×%d", f.Count)
 		}
-		fmt.Fprintf(w, "%s:%d: %s%s\n", file, f.Line, f.Name, times)
+		fmt.Fprintln(w, printable(fmt.Sprintf("%s:%d: %s%s", file, f.Line, f.Name, times)))
 	}
 }
 

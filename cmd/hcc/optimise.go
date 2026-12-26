@@ -41,7 +41,7 @@ func askAboutFile(cmd string, args []string) error {
 	if err := s.Call(cmd, map[string]any{"file": file}, &e, 0); err != nil {
 		return err
 	}
-	fmt.Println(e.Message)
+	fmt.Println(printable(e.Message))
 	return nil
 }
 
