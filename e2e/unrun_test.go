@@ -27,7 +27,7 @@ func TestUnrun(t *testing.T) {
 	events := a.follow(a.dir)
 
 	a.patched(a.edit("main.cpp", "colour = 1;", "colour = 2;", "twice(3)", "twice(4)"), "step(), theme()")
-	a.unrun(0, "not run since the patch: theme(). If it only runs at startup, build and start the program again")
+	a.unrun(0, "not run since the patch: theme(). If it only runs at startup, a restart is needed: type hcc restart")
 	a.want(a.next(), "colour", "1", "points", "9")
 	if e := events.next("not_run"); !slices.Equal(e.Functions, []string{"theme()"}) {
 		t.Errorf("event %+v", e.Event)
@@ -62,7 +62,7 @@ func TestUnrunAfterAll(t *testing.T) {
 	a := startBuild(t, "unrun")
 	pid := a.next().num("pid")
 	a.patched(a.edit("main.cpp", "clicks += pressed();", "clicks += 1000 * pressed();"), "click()")
-	a.unrun(0, "not run since the patch: click(). If it only runs at startup, restart the program with hcc restart")
+	a.unrun(0, "not run since the patch: click(). If it only runs at startup, a restart is needed: type hcc restart")
 	syscall.Kill(pid, syscall.SIGUSR1)
 	a.unrun(1, "now it ran: click()")
 

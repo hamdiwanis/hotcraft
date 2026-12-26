@@ -108,7 +108,7 @@ func TestAttach(t *testing.T) {
 	if st.num("total") <= before.num("total") || st.num("total")-1000 <= st.num("tick") {
 		t.Errorf("total went from %s to %s at tick %s", before["total"], st["total"], st["tick"])
 	}
-	if said := a.edit("app.h", "int a, b;", "int a, b, c;"); !strings.Contains(said, "not patched") || strings.Contains(said, "-build") {
+	if said := a.edit("app.h", "int a, b;", "int a, b, c;"); !strings.Contains(said, "not patched, a restart is needed: build and start the program again\n") || strings.Contains(said, "-build") {
 		t.Errorf("a new field: %s", said)
 	}
 	a.edit("app.h", "int a, b, c;", "int a, b;")

@@ -109,7 +109,7 @@ func TestCrashException(t *testing.T) {
 			}[c.name], map[string]string{"inside": "return 4;", "plain": "return 5;"}[c.name]
 			if c.got == "" {
 				a.matches(a.saves("the program still waits", "main.cpp", old, fixed),
-					`it can't go on with the new code: hcc can't tell which exceptions inside\(\) was handling`)
+					`it can't go on with the new code, a restart is needed: type hcc restart\n +hcc can't tell which exceptions inside\(\) was handling`)
 				return
 			}
 			a.matches(a.goesOn(old, fixed), c.name+`\(\) runs again`)

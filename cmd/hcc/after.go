@@ -59,13 +59,18 @@ func (r *runner) followUp() {
 
 // anew says how to start the program with what was saved.
 func (r *runner) anew() string {
-	switch {
-	case r.command == "" || r.pid != 0:
-		return "build and start the program again"
-	case r.tty == nil:
-		return "restart the program with hcc restart"
+	tty := r.tty
+	if r.first != nil {
+		tty = r.first.tty
 	}
-	return `press Ctrl-\ to restart with it`
+	how := `press Ctrl-\ or type hcc restart`
+	switch {
+	case r.pid != 0:
+		how = "build and start the program again"
+	case tty == nil:
+		how = "type hcc restart"
+	}
+	return "a restart is needed: " + how
 }
 
 // oldData says which functions go on using a constant that a patch replaced.

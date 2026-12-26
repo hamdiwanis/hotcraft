@@ -247,7 +247,7 @@ int main(void) {
 	a.want(st, "ask", "6")
 }
 
-const advice = "Ctrl-\\ or hcc restart starts it again with the changes"
+const advice = "hcc restarts the program itself if you start it with -build CMD"
 
 func (a *app) notAdvised() {
 	a.t.Helper()
@@ -271,7 +271,7 @@ func TestKey(t *testing.T) {
 	a.refused(a.edit("one.cpp", `"miau"`, `missing()`, "static int hidden", "const char *missing();\nstatic int hidden"), "the program has no missing()")
 	a.edit("one.cpp", "const char *missing();\nstatic int hidden", "static int hidden", `missing()`, `"miau"`)
 	a.notAdvised()
-	if said := a.edit("whole.h", "int x = 1, y = 2;", "int x = 10, y = 2, z = 3;"); !strings.Contains(said, "not patched") {
+	if said := a.edit("whole.h", "int x = 1, y = 2;", "int x = 10, y = 2, z = 3;"); !strings.Contains(said, "not patched, a restart is needed: type hcc restart\n") {
 		t.Errorf("not refused: %s", said)
 	}
 	a.waitLog(advice)

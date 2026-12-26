@@ -14,7 +14,7 @@ import (
 // of a message that began before.
 func (a *app) since(from int) string {
 	log := a.snapshot(&a.log)[from:]
-	for len(log) > 0 && (strings.HasPrefix(log[0], "hcc · waited ") || strings.HasPrefix(log[0], `hcc · Ctrl-\ or hcc restart `)) {
+	for len(log) > 0 && (strings.HasPrefix(log[0], "hcc · waited ") || strings.HasPrefix(log[0], `hcc · hcc restarts the program itself `)) {
 		log = log[1:]
 	}
 	return strings.Join(log, "\n")

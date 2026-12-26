@@ -235,7 +235,7 @@ func TestManualLoop(t *testing.T) {
 	first := a.see("runs", "1")
 	a.change("main.cpp", "running = 1;", "running = 2;")
 	a.says("patch", "patched run()")
-	a.waitLog("a restart is needed, and hcc restart does that")
+	a.waitLog("a restart is needed: type hcc restart")
 	time.Sleep(time.Second)
 	a.want(a.next(), "pid", first["pid"], "runs", "1")
 

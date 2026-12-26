@@ -28,9 +28,9 @@ func TestOutcome(t *testing.T) {
 		{&session.Result{Patched: []string{"f()"}, Kept: []string{"n"}}, nil, "patched [f()] [n] [] {[] []}"},
 		{&session.Result{Kept: []string{"n"}}, nil, "unchanged [] [n] [] {[] []}"},
 		{&session.Result{Stays: "main", Why: errors.New("a reason")}, nil,
-			"refused [] [] [main keeps its old code, because it runs until the program ends and can't go on in the new one (a reason): build and start the program again] {[] []}"},
+			"refused [] [] [main keeps its old code, because it runs until the program ends and can't go on in the new one (a reason); a restart is needed: type hcc restart] {[] []}"},
 		{&session.Result{Patched: []string{"f()"}, Stays: "main", Why: errors.New("a reason")}, nil,
-			"patched [f()] [] [] {[] []} main keeps its old code, because it runs until the program ends and can't go on in the new one (a reason): build and start the program again"},
+			"patched [f()] [] [] {[] []} main keeps its old code, because it runs until the program ends and can't go on in the new one (a reason); a restart is needed: type hcc restart"},
 		{&session.Result{Stays: "main", Why: &session.Debugger{Why: "a breakpoint"}}, nil, "refused [] [] [main keeps its old code for now: a breakpoint] {[] []}"},
 		{&session.Result{Moved: []string{"main"}}, nil, "patched [main] [] [] {[] []}"},
 		{nil, &link.Restart{Reasons: []string{"one", "two"}}, "refused [] [] [one two] {[] []}"},
@@ -227,5 +227,26 @@ func TestChooseAny(t *testing.T) {
 	is(4713, two)
 	if s, err := chooseAny(0); err == nil {
 		t.Errorf("chose %d of two", s.PID)
+	}
+}
+
+// A build is only advised where hcc can't restart the program.
+func TestAnew(t *testing.T) {
+	const press, call = `a restart is needed: press Ctrl-\ or type hcc restart`, "a restart is needed: type hcc restart"
+	here := &runner{tty: &terminal{}}
+	for _, c := range []struct {
+		r    *runner
+		want string
+	}{
+		{here, press},
+		{&runner{tty: &terminal{}, command: "make", hold: hold{on: true}}, press},
+		{&runner{}, call},
+		{&runner{first: here}, press},
+		{&runner{first: &runner{}}, call},
+		{&runner{pid: 42}, "a restart is needed: build and start the program again"},
+	} {
+		if got := c.r.anew(); got != c.want {
+			t.Errorf("%q, want %q", got, c.want)
+		}
 	}
 }

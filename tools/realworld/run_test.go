@@ -56,11 +56,11 @@ func TestUnrun(t *testing.T) {
 	const note = "hcc · not run since the patch: "
 	for says, want := range map[string]bool{
 		"hcc ✓ patched f · 5ms\n": false,
-		"hcc ✓ patched f · 5ms\n" + note + "f. If it only runs at startup, build and start the program again\n":                                true,
-		"hcc ✓ patched f, g · 5ms\n" + note + "f. If it only runs at startup, build and start the program again\n":                             false,
-		"hcc ✓ patched f(int, int), g · 5ms\n" + note + "f(int, int), g. If it only runs at startup, press Ctrl-\\ to restart with it\n":       true,
-		"hcc ✓ patched f · 5ms\n" + note + "ff. If it only runs at startup, build and start the program again\n":                               false,
-		"hcc ↻ not patched: build and start the program again\n" + note + "f. If it only runs at startup, build and start the program again\n": false,
+		"hcc ✓ patched f · 5ms\n" + note + "f. If it only runs at startup, a restart is needed: type hcc restart\n":                                            true,
+		"hcc ✓ patched f, g · 5ms\n" + note + "f. If it only runs at startup, a restart is needed: type hcc restart\n":                                         false,
+		"hcc ✓ patched f(int, int), g · 5ms\n" + note + "f(int, int), g. If it only runs at startup, a restart is needed: press Ctrl-\\ or type hcc restart\n": true,
+		"hcc ✓ patched f · 5ms\n" + note + "ff. If it only runs at startup, a restart is needed: type hcc restart\n":                                           false,
+		"hcc ↻ not patched, a restart is needed: type hcc restart\n" + note + "f. If it only runs at startup, a restart is needed: type hcc restart\n":         false,
 	} {
 		if got := unrun(says); got != want {
 			t.Errorf("%q: %v", says, got)
@@ -85,26 +85,26 @@ func TestLearned(t *testing.T) {
 }
 
 func TestAnswer(t *testing.T) {
-	const says = "hcc ↻ main keeps its old code, because it runs until the program ends and can't go on in the new one (line 98 changed): build and start the program again\n"
+	const says = "hcc ↻ main keeps its old code, because it runs until the program ends and can't go on in the new one (line 98 changed); a restart is needed: type hcc restart\n"
 	if !answer.MatchString(says) || !strings.HasPrefix(reason(says), "main keeps its old code") {
 		t.Errorf("not an answer, or without a reason: %q", reason(says))
 	}
 }
 
 func TestReason(t *testing.T) {
-	const says = "hcc $ cd /tmp && gcc -c a.c\nhcc · waited 5ms for the save\nhcc ↻ not patched: build and start the program again\n      the layout of player changed\nhcc $ cd /tmp && gcc -c b.c\n"
+	const says = "hcc $ cd /tmp && gcc -c a.c\nhcc · waited 5ms for the save\nhcc ↻ not patched, a restart is needed: type hcc restart\n      the layout of player changed\nhcc $ cd /tmp && gcc -c b.c\n"
 	if got := reason(says); got != "the layout of player changed" {
 		t.Errorf("%q", got)
 	}
 }
 
 func TestStuck(t *testing.T) {
-	const stays = "main keeps its old code, because it runs until the program ends and can't go on in the new one (line 98 changed): build and start the program again\n"
+	const stays = "main keeps its old code, because it runs until the program ends and can't go on in the new one (line 98 changed); a restart is needed: type hcc restart\n"
 	const before = "hcc ✓ patched version · 5ms\nhcc ! " + stays
 	for says, want := range map[string]bool{
 		"hcc · no function changed\n": false,
 		"hcc ↻ " + stays:              false,
-		"hcc ↻ not patched: build and start the program again\n      the layout of player changed\n": true,
+		"hcc ↻ not patched, a restart is needed: type hcc restart\n      the layout of player changed\n": true,
 	} {
 		if got := stuck(before, says); got != want {
 			t.Errorf("%v after %q", got, says)

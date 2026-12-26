@@ -218,7 +218,7 @@ func (h *runner) report(r *session.Result, err error, changed map[string]bool, w
 		h.tell(e, "✗", "not patched: %v", held)
 		return
 	case errors.As(err, &re):
-		h.tell(e, "↻", "not patched: build and start the program again\n%s", strings.Join(re.Reasons, "\n"))
+		h.tell(e, "↻", "not patched, %s\n%s", h.anew(), strings.Join(re.Reasons, "\n"))
 		return
 	case errors.As(err, &ce) && ce.Slow:
 		h.tell(e, "✗", "%s", ce.Output)
@@ -235,7 +235,7 @@ func (h *runner) report(r *session.Result, err error, changed map[string]bool, w
 	case len(r.Patched) > 0:
 		h.tell(e, "✓", "patched %s%s%s · %dms", list(r.Patched, h.verbose), h.moved(r), also(r), took.Milliseconds())
 	case r.Stays != "":
-		h.tell(e, "↻", "%s", again(r))
+		h.tell(e, "↻", "%s", h.stays(r))
 	case len(r.Moved) > 0:
 		h.tell(e, "✓", "moved %s to the new code · %dms", loops(r.Moved, false, h.verbose), took.Milliseconds())
 	case len(notes) > 0:
@@ -244,7 +244,7 @@ func (h *runner) report(r *session.Result, err error, changed map[string]bool, w
 	default:
 		h.tell(e, "·", "no function changed")
 	}
-	if w := unsure(r); w != "" {
+	if w := h.unsure(r); w != "" {
 		h.say("!", "%s", w)
 	}
 	h.fills(r)
@@ -310,10 +310,10 @@ func (h *runner) fills(r *session.Result) {
 }
 
 // unsure says which part of a patch has no effect, or "".
-func unsure(r *session.Result) string {
+func (h *runner) unsure(r *session.Result) string {
 	text := strings.TrimSpace(behind(r) + "\n" + left(r.Left))
 	if r.Stays != "" && len(r.Patched) > 0 {
-		text = strings.TrimSpace(again(r) + "\n" + text)
+		text = strings.TrimSpace(h.stays(r) + "\n" + text)
 	}
 	return text
 }
@@ -331,11 +331,11 @@ func left(all []session.Left) string {
 	return strings.Join(lines, "\n")
 }
 
-func again(r *session.Result) string {
+func (h *runner) stays(r *session.Result) string {
 	if errors.As(r.Why, new(*session.Debugger)) {
 		return fmt.Sprintf("%s keeps its old code for now: %v", r.Stays, r.Why)
 	}
-	return fmt.Sprintf("%s keeps its old code, because it runs until the program ends and can't go on in the new one (%v): build and start the program again", r.Stays, r.Why)
+	return fmt.Sprintf("%s keeps its old code, because it runs until the program ends and can't go on in the new one (%v); %s", r.Stays, r.Why, h.anew())
 }
 
 // loops names the running loops of functions. If only one function was

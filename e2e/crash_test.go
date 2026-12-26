@@ -149,7 +149,7 @@ func TestCrashLeave(t *testing.T) {
 
 	a.crashes("return sum;\n}\n\nvoid", null+" return sum;\n}\n\nvoid")
 	a.matches(a.saves("the program still waits", "main.cpp", null+" return sum;\n}\n\nvoid", "return sum;\n}\n\nvoid"),
-		"it can't go on with the new code: its arguments may have changed since it was called")
+		"it can't go on with the new code, a restart is needed: type hcc restart\n +its arguments may have changed since it was called")
 }
 
 func TestCrashThread(t *testing.T) {
@@ -258,7 +258,7 @@ func TestCrashLeaf(t *testing.T) {
 	a.waitLog("It waits")
 	if runtime.GOARCH == "amd64" && !clang(t) {
 		a.matches(a.saves("the program still waits", "main.c", "*from + n", `printf("%f\n", 1.0 * n)`),
-			`not patched: .*\n.*a function that crashed is running, and its old code doesn't go with the new`)
+			`not patched, a restart is needed: .*\n.*a function that crashed is running, and its old code doesn't go with the new`)
 		a.edit("main.c", `printf("%f\n", 1.0 * n)`, "*from + n")
 	}
 	a.matches(a.saves("the program goes on", "main.c", "*from + n", "n"), `leaf runs again`)
@@ -304,7 +304,7 @@ func TestCrashVectors(t *testing.T) {
 	before = a.kept(before)
 	a.crashes("return (int)r[3];", null+" return (int)r[3];")
 	a.matches(a.saves("the program still waits", "main.cpp", null+" return (int)r[3];", "return (int)r[3];"),
-		"it can't go on with the new code: its arguments may have changed since it was called")
+		"it can't go on with the new code, a restart is needed: type hcc restart\n +its arguments may have changed since it was called")
 	a.saves("ratio(int, int) runs again", "main.cpp", "return a / b + wide(Row{0, 0, 0, 1}) - 1;", "return a / b - 1 + wide(Row{0, 0, 0, 1});")
 	a.kept(before)
 }

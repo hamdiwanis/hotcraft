@@ -195,7 +195,7 @@ func TestPairRefused(t *testing.T) {
 
 	stays := func(said string) {
 		t.Helper()
-		for _, s := range []string{"client: not patched: build and start the program again", "the layout of view changed", "server: the old code stays until client has the change too"} {
+		for _, s := range []string{"client: not patched, a restart is needed: type hcc restart", "the layout of view changed", "server: the old code stays until client has the change too"} {
 			if !strings.Contains(said, s) {
 				t.Errorf("want %q: %s", s, said)
 			}

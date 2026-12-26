@@ -484,14 +484,12 @@ func (r *runner) learn() error {
 	}
 	r.addNew()
 	if re := new(link.Restart); errors.As(err, &re) {
-		e, restart := control.Event{Event: "refused", Reasons: re.Reasons}, r.command != "" && !r.hold.on
-		if restart {
-			e.Event = "restarting"
-		}
-		r.tell(e, "↻", "a restart is needed\n%s", strings.Join(re.Reasons, "\n"))
-		if restart {
+		why := strings.Join(re.Reasons, "\n")
+		if r.command != "" && !r.hold.on {
+			r.tell(control.Event{Event: "restarting", Reasons: re.Reasons}, "↻", "a restart is needed\n%s", why)
 			return r.again(t)
 		}
+		r.tell(control.Event{Event: "refused", Reasons: re.Reasons}, "↻", "%s\n%s", r.anew(), why)
 		r.suggest(re)
 		return nil
 	} else if err != nil {
@@ -507,11 +505,11 @@ func (r *runner) learn() error {
 // suggest isn't for a change that lacks something: the program couldn't start with it.
 func (r *runner) suggest(why error) {
 	var re *link.Restart
-	if r.advised || errors.As(why, &re) && (re.Lacking || len(re.Missing) > 0) {
+	if r.advised || r.command != "" || errors.As(why, &re) && (re.Lacking || len(re.Missing) > 0) {
 		return
 	}
 	r.advised = true
-	r.say("·", "Ctrl-\\ or hcc restart starts it again with the changes. hcc can do that itself with -build CMD, where CMD builds the program")
+	r.say("·", "hcc restarts the program itself if you start it with -build CMD, where CMD builds the program")
 }
 
 // detach ends the run without the program, which hotcraft didn't start.
@@ -1066,7 +1064,7 @@ func (r *runner) look() error {
 			r.addNew()
 			return r.again(saved)
 		} else if err != nil {
-			r.tell(control.Event{Event: "refused", Reasons: []string{err.Error()}, Diagnostics: r.standing}, "✗", "it can't go on with the new code: %v", err)
+			r.tell(control.Event{Event: "refused", Reasons: []string{err.Error()}, Diagnostics: r.standing}, "✗", "it can't go on with the new code, %s\n%v", r.anew(), err)
 			restart = true
 		}
 	}
@@ -1189,7 +1187,7 @@ func (r *runner) old() error {
 		why := "it keeps its old code because it doesn't return: " + list(old.Loops, r.verbose)
 		if r.hold.on {
 			r.hold.loops = true
-			r.tell(control.Event{Event: "still_running", Functions: old.Loops, Reasons: []string{why}}, "·", "a restart is needed, and hcc restart does that\n%s", why)
+			r.tell(control.Event{Event: "still_running", Functions: old.Loops, Reasons: []string{why}}, "·", "%s\n%s", r.anew(), why)
 			return nil
 		}
 		r.tell(control.Event{Event: "restarting", Functions: old.Loops, Reasons: []string{why}, Diagnostics: r.standing}, "↻", "a restart is needed\n%s", why)

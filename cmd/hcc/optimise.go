@@ -82,7 +82,7 @@ func (r *runner) optimise(q control.Request) (any, error) {
 		return nil, err
 	}
 	took := time.Since(t)
-	e := control.Event{Event: "optimized", Functions: res.Patched, Unsure: unsure(res), Duration: milliseconds(took)}
+	e := control.Event{Event: "optimized", Functions: res.Patched, Unsure: r.unsure(res), Duration: milliseconds(took)}
 	text := fmt.Sprintf("%s has its usual optimisation again · %dms", name, took.Milliseconds())
 	if q.Cmd == "deoptimize" {
 		e.Event = "deoptimized"

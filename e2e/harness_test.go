@@ -226,7 +226,7 @@ var aside = regexp.MustCompile(`still running its old code|still using the old |
 var ahead = regexp.MustCompile(`^hcc · ` + who + `(saves of |compil(ed|ing) every file once)`)
 
 // late matches a warning about the build, and what follows a patch.
-var late = regexp.MustCompile(`^(hcc !|      |hcc · ` + who + `(waited |pausing threads |Ctrl-\\ or hcc restart starts it again))`)
+var late = regexp.MustCompile(`^(hcc !|      |hcc · ` + who + `(waited |pausing threads |hcc restarts the program itself))`)
 
 var idle = regexp.MustCompile(`^hcc · ` + who + `(not run since the patch|now it ran): `)
 

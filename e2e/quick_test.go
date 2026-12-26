@@ -301,7 +301,7 @@ func TestQuickWrong(t *testing.T) {
 				a.want(a.next(), "one", "2", "two", "2")
 				return
 			}
-			a.waitLogFrom(from, "Ctrl-\\ or hcc restart starts it again")
+			a.waitLogFrom(from, "a restart is needed: type hcc restart")
 			if said := a.edit("twice.c", "return 2", "return 3"); !strings.Contains(said, "not patched") {
 				t.Errorf("not refused: %s", said)
 			}
