@@ -1191,7 +1191,11 @@ func (s *Session) compileWith(ctx context.Context, u *unit, f *fast, src, keep s
 		}()
 		s.show(ctx, u)
 	}
-	if err := s.compiler(ctx, &u.Entry, args); errors.Is(err, errSlow) {
+	clang, err := s.isClang(ctx, &u.Entry)
+	if err != nil {
+		return c, err
+	}
+	if err := s.compiler(ctx, &u.Entry, u.AllTypes(args, clang)); errors.Is(err, errSlow) {
 		return c, s.tooSlow(u.Source, u.Dir)
 	} else if err != nil {
 		return c, err

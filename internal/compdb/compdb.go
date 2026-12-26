@@ -144,6 +144,18 @@ func (e *Entry) Command(out, deps string) []string {
 	return append(e.flags(), "-MD", "-MF", deps, "-c", e.source(), "-o", out)
 }
 
+// AllTypes makes a command describe also the classes whose constructors or first
+// virtual function are in another file. By default, only that one does.
+func (e *Entry) AllTypes(args []string, clang bool) []string {
+	if clang {
+		return append(args, "-fstandalone-debug")
+	}
+	if strings.Contains(e.headerLanguage(), "++") {
+		return append(args, "-femit-class-debug-always")
+	}
+	return args
+}
+
 // Alone returns a command for people to run, which needs none of hotcraft's own files.
 func (e *Entry) Alone(clang bool, more ...string) string {
 	var first []string
