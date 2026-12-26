@@ -84,7 +84,11 @@ jobs:
           sudo sysctl -w kernel.yama.ptrace_scope=0
           go test ./e2e -count=1 -v -timeout 15m -run Attach
           HOTCRAFT_WANT= HOTCRAFT_PAUSE=signals go test ./e2e -count=1 -v -timeout 5m -run 'Attach$|AttachAgain'
-          go test -c -o attach.test ./internal/attach
-          cd internal/attach && sudo ../../attach.test -test.v -test.run OtherUser
         env:
           HOTCRAFT_WANT: ptrace
+      - name: tests that need root
+        if: always()
+        run: >-
+          sudo env "PATH=$PATH" CC=$CC CXX=$CXX HOTCRAFT_WAIT=$HOTCRAFT_WAIT HOTCRAFT_WANT=ptrace
+          go test ./internal/... ./e2e -count=1 -v -timeout 15m
+          -run 'OtherUser|OfAnother|OfOthers|AsRoot|OfRoot|Namespace|Forbidden|Owner|TestRead$|TestLife'
