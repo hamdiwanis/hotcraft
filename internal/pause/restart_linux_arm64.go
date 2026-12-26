@@ -15,6 +15,7 @@ func native(r *syscall.PtraceRegs) bool { return true }
 type repeat struct {
 	call     call // the one the thread waited in before it was stopped
 	switches int  // how often it had gone to sleep by then
+	resumes  bool // the kernel may go on with it through restart_syscall
 	begun    bool // it was sent to make the call again
 	entered  bool // and has done so
 }
@@ -38,7 +39,14 @@ func (r *repeat) look(pid, tid int) {
 	}
 }
 
-func repeatable(tid int) {}
+func repeatable(th *thread) {
+	var r syscall.PtraceRegs
+	if syscall.PtraceGetRegs(th.tid, &r) == nil && resumable[r.Regs[8]] {
+		var code [4]byte
+		syscall.PtracePeekText(th.tid, uintptr(r.Pc), code[:])
+		th.resumes = code == [4]byte{1, 0, 0, 0xd4} // it's about to make a system call
+	}
+}
 
 // restart makes a thread repeat the system call that stopping it
 // interrupted. The kernel does so on its own for most calls, such as poll
@@ -54,6 +62,9 @@ func repeatable(tid int) {}
 // its register. So the thread must have slept in that same call until it was
 // stopped. That also rules out that a signal ended the call and its handler
 // has just returned.
+//
+// This is also done with calls that the kernel would go on with through
+// restart_syscall, if the thread may be killed for that: few filters allow it.
 func (t *tracer) restart(th *thread) bool {
 	const eintr = ^uint64(syscall.EINTR) + 1
 	var r syscall.PtraceRegs
@@ -63,18 +74,33 @@ func (t *tracer) restart(th *thread) bool {
 	c := th.call
 	if th.begun {
 		if th.signal == atCall {
+			if r.Regs[8] == syscall.SYS_RESTART_SYSCALL {
+				r.Regs[8] = c[0]
+				syscall.PtraceSetRegs(th.tid, &r)
+				setCall(th.tid, int32(c[0]))
+			}
 			// Detaching here would end the call with EINTR.
 			th.signal, th.entered = 0, true
 			ptrace(syscall.PTRACE_CONT, th.tid, 0)
 			return true
 		}
 		if r.Pc == c[8]-4 {
-			r.Pc, r.Regs[0] = c[8], eintr
+			r.Pc, r.Regs[0], r.Regs[8] = c[8], eintr, c[0]
 			syscall.PtraceSetRegs(th.tid, &r)
 		}
 		return false
 	}
 	x := r.Regs
+	if th.resumes && restricted(t.pid, th.tid) {
+		if th.signal != 0 {
+			r.Pc, r.Regs[0] = r.Pc+4, eintr
+			syscall.PtraceSetRegs(th.tid, &r)
+			return false
+		}
+		th.call, th.begun = call{0: x[8], 8: r.Pc + 4}, true
+		ptrace(syscall.PTRACE_SYSCALL, th.tid, 0)
+		return true
+	}
 	if th.signal != 0 || x[0] != eintr || !restartable[c[0]] || c != (call{x[8], c[1], x[1], x[2], x[3], x[4], x[5], r.Sp, r.Pc}) ||
 		switches(t.pid, th.tid) != th.switches+1 {
 		return false
@@ -86,6 +112,20 @@ func (t *tracer) restart(th *thread) bool {
 	th.begun = true
 	ptrace(syscall.PTRACE_SYSCALL, th.tid, 0)
 	return true
+}
+
+// setCall changes which system call a thread makes that is about to.
+func setCall(tid int, nr int32) {
+	const setRegisters, systemCall = 0x4205, 0x404
+	v := syscall.Iovec{Base: (*byte)(unsafe.Pointer(&nr)), Len: 4}
+	syscall.Syscall6(syscall.SYS_PTRACE, setRegisters, uintptr(tid), systemCall, uintptr(unsafe.Pointer(&v)), 0, 0)
+}
+
+// resumable are the calls that restart_syscall can go on with.
+var resumable = map[uint64]bool{
+	syscall.SYS_FUTEX:           true,
+	syscall.SYS_NANOSLEEP:       true,
+	syscall.SYS_CLOCK_NANOSLEEP: true,
 }
 
 // waits returns the system call a thread waits in, or zeros.

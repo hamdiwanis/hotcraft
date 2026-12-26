@@ -23,3 +23,11 @@ func Filters(pid, tid int) (mode, count int) {
 	}
 	return max(get("Seccomp"), 0), get("Seccomp_filters")
 }
+
+// restricted reports whether a thread has filters that hcc hasn't. Others are
+// the container's.
+func restricted(pid, tid int) bool {
+	mode, n := Filters(pid, tid)
+	_, ours := Filters(os.Getpid(), os.Getpid())
+	return mode != 0 && (n < 0 || n > ours)
+}

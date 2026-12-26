@@ -6,8 +6,10 @@ import "syscall"
 // an emulator such as Rosetta they are another CPU's, in the wrong places.
 func native(r *syscall.PtraceRegs) bool { return r.Cs == 0x33 }
 
-// repeat is for arm64, where more is needed to repeat a call.
-type repeat struct{}
+// repeat is what it takes to repeat a system call here. More is needed on arm64.
+type repeat struct {
+	resumes bool // the kernel would go on with the call through restart_syscall
+}
 
 func (repeat) look(pid, tid int) {}
 func (repeat) underway() bool    { return false }
@@ -23,18 +25,36 @@ func (repeat) inside() bool      { return false }
 // hasn't made that choice yet. Leaving it to the kernel means that a signal
 // arriving at any moment still ends the call, as the program expects. And it
 // repeats the call if hotcraft is killed while the thread stands still.
-func repeatable(tid int) {
+func repeatable(th *thread) {
 	var r syscall.PtraceRegs
-	if syscall.PtraceGetRegs(tid, &r) == nil && again(&r) {
-		syscall.PtraceSetRegs(tid, &r)
+	if syscall.PtraceGetRegs(th.tid, &r) != nil {
+		return
+	}
+	th.resumes = int64(r.Rax) == -restartBlock && int64(r.Orig_rax) >= 0
+	if again(&r) {
+		syscall.PtraceSetRegs(th.tid, &r)
 	}
 }
 
-func (t *tracer) restart(*thread) bool { return false }
+// What the kernel uses inside for calls that a signal interrupted.
+const (
+	restartNoHand = 514 // repeat it, unless a handler runs
+	restartBlock  = 516 // go on with it through restart_syscall, unless a handler runs
+)
+
+// restart keeps a thread from restart_syscall if it may be killed for that: few
+// filters allow it. The call is repeated with its whole timeout instead.
+func (t *tracer) restart(th *thread) bool {
+	var r syscall.PtraceRegs
+	if th.resumes && restricted(t.pid, th.tid) && syscall.PtraceGetRegs(th.tid, &r) == nil {
+		r.Rax = ^uint64(restartNoHand - 1)
+		syscall.PtraceSetRegs(th.tid, &r)
+	}
+	return false
+}
 
 // again changes the registers so that the call is repeated, if it can be.
 func again(r *syscall.PtraceRegs) bool {
-	const restartNoHand = 514
 	if int64(r.Rax) != -int64(syscall.EINTR) || int64(r.Orig_rax) < 0 || !restartable[r.Orig_rax] {
 		return false
 	}

@@ -326,7 +326,7 @@ func (t *tracer) poll(th *thread) error {
 		// on when the thread is let go.
 		th.signal = int(ws.StopSignal())
 	}
-	repeatable(th.tid)
+	repeatable(th)
 	return nil
 }
 
@@ -398,12 +398,15 @@ func (t *tracer) check(threads []*thread, busy func(pc uint64) bool) error {
 
 // resume lets the threads go on as if nothing had happened.
 func (t *tracer) resume(threads []*thread) {
-	for _, th := range threads {
-		if th.gone {
-			continue
-		}
-		if !th.stopped || !t.release(th) {
-			t.late = append(t.late, th)
+	// Those that sleep don't notice that they come last, and take longer.
+	for _, asleep := range []bool{false, true} {
+		for _, th := range threads {
+			if th.gone || th.resumes != asleep {
+				continue
+			}
+			if !th.stopped || !t.release(th) {
+				t.late = append(t.late, th)
+			}
 		}
 	}
 }

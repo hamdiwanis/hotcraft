@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
+	"time"
 )
 
 // compile starts a program written in C, and returns what it prints.
@@ -58,6 +59,7 @@ const filtered = `
 #include <stdio.h>
 #include <sys/prctl.h>
 #include <sys/syscall.h>
+#include <time.h>
 #include <unistd.h>
 #define NO(n) BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, n, 0, 1), BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS)
 static void *thread(void *arg) {
@@ -67,10 +69,12 @@ static void *thread(void *arg) {
 	if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) || prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog)) return arg;
 	printf("%ld\n", syscall(SYS_gettid));
 	fflush(stdout);
-	for (;;) if (poll(0, 0, 100) == 0) {
+	struct timespec t = {0, 30000000};
+	while (poll(0, 0, 30) == 0 && nanosleep(&t, 0) == 0) {
 		puts("waited");
 		fflush(stdout);
 	}
+	return arg;
 }
 int main(void) {
 	pthread_t t;
@@ -91,6 +95,60 @@ func TestFilters(t *testing.T) {
 	}
 	if mode, n := Filters(pid, num(out.Text())); mode != 2 || n != mine+1 {
 		t.Errorf("mode %d with %d filters, want 2 with %d", mode, n, mine+1)
+	}
+}
+
+// TestRestricted pauses a thread that would be killed for restart_syscall, with
+// which the kernel goes on with some calls.
+func TestRestricted(t *testing.T) {
+	cmd, out := compile(t, filtered)
+	out.Scan()
+	p := newTracer(cmd.Process.Pid, 0)
+	defer p.Close()
+	for i := range 50 {
+		if _, err := p.Do(never, func() error { return nil }); err != nil {
+			t.Fatalf("pause %d: %v", i, err)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	for range 5 {
+		if !out.Scan() {
+			t.Fatal("the program was killed")
+		}
+	}
+}
+
+const waits = `
+#include <poll.h>
+#include <stdio.h>
+#include <time.h>
+int main(void) {
+	struct timespec a, b, t = {0, 250000000};
+	puts("");
+	fflush(stdout);
+	clock_gettime(CLOCK_MONOTONIC, &a);
+	poll(0, 0, 250);
+	nanosleep(&t, 0);
+	clock_gettime(CLOCK_MONOTONIC, &b);
+	printf("%d\n", (int)((b.tv_sec - a.tv_sec) * 1000 + (b.tv_nsec - a.tv_nsec) / 1000000));
+	return 0;
+}
+`
+
+// TestTimeLeft pauses a program all the time while it waits. That must not
+// begin again each time.
+func TestTimeLeft(t *testing.T) {
+	cmd, out := compile(t, waits)
+	out.Scan()
+	p := newTracer(cmd.Process.Pid, 0)
+	defer p.Close()
+	for end := time.Now().Add(2 * time.Second); time.Now().Before(end) && !ended(p.pid, p.pid); time.Sleep(10 * time.Millisecond) {
+		if _, err := p.Do(never, func() error { return nil }); err != nil {
+			break
+		}
+	}
+	if out.Scan(); out.Text() == "" || num(out.Text()) > 1500 {
+		t.Errorf("it waited for %s ms, want 500", out.Text())
 	}
 }
 

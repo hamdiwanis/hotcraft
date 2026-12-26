@@ -1439,7 +1439,9 @@ nested function's jump to a label of the function around it went to the old copy
   function at the same moment.
 - **Linux: a patch restarts some timeouts.** `epoll_wait`, `semtimedop`,
   `sigtimedwait` and sockets with a timeout wait their full time again after a
-  patch. `poll`, `select` and `nanosleep` keep the time that was left.
+  patch. `poll`, `select` and `nanosleep` keep the time that was left, unless the
+  thread restricts its own system calls (seccomp): the kernel would go on through
+  a call that such filters seldom allow.
 - **Linux without `ptrace`:** if a debugger is attached, or a container forbids
   `ptrace`, hotcraft pauses threads with a signal and says so. Waiting
   calls then return early, a thread that blocks all signals makes the patch
