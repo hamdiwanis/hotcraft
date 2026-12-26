@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -154,7 +155,16 @@ type Server struct {
 
 // Listen opens the socket in a session folder.
 func Listen(dir string) (*Server, error) {
-	path := filepath.Join(dir, "control")
+	l, err := open(filepath.Join(dir, "control"))
+	if err != nil {
+		return nil, err
+	}
+	s := &Server{calls: make(chan *Call), asks: make(chan *Call), l: l, done: make(chan struct{}), conns: map[net.Conn]bool{}, feeds: map[chan []byte]bool{}}
+	go s.accept()
+	return s, nil
+}
+
+func open(path string) (net.Listener, error) {
 	l, err := net.Listen("unix", path)
 	if err != nil {
 		return nil, err
@@ -163,9 +173,24 @@ func Listen(dir string) (*Server, error) {
 		l.Close()
 		return nil, err
 	}
-	s := &Server{calls: make(chan *Call), asks: make(chan *Call), l: l, done: make(chan struct{}), conns: map[net.Conn]bool{}, feeds: map[chan []byte]bool{}}
-	go s.accept()
-	return s, nil
+	return l, nil
+}
+
+// Again opens the socket again if it was deleted. If it can't, a later call may.
+func (s *Server) Again() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	path := s.l.Addr().String()
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	s.l.Close() // first, because it deletes the file
+	if l, err := open(path); err == nil {
+		s.l = l
+	}
 }
 
 // Call gives the program a name, and Name returns it.
@@ -228,8 +253,8 @@ func (s *Server) Close() {
 	if s == nil {
 		return
 	}
-	s.l.Close()
 	s.mu.Lock()
+	s.l.Close()
 	s.closed = true
 	close(s.done)
 	for f := range s.feeds {
@@ -246,7 +271,10 @@ func (s *Server) Close() {
 
 func (s *Server) accept() {
 	for {
-		c, err := s.l.Accept()
+		s.mu.Lock()
+		l := s.l
+		s.mu.Unlock()
+		c, err := l.Accept()
 		if err != nil {
 			select {
 			case <-s.done:

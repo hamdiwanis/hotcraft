@@ -171,3 +171,27 @@ func TestCacheOfRoot(t *testing.T) {
 		}
 	}
 }
+
+func TestRestore(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	dir, err := Temporary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer Remove(dir)
+	was := held[dir]
+	if err := Restore(dir); err != nil || held[dir] != was {
+		t.Errorf("it was there: %v", err)
+	}
+	os.RemoveAll(dir)
+	if err := Restore(dir); err != nil || !Only(dir) {
+		t.Errorf("it was gone: %v", err)
+	}
+	if Clean(func(string) {}); !exists(dir) {
+		t.Error("the new one isn't locked")
+	}
+	os.RemoveAll(os.TempDir())
+	if err := Restore(dir); err == nil {
+		t.Error("there is no folder for temporary files")
+	}
+}

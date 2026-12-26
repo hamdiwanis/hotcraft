@@ -135,6 +135,27 @@ func TestPerfMapOfOthers(t *testing.T) {
 	}
 }
 
+func TestPerfMapWithoutFolder(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("only perf reads these")
+	}
+	s, add := mapping(t)
+	pid := uint64(os.Getpid())
+	add(pid)
+	os.RemoveAll(s.tmp)
+	os.Mkdir(s.tmp, 0o700)
+	if why := add(pid); why != "" {
+		t.Error(why)
+	}
+	if b, _ := os.ReadFile(filepath.Join(perfMaps, mapName(pid))); string(b) != once+once {
+		t.Errorf("the map has %q", b)
+	}
+	s.unname()
+	if left, _ := os.ReadDir(perfMaps); len(left) != 0 {
+		t.Errorf("%v is still there", left)
+	}
+}
+
 // The next hcc clears up after one that was killed, but not for somebody else.
 func TestDropMaps(t *testing.T) {
 	s, add := mapping(t)

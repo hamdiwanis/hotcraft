@@ -87,6 +87,30 @@ func TestCall(t *testing.T) {
 	}
 }
 
+func TestAgain(t *testing.T) {
+	s, dir := listen(t)
+	for _, gone := range []string{dir, filepath.Join(dir, "control"), dir} {
+		if err := os.RemoveAll(gone); err != nil {
+			t.Fatal(err)
+		}
+		s.Again()
+		os.Mkdir(dir, 0o700)
+		s.Again()
+		all := Sessions()
+		if len(all) != 1 {
+			t.Fatalf("found %v", all)
+		}
+		if err := all[0].Call("nothing", nil, nil, 10*time.Second); err != nil {
+			t.Error(err)
+		}
+	}
+	was := s.l
+	if s.Again(); s.l != was {
+		t.Error("it was there")
+	}
+	(*Server)(nil).Again()
+}
+
 func TestSessionsOfOthers(t *testing.T) {
 	_, dir := listen(t)
 	tmp := filepath.Dir(dir)

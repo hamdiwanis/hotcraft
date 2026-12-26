@@ -113,8 +113,13 @@ func (s *Session) writeMap(pid uint64) error {
 		return err
 	}
 	defer f.Close()
-	more := s.naming.text[there:]
-	if err = extend(filepath.Join(s.tmp, mapName(pid)), more); err == nil && there == 0 {
+	more, copied := s.naming.text[there:], filepath.Join(s.tmp, mapName(pid))
+	if missing(copied) { // the folder is a new one
+		err = extend(copied, s.naming.text)
+	} else {
+		err = extend(copied, more)
+	}
+	if err == nil && there == 0 {
 		err = give(f, pid)
 	}
 	if err == nil {

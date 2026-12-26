@@ -92,7 +92,7 @@ func (q *pchs) current(ctx context.Context, key string, found func([]string) [sh
 	}
 	defer h.leave()
 	old := q.take(h)
-	if old != nil && old.made != nil && maps.Equal(old.made, versions(old.all)) && found(old.all) == old.found {
+	if old != nil && old.made != nil && !missing(old.file) && maps.Equal(old.made, versions(old.all)) && found(old.all) == old.found {
 		return old, nil
 	}
 	var known []string
@@ -191,15 +191,14 @@ func (s *Session) date(p *pch, e *compdb.Entry, before map[string]version, began
 }
 
 func (s *Session) precompilePCH(ctx context.Context, u *unit, known []string) (p *pch, err error) {
-	dir, err := os.MkdirTemp(s.tmp, "h")
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		if err != nil {
-			os.RemoveAll(dir)
-		}
-	}()
+	_, err = s.within("h", func(dir string) (err error) {
+		p, err = s.precompilePCHIn(ctx, dir, u, known)
+		return err
+	})
+	return p, err
+}
+
+func (s *Session) precompilePCHIn(ctx context.Context, dir string, u *unit, known []string) (p *pch, err error) {
 	p = &pch{file: filepath.Join(dir, u.HeaderName())}
 	if p.clang, err = s.isClang(ctx, &u.Entry); err != nil {
 		return nil, err

@@ -27,10 +27,10 @@ func (t *basis) reflect(tmp string, whole bool) (*replica, error) {
 	t.reflecting.Lock()
 	defer t.reflecting.Unlock()
 	changed := t.changed(slices.Collect(maps.Keys(t.files)))
-	if n := len(t.replicas); n > 0 && slices.Equal(t.replicas[n-1].changed, changed) && (t.replicas[n-1].whole || !whole) {
+	if n := len(t.replicas); n > 0 && slices.Equal(t.replicas[n-1].changed, changed) && (t.replicas[n-1].whole || !whole) && !missing(t.replicas[n-1].root) {
 		return t.replicas[n-1], nil
 	}
-	root, err := os.MkdirTemp(tmp, "m")
+	root, err := folder(tmp, "m")
 	if err != nil {
 		return nil, err
 	}

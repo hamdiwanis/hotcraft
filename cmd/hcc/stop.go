@@ -32,11 +32,25 @@ func (r *runner) listen() {
 	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE) // go on if nobody reads the output any more
 }
 
+// home makes the session's folder again if it was deleted, as programs that
+// clean the folder for temporary files do.
+func (r *runner) home() error {
+	if r.s == nil {
+		return nil
+	}
+	err := r.s.Restore()
+	r.control.Again()
+	return err
+}
+
 // during does work that can take long. The work's ctx ends when there is
 // something else to handle first, or when files, if given, have changed.
 func (r *runner) during(files map[string]string, work func(ctx context.Context) error) error {
 	if r.signalled() {
 		return r.stopped()
+	}
+	if err := r.home(); err != nil {
+		return err
 	}
 	r.vacant = r.up && !r.started
 	ctx, cancel := context.WithCancelCause(context.Background())

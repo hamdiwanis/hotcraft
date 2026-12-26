@@ -444,6 +444,7 @@ func (r *runner) attend() error {
 			}
 		case <-tick.C:
 			tick.came()
+			r.home() // the next save says why it can't be made
 			if err := look(); err != nil {
 				return err
 			}

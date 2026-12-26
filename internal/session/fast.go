@@ -151,7 +151,7 @@ func (s *Session) usable(u *unit) (*fast, string) {
 	}
 	b, err := os.ReadFile(u.Source)
 	found, _ := s.found(&u.Entry, append([]string{u.Source}, f.all...), time.Now())
-	if err != nil || compdb.Preamble(string(b)) != f.preamble || stamp(f.all) != f.stamp || found != f.found {
+	if err != nil || missing(f.header) || compdb.Preamble(string(b)) != f.preamble || stamp(f.all) != f.stamp || found != f.found {
 		s.forget(u, f)
 		return nil, ""
 	}
@@ -214,7 +214,11 @@ func (s *Session) precompile(u *unit) (done bool, why string, err error) {
 	}
 	const changed = "its files changed meanwhile"
 	var normal compiled
+	var dir string
 	refuse := func(format string, args ...any) (bool, string, error) {
+		if dir != "" && missing(dir) {
+			return false, "somebody deleted hcc's temporary files", nil
+		}
 		h := slices.DeleteFunc(slices.Clone(normal.all), func(d string) bool { return d == u.Source })
 		q.mu.Lock()
 		q.refused[u.key] = refusal{pre, h, stamp(h)}
@@ -237,8 +241,7 @@ func (s *Session) precompile(u *unit) (done bool, why string, err error) {
 		return false, why, nil
 	}
 
-	dir, err := os.MkdirTemp(s.tmp, "p")
-	if err != nil {
+	if dir, err = folder(s.tmp, "p"); err != nil {
 		return false, "", err
 	}
 	defer func() {

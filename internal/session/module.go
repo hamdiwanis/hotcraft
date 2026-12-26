@@ -3,7 +3,6 @@ package session
 import (
 	"context"
 	"errors"
-	"os"
 	"path/filepath"
 	"time"
 
@@ -73,14 +72,17 @@ func all(uses []used, files map[string]string) map[string]string {
 }
 
 func (s *Session) compileModule(ctx context.Context, e *compdb.Entry, known []string) (p *pch, err error) {
-	dir, err := os.MkdirTemp(s.tmp, "m")
-	if err != nil {
-		return nil, err
-	}
+	_, err = s.within("m", func(dir string) (err error) {
+		p, err = s.compileModuleIn(ctx, dir, e, known)
+		return err
+	})
+	return p, err
+}
+
+func (s *Session) compileModuleIn(ctx context.Context, dir string, e *compdb.Entry, known []string) (p *pch, err error) {
 	p = &pch{}
 	defer func() {
 		if err != nil {
-			os.RemoveAll(dir)
 			s.releaseAll(p.uses)
 		}
 	}()

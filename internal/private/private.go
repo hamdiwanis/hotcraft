@@ -67,6 +67,26 @@ func is(f *os.File, dir string) bool {
 	return err1 == nil && err2 == nil && os.SameFile(one, other)
 }
 
+// Restore makes a folder of Temporary again if it was deleted.
+func Restore(dir string) error {
+	mu.Lock()
+	defer mu.Unlock()
+	was := held[dir]
+	if was == nil || is(was, dir) {
+		return nil
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		return err
+	}
+	lock, err := hold(dir)
+	if err != nil {
+		return err
+	}
+	was.Close()
+	held[dir] = lock
+	return nil
+}
+
 // Remove deletes a folder that Temporary made.
 func Remove(dir string) {
 	os.RemoveAll(dir)

@@ -1180,11 +1180,15 @@ func (s *Session) show(ctx context.Context, u *unit) {
 // compileWith compiles a unit, the fast way if f isn't nil. src is the source
 // then. The object file is moved to keep, or deleted if that is "".
 func (s *Session) compileWith(ctx context.Context, u *unit, f *fast, src, keep string) (c compiled, err error) {
-	dir, err := os.MkdirTemp(s.tmp, "o")
-	if err != nil {
-		return c, err
-	}
-	defer os.RemoveAll(dir)
+	dir, err := s.within("o", func(dir string) (err error) {
+		c, err = s.compileIn(ctx, dir, u, f, src, keep)
+		return err
+	})
+	os.RemoveAll(dir)
+	return c, err
+}
+
+func (s *Session) compileIn(ctx context.Context, dir string, u *unit, f *fast, src, keep string) (c compiled, err error) {
 	defer func() {
 		if err == nil && u.optimised == nil {
 			err = s.sameMacros(ctx, &u.Entry, c.deps)
@@ -1353,6 +1357,34 @@ func (s *Session) compiled() []string {
 	add(s.unread.files)
 	add(slices.Sorted(maps.Keys(s.around.arrived)))
 	return out
+}
+
+// Restore makes the session's folder again if somebody has deleted it.
+func (s *Session) Restore() error { return private.Restore(s.tmp) }
+
+// folder makes one for some of a session's temporary files.
+func folder(tmp, name string) (string, error) {
+	if err := private.Restore(tmp); err != nil {
+		return "", err
+	}
+	return os.MkdirTemp(tmp, name)
+}
+
+// within does work in a folder, again if somebody deletes that meanwhile. If
+// it fails, the folder is gone.
+func (s *Session) within(name string, work func(dir string) error) (dir string, err error) {
+	for range 3 {
+		if dir, err = folder(s.tmp, name); err == nil {
+			err = work(dir)
+		}
+		if err == nil || !missing(dir) {
+			break
+		}
+	}
+	if err != nil {
+		os.RemoveAll(dir)
+	}
+	return dir, err
 }
 
 // Dir is the session's folder. Only the user can enter it.
