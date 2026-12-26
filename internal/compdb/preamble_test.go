@@ -109,7 +109,7 @@ func TestFileNames(t *testing.T) {
 	}
 	os.Mkdir(filepath.Join(dir, "build"), 0o755)
 	os.Mkdir(filepath.Join(dir, "tmp"), 0o755)
-	names := regexp.MustCompile(`@[\w./]+\x00`)
+	names := regexp.MustCompile(`@[\w./-]+\x00`)
 	for _, c := range [][]string{{"src", "a.cpp"}, {"build", "../src/a.cpp"}, {".", "src/a.cpp"}, {"src", dir + "/src/a.cpp"},
 		{"src", "a.cpp", "-fmacro-prefix-map=../inc=own"}, {"src", "a.cpp", "-ffile-prefix-map=./="}, {"build", dir + "/src/a.cpp", "-ffile-prefix-map=" + dir + "/=/"}} {
 		in := filepath.Join(dir, c[0])
