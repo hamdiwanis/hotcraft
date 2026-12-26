@@ -3,12 +3,14 @@ package agent
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"io"
 	"math/rand"
 	"net"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
@@ -89,6 +91,18 @@ func TestDamagedAnswer(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 		a.End()
+	}
+}
+
+// The agent says why it goes before hcc has looked at the last answer.
+func TestLastWords(t *testing.T) {
+	here, there := net.Pipe()
+	a := listen(here, false)
+	there.Write(append(message(done, 0, nil), message(failed, 3, []byte("why"))...))
+	there.Close()
+	<-a.over
+	if _, err := a.Thread(); !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "why") {
+		t.Error(err)
 	}
 }
 

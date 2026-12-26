@@ -357,7 +357,9 @@ func (a *Conn) read(text bool) {
 		select {
 		case a.replies <- r:
 		default:
-			if err == nil { // nobody asked
+			if r.err != nil && err == nil { // the last thing it says
+				a.why.CompareAndSwap(nil, &r.err)
+			} else if err == nil { // nobody asked
 				err = a.damaged()
 			}
 		}
