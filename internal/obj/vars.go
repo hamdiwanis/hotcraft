@@ -58,6 +58,7 @@ func (f *File) readVars(b []byte) error {
 		scope, name string
 		place       func() string
 		atom        *Atom // that is the whole variable
+		fixed       bool
 	}
 	var vars []found
 	f.Funcs, f.Void = map[string]bool{}, map[string]bool{}
@@ -67,12 +68,14 @@ func (f *File) readVars(b []byte) error {
 			f.Void[n] = true
 		}
 	}, func(e *dwarf.Entry, scope, n string, base uint64) {
-		v := found{scope: scope, name: n, place: func() string { return Gone }}
+		v := found{scope: scope, name: n, place: func() string { return Gone }, fixed: isConst(d, e)}
 		if loc, ok := e.Val(dwarf.AttrLocation).([]byte); ok {
 			if boolean(d, e) {
 				loc = bytes.TrimSuffix(loc, sameBit)
 			}
-			v.place, v.atom = f.places.location(loc, uint64(e.Offset), base)
+			var written bool
+			v.place, v.atom, written = f.places.location(loc, uint64(e.Offset), base)
+			v.fixed = v.fixed && !written
 		} else if e.Val(dwarf.AttrConstValue) != nil {
 			v.place = func() string { return Constant }
 		}
@@ -96,9 +99,12 @@ func (f *File) readVars(b []byte) error {
 		}
 		vars[i].name = k
 	}
-	f.memory = map[string]*Sym{}
+	f.memory, f.Const = map[string]*Sym{}, map[string]bool{}
 	for _, v := range vars {
 		f.Vars[v.name] = v.place()
+		if v.fixed {
+			f.Const[v.name] = true
+		}
 		if v.atom != nil && len(v.atom.Names) > 0 {
 			f.memory[v.name] = v.atom.Names[0]
 		}
@@ -177,7 +183,7 @@ func (f *File) owners(b []byte) map[*Atom]string {
 	}
 	err = eachVariable(d, func(*dwarf.Entry, string) {}, func(e *dwarf.Entry, scope, _ string, base uint64) {
 		if loc, _ := e.Val(dwarf.AttrLocation).([]byte); scope != "" && len(loc) > 0 {
-			if _, a := f.places.location(loc, uint64(e.Offset), base); a != nil {
+			if _, a, _ := f.places.location(loc, uint64(e.Offset), base); a != nil {
 				out[a] = prefix + strings.TrimSuffix(scope, "::")
 			}
 		}
@@ -194,23 +200,40 @@ func (f *File) owners(b []byte) map[*Atom]string {
 var sameBit = []byte{0x94, 1, 0x31, 0x1e, 0x30, 0x22, 0x9f}
 
 func boolean(d *dwarf.Data, e *dwarf.Entry) bool {
+	t, _ := bare(d, e)
+	_, is := t.(*dwarf.BoolType)
+	return is
+}
+
+// isConst reports whether a variable is const, or an array of what is.
+func isConst(d *dwarf.Data, e *dwarf.Entry) bool {
+	_, is := bare(d, e)
+	return is
+}
+
+// bare returns a variable's type without qualifiers and arrays, and whether it
+// is const.
+func bare(d *dwarf.Data, e *dwarf.Entry) (t dwarf.Type, fixed bool) {
 	at, ok := e.Val(dwarf.AttrType).(dwarf.Offset)
 	if !ok {
-		return false
+		return nil, false
 	}
 	t, err := d.Type(at)
-	for err == nil {
+	if err != nil {
+		return nil, false
+	}
+	for {
 		switch u := t.(type) {
 		case *dwarf.TypedefType:
 			t = u.Type
 		case *dwarf.QualType:
+			t, fixed = u.Type, fixed || u.Qual == "const"
+		case *dwarf.ArrayType:
 			t = u.Type
 		default:
-			_, is := t.(*dwarf.BoolType)
-			return is
+			return t, fixed
 		}
 	}
-	return false
 }
 
 // named returns the symbol or name of a definition, which may be with its
@@ -280,7 +303,7 @@ func debugInfo(b []byte) (*dwarf.Data, error) {
 // it. from is where its entry starts in .debug_info. The names are only known
 // once the statics have theirs, so it returns a function. If the
 // expression is just an address, whole is what is there.
-func (p *places) location(loc []byte, from, base uint64) (text func() string, whole *Atom) {
+func (p *places) location(loc []byte, from, base uint64) (text func() string, whole *Atom, written bool) {
 	var refs []*Sym
 	var sb strings.Builder
 	add := func(r Reloc) {
@@ -289,6 +312,7 @@ func (p *places) location(loc []byte, from, base uint64) (text func() string, wh
 			s.Name, s.Atom, s.Off = r.Sym.Name, r.Sym.Atom, s.Off+r.Sym.Off
 		}
 		refs = append(refs, s)
+		written = written || s.Atom == nil || s.Atom.Kind != ROData
 		sb.WriteString(" %s")
 	}
 	at := func(addr uint64) Reloc {
@@ -324,7 +348,7 @@ func (p *places) location(loc []byte, from, base uint64) (text func() string, wh
 		loc = loc[n:]
 	}
 	if len(refs) == 0 {
-		return func() string { return Gone }, nil
+		return func() string { return Gone }, nil, false
 	}
 	if len(refs) == 1 && sb.String() == " %s" && refs[0].Off == 0 {
 		whole = refs[0].Atom
@@ -339,7 +363,7 @@ func (p *places) location(loc []byte, from, base uint64) (text func() string, wh
 			names = append(names, fmt.Sprintf("%s+%d", n, s.Off))
 		}
 		return fmt.Sprintf("at"+sb.String(), names...)
-	}, whole
+	}, whole, written
 }
 
 // after returns the relocations from an offset on.

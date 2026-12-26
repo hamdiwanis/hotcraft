@@ -151,6 +151,7 @@ type File struct {
 	// file: where each variable is, by its name in the source, which functions
 	// the source has, and which of them have no result.
 	Vars  map[string]string
+	Const map[string]bool // those that are const, and not in memory that can be written
 	Funcs map[string]bool
 	Void  map[string]bool
 

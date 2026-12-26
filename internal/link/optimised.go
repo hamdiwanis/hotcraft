@@ -375,7 +375,7 @@ func (l *linker) variables(old, new *obj.File) {
 	for _, n := range slices.Sorted(maps.Keys(new.Vars)) {
 		is := new.Vars[n]
 		was, known := old.Vars[n]
-		if !known || was == is || !obj.Stored(was) && !obj.Stored(is) || was == obj.Constant {
+		if !known || was == is || !obj.Stored(was) && !obj.Stored(is) || was == obj.Constant || old.Const[n] && new.Const[n] {
 			continue
 		}
 		name := n[strings.LastIndex(n, ":")+1:]

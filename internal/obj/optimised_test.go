@@ -322,3 +322,30 @@ func TestAccess(t *testing.T) {
 		}
 	}
 }
+
+// A const that is set up at the start, or has a mutable member, has a value to lose.
+func TestConst(t *testing.T) {
+	f := compile(t, ".cpp", `
+int out(int);
+typedef const int fixed;
+extern "C" {
+struct counter { int n; mutable int used; };
+static const int table[] = {5, 3, 8, 1};
+static fixed cells[2][3] = {{4, 1, 9}, {7, 3, 5}};
+static const char title[] = "a title";
+static const int started[] = {out(1), out(2)};
+static const counter count = {1, 2};
+static int plain[] = {5, 3, 8, 1};
+static const char *names[] = {"a", "b"};
+int f(int x) {
+	count.used += out(x);
+	return table[x] + cells[x][x] + title[x] + started[x] + count.used + plain[x] + *names[x];
+}
+}
+`, "-O2")
+	for n, want := range map[string]bool{"table": true, "cells": true, "title": true, "started": false, "count": false, "plain": false, "names": false} {
+		if place, ok := f.Vars[n]; !ok || f.Const[n] != want {
+			t.Errorf("%s at %q: const %v, want %v", n, place, f.Const[n], want)
+		}
+	}
+}

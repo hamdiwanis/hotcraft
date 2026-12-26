@@ -112,6 +112,7 @@ func TestOptimised(t *testing.T) {
 	for _, c := range []struct {
 		name             string
 		vars, now        map[string]string
+		fixed            bool // n is const
 		old, new         funcs
 		reason, patched  string
 		avoid            string
@@ -166,6 +167,12 @@ func TestOptimised(t *testing.T) {
 		{name: "a variable in another form",
 			vars: map[string]string{"n": "at n"}, now: map[string]string{"n": "at n 94 01"},
 			old: funcs{"f": {body: "1"}}, new: funcs{"f": {body: "2"}}, reason: "stores the variable n in another way"},
+		{name: "a constant that comes", fixed: true,
+			vars: map[string]string{"n": obj.Gone}, now: map[string]string{"n": "at n"},
+			old: funcs{"f": {body: "1"}}, new: funcs{"f": {body: "2"}}, patched: "f"},
+		{name: "a constant that goes", fixed: true,
+			vars: map[string]string{"n": "at n"}, now: map[string]string{"n": obj.Gone},
+			old: funcs{"f": {body: "1"}}, new: funcs{"f": {body: "2"}}, patched: "f"},
 		{name: "a lambda before another",
 			old:    funcs{"_ZNSt17_Function_handlerIFiiEZ1fvEUliE_E9_M_invokeEv": {body: "1"}},
 			new:    funcs{"_ZNSt17_Function_handlerIFiiEZ1fvEUliE_E9_M_invokeEv": {body: "2"}, "_ZNSt17_Function_handlerIFiiEZ1fvEUliE0_E9_M_invokeEv": {body: "1"}},
@@ -180,12 +187,14 @@ func TestOptimised(t *testing.T) {
 			patched: "_ZNSt17_Function_handlerIFiiEZ1fvEUliE_E9_M_invokeEv"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			p := built(file(c.vars, c.old), c.old)
+			was, is := file(c.vars, c.old), file(c.now, c.new)
+			was.Const, is.Const = map[string]bool{"n": c.fixed}, map[string]bool{"n": c.fixed}
+			p := built(was, c.old)
 			p.Optimised[source] = !c.regular
 			if c.foreign {
 				p.Foreign[source] = "it differs"
 			}
-			patch, err := p.Link([]Change{{Source: source, New: file(c.now, c.new)}})
+			patch, err := p.Link([]Change{{Source: source, New: is}})
 			if c.reason != "" {
 				if err == nil || !strings.Contains(err.Error(), c.reason) {
 					t.Errorf("got %v, want %q", err, c.reason)
