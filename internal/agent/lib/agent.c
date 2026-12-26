@@ -95,6 +95,7 @@ static int fail_still(const char *why, int number) {
 static int no_memory(void) { return FAIL("the program can't get more memory: %s", strerror(errno)); }
 
 #ifdef __APPLE__
+#define SOCK_CLOEXEC 0 // it has none, so aside() does it a moment later
 extern void __register_frame(const void *);
 #endif
 
@@ -266,7 +267,7 @@ static ino_t wake_ino[2];
 
 static int open_wake(void) {
 	if (wake[0] >= 0) return 0;
-	if (socketpair(AF_UNIX, SOCK_STREAM, 0, wake)) return -1;
+	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, wake)) return -1;
 	for (int i = 0; i < 2; i++) {
 		struct stat st;
 		wake[i] = aside(wake[i]);
@@ -1226,7 +1227,7 @@ static void resume_threads(void) {
 }
 
 static int open_tasks(void) {
-	return (int)syscall(SYS_openat, AT_FDCWD, "/proc/self/task", O_RDONLY | O_DIRECTORY);
+	return (int)syscall(SYS_openat, AT_FDCWD, "/proc/self/task", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 }
 
 struct dirent64_raw {
@@ -1256,7 +1257,7 @@ static long read_about(pid_t tid, const char *file) {
 	while (tid /= 10);
 	while (n) *o++ = digits[--n];
 	for (*o++ = '/'; (*o++ = *file++);) {}
-	int fd = (int)syscall(SYS_openat, AT_FDCWD, path, O_RDONLY);
+	int fd = (int)syscall(SYS_openat, AT_FDCWD, path, O_RDONLY | O_CLOEXEC);
 	if (fd < 0) return errno == ENOENT || errno == ESRCH ? 0 : UNLISTED;
 	long got = syscall(SYS_read, fd, about, sizeof about - 1);
 	syscall(SYS_close, fd);
@@ -2953,7 +2954,7 @@ static int from_hcc(int fd) {
 static int dial(int mode) {
 	struct sockaddr_un sa = {.sun_family = AF_UNIX};
 	memcpy(sa.sun_path, link_to.path, sizeof sa.sun_path);
-	int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+	int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
 	if (fd < 0) return -1;
 	fd = aside(fd);
 	quiet(fd);
