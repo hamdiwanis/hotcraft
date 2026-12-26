@@ -136,7 +136,7 @@ own. Then you can change all of that.
 | `it was compiled in another way`<br>`its file is built with optimisation`<br>`it has no debug information`<br>`it has no line numbers`<br>`its code is unknown`<br>`it has no code` | hcc needs `-O0 -g` for this |
 | `there is no room for a jump in its loop`<br>`its loop is inside an expression`<br>`its loop is in another function's code`<br>`a register has a value there`<br>`a thread may be where the jump has to go`<br>`the new code is out of reach` | No place in the loop is safe to leave it |
 | `it does something that hotcraft can't follow, such as setjmp or a computed goto`<br>`its stack frame changes its size: alloca, an array of variable size, or a large alignment`<br>`its stack frame has an unusual form`<br>`it has a function inside`<br>`it has instructions that hotcraft doesn't know`<br>`hotcraft can't tell where its variables are`<br>`hotcraft can't tell which variables it uses`<br>`its assembly code changes a register that the function doesn't save here` | The function is too unusual |
-| `hcc can't see whether it still runs: the stack of a thread can't be read to its start` | On macOS: the thread is on a stack that the program made (a fiber), in a signal handler, or many hundred calls deep |
+| `hcc can't see whether it still runs: the stack of a thread can't be read to its start` | On macOS: the thread is on a stack that the program made (a fiber), in a signal handler, or many hundred calls deep, or a file is built with `-fomit-frame-pointer` |
 
 And these:
 
@@ -144,6 +144,7 @@ And these:
 |---|---|---|
 | `a coroutine changed, and one that waits would go on in the new code: load()` | It has the variables of the old one | Have it call normal functions, and change those |
 | `the change needs a moment when none of the changed functions run, and hcc can't see which functions are running (ptrace is not available)`<br>`steps changed, and hcc can't tell what has a pointer to it: the stacks of the program's threads can't be read` | Only for optimised files, and for constants | [Allow ptrace](containers.md#ptrace), detach a debugger |
+| `the change needs a moment when none of the changed functions run, and hcc can't see which ones do: main.cpp is built with -fomit-frame-pointer` | On macOS, for an optimised file. Build without that option |
 | `load() is running, and its old code doesn't go with the new`<br>`load() is running and may go on with an earlier result of limit()` | hcc waited a second, and the function hasn't returned | Build with `-O0` |
 | `the program has stacks of its own (swapcontext), so hcc can't see which functions are running` | Only in optimised files | Build with `-O0` |
 
@@ -320,6 +321,7 @@ to a new layout sees these:
 | `a layout changed, and the program doesn't say where draw ends` | The function comes from assembly or a stripped file |
 | `a layout changed, and code that may use the old one is still running: main` | Move local variables of the type from that function to a global or the heap |
 | `a layout changed, and the stacks of the threads can't be read` | hcc needs ptrace for this, see [containers](containers.md#ptrace) |
+| `a layout changed, and the stacks of the threads can't be read: main.cpp is built with -fomit-frame-pointer` | On macOS. Build without that option |
 | `a layout changed, and a thread waits after a crash` | Correct the crash first |
 | `heroes holds the address of hero, which moves` | Set that pointer in the hook, not in the initial value |
 | `the objects in heroes are destroyed at exit, which can't be changed` | An array of a type with a destructor. Use a `std::vector`, or make them on the heap |

@@ -546,9 +546,8 @@ static int stop_threads(const struct redirect *r, size_t n) {
 
 // stacks lists where every thread is. For each: its id, the CPU time it has
 // used, whether calls may be missing, the number of addresses that follow, its
-// program counter and the return addresses on its stack. All code on macOS
-// keeps frame pointers. An entry without addresses is about threads that
-// couldn't be read at all.
+// program counter and the return addresses that frame pointers lead to. An
+// entry without addresses is about threads that couldn't be read at all.
 static uint64_t frames[65536];
 static int unseen; // whether walk may have missed some
 

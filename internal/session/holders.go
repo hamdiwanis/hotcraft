@@ -372,7 +372,7 @@ func (p program) ReadAt(b []byte, at int64) (n int, err error) {
 
 // copies lists all copies of the program's functions that hcc has a source for.
 func (s *Session) copies() (out []copied) {
-	frames := func(p *part) bool { return p != nil && !slices.Contains(p.unit.Args, "-fomit-frame-pointer") }
+	frames := func(p *part) bool { return p != nil && !p.unit.frameless() }
 	for _, f := range s.replaced {
 		add := func(v *body, old bool) {
 			out = append(out, copied{v.span, v.at, f.name, !v.optimised && frames(v.of), old, func() *body { return v }})

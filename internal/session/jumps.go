@@ -382,7 +382,7 @@ func (s *Session) redirect(pairs [][2]uint64, back []link.Redirect, old *agent.A
 		if s.pauser != nil {
 			s.fallback = ""
 		}
-		d, err := s.Conn.Redirect(c, s.exe.prog.JumpSize, s.pauser, &s.fallback, old, empty...)
+		d, err := s.rewrite(c, old, empty...)
 		if err == nil {
 			done := map[uint64]bool{}
 			for _, p := range pairs {
@@ -413,6 +413,16 @@ func (s *Session) redirect(pairs [][2]uint64, back []link.Redirect, old *agent.A
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+}
+
+// rewrite changes the program's code. See agent.Conn.Redirect.
+func (s *Session) rewrite(c agent.Code, old *agent.Avoid, empty ...pause.Code) (time.Duration, error) {
+	if why := s.hides(); why != "" && old != nil {
+		return 0, fmt.Errorf("%w: %s", agent.ErrStacks, why)
+	} else if why != "" && len(empty) > 0 {
+		return 0, &link.Restart{Reasons: []string{"the change needs a moment when none of the changed functions run, and hcc can't see which ones do: " + why}}
+	}
+	return s.Conn.Redirect(c, s.exe.prog.JumpSize, s.pauser, &s.fallback, old, empty...)
 }
 
 // jumps returns the jumps to write, and what must still be there when they are.

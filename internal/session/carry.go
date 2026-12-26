@@ -300,7 +300,7 @@ func (s *Session) oldCode(patches []*link.Patch, c carry) (*oldCode, error) {
 		}
 	}
 	for _, p := range s.parts() {
-		if u := p.unit; u.Optimised() != "" || u.optimised != nil || slices.Contains(u.Args, "-fomit-frame-pointer") {
+		if u := p.unit; u.Optimised() != "" || u.optimised != nil || u.frameless() {
 			continue
 		}
 		for _, k := range p.in.prog.Functions(p.unit.Source) {
@@ -321,7 +321,7 @@ func (s *Session) oldCode(patches []*link.Patch, c carry) (*oldCode, error) {
 	}
 	slices.SortFunc(a.Frames, func(x, y [2]uint64) int { return int(int64(x[0] - y[0])) })
 	_, err := without(a, func(old *agent.Avoid) (time.Duration, error) {
-		return s.Conn.Redirect(agent.Code{}, s.exe.prog.JumpSize, s.pauser, &s.fallback, old)
+		return s.rewrite(agent.Code{}, old)
 	})
 	return a, err
 }

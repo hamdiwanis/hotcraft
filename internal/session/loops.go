@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -511,8 +512,30 @@ func (s *Session) stacks() (out []pause.Stack, err error) {
 		t.SP = slices.Insert(t.SP, c.raw.Inner, make([]uint64, len(c.raw.Middle))...)
 		out = append(out, t)
 	}
-	return append(out, s.Conn.Forks.Stacks(s.text(), s.frames)...), err
+	out = append(out, s.Conn.Forks.Stacks(s.text(), s.frames)...)
+	if s.hides() != "" {
+		for i := range out {
+			out[i].Cut, out[i].Lost = true, true
+		}
+	}
+	return out, err
 }
+
+// hides says why calls may be missing from every stack, or "".
+func (s *Session) hides() string {
+	if s.chained {
+		for _, u := range s.units {
+			if u.frameless() {
+				return filepath.Base(u.Source) + " is built with -fomit-frame-pointer"
+			}
+		}
+	}
+	return ""
+}
+
+// frameless reports whether the callers of its functions can't be found by
+// frame pointers.
+func (u *unit) frameless() bool { return slices.Contains(u.Args, "-fomit-frame-pointer") }
 
 // standard reports whether an address is in the C++ standard library, such as
 // the part of std::thread that is compiled into the program.

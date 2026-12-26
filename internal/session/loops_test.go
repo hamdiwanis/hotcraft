@@ -279,3 +279,40 @@ func TestPartly(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+func TestFrameless(t *testing.T) {
+	t.Parallel()
+	g := startGame(t)
+	some := pause.Code{From: 16, To: 32}
+	for _, c := range []struct {
+		name  string
+		hides bool
+		set   func()
+	}{
+		{"frame pointers aren't needed", false, func() { g.units[0].Args = append(slices.Clone(g.units[0].Args), "-fomit-frame-pointer") }},
+		{"they are", true, func() { g.chained = true }},
+		{"all code keeps them", false, func() {
+			g.units[0].Args = slices.DeleteFunc(g.units[0].Args, func(a string) bool { return a == "-fomit-frame-pointer" })
+		}},
+	} {
+		c.set()
+		stacks, err := g.stacks()
+		if err != nil || len(stacks) == 0 || stacks[0].Lost != c.hides {
+			t.Errorf("%s: %+v, %v", c.name, stacks, err)
+		}
+		if _, err := g.rewrite(agent.Code{}, nil); err != nil {
+			t.Errorf("%s: %v", c.name, err)
+		}
+		if g.pauser == nil && !c.hides {
+			continue
+		}
+		_, err = g.rewrite(agent.Code{}, &agent.Avoid{})
+		if errors.Is(err, agent.ErrStacks) != c.hides {
+			t.Errorf("%s, and the layout changed: %v", c.name, err)
+		}
+		var re *link.Restart
+		if _, err = g.rewrite(agent.Code{}, nil, some); errors.As(err, &re) != c.hides {
+			t.Errorf("%s, and a function must have ended: %v", c.name, err)
+		}
+	}
+}

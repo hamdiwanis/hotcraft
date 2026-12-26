@@ -92,6 +92,7 @@ type Session struct {
 
 	pauser   pause.Pauser // nil if the agent stops the threads
 	fallback string       // why it isn't used, once known
+	chained  bool         // the agent knows callers only by frame pointers
 
 	ctx context.Context // see Until
 
@@ -310,7 +311,7 @@ func Prepare(ctx context.Context, db, exe string, settings Settings) (*Session, 
 
 // Prepare gets ready to run one of the programs.
 func (g *Group) Prepare(ctx context.Context, db, exe string, settings Settings) (*Session, error) {
-	s := &Session{settings: settings, visit: &Visit{}}
+	s := &Session{settings: settings, visit: &Visit{}, chained: runtime.GOOS == "darwin"}
 	s.group.Store(g)
 	s.Until(context.Background())
 	clean(false)
