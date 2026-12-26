@@ -344,8 +344,14 @@ int f(int x) {
 }
 `, "-O2")
 	for n, want := range map[string]bool{"table": true, "cells": true, "title": true, "started": false, "count": false, "plain": false, "names": false} {
-		if place, ok := f.Vars[n]; !ok || f.Const[n] != want {
-			t.Errorf("%s at %q: const %v, want %v", n, place, f.Const[n], want)
+		name := n
+		if _, ok := f.Vars[n]; !ok {
+			name = fmt.Sprintf("_ZL%d%s", len(n), n) // clang's name, also in extern "C"
+		}
+		if place, ok := f.Vars[name]; !ok {
+			t.Errorf("no %s in %v", n, f.Vars)
+		} else if f.Const[name] != want {
+			t.Errorf("%s at %q: const %v, want %v", n, place, f.Const[name], want)
 		}
 	}
 }
