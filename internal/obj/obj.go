@@ -199,6 +199,11 @@ func (a *Atom) Name() string {
 	return a.Names[0].Name
 }
 
+// Has reports whether one of the atom's names is this.
+func (a *Atom) Has(name string) bool {
+	return slices.ContainsFunc(a.Names, func(n *Sym) bool { return n.Name == name })
+}
+
 func Open(path string) (*File, error) { return open(path, false) }
 
 // OpenOptimised is Open for a file that was compiled with optimisation.

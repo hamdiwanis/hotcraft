@@ -94,12 +94,15 @@ func (l *linker) deoptimize(c Change) (show func()) {
 			continue
 		}
 		fp, n := f.Fingerprint(a), a.Names[0]
-		if n.Global {
-			c := *k
-			was.globals[n.Name] = &c
-		} else {
-			c := *k
-			was.locals[n.Name] = &c
+		for _, n := range a.Names {
+			t, to := p.table(source, n.Global), was.locals
+			if n.Global {
+				to = was.globals
+			}
+			if k := t[n.Name]; k != nil {
+				c := *k
+				to[n.Name] = &c
+			}
 		}
 		switch {
 		case a.Kind == obj.ROData:

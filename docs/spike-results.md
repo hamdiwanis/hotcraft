@@ -1679,7 +1679,8 @@ new code doesn't fit. If only the nested one changes, old code gets it too.
     moved variable in such a section;
   - the first use of a library's variable, such as `stderr`, in code that gcc
     optimised;
-  - an alias that names another function, and calls that `--wrap` redirects;
+  - an alias that names another function or variable, or that has one of its own
+    now, and calls that `--wrap` redirects;
   - a new function that a library has too, or that was only declared `weak`,
     if older code calls it;
   - one more or one fewer of several static variables with the same name in

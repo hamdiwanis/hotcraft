@@ -295,13 +295,13 @@ func (p *Program) find(source string, a *obj.Atom) *Known {
 	return p.named(source, a)
 }
 
-func (p *Program) named(source string, a *obj.Atom) *Known {
+func (p *Program) named(source string, a *obj.Atom) (out *Known) {
 	for _, n := range a.Names {
-		if k := p.table(source, n.Global)[n.Name]; k != nil && k.fits(a) {
-			return k
+		if k := p.table(source, n.Global)[n.Name]; k != nil && k.fits(a) && (out == nil || out.FP == dropped) {
+			out = k
 		}
 	}
-	return nil
+	return out
 }
 
 // Function is one that the program has.
@@ -479,6 +479,10 @@ func (l *linker) compare(source string, f *obj.File, a *obj.Atom) {
 		}
 	}
 	if k == nil || l.moved[k] != "" {
+		return
+	}
+	if k.FP == dropped {
+		l.reason("%s stands for something else now (an alias)", a.Name())
 		return
 	}
 	if l.carry && a.Kind != obj.Text {
@@ -726,6 +730,7 @@ func (l *linker) record() {
 	}
 	l.patch.commit = append(l.patch.commit, func() {
 		l.New = false
+		l.rename()
 		for _, c := range l.changes {
 			l.note(&l.past, c)
 		}
@@ -1041,6 +1046,9 @@ func (l *linker) extern(s *obj.Sym, threadLocal bool) (uint64, error) {
 		if d.Atom.Kind == obj.TLS {
 			v, err := l.newThreadLocal(f, src, d.Atom)
 			return v + d.Off, err
+		}
+		if k := l.find(src, d.Atom); k != nil && k.FP != dropped && (d.Atom.Kind != obj.ROData || k.FP == f.Fingerprint(d.Atom)) {
+			return l.at(k, d.Off) // under another name
 		}
 		if (d.Atom.Kind == obj.Data || d.Atom.Kind == obj.BSS) && l.absent[src][d.Atom.Name()] {
 			return 0, lostError(d.Atom.Name())

@@ -679,6 +679,12 @@ func (l *linker) take(table map[string]*Known, n, from, to string, a *obj.Atom) 
 				l.table(to, s.Global)[s.Name] = o
 			}
 		}
+		for _, s := range l.aliases[k.Addr] {
+			t := l.table(s.source, s.source == "")
+			if o := t[s.name]; o != nil && o != k && o.FP != "" && o.Addr == k.Addr && !a.Has(s.name) {
+				delete(t, s.name)
+			}
+		}
 		l.past.went = with(l.past.went, Gone{n, from}, k)
 	})
 	return k
