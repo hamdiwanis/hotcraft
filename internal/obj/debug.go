@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/hamdiwanis/hotcraft/internal/mac"
@@ -184,11 +185,24 @@ func (f *File) Refs(a *Atom) map[uint64]string {
 func (f *File) Arm64() bool { return f.arm64 }
 
 // Pad is the code that handles an exception from a part of a function.
-type Pad struct{ From, To, At uint64 }
+type Pad struct {
+	From, To, At uint64
+	Catches      bool // it may stop the exception, and doesn't only clean up
+}
 
 // Pads reads a function's exception table.
 func (f *File) Pads(a *Atom) ([]Pad, error) {
+	all, _, err := f.table(a)
+	return slices.DeleteFunc(all, func(p Pad) bool { return p.At == 0 }), err
+}
+
+// table also lists the parts that let exceptions through. An exception from
+// anywhere else ends the program, if there is a table.
+func (f *File) table(a *Atom) (out []Pad, is bool, err error) {
 	bad := errors.New("an exception table that hotcraft can't read")
+	if a.NoUnwind {
+		return nil, true, bad
+	}
 	for _, fr := range f.Frames[a] {
 		for _, r := range fr.FDE.Relocs {
 			if r.Sym == nil || r.Sym.Atom == nil || !strings.Contains(r.Sym.Atom.Section, "gcc_except_tab") {
@@ -196,7 +210,7 @@ func (f *File) Pads(a *Atom) ([]Pad, error) {
 			}
 			t, at := r.Sym.Atom.Data, r.Sym.Off+uint64(r.Add)
 			if at >= uint64(len(t)) {
-				return nil, bad
+				return nil, true, bad
 			}
 			b := t[at:]
 			num := func() (v uint64) {
@@ -210,34 +224,79 @@ func (f *File) Pads(a *Atom) ([]Pad, error) {
 				return v
 			}
 			if len(b) < 4 || b[0] != 0xff { // landing pads count from the function's start
-				return nil, bad
+				return nil, true, bad
 			}
 			types := b[1]
 			if b = b[2:]; types != 0xff {
 				num()
 			}
 			if len(b) == 0 || b[0] != 1 { // numbers of variable length
-				return nil, bad
+				return nil, true, bad
 			}
 			b = b[1:]
 			n := num()
 			if n > uint64(len(b)) {
-				return nil, bad
+				return nil, true, bad
 			}
 			b = b[:n]
-			var out []Pad
 			for len(b) > 0 {
 				from, n, pad := num(), num(), num()
-				num()
+				catches := num() != 0
 				if from+n > a.Size || pad >= a.Size {
-					return nil, bad
+					return nil, true, bad
 				}
-				if pad != 0 {
-					out = append(out, Pad{from, from + n, pad})
-				}
+				out = append(out, Pad{from, from + n, pad, catches})
 			}
-			return out, nil
+			return out, true, nil
 		}
 	}
-	return nil, nil
+	return nil, false, nil
+}
+
+// Way is what happens to an exception that comes out of a call.
+type Way uint8
+
+const (
+	Caught  Way = 1 << iota // perhaps
+	Cleaned                 // it goes on to the caller's caller, after some work
+	Passed
+	Ends // it ends the program
+	Unclear
+)
+
+// Ways lists the functions of its file that a function calls, with what
+// happens to exceptions from them. A compiler leaves out what it needs for that
+// if it knows that a function throws none.
+func (f *File) Ways(a *Atom) map[string]Way {
+	var out map[string]Way
+	pads, is, err := f.table(a)
+	for _, r := range a.Relocs {
+		t := r.Sym.Atom
+		if t == nil || t.Kind != Text || IsPart(t.Name()) || !a.direct(r) || r.at(r.Sym) != 0 {
+			continue
+		}
+		w := Passed
+		if err != nil {
+			w = Unclear
+		} else if is {
+			w = Ends
+			for _, p := range pads {
+				if r.Off >= p.From && r.Off < p.To {
+					switch {
+					case p.At == 0:
+						w = Passed
+					case p.Catches:
+						w = Caught
+					default:
+						w = Cleaned
+					}
+				}
+			}
+		}
+		if out == nil {
+			out = map[string]Way{}
+		}
+		out[t.Name()] |= w
+	}
+	return out
 }

@@ -88,4 +88,8 @@ int leaf(int x) { return x + 1; }
 	if !a.NoUnwind || len(f.Frames[a]) > 0 || f.Fingerprint(a) == long.Fingerprint(long.Defs["__Z7catchesi"].Atom) {
 		t.Errorf("unknown unwind information: %v, %v", a.NoUnwind, f.Frames[a])
 	}
+	f = forMac(t, ".cpp", code+"int calls(int x) { try { return plain(x); } catch (int) { return 1; } }", "-O0", other)
+	if w := f.Ways(f.Defs["__Z5callsi"].Atom); w["__Z5plaini"] != Unclear {
+		t.Errorf("exceptions with unknown unwind information: %v", w)
+	}
 }

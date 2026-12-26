@@ -105,6 +105,15 @@ func (f *File) Again(a *Atom) bool {
 	})
 }
 
+// Stays reports whether a function surely never returns to its caller.
+func (f *File) Stays(a *Atom) bool {
+	steps, ok := f.steps(a)
+	tables := len(f.Cases(a)) > 0
+	return ok && !slices.ContainsFunc(steps, func(s step) bool {
+		return s.kind == x86.Return || s.kind == x86.JumpAny && s.call == nil && !tables || s.kind != x86.Call && s.kind != x86.CallAny && s.call != nil && !NeverReturns(s.call)
+	})
+}
+
 // Effects says whether a function surely writes to a variable that isn't on its
 // stack, and what it calls: nil if that is only known at run time.
 func (f *File) Effects(a *Atom) (writes bool, calls []*Sym) {
@@ -121,6 +130,16 @@ func (f *File) Effects(a *Atom) (writes bool, calls []*Sym) {
 		}
 	}
 	return writes, calls
+}
+
+// Leads reports whether a function calls what a pointer leads to, as far as its
+// instructions are known.
+func (f *File) Leads(a *Atom) bool {
+	steps, ok := f.steps(a)
+	tables := len(f.Cases(a)) > 0
+	return !ok || slices.ContainsFunc(steps, func(s step) bool {
+		return s.call == nil && (s.kind == x86.CallAny || s.kind == x86.JumpAny && !tables)
+	})
 }
 
 func (f *File) stores(a *Atom) bool {

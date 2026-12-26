@@ -13,6 +13,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/hamdiwanis/hotcraft/internal/decl"
 )
 
 type Kind uint8
@@ -45,6 +47,7 @@ type Atom struct {
 	Index    int
 	Addr     uint64 // in the debug information
 	NoUnwind bool   // an exception can't pass this code: its unwind information has an unknown form
+	Fitted   bool   // a function that is optimised, although its file isn't
 
 	at func(off uint64) (*Atom, uint64) // what is off bytes after its start
 }
@@ -152,6 +155,8 @@ type File struct {
 	Places  map[string]Place   // of the functions, likewise
 	Inlined map[string][]Place // the functions that the compiler copied into each
 
+	Declared *decl.View // what the compiler read about functions, or nil
+
 	arm64    bool
 	places   places
 	memory   map[string]*Sym // of variables, by their name in Vars
@@ -222,6 +227,9 @@ func open(path string, optimised bool) (*File, error) {
 		}
 	} else {
 		f.nameStatics(b)
+		if err := f.fit(b); err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
 	}
 	read := f.Sections
 	f.Sections = func() ([]DebugSection, error) {
