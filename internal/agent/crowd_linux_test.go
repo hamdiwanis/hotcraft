@@ -3,9 +3,11 @@ package agent
 import (
 	"errors"
 	"fmt"
-	"io"
 	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -121,67 +123,211 @@ int main(void) {
 
 const breeding = `
 #include <pthread.h>
-#include <stdint.h>
 #include <stdlib.h>
 #include <unistd.h>
-volatile uint64_t count[8];
-static void *run(void *p) {
-	uint64_t i = (uintptr_t)p;
-	pthread_attr_t detached;
-	pthread_attr_init(&detached);
-	pthread_attr_setdetachstate(&detached, PTHREAD_CREATE_DETACHED);
-	for (int n = 0; n < 2000000; n++) count[i]++;
+static pthread_attr_t small;
+static int count;
+static void begin(void *(*run)(void *)) {
 	pthread_t t;
-	while (pthread_create(&t, &detached, run, p)) usleep(100);
-	return 0;
+	while (count > 32) usleep(100);
+	__atomic_fetch_add(&count, 1, __ATOMIC_SEQ_CST);
+	while (pthread_create(&t, &small, run, 0)) usleep(100);
+}
+static void *once(void *p) {
+	__atomic_fetch_sub(&count, 1, __ATOMIC_SEQ_CST);
+	return p;
+}
+static void *sleeps(void *p) {
+	usleep(3000);
+	return once(p);
+}
+static void *breeds(void *p) {
+	for (int i = 0; i < 3; i++) begin(once);
+	begin(sleeps);
+	begin(breeds);
+	return once(p);
 }
 int main(void) {
-	for (uintptr_t i = 0; i < 8; i++) run((void *)i);
+	pthread_attr_init(&small);
+	pthread_attr_setdetachstate(&small, PTHREAD_CREATE_DETACHED);
+	pthread_attr_setstacksize(&small, 64 << 10);
+	for (int i = 0; i < 8; i++) begin(breeds);
+	if (getenv("ENDS")) pthread_exit(0);
 	for (;;) pause();
 }
 `
 
-// Threads that start while the others are being stopped stand still too.
+// Threads that start and end while the others are being stopped stand still too.
 func TestStopsNewThreads(t *testing.T) {
-	c, at := variables(t, breeding, []string{"count"})
-	mem, err := os.Open(fmt.Sprintf("/proc/%d/mem", c.PID))
-	if err != nil {
-		t.Skip(err)
+	words := 19
+	if runtime.GOARCH == "arm64" {
+		words = 35
 	}
-	defer mem.Close()
-	counts := func() []byte {
-		b := make([]byte, 64)
-		if _, err := mem.ReadAt(b, int64(at[0])); err != nil && err != io.EOF {
+	for _, env := range []string{"STAYS=1", "ENDS=1"} {
+		c, _ := variables(t, breeding, nil, env)
+		me, err := c.Thread()
+		if err != nil {
 			t.Fatal(err)
 		}
-		return b
+		for i := range 300 {
+			b, err := c.request(10, nil)
+			if err != nil {
+				t.Fatalf("stop %d: %v", i, err)
+			}
+			stands := map[int]bool{me: true}
+			for regs := range slices.Chunk(registers(b), words) {
+				stands[int(regs[0])] = true
+			}
+			tasks, _ := filepath.Glob(fmt.Sprintf("/proc/%d/task/*", c.PID))
+			for _, task := range tasks {
+				tid, _ := strconv.Atoi(filepath.Base(task))
+				if stat, _ := os.ReadFile(task + "/stat"); !stands[tid] && !strings.Contains(string(stat), ") Z ") {
+					t.Errorf("stop %d missed a thread: %s", i, stat)
+				}
+			}
+			if _, err := c.request(35, nil); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(200 * time.Microsecond)
+		}
 	}
-	var last []byte
-	stops := 0
-	for i := 0; i < 200 && stops < 50; i++ {
-		if _, err := c.request(10, nil); errors.Is(err, ErrRefused) {
-			t.Log(err)
-			continue // new threads block signals when they begin
-		} else if err != nil {
-			t.Fatal(err)
-		}
-		stops++
-		was := counts()
-		time.Sleep(3 * time.Millisecond)
-		if now := counts(); !slices.Equal(was, now) {
-			t.Errorf("stop %d missed a thread", i)
-		}
-		if slices.Equal(was, last) {
-			t.Errorf("nothing ran before stop %d", i)
-		}
-		last = was
-		if _, err := c.request(35, nil); err != nil {
-			t.Fatal(err)
-		}
-		time.Sleep(time.Millisecond)
+}
+
+const quiet = `
+#include <pthread.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/epoll.h>
+#include <sys/prctl.h>
+#include <unistd.h>
+volatile int early, ready;
+#ifdef __x86_64__
+__asm__(".text\n.globl certain, unsure\ncertain: xor %eax, %eax\nsyscall\nret\nunsure: xor %eax, %eax\nnop\nnop\nsyscall\nret\n");
+void certain(int, void *, long), unsure(int, void *, long);
+#else
+void certain(int f, void *b, long n) { (void)!read(f, b, n); }
+#define unsure certain
+#endif
+void (*volatile place)(int, void *, long) = certain;
+static void *other(void *p) {
+	sigset_t all;
+	sigfillset(&all);
+	int end[2];
+	char c;
+	if (pipe(end)) return 0;
+	ready++;
+	if (!strcmp(p, "blocks")) pthread_sigmask(SIG_BLOCK, &all, 0);
+	if (!strcmp(p, "vfork") && !vfork()) {
+		prctl(PR_SET_PDEATHSIG, SIGKILL);
+		for (;;) pause();
 	}
-	if stops == 0 {
-		t.Error("it never stopped")
+	for (;;) place(end[0], &c, 1);
+}
+int main(void) {
+	char *how = getenv("HOW");
+	if (!strcmp(how, "unsure")) place = unsure;
+	pthread_t t;
+	pthread_create(&t, 0, other, how);
+	struct epoll_event e;
+	int f = epoll_create1(0);
+	for (ready++;; early++) epoll_wait(f, &e, 1, -1);
+}
+`
+
+// Calls such as epoll_wait return early if a thread gets a signal, so none does
+// for a stop that can't succeed.
+func TestRefusedQuietly(t *testing.T) {
+	for _, k := range []struct {
+		how, why string
+		most     uint32
+	}{
+		{"blocks", "blocks signals", 0},
+		{"vfork", "didn't stop in time", 0},
+		{"certain", "stayed at the start of a function", 0},
+		{"unsure", "stayed at the start of a function", 100},
+	} {
+		t.Run(k.how, func(t *testing.T) {
+			if runtime.GOARCH != "amd64" && k.why[0] == 's' {
+				t.Skip("a jump is one instruction")
+			}
+			t.Parallel()
+			c, at := variables(t, quiet, []string{"early", "ready", "place"}, "HOW="+k.how)
+			read := func(i int, n uint64) []byte {
+				b, err := c.Read(at[i], n)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return b
+			}
+			for end := time.Now().Add(time.Minute); read(1, 4)[0] < 2; time.Sleep(10 * time.Millisecond) {
+				if time.Now().After(end) {
+					t.Fatal("the program isn't ready")
+				}
+			}
+			time.Sleep(100 * time.Millisecond)
+			place := le.Uint64(read(2, 8))
+			var why string
+			_, err := c.Redirect(Code{Jumps: [][2]uint64{{place, c.FirstPool}}}, 5, nil, &why, nil)
+			if err == nil || !strings.Contains(err.Error(), k.why) {
+				t.Error(err)
+			}
+			if n := le.Uint32(read(0, 4)); n > k.most {
+				t.Errorf("%d calls returned early", n)
+			}
+		})
+	}
+}
+
+const ring = `
+#include <linux/io_uring.h>
+#include <pthread.h>
+#include <stdlib.h>
+#include <sys/mman.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+volatile int ready;
+int main(void) {
+	struct io_uring_params p = {.flags = getenv("POLLS") ? IORING_SETUP_SQPOLL : 0, .sq_thread_idle = 100000};
+	int f = syscall(SYS_io_uring_setup, 8, &p), end[2];
+	static char b[8];
+	if (f < 0 || pipe(end)) {
+		ready = 2;
+		for (;;) pause();
+	}
+	char *q = mmap(0, p.sq_off.array + p.sq_entries * 4, PROT_READ | PROT_WRITE, MAP_SHARED, f, IORING_OFF_SQ_RING);
+	struct io_uring_sqe *s = mmap(0, p.sq_entries * sizeof *s, PROT_READ | PROT_WRITE, MAP_SHARED, f, IORING_OFF_SQES);
+	s[0] = (struct io_uring_sqe){.opcode = IORING_OP_READ, .fd = end[0], .addr = (unsigned long)b, .len = 1, .flags = IOSQE_ASYNC, .off = -1};
+	((unsigned *)(q + p.sq_off.array))[0] = 0;
+	__atomic_store_n((unsigned *)(q + p.sq_off.tail), 1, __ATOMIC_RELEASE);
+	syscall(SYS_io_uring_enter, f, 1, 0, IORING_ENTER_SQ_WAKEUP, 0, 0);
+	ready = 1;
+	for (;;) pause();
+}
+`
+
+// The kernel has threads of its own in a program that uses io_uring. They run
+// none of its code, and no signal reaches them.
+func TestKernelThreads(t *testing.T) {
+	for _, env := range []string{"ASKS=1", "POLLS=1"} {
+		c, at := variables(t, ring, []string{"ready"}, env)
+		for end := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			names, _ := filepath.Glob(fmt.Sprintf("/proc/%d/task/*/comm", c.PID))
+			if slices.ContainsFunc(names, func(n string) bool {
+				b, _ := os.ReadFile(n)
+				return strings.HasPrefix(string(b), "iou-")
+			}) {
+				break
+			}
+			if b, err := c.Read(at[0], 4); err != nil || b[0] == 2 || time.Now().After(end) {
+				t.Skipf("no io_uring here: %v", err)
+			}
+		}
+		for range 20 {
+			if stacks, err := c.Stacks(nil, nil); err != nil || len(stacks) != 1 {
+				t.Fatalf("%d threads, %v", len(stacks), err)
+			}
+		}
 	}
 }
 

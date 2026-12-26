@@ -256,9 +256,20 @@ static void call_agent(void) {
 	if (ours(1)) send_parts(wake[1], &v, 1);
 }
 
-// What stop_threads returns when it can't stop a thread.
-enum { DEAF = -2, UNLISTED = -3, CROWDED = -4 };
+// What stop_threads returns if it fails.
+enum { HERE = 1, SLOW = -1, DEAF = -2, UNLISTED = -3, CROWDED = -4 };
 enum { MANY = 4096 }; // threads that can be stopped, as the messages say
+static uint64_t stopped_since;
+
+static int say(int why) {
+	switch (why) {
+	case HERE: return FAIL("a thread stayed at the start of a function being replaced");
+	case DEAF: return FAIL("a thread of the program blocks signals, so it can't be stopped safely");
+	case UNLISTED: return FAIL("the program's threads can't be listed: it has no free file descriptor, or can't see /proc");
+	case CROWDED: return FAIL("the program has more than 4096 threads, so they can't all be stopped");
+	}
+	return FAIL("the program's threads didn't stop in time");
+}
 
 // Code that no thread may be in, or return to, when the next jumps are
 // written. On Linux, hotcraft looks from outside.
@@ -576,6 +587,7 @@ static void resume_threads(void) {
 static int stop_threads(const struct redirect *r, size_t n) {
 	task_t self = mach_task_self();
 	thread_act_t me = mach_thread_self();
+	stopped_since = now_ns();
 	int bad = 0, found, tries = 0;
 	do {
 		found = running = 0;
@@ -802,6 +814,7 @@ static long in_use(void) {
 }
 
 static int use_signal(int sig) { return (void)sig, 0; }
+static useconds_t longer(useconds_t t) { return t; }
 static void agent_init(void) {
 	if (loaded) return;
 	trampoline = (uint64_t)(uintptr_t)dlsym(RTLD_DEFAULT, "_sigtramp") & 0x7fffffffffff;
@@ -1153,32 +1166,59 @@ struct dirent64_raw {
 	char name[];
 };
 
-// deaf reports whether a thread blocks the signal that would stop it, or
-// returns ENDED.
-enum { ENDED = 2 };
-static int deaf(pid_t tid) {
-	char path[64], *o = path, digits[12], buf[4096];
+// longer: each try may end calls such as epoll_wait early.
+static useconds_t longer(useconds_t t) { return t < 64000 ? 2 * t : t; }
+
+static void nap(void) {
+	struct timespec ts = {0, 20000};
+	syscall(SYS_nanosleep, &ts, 0);
+}
+
+static char about[32768]; // a thread, from the system
+
+// read_about reads one of the files about a thread. It returns 0 if there is none, or UNLISTED.
+static long read_about(pid_t tid, const char *file) {
+	char path[64], *o = path, digits[12];
 	int n = 0;
 	for (const char *c = "/proc/self/task/"; *c;) *o++ = *c++;
 	do digits[n++] = (char)('0' + tid % 10);
 	while (tid /= 10);
 	while (n) *o++ = digits[--n];
-	for (const char *c = "/status"; (*o++ = *c++);) {}
+	for (*o++ = '/'; (*o++ = *file++);) {}
 	int fd = (int)syscall(SYS_openat, AT_FDCWD, path, O_RDONLY);
-	if (fd < 0) return errno == ENOENT || errno == ESRCH ? ENDED : UNLISTED;
-	long got = syscall(SYS_read, fd, buf, sizeof buf - 1);
-	close(fd);
-	if (got <= 0) return ENDED;
-	buf[got] = 0;
-	// A main thread that ended stays in the list as long as the others run.
-	const char *at = strstr(buf, "State:\t");
-	if (at && (at[7] == 'Z' || at[7] == 'X')) return ENDED;
-	at = strstr(buf, "SigBlk:");
-	if (!at) return 0;
-	uint64_t mask = 0;
-	for (at += 7; *at == ' ' || *at == '\t'; at++) {}
-	for (; (*at >= '0' && *at <= '9') || (*at >= 'a' && *at <= 'f'); at++) mask = mask << 4 | (uint64_t)(*at <= '9' ? *at - '0' : *at - 'a' + 10);
-	return mask >> (stop_sig - 1) & 1;
+	if (fd < 0) return errno == ENOENT || errno == ESRCH ? 0 : UNLISTED;
+	long got = syscall(SYS_read, fd, about, sizeof about - 1);
+	syscall(SYS_close, fd);
+	about[got > 0 ? got : 0] = 0;
+	return got > 0 ? got : 0;
+}
+
+static int active; // whether that thread goes on by itself, as soon as there is a CPU for it
+
+// check_thread tells whether a signal stops a thread at once.
+enum { READY = 0, ENDED = 2, WORKER };
+static int check_thread(pid_t tid, const struct redirect *r, size_t n) {
+	long got = read_about(tid, "status");
+	if (got <= 0) return got ? UNLISTED : ENDED;
+	const char *at = strstr(about, "\nState:\t");
+	if (!at) return UNLISTED;
+	if (at[8] == 'Z' || at[8] == 'X') return ENDED;
+	active = at[8] == 'R' || at[8] == 'D';
+	if (at[8] == 'D') return SLOW;
+	at = strstr(at, "\nSigBlk:\t");
+	if (!at) return UNLISTED;
+	if (strtoull(at + 9, 0, 16) >> (stop_sig - 1) & 1) {
+		got = read_about(tid, "stat");
+		if (got <= 0) return got ? UNLISTED : ENDED;
+		at = strrchr(about, ')'); // the end of the name, the second of the fields
+		for (int field = 2; at && field < 9; field++) at = strchr(at + 1, ' ');
+		return at && strtoull(at, 0, 10) & 0x10 ? WORKER : DEAF; // PF_IO_WORKER: the kernel's own, for io_uring
+	}
+	if (read_about(tid, "syscall") > 0 && (at = strrchr(about, ' '))) { // it waits
+		uint64_t pc = strtoull(at, 0, 16);
+		if (inside(pc, r, n) && inside(pc - 2, r, n)) return HERE; // after the call, or once more at it
+	}
+	return READY;
 }
 
 // alive counts the stopped threads that still exist: one may end between
@@ -1191,86 +1231,101 @@ static size_t alive(pid_t pid) {
 }
 
 static int ask_to_stop(pid_t pid, pid_t tid) {
+	if (nstopped == MANY) return CROWDED;
 	siginfo_t si;
 	memset(&si, 0, sizeof si);
 	si.si_code = SI_QUEUE;
 	si.si_pid = pid;
 	si.si_uid = getuid();
 	si.si_value.sival_int = (int)gen;
-	if (syscall(SYS_rt_tgsigqueueinfo, pid, tid, stop_sig, &si)) return -1;
+	if (!nstopped) stopped_since = now_ns();
+	if (syscall(SYS_rt_tgsigqueueinfo, pid, tid, stop_sig, &si)) return errno == ESRCH ? 0 : SLOW;
 	stopped[nstopped++] = tid;
 	return 0;
+}
+
+static uint32_t reports(void) { return __atomic_load_n(&parked, __ATOMIC_SEQ_CST) >> 16; }
+
+static pid_t workers[MANY];
+static size_t nworkers;
+
+// each_thread goes through the list of threads, and waits a little for one that
+// can't be stopped just now. It only looks, or stops them.
+static int each_thread(int stop, const struct redirect *r, size_t n) {
+	pid_t pid = getpid(), me = (pid_t)syscall(SYS_gettid);
+	static char buf[32768];
+	int fd = open_tasks(), rc = 0;
+	if (fd < 0) return UNLISTED;
+	nworkers = 0;
+	for (long got; !rc && (got = syscall(SYS_getdents64, fd, buf, sizeof buf)) > 0;)
+		for (long o = 0; !rc && o < got;) {
+			struct dirent64_raw *d = (void *)(buf + o);
+			o += d->len;
+			pid_t tid = (pid_t)strtoull(d->name, 0, 10);
+			size_t i = 0;
+			while (i < nstopped && stopped[i] != tid) i++;
+			if (!tid || tid == me || i < nstopped) continue;
+			uint64_t begun = now_ns();
+			while ((rc = check_thread(tid, r, n)) && rc != ENDED && rc != WORKER && now_ns() - begun < (active ? 200000000u : 20000000u)) nap();
+			if (rc == WORKER && nworkers < MANY) workers[nworkers++] = tid;
+			if (rc == ENDED || rc == WORKER) rc = 0;
+			else if (!rc && stop) rc = ask_to_stop(pid, tid);
+		}
+	syscall(SYS_close, fd);
+	return rc;
+}
+
+// all_stopped reports whether there is no other thread. The list alone doesn't
+// tell: the system leaves some out if one ends meanwhile.
+static int all_stopped(void) {
+	int main_ended = check_thread(getpid(), 0, 0) == ENDED; // then it stays in the list
+	const char *at = read_about(getpid(), "status") > 0 ? strstr(about, "\nThreads:\t") : 0;
+	size_t want = at ? strtoull(at + 10, 0, 10) : 0;
+	for (size_t i = 0; i < nworkers; i++)
+		if (check_thread(workers[i], 0, 0) != WORKER) return 0;
+	return want == 1 + reports() + nworkers + main_ended;
 }
 
 // stop_threads: as on macOS, nothing may take a lock until resume_threads,
 // so it lists threads with raw system calls instead of opendir.
 static int stop_threads(const struct redirect *r, size_t n) {
-	pid_t pid = getpid(), me = (pid_t)syscall(SYS_gettid);
+	pid_t pid = getpid();
 	struct sigaction sa;
 	if (!stop_sig || sigaction(stop_sig, 0, &sa) || sa.sa_sigaction != on_stop) return DEAF; // the signal would end the program
+	stopped_since = now_ns();
 	// A slow thread may still report for the last stop, and would count for this one.
-	for (uint64_t give_up = now_ns() + 1000000000u; __atomic_load_n(&reporting, __ATOMIC_SEQ_CST);) {
-		if (now_ns() > give_up) return -1;
-		struct timespec ts = {0, 20000};
-		syscall(SYS_nanosleep, &ts, 0);
-	}
+	for (uint64_t give_up = now_ns() + 1000000000u; __atomic_load_n(&reporting, __ATOMIC_SEQ_CST); nap())
+		if (now_ns() > give_up) return SLOW;
 	__atomic_store_n(&parked, 0, __ATOMIC_SEQ_CST);
-	int found, bad = 0;
 	// A fork with one thread may rely on the number that its next file gets, so
 	// that thread stands still before this one opens any.
-	if (stop_sig == SIGURG && pid != me && !ask_to_stop(pid, pid)) {
-		for (uint64_t give_up = now_ns() + 100000000u; !(__atomic_load_n(&parked, __ATOMIC_SEQ_CST) >> 16) && now_ns() < give_up;) {
-			struct timespec ts = {0, 20000};
-			syscall(SYS_nanosleep, &ts, 0);
-		}
-		int no = __atomic_load_n(&parked, __ATOMIC_SEQ_CST) >> 16 ? 0 : deaf(pid);
+	if (stop_sig == SIGURG && pid != (pid_t)syscall(SYS_gettid) && !ask_to_stop(pid, pid) && nstopped) {
+		for (uint64_t give_up = now_ns() + 100000000u; !reports() && now_ns() < give_up;) nap();
+		int no = reports() ? 0 : check_thread(pid, r, n);
 		if (no == ENDED) nstopped = 0;
-		else if (no) return no == UNLISTED ? no : DEAF;
+		else if (no) return no;
 	}
-	do {
-		found = 0;
-		int fd = open_tasks();
-		if (fd < 0) return UNLISTED;
-		static char buf[32768];
-		long got;
-		while ((got = syscall(SYS_getdents64, fd, buf, sizeof buf)) > 0) {
-			for (long o = 0; o < got;) {
-				struct dirent64_raw *d = (void *)(buf + o);
-				o += d->len;
-				pid_t tid = 0;
-				for (const char *c = d->name; *c >= '0' && *c <= '9'; c++) tid = tid * 10 + (*c - '0');
-				if (!tid || tid == me) continue;
-				size_t i = 0;
-				while (i < nstopped && stopped[i] != tid) i++;
-				if (i < nstopped) continue;
-				int no = deaf(tid);
-				if (no == ENDED) continue;
-				if (no) {
-					close(fd);
-					return no == UNLISTED ? no : DEAF;
-				}
-				int rc = nstopped == MANY ? CROWDED : ask_to_stop(pid, tid) ? -1 : 0;
-				if (rc == -1 && errno == ESRCH) continue;
-				if (rc) {
-					close(fd);
-					return rc;
-				}
-				found = 1;
-			}
+	// The signal ends calls such as epoll_wait early, so none gets it if one can't be stopped.
+	int rc = each_thread(0, r, n);
+	for (uint64_t give_up = now_ns() + 1000000000u; !rc;) {
+		size_t before = nstopped;
+		if ((rc = each_thread(1, r, n))) {
+			if (rc == DEAF) rc = SLOW; // it waits for one that has stopped, or it would have been seen before
+			break;
 		}
-		close(fd);
-		uint64_t deadline = now_ns() + 1000000000u;
-		for (int i = 1; (__atomic_load_n(&parked, __ATOMIC_SEQ_CST) >> 16) < nstopped; i++) {
+		if (nstopped > before) give_up = now_ns() + 1000000000u;
+		for (int i = 1; reports() < nstopped; i++) {
 			// A thread that has reported can't end, so this counts right.
-			if (i % 50 == 0 && (__atomic_load_n(&parked, __ATOMIC_SEQ_CST) >> 16) >= alive(pid)) break;
-			if (now_ns() > deadline) return -1; // slow, or it blocked the signal just now
-			struct timespec ts = {0, 20000};
-			syscall(SYS_nanosleep, &ts, 0);
+			if (i % 50 == 0 && reports() >= alive(pid)) break;
+			if (now_ns() > give_up) return SLOW; // or it blocked the signal just now
+			nap();
 		}
-	} while (found);
-	for (size_t i = 0; i < nstopped; i++)
-		if (inside(park_pc[i], r, n)) bad = 1;
-	return bad;
+		if (all_stopped()) break;
+		if (now_ns() > give_up) return SLOW;
+	}
+	for (size_t i = 0; !rc && i < reports(); i++)
+		if (inside(park_pc[i], r, n)) rc = HERE;
+	return rc;
 }
 
 static long in_use(void) { return -1; }
@@ -1290,9 +1345,9 @@ static uint64_t exposed[MANY][2 + REGS];
 
 static int expose(int fd) {
 	int busy;
-	// As in commit(), a thread may block signals for a moment.
-	for (uint64_t give_up = now_ns() + 1000000000u; (busy = stop_threads(0, 0)) && busy != CROWDED && now_ns() < give_up; usleep(1000)) resume_threads();
-	int failed = busy == CROWDED ? FAIL("the program has more than 4096 threads, so they can't all be stopped") : busy ? FAIL("the program's threads didn't stop") : 0;
+	uint64_t give_up = now_ns() + 1000000000u;
+	for (useconds_t t = 1000; (busy = stop_threads(0, 0)) && busy != CROWDED && now_ns() < give_up; usleep(t), t = longer(t)) resume_threads();
+	int failed = busy ? say(busy) : 0;
 	size_t n = failed ? 0 : __atomic_load_n(&parked, __ATOMIC_SEQ_CST) & 0xffff;
 	if (n > MANY) n = MANY;
 	for (size_t i = 0; i < n; i++) {
@@ -1926,7 +1981,8 @@ static int apply(void) {
 static int commit(uint64_t *ns) {
 	int busy = 0;
 	uint64_t deaf_since = 0, start = now_ns();
-	for (uint64_t give_up = start + 5000000000u; now_ns() < give_up;) {
+	useconds_t t = 1000;
+	for (uint64_t give_up = start + 5000000000u; now_ns() < give_up; usleep(t), t = longer(t)) {
 		uint64_t t0 = now_ns();
 		int rc = 0;
 		long used = -1;
@@ -1935,20 +1991,16 @@ static int commit(uint64_t *ns) {
 		if (!busy) rc = apply();
 		resume_threads();
 		if (used >= 0 && t0 - start > 1000000000u) return FAIL("in use: %ld", used);
-		*ns = now_ns() - t0;
-		if (busy == CROWDED) return FAIL("the program has more than 4096 threads, so they can't all be stopped");
+		*ns = now_ns() - stopped_since;
+		if (!busy) return rc;
+		if (busy == CROWDED) break;
 		// Signals are also blocked for a moment while a thread leaves a signal
 		// handler or starts another thread. Only one that keeps it up is deaf.
 		if (busy != DEAF) deaf_since = 0;
 		else if (!deaf_since) deaf_since = t0;
-		else if (t0 - deaf_since > 1000000000u)
-			return FAIL("a thread of the program blocks signals, so it can't be stopped safely");
-		if (!busy) return rc;
-		usleep(1000);
+		else if (t0 - deaf_since > 1000000000u) break;
 	}
-	return busy == UNLISTED ? FAIL("the program's threads can't be listed: it has no free file descriptor, or can't see /proc")
-			: busy < 0 ? FAIL("the program's threads didn't stop in time")
-			: FAIL("a thread stayed at the start of a function being replaced");
+	return say(busy);
 }
 
 // The program's hooks (include/hotcraft.h) run on the thread that is held in
