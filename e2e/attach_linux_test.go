@@ -220,7 +220,7 @@ func TestNewFileAttach(t *testing.T) {
 func TestAttachBlocked(t *testing.T) { testAttachBlocked(t) }
 
 // The program goes on without its main thread.
-func TestAttachBlockedEnded(t *testing.T) { testAttachBlocked(t, "0", "x") }
+func TestAttachBlockedNoMain(t *testing.T) { testAttachBlocked(t, "0", "x") }
 
 func testAttachBlocked(t *testing.T, args ...string) {
 	a, cmd := alone(t, "blocked", args...)

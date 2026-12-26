@@ -202,12 +202,13 @@ func TestLoopObjects(t *testing.T) {
 	a := startSource(t, "main.cpp", `#include <cstdio>
 #include <string>
 #include <unistd.h>
-static int over;
+static int over, rounds;
 int main(int argc, char **) {
 	int tick = 0;
 	std::string name(argc, 'x');
 	size_t size = 0;
 	for (;;) {
+		rounds++; // a long instruction, for signals
 		tick++;
 		if (over) break;
 		usleep(3000);
