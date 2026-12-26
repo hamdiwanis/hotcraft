@@ -206,6 +206,7 @@ func TestShowsCommands(t *testing.T) {
 	t.Parallel()
 	a := startMode(t, "app", "off")
 	a.patched(a.edit("main.cpp", `"v1"`, `"v2"`), "label()")
+	a.waitLogNote("compiled every file once")
 	for _, f := range []string{"hot.cpp", "main.cpp", "other.cpp", "util.c"} {
 		if len(a.shown(0, f)) == 0 {
 			t.Errorf("no command for %s", f)
