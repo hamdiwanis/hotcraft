@@ -423,6 +423,36 @@ func TestTentative(t *testing.T) {
 	}
 }
 
+func TestModel(t *testing.T) {
+	t.Parallel()
+	const text, got = "static int n; int f(void) { return n; }", 7 << 40
+	for _, cc := range compilers()["linux"] {
+		make := func(src string) *obj.File { return object(t, append(slices.Clone(cc), "-mcmodel=large"), src) }
+		p := started("linux", map[string]*obj.File{"a.c": make(text)})
+		change := []Change{{Source: "a.c", New: make("extern int rand(void); static int n, *at = &n; int f(void) { return n + *at + rand(); }")}}
+		if _, err := p.Link(change); err == nil || !strings.Contains(err.Error(), "_GLOBAL_OFFSET_TABLE_") {
+			t.Errorf("%s: a program without a table: %v", cc, err)
+		}
+		p.Globals["_GLOBAL_OFFSET_TABLE_"] = &Known{Addr: got}
+		l, err := p.Link(change)
+		if err != nil {
+			t.Fatalf("%s: %v", cc, err)
+		}
+		has := func(v uint64) bool { return strings.Contains(string(l.Code), string(le.AppendUint64(nil, v))) }
+		if n := p.Locals["a.c"]["n"].Addr; !has(n - got) {
+			t.Errorf("%s: no distance to n: %x", cc, l.Code)
+		}
+	}
+	const size = "int n; int f(void) { __asm__(\".pushsection .text.f; .reloc ., R_X86_64_TYPE, n; .quad 0; .popsection\"); return 1; }"
+	for _, cc := range compilers()["linux"] {
+		make := func(as string) *obj.File { return object(t, cc, strings.Replace(size, "TYPE", as, 1)) }
+		p := started("linux", map[string]*obj.File{"a.c": make("SIZE32")})
+		if _, err := p.Link([]Change{{Source: "a.c", New: make("SIZE64")}}); err == nil || !strings.Contains(err.Error(), "f uses something that hotcraft can't link (relocation type 33)") {
+			t.Errorf("%s: %v", cc, err)
+		}
+	}
+}
+
 func TestAlign(t *testing.T) {
 	t.Parallel()
 	const text = "int f(void) { return 1; } int g(void) { return 1; }"

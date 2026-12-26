@@ -774,7 +774,7 @@ func (w *whole) untouched() error {
 			copy(want, it.was.Data)
 			for _, r := range it.was.Relocs {
 				size := uint64(4)
-				if r.Kind == obj.Abs64 || r.Kind == obj.Diff64 || r.Kind == obj.PCRel64 {
+				if r.Kind.Wide() {
 					size = 8
 				}
 				if r.Off < n {

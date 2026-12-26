@@ -861,7 +861,7 @@ func (l *linker) visit(pl *place, r obj.Reloc, unwind bool) {
 		return
 	}
 	if r.Kind == obj.Unknown {
-		l.reason("%s uses something that hotcraft can't link (relocation type %d)", pl.atom.Name(), r.Add)
+		l.reason("%s uses something that hotcraft can't link (relocation type %d)", pl.atom.Name(), r.Type)
 		return
 	}
 	for _, s := range []*obj.Sym{r.Sym, r.Sub} {
@@ -1096,6 +1096,16 @@ func (l *linker) apply(pl *place, r obj.Reloc, base uint64, unwind bool) error {
 		return l.put32(at, int64(v-at))
 	case obj.GOTPCRel32, obj.TPOffGOT32:
 		return l.put32(at, int64(l.slot(s)+uint64(r.Add)-at))
+	case obj.GOTOff64, obj.GOTSlot64:
+		got, err := l.extern(&obj.Sym{Name: "_GLOBAL_OFFSET_TABLE_"}, false)
+		if err != nil {
+			return err
+		}
+		if r.Kind == obj.GOTSlot64 {
+			v = l.slot(s) + uint64(r.Add)
+		}
+		le.PutUint64(l.bytes(at), v-got)
+		return nil
 	case obj.Call26:
 		if d := int64(v - at); d < -(1<<27) || d >= 1<<27 {
 			v = l.stub(pl.source, v)

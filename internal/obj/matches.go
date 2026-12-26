@@ -70,7 +70,7 @@ func (a *Atom) matches(code []byte) bool {
 			p, q := bytes.Clone(a.Data[i:i+x.Len]), bytes.Clone(code[j:j+y.Len])
 			for _, r := range in {
 				n := 4
-				if r.Kind == Abs64 {
+				if r.Kind.Wide() {
 					n = 8
 				}
 				o := int(r.Off) - i

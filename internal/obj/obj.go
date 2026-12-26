@@ -83,11 +83,18 @@ const (
 	Abs32                  // S + A, below 4 GiB
 	Abs32S                 // S + A, sign-extended
 	TPOff32                // S's offset from the thread pointer + A
-	Unknown                // can't be linked; Add is the file's own number for it
+	Unknown                // can't be linked
 	TLSPair32              // PC-relative address of S's module and its offset there
 	TLSModule32            // PC-relative address of the file's module and 0
 	TLSOff32               // S's offset in its module
+	GOTOff64               // S + A - the program's global offset table
+	GOTSlot64              // the same for a pointer to S
 )
+
+// Wide reports whether it's for 8 bytes.
+func (k RelocKind) Wide() bool {
+	return slices.Contains([]RelocKind{Abs64, PCRel64, Diff64, GOTOff64, GOTSlot64}, k)
+}
 
 type Reloc struct {
 	Off  uint64
@@ -97,8 +104,9 @@ type Reloc struct {
 	Add  int64
 	Tail uint8 // x86-64: bytes of the instruction after a PC-relative place
 
-	ThreadLocal bool // S is one, and its address won't do
-	Unread      bool // it's in or behind an instruction that hotcraft doesn't know, so Tail may be wrong
+	Type        uint32 // of an Unknown one: the file's own number for it
+	ThreadLocal bool   // S is one, and its address won't do
+	Unread      bool   // it's in or behind an instruction that hotcraft doesn't know, so Tail may be wrong
 }
 
 // A Frame is the unwind information of one function: a DWARF FDE, and the
@@ -193,7 +201,7 @@ func open(path string, optimised bool) (*File, error) {
 	f := &File{Path: path, Defs: map[string]*Sym{}, Frames: map[*Atom][]*Frame{}}
 	switch {
 	case bytes.HasPrefix(b, []byte("\x7fELF")):
-		err = f.readELF(b, optimised)
+		err = f.readELF(b)
 	case bytes.HasPrefix(b, []byte("\xcf\xfa\xed\xfe")):
 		f.arm64 = true
 		err = f.readMachO(b)

@@ -6,6 +6,7 @@ import (
 	"debug/elf"
 	"encoding/binary"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -14,9 +15,12 @@ import (
 
 var le = binary.LittleEndian
 
+// large matches the sections of -mcmodel=medium and large that may be far away.
+var large = regexp.MustCompile(`^\.l(text|rodata|data|bss)\b`)
+
 // readELF makes one atom of each section: hotcraft compiles with
 // -ffunction-sections -fdata-sections, so each holds one function or variable.
-func (f *File) readELF(b []byte, optimised bool) error {
+func (f *File) readELF(b []byte) error {
 	e, err := elf.NewFile(bytes.NewReader(b))
 	if err != nil {
 		return err
@@ -34,7 +38,7 @@ func (f *File) readELF(b []byte, optimised bool) error {
 	}
 	atoms := make([]*Atom, len(e.Sections))
 	for i, s := range e.Sections {
-		s.Name = mangle.Plain(s.Name)
+		s.Name = large.ReplaceAllString(mangle.Plain(s.Name), ".$1")
 		if s.Name == ".note.GNU-stack" {
 			f.ExecStack = s.Flags&elf.SHF_EXECINSTR != 0
 		}
@@ -162,13 +166,15 @@ func (f *File) readELF(b []byte, optimised bool) error {
 			}
 			if e.Machine == elf.EM_AARCH64 {
 				t := elf.R_AARCH64(uint32(info))
-				k, ok := aarch64[t]
-				if ok {
-					r.Kind, r.ThreadLocal = k, k == TPPage21 || k == TPPageOff12
-					rs = append(rs, r)
-				} else if t != elf.R_AARCH64_NONE {
-					return fmt.Errorf("unsupported relocation %v in %s", t, e.Sections[s.Info].Name)
+				if t == elf.R_AARCH64_NONE {
+					continue
 				}
+				k, ok := aarch64[t]
+				if !ok {
+					k, r.Type = Unknown, uint32(t)
+				}
+				r.Kind, r.ThreadLocal = k, k == TPPage21 || k == TPPageOff12
+				rs = append(rs, r)
 				continue
 			}
 			t := elf.R_X86_64(uint32(info))
@@ -177,10 +183,14 @@ func (f *File) readELF(b []byte, optimised bool) error {
 				continue
 			case elf.R_X86_64_64:
 				r.Kind = Abs64
-			case elf.R_X86_64_PC32:
+			case elf.R_X86_64_PC32, elf.R_X86_64_GOTPC32:
 				r.Kind = PCRel32
-			case elf.R_X86_64_PC64:
+			case elf.R_X86_64_PC64, elf.R_X86_64_GOTPC64:
 				r.Kind = PCRel64
+			case elf.R_X86_64_GOTOFF64, elf.R_X86_64_PLTOFF64:
+				r.Kind = GOTOff64
+			case elf.R_X86_64_GOT64:
+				r.Kind = GOTSlot64
 			case elf.R_X86_64_PLT32:
 				r.Kind = Call32
 			case elf.R_X86_64_GOTPCREL, elf.R_X86_64_GOTPCRELX, elf.R_X86_64_REX_GOTPCRELX:
@@ -200,10 +210,7 @@ func (f *File) readELF(b []byte, optimised bool) error {
 			case elf.R_X86_64_DTPOFF32:
 				r.Kind, r.ThreadLocal = TLSOff32, true
 			default:
-				if !optimised {
-					return fmt.Errorf("unsupported relocation %v in %s", t, e.Sections[s.Info].Name)
-				}
-				r.Kind, r.Add = Unknown, int64(t)
+				r.Kind, r.Type = Unknown, uint32(t)
 			}
 			rs = append(rs, r)
 		}

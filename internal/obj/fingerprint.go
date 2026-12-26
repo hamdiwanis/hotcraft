@@ -41,6 +41,9 @@ func (f *File) Fingerprint(a *Atom) string {
 	}
 	for _, r := range a.Relocs {
 		fmt.Fprintf(h, "\n%d %d ", r.Off, r.Kind)
+		if r.Kind == Unknown {
+			fmt.Fprintf(h, "%d ", r.Type)
+		}
 		f.target(h, a, r, r.Sym)
 		if r.Sub != nil {
 			io.WriteString(h, " - ")
