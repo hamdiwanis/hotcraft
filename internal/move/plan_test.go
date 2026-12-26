@@ -83,14 +83,18 @@ func compilers(t *testing.T) map[string]compiler {
 	if cc == "" {
 		cc = "cc"
 	}
-	out := map[string]compiler{"host": {t, "run", []string{cc, "-ffunction-sections"}}}
+	host := []string{cc, "-ffunction-sections"}
+	if b, _ := exec.Command(cc, "--version").Output(); !strings.Contains(string(b), "clang") {
+		host = append(host, "-fmerge-constants") // as hcc compiles with gcc
+	}
+	out := map[string]compiler{"host": {t, "run", host}}
 	if runtime.GOOS == "darwin" {
-		out["host"] = compiler{t, "_run", []string{cc, "-ffunction-sections"}}
+		out["host"] = compiler{t, "_run", host}
 	} else if clang, err := exec.LookPath("clang"); err == nil {
 		out["macOS"] = compiler{t, "_run", []string{clang, "-target", "arm64-apple-macos11"}}
 	}
 	if runtime.GOOS == "linux" && runtime.GOARCH == "amd64" {
-		out["AVX"] = compiler{t, "run", []string{cc, "-ffunction-sections", "-march=x86-64-v3"}}
+		out["AVX"] = compiler{t, "run", append(slices.Clone(host), "-march=x86-64-v3")}
 	}
 	return out
 }
