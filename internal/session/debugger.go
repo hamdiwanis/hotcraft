@@ -13,9 +13,12 @@ func (e *Debugger) Error() string { return e.Why }
 // Debugged may be called at any time.
 func (s *Session) Debugged() bool { return s.Conn != nil && traced(int(s.Conn.PID)) }
 
+// Silent reports whether the program should have answered by now. It may be called at any time.
+func (s *Session) Silent() bool { return s.Conn != nil && s.Conn.Waiting() > time.Second }
+
 // Halted reports whether hcc waits for a program that a debugger or a signal has stopped. It may be called at any time.
 func (s *Session) Halted() bool {
-	return s.Conn != nil && s.Conn.Waiting() > time.Second && (s.Debugged() || stopped(int(s.Conn.PID)))
+	return s.Silent() && (s.Debugged() || stopped(int(s.Conn.PID)))
 }
 
 // Stopped reports whether one of them has stopped the program. It may be called at any time.

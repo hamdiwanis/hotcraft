@@ -200,22 +200,25 @@ func (r *runner) pass(began time.Time, told *bool) {
 	if !r.started {
 		return
 	}
-	halted := r.alive && r.s.Halted()
-	if halted && !*told {
+	silent := r.alive && r.s.Silent()
+	switch {
+	case !silent || *told:
+	case r.s.Halted():
 		*told = true
 		by := "a signal"
 		if r.s.Debugged() {
 			by = "a debugger"
 		}
 		r.say("·", "%s has stopped the program. hcc goes on when the program does", by)
+	case r.s.Conn.Waiting() > patience && r.s.Conn.Loading():
+		*told = true
+		r.say("·", "the program is loading a library, or goes through the list of them. hcc goes on when that is done")
 	}
-	switch {
-	case r.pid != 0:
-		if halted && r.signalled() {
-			r.s.Conn.Close()
-		}
-	case len(r.term) > 0 && len(r.crashes) == 0:
+	if r.pid == 0 && len(r.term) > 0 && len(r.crashes) == 0 {
 		r.obey(<-r.term)
+	}
+	if silent && !r.ordered && r.signalled() {
+		r.s.Conn.Cut(errStopped)
 	}
 	select {
 	case <-r.kill:

@@ -18,6 +18,9 @@ var (
 	// What these own is on the heap, and stays there.
 	owners = regexp.MustCompile(`^_ZN(Ss|Sa|K?St(3__1)?(7__cxx11)?\d+(basic_string|basic_[io]?stringstream|vector|_Vector_base|deque|_Deque_base|list|_List_base|forward_list|_Fwd_list_base|map|set|multimap|multiset|_Rb_tree|__tree|unordered_\w+|_Hashtable|__hash_table|shared_ptr|__shared_ptr|__shared_count|weak_ptr|function|_Function_base|any|allocator|new_allocator|__new_allocator|\w*_error|\w*exception|out_of_range|invalid_argument|bad_\w+)[ID])|^_ZNSt(3__1)?10unique_ptrI.*14default_delete`)
 
+	// These keep the loader's lock while they call the program.
+	loader = regexp.MustCompile(`^(dl_iterate_phdr|dlm?open|dlclose|dlv?sym)$`)
+
 	library = regexp.MustCompile(`^_ZN?K?(S[abdiost]|9__gnu_cxx)`)
 )
 

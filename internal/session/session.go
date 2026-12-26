@@ -956,6 +956,7 @@ func (s *Session) Attach(ctx context.Context, t *attach.Target) error {
 	if err != nil {
 		return err
 	}
+	defer context.AfterFunc(ctx, func() { c.Cut(context.Cause(ctx)) })()
 	c.Follow(signals())
 	s.joined = true
 	var patched []agent.Edited

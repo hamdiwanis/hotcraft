@@ -237,6 +237,9 @@ func (s *Session) describe(raw *agent.Crash) *Crash {
 			c.Hopeless = "it wasn't in a function of the program, or its stack is damaged"
 		}
 	}
+	if i := slices.IndexFunc(c.calls, func(f call) bool { return f.fn == nil && loader.MatchString(f.Name) }); i >= 0 && c.Hopeless == "" {
+		c.Hopeless = fmt.Sprintf("it was called by %s, which holds a lock that hcc needs too", c.calls[i].Name)
+	}
 	if !unknown || len(c.calls) > 0 && c.calls[0].fn != nil { // or it could be a static function
 		s.place(c, d)
 	}

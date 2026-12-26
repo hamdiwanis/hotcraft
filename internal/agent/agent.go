@@ -137,7 +137,9 @@ type Hello struct {
 type Conn struct {
 	c net.Conn
 	Hello
-	since     atomic.Int64 // when the unanswered request was made
+	since     atomic.Int64          // when the unanswered request was made
+	asked     atomic.Uint32         // which one that is
+	why       atomic.Pointer[error] // see Cut
 	replies   chan answer
 	over      chan struct{} // closed when nothing more is read
 	loads     chan uint32
@@ -274,6 +276,12 @@ func decode(b []byte, to any) error {
 
 func (a *Conn) Close() error { return a.c.Close() }
 
+// Cut closes the connection, and the request that isn't answered yet fails with why. It may be called at any time.
+func (a *Conn) Cut(why error) {
+	a.why.CompareAndSwap(nil, &why)
+	a.Close()
+}
+
 // End closes the connection of a process that has ended, once all that it sent
 // is read.
 func (a *Conn) End() {
@@ -403,6 +411,7 @@ func (a *Conn) request(op uint32, body []byte) ([]byte, error) {
 	}
 	msg := le.AppendUint32(nil, op)
 	msg = le.AppendUint32(msg, uint32(len(body)))
+	a.asked.Store(op)
 	a.since.Store(time.Now().UnixNano())
 	defer a.since.Store(0)
 	if _, err := a.c.Write(append(msg, body...)); err != nil {
@@ -449,6 +458,9 @@ var ErrDamaged = errors.New("the program's answer to hcc is damaged, so it can't
 var ErrGone = pause.ErrGone
 
 func (a *Conn) gone(err error) error {
+	if why := a.why.Load(); why != nil && err != nil {
+		return *why
+	}
 	if err != nil && a.broken.Load() {
 		return ErrDamaged
 	}
@@ -465,6 +477,9 @@ func (a *Conn) Waiting() time.Duration {
 	}
 	return 0
 }
+
+// Loading reports whether the unanswered request needs the loader's lock. The program holds that while it loads a library.
+func (a *Conn) Loading() bool { return slices.Contains([]uint32{2, 51, 60, 61, 65}, a.asked.Load()) }
 
 // change makes a request that changes the program, and its forks after it.
 func (a *Conn) change(op uint32, body []byte) error {

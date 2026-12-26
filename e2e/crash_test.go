@@ -365,6 +365,9 @@ func TestCrashCommands(t *testing.T) {
 	}
 }
 
+// A crash while the loader's lock is taken.
+const whileListing = "extern \"C\" int dl_iterate_phdr(int (*)(struct dl_phdr_info *, size_t, void *), void *);\nint each(struct dl_phdr_info *, size_t, void *) {\n\t" + null + "\n\treturn 1;\n}\n\nconst char *title() {\n"
+
 // These end the program, as without hotcraft.
 func TestCrashHopeless(t *testing.T) {
 	t.Parallel()
@@ -376,7 +379,8 @@ func TestCrashHopeless(t *testing.T) {
 	}
 	if runtime.GOOS == "linux" { // malloc finds the damage while it holds its lock
 		cases = append(cases, struct{ name, old, crash, why string }{"heap lock", "return \"one\";",
-			"char *p = (char *)malloc(40000); memset(p + 40000, 0xff, 32); return malloc(60000) ? \"one\" : \"\";", "malloc"})
+			"char *p = (char *)malloc(40000); memset(p + 40000, 0xff, 32); return malloc(60000) ? \"one\" : \"\";", "malloc"},
+			struct{ name, old, crash, why string }{"loader", "const char *title() {", whileListing + "\tdl_iterate_phdr(each, nullptr);", "it was called by dl_iterate_phdr, which holds a lock that hcc needs too"})
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
