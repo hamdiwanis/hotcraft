@@ -147,6 +147,7 @@ type Session struct {
 	pchs       pchs
 	clang      sync.Map // by compiler
 	predefined sync.Map // by the commands that ask for them
+	hidden     sync.Map // sources that turned out to be C++, with their options
 	faster     faster
 	sped       bool               // speedUpAll did its work
 	dated      map[string]*module // by path: libraries loaded later whose files have old initial values
@@ -1205,12 +1206,28 @@ func (s *Session) show(ctx context.Context, u *unit) {
 // compileWith compiles a unit, the fast way if f isn't nil. src is the source
 // then. The object file is moved to keep, or deleted if that is "".
 func (s *Session) compileWith(ctx context.Context, u *unit, f *fast, src, keep string) (c compiled, err error) {
-	dir, err := s.within("o", func(dir string) (err error) {
-		c, err = s.compileIn(ctx, dir, u, f, src, keep)
-		return err
-	})
-	os.RemoveAll(dir)
+	once := func() {
+		var dir string
+		dir, err = s.within("o", func(dir string) (err error) {
+			c, err = s.compileIn(ctx, dir, u, f, src, keep)
+			return err
+		})
+		os.RemoveAll(dir)
+	}
+	once()
+	left := func(cxx bool) bool { return len(u.AllTypes(nil, false, cxx)) == 0 }
+	if err == nil && c.types[layout.Cxx] != "" && left(s.hidesCxx(u)) && !left(true) {
+		s.hidden.Store([2]string{u.Source, u.Options()}, true)
+		once()
+	}
 	return c, err
+}
+
+// hidesCxx reports whether a source was compiled as C++ though its command
+// doesn't say so.
+func (s *Session) hidesCxx(u *unit) bool {
+	_, ok := s.hidden.Load([2]string{u.Source, u.Options()})
+	return ok
 }
 
 func (s *Session) compileIn(ctx context.Context, dir string, u *unit, f *fast, src, keep string) (c compiled, err error) {
@@ -1255,11 +1272,7 @@ func (s *Session) compileIn(ctx context.Context, dir string, u *unit, f *fast, s
 	if err != nil {
 		return c, err
 	}
-	m, err := s.macros(ctx, &u.Entry)
-	if err == nil {
-		err = s.compiler(ctx, &u.Entry, u.AllTypes(args, clang, m.cxx))
-	}
-	if errors.Is(err, errSlow) {
+	if err := s.compiler(ctx, &u.Entry, u.AllTypes(args, clang, s.hidesCxx(u))); errors.Is(err, errSlow) {
 		return c, s.tooSlow(u.Source, u.Dir)
 	} else if err != nil {
 		return c, err

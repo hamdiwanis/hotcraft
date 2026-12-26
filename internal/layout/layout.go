@@ -37,6 +37,9 @@ type Types map[string]string
 // Compiler is the name under which Types has the compiler's version.
 const Compiler = "the compiler"
 
+// Cxx is in Types if gcc took the file for C++.
+const Cxx = "C++"
+
 func version(producer string) string {
 	producer, _, _ = strings.Cut(producer, " -")
 	if f := strings.SplitN(producer, " ", 3); f[0] == "GNU" && len(f) == 3 {
@@ -626,6 +629,9 @@ func walk(d *data, r *dwarf.Reader, scope string, out Types, calls *operators) e
 			calls.dir, _ = e.Val(dwarf.AttrCompDir).(string)
 			if made, _ := e.Val(dwarf.AttrProducer).(string); made != "" {
 				out[Compiler] = version(made)
+				if strings.HasPrefix(made, "GNU C++") {
+					out[Cxx] = "yes"
+				}
 			}
 			calls.files = files(d.Data, e)
 		case dwarf.TagLexDwarfBlock:

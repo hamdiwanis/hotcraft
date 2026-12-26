@@ -773,8 +773,7 @@ func (s *Session) compileLoose(v *body, live *obj.File, name string) (l loose, e
 	if err != nil {
 		return l, failed
 	}
-	m, err := s.macros(s.ctx, &u.Entry)
-	if err != nil || s.compiler(s.ctx, &u.Entry, u.AllTypes(args, clang, m.cxx)) != nil {
+	if err := s.compiler(s.ctx, &u.Entry, u.AllTypes(args, clang, s.hidesCxx(u))); err != nil {
 		return l, failed
 	}
 	if !u.current() {

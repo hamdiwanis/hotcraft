@@ -22,7 +22,6 @@ import (
 type macros struct {
 	options []string
 	other   []string // those that can't
-	cxx     bool     // the compiler takes the file for C++
 }
 
 type asked struct {
@@ -35,7 +34,8 @@ var ofPosition = []string{"__PIC__", "__PIE__", "__pic__", "__pie__"}
 // macros asks the compiler, in front, because a save may wait for the answer.
 func (s *Session) macros(ctx context.Context, e *compdb.Entry) (macros, error) {
 	ctx = context.WithValue(context.WithValue(ctx, inFront{}, true), rushed{}, nil)
-	v, _ := s.predefined.LoadOrStore(fmt.Sprintf("%q %q", e.Macros(false, ""), e.Macros(true, "")), &asked{turn: newTurn()})
+	build, own := e.Macros(false), e.Macros(true)
+	v, _ := s.predefined.LoadOrStore(fmt.Sprintf("%q %q", build, own), &asked{turn: newTurn()})
 	a := v.(*asked)
 	if _, err := a.take(ctx); err != nil {
 		return macros{}, err
@@ -44,19 +44,10 @@ func (s *Session) macros(ctx context.Context, e *compdb.Entry) (macros, error) {
 	if a.macros != nil {
 		return *a.macros, nil
 	}
-	dir, err := folder(s.tmp, "m")
-	if err != nil {
-		return macros{}, err
-	}
-	defer os.RemoveAll(dir)
-	empty := filepath.Join(dir, "empty.c")
-	if err := os.WriteFile(empty, nil, 0o600); err != nil {
-		return macros{}, err
-	}
 	var out [2]string
 	var errs [2]error
 	var wg sync.WaitGroup
-	for i, args := range [][]string{e.Macros(false, empty), e.Macros(true, empty)} {
+	for i, args := range [][]string{build, own} {
 		wg.Go(func() { out[i], errs[i] = s.exec(ctx, e.Dir, args) })
 	}
 	wg.Wait()
@@ -67,9 +58,7 @@ func (s *Session) macros(ctx context.Context, e *compdb.Entry) (macros, error) {
 		}
 	}
 	if errs[0] == nil && errs[1] == nil {
-		own := defined(out[1])
-		m = differing(defined(out[0]), own)
-		_, m.cxx = own["__cplusplus"]
+		m = differing(defined(out[0]), defined(out[1]))
 	}
 	a.macros = &m
 	return m, nil

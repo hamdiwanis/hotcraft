@@ -218,9 +218,8 @@ func (e *Entry) Alone(clang bool, more ...string) string {
 }
 
 // Macros returns the command that lists the macros that the compiler defines by
-// itself: with hotcraft's own options, or as in the build. If only the compiler knows
-// what it takes a .c file for, it gets empty, which is one.
-func (e *Entry) Macros(own bool, empty string) []string {
+// itself: with hotcraft's own options, or as in the build.
+func (e *Entry) Macros(own bool) []string {
 	args := e.flags()
 	if !own {
 		args = e.options()
@@ -231,11 +230,7 @@ func (e *Entry) Macros(own bool, empty string) []string {
 		}
 	}
 	args = slices.DeleteFunc(without(args, including(args)), func(a string) bool { return strings.Contains(a, "-prefix-map=") })
-	args = append(args, "-dM", "-E")
-	if e.asked() == "" && filepath.Ext(e.Source) == ".c" {
-		return append(args, empty)
-	}
-	return append(args, "-x", e.language(), os.DevNull)
+	return append(args, "-x", e.language(), "-dM", "-E", os.DevNull)
 }
 
 // List returns the command that only writes the header list.
