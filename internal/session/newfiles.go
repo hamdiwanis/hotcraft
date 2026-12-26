@@ -46,6 +46,7 @@ type around struct {
 	dropped []string
 	options []string // why other compiler options need a restart
 	said    string   // why the last save wasn't patched
+	refused int64    // when that was last told
 }
 
 // NewFile is a source that the program had nothing of.
@@ -435,7 +436,7 @@ func (s *Session) Patch(ctx context.Context, files map[string]bool, current func
 			return nil, err
 		}
 	}
-	n := &s.around
+	n, began := &s.around, time.Now().UnixNano()
 	if len(files) > 0 { // the save may need a command that was just added
 		s.relist()
 	}
@@ -468,7 +469,8 @@ func (s *Session) Patch(ctx context.Context, files map[string]bool, current func
 	if s.cut(err) || errors.Is(err, ErrWaiting) {
 		return nil, err
 	}
-	made := !slices.Contains(slices.Collect(maps.Values(n.arrived)), false)
+	last := n.refused - int64(coarse)
+	later := slices.ContainsFunc(slices.Collect(maps.Keys(n.arrived)), func(f string) bool { return !n.arrived[f] && touched(f) >= last })
 	clear(n.arrived)
 	for _, u := range s.units {
 		u.news = false
@@ -476,9 +478,10 @@ func (s *Session) Patch(ctx context.Context, files map[string]bool, current func
 	if err != nil {
 		again := err.Error() == n.said
 		n.said = err.Error()
-		if again && len(hit) == 0 && (made || !s.Rebuilds || !errors.As(err, &re)) {
+		if again && len(hit) == 0 && (!later || !s.Rebuilds || !errors.As(err, &re)) {
 			return nil, &Repeated{err}
 		}
+		n.refused = began
 		return nil, err
 	}
 	if !slices.ContainsFunc(s.units, func(u *unit) bool { return u.pending || u.waiting }) {

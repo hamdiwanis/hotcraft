@@ -476,8 +476,22 @@ func TestPairPaused(t *testing.T) {
 	a.change("client.c", "return view.nothing;", "return view.width;")
 	a.says("patch", "server: patched twice", "client: patched twice", "client 2: patched twice")
 
+	// server.c changed before the clients refuse something: no reason to try again.
+	a.change("server.c", "answered += 2;", "answered += 3;")
+	a.says("patch", "server: patched answer")
 	from = len(a.snapshot(&a.log))
+	a.change("proto.h", " width;", " more, width;")
 	a.says("resume", "every save is patched again")
+	a.waitLogFrom(from, "client: not patched")
+	time.Sleep(500 * time.Millisecond)
+	if log := strings.Join(a.snapshot(&a.log)[from:], "\n"); strings.Count(log, "client: not patched") != 1 {
+		t.Errorf("want it once: %s", log)
+	}
+	a.edit("proto.h", " more, width;", " width;")
+	from = len(a.snapshot(&a.log))
+	a.says("pause", "paused")
+	a.says("resume", "every save is patched again")
+	a.waitLogFrom(from, "every save is patched again")
 	a.patched(a.edit("shared.c", "x * 4", "x * 5"), "twice in server, client, client 2")
 	a.went(client, a.from("client"))
 	if log := strings.Join(a.snapshot(&a.log)[from:], "\n"); strings.Count(log, "every save is patched again") != 1 {
