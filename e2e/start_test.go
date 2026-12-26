@@ -38,7 +38,7 @@ func (a *app) calls() []string {
 func (a *app) called() (out []string) {
 	b, _ := os.ReadFile(filepath.Join(a.dir, "calls"))
 	for l := range strings.Lines(string(b)) {
-		if l = strings.TrimSpace(l); !strings.HasSuffix(l, " --version") {
+		if l = strings.TrimSpace(l); !strings.HasSuffix(l, " --version") && !strings.HasSuffix(l, " -dM -E /dev/null") {
 			out = append(out, l)
 		}
 	}
@@ -46,7 +46,7 @@ func (a *app) called() (out []string) {
 }
 
 func (a *app) hold() string {
-	return `case "$*" in *--version) ;; *) while [ -e '` + a.dir + `/hold' ]; do sleep 0.02; done;; esac`
+	return `case "$*" in *--version|*" -dM -E /dev/null") ;; *) while [ -e '` + a.dir + `/hold' ]; do sleep 0.02; done;; esac`
 }
 
 // stalled has the compilers wait until the first edit was made.
@@ -586,14 +586,15 @@ func TestFirstCompileFails(t *testing.T) {
 	a.waitLog("compile error")
 	a.waitLog("not today")
 	from := len(a.snapshot(&a.log))
-	if said := a.edit("main.cpp", `"v1"`, `"v2"`); !strings.Contains(said, "not today") {
+	a.patched(a.edit("main.cpp", `"v1"`, `"v2"`), "label()")
+	if said := a.edit("app.h", "x * 1", "x * 3"); !strings.Contains(said, "not today") {
 		t.Errorf("one file isn't known: %s", said)
 	}
-	a.want(a.next(), "label", "v1")
+	a.want(a.next(), "label", "v2", "scaled", "7")
 	a.touch("fixed")
 	a.edit("other.cpp", "return scale(7);", "return scale(8);")
-	a.waitLogFrom(from, "patched other_scaled(), label()")
-	a.want(a.next(), "label", "v2", "scaled", "8")
+	a.waitLogFrom(from, "patched other_scaled(), scale(int)")
+	a.want(a.next(), "label", "v2", "scaled", "24")
 }
 
 func TestHeaderDuringFirstBuild(t *testing.T) {
