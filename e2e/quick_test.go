@@ -181,7 +181,7 @@ func TestQuickRestart(t *testing.T) {
 	t.Parallel()
 	a := build(t, "app")
 	a.stalledBut("util.c")
-	a.startBuild()
+	a.start("off", []string{"-build", "sh '" + a.dir + "/build.sh'"})
 	first := a.next()
 	a.patched(a.edit("util.c", `"c1"`, `"c2"`), "c_name")
 	time.AfterFunc(500*time.Millisecond, a.release)
@@ -248,7 +248,7 @@ func TestQuickWrong(t *testing.T) {
 			})
 			a.stalledBut("twice.c")
 			if how == "restart" {
-				a.startBuild()
+				a.start("off", []string{"-build", "sh '" + a.dir + "/build.sh'"})
 			} else {
 				a.start("off", nil)
 			}
