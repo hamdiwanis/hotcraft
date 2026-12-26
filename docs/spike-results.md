@@ -819,7 +819,8 @@ program has the code that a new build would have. This needs four checks:
   the declarations in the project's files itself. If one changes, old code that
   still runs and calls that function gets the same wait. `noreturn` and `noexcept`
   count at `-O0` too: there as well, the compiler leaves out what comes after a
-  call that never returns, or what catches an exception.
+  call that never returns, or what catches an exception. So do `ms_abi`, `regcall`
+  and the like: old code puts the parameters into other registers.
 - In its own file, a compiler sees without any declaration that a function throws
   nothing, even at `-O0`. If such a function gets its first exception, its callers
   get new code, and one that is running and couldn't catch it gets the wait. Calls

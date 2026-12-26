@@ -78,6 +78,11 @@ func TestBroken(t *testing.T) {
 		{"#if 1\nvoid f() noexcept;\n#else\nvoid f();\n#endif\nvoid g();", "#if 0\nvoid f() noexcept;\n#else\nvoid f();\n#endif\nvoid g();", "f"},
 		{"void f(); void fail(int);", "void f() noexcept; [[noreturn]] void fail(int);", ""},
 		{"void f() { throw 1; }", "void f() { throw 2; }", ""},
+		{"void f(int);", "__attribute__((ms_abi)) void f(int);", "f"},
+		{"void f(int) __attribute__((sysv_abi));", "void f(int) __attribute__((__ms_abi__));", "f"},
+		{"void f(int); void g();", "void __regcall f(int); void g();", "f"},
+		{"#define A\nA void f(int);\nvoid g();", "#define A __attribute__((vectorcall))\nA void f(int);\nvoid g();", "f"},
+		{"__attribute__((ms_abi)) void f(int a);", "__attribute__((ms_abi)) void f(int b);", ""},
 	} {
 		if got := list(Broken(view(c.old), view(c.new))); got != c.want {
 			t.Errorf("%q to %q: %q, want %q", c.old, c.new, got, c.want)

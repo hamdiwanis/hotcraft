@@ -294,19 +294,30 @@ func Changed(old, new *View) map[string]bool {
 
 // Broken returns those of which something else is promised now than before: that
 // they never return, or never throw. Even without optimisation, a compiler
-// leaves out what would come after.
+// leaves out what would come after. It also returns those that are called in
+// another way.
 func Broken(old, new *View) map[string]bool {
 	if old == nil || new == nil {
 		return nil
 	}
-	words := reaches(slices.Concat(old.files, new.files), nil, func(text string) bool { return promise.MatchString(text) })
+	out := says(old, new, promise)
+	maps.Copy(out, says(old, new, convention))
+	maps.Copy(out, says(new, old, convention)) // to have none is one too
+	return out
+}
+
+// says compares only what matches in each declaration.
+func says(old, new *View, what *regexp.Regexp) map[string]bool {
+	words := reaches(slices.Concat(old.files, new.files), nil, what.MatchString)
 	return changed(old, new, func(text string) string {
-		return strings.Join(slices.DeleteFunc(promise.FindAllString(text, -1), func(t string) bool { return t == "" }), " ") + " " +
+		return strings.Join(what.FindAllString(text, -1), " ") + " " +
 			strings.Join(slices.DeleteFunc(strings.Fields(text), func(t string) bool { return !words[t] }), " ")
 	}, func(n string) bool { return words[n] })
 }
 
 var promise = regexp.MustCompile(`\b(_*[nN]oreturn_*|_*nothrow_*|_*returns_twice_*|(noexcept|throw)( \([^()]*(\([^()]*\)[^()]*)*\))?)( |$)`)
+
+var convention = regexp.MustCompile(`\b_*(ms_abi|sysv_abi|regcall|vectorcall|preserve_(most|all|none)|swift(async)?call|aarch64_vector_pcs|no_calle[er]_saved_registers)_*( |$)`)
 
 // changed compares what is left of each declaration, and looks only at some
 // macros and types.
