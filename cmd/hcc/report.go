@@ -21,7 +21,7 @@ import (
 const reportName = "hcc-report.txt"
 
 // told are the only environment variables that get into a report.
-var told = []string{"CC", "CXX", "ASAN_OPTIONS", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "HOTCRAFT_FAST", "HOTCRAFT_PAUSE", "LANG", "LC_ALL", "TMPDIR", "XDG_CACHE_HOME"}
+var told = []string{"CC", "CXX", "ASAN_OPTIONS", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "HOTCRAFT_FAST", "HOTCRAFT_PAUSE", "HOTCRAFT_RESTART", "LANG", "LC_ALL", "TMPDIR", "XDG_CACHE_HOME"}
 
 // kept gets hcc's messages too, for a report.
 var kept io.Writer
@@ -73,6 +73,12 @@ func (r *runner) writeReport() error {
 	section("environment (only "+strings.Join(told, ", ")+")", env)
 
 	started := "program: " + compdb.Quote(r.args...) + "\nbuild: " + r.command + "\ncompile commands: " + r.db
+	if r.exe != "" {
+		started += "\n-exe " + compdb.Quote(r.exe)
+	}
+	for _, args := range r.and {
+		started += "\n-and " + compdb.Quote(compdb.Quote(args...))
+	}
 	if len(r.args) == 0 {
 		started = ""
 	}
@@ -91,18 +97,20 @@ func (r *runner) writeReport() error {
 			last = tail(string(text), 1000)
 		}
 	}
-	d := &doctor{runner: r}
 	var found bytes.Buffer
+	var commands []compdb.Entry
 	messages = &found
-	d.examine()
+	for _, r := range r.all() {
+		(&doctor{runner: r}).examine()
+		if r.s != nil {
+			commands = append(commands, r.s.Commands()...)
+		} else if r.db != "" && r.rec == nil {
+			more, _ := compdb.Load(r.db)
+			commands = append(commands, more...)
+		}
+	}
 	messages = os.Stderr
 	section("hcc doctor", found.String())
-	var commands []compdb.Entry
-	if r.s != nil {
-		commands = r.s.Commands()
-	} else if r.db != "" && r.rec == nil {
-		commands, _ = compdb.Load(r.db)
-	}
 	section("compile commands", kinds(commands))
 	section("messages of the last run", last)
 

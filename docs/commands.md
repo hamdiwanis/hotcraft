@@ -27,9 +27,9 @@
 
 ## Options
 
-For `hcc run`, and with the same meaning for `hcc doctor` and `hcc report`. Most
-also work with `hcc attach`, `hcc test` and `hcc try`; `hcc` shows which. Some can be in a
-[settings file](settings.md) instead.
+For `hcc run`. Most also work with `hcc attach`, `hcc test` and `hcc try`; `hcc` shows
+which. `hcc doctor` and `hcc report` accept the same options, and use those that say
+what is started and how it is built. Some can be in a [settings file](settings.md) instead.
 
 | Option | What it does |
 |---|---|

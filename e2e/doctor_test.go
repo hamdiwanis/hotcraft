@@ -180,6 +180,16 @@ func TestReport(t *testing.T) {
 	if fi, err := os.Stat(filepath.Join(a.dir, "hcc-report.txt")); err != nil || fi.Mode().Perm() != 0o600 {
 		t.Errorf("%v %v", fi, err)
 	}
+
+	a.write("run.sh", "./app\n")
+	a.env = append(a.env, "HOTCRAFT_RESTART=build")
+	a.in("report", "-exe", "./app", "-and", "./other --port 1", "--", "sh", "run.sh")
+	report += a.text("hcc-report.txt")
+	for _, want := range []string{"HOTCRAFT_RESTART=build\n", "program: sh run.sh\n", "\n-exe ~/app\n-and './other --port 1'\n", "there is no ./other\n"} {
+		if !strings.Contains(report, want) {
+			t.Errorf("no %q", want)
+		}
+	}
 	if t.Failed() {
 		t.Log(report)
 	}
