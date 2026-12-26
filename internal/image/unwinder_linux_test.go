@@ -25,6 +25,8 @@ func TestUnwinderOf(t *testing.T) {
 		{name: "only libgcc", text: throws, flags: static[:1], own: true, found: true},
 		{name: "without the name", text: throws, flags: static, strip: []string{"-N", "__register_frame"}, own: true},
 		{name: "stripped", text: throws, flags: static, strip: []string{"-s"}, own: true},
+		{name: "only libgcc, stripped", text: throws, flags: static[:1], strip: []string{"-s"}, own: true},
+		{name: "stripped and plain", text: "extern \"C\" int dl_iterate_phdr(void *, void *); int main() { return dl_iterate_phdr(0, 0); }", strip: []string{"-s"}},
 		{name: "stripped and shared", text: throws, strip: []string{"-s"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {

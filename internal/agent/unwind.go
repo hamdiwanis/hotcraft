@@ -177,12 +177,26 @@ func (a *Conn) NoUnwinder(from uint64) (path string, found bool) {
 	a.findUnwinders(0)
 	for _, l := range a.images {
 		if u := a.unwinders[l.ID]; u != nil && u.Register == 0 && (u.Lent || l.From == from) {
-			if l.From == a.Exe {
-				path, _ = os.Readlink(a.file(l))
-				return path, true
-			}
-			return l.Path, true
+			return a.named(l), true
 		}
 	}
 	return "", false
+}
+
+// OldUnwinders returns the files of all such modules, as far as hcc has looked.
+func (a *Conn) OldUnwinders() (paths []string) {
+	for _, l := range a.images {
+		if u := a.unwinders[l.ID]; u != nil && u.Register == 0 {
+			paths = append(paths, a.named(l))
+		}
+	}
+	return paths
+}
+
+func (a *Conn) named(l Loaded) string {
+	if l.From == a.Exe {
+		path, _ := os.Readlink(a.file(l))
+		return path
+	}
+	return l.Path
 }

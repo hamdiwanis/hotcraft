@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -113,4 +114,53 @@ func TestOwnUnwinderUnknown(t *testing.T) {
 	a.start(os.Getenv("HOTCRAFT_FAST"), nil, a.dir)
 	contains(t, a.edit("main.cpp", "x > 1000", "x > 1"), "not patched", "app has its own copy of the code that handles exceptions")
 	a.want(a.next(), "caught", "5")
+}
+
+// A library without symbols can't be told about new code, if it has its own
+// copy of the unwinder.
+func TestHiddenUnwinder(t *testing.T) {
+	t.Parallel()
+	const warning = "libodd.so seems to bring its own exception handling"
+	for name, flags := range map[string][]string{"own": {"-static-libgcc"}, "shared": nil} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := buildTargets(t, "unwinder", nil, target{"app", []string{"main.cpp"}, nil, nil})
+			odd := filepath.Join(t.TempDir(), "odd.cpp")
+			if err := os.WriteFile(odd, []byte("struct Tidy { ~Tidy(); };\nTidy::~Tidy() {}\nvoid odd(void (*f)()) { Tidy t; f(); throw 1; }\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			a.sh(slices.Concat([]string{env("CXX", "c++"), "-shared", "-fPIC", "-s"}, flags, []string{odd, "-o", "libodd.so"})...)
+			a.env = []string{"LD_PRELOAD=" + filepath.Join(a.dir, "libodd.so")}
+			a.start(os.Getenv("HOTCRAFT_FAST"), nil, a.dir)
+			a.patched(a.edit("main.cpp", "return x;", "return x + 1;"), "risky(int)")
+			if name == "own" {
+				a.waitLog(warning + ": an exception that it throws through patched code would end the program")
+			}
+			a.patched(a.edit("main.cpp", "return x + 1;", "return x + 2;"), "risky(int)")
+			a.want(a.next(), "caught", "7")
+			want := 0
+			if name == "own" {
+				want = 1
+			}
+			if n := strings.Count(strings.Join(a.snapshot(&a.log), "\n"), warning); n != want {
+				t.Errorf("warned %d times, want %d", n, want)
+			}
+		})
+	}
+}
+
+func TestHiddenUnwinderLoadedLater(t *testing.T) {
+	t.Parallel()
+	a := buildTargets(t, "throws", nil,
+		target{"libengine.so", []string{"engine.cpp"}, []string{"-fPIC"}, nil},
+		target{"app", []string{"main.cpp"}, nil, []string{"-lengine"}})
+	a.sh(env("CXX", "c++"), "-shared", "-fPIC", "-s", "-static-libgcc", "plug.cpp", "-o", "libplug.so")
+	a.killForks()
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil, a.dir)
+	a.patched(a.edit("main.cpp", "throw Error{1}", "throw Error{2}"), "app_throws")
+	from := len(a.snapshot(&a.log))
+	a.touch("load")
+	a.waitLogFrom(from, "libplug.so seems to bring its own exception handling")
+	a.poll("the plug-in", func() bool { return a.next()["modules"] == "3" })
+	a.want(a.next(), "caught", "36")
 }

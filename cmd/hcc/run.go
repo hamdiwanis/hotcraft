@@ -241,6 +241,7 @@ func (r *runner) equip() (undo func()) {
 	if r.verbose {
 		r.s.Notice = func(text string) { r.anytime("·", text) }
 	}
+	r.s.Warn = func(text string) { r.anytime("!", text) }
 	r.mixed = make(chan struct{}, 1)
 	r.s.Loner = func(pid int, why error, mixed bool) {
 		if !mixed {

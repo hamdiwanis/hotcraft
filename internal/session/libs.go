@@ -313,6 +313,7 @@ func (s *Session) look() error {
 	if err := s.Conn.Meet(); err != nil {
 		return err
 	}
+	s.warnOfUnwinders()
 	s.comers = slices.DeleteFunc(s.comers, func(c comer) bool { _, ok := now[c.at.ID]; return !ok })
 	if s.basis == nil {
 		mark(s.units, s.modules())
@@ -1532,6 +1533,19 @@ func (s *Session) write(mods []*module, patches []*link.Patch, res *Result) erro
 	return s.started()
 }
 
+func (s *Session) warnOfUnwinders() {
+	for _, path := range s.Conn.OldUnwinders() {
+		if s.unwound[path] || s.Warn == nil {
+			continue
+		}
+		if s.unwound == nil {
+			s.unwound = map[string]bool{}
+		}
+		s.unwound[path] = true
+		s.Warn(filepath.Base(path) + " seems to bring its own exception handling: an exception that it throws through patched code would end the program")
+	}
+}
+
 func (s *Session) writeOne(p *link.Patch) error {
 	p.Spend()
 	if len(p.Data) > 0 {
@@ -1552,6 +1566,7 @@ func (s *Session) writeOne(p *link.Patch) error {
 		if err := s.Conn.RegisterUnwind(p.Unwind, p.UnwindLen, p.CodeAddr); err != nil {
 			return err
 		}
+		s.warnOfUnwinders()
 	}
 	var frames []pause.Frame
 	for _, f := range p.Frames {

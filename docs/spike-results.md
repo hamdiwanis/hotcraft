@@ -1111,8 +1111,12 @@ in all three.
   that looks for a function's callers, and each copy has to know the new code. hcc
   finds `__register_frame` in the symbols of each file, also of libraries that are
   loaded later and of those that a fork loads itself. It refuses to patch one that
-  has such a copy without that name. A library of somebody else that is stripped
-  isn't found: an exception that it throws through new code ends the program.
+  has such a copy without that name. In a library of somebody else that is
+  stripped, it can't: an exception that it throws through new code ends the
+  program. hcc names each such library that it recognises, with the first patch or when it is loaded. It
+  is stripped, has tables for exceptions, asks the loader for the list of modules, and uses
+  no unwinder of another library. Of 3,266 libraries in the system folders of the test machine,
+  this names one, and that one does have its own (`cygrpc.so` of Google Cloud's tools).
   LLVM's libunwind wants one entry at a time instead of a list, on Linux too.
 - **The address of a new inline function** is the same in all those modules too.
   Constants have one address in each. So has a function that a patch added and

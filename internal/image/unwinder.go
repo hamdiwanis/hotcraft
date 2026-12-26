@@ -3,6 +3,7 @@ package image
 import (
 	"bytes"
 	"debug/elf"
+	"strings"
 )
 
 // Unwinder is a copy of the code that finds the callers of a function when it
@@ -55,7 +56,12 @@ func UnwinderOf(path string) *Unwinder {
 		syms, _ := e.Symbols()
 		note(syms, false)
 	}
-	hidden := all == nil && exceptions && !imports["__gxx_personality_v0"]
+	// Without symbols, it shows in what it asks the loader. Code with clean-up has
+	// to use one, so it is its own if it isn't another library's.
+	hidden := all == nil && exceptions && (imports["dl_iterate_phdr"] || imports["_dl_find_object"])
+	for name := range imports {
+		hidden = hidden && !strings.HasPrefix(name, "_Unwind_")
+	}
 	if at[raise] == 0 && at[find] == 0 && !hidden {
 		return nil
 	}
