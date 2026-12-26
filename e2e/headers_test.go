@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 // A header that comes to lie before another one of the same name, or that
@@ -50,4 +51,45 @@ func TestEarlyHeaderAskedFor(t *testing.T) {
 	a.waitLogNote("compiled every file once")
 	a.patched(a.hears(func() { a.write("opt.h", "#define N 5\n") }), "part")
 	a.want(a.next(), "part", "5")
+}
+
+// While hcc is paused, they wait like any other save.
+func TestHeadersWhilePaused(t *testing.T) {
+	t.Parallel()
+	a := buildFiles(t, map[string]string{
+		"v.h": "#define V 2\n", "inc/v.h": "#define V 1\n", "part.c": "#include \"v.h\"\nint part(void) { return V; }\n",
+		"main.c": printing("int part(void);\n", "part=%d", "part()"),
+	}, func(string) []string { return []string{"-g", "-O0", "-Iinc"} })
+	a.start(os.Getenv("HOTCRAFT_FAST"), []string{"-manual"}, a.dir)
+	a.waitLog("paused: saves wait for hcc patch")
+	a.want(a.next(), "part", "2")
+	waits := func(files ...string) {
+		t.Helper()
+		a.poll("the header to wait", func() bool { return len(a.status().Changed) == len(files) })
+		a.waits(files...)
+	}
+	os.Remove(filepath.Join(a.dir, "v.h"))
+	waits("v.h")
+	a.want(a.next(), "part", "2")
+	a.says("patch", "patched part")
+	a.want(a.next(), "part", "1")
+	a.write("v.h", "#define V 3\n")
+	waits("v.h")
+	a.says("patch", "patched part")
+	a.want(a.next(), "part", "3")
+}
+
+// Before hotcraft has compiled anything.
+func TestEarlyDeletedHeader(t *testing.T) {
+	t.Parallel()
+	a := buildFiles(t, map[string]string{
+		"v.h": "#define V 2\n", "inc/v.h": "#define V 1\n", "part.c": "#include \"v.h\"\nint part(void) { return V; }\n",
+		"main.c": printing("int part(void);\n", "part=%d", "part()"),
+	}, func(string) []string { return []string{"-g", "-O0", "-Iinc"} })
+	a.stalled()
+	a.start("off", nil, a.dir)
+	a.want(a.next(), "part", "2")
+	time.AfterFunc(500*time.Millisecond, a.release)
+	a.patched(a.hears(func() { os.Remove(filepath.Join(a.dir, "v.h")) }), "part")
+	a.want(a.next(), "part", "1")
 }

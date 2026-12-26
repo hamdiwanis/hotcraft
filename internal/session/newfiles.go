@@ -413,8 +413,10 @@ func (s *Session) reload() {
 // save: another file of the same save may have had a mistake.
 func (s *Session) Patch(ctx context.Context, files map[string]bool, current func() bool) (*Result, error) {
 	defer s.Until(ctx)()
+	var using []*unit // before a compile ahead, which doesn't name a deleted header anymore
 	if s.basis != nil {
 		early := s.touches(files)
+		using = slices.DeleteFunc(slices.Clone(early), func(u *unit) bool { return !u.uses(files) })
 		s.learning.Store(len(early) != 1)
 		defer s.learning.Store(false)
 		began := time.Now()
@@ -460,7 +462,7 @@ func (s *Session) Patch(ctx context.Context, files map[string]bool, current func
 		if gained[u] {
 			u.made = nil
 		}
-		if u.news || gained[u] || u.uses(files) {
+		if u.news || gained[u] || u.uses(files) || slices.Contains(using, u) {
 			hit[u] = true
 			if files[u.Source] && s.exe.prog.Spare[u.Source] != nil && !u.lib {
 				s.exe.prog.Fresh[u.Source] = true

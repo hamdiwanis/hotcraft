@@ -354,9 +354,12 @@ func (s *Session) compileFirst(ctx context.Context, t *basis, u *unit) (compiled
 	if t.same(u, files) {
 		c, err := s.group.Load().compile(ctx, s, u, "", func() (compiled, error) { return s.compileWith(ctx, u, nil, "", "") })
 		if err == nil {
-			files = append(c.deps, u.Source)
+			files = append(slices.Clone(c.deps), files...) // it may have missed one that was deleted
 		}
 		if t.same(u, files) {
+			if err == nil {
+				files = append(c.deps, u.Source)
+			}
 			c.made = t.versions(files)
 			if err == nil {
 				s.store(u, c, c.object, t.began, true) // an undo brings it back

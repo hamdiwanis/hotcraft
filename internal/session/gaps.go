@@ -154,6 +154,19 @@ func (s *Session) Removed() (out []string) {
 	return out
 }
 
+// Late is Arrived and Miss for somebody who asks right after a header came or
+// was deleted.
+func (s *Session) Late(stamps map[string]string) []string {
+	s.Miss(stamps)
+	for f, since := range s.gaps.lost {
+		if missing(f) {
+			time.Sleep(time.Until(since.Add(lookEvery + time.Millisecond)))
+		}
+	}
+	s.around.looked = time.Time{}
+	return s.Arrived()
+}
+
 func (g *gaps) tell(files map[string]bool) {
 	for f := range files {
 		if _, ok := g.lost[f]; ok {

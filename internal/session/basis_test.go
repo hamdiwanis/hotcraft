@@ -430,3 +430,29 @@ func TestReplicaManySaves(t *testing.T) {
 		})
 	}
 }
+
+// The compiler takes another header of the same name, and doesn't say so.
+func TestReplicaDeletedHeader(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "cc"), "#!/bin/sh\ncase $* in *a.c*) rm -f "+dir+"/h.h;; esac\nexec "+cmp.Or(os.Getenv("CC"), "cc")+" \"$@\"\n")
+	os.Chmod(filepath.Join(dir, "cc"), 0o755)
+	os.Mkdir(filepath.Join(dir, "inc"), 0o755)
+	write(t, filepath.Join(dir, "inc/h.h"), "int other(void) { return 1; }\n")
+	write(t, filepath.Join(dir, "h.h"), "int first(void) { return 1; }\n")
+	write(t, filepath.Join(dir, "a.c"), "#include \"h.h\"\n")
+	time.Sleep(2 * coarse)
+	s := &Session{tmp: t.TempDir(), basis: newBasis()}
+	s.Until(context.Background())
+	t.Cleanup(s.basis.close)
+	u := &unit{Entry: compdb.Entry{Dir: dir, Source: filepath.Join(dir, "a.c"), Args: []string{filepath.Join(dir, "cc"), "-g", "-Iinc", "-c", "a.c"}}}
+	s.units = []*unit{u}
+	s.basis.add(s.units)
+	c, err := s.compileFirst(t.Context(), s.basis, u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.file.Defs["first"] == nil || !slices.Contains(c.deps, filepath.Join(dir, "h.h")) {
+		t.Errorf("compiled with %q", c.deps)
+	}
+}

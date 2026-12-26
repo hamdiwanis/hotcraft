@@ -147,6 +147,11 @@ func (r *runner) catchUp() error {
 	if r.alive && len(r.crashes) == 0 {
 		r.crashed()
 	}
+	if r.alive {
+		for _, f := range r.s.Late(fresh(r.s.Files())) {
+			r.seen[f] = ""
+		}
+	}
 	for len(r.quit) == 0 && !r.signalled() {
 		if _, changed := r.unsaved(); len(changed) == 0 && !r.loose() {
 			break
