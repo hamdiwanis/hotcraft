@@ -99,8 +99,7 @@ def load(debugger):
     return "loaded"
 
 
-def __lldb_init_module(debugger, _):
-    said = load(debugger)
-    debugger.GetSelectedTarget().GetProcess().Detach()
-    if said:
-        print("\nhotcraft: " + " ".join(said.split()), flush=True)
+said = load(lldb.debugger)
+lldb.debugger.GetSelectedTarget().GetProcess().Detach()
+if said:
+    print("\nhotcraft: " + " ".join(said.split()), flush=True)

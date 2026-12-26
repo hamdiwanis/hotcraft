@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -690,6 +691,69 @@ func TestOtherUser(t *testing.T) {
 	leave(t, target, c)
 	if !alive(cmd) {
 		t.Errorf("the program is gone: %v", cmd.Wait())
+	}
+}
+
+// TestLldb runs what loads the agent on macOS, in the program of another user,
+// who has the folder.
+func TestLldb(t *testing.T) {
+	if _, err := exec.LookPath("lldb"); err != nil {
+		t.Skip(err)
+	}
+	dir, err := os.MkdirTemp("", "hotcraft-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	exe, lib, sock := filepath.Join(dir, "app"), filepath.Join(dir, filepath.Base(library(t))), filepath.Join(dir, "s")
+	for from, to := range map[string]string{build(t, "testdata/spin.c"): exe, library(t): lib} {
+		if b, err := os.ReadFile(from); err != nil || os.WriteFile(to, b, 0o755) != nil {
+			t.Fatal(err)
+		}
+	}
+	l, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	cmd := exec.Command(exe)
+	if os.Geteuid() == 0 {
+		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 65534, Gid: 65534}}
+		if err := errors.Join(os.Chown(lib, 65534, -1), os.Chown(sock, 65534, -1), os.Chown(dir, 65534, -1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		cmd.Process.Kill()
+		cmd.Wait()
+	}()
+	for i := range 2 { // the second time, the agent is there already
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		debugger := lldb(ctx, cmd.Process.Pid, lib, sock)
+		if args := strings.Join(debugger.Args, " "); strings.Contains(args, dir) {
+			t.Errorf("lldb runs something that the program's user can change: %s", args)
+		}
+		out, err := debugger.CombinedOutput()
+		if err != nil || !strings.Contains(string(out), "\nhotcraft: loaded\n") {
+			t.Fatalf("time %d: %v\n%s", i, err, out)
+		}
+		cmd.Process.Signal(syscall.SIGCONT) // on Linux, lldb can leave a program stopped
+		c, err := l.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		a, err := greet(t.Context(), c, cmd.Process.Pid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.Thread(); err != nil {
+			t.Error(err)
+		}
+		a.Close()
 	}
 }
 

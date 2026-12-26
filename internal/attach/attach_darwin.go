@@ -3,7 +3,6 @@ package attach
 import (
 	"bytes"
 	"context"
-	_ "embed"
 	"errors"
 	"fmt"
 	"io"
@@ -18,14 +17,10 @@ import (
 	"unsafe"
 
 	"github.com/hamdiwanis/hotcraft/internal/agent"
-	"github.com/hamdiwanis/hotcraft/internal/child"
 	"github.com/hamdiwanis/hotcraft/internal/mac"
 	"github.com/hamdiwanis/hotcraft/internal/pause"
 	"github.com/hamdiwanis/hotcraft/internal/private"
 )
-
-//go:embed lldb.py
-var script []byte
 
 type target struct {
 	fd  int // stands for the process
@@ -82,8 +77,8 @@ func (t *Target) Load(stop context.Context, lib string) (*agent.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	sock, copied, py := filepath.Join(dir, "s"), filepath.Join(dir, filepath.Base(lib)), filepath.Join(dir, "hotcraft_attach.py")
-	if err := errors.Join(os.WriteFile(copied, b, 0o700), os.WriteFile(py, script, 0o600)); err != nil {
+	sock, copied := filepath.Join(dir, "s"), filepath.Join(dir, filepath.Base(lib))
+	if err := os.WriteFile(copied, b, 0o700); err != nil {
 		return nil, err
 	}
 	l, err := net.Listen("unix", sock)
@@ -92,17 +87,15 @@ func (t *Target) Load(stop context.Context, lib string) (*agent.Conn, error) {
 	}
 	defer l.Close()
 	if os.Geteuid() == 0 {
-		if err := errors.Join(os.Chown(copied, t.uid, -1), os.Chown(sock, t.uid, -1), os.Chown(dir, t.uid, -1)); err != nil {
+		if err := errors.Join(os.Lchown(copied, t.uid, -1), os.Lchown(sock, t.uid, -1), os.Lchown(dir, t.uid, -1)); err != nil {
 			return nil, err
 		}
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	cmd := child.Alone(exec.CommandContext(ctx, "lldb", "--no-lldbinit", "--batch", "-p", strconv.Itoa(t.PID), "-o", "command script import "+py))
-	cmd.Env = append(os.Environ(), "HOTCRAFT_ATTACH_LIB="+copied, "HOTCRAFT_ATTACH_SOCKET="+sock)
 	start := time.Now()
-	out, err := cmd.CombinedOutput()
+	out, err := lldb(ctx, t.PID, copied, sock).CombinedOutput()
 	t.Stopped = time.Since(start)
 	if err != nil && len(out) == 0 {
 		return nil, fmt.Errorf("lldb: %w; it comes with Apple's command line tools: xcode-select --install", err)
