@@ -16,7 +16,7 @@ type processes map[int]struct {
 }
 
 func look() processes {
-	b, _ := exec.Command("ps", "-axo", "pid=,ppid=,comm=").Output()
+	b, _ := exec.Command("ps", "-axwwo", "pid=,ppid=,comm=").Output()
 	p := processes{}
 	for l := range strings.Lines(string(b)) {
 		id, rest, _ := strings.Cut(strings.TrimSpace(l), " ")
