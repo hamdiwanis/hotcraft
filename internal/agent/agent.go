@@ -45,6 +45,8 @@ func LateLibrary(ctx context.Context) (string, error) {
 	return Compile(ctx, "agent", slices.Concat([]byte("#define LATE\n"), source))
 }
 
+var compiling sync.Mutex // several sessions may need the same library at once
+
 // It is built with the user's own compiler the first time, and kept.
 func Compile(ctx context.Context, name string, source []byte) (string, error) {
 	cc := os.Getenv("CC")
@@ -64,6 +66,8 @@ func Compile(ctx context.Context, name string, source []byte) (string, error) {
 	}
 	sum := sha256.Sum256(append([]byte(cc+runtime.GOARCH), source...))
 	path := filepath.Join(cache, "hotcraft", name+"-"+hex.EncodeToString(sum[:8])+ext)
+	compiling.Lock()
+	defer compiling.Unlock()
 	if _, err := os.Stat(path); err == nil {
 		return path, nil
 	}

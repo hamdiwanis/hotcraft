@@ -139,3 +139,20 @@ func TestTemporary(t *testing.T) {
 		t.Error("no path was too long")
 	}
 }
+
+func TestLibraryAtOnce(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	errs := make(chan error)
+	for range 4 {
+		go func() {
+			_, err := Library(context.Background())
+			errs <- err
+		}()
+	}
+	for range 4 {
+		if err := <-errs; err != nil {
+			t.Error(err)
+		}
+	}
+}
