@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -84,6 +85,43 @@ func TestStopSlowLibrary(t *testing.T) {
 			test(t, a)
 		})
 	}
+}
+
+// The program starts to load a library after hcc has looked at its libraries.
+func TestHookWhileLoading(t *testing.T) {
+	t.Parallel()
+	include, err := filepath.Abs("../include")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := scratch(t, map[string]string{"main.cpp": `#include "hotcraft.h"
+#include <cstdio>
+#include <dlfcn.h>
+#include <thread>
+#include <unistd.h>
+int library();
+int step() { return 1; }
+HOTCRAFT_BEFORE_PATCH(a) {
+	std::thread([] { dlopen("DIR/late.so", RTLD_NOW); }).detach();
+	usleep(200000);
+}
+int main() {
+	for (;; usleep(5000)) {
+		printf("step=%d library=%d\n", step(), library());
+		fflush(stdout);
+	}
+}
+`, "library.cpp": "#include \"hotcraft.h\"\nHOTCRAFT_BEFORE_PATCH(b) {}\nint library() { return 1; }\n",
+		"late.cc": "#include <unistd.h>\n__attribute__((constructor)) static void hold() { while (access(\"DIR/go\", F_OK)) usleep(5000); }\n"})
+	with := "CXX -g -O0 -fPIC -pthread -I" + include
+	a.sh(env("CXX", "c++"), "-shared", "-fPIC", "-o", "late.so", "late.cc")
+	a.made("", with+" -o main.o -c main.cpp", with+" -o library.o -c library.cpp", with+" -shared -o liblibrary.so library.o", with+" -o app main.o DIR/liblibrary.so")
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+	a.change("main.cpp", "return 1;", "return 2;")
+	a.waitLog("the program is loading a library")
+	a.touch("go")
+	a.waitLog("patched step()")
+	a.want(a.next(), "step", "2")
 }
 
 func TestCrashLoading(t *testing.T) {

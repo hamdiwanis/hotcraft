@@ -139,6 +139,7 @@ type Conn struct {
 	Hello
 	since     atomic.Int64          // when the unanswered request was made
 	asked     atomic.Uint32         // which one that is
+	hook      atomic.Int64          // how long the latest hook may take
 	why       atomic.Pointer[error] // see Cut
 	replies   chan answer
 	over      chan struct{} // closed when nothing more is read
@@ -485,7 +486,13 @@ func (a *Conn) Waiting() time.Duration {
 
 // Loading reports whether the unanswered request needs the loader's lock. The program holds that while it loads a library.
 func (a *Conn) Loading() bool {
-	return slices.Contains([]uint32{opDlsym, opSpare, opImages, opDlsymIn, opKeep}, a.asked.Load())
+	switch a.asked.Load() {
+	case opDlsym, opSpare, opImages, opDlsymIn, opKeep:
+		return true
+	case opCall: // the agent waits no longer than this for the hook itself
+		return a.Waiting() > time.Duration(a.hook.Load())+time.Second
+	}
+	return false
 }
 
 // change makes a request that changes the program, and its forks after it.
@@ -918,6 +925,7 @@ func (a *Conn) Hold(want bool, timeout time.Duration) (Moment, error) {
 // Call runs a hook of the program, or of the library at an address. It reports
 // false if the hook hasn't returned after the timeout.
 func (a *Conn) Call(hook, arg uint64, timeout time.Duration, library uint64) (bool, error) {
+	a.hook.Store(int64(timeout))
 	v, err := a.number(opCall, le.AppendUint64(le.AppendUint64(le.AppendUint64(le.AppendUint64(nil, hook), arg), uint64(timeout.Milliseconds())), library))
 	if err != nil {
 		return false, closed(err)
