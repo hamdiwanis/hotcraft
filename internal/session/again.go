@@ -19,6 +19,7 @@ import (
 	"github.com/hamdiwanis/hotcraft/internal/agent"
 	"github.com/hamdiwanis/hotcraft/internal/image"
 	"github.com/hamdiwanis/hotcraft/internal/link"
+	"github.com/hamdiwanis/hotcraft/internal/obj"
 )
 
 // disk is the program as it was built last, and what it was built from.
@@ -241,7 +242,7 @@ func (s *Session) changes() (units []*unit, done func(yes bool), err error) {
 	if err == nil {
 		var why []string
 		if why, err = s.later(); err == nil {
-			why = append(s.outside(), why...)
+			why = slices.Concat(s.outside(), s.used(), why)
 		}
 		if len(why) > 0 {
 			err = &link.Restart{Reasons: why}
@@ -340,7 +341,7 @@ func (s *Session) regrouped() (why []string, err error) {
 			gone, sure := s.vanished(p.unit)
 			if gone && !sure {
 				return nil, ErrStale
-			} else if !gone {
+			} else if !gone && p.unit.like != src {
 				continue
 			}
 		}
@@ -357,6 +358,24 @@ func (s *Session) regrouped() (why []string, err error) {
 		}
 	}
 	return why, nil
+}
+
+// used says what the program's sources need of new files that were removed again.
+func (s *Session) used() (why []string) {
+	for _, src := range slices.Sorted(maps.Keys(s.exe.parts)) {
+		if s.disk.has[src] || !missing(src) {
+			continue
+		}
+		now := map[string]*obj.File{}
+		for _, u := range s.units {
+			if !u.lib && s.disk.has[u.Source] {
+				now[u.Source] = u.last.file
+			}
+		}
+		w, _ := s.orphan(s.exe.parts[src].unit, now)
+		why = append(why, w...)
+	}
+	return why
 }
 
 // sources returns the units the program is linked from, compiled as they are

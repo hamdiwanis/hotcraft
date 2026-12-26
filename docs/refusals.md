@@ -203,6 +203,7 @@ running program.
 | Message | Why | What helps |
 |---|---|---|
 | `api.h changed, and prog.cpp, which uses it, doesn't compile` | The program still has the old `api.h` in `prog.cpp`. New code beside it could take a type or a function for something else | Correct `prog.cpp`. The save goes in along with it, or as soon as `api.h` is as it was |
+| `new.cpp is gone, but main.cpp still uses draw()`<br>`main.cpp is gone, and app still has its old code`<br>`part.cpp is gone, and libgame.so still has its old code` | You changed something that the file was made from. Its code would stay as it was, and a build would fail | Put the file back, write the function elsewhere, or remove the calls. A library needs a build |
 | `api.h changed, and the program has prog.cpp as it was before` | A change of `prog.cpp` was refused earlier, and a new file uses the same new `api.h` | |
 | `tools.cpp uses api.h too, and isn't in compile_commands.json`<br>`tools.cpp has its own copy of code from api.h, and isn't in compile_commands.json` | hcc can't compile `tools.cpp`, so it would keep the old constants, macros and code of `api.h` | Build and start the program again, or add `tools.cpp` to the file |
 | `how.cpp uses __PIE__, which hcc can't make the same as in the build` | hcc adds options of its own, and the compiler defines this macro in another way then. Usually hcc puts that right; here the compiler didn't say what it defines, or it is a macro of another kind | Build and start the program again, or have the file use a macro of your own |
@@ -255,7 +256,7 @@ a build. In these cases hcc builds, or without `-build` asks you to.
 | Message | Why |
 |---|---|
 | `draw is in part.cpp now, and libplug.so has one too, which the loader may take`<br>`draw isn't in part.cpp any more, and libplug.so has one too, which the program would use then` | Only a new build has the loader decide |
-| `part.cpp is new, and the build doesn't have it`<br>`part.cpp is gone, and the build still has it` | |
+| `part.cpp is new, and the build doesn't have it`<br>`part.cpp is gone, and the build still has it`<br>`new.cpp is gone, but main.cpp still uses draw()` | |
 | `draw is also in a library`<br>`draw is also in another part of the program`<br>`draw is new, and another part of the program uses the name`<br>`draw is new, and the program can look up names in itself` | Something that hcc can't compile may use the new function |
 | `a library may use draw, which moved or is gone`<br>`something in .data refers to draw, which moved or is gone`<br>`draw is gone, but util.c still uses it` | Something may still use the old one |
 | `files have different versions of draw, and it isn't clear which one the linker takes`<br>`draw is defined in a.cpp and in b.cpp`<br>`a.cpp is in the program twice` | Only the linker knows |

@@ -1294,7 +1294,7 @@ func (s *Session) plan(units []*unit, res *Result) (*search, error) {
 			return nil, res.broken
 		}
 	}
-	reasons := slices.Concat(res.reasons, matched)
+	reasons := slices.Concat(res.reasons, matched, q.orphans.Reasons)
 	for _, p := range all {
 		if p.in.prog.Unsure[p.unit.Source] == nil {
 			reasons = append(reasons, changedTypes(append(layout.Changed(p.types, p.next.types), q.back(p)...), p.types, p.next.types, q.carried.types)...)
@@ -1310,7 +1310,7 @@ func (s *Session) plan(units []*unit, res *Result) (*search, error) {
 	if slices.ContainsFunc(reasons, isLayout) {
 		reasons = slices.DeleteFunc(reasons, func(r string) bool { return !isLayout(r) })
 	}
-	return nil, &link.Restart{Reasons: demangle(append(first, reasons...))}
+	return nil, &link.Restart{Reasons: demangle(append(first, reasons...)), Missing: q.orphans.Missing}
 }
 
 // patch leaves the program alone if it returns an error. Without units, it is

@@ -61,7 +61,7 @@ type unit struct {
 	in    *reflected // the copy that it is compiled in, or nil
 	stand *unit      // the one that this is a copy of, or nil
 
-	like string // the source whose command it was given, if it has none of its own
+	like string // the source whose command it was given, if it has none of its own; itself if it had one
 	news bool   // the command is new
 }
 
@@ -1405,16 +1405,18 @@ var ErrStale = errors.New("a source changed during the compile")
 // and, if waiting is set, the waiting ones.
 func (s *Session) save(files map[string]bool, hit map[*unit]bool, waiting bool, current func() bool) (res *Result, err error) {
 	t0 := time.Now()
-	units := []*unit{}
+	units, gone := []*unit{}, []*unit{}
 	for _, u := range s.units {
 		if !hit[u] && !u.pending && !(u.waiting && waiting) {
 			continue
 		}
-		if gone, sure := s.vanished(u); !gone {
+		if away, sure := s.vanished(u); !away {
 			u.keep = s.object(u)
 			units = append(units, u)
 		} else if !sure {
 			return nil, ErrStale
+		} else if s.part(u) {
+			u.pending, gone = true, append(gone, u)
 		}
 	}
 	s.asked = 0
@@ -1497,7 +1499,7 @@ func (s *Session) save(files map[string]bool, hit map[*unit]bool, waiting bool, 
 		// A carried layout must reach every file that uses it, or none.
 		keep := s.Rebuilds || did.carried || errors.Is(err, ErrWaiting) || errors.As(err, new(*Held))
 		var re *link.Restart
-		for _, u := range units {
+		for _, u := range slices.Concat(units, gone) {
 			u.pending = err != nil && keep
 			u.waiting = errors.As(err, &re) && (len(re.Missing) > 0 || len(s.starting) > 0) && !keep
 			if err == nil {

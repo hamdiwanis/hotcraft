@@ -650,6 +650,9 @@ and its variables keep their values.
   If both files have a static variable or function of the same name, the moved
   function uses that of its new file, as in a new build.
   Functions of optimised files can't move.
+- **A file that is gone** can leave functions that others still call. They go on
+  as they were, until something changes that the file was made from. That is
+  refused then, and so is a restart: a build couldn't link it either.
 - **A copy in a second file** is refused until the first one is gone. Then it
   takes effect without another save.
 - **A struct that no file uses anymore** is remembered, because the program may

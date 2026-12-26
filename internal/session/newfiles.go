@@ -339,6 +339,7 @@ func (s *Session) reload() {
 		return
 	}
 	was, now := n.listed, bySource(n.fresh)
+	added := slices.ContainsFunc(slices.Collect(maps.Keys(now)), func(src string) bool { return was[src] == nil })
 	maps.DeleteFunc(n.units, func(src string, u *unit) bool { return now[src] != nil && !same(u.Entry, now[src]) })
 	s.entries, n.listed, n.fresh = n.fresh, now, nil
 	other := map[string][]string{} // options to sources
@@ -351,6 +352,9 @@ func (s *Session) reload() {
 			s.entries = append(s.entries, *is)
 		case len(list) == 0 && s.part(u) && s.exe.part(u) == nil:
 			// a library that is loaded still has it
+		case len(list) == 0 && s.exe.part(u) != nil && (missing(u.Source) || !added) && s.wanted(u):
+			u.like, s.entries = u.Source, append(s.entries, *is)
+			n.dropped = append(n.dropped, u.Source)
 		case len(list) == 0:
 			s.units = slices.DeleteFunc(s.units, func(o *unit) bool { return o == u })
 			s.drop(u)
@@ -526,6 +530,7 @@ type search struct {
 	hints   []string
 	took    time.Duration
 	shown   bool
+	orphans link.Restart // what still needs files that are gone
 }
 
 func (q *search) add(u *unit, c link.Change) {
@@ -642,7 +647,8 @@ func (q *search) find(names []string, listed bool) bool {
 }
 
 // gone adds the files that are gone, and new ones that took over their
-// functions.
+// functions. If something changed that one of them was made from, its code can't
+// stay as it is.
 func (q *search) gone() {
 	remove := func(source string) {
 		q.parts[0].Changes = append(q.parts[0].Changes, link.Change{Source: source})
@@ -651,18 +657,32 @@ func (q *search) gone() {
 		remove(u.Source)
 	}
 	for _, u := range q.units {
-		if _, gone := q.vanished(u); !gone || u.lib {
+		if _, gone := q.vanished(u); !gone {
 			continue
 		}
-		f := q.exe.prog.Objects[u.Source]
-		if f == nil || q.exe.part(u) == nil {
+		f, part := q.exe.prog.Objects[u.Source], q.exe.part(u) != nil
+		var names []string
+		if f != nil && part {
+			names = functions(f)
+			q.find(names, false)
+		}
+		if u.pending {
+			now := maps.Clone(q.exe.prog.Objects)
+			for _, c := range q.parts[0].Changes {
+				now[c.Source] = c.New
+			}
+			if why, needs := q.orphan(u, now); len(why) > 0 {
+				q.orphans.Reasons, q.orphans.Missing = append(q.orphans.Reasons, why...), append(q.orphans.Missing, needs...)
+				continue
+			}
+		}
+		if u.lib {
+			continue
+		} else if f == nil || !part {
 			if q.exe.prog.Spare[u.Source] != nil {
 				remove(u.Source)
 			}
-			continue
-		}
-		names := functions(f)
-		if q.find(names, false); slices.ContainsFunc(names, func(n string) bool {
+		} else if u.pending || slices.ContainsFunc(names, func(n string) bool {
 			return slices.ContainsFunc(q.parts[0].Changes, func(c link.Change) bool {
 				return c.New != nil && c.New.Defs[n] != nil && c.New.Defs[n].Atom != nil
 			})
@@ -670,6 +690,66 @@ func (q *search) gone() {
 			remove(u.Source)
 		}
 	}
+}
+
+// wanted reports whether the program still uses what only this file has.
+func (s *Session) wanted(u *unit) bool {
+	files := maps.Clone(s.exe.prog.Objects)
+	delete(files, u.Source)
+	why, _ := s.orphan(u, files)
+	return len(why) > 0
+}
+
+// orphan says who still needs a file that is gone, and what of it. A build
+// would fail then. files has the latest objects of the program's sources.
+func (s *Session) orphan(u *unit, files map[string]*obj.File) (why, names []string) {
+	base := filepath.Base(u.Source)
+	for _, m := range s.libs {
+		if m.part(u) != nil {
+			why = append(why, fmt.Sprintf("%s is gone, and %s still has its old code", base, m.name()))
+		}
+	}
+	if s.exe.part(u) == nil {
+		return why, nil
+	}
+	f := s.exe.prog.Objects[u.Source]
+	if f == nil || f.Defs["main"] != nil {
+		return append(why, fmt.Sprintf("%s is gone, and %s still has its old code", base, s.exe.name())), nil
+	}
+	has := func(f *obj.File, name string) bool {
+		d := f.Defs[name]
+		return d != nil && d.Atom != nil && d.Global
+	}
+	maps.DeleteFunc(files, func(src string, f *obj.File) bool { return f == nil || missing(src) })
+	for _, m := range s.libs {
+		for src, f := range m.prog.Objects {
+			if files[src] == nil {
+				files[src] = f
+			}
+		}
+	}
+	for _, src := range slices.Sorted(maps.Keys(files)) {
+		if s.exe.prog.Objects[src] == nil && !slices.ContainsFunc(s.libs, func(m *module) bool { return m.prog.Objects[src] != nil }) {
+			continue
+		}
+		uses := map[string]bool{}
+		for _, a := range files[src].Atoms {
+			for _, r := range a.Relocs {
+				if r.Sym != nil && r.Sym.Atom == nil && has(f, r.Sym.Name) {
+					uses[r.Sym.Name] = true
+				}
+			}
+		}
+		maps.DeleteFunc(uses, func(n string, _ bool) bool {
+			return slices.ContainsFunc(slices.Collect(maps.Values(files)), func(f *obj.File) bool { return has(f, n) })
+		})
+		if len(uses) > 0 {
+			list := slices.Sorted(maps.Keys(uses))
+			why = append(why, fmt.Sprintf("%s is gone, but %s still uses %s", base, filepath.Base(src), strings.Join(demangle(list), ", ")))
+			names = append(names, list...)
+		}
+	}
+	return why, names
 }
 
 // link links the changes. If the program itself uses something that it doesn't

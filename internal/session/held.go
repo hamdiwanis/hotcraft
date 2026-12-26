@@ -284,6 +284,8 @@ func (q *search) apart(units []*unit, joined []string) error {
 	for _, u := range q.units {
 		if in[u] || !q.lags(u) {
 			continue
+		} else if c := q.change(u.Source); c != nil && c.New == nil {
+			continue
 		}
 		if f := q.older(u, now); len(f) > 0 && u.mistake != nil {
 			return &Held{f[0], u.Source, u.mistake}

@@ -342,6 +342,96 @@ func TestNewFileRemoved(t *testing.T) {
 	a.want(a.counts("extra", 2), "pid", second["pid"])
 }
 
+// The function goes on, but no build could link it, so its code can't follow a
+// header.
+func TestGoneFile(t *testing.T) {
+	t.Parallel()
+	const uses = "new.cpp is gone, but main.cpp still uses from_new_file(int)"
+	start := func(t *testing.T) (*app, state) {
+		t.Parallel()
+		a := startProgram(t, "files")
+		first := a.next()
+		a.write("new.h", newHeader)
+		a.write("new.cpp", newFile)
+		a.patched(a.edit("main.cpp", oldExtra, newExtra), "extra()", "*")
+		return a, first
+	}
+	remove := func(a *app, name string) {
+		if err := os.Remove(filepath.Join(a.dir, name)); err != nil {
+			a.t.Fatal(err)
+		}
+	}
+	unlist := func(a *app, name string) {
+		a.commands(func(db []command) []command {
+			return slices.DeleteFunc(db, func(c command) bool { return filepath.Base(c.File) == name })
+		})
+	}
+	extra := func(a *app, want int) {
+		a.t.Helper()
+		if st := a.next(); st.num("extra")%1000 != want {
+			a.t.Errorf("extra=%s, want ...%03d", st["extra"], want)
+		}
+	}
+	t.Run("back", func(t *testing.T) {
+		a, first := start(t)
+		remove(a, "new.cpp")
+		a.refused(a.edit("new.h", "return x + 1;", "return x + 5;"), uses)
+		extra(a, 2)
+		a.notRestarted(uses)
+		a.patched(a.hears(func() { a.write("new.cpp", newFile) }), "add(int)")
+		extra(a, 6)
+		a.want(a.next(), "pid", first["pid"])
+	})
+	t.Run("elsewhere", func(t *testing.T) {
+		a, first := start(t)
+		remove(a, "new.cpp")
+		a.refused(a.edit("new.h", "return x + 1;", "return x + 5;"), uses)
+		a.patched(a.hears(func() { a.write("other_place.cpp", newFile) }), "add(int)")
+		extra(a, 6)
+		a.want(a.next(), "pid", first["pid"])
+	})
+	t.Run("not used any more", func(t *testing.T) {
+		a, first := start(t)
+		remove(a, "new.cpp")
+		a.refused(a.edit("app.h", "x * 1", "x * 3"), uses)
+		a.want(a.next(), "scaled", "7")
+		a.patched(a.edit("main.cpp", newExtra, oldExtra), "extra()", "*")
+		a.want(a.next(), "scaled", "21", "extra", "0")
+		a.patched(a.edit("app.h", "x * 3", "x * 2"), "scale(int)")
+		a.want(a.next(), "scaled", "14", "pid", first["pid"])
+	})
+	t.Run("not listed any more", func(t *testing.T) {
+		a, _ := start(t)
+		a.quiet(func() { a.list("new.cpp") })
+		contains(t, a.hears(func() {
+			remove(a, "new.cpp")
+			unlist(a, "new.cpp")
+		}), "compile_commands.json doesn't have new.cpp anymore")
+		a.refused(a.edit("new.h", "return x + 1;", "return x + 5;"), uses)
+		extra(a, 2)
+	})
+	t.Run("built", func(t *testing.T) {
+		t.Parallel()
+		a := startProgram(t, "files")
+		a.patched(a.edit("main.cpp", oldExtra, "int extra() { return 5; }"), "extra()")
+		contains(t, a.hears(func() {
+			remove(a, "other.cpp")
+			unlist(a, "other.cpp")
+		}), "compile_commands.json doesn't have other.cpp anymore")
+		a.refused(a.edit("app.h", "x * 1", "x * 3"), "other.cpp is gone, but main.cpp still uses other_bump(), other_scaled()")
+		a.want(a.next(), "scaled", "7", "extra", "5")
+		a.notRestarted("other.cpp is gone, and the build still has it")
+	})
+	t.Run("in a library", func(t *testing.T) {
+		t.Parallel()
+		a := startLibs(t)
+		a.patched(a.edit("engine.cpp", "return counter * 1;", "return counter * 2;"), "engine_tick()")
+		remove(a, "engine.cpp")
+		a.refused(a.edit("shared.h", "x * 1", "x * 3"), "engine.cpp is gone, and "+library("engine")+" still has its old code")
+		a.want(a.next(), "scaled", "7/7")
+	})
+}
+
 func TestStrayFiles(t *testing.T) {
 	t.Parallel()
 	a := build(t, "files")
