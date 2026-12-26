@@ -1423,6 +1423,11 @@ An earlier version, with another third of the tests, had two more mistakes, both
 fixed: a pointer that a patch made to a changed function led to the older code, and a
 nested function's jump to a label of the function around it went to the old copy.
 
+gcc's nested functions get the address of the frame of the function around them. If
+that one changes, hotcraft leaves the old nested ones in place for its old code and
+gives the new code its own; otherwise an old call would go on with a frame that the
+new code doesn't fit. If only the nested one changes, old code gets it too.
+
 ## Known limits
 
 - **A header saved in the first seconds may be refused** if hotcraft hadn't

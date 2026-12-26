@@ -180,6 +180,7 @@ type Patch struct {
 	Idle               []string   // new and changed functions that nothing in the program uses
 	Rivals             []Rival    // that the program has from elsewhere, or did without
 	Recast             []Redirect // functions whose parameters or result changed: At, Name and Source
+	Nested             []Redirect // likewise, those that weren't redirected because old code has other frames
 
 	recast []string // functions that weren't redirected: old callers need the old ones
 
@@ -440,6 +441,7 @@ func (l *linker) compareAll() {
 			l.checkCollected(c.Source, old, c.New)
 		}
 		l.checkStack(old, c.New)
+		l.nested(c.Source, old, c.New)
 		for _, a := range c.New.Atoms {
 			l.compare(c.Source, c.New, a)
 		}
@@ -760,7 +762,7 @@ func (l *linker) publish(pl *place) {
 	if k != nil && a.Kind != obj.ROData {
 		return // a changed function: it keeps its address, which now jumps here
 	}
-	if a.Kind == obj.Text && !slices.Contains(l.patch.recast, a.Name()) {
+	if a.Kind == obj.Text && !slices.Contains(l.patch.recast, a.Name()) && !slices.ContainsFunc(l.patch.Nested, func(r Redirect) bool { return r.Name == a.Name() }) {
 		l.patch.Added = append(l.patch.Added, a.Name())
 	}
 	kind := a.Kind
@@ -1320,7 +1322,7 @@ func fill(b []byte, a uint64, with byte) []byte {
 // Names returns the redirected functions' names, sorted.
 func (p *Patch) Names() []string {
 	out := slices.Clone(p.recast)
-	for _, r := range slices.Concat(p.Redirects, p.Originals) {
+	for _, r := range slices.Concat(p.Nested, p.Redirects, p.Originals) {
 		out = append(out, r.Name)
 	}
 	sort.Strings(out)
