@@ -284,6 +284,7 @@ func TestLibraryNewFile(t *testing.T) {
 	a.edit("engine.cpp", use[1], use[0])
 	a.patched(a.edit("engine.cpp", "counter * 1;", "counter * 2;"), "engine_tick()")
 	a.want(a.next(), "pid", before["pid"])
+	a.notAdvised()
 }
 
 func TestPlugin(t *testing.T) {

@@ -247,6 +247,15 @@ int main(void) {
 	a.want(st, "ask", "6")
 }
 
+const advice = "Ctrl-\\ or hcc restart starts it again with the changes"
+
+func (a *app) notAdvised() {
+	a.t.Helper()
+	if log := strings.Join(a.snapshot(&a.log), "\n"); strings.Contains(log, advice) {
+		a.t.Errorf("a restart can't bring in what nobody has: %s", log)
+	}
+}
+
 // Without -build, a restart waits for the user, who asks with Ctrl-\.
 func TestKey(t *testing.T) {
 	t.Parallel()
@@ -259,10 +268,13 @@ func TestKey(t *testing.T) {
 	}
 
 	a.patched(a.edit("one.cpp", `"wuff"`, `"miau"`), "Dog::noise", "*")
+	a.refused(a.edit("one.cpp", `"miau"`, `missing()`, "static int hidden", "const char *missing();\nstatic int hidden"), "the program has no missing()")
+	a.edit("one.cpp", "const char *missing();\nstatic int hidden", "static int hidden", `missing()`, `"miau"`)
+	a.notAdvised()
 	if said := a.edit("whole.h", "int x = 1, y = 2;", "int x = 10, y = 2, z = 3;"); !strings.Contains(said, "not patched") {
 		t.Errorf("not refused: %s", said)
 	}
-	a.waitLog("Ctrl-\\ or hcc restart starts it again with the changes")
+	a.waitLog(advice)
 	a.want(a.next(), "pid", first["pid"], "zoo", "miau4")
 	a.edit("two.cpp", "int level = 3;", "int level = 3 + note(\"two\");")
 

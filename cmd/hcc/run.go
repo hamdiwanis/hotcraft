@@ -491,7 +491,7 @@ func (r *runner) learn() error {
 		if restart {
 			return r.again(t)
 		}
-		r.suggest()
+		r.suggest(re)
 		return nil
 	} else if err != nil {
 		r.report(nil, err, nil, 0, time.Since(t))
@@ -503,11 +503,14 @@ func (r *runner) learn() error {
 	return nil
 }
 
-func (r *runner) suggest() {
-	if !r.advised {
-		r.advised = true
-		r.say("·", "Ctrl-\\ or hcc restart starts it again with the changes. hcc can do that itself with -build CMD, where CMD builds the program")
+// suggest isn't for a change that lacks something: the program couldn't start with it.
+func (r *runner) suggest(why error) {
+	var re *link.Restart
+	if r.advised || errors.As(why, &re) && (re.Lacking || len(re.Missing) > 0) {
+		return
 	}
+	r.advised = true
+	r.say("·", "Ctrl-\\ or hcc restart starts it again with the changes. hcc can do that itself with -build CMD, where CMD builds the program")
 }
 
 // detach ends the run without the program, which hotcraft didn't start.
@@ -1070,7 +1073,7 @@ func (r *runner) look() error {
 		r.say("·", "the program still waits")
 	}
 	if restart {
-		r.suggest()
+		r.suggest(err)
 	}
 	if res != nil && res.Signals != "" && !r.told {
 		r.told = true

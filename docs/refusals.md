@@ -3,9 +3,12 @@
 # When hcc refuses
 
 If a patch could break the program, or have no effect, hcc leaves the program as
-it is, says `not patched`, and gives the reason. A [restart](restart.md) with the
-change always solves it. With `-build`, hcc does that by itself. Without it, press
-Ctrl-\ in hcc's terminal when it suits you.
+it is, says `not patched`, and gives the reason. Mostly a [restart](restart.md) with the
+change solves it. With `-build`, hcc does that by itself. Without it, press Ctrl-\ in
+hcc's terminal when it suits you. A restart doesn't help if [something is
+missing](#something-is-missing-or-there-twice), if a file doesn't compile, or if a
+[breakpoint](#the-program-doesnt-stand-still) is in the way. A program that hcc has
+[attached](commands.md#hcc-attach) to isn't restarted: start it again yourself.
 
 So the last column is only about how to need fewer restarts. Where it is empty,
 there is no better way than the restart. Names are examples. Search this page for a few

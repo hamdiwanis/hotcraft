@@ -127,6 +127,7 @@ type Restart struct {
 	Reasons []string
 	Also    []string // source files that weren't saved, where a change may help
 	Missing []string // functions and variables that nothing defines, but a new file could
+	Lacking bool     // something is missing that hcc can't add to a library
 }
 
 func (r *Restart) Error() string { return "needs a restart: " + strings.Join(r.Reasons, "; ") }
