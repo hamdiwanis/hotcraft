@@ -77,13 +77,18 @@ type Target struct {
 	target
 }
 
+var errNamespace = errors.New("the program runs in a PID namespace of its own, most likely a container. Run hcc in there")
+
 // greet waits until the agent is there. An agent that finds nobody ends.
-func greet(ctx context.Context, c net.Conn) (*agent.Conn, error) {
+func greet(ctx context.Context, c net.Conn, pid int) (*agent.Conn, error) {
 	c.SetReadDeadline(time.Now().Add(10 * time.Second))
 	stop := context.AfterFunc(ctx, func() { c.SetReadDeadline(time.Now()) })
 	a, err := agent.Greet(c)
 	if !stop() {
 		err = context.Cause(ctx)
+	}
+	if err == nil && a.PID != uint64(pid) { // hcc would look into another program
+		err = errNamespace
 	}
 	if err == nil {
 		return a, c.SetReadDeadline(time.Time{})

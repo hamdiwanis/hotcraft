@@ -131,7 +131,7 @@ func (t *Target) Load(stop context.Context, lib string) (*agent.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	a, err := greet(stop, c)
+	a, err := greet(stop, c, t.PID)
 	if err != nil {
 		return nil, err
 	}

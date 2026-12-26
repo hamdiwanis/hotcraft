@@ -41,6 +41,12 @@ the threads with a signal, and works on. Some things are different then:
 
 `docker run --cap-add SYS_PTRACE` allows it. `hcc attach` always needs that.
 
+### Attach
+
+`hcc attach` has to run in the program's container too, for example with
+`docker exec`. From the outside, hcc doesn't have the files that the program was
+made of, and says so.
+
 ## WSL
 
 hcc hasn't been run on WSL yet. `hcc doctor` tells whether it works on yours.

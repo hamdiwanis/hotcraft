@@ -197,7 +197,7 @@ func (t *Target) Load(ctx context.Context, lib string) (*agent.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	c, err := greet(ctx, conn)
+	c, err := greet(ctx, conn, t.PID)
 	if err != nil && strings.HasSuffix(err.Error(), "no free memory near the program") && p.stay > 0 {
 		return nil, fmt.Errorf("the memory near the program is full: %d times, hcc attach has left something there that may still be in use. Start the program again", p.stay)
 	}
@@ -289,9 +289,8 @@ func (p *process) start(pidfd int, b *pause.Borrowed, lib []byte) (_ net.Conn, e
 	// Debuggers open the library by this path, so its file stays open in the
 	// program. The C library compares it with those of earlier agents, whose
 	// file may be closed: hence the dots.
-	ids := strings.Fields(status(p.proc("status"), "NSpid")) // the last is the program's own view
 	text := []string{
-		fmt.Sprintf("/proc/%s%s/fd/%d", append(ids, fmt.Sprint(p.pid))[max(0, len(ids)-1)], strings.Repeat("/.", len(p.agents)), fd),
+		fmt.Sprintf("/proc/%d%s/fd/%d", p.pid, strings.Repeat("/.", len(p.agents)), fd),
 		"hotcraft_attach",
 		"%s",
 	}

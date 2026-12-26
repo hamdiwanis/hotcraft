@@ -56,7 +56,7 @@ func TestStopGreet(t *testing.T) {
 	here, there := net.Pipe()
 	defer there.Close()
 	begun := time.Now()
-	if _, err := greet(ctx, here); !errors.Is(err, stop) || time.Since(begun) > time.Second {
+	if _, err := greet(ctx, here, 1); !errors.Is(err, stop) || time.Since(begun) > time.Second {
 		t.Errorf("got %v after %v", err, time.Since(begun))
 	}
 }

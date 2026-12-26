@@ -693,6 +693,58 @@ func TestOtherUser(t *testing.T) {
 	}
 }
 
+// TestNamespace attaches to a program that knows another number of itself: hcc
+// would look into the process that really has that number.
+func TestNamespace(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("only root can make a PID namespace")
+	}
+	cmd := exec.Command(build(t, "testdata/odd.c"))
+	cmd.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWPID}
+	out, _ := cmd.StdoutPipe()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		cmd.Process.Kill()
+		cmd.Wait()
+	}()
+	bufio.NewScanner(out).Scan()
+	if _, _, err := attached(cmd.Process.Pid, library(t)); err == nil || !strings.Contains(err.Error(), "PID namespace") {
+		t.Error(err)
+	}
+	if !alive(cmd) {
+		t.Errorf("the program is gone: %v", cmd.Wait())
+	}
+}
+
+// TestOtherFiles attaches to a program whose file is only in its own mount
+// namespace, as a container's is.
+func TestOtherFiles(t *testing.T) {
+	if exec.Command("unshare", "-rm", "true").Run() != nil {
+		t.Skip("this system doesn't let anyone make a mount namespace")
+	}
+	exe, dir := build(t, "testdata/odd.c"), t.TempDir()
+	cmd := exec.Command("unshare", "-rm", "sh", "-c", `mount -t tmpfs none "$1" && cp "$2" "$1/app" && exec "$1/app"`, "sh", dir, exe)
+	out, _ := cmd.StdoutPipe()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		cmd.Process.Kill()
+		cmd.Wait()
+	}()
+	if !bufio.NewScanner(out).Scan() {
+		t.Fatal("the program didn't start")
+	}
+	if _, _, err := attached(cmd.Process.Pid, library(t)); err == nil || !strings.Contains(err.Error(), "sees other files") {
+		t.Error(err)
+	}
+	if !alive(cmd) {
+		t.Errorf("the program is gone: %v", cmd.Wait())
+	}
+}
+
 // attacher is a process that gets killed while it works.
 func attacher(mode string) {
 	mode, pid, _ := strings.Cut(mode, ":")

@@ -16,6 +16,7 @@ import (
 
 	"github.com/hamdiwanis/hotcraft/internal/agent"
 	"github.com/hamdiwanis/hotcraft/internal/pause"
+	"github.com/hamdiwanis/hotcraft/internal/private"
 )
 
 type target struct {
@@ -65,8 +66,8 @@ func (t *Target) Wait() { pause.WaitFD(t.fd) }
 // denied says why this user may not look into a program, and what to do.
 func denied(pid int) error {
 	if fi, err := os.Stat(fmt.Sprintf("/proc/%d", pid)); err == nil && os.Geteuid() != 0 {
-		if uid := fi.Sys().(*syscall.Stat_t).Uid; uid != uint32(os.Geteuid()) {
-			who := strconv.Itoa(int(uid))
+		if uid := private.Owner(fi); uid != os.Geteuid() {
+			who := strconv.Itoa(uid)
 			if u, err := user.LookupId(who); err == nil {
 				who = u.Username
 			}
@@ -96,6 +97,9 @@ func (t *Target) check() error {
 	case "Z", "X", "":
 		return errors.New("the program has ended")
 	}
+	if ids := strings.Fields(status(st, "NSpid")); len(ids) > 0 && ids[len(ids)-1] != strconv.Itoa(t.PID) {
+		return errNamespace
+	}
 	// The thread of an hcc that has just ended may need a moment to end too.
 	for end := time.Now().Add(500 * time.Millisecond); t.edited(); time.Sleep(time.Millisecond) {
 		if time.Now().After(end) {
@@ -112,6 +116,11 @@ func (t *Target) check() error {
 		return err
 	}
 	if here, err := os.Stat(t.Exe); err != nil || !os.SameFile(here, there) {
+		own, err1 := os.Readlink("/proc/self/ns/mnt")
+		its, err2 := os.Readlink(t.proc("ns/mnt"))
+		if err1 == nil && err2 == nil && own != its {
+			return errors.New("the program sees other files than hcc (it has a mount namespace of its own), most likely in a container. Run hcc in there")
+		}
 		return fmt.Errorf("%s isn't the file that the program was started from any more, most likely because it was built again. Start the program again", strings.TrimSuffix(t.Exe, " (deleted)"))
 	}
 	e, err := elf.Open(t.proc("exe"))
