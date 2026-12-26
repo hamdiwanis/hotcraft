@@ -478,7 +478,7 @@ func (l *linker) compare(source string, f *obj.File, a *obj.Atom) {
 			l.idle = append(l.idle, a)
 		}
 	}
-	if k == nil || l.moved[k] != "" {
+	if l.rival(source, f, a, fp) || k == nil || l.moved[k] != "" {
 		return
 	}
 	if k.FP == dropped {

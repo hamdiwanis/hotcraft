@@ -108,6 +108,7 @@ use.
 | `the program was linked without draw, which is in part.cpp now` | It was only declared `weak` so far, and old code goes on without it | |
 | `the program has __wrap_malloc, so the linker may have calls of malloc go there (--wrap)` | hcc can't know where the call should go | |
 | `a.cpp and b.cpp each have a function Timer::start(), and the program has only one of them. Give one of them another name` | Two classes share a name, and one of them already gets the other's functions | Give one another name |
+| `a.cpp and b.cpp each have a function Timer::start(), and a new build would use only one of them, also in libplug.so. Give one of them another name` | The same with a library: the loader would take one of the two for both | Give one another name |
 | `draw stands for something else now (an alias)` | Old code goes on using the function that it stood for | |
 | `there are several static variables like count, and it isn't clear which is which now` | One function has several with this name, and their blocks changed places, or more than one of the blocks changed | Change one block at a time, or give them different names |
 | `there are several static variables like count, and one was added or removed`<br>`there are several draw::Row, and one was added or removed` | One function has several variables or types with this name, and hcc can't tell which is which | Give them different names |

@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -669,6 +670,7 @@ func (s *Session) lookups(m *module) {
 	}
 	p.Under = func(o *link.Program) bool { return s.loads().under(m.at.ID, o.Loaded) }
 	p.Use = func(o *link.Program) { m.use(s, o) }
+	p.Binds = sync.OnceValue(m.binds)
 	p.Another = func(name string, gone bool) (string, error) { return s.another(m, name, gone) }
 	p.Bound = func(name string, own uint64) (uint64, error) { return m.need(s.boundTo(m, name, own)) }
 	p.Thread = func(name string) (uint64, uint64, error) { return s.thread(m, name) }
@@ -915,6 +917,20 @@ func (m *module) dates(names []string) (out []string) {
 		out = append(out, fmt.Sprintf("%s has the old initial value of %s", m.name(), n))
 	}
 	return out
+}
+
+// binds reports whether the linker bound a library's calls of its own functions
+// (-Bsymbolic-functions).
+func (m *module) binds() bool {
+	if runtime.GOOS != "linux" {
+		return false
+	}
+	for n := range m.im.Library.Exports {
+		if _, ok := m.im.Library.Slots[n]; !ok && m.im.Globals[n].Func && m.refersTo(n) {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *module) refersTo(name string) bool {

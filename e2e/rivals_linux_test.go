@@ -1,7 +1,10 @@
 package e2e
 
 import (
+	"bufio"
+	"errors"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 )
@@ -54,6 +57,59 @@ func TestSameNameAtStart(t *testing.T) {
 	a.patched(a.edit("main.cpp", "int who() { return 3; }", "static int who() { return 3; }"), "answer()", "*")
 	a.restart()
 	a.want(a.next(), "main", "3")
+}
+
+// A class of the same name in the program and in a library, with other code: the
+// loader takes one for both, unless the library keeps to its own.
+func TestSameClass(t *testing.T) {
+	t.Parallel()
+	const timer = "struct Timer { int get() { return 1; } };\n"
+	hidden := strings.Replace(timer, "struct", "struct __attribute__((visibility(\"hidden\")))", 1)
+	for _, c := range []struct {
+		name  string
+		with  []string // for the linker of the library
+		timer string   // the library's
+		one   bool
+	}{
+		{"linked", nil, timer, true},
+		{"-Bsymbolic", []string{"-Wl,-Bsymbolic"}, timer, false},
+		{"-Bsymbolic-functions", []string{"-Wl,-Bsymbolic-functions"}, timer, false},
+		{"hidden", nil, hidden, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			a := buildTargets(t, "rivals", nil,
+				target{library("first"), []string{"first.cpp"}, []string{"-fPIC"}, c.with},
+				target{"app", []string{"main.cpp"}, nil, []string{"-lfirst"}})
+			a.rewrite("first.cpp", "int first() { return 1; }", "int own() { return 1; }\nint first() { return own(); }")
+			a.sh("sh", "build.sh")
+			a.startRivals("local")
+			a.next()
+			a.patched(a.edit("main.cpp", "static int answer() { return 1; }", timer+"static int answer() { return Timer().get(); }"), "answer()", "*")
+			said := a.edit("first.cpp", "int first() { return own(); }", strings.Replace(c.timer, "1", "2", 1)+"int first() { return Timer().get(); }")
+			a.sh("sh", "build.sh")
+			cmd := exec.Command("./app", a.dir, library("one"), library("two"), "local")
+			cmd.Dir = a.dir
+			out, err := cmd.StdoutPipe()
+			if err := errors.Join(err, cmd.Start()); err != nil {
+				t.Fatal(err)
+			}
+			line, err := bufio.NewReader(out).ReadString('\n')
+			cmd.Process.Kill()
+			cmd.Wait()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.one {
+				a.want(parse(line), "main", "1", "first", "1")
+				a.refuses(said, "first.cpp and main.cpp each have a function Timer::get(), and a new build would use only one of them, also in libfirst.so. Give one of them another name")
+				return
+			}
+			a.want(parse(line), "main", "1", "first", "2")
+			a.patched(said, "first()", "*")
+			a.want(a.next(), "main", "1", "first", "2")
+		})
+	}
 }
 
 func TestSameNameInOneSave(t *testing.T) {

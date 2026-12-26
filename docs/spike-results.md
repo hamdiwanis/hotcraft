@@ -1160,7 +1160,13 @@ in all three.
   is needed. Closing a library that something else still has open doesn't count.
 - **Two modules with a function of the same name:** the loader takes one of them.
   hotcraft says why it doesn't patch when an edit changes only the other one, or
-  when a function is new or gone and the loader would now take another.
+  when a function is new or gone and the loader would now take another. The same
+  goes for two classes `Timer` with other code, one in the program and one in a
+  library, if the edit changes or adds an inline function of one. hotcraft goes on
+  with both if it can't be sure that the loader would take one: with `-Bsymbolic`,
+  in a library that only other libraries need, or if both are in headers of the
+  same file name, which may be copies. It notices `-Bsymbolic-functions` if the
+  library calls a function that it exports itself.
 - **New inline variables,** static variables of inline functions and templates, and
   the tables that describe a class are there once in memory if a new build has them
   once, and otherwise in each module. The program and the libraries that it's linked

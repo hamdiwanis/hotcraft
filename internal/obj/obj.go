@@ -68,6 +68,7 @@ type Sym struct {
 	Picks  bool // an ifunc: a function that picks the one to use, at startup
 	Hidden bool // from other modules
 	Start  bool // the start of a section: a reference has the place in Add
+	Shut   bool // others may use it, but its own module never uses theirs (protected)
 }
 
 type RelocKind uint8

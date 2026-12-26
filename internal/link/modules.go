@@ -28,6 +28,7 @@ type Module struct {
 	Loaded  uint64                // a number that grows with each library
 	Exports bool                  // the program's functions and variables can be found by name
 	Odd     bool                  // it doesn't export what it has as libraries usually do
+	Binds   func() bool           // whether its calls of its own functions never go to another module, or nil
 	New     bool                  // it was just loaded
 	Kept    bool                  // it can't be unloaded any more, as others use something of it
 	Near    func(p *Program) Bond // for two that dlopen loaded

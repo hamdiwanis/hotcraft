@@ -106,7 +106,7 @@ func (f *File) readELF(b []byte) error {
 		n := &Sym{Name: s.Name, Off: s.Value, Size: s.Size, Global: bind != elf.STB_LOCAL, Weak: bind == elf.STB_WEAK || bind == elf.STB_LOOS, Unique: bind == elf.STB_LOOS}
 		n.Picks = elf.ST_TYPE(s.Info) == elf.STT_GNU_IFUNC && s.Section != elf.SHN_UNDEF
 		vis := elf.ST_VISIBILITY(s.Other)
-		n.Hidden = vis == elf.STV_HIDDEN || vis == elf.STV_INTERNAL
+		n.Hidden, n.Shut = vis == elf.STV_HIDDEN || vis == elf.STV_INTERNAL, vis == elf.STV_PROTECTED
 		refs[i+1] = n
 		if s.Section == Common {
 			// A C tentative definition: Value is its alignment.
