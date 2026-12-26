@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+
+	"github.com/hamdiwanis/hotcraft/internal/private"
 )
 
 // It outlives the recording: CMake remembers where it found the compiler.
@@ -130,9 +132,5 @@ func Compile() {
 // ours is false if somebody else has taken the path since hcc ended.
 func ours(f *os.File) bool {
 	fi, err := f.Stat()
-	if err != nil || !fi.Mode().IsRegular() {
-		return false
-	}
-	st := fi.Sys().(*syscall.Stat_t)
-	return int(st.Uid) == os.Geteuid() && st.Nlink == 1
+	return err == nil && fi.Mode().IsRegular() && private.Owner(fi) == os.Geteuid() && fi.Sys().(*syscall.Stat_t).Nlink == 1
 }

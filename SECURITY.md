@@ -21,7 +21,9 @@ branch.
   `hotcraft.json` that another user put in a folder above yours.
 - It loads a library into the program that it starts or that you attach it to,
   and changes that program's code. Whatever can reach hcc's socket can do that
-  too. The socket is in a folder that only you can open.
+  too. The socket is in a folder that only you can open. If hcc has ended and
+  another user takes the path, your programs don't connect to it, unless that
+  user is root.
 - It builds that library itself and keeps it in its cache folder. If another user
   owns that folder or can write to it, hcc doesn't start.
 - It opens no network connection. Only `hcc try` fetches something, and checks

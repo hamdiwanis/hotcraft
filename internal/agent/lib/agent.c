@@ -2666,6 +2666,19 @@ static int on_link(int fd) {
 	return link_to.fd = fd;
 }
 
+// from_hcc is false if somebody else has taken the path since hcc ended.
+static int from_hcc(int fd) {
+#ifdef __APPLE__
+	uid_t uid;
+	gid_t gid;
+	return !getpeereid(fd, &uid, &gid) && (uid == geteuid() || !uid);
+#else
+	struct ucred c;
+	socklen_t n = sizeof c;
+	return !getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &c, &n) && (c.uid == geteuid() || !c.uid);
+#endif
+}
+
 // dial connects, and doesn't wait for that with O_NONBLOCK.
 static int dial(int mode) {
 	struct sockaddr_un sa = {.sun_family = AF_UNIX};
@@ -2675,7 +2688,12 @@ static int dial(int mode) {
 	fd = aside(fd);
 	quiet(fd);
 	int was = fcntl(fd, F_GETFL);
-	if (!fcntl(fd, F_SETFL, was | mode) && !connect(fd, (struct sockaddr *)&sa, sizeof sa) && !fcntl(fd, F_SETFL, was)) return on_link(fd);
+	struct timeval limit = {1, 0}, none = {0, 0}; // Linux waits while the other side's queue is full
+	setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof limit);
+	if (!fcntl(fd, F_SETFL, was | mode) && !connect(fd, (struct sockaddr *)&sa, sizeof sa) && !fcntl(fd, F_SETFL, was) && from_hcc(fd)) {
+		setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &none, sizeof none);
+		return on_link(fd);
+	}
 	close(fd);
 	return -1;
 }
