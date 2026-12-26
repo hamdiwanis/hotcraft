@@ -66,6 +66,7 @@ static uint64_t page_size;
 
 static char errbuf[256];
 #define FAIL(...) (snprintf(errbuf, sizeof errbuf, __VA_ARGS__), -1)
+static int no_memory(void) { return FAIL("the program can't get more memory: %s", strerror(errno)); }
 
 #ifdef __APPLE__
 extern void __register_frame(const void *);
@@ -143,6 +144,13 @@ static ssize_t send_parts(int fd, struct iovec *v, size_t n) {
 #else
 	return syscall(SYS_sendmsg, fd, &m, MSG_NOSIGNAL); // the memory sanitizer's sendmsg() takes what the agent made for uninitialised
 #endif
+}
+
+static int skip(int fd, size_t n) {
+	char c[4096];
+	for (size_t part; n; n -= part)
+		if (read_full(fd, c, part = n < sizeof c ? n : sizeof c)) return -1;
+	return 0;
 }
 
 static int write_full(int fd, const void *p, size_t n) {
@@ -1569,11 +1577,21 @@ static void note_image(const struct image *im, const char *name) {
 	nimages++;
 }
 
+static int missed; // refresh failed after the program had loaded or closed one
+
+// refresh keeps the list if there is no memory for a new one.
 // again: a library may have been closed and another loaded to the same place.
-static void refresh(int again) {
+static int refresh(int again) {
 	pthread_mutex_lock(&images_lock);
+	size_t most = nimages + 64;
+	struct image *list = malloc(most * sizeof *list);
+	if (!list) {
+		pthread_mutex_unlock(&images_lock);
+		return -1;
+	}
+	again |= __atomic_exchange_n(&missed, 0, __ATOMIC_SEQ_CST);
 	before = images, nbefore = nimages;
-	images = 0, nimages = room = 0;
+	images = list, nimages = 0, room = most;
 	int gone = renew = again, busy = __atomic_load_n(&loading, __ATOMIC_SEQ_CST) != 0; // new ones may not be ready
 	each_loaded(note_image);
 	for (size_t i = 0; i < nbefore; i++) {
@@ -1596,6 +1614,15 @@ static void refresh(int again) {
 	nimages = kept;
 	if (!first_ids) first_ids = last_id;
 	pthread_mutex_unlock(&images_lock);
+	return 0;
+}
+
+static int update(int again) {
+	int failed = refresh(again);
+	if (!failed) return 0;
+	__atomic_store_n(&missed, 1, __ATOMIC_SEQ_CST);
+	__atomic_add_fetch(&lost, 1, __ATOMIC_SEQ_CST);
+	return failed;
 }
 
 static uint32_t holding, asked, answered;
@@ -1646,9 +1673,9 @@ static void *open_library(const char *file, int mode, void *caller) {
 	uint64_t newest = __atomic_load_n(&last_id, __ATOMIC_SEQ_CST);
 	// A library's constructor calls this with the loader locked.
 	int look = file && !depth && (h || again);
-	if (look) refresh(again);
+	int failed = look && update(again);
 	__atomic_sub_fetch(&opening, 1, __ATOMIC_SEQ_CST);
-	if (look && __atomic_load_n(&last_id, __ATOMIC_SEQ_CST) != newest) wait_patched();
+	if (failed || (look && __atomic_load_n(&last_id, __ATOMIC_SEQ_CST) != newest)) wait_patched();
 	errno = saved;
 	return h;
 }
@@ -1661,7 +1688,7 @@ static int close_library(void *handle) {
 	depth++;
 	int rc = unload(handle), saved = errno;
 	depth--;
-	refresh(0);
+	update(0);
 	__atomic_add_fetch(&closed, 1, __ATOMIC_SEQ_CST);
 	errno = saved;
 	return rc;
@@ -2065,7 +2092,7 @@ static void tell_debugger(struct jit_code_entry *e, uint32_t action) {
 static struct jit_code_entry *add_object(const void *p, size_t n) {
 	struct jit_code_entry *e = mmap(0, sizeof *e + n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
 	if (e == MAP_FAILED) {
-		(void)FAIL("mmap: %s", strerror(errno));
+		(void)no_memory();
 		return 0;
 	}
 	memcpy(e + 1, p, n);
@@ -2164,11 +2191,11 @@ static ssize_t pointers(const struct piece *in, size_t nin) {
 static int list_images(int fd) {
 	for (int i = 0; !settled() && i < 1000; i++) usleep(1000);
 	pthread_mutex_lock(&images_lock);
-	refresh(0);
-	listed = __atomic_load_n(&lost, __ATOMIC_SEQ_CST);
+	int failed = refresh(0);
+	if (!failed) listed = __atomic_load_n(&lost, __ATOMIC_SEQ_CST);
 	size_t n = 0;
 	for (size_t i = 0; i < nimages; i++) n += offsetof(struct image, name) + images[i].name_len;
-	char *out = malloc(n + 1), *at = out;
+	char *out = failed ? 0 : malloc(n + 1), *at = out;
 	for (size_t i = 0; out && i < nimages; i++) {
 		memcpy(at, &images[i], offsetof(struct image, name));
 		at += offsetof(struct image, name);
@@ -2176,7 +2203,7 @@ static int list_images(int fd) {
 		at += images[i].name_len;
 	}
 	pthread_mutex_unlock(&images_lock);
-	int rc = reply(fd, out ? 0 : FAIL("no memory"), out, (uint32_t)n);
+	int rc = reply(fd, out ? 0 : no_memory(), out, (uint32_t)n);
 	free(out);
 	return rc;
 }
@@ -2362,7 +2389,7 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 #ifdef __APPLE__
 	case OP_THREADS: {
 		unsigned char *out = mmap(0, MOST, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
-		if (out == MAP_FAILED) return reply(fd, FAIL("no memory: %s", strerror(errno)), 0, 0);
+		if (out == MAP_FAILED) return reply(fd, no_memory(), 0, 0);
 		ssize_t got = threads(out);
 		int rc = reply(fd, got < 0, out, got < 0 ? 0 : (uint32_t)got);
 		munmap(out, MOST);
@@ -2514,7 +2541,12 @@ static int requests(int fd) {
 		static unsigned char small[256];
 		size_t size = (size_t)head[1] + 1;
 		unsigned char *buf = size <= sizeof small ? small : mmap(0, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
-		if (buf == MAP_FAILED || read_full(fd, buf, head[1])) break;
+		if (buf == MAP_FAILED) {
+			(void)no_memory();
+			if (skip(fd, head[1]) || reply(fd, 1, 0, 0)) break;
+			continue;
+		}
+		if (read_full(fd, buf, head[1])) break;
 		buf[head[1]] = 0;
 		used |= uses(head[0], buf, head[1]);
 		int rc = handle(fd, head[0], buf, head[1]);
@@ -2559,9 +2591,9 @@ static int greet(int fd) {
 	self.at_frame = (uint64_t)(uintptr_t)at_frame;
 	safe.pid = getpid();
 	agent_init();
-	refresh(0);
+	int failed = refresh(0) && no_memory();
 	self.first_images = first_ids;
-	int failed = find_program(&self) || make_pool(&self);
+	failed = failed || find_program(&self) || make_pool(&self);
 	if (!reply(fd, failed, &self, sizeof self) && !failed) return 0;
 	hang_up(fd);
 	rest();
@@ -2599,8 +2631,12 @@ static int start_serving(int fd) {
 	pthread_t t;
 	int rc = pthread_create(&t, 0, serve, (void *)(intptr_t)fd);
 	pthread_sigmask(SIG_SETMASK, &old, 0);
-	if (rc) hang_up(fd);
-	else pthread_detach(t);
+	if (rc) {
+		reply(fd, FAIL("the program can't start a thread: %s", strerror(rc)), 0, 0);
+		hang_up(fd);
+	} else {
+		pthread_detach(t);
+	}
 	return rc;
 }
 

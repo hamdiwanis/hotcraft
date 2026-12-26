@@ -334,6 +334,9 @@ func (a *Conn) request(op uint32, body []byte) ([]byte, error) {
 	a.since.Store(time.Now().UnixNano())
 	defer a.since.Store(0)
 	if _, err := a.c.Write(append(msg, body...)); err != nil {
+		if _, why := a.reply(); errors.Is(why, ErrRefused) {
+			err = why // the last thing it said
+		}
 		return nil, gone(err)
 	}
 	b, err := a.reply()
