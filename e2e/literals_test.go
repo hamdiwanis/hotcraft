@@ -73,6 +73,44 @@ void show(void) { float a[8] = {1, 1, 1, 1, 1, 1, 1, 1}; asm volatile("" :: "r"(
 	}
 }
 
+// One more text changes only the function that has it, and a running loop with
+// other texts goes on in the new code.
+func TestTextAdded(t *testing.T) {
+	t.Parallel()
+	const main = `#include <stdio.h>
+#include <unistd.h>
+__attribute__((noinline)) const char *other(void) { return "other"; }
+__attribute__((noinline)) const char *third(void) { return "third"; }
+int main(void) {
+  for (int tick = 1;; tick++) {
+    printf("tick=%d other=%s third=%s ", tick, other(), third());
+    puts("end=1");
+    fflush(stdout);
+    usleep(20000);
+  }
+}
+`
+	for _, o := range []string{"", "-fno-merge-constants", "-fsanitize=address"} {
+		t.Run("options"+o, func(t *testing.T) {
+			t.Parallel()
+			if clang(t) && o == "-fno-merge-constants" {
+				t.Skip("clang doesn't have the option")
+			}
+			a := buildFiles(t, map[string]string{"main.c": main}, func(string) []string { return append(strings.Fields(o), "-g", "-O0") })
+			a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+			a.patched(a.edit("main.c", `{ return "other"; }`, `{ fputs("one=1 ", stdout); return "another"; }`), "other")
+			a.want(a.next(), "other", "another", "third", "third")
+			if o == "-fsanitize=address" {
+				return // main keeps its old code
+			}
+			said := a.edit("main.c", `    puts("end=1");`, `    printf("more=%s ", "text");
+    puts("end=1");`)
+			a.patched(said, "main")
+			a.want(a.next(), "more", "text", "end", "1")
+		})
+	}
+}
+
 func pairs(line string) (out []string) {
 	for _, f := range strings.Fields(line) {
 		k, v, _ := strings.Cut(f, "=")

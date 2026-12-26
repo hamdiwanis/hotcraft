@@ -301,6 +301,10 @@ func (e *Entry) options() []string {
 		case "-fdebug-types-section", // hides types from hotcraft, like -gsplit-dwarf
 			"-gdwarf64": // Go can't read it
 			continue
+		case "-fno-merge-constants": // hides where one constant ends
+			if !e.Exact {
+				continue
+			}
 		}
 		if !strings.HasPrefix(a, "-") && e.isSource(a) {
 			source = true

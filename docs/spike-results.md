@@ -1656,9 +1656,10 @@ new code doesn't fit. If only the nested one changes, old code gets it too.
 - **More functions than needed count as changed after an edit of a text**, if gcc
   doesn't say where one ends and the next begins. All functions of the file that
   use such a text are patched, since each might read it. With gcc, that is so for
-  texts with a zero in the middle and unnamed tables, and for all texts with
-  `-fno-merge-constants`, or with the address sanitizer in an optimised build. If
-  one of these functions sets up a global, the save needs a restart.
+  texts with a zero in the middle and unnamed tables, and for all texts
+  with the address sanitizer in an optimised build. If one of these functions sets
+  up a global, the save needs a restart. If one is running, its loop may not be able
+  to go on in the new code.
 - **A variable can't get new memory while something still needs a pointer to the
   old one**, for a struct that the program [carries over](hooks.md#pointers-to-variables-with-new-memory).
   For a call that runs, hcc works out from its code and debug information whether

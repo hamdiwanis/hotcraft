@@ -76,12 +76,12 @@ func TestCounts(t *testing.T) {
 }
 
 func TestAsBuilt(t *testing.T) {
-	e := Entry{Dir: "/p", Source: "/p/a.c", Args: strings.Fields("cc -DX -c a.c")}
+	e := Entry{Dir: "/p", Source: "/p/a.c", Args: strings.Fields("cc -DX -fno-merge-constants -c a.c")}
 	built := e.AsBuilt()
-	if got := strings.Join(built.flags(), " "); got != "cc -DX -g -fno-lto -ffunction-sections -fdata-sections" {
+	if got := strings.Join(built.flags(), " "); got != "cc -DX -fno-merge-constants -g -fno-lto -ffunction-sections -fdata-sections" {
 		t.Error(got)
 	}
-	if !slices.Contains(e.flags(), "-fno-inline") {
+	if !slices.Contains(e.flags(), "-fno-inline") || slices.Contains(e.flags(), "-fno-merge-constants") {
 		t.Error("the entry itself was changed")
 	}
 }
