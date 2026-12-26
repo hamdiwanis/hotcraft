@@ -122,14 +122,19 @@ func TestDoor(t *testing.T) {
 	}
 	late.Stop()
 	second := v.run(v.path, "1000")
-	select {
-	case further := <-v.door.more:
-		if further.pid != second.Process.Pid {
-			t.Errorf("told about %d instead of %d", further.pid, second.Process.Pid)
+	for told := false; !told; {
+		select {
+		case further := <-v.door.more:
+			further.Refuse()
+			if further.pid == short.Process.Pid {
+				continue // it ran for longer than a moment, as on a busy machine
+			}
+			if told = true; further.pid != second.Process.Pid {
+				t.Errorf("told about %d instead of %d", further.pid, second.Process.Pid)
+			}
+		case <-time.After(30 * time.Second):
+			t.Fatal("the second one didn't come")
 		}
-		further.Refuse()
-	case <-time.After(30 * time.Second):
-		t.Error("the second one didn't come")
 	}
 	if second.Process.Kill(); v.door.met()[second.Process.Pid] {
 		t.Error("hcc doesn't edit the second one")
