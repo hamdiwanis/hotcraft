@@ -27,7 +27,7 @@ type making struct {
 // for. If it is a new one, the caller has to run it.
 func (t *team) share(r *runner, asked, since time.Time) (m *making, mine bool) {
 	if t == nil {
-		return &making{done: make(chan struct{})}, true
+		return &making{began: time.Now(), done: make(chan struct{})}, true
 	}
 	last := since
 	const coarse = 20 * time.Millisecond // file times are behind by up to that

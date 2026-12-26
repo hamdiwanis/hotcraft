@@ -76,8 +76,8 @@ func (m *module) other(f *obj.File, find func(*obj.Sym) (at, size uint64)) strin
 func (s *Session) misfits(m *module, e *member, c compiled) string {
 	u, built := e.of, m.builtFrom(e.of).UnixNano()
 	files := slices.Sorted(maps.Keys(c.made))
-	moved := slices.DeleteFunc(slices.Clone(files), func(f string) bool { return touched(f) <= built && !s.doubted[f] })
-	doubted := slices.ContainsFunc(moved, func(f string) bool { return s.doubted[f] })
+	moved := slices.DeleteFunc(slices.Clone(files), func(f string) bool { return touched(f) <= built && !s.doubt.of(f) })
+	doubted := slices.ContainsFunc(moved, func(f string) bool { return s.doubt.of(f) })
 	differs := func(c compiled) bool {
 		return m.other(c.file, func(n *obj.Sym) (uint64, uint64) {
 			y := e.locals[n.Name]

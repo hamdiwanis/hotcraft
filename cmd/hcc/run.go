@@ -258,7 +258,6 @@ func ready(rs ...*runner) error {
 					r.doubted[f] = true
 				}
 				r.owed, r.writes = maps.Clone(r.doubted), maps.Clone(r.doubted)
-				r.s.Doubt(r.doubted)
 			}
 			break
 		}
@@ -274,6 +273,7 @@ func ready(rs ...*runner) error {
 		before = late
 	}
 	for _, r := range rs {
+		r.s.Doubt(r.doubted, stamps(r.s.Files()), r.began)
 		r.equip()
 	}
 	return nil
@@ -1437,6 +1437,8 @@ func (r *runner) rebuild(saved time.Time) error {
 	var compiled int
 	var texts [][sha256.Size]byte // of those
 	var doubted map[string]bool
+	var coming map[string]string // the files of the new program
+	var began time.Time
 	inEach := 0 // builds that failed while the same files were saved
 	r.s.Discard(r.s.Lacking())
 	again := false
@@ -1491,7 +1493,15 @@ func (r *runner) rebuild(saved time.Time) error {
 			r.seen, changed = r.settle(now, changed)
 		}
 		late := slices.DeleteFunc(slices.Sorted(maps.Keys(changed)), r.s.Generated)
-		if late = append(late, theirs...); len(late) > 0 {
+		late = append(late, theirs...)
+		known := len(late) > 0
+		began, coming = m.began, stamps(r.s.Coming())
+		for _, f := range r.s.ComingSince(began) {
+			if _, ok := seen[f]; !ok && !changed[f] {
+				changed[f], late = true, append(late, f)
+			}
+		}
+		if len(late) > 0 {
 			repeated := within(late, before)
 			if !repeated || err != nil {
 				if errors.As(err, &old) {
@@ -1506,7 +1516,7 @@ func (r *runner) rebuild(saved time.Time) error {
 			if !repeated || err != nil && (!again || inEach < 5 && !slices.Equal(texts, textsOf(before))) {
 				inEach++
 				r.say("·", "a file was saved during the build")
-				if r.putOff(late) {
+				if known && r.putOff(late) {
 					return nil
 				}
 				r.loop, since, before, texts, again = false, time.Now(), late, textsOf(late), again || repeated
@@ -1561,7 +1571,12 @@ func (r *runner) rebuild(saved time.Time) error {
 		return nil
 	}
 	r.doubted = doubted
-	r.s.Doubt(doubted)
+	r.s.Doubt(doubted, coming, began)
+	for f, st := range coming {
+		if _, ok := r.seen[f]; !ok {
+			r.seen[f] = st
+		}
+	}
 	stopped := time.Now()
 	if err := r.replace(saved); err != nil || !r.alive {
 		return err

@@ -45,6 +45,7 @@ type around struct {
 	added   []string             // sources that are new in db
 	dropped []string
 	options []string // why other compiler options need a restart
+	missed  []string // sources that the program was built from, but that weren't in db
 	said    string   // why the last save wasn't patched
 	refused int64    // when that was last told
 }
@@ -399,6 +400,12 @@ func (s *Session) reload() {
 		}
 		s.units = append(s.units, &unit{Entry: e, key: e.Key(), lib: lib, objects: objects(now[src]), news: true})
 		s.exe.prog.Fresh[src] = !lib
+		if !lib && s.exe.im.Mentions(src, e.Object()) {
+			n.missed = append(n.missed, src)
+			if s.Rebuilds {
+				n.options = append(n.options, listedLate(src))
+			}
+		}
 		delete(n.units, src)
 	}
 	for _, o := range slices.Sorted(maps.Keys(other)) {
@@ -408,6 +415,10 @@ func (s *Session) reload() {
 		}
 		n.options = append(n.options, fmt.Sprintf("the compiler options of %s changed: %s", who, o))
 	}
+}
+
+func listedLate(source string) string {
+	return fmt.Sprintf("the program was built from %s before compile_commands.json had it", filepath.Base(source))
 }
 
 // Patch brings the program up to date with the changed files. If current is
@@ -516,7 +527,15 @@ func (s *Session) Patch(ctx context.Context, files map[string]bool, current func
 	res.Dropped = slices.DeleteFunc(res.Dropped, func(src string) bool {
 		return slices.ContainsFunc(res.Taken, func(m link.Move) bool { return m.From == src })
 	})
-	n.added, n.dropped, n.options, n.gone = nil, nil, nil, nil
+	for _, src := range n.missed { // only its next save needs a build
+		res.Listed = slices.DeleteFunc(res.Listed, func(o string) bool { return o == src })
+		res.Notes = append(res.Notes, listedLate(src))
+		s.exe.prog.Unsure[src] = &link.Unsure{Why: listedLate(src)}
+		if u := s.ownUnit(src); u != nil && !u.pending {
+			s.exe.prog.Unsure[src].File = u.last.file
+		}
+	}
+	n.added, n.dropped, n.options, n.gone, n.missed = nil, nil, nil, nil, nil
 	if len(hit) == 0 && len(res.Left)+len(res.Patched)+len(res.New)+len(res.Taken)+len(res.Listed)+len(res.Dropped)+len(res.Options)+len(res.Notes)+len(res.Filling) == 0 {
 		return nil, ErrNothing
 	}

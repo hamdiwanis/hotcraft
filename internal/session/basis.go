@@ -628,6 +628,9 @@ func (s *Session) learnProgram(t *basis, why map[*unit]string) (late []string) {
 	wg.Wait()
 	for i, e := range t.in {
 		why[e.of] = cmp.Or(why[e.of], misfits[i])
+		if misfits[i] != "" && slices.ContainsFunc(slices.Collect(maps.Keys(base(e.of).made)), s.doubt.late) {
+			late = append(late, misfits[i])
+		}
 	}
 	early := m.parts
 	m.linked(func() {

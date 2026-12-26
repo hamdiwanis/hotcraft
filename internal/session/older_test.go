@@ -107,8 +107,13 @@ func TestDoubted(t *testing.T) {
 		cc = "cc"
 	}
 	const text = "const char *label(void) { return \"v1\"; }\nint main(void) { return label()[1] == '2'; }\n"
-	for name, saved := range map[string]string{"other text": strings.Replace(text, "v1", "v2", 1), "as it was": text + "\n"} {
+	other := strings.Replace(text, "v1", "v2", 1)
+	for name, c := range map[string]struct {
+		saved   string
+		noticed bool // or only a compile shows that the program has the file
+	}{"other text": {other, true}, "as it was": {text + "\n", true}, "other text, not noticed": {other, false}, "as it was, not noticed": {text + "\n", false}} {
 		t.Run(name, func(t *testing.T) {
+			saved := c.saved
 			dir, err := filepath.EvalSymlinks(t.TempDir())
 			if err != nil {
 				t.Fatal(err)
@@ -126,6 +131,8 @@ func TestDoubted(t *testing.T) {
 				t.Fatal(err)
 			}
 			write(t, filepath.Join(dir, "compile_commands.json"), string(b))
+			began := time.Now()
+			time.Sleep(20 * time.Millisecond)
 			write(t, source, saved)
 			time.Sleep(20 * time.Millisecond)
 			for _, f := range []string{object, app} {
@@ -138,7 +145,11 @@ func TestDoubted(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer s.Close()
-			s.Doubt(map[string]bool{source: true})
+			if c.noticed {
+				s.Doubt(map[string]bool{source: true}, nil, began)
+			} else {
+				s.Doubt(nil, nil, began)
+			}
 			_, done, err := s.changes()
 			if err == nil {
 				done(false)

@@ -419,6 +419,10 @@ with `ninja -C build`, before restarts could do without:
   that runs, because the two saves may only work together: a call, and then the
   function. If that is refused too, it builds again. With several programs under one
   hcc, it builds again at once.
+- That goes for files too that only the new build has. hcc looks when each of them was
+  saved. A header that only the compiler names is found after the restart, when hcc has
+  compiled everything once. If the program has an older version, hcc builds and restarts
+  again. The same if `compile_commands.json` gets a file that the program already has.
 - After a crash (SIGSEGV, SIGABRT and the like) that the program can't go on
   from, hotcraft waits for the next save, then starts the program again. If the
   program ends in any other way, so does hotcraft.

@@ -28,11 +28,18 @@ func generated(file string) bool {
 // Generated reports whether a file isn't one that people edit, and all that uses
 // it was compiled after its last change. A build that changed it needn't run again.
 func (s *Session) Generated(file string) bool {
-	if s.foreign[file] != "" || slices.Contains(s.unread.files, file) || !generated(file) {
+	if s.foreign[file] != "" || slices.Contains(s.unread.files, file) {
+		return false
+	}
+	return written(s.units, file)
+}
+
+func written(units []*unit, file string) bool {
+	if !generated(file) {
 		return false
 	}
 	used := false
-	for _, u := range s.units {
+	for _, u := range units {
 		if !slices.Contains(u.files(), file) {
 			continue
 		}

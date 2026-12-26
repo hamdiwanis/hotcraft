@@ -395,6 +395,116 @@ func TestSaveDuringFirstBuild(t *testing.T) {
 	}
 }
 
+// startNew has a build under way that takes 2 seconds more after it has compiled
+// new.cpp, which hcc didn't know before.
+func startNew(t *testing.T, listed bool, header string) (a *app, from, scaled int) {
+	t.Helper()
+	a = build(t, "app")
+	a.builds("new.cpp")
+	command := strings.Join(a.command("new.cpp").Arguments, " ")
+	script := strings.Replace(a.text("build.sh"), " new.cpp.o ", " $(ls new.cpp.o 2> /dev/null) ", 1)
+	a.write("build.sh", strings.Replace(script, "\n"+command, "\n[ ! -e before ] || . ./before\n[ new.cpp.o -nt new.cpp ] || [ ! -e new.cpp ] || "+command, 1))
+	a.startBuild()
+	scaled = a.next().num("scaled")
+	a.touch("slow")
+	a.touch("late")
+	from = len(a.snapshot(&a.log))
+	a.edit("other.cpp", "int other_scaled() { return scale(7);", "int more();\nint other_scaled() { return scale(7) + more();")
+	a.waitLogFrom(from, "building")
+	a.write("new.h", header)
+	a.write("new.cpp", "#include \"new.h\"\nint more() { return MORE; }\n")
+	if listed {
+		a.list("new.cpp")
+	}
+	os.Remove(filepath.Join(a.dir, "slow"))
+	a.poll("the compile", func() bool { return a.has("new.cpp.o") })
+	time.Sleep(300 * time.Millisecond)
+	return a, from, scaled
+}
+
+func (a *app) scales(to int) {
+	a.t.Helper()
+	a.poll("scaled="+strconv.Itoa(to), func() bool { return a.next().num("scaled") == to })
+}
+
+func TestSaveNewDuringBuild(t *testing.T) {
+	t.Parallel()
+	const header = "#define MORE 1\n"
+	for _, saved := range []string{"new.cpp", "new.h"} {
+		for i := range 4 {
+			listed, later := i&1 > 0, i&2 > 0 // is the object file newer than the save?
+			t.Run(fmt.Sprintf("%s listed %v later %v", saved, listed, later), func(t *testing.T) {
+				t.Parallel()
+				a, from, scaled := startNew(t, listed, header)
+				if !later {
+					os.Remove(filepath.Join(a.dir, "late"))
+				}
+				if saved == "new.cpp" {
+					replace(t, a.dir+"/new.cpp", "return MORE;", "return 100 * MORE;")
+				} else {
+					replace(t, a.dir+"/new.h", "1", "100")
+				}
+				a.waitLogFrom(from, "● restarted")
+				os.Remove(filepath.Join(a.dir, "late"))
+				if !listed {
+					a.next()
+					a.list("new.cpp")
+					a.waitLogFrom(from, "the program was built from new.cpp before compile_commands.json had it")
+				}
+				a.scales(scaled + 100)
+				time.Sleep(500 * time.Millisecond)
+				a.patched(a.edit("new.cpp", "MORE;", "MORE + 5;"), "more()")
+				a.want(a.next(), "scaled", strconv.Itoa(scaled+105))
+				if n := strings.Count(a.since(from), "building"); n != 2 {
+					t.Errorf("%d builds: %s", n, a.since(from))
+				}
+			})
+		}
+	}
+}
+
+// Without -build, hcc can't know whether the program has the file as it is.
+func TestListedLate(t *testing.T) {
+	t.Parallel()
+	a := build(t, "app")
+	a.unlist("other.cpp")
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+	st := a.next()
+	const why = "the program was built from other.cpp before compile_commands.json had it"
+	contains(t, a.hears(func() { a.list("other.cpp") }), why)
+	a.patched(a.edit("main.cpp", `"v1"`, `"v2"`), "label()")
+	contains(t, a.hears(func() { replace(t, a.dir+"/other.cpp", "return scale(7);", "return scale(8);") }), "not patched, a restart is needed", why)
+	a.want(a.next(), "pid", st["pid"], "label", "v2", "scaled", st["scaled"])
+}
+
+// Only the build writes this new file, but each time.
+func TestBuildWritesNewFile(t *testing.T) {
+	t.Parallel()
+	for _, listed := range []bool{true, false} {
+		t.Run(fmt.Sprint(listed), func(t *testing.T) {
+			t.Parallel()
+			a, from, scaled := startNew(t, listed, "#define MORE 1\n")
+			os.Remove(filepath.Join(a.dir, "late"))
+			a.write("before", "echo '#define MORE 1' > new.h; echo \"#include \\\"new.h\\\"\nint more() { return MORE; } // $(date +%N)\" > new.cpp; rm -f new.cpp.o\n")
+			replace(t, a.dir+"/new.cpp", "MORE;", "MORE ;")
+			a.waitLogFrom(from, "● restarted")
+			if !listed {
+				a.next()
+				a.list("new.cpp")
+				a.waitLogFrom(from, "the program was built from new.cpp before compile_commands.json had it")
+			}
+			a.scales(scaled + 1)
+			time.Sleep(2 * time.Second)
+			n := a.logged("building")
+			time.Sleep(2 * time.Second)
+			if now := a.logged("building"); now != n || n > 5 {
+				t.Errorf("%d builds, and %d later: %s", n, now, a.since(from))
+			}
+			a.patched(a.edit("main.cpp", `"v1"`, `"v2"`), "label()")
+		})
+	}
+}
+
 // The build makes a header, which isn't a save.
 func TestBuildGenerates(t *testing.T) {
 	t.Parallel()

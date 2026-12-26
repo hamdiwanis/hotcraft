@@ -169,6 +169,16 @@ func (im *Image) Knows(src, object string) bool {
 	return im.Machine == 0 || im.Describes(src) || slices.ContainsFunc(im.split, func(n string) bool { return slices.Contains(splitNames(object), n) })
 }
 
+// Mentions reports whether the program names a source file, or its object file. On
+// macOS, only its symbols do.
+func (im *Image) Mentions(src, object string) bool {
+	if im.Machine == 0 {
+		units, _ := im.Find(src)
+		return len(units) > 0
+	}
+	return im.Knows(src, object)
+}
+
 func splitNames(object string) []string {
 	return []string{object, strings.TrimSuffix(object, filepath.Ext(object)) + ".dwo"}
 }

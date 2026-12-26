@@ -79,7 +79,7 @@ func (s *Session) Again(ctx context.Context, args []string, stop func() error) (
 		return err
 	}
 	defer func() { done(err == nil) }()
-	n := &Session{Loner: s.Loner, tmp: s.tmp, settings: s.settings, NoInput: s.NoInput, units: slices.Clone(s.units), entries: s.entries, others: slices.Clone(s.others), exe: s.asBuilt(), disk: s.disk, chained: s.chained, doubted: s.doubted, still: true}
+	n := &Session{Loner: s.Loner, tmp: s.tmp, settings: s.settings, NoInput: s.NoInput, units: slices.Clone(s.units), entries: s.entries, others: slices.Clone(s.others), exe: s.asBuilt(), disk: s.disk, chained: s.chained, doubt: s.doubt, still: true}
 	n.group.Store(s.group.Load())
 	var parts []link.Unit
 	for _, u := range units {
@@ -225,7 +225,9 @@ func (s *Session) changes() (units []*unit, done func(yes bool), err error) {
 	if err := s.Learn(); err != nil {
 		return nil, nil, err
 	}
-	if old := s.Lacking(); len(old) > 0 {
+	if len(s.around.missed) > 0 && s.Rebuilds {
+		return nil, nil, &link.Restart{Reasons: s.around.options}
+	} else if old := s.Lacking(); len(old) > 0 {
 		return nil, nil, &link.Restart{Reasons: []string{fmt.Sprintf("%s wasn't built from %s as it is now", s.exe.name(), filepath.Base(old[0]))}}
 	}
 	if why, err := s.regrouped(); err != nil {
