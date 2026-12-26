@@ -19,31 +19,6 @@ func Others(dir string) ([]Entry, error) {
 	return slices.DeleteFunc(all, func(e Entry) bool { return Language(e.Source) == "" }), err
 }
 
-// Respond puts the options of response files, @file, in their place. The
-// options that hotcraft changes may be among them.
-func (e *Entry) Respond() { e.respond(0) }
-
-func (e *Entry) respond(depth int) {
-	var out []string
-	for i, a := range e.Args {
-		name, ok := strings.CutPrefix(a, "@")
-		if !ok || i == 0 || depth > 8 {
-			out = append(out, a)
-			continue
-		}
-		b, err := os.ReadFile(e.abs(name))
-		args, bad := split(strings.ReplaceAll(string(b), "\r", ""))
-		if err != nil || bad != nil {
-			out = append(out, a)
-			continue
-		}
-		in := Entry{Dir: e.Dir, Args: append([]string{""}, args...)}
-		in.respond(depth + 1)
-		out = append(out, in.Args[1:]...)
-	}
-	e.Args = out
-}
-
 func (e *Entry) abs(path string) string {
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(e.Dir, path)

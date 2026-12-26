@@ -175,7 +175,7 @@ func (e *Entry) Compiler() []string {
 			from += 2
 		}
 	}
-	i := slices.IndexFunc(e.Args[from:], func(a string) bool { return strings.HasPrefix(a, "-") || e.isSource(a) })
+	i := slices.IndexFunc(e.Args[from:], func(a string) bool { return strings.HasPrefix(a, "-") || strings.HasPrefix(a, "@") || e.isSource(a) })
 	return e.Args[:from+max(i, 0)]
 }
 

@@ -84,7 +84,7 @@ func commands(log []byte) []*command {
 				continue
 			}
 			if n := len(c.args); mark != 0 && n > 0 {
-				c.args = append(c.args[:n-1], expand(s, c.dir, 0)...)
+				c.args = append(c.args[:n-1], compdb.Response(s, c.dir, c.compiler(n-1))...)
 				continue
 			}
 			c.args = append(c.args, s)
@@ -95,47 +95,14 @@ func commands(log []byte) []*command {
 	}
 }
 
-// expand splits the text of a response file like gcc and clang do.
-func expand(s, dir string, depth int) []string {
-	var out []string
-	var w strings.Builder
-	in, quote := false, byte(0)
-	end := func() {
-		if !in {
-			return
-		}
-		a := w.String()
-		w.Reset()
-		in = false
-		if file, ok := strings.CutPrefix(a, "@"); ok && depth < 10 {
-			if t, err := os.ReadFile(abs(dir, file)); err == nil {
-				out = append(out, expand(string(t), dir, depth+1)...)
-				return
-			}
-		}
-		out = append(out, a)
+// compiler returns the start of a command with n arguments so far, if it is known
+// for a compiler.
+func (c *command) compiler(n int) []string {
+	if name := filepath.Base(c.path); n == 0 || !compilers.MatchString(name) && !wrappers.MatchString(name) {
+		return nil
 	}
-	for i := 0; i < len(s); i++ {
-		switch c := s[i]; {
-		case c == '\\' && i+1 < len(s):
-			i++
-			w.WriteByte(s[i])
-			in = true
-		case quote != 0 && c == quote:
-			quote = 0
-		case quote != 0:
-			w.WriteByte(c)
-		case c == '\'' || c == '"':
-			quote, in = c, true
-		case strings.IndexByte(" \t\r\n\v\f", c) >= 0:
-			end()
-		default:
-			w.WriteByte(c)
-			in = true
-		}
-	}
-	end()
-	return out
+	e := compdb.Entry{Args: append([]string{c.path}, c.args[1:n]...)}
+	return e.Compiler()
 }
 
 func abs(dir, path string) string {
