@@ -373,7 +373,7 @@ static int crash_settle(int fd, int wait) {
 		}
 		if (!busy) break;
 		struct timespec ts = {0, 200000};
-		nanosleep(&ts, 0);
+		UNLOCKED(nanosleep, &ts, 0);
 	}
 	return crash_tell(fd);
 }

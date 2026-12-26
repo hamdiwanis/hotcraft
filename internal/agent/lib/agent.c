@@ -4,6 +4,7 @@
 // the agent what to do over a Unix socket: look up a symbol, write memory,
 // register unwind tables, redirect functions.
 #define _GNU_SOURCE
+#undef _FORTIFY_SOURCE // its __memcpy_chk isn't the one below
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -116,9 +117,36 @@ static int make_jump(uint64_t at, uint64_t to, unsigned char *out) {
 #error "hotcraft: unsupported CPU"
 #endif
 
+static int still; // hotcraft may have stopped the threads
+
+#ifdef __linux__
+// One of them may have a lock of ThreadSanitizer, whose own functions take it.
+#define UNLOCKED(call, ...) (still ? syscall(SYS_##call, __VA_ARGS__) : call(__VA_ARGS__))
+#define HIDDEN __attribute__((visibility("hidden")))
+
+HIDDEN void *memcpy(void *restrict to, const void *restrict from, size_t n) {
+	for (size_t i = 0; i < n; i++) ((volatile char *)to)[i] = ((const char *)from)[i];
+	return to;
+}
+
+HIDDEN void *memset(void *to, int c, size_t n) {
+	for (size_t i = 0; i < n; i++) ((volatile char *)to)[i] = (char)c;
+	return to;
+}
+
+HIDDEN int memcmp(const void *a, const void *b, size_t n) {
+	const volatile unsigned char *p = a, *q = b;
+	for (; n; n--, p++, q++)
+		if (*p != *q) return *p - *q;
+	return 0;
+}
+#else
+#define UNLOCKED(call, ...) call(__VA_ARGS__)
+#endif
+
 static int read_full(int fd, void *p, size_t n) {
 	for (char *c = p; n;) {
-		ssize_t r = read(fd, c, n);
+		ssize_t r = UNLOCKED(read, fd, c, n);
 		if (r < 0 && errno == EINTR) continue;
 		if (r <= 0) return -1;
 		c += r;
@@ -175,7 +203,7 @@ static struct {
 
 static int is_ours(int fd) {
 	struct stat st;
-	return fd >= 0 && !fstat(fd, &st) && S_ISSOCK(st.st_mode) && st.st_ino == link_to.ino;
+	return fd >= 0 && !UNLOCKED(fstat, fd, &st) && S_ISSOCK(st.st_mode) && st.st_ino == link_to.ino;
 }
 
 static int reply(int fd, int failed, const void *p, uint32_t n) {
@@ -1018,7 +1046,7 @@ static void sync_cores(void) {
 
 static int writable(size_t i, int prot) {
 	uint64_t start = plan[i].at & ~(page_size - 1);
-	return mprotect((void *)start, plan[i].at + jumps[i][7] - start, PROT_READ | PROT_EXEC | prot);
+	return (int)UNLOCKED(mprotect, (void *)start, plan[i].at + jumps[i][7] - start, PROT_READ | PROT_EXEC | prot);
 }
 
 // write_plan runs with every other thread stopped. But they go on at once if
@@ -2322,8 +2350,6 @@ static int send_memory(int fd, uint64_t at, uint64_t n) {
 	return rc;
 }
 
-static int still; // hotcraft may have stopped the threads, one of them with the loader's lock
-
 static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 	uint64_t a = 0, b = 0;
 	if (n >= 8) memcpy(&a, p, 8);
@@ -2547,10 +2573,12 @@ static int requests(int fd) {
 	uint32_t told = 0;
 	still = 0;
 	for (;;) {
-		int called = ours(0) && ours(1);
+		int called = !still && ours(0) && ours(1);
 		struct pollfd in[2] = {{fd, POLLIN, 0}, {called ? wake[0] : -1, POLLIN, 0}};
 		int look = joined && !still && __atomic_load_n(&holding, __ATOMIC_SEQ_CST);
-		if (poll(in, 2, look || !called ? 100 : -1) < 0) {
+		if (still) {
+			in[0].revents = POLLIN;
+		} else if (poll(in, 2, look || !called ? 100 : -1) < 0) {
 			if (errno == EINTR) continue;
 			break;
 		}
