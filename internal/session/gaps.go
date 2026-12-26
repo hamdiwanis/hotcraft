@@ -18,6 +18,7 @@ type gaps struct {
 	lists [][]string
 	of    map[string][]*unit // by place
 	dirs  map[string]*spot
+	full  map[string]int64     // places that filled returned, and the time of their file
 	lost  map[string]time.Time // headers that are missing, and since when
 	told  map[string]bool      // those of a save
 }
@@ -55,7 +56,7 @@ func (g *gaps) scan(units []*unit) {
 	for _, u := range units {
 		g.lists = append(g.lists, u.absent)
 		for _, f := range u.absent {
-			if g.of[f] = append(g.of[f], u); len(g.of[f]) == 1 {
+			if g.of[f] = append(g.of[f], u); len(g.of[f]) == 1 && (g.full[f] == 0 || g.full[f] != touched(f)) {
 				g.put(f)
 			}
 		}
@@ -102,6 +103,12 @@ func (g *gaps) filled() (out []string) {
 	}
 	for _, f := range on {
 		g.put(f)
+	}
+	for _, f := range out {
+		if g.full == nil {
+			g.full = map[string]int64{}
+		}
+		g.full[f] = touched(f)
 	}
 	slices.Sort(out)
 	return out

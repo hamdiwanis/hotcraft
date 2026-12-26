@@ -55,6 +55,15 @@ func TestOlderHeader(t *testing.T) {
 // A new header comes before the one that the program was built with.
 func TestHidingHeader(t *testing.T) {
 	t.Parallel()
+	for _, before := range []bool{false, true} {
+		t.Run(map[bool]string{false: "during a compile", true: "before a save"}[before], func(t *testing.T) {
+			t.Parallel()
+			testHidingHeader(t, before)
+		})
+	}
+}
+
+func testHidingHeader(t *testing.T, before bool) {
 	a := buildFiles(t, map[string]string{
 		"inc/speed.h": "extern int speed;\n",
 		"prog.h":      "#include <speed.h>\n",
@@ -71,11 +80,21 @@ int main() {
 	}
 }
 `}, func(string) []string { return []string{"-g", "-O0", "-Iover", "-Iinc"} })
-	a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+	a.wrap(`[ ! -e next ] || { mkdir -p over; mv next over/speed.h; }`)
+	mode := "off" // the faster compile has read the headers already
+	if before {
+		mode = os.Getenv("HOTCRAFT_FAST")
+	}
+	a.start(mode, nil)
 	a.want(a.next(), "user", "103")
 	contains(t, a.edit("prog.cpp", "int speed = 3;", "int speed = 3; // m/s"), "no function changed")
 
-	a.write("over/speed.h", "extern double speed;\n")
+	const header = "extern double speed;\n"
+	if before {
+		contains(t, a.hears(func() { a.write("over/speed.h", header) }), "compile error", "prog.cpp")
+	} else {
+		a.write("next", header)
+	}
 	contains(t, a.edit("user.cpp", "+ 100", "+ 110"), "not patched: speed.h changed, and prog.cpp, which uses it, doesn't compile")
 	a.refused(a.edit("prog.cpp", "int speed", "double speed"), "the type of speed changed")
 	a.want(a.next(), "user", "103")

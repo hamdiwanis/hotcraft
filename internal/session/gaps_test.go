@@ -52,6 +52,9 @@ func TestGaps(t *testing.T) {
 	put("inc/deep/er/opt.h", "")
 	filled(path("inc/deep/er/opt.h"), path("src/deep/er/opt.h"))
 	filled()
+	put("src/b.c", "#if __has_include(\"none.h\")\n#endif\n")
+	s.units[1].last.file = &obj.File{} // a.c didn't compile
+	filled()
 	known := a.deps
 	compiled := func(more ...string) {
 		a.deps, a.last.file = append(slices.Clone(known), more...), &obj.File{}
