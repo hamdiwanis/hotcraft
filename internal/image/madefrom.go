@@ -101,13 +101,21 @@ func (im *Image) sameCode(e, o *elf.File, syms []elf.Symbol, s elf.Symbol, y Sym
 			continue
 		}
 		i := r.at - s.Value
-		if c, in, off := constant(o, syms, r); c != nil {
+		if c, in, off, inside := constant(o, syms, r); c != nil {
 			to := uint64(binary.LittleEndian.Uint32(raw[i:]))
 			if r.kind == elf.R_X86_64_PC32 {
 				to = y.Addr + i + 4 + uint64(int32(to))
 			}
 			b := make([]byte, len(c))
-			if (!readAt(e, to, b) || !bytes.Equal(b, c)) && !linked(o, in, off, len(c)) {
+			if !readAt(e, to-uint64(inside), b) {
+				return false
+			}
+			for _, r := range relocations(o, in) { // such as the table of a switch: the linker fills it in
+				if from := int64(r.at) - off; from+4 > 0 && from < int64(len(c)) {
+					copy(c[max(from, 0):min(from+4, int64(len(c)))], b[max(from, 0):])
+				}
+			}
+			if !bytes.Equal(b, c) {
 				return false
 			}
 		}
@@ -150,38 +158,39 @@ func relocations(o *elf.File, section elf.SectionIndex) []relocation {
 	return out
 }
 
-// linked reports whether the linker fills in some of a constant, such as the
-// table of a switch.
-func linked(o *elf.File, in elf.SectionIndex, off int64, size int) bool {
-	return slices.ContainsFunc(relocations(o, in), func(r relocation) bool { return int64(r.at) < off+int64(size) && int64(r.at)+4 > off })
-}
-
-func constant(o *elf.File, syms []elf.Symbol, r relocation) (b []byte, in elf.SectionIndex, off int64) {
+// constant returns the constant that a reference is to, the place in its section
+// where that starts, and how far behind that the reference is. If the linker
+// doesn't merge the section, nothing says where a constant without a size ends.
+func constant(o *elf.File, syms []elf.Symbol, r relocation) (b []byte, in elf.SectionIndex, from, inside int64) {
 	if o.Machine != elf.EM_X86_64 || r.sym == 0 || r.sym > uint64(len(syms)) {
-		return nil, 0, 0
+		return nil, 0, 0, 0
 	}
 	y := syms[r.sym-1]
-	off = int64(y.Value) + r.add
+	at := int64(y.Value) + r.add
 	switch r.kind {
 	case elf.R_X86_64_PC32:
-		off += 4
+		at += 4
 	case elf.R_X86_64_32, elf.R_X86_64_32S:
 	default:
-		return nil, 0, 0
+		return nil, 0, 0, 0
 	}
 	if y.Section == elf.SHN_UNDEF || int(y.Section) >= len(o.Sections) || !strings.HasPrefix(o.Sections[y.Section].Name, ".rodata") {
-		return nil, 0, 0
+		return nil, 0, 0, 0
 	}
-	b, err := o.Sections[y.Section].Data()
-	if err != nil || off < 0 || off >= int64(len(b)) {
-		return nil, 0, 0
+	s := o.Sections[y.Section]
+	b, err := s.Data()
+	merged := s.Flags&elf.SHF_MERGE != 0
+	if from = at; merged && elf.ST_TYPE(y.Info) != elf.STT_SECTION {
+		from = int64(y.Value)
 	}
-	b = b[off:]
-	if i := bytes.IndexByte(b, 0); i >= 0 && y.Size == 0 {
-		return b[:i+1], y.Section, off
+	if err != nil || from < 0 || from >= int64(len(b)) {
+		return nil, 0, 0, 0
 	}
-	if y.Size > 0 {
-		return b[:min(uint64(len(b)), y.Size)], y.Section, off
+	switch b = b[from:]; {
+	case merged:
+		b = obj.Merged(b, from, int64(s.Entsize), s.Flags&elf.SHF_STRINGS != 0)
+	case y.Size > 0:
+		b = b[:min(uint64(len(b)), y.Size)]
 	}
-	return b, y.Section, off
+	return b, y.Section, from, at - from
 }

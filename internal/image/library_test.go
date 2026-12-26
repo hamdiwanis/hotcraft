@@ -111,6 +111,36 @@ func TestMadeFrom(t *testing.T) {
 	}
 }
 
+// The object is newer than the program, and only the end of a constant differs.
+func TestMadeFromConstant(t *testing.T) {
+	const source = `struct T { int n[30]; };
+struct T table(void) { return (struct T){{1, 0, N}}; }
+float number(float a) { return a * N; }
+const int *wide(void) { return L"abc"; }
+const char *zero(void) { return "ab\0" TEXT + 1; }
+int f(int);
+int jumps(int n) { switch (n) { case 0: return f(3); case 1: return f(1); case 2: return f(4); case 3: return f(1); case 4: return f(5); case 5: return f(9); } return 0; }
+`
+	dir := t.TempDir()
+	for _, level := range []string{"-O0", "-O2", "-O3"} {
+		for name, more := range map[string][]string{"a": {"-DN=3", `-DTEXT="x"`}, "b": {"-DN=7", `-DTEXT="x"`}, "c": {"-DN=3", `-DTEXT="y"`}} {
+			build(t, dir, source, append(more, level, "-g", "-fPIC", "-c", "-o", name+".o", "a.c")...)
+			build(t, dir, "", "-shared", "-o", name+".so", name+".o")
+		}
+		for _, lib := range []string{"a", "b", "c"} {
+			im, err := Open(filepath.Join(dir, lib+".so"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, o := range []string{"a", "b", "c"} {
+				if made, known := im.MadeFrom(filepath.Join(dir, o+".o"), 0); made != (o == lib) || !known {
+					t.Errorf("%s: %s.so from %s.o: %v %v", level, lib, o, made, known)
+				}
+			}
+		}
+	}
+}
+
 func TestHas(t *testing.T) {
 	dir := t.TempDir()
 	compile := func(name, text string, args ...string) string {
