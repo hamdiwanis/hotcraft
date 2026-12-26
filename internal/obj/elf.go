@@ -57,7 +57,7 @@ func (f *File) readELF(b []byte) error {
 		}
 		a := &Atom{Section: s.Name, Align: max(s.Addralign, 1), Size: s.Size, Addr: addressOf(i)}
 		if s.Flags&elf.SHF_MERGE != 0 {
-			a.EntSize = s.Entsize
+			a.EntSize, a.Strings = s.Entsize, s.Flags&elf.SHF_STRINGS != 0
 		}
 		switch {
 		case s.Flags&elf.SHF_TLS != 0:
@@ -125,7 +125,7 @@ func (f *File) readELF(b []byte) error {
 		}
 		switch elf.ST_TYPE(s.Info) {
 		case elf.STT_SECTION, elf.STT_FILE:
-			n.Name = ""
+			n.Name, n.Start = "", true
 			continue
 		}
 		if s.Name == "" || strings.HasPrefix(s.Name, ".L") || strings.HasPrefix(s.Name, "GCC_except_table") || literal.MatchString(s.Name) || Mapping(e.Machine, s.Name) {

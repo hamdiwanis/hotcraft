@@ -43,7 +43,8 @@ type Atom struct {
 	Size     uint64
 	Relocs   []Reloc
 	Names    []*Sym // named symbols at offset 0
-	EntSize  uint64 // of a mergeable constant section
+	EntSize  uint64 // of a section whose constants the linker merges
+	Strings  bool   // each of those ends with a zero, and EntSize is that of a character
 	Group    string // of all files' sections with this name, a linker takes one file's
 	Index    int
 	Addr     uint64 // in the debug information
@@ -66,6 +67,7 @@ type Sym struct {
 	Unique bool // gcc's STB_GNU_UNIQUE: weak, and one copy for all libraries, however they are loaded
 	Picks  bool // an ifunc: a function that picks the one to use, at startup
 	Hidden bool // from other modules
+	Start  bool // the start of a section: a reference has the place in Add
 }
 
 type RelocKind uint8
@@ -162,20 +164,21 @@ type File struct {
 
 	Declared *decl.View // what the compiler read about functions, or nil
 
-	arm64    bool
-	places   places
-	memory   map[string]*Sym // of variables, by their name in Vars
-	symbols  map[string]*symbol
-	original *File             // what Renumber made it from, or nil
-	numbers  map[string]int    // that Renumber gave
-	compiled map[string]int    // by the new ID: the compiler's number
-	starts   map[*Atom][]int64 // where constants begin in shared sections
-	parts    map[*Atom][]*Sym
-	excepts  map[*Atom][]int64 // where exception tables begin
-	bases    map[*Atom][]int64 // where tables in data begin
-	fps      map[*Atom]string
-	lines    *dwarf.Data // only line numbers
-	raw      []byte      // the whole file, or nil
+	arm64     bool
+	places    places
+	memory    map[string]*Sym // of variables, by their name in Vars
+	symbols   map[string]*symbol
+	original  *File          // what Renumber made it from, or nil
+	numbers   map[string]int // that Renumber gave
+	compiled  map[string]int // by the new ID: the compiler's number
+	parts     map[*Atom][]*Sym
+	excepts   map[*Atom][]int64         // where exception tables begin
+	guarded   map[*Atom]map[int64]int64 // where texts begin and end that the address sanitizer knows
+	optimised bool
+	bases     map[*Atom][]int64 // where tables in data begin
+	fps       map[*Atom]string
+	lines     *dwarf.Data // only line numbers
+	raw       []byte      // the whole file, or nil
 }
 
 // rank puts the names that other files use first: gcc gives some functions a
@@ -231,7 +234,7 @@ func open(path string, optimised bool) (_ *File, err error) {
 	if err != nil {
 		return nil, err
 	}
-	f := &File{Path: path, Defs: map[string]*Sym{}, Frames: map[*Atom][]*Frame{}}
+	f := &File{Path: path, optimised: optimised, Defs: map[string]*Sym{}, Frames: map[*Atom][]*Frame{}}
 	switch {
 	case bytes.HasPrefix(b, []byte("\x7fELF")):
 		err = f.readELF(b)

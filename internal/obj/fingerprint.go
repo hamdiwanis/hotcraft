@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"io"
-	"regexp"
 	"slices"
 	"strings"
 )
@@ -83,6 +82,10 @@ func (f *File) target(w *text, from *Atom, r Reloc, s *Sym) {
 	}
 	off := int64(s.Off) + r.Add
 	name := t.Name()
+	b, start := t.merged(r, s)
+	if b == nil {
+		b, start = f.guards(from, t, constant(r, s))
+	}
 	switch {
 	case t == from:
 		fmt.Fprintf(w, "self %d", off)
@@ -99,62 +102,76 @@ func (f *File) target(w *text, from *Atom, r Reloc, s *Sym) {
 		fmt.Fprintf(w, "name %s %d", f.neutral(w, least.Name), off)
 	case name != "":
 		fmt.Fprintf(w, "const %s %d %s", f.neutral(w, name), off, w.part(f.Fingerprint(t)))
-	case t.Kind == ROData && len(t.Data) > 0 && t.shared() && !r.Unread:
-		// ELF keeps all strings of a file in one section. Hash what the
-		// reference points at.
-		at := constant(r, s)
-		b := f.piece(t, at)
-		w.Write(bytes.TrimRight(f.unrooted(b), "\x00"))
-		for _, r := range t.Relocs {
-			if off := int64(r.Off) - at; off >= 0 && off < int64(len(b)) && r.Sym.Atom != t {
-				fmt.Fprintf(w, "\n%d %d ", off, r.Kind)
-				f.target(w, from, r, r.Sym)
-			}
-		}
+	case b != nil && !r.Unread:
+		fmt.Fprintf(w, "constant %d ", constant(r, s)-start)
+		w.Write(f.unrooted(b))
 	default:
 		fmt.Fprintf(w, "private %d %s", off, w.part(f.Fingerprint(t)))
 	}
 }
 
-// shared reports whether the atom is a whole section holding many constants.
-// gcc may put a function's name in the section's, but other functions use the
-// constants in it too.
-func (a *Atom) shared() bool {
-	return a.Section == ".rodata" || constants.MatchString(a.Section)
+// merged returns the constant that a reference is to, and where it starts, if the
+// linker merges the section's constants: it moves each by itself, so no code can
+// reach another one from there. In other sections, nothing says where one ends.
+func (a *Atom) merged(r Reloc, s *Sym) ([]byte, int64) {
+	at := int64(s.Off)
+	if s.Start {
+		at += r.Add
+	}
+	if a.Kind != ROData || a.EntSize == 0 || len(a.Relocs) > 0 || at < 0 || at >= int64(len(a.Data)) {
+		return nil, 0
+	}
+	return Merged(a.Data[at:], at, int64(a.EntSize), a.Strings), at
 }
 
-var constants = regexp.MustCompile(`^\.rodata\.(.+\.)?(str\d+\.|cst)\d+$`)
-
-// piece returns the constant at off: up to its NUL if it's a string, and up to
-// the next constant that something refers to. Zeros at the end may be padding,
-// which depends on what follows.
-func (f *File) piece(a *Atom, off int64) []byte {
-	if off < 0 || off >= int64(len(a.Data)) {
-		return []byte(fmt.Sprint("outside ", off))
-	}
-	if f.starts == nil {
-		f.starts = map[*Atom][]int64{}
-		for _, b := range f.Atoms {
-			for _, r := range b.Relocs {
-				if t := r.Sym.Atom; t != nil && t.shared() {
-					f.starts[t] = append(f.starts[t], constant(r, r.Sym))
+// guards is merged for the texts that gcc's address sanitizer keeps apart. It
+// lists where they are. Optimised code may count from a place before a text, and
+// that can be in another one.
+func (f *File) guards(from, t *Atom, at int64) ([]byte, int64) {
+	const apart, entry = 32, 64
+	if f.guarded == nil {
+		f.guarded = map[*Atom]map[int64]int64{}
+		for _, a := range f.Atoms {
+			if !strings.Contains(a.Section, ".LASAN0") {
+				continue
+			}
+			for _, r := range a.Relocs {
+				to := r.Sym.Atom
+				if r.Off%entry != 0 || r.Off+entry > uint64(len(a.Data)) || r.Kind != Abs64 || to == nil || len(to.Relocs) > 0 {
+					continue
 				}
+				if f.guarded[to] == nil {
+					f.guarded[to] = map[int64]int64{}
+				}
+				begin := int64(r.Sym.Off) + r.Add
+				f.guarded[to][begin] = begin + int64(le.Uint64(a.Data[r.Off+16:])) // with the space behind it
 			}
 		}
-		for _, s := range f.starts {
-			slices.Sort(s)
+	}
+	if f.optimised || from.Fitted || t.Kind != ROData || t.Name() != "" || at < 0 {
+		return nil, 0
+	}
+	for begin := at - at%apart; begin >= 0; begin -= apart {
+		if end, ok := f.guarded[t][begin]; ok && at < end && end <= int64(len(t.Data)) {
+			return t.Data[begin:end], begin
+		} else if ok {
+			break
 		}
 	}
-	s := f.starts[a]
-	next := int64(len(a.Data))
-	if i, _ := slices.BinarySearch(s, off+1); i < len(s) {
-		next = min(next, s[i])
+	return nil, 0
+}
+
+// Merged returns the constant that b starts with, or the rest of it. b is what a
+// mergeable section has from a place on.
+func Merged(b []byte, at, size int64, strings bool) []byte {
+	if size <= 0 {
+		return b
 	}
-	end := int64(bytes.IndexByte(a.Data[off:], 0)) + 1 + off
-	if end <= off {
-		end = next
+	end := size - at%size
+	for strings && end < int64(len(b)) && len(bytes.Trim(b[max(end-size, 0):end], "\x00")) > 0 {
+		end += size
 	}
-	return a.Data[off:max(end, next)]
+	return b[:min(end, int64(len(b)))]
 }
 
 // handlers writes what a function catches. The code only has numbers for it.

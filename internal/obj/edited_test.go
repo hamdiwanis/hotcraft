@@ -55,7 +55,11 @@ func TestEdited(t *testing.T) {
 	if runtime.GOOS == "darwin" { // it has no aliases
 		edited = strings.Replace(edited, `extern "C" int alias(int) __attribute__((alias("_Z4twini")));`, "", 1)
 	}
-	base := compile(t, ".cpp", edited, "-O0")
+	merge := "-fmerge-constants" // as hcc has it for gcc
+	if isClang(t) {
+		merge = "-O0"
+	}
+	base := compile(t, ".cpp", edited, "-O0", merge)
 	for _, c := range []struct {
 		was, is string
 		names   string
@@ -101,7 +105,7 @@ func TestEdited(t *testing.T) {
 		if strings.Contains(c.is, "newer") {
 			text = "int newer(int);\n" + text
 		}
-		names, ok := Edited(base, compile(t, ".cpp", text, "-O0"), func(n string) bool { return strings.Contains(n, "new_one") })
+		names, ok := Edited(base, compile(t, ".cpp", text, "-O0", merge), func(n string) bool { return strings.Contains(n, "new_one") })
 		for i, n := range names {
 			names[i] = strings.TrimPrefix(n, "_")
 			if names[i][0] != '_' {

@@ -113,10 +113,17 @@ func (s *Session) more(ctx context.Context, e *compdb.Entry) ([]string, error) {
 		return nil, err
 	}
 	clang, err := s.isClang(ctx, e)
-	if err == nil && !clang && e.Alters() {
-		return append(slices.Clone(m.options), "-fno-semantic-interposition"), nil
+	if err != nil || clang {
+		return m.options, err
 	}
-	return m.options, err
+	more := slices.Clone(m.options)
+	if e.Alters() {
+		more = append(more, "-fno-semantic-interposition")
+	}
+	if !e.Exact {
+		more = append(more, "-fmerge-constants") // without -O, nothing says where one string ends
+	}
+	return more, nil
 }
 
 // sameMacros returns an error if one of the files names a macro that is

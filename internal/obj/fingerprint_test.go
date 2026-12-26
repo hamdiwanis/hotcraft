@@ -1,6 +1,9 @@
 package obj
 
 import (
+	"cmp"
+	"os"
+	"os/exec"
 	"runtime"
 	"strings"
 	"testing"
@@ -35,23 +38,107 @@ func TestExceptionTables(t *testing.T) {
 	}
 }
 
-func TestShared(t *testing.T) {
-	for s, want := range map[string]bool{
-		".rodata":                 true,
-		".rodata.str1.1":          true,
-		".rodata.cst8":            true,
-		".rodata._Z4wordv.str1.8": true, // gcc: first used in word()
-		".rodata._Z4wordv.cst16":  true,
-		".rodata._ZL5table":       false, // one variable
-		".rodata.str":             false, // variables with such names
-		".rodata.cst":             false,
-		".data.rel.ro.local":      false,
-		".rodata._ZZ4mainE4str1":  false,
+// A function that may read a constant's changed bytes counts as changed, also if
+// something else refers to the middle of the constant.
+func TestReadsConstants(t *testing.T) {
+	const texts = `int sum(const char *, int);
+int all(void) { return sum("abc\0" "WORD", 9); }
+const char *middle(void) { return "abc\0" "WORD" + 4; }
+int before(int c) { return "abc\0" "WORD"[c - 'a']; }
+const char *other(void) { return "other"; }
+int number(void) { return 5; }
+`
+	const wide = `const int *all(void) { return L"abcdeWORD"; }
+const int *middle(void) { return L"abcdeWORD" + 2; }
+const int *other(void) { return L"other"; }
+`
+	const table = `struct T { int n[30]; };
+struct T all(void) { return (struct T){{1, 2, 3, 0, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, WORD, 21}}; }
+int f(int);
+int jumps(int n) { switch (n) { case 0: return f(3); case 1: return f(1); case 2: return f(4); case 3: return f(1); case 4: return f(5); case 5: return f(9); } return 0; }
+double other(double d) { return d * 1.5; }
+`
+	const floats = `struct C { float c[4]; };
+void all(struct C *x) { x->c[0] *= 0.5f; x->c[1] *= 0.25f; x->c[2] *= 0.125f; x->c[3] *= WORD; }
+float middle(float a) { return a * WORD; }
+float other(float a) { return a * 9.5f; }
+`
+	const loop = `void f(float *);
+void all(void) { float v[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, WORD}; f(v); }
+double other(double a) { return a * 9.5; }
+`
+	for _, c := range []struct {
+		name, text, was, now string
+		changed, same        []string
+	}{
+		{"a string with a zero in it", texts, "defg", "dxyz", []string{"all", "middle", "before"}, []string{"other", "number"}},
+		{"a longer string", texts, "defg", "defgh", []string{"all", "middle", "before"}, []string{"other", "number"}},
+		{"a wide string", wide, "xyz", "xyw", []string{"all", "middle"}, []string{"other"}},
+		{"a table", table, "20", "22", []string{"all"}, []string{"jumps", "other"}},
+		{"a vector", floats, "3.0f", "7.0f", []string{"all", "middle"}, []string{"other"}},
+		{"a long vector", loop, "16", "17", []string{"all"}, []string{"other"}},
 	} {
-		if got := (&Atom{Section: s}).shared(); got != want {
-			t.Errorf("%s: %v", s, got)
+		for _, flags := range constantFlags(t) {
+			print := func(word string) map[string]string {
+				f := compile(t, ".c", strings.ReplaceAll(c.text, "WORD", word), append(flags, "-w")...)
+				if flags[0] == "-O0" {
+					var err error
+					if f, err = Open(f.Path); err != nil {
+						t.Fatal(err)
+					}
+				}
+				out := map[string]string{}
+				for _, n := range append(c.changed, c.same...) {
+					out[n] = f.Fingerprint(def(f, n).Atom)
+				}
+				return out
+			}
+			was, now := print(c.was), print(c.now)
+			for _, n := range c.changed {
+				if was[n] == now[n] {
+					t.Errorf("%s, %v: %s has the same fingerprint", c.name, flags, n)
+				}
+			}
+			for _, n := range c.same {
+				if was[n] != now[n] {
+					t.Errorf("%s, %v: %s has another fingerprint", c.name, flags, n)
+				}
+			}
 		}
 	}
+}
+
+func isClang(t *testing.T) bool {
+	b, err := exec.Command(cmp.Or(os.Getenv("CC"), "cc"), "--version").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Contains(string(b), "clang")
+}
+
+func constantFlags(t *testing.T) (all [][]string) {
+	add := func(more ...string) {
+		all = append(all, append([]string{"-O0"}, more...))
+		for _, o := range []string{"-O1", "-O2", "-O3"} {
+			all = append(all, append([]string{o, "-fno-inline"}, more...))
+		}
+	}
+	merge := "-fmerge-constants" // as hcc has it for gcc
+	if isClang(t) {
+		merge = "-fPIC"
+		add("-fPIC")
+		add("-target", "arm64-apple-macos13")
+		add("-target", "aarch64-linux-gnu")
+	} else {
+		add("-fmerge-constants", "-fPIC")
+		add("-fmerge-all-constants", "-fPIC")
+	}
+	if runtime.GOARCH == "amd64" {
+		for _, arch := range []string{"-mavx2", "-mavx512f"} {
+			all = append(all, []string{"-O3", arch, "-mfma"})
+		}
+	}
+	return append(all, []string{"-O0", "-fPIC", merge, "-fsanitize=address"})
 }
 
 // TestCopy: gcc 15 writes the path of the file that it compiles into what the
@@ -59,9 +146,9 @@ func TestShared(t *testing.T) {
 func TestCopy(t *testing.T) {
 	const temp = "/tmp/hotcraft-1/o2/a.cpp"
 	key := func(text string, copy [2]string) string {
-		names := &Atom{Section: ".rodata", Kind: ROData, Data: []byte("x\x00" + text + "\x00\x00\x00y\x00")}
+		names := &Atom{Section: ".rodata.str1.8", Kind: ROData, EntSize: 1, Strings: true, Data: []byte("x\x00" + text + "\x00\x00\x00y\x00")}
 		start := &Atom{Kind: Text, Size: 7, Data: []byte{0x48, 0x8d, 5, 0, 0, 0, 0}, Names: []*Sym{{Name: "_GLOBAL__sub_I_a.cpp"}},
-			Relocs: []Reloc{{Off: 3, Kind: PCRel32, Sym: &Sym{Atom: names}, Add: -2}}}
+			Relocs: []Reloc{{Off: 3, Kind: PCRel32, Sym: &Sym{Atom: names, Off: 2}, Add: -4}}}
 		f := &File{Atoms: []*Atom{names, start}, Copy: copy}
 		return f.StartKey(start)
 	}
