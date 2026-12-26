@@ -595,6 +595,8 @@ ends as it would have without it:
 
 - the heap is damaged, or the crash is in a library function that may hold a lock
 - a function has a lock, or an object whose destructor does more than free memory
+- a function was just setting up a static variable: the next call would wait for it for
+  ever
 - a function is from an optimised file
 - the crash is in `main`, in startup code or in a [hook](hooks.md)
 - the program was just told to end

@@ -14,6 +14,11 @@ import (
 
 func compile(t *testing.T, ext, text string, flags ...string) *File {
 	t.Helper()
+	return compileAs(t, ext, text, append(flags, "-ffunction-sections", "-fdata-sections")...)
+}
+
+func compileAs(t *testing.T, ext, text string, flags ...string) *File {
+	t.Helper()
 	name, def := "CC", "cc"
 	if ext == ".cpp" {
 		name, def = "CXX", "c++"
@@ -27,7 +32,7 @@ func compile(t *testing.T, ext, text string, flags ...string) *File {
 	if err := os.WriteFile(src, []byte(text), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if b, err := exec.Command(cc, append(flags, "-g", "-ffunction-sections", "-fdata-sections", "-c", src, "-o", out)...).CombinedOutput(); err != nil {
+	if b, err := exec.Command(cc, append(flags, "-g", "-c", src, "-o", out)...).CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, b)
 	}
 	f, err := OpenOptimised(out)

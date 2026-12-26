@@ -216,3 +216,39 @@ func (f *File) Once(fn *Atom) map[string]string {
 	}
 	return out
 }
+
+// Guards returns the guards that a function takes while it sets up its static
+// variables. It returns false if there are others.
+func (f *File) Guards(fn *Atom) (guards []*Sym, all bool) {
+	takes := 0
+	for _, r := range fn.Relocs {
+		if strings.TrimLeft(r.Sym.Name, "_") == "cxa_guard_acquire" {
+			takes++
+		} else if g := f.leadsTo(fn, r); g != nil && g.Atom.Kind != TLS && strings.HasPrefix(strings.TrimLeft(g.Name, "_"), "ZGV") && !slices.Contains(guards, g) {
+			guards = append(guards, g)
+		}
+	}
+	if takes == 0 {
+		return nil, true
+	}
+	return guards, len(guards) >= takes
+}
+
+// leadsTo returns the variable that a reference is to, or nil. An assembler
+// may count from the start of the section.
+func (f *File) leadsTo(from *Atom, r Reloc) *Sym {
+	t := r.Sym.Atom
+	if t == nil || t.Kind == Text {
+		return nil
+	}
+	if r.Sym.Name != "" {
+		return r.Sym
+	}
+	at := f.At(from, r, r.Sym)
+	for _, s := range append(slices.Clone(t.Names), f.Parts(t)...) {
+		if int64(s.Off) == at {
+			return s
+		}
+	}
+	return nil
+}

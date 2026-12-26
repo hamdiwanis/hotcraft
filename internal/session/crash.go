@@ -519,17 +519,19 @@ func (s *Session) holds(f *function) string {
 			return fmt.Sprintf("%s may hold a lock (it calls %s)", name(), demangle([]string{n})[0])
 		case destructor.MatchString(n) && !trivial(f.file, r.Sym, 0):
 			return fmt.Sprintf("%s has an object that must be destroyed (it calls %s)", name(), demangle([]string{n})[0])
-		case strings.HasPrefix(n, "_ZGV"):
-			k := f.in.prog.Locals[f.source][r.Sym.Name]
-			if k == nil {
-				k = f.in.prog.Globals[r.Sym.Name]
-			}
-			if k == nil {
-				continue // it's new, and only patched code has it
-			}
-			if b, err := s.Conn.Read(k.Addr, 8); err != nil || b[0] != 1 && slices.ContainsFunc(b, func(b byte) bool { return b != 0 }) {
-				return fmt.Sprintf("%s was just creating a static variable", name())
-			}
+		}
+	}
+	guards, all := f.file.Guards(f.atom)
+	if !all {
+		return name() + " may have been creating a static variable"
+	}
+	for _, g := range guards {
+		t := f.in.prog.Locals[f.source]
+		if g.Global {
+			t = f.in.prog.Globals
+		}
+		if _, busy := s.guard(f.in, t[g.Name]); busy {
+			return fmt.Sprintf("%s was just creating a static variable", name())
 		}
 	}
 	return ""
