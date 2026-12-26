@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/hamdiwanis/hotcraft/internal/image"
+	"github.com/hamdiwanis/hotcraft/internal/pause"
 )
 
 const waits = `
@@ -71,7 +72,7 @@ func start(t *testing.T, l *net.UnixListener, text string, flags []string, env .
 	}
 	out := make(chan string, 1)
 	go func() {
-		if err := cmd.Wait(); err != nil {
+		if err := pause.Wait(cmd); err != nil {
 			b.WriteString(err.Error())
 		}
 		out <- b.String()

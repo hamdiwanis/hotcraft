@@ -54,14 +54,21 @@ func TestMacOSStacks(t *testing.T) {
 		{At: []uint64{loop, start}}, // it begins just now
 		{At: deep, Cut: true},
 	}
-	for i := range threads {
-		threads[i].Thread, threads[i].Ran, threads[i].Lost = uint64(i)+1, 7, threads[i].Cut
-	}
-	last := threads[0]
-	last.Thread = 8
-	want := slices.Concat(threads, []pause.Stack{last}, threads, []pause.Stack{{Cut: true, Lost: true}}, threads, []pause.Stack{{Cut: true, Lost: true}})
 	b := macos(t, "stacks")
-	got, err := stacks(b[:len(b)-16])
+	low, handler := le.Uint64(b), le.Uint64(b[8:])
+	at := func(s pause.Stack, i int, sp uint64) pause.Stack {
+		s.Thread, s.Ran, s.Lost, s.SP, s.Low = uint64(i)+1, 7, s.Cut, slices.Repeat([]uint64{sp}, len(s.At)), low
+		return s
+	}
+	last := at(threads[0], 7, low+7*8)
+	for i := range threads {
+		threads[i] = at(threads[i], i, low+uint64(i)*8)
+	}
+	threads[1].Low = 0
+	threads[4] = at(threads[4], 4, handler)
+	threads[4].Low = 0
+	want := slices.Concat(threads, []pause.Stack{last}, threads, []pause.Stack{{Cut: true, Lost: true}}, threads, []pause.Stack{{Cut: true, Lost: true}})
+	got, err := stacks(b[16 : len(b)-16])
 	if err != nil || len(got) != len(want) {
 		t.Fatalf("%d threads, want %d, and %v", len(got), len(want), err)
 	}
@@ -72,6 +79,12 @@ func TestMacOSStacks(t *testing.T) {
 	}
 	if used := registers(b[len(b)-16:]); int64(used[0]) != -1 || used[1] != 1 {
 		t.Errorf("it's in what to avoid: %v, want none, and unknown", used)
+	}
+}
+
+func TestMacOSCrowd(t *testing.T) {
+	if got := string(macos(t, "crowds")); got != "0\n-4\n" {
+		t.Error(got)
 	}
 }
 

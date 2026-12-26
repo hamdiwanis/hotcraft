@@ -143,6 +143,32 @@ func TestForkedWorkersSignals(t *testing.T) {
 	testForkedWorkers(t, "HOTCRAFT_PAUSE=signals")
 }
 
+// Nobody knows what a process runs that stands still.
+func TestStoppedFork(t *testing.T) {
+	t.Parallel()
+	a := startForks(t, "workers")
+	names := []string{"main", "one", "two", "outer", "inner"}
+	for _, n := range names {
+		a.from(n)
+	}
+	two := a.from("two").num("pid")
+	syscall.Kill(two, syscall.SIGSTOP)
+	from := len(a.snapshot(&a.log))
+	a.patched(a.edit("work.cpp", "int left() { return 1; }", "int left() { return 2; }"), "left()")
+	if said := a.waitLogFrom(from, "can't tell whether"); !strings.Contains(said, "old code of left(): hcc can't see whether it still runs: a process that the program forked doesn't answer") {
+		t.Error(said)
+	}
+	syscall.Kill(two, syscall.SIGCONT)
+	a.poll("the new code", func() bool { return a.from("two")["left"] == "2" })
+	said := a.edit("work.cpp", "int right() { return 1; }", "int right() { return 2; }")
+	if a.patched(said, "right()"); !strings.Contains(said, "also in 4 processes it forked") {
+		t.Error(said)
+	}
+	for _, n := range names {
+		a.want(a.from(n), "left", "2", "right", "2")
+	}
+}
+
 // Workers that hotcraft can't reach are named, and not harmed.
 func TestForksBehind(t *testing.T) {
 	t.Parallel()

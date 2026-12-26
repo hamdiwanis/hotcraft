@@ -137,6 +137,7 @@ own. Then you can change all of that.
 | `there is no room for a jump in its loop`<br>`its loop is inside an expression`<br>`its loop is in another function's code`<br>`a register has a value there`<br>`a thread may be where the jump has to go`<br>`the new code is out of reach` | No place in the loop is safe to leave it |
 | `it does something that hotcraft can't follow, such as setjmp or a computed goto`<br>`its stack frame changes its size: alloca, an array of variable size, or a large alignment`<br>`its stack frame has an unusual form`<br>`it has a function inside`<br>`it has instructions that hotcraft doesn't know`<br>`hotcraft can't tell where its variables are`<br>`hotcraft can't tell which variables it uses`<br>`its assembly code changes a register that the function doesn't save here` | The function is too unusual |
 | `hcc can't see whether it still runs: the stack of a thread can't be read to its start` | On macOS: the thread is on a stack that the program made (a fiber), in a signal handler, or many hundred calls deep, or a file is built with `-fomit-frame-pointer` |
+| `hcc can't see whether it still runs: a process that the program forked doesn't answer` | It is stopped, or the computer is very busy |
 
 And these:
 
@@ -226,7 +227,8 @@ hcc stops all threads for a moment to put a patch in.
 
 | Message | Why | What helps |
 |---|---|---|
-| `agent: the program's threads didn't stop in time` | A thread blocks all signals | [Allow ptrace](containers.md#ptrace) |
+| `agent: the program's threads didn't stop in time` | A thread blocks all signals, or no more can be sent (`ulimit -i`) | [Allow ptrace](containers.md#ptrace) |
+| `agent: the program has more than 4096 threads, so they can't all be stopped` | Without ptrace, and on macOS, hcc stops no more than that | On Linux, [allow ptrace](containers.md#ptrace) |
 | `agent: a thread stayed at the start of a function being replaced` | It was about to run the code where the jump has to go | Save again |
 | `a debugger has a breakpoint at the start of draw; delete it and save again`<br>`a debugger has a breakpoint in the loop of main; delete it and save again`<br>`a debugger may have a breakpoint at the start of draw; detach it and save again`<br>`a debugger may have a breakpoint in the loop of main; detach it and save again` | The breakpoint is where the jump has to go. Nothing is lost, and hcc doesn't restart the program for this | Do that |
 | `the change needs a moment when none of the changed functions run, and hcc can't see which ones do while a debugger is attached; detach it and save again` | The same, for an optimised file | Do that |

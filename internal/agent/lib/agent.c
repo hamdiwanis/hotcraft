@@ -191,7 +191,8 @@ static int ours(int end) {
 }
 
 // What stop_threads returns when it can't stop a thread.
-enum { DEAF = -2, UNLISTED = -3 };
+enum { DEAF = -2, UNLISTED = -3, CROWDED = -4 };
+enum { MANY = 4096 }; // threads that can be stopped, as the messages say
 
 // Code that no thread may be in, or return to, when the next jumps are
 // written. On Linux, hotcraft looks from outside.
@@ -486,7 +487,7 @@ static int write_plan(void) {
 	return rc;
 }
 
-static thread_act_t stopped[4096];
+static thread_act_t stopped[MANY];
 static size_t nstopped;
 static int running; // whether there may be a thread that didn't stop
 
@@ -520,7 +521,8 @@ static int stop_threads(const struct redirect *r, size_t n) {
 		}
 		for (mach_msg_type_number_t i = 0; i < count; i++) {
 			int skip = list[i] == me || already_stopped(list[i]);
-			if (!skip && (nstopped == sizeof stopped / sizeof *stopped || thread_suspend(list[i]))) skip = running = 1;
+			if (!skip && (nstopped == MANY || thread_suspend(list[i]))) skip = running = 1;
+			if (running && nstopped == MANY) bad = CROWDED;
 			if (skip) {
 				mach_port_deallocate(self, list[i]);
 				continue;
@@ -533,12 +535,12 @@ static int stop_threads(const struct redirect *r, size_t n) {
 			mach_msg_type_number_t c = ARM_THREAD_STATE64_COUNT;
 			if (!thread_get_state(list[i], ARM_THREAD_STATE64, (thread_state_t)&st, &c) &&
 			    inside(arm_thread_state64_get_pc(st), r, n))
-				bad = 1;
+				bad = bad ? bad : 1;
 #else
 			x86_thread_state64_t st;
 			mach_msg_type_number_t c = x86_THREAD_STATE64_COUNT;
 			if (!thread_get_state(list[i], x86_THREAD_STATE64, (thread_state_t)&st, &c) && inside(st.__rip, r, n))
-				bad = 1;
+				bad = bad ? bad : 1;
 #endif
 		}
 		mach_vm_deallocate(self, (mach_vm_address_t)list, count * sizeof *list);
@@ -549,9 +551,10 @@ static int stop_threads(const struct redirect *r, size_t n) {
 }
 
 // stacks lists where every thread is. For each: its id, the CPU time it has
-// used, whether calls may be missing, the number of addresses that follow, its
-// program counter and the return addresses that frame pointers lead to. An
-// entry without addresses is about threads that couldn't be read at all.
+// used, whether calls may be missing, its stack pointer, where the memory of
+// its stack begins, or 0, the number of addresses that follow, its program
+// counter and the return addresses that frame pointers lead to. An entry
+// without addresses is about threads that couldn't be read at all.
 static uint64_t frames[65536];
 static int unseen; // whether walk may have missed some
 
@@ -560,15 +563,18 @@ static uint64_t trampoline;
 static int interrupts(uint64_t pc) { return trampoline && pc > trampoline && pc - trampoline <= 256; }
 
 // began reports whether an address is on a stack that the system made for a
-// thread. The calls on one of the program's own don't lead back to it.
-static int began(uint64_t at) {
+// thread. The calls on one of the program's own don't lead back to it. low is
+// where that stack's memory begins, or 0 if sp is on another one.
+static int began(uint64_t at, uint64_t sp, uint64_t *low) {
 	uint64_t from, to = at;
 	int stack;
-	return next_area(&from, &to, &stack) && at >= from && stack;
+	if (!next_area(&from, &to, &stack) || at < from || !stack) return 0;
+	*low = sp >= from && sp < to ? from : 0;
+	return 1;
 }
 
 static size_t walk(void) {
-	size_t n = 0, max = sizeof frames / sizeof *frames - 4;
+	size_t n = 0, max = sizeof frames / sizeof *frames - 6;
 	task_t self = mach_task_self();
 	int missing = 0;
 	unseen = running;
@@ -576,7 +582,7 @@ static size_t walk(void) {
 		thread_identifier_info_data_t id;
 		thread_basic_info_data_t used;
 		mach_msg_type_number_t c = THREAD_IDENTIFIER_INFO_COUNT, uc = THREAD_BASIC_INFO_COUNT;
-		if (n + 6 > max || thread_info(stopped[i], THREAD_IDENTIFIER_INFO, (thread_info_t)&id, &c) ||
+		if (n + 8 > max || thread_info(stopped[i], THREAD_IDENTIFIER_INFO, (thread_info_t)&id, &c) ||
 		    thread_info(stopped[i], THREAD_BASIC_INFO, (thread_info_t)&used, &uc)) {
 			unseen = 1;
 			continue;
@@ -592,7 +598,7 @@ static size_t walk(void) {
 			unseen = 1;
 			continue;
 		}
-		n += 4;
+		n += 6;
 		frames[n++] = arm_thread_state64_get_pc(st);
 		frames[n++] = arm_thread_state64_get_lr(st);
 		uint64_t fp = arm_thread_state64_get_fp(st), first = arm_thread_state64_get_sp(st);
@@ -603,11 +609,12 @@ static size_t walk(void) {
 			unseen = 1;
 			continue;
 		}
-		n += 4;
+		n += 6;
 		frames[n++] = st.__rip;
 		uint64_t fp = st.__rbp, first = st.__rsp;
 #endif
-		int cut = interrupts(head[4]);
+		int cut = interrupts(head[6]);
+		head[3] = first;
 		for (int depth = 0; fp; depth++) {
 			if (depth == 512 || n == max) {
 				cut = 1;
@@ -628,11 +635,12 @@ static size_t walk(void) {
 			}
 			fp = pair[0];
 		}
-		head[2] = cut || !began(first);
-		head[3] = (uint64_t)(&frames[n] - head) - 4;
+		head[4] = 0;
+		head[2] = !began(first, head[3], &head[4]) || cut;
+		head[5] = (uint64_t)(&frames[n] - head) - 6;
 		missing |= head[2] != 0;
 	}
-	if (unseen) memcpy(&frames[n], (uint64_t[4]){0, 0, 1, 0}, 32), n += 4;
+	if (unseen) memcpy(&frames[n], (uint64_t[6]){0, 0, 1}, 48), n += 6;
 	unseen |= missing;
 	return n;
 }
@@ -720,8 +728,8 @@ static ssize_t threads(unsigned char *out) {
 // is none, and navoid means that it can't tell.
 static long in_use(void) {
 	size_t end = navoid ? walk() : 0;
-	for (uint64_t *t = frames; t < frames + end; t += 4 + t[3])
-		for (uint64_t *pc = t + 4; pc < t + 4 + t[3]; pc++)
+	for (uint64_t *t = frames; t < frames + end; t += 6 + t[5])
+		for (uint64_t *pc = t + 6; pc < t + 6 + t[5]; pc++)
 			for (size_t i = 0; i < navoid; i++) // a call can be a function's last instruction
 				if (*pc >= avoid[i].from && *pc <= avoid[i].to) return (long)i;
 	return navoid && (unseen || crashes()) ? (long)navoid : -1;
@@ -1019,11 +1027,11 @@ static int write_data(uint64_t at, const unsigned char *src, size_t n, int prot,
 // waits in the handler.
 static int stop_sig;
 static volatile uint32_t gen, parked, reporting;
-static volatile uint64_t park_pc[4096];
-static ucontext_t *volatile park_uc[4096];
-static volatile pid_t park_tid[4096];
-static volatile uint64_t park_own[4096];
-static pid_t stopped[4096];
+static volatile uint64_t park_pc[MANY];
+static ucontext_t *volatile park_uc[MANY];
+static volatile pid_t park_tid[MANY];
+static volatile uint64_t park_own[MANY];
+static pid_t stopped[MANY];
 static size_t nstopped;
 
 static long futex(volatile uint32_t *a, int op, uint32_t v, const struct timespec *t) {
@@ -1049,7 +1057,7 @@ static void on_stop(int sig, siginfo_t *si, void *uc_) {
 	uint64_t pc = uc->uc_mcontext.pc;
 #endif
 	uint32_t slot = __atomic_fetch_add(&parked, 1, __ATOMIC_SEQ_CST) & 0xffff;
-	if (slot < 4096) {
+	if (slot < MANY) {
 		park_pc[slot] = pc;
 		park_uc[slot] = uc;
 		park_tid[slot] = (pid_t)syscall(SYS_gettid);
@@ -1165,7 +1173,7 @@ static int stop_threads(const struct redirect *r, size_t n) {
 				o += d->len;
 				pid_t tid = 0;
 				for (const char *c = d->name; *c >= '0' && *c <= '9'; c++) tid = tid * 10 + (*c - '0');
-				if (!tid || tid == me || nstopped == 4096) continue;
+				if (!tid || tid == me) continue;
 				size_t i = 0;
 				while (i < nstopped && stopped[i] != tid) i++;
 				if (i < nstopped) continue;
@@ -1175,7 +1183,13 @@ static int stop_threads(const struct redirect *r, size_t n) {
 					close(fd);
 					return no == UNLISTED ? no : DEAF;
 				}
-				if (!ask_to_stop(pid, tid)) found = 1;
+				int rc = nstopped == MANY ? CROWDED : ask_to_stop(pid, tid) ? -1 : 0;
+				if (rc == -1 && errno == ESRCH) continue;
+				if (rc) {
+					close(fd);
+					return rc;
+				}
+				found = 1;
 			}
 		}
 		close(fd);
@@ -1206,15 +1220,15 @@ static const int dwarf[REGS] = {REG_RAX, REG_RDX, REG_RCX, REG_RBX, REG_RSI, REG
 #else
 enum { REGS = 33 };
 #endif
-static uint64_t exposed[4096][2 + REGS];
+static uint64_t exposed[MANY][2 + REGS];
 
 static int expose(int fd) {
 	int busy;
 	// As in commit(), a thread may block signals for a moment.
-	for (uint64_t give_up = now_ns() + 1000000000u; (busy = stop_threads(0, 0)) && now_ns() < give_up; usleep(1000)) resume_threads();
-	int failed = busy ? FAIL("the program's threads didn't stop") : 0;
+	for (uint64_t give_up = now_ns() + 1000000000u; (busy = stop_threads(0, 0)) && busy != CROWDED && now_ns() < give_up; usleep(1000)) resume_threads();
+	int failed = busy == CROWDED ? FAIL("the program has more than 4096 threads, so they can't all be stopped") : busy ? FAIL("the program's threads didn't stop") : 0;
 	size_t n = failed ? 0 : __atomic_load_n(&parked, __ATOMIC_SEQ_CST) & 0xffff;
-	if (n > 4096) n = 4096;
+	if (n > MANY) n = MANY;
 	for (size_t i = 0; i < n; i++) {
 		mcontext_t *m = &park_uc[i]->uc_mcontext;
 		exposed[i][0] = (uint64_t)park_tid[i];
@@ -1827,6 +1841,7 @@ static int commit(uint64_t *ns) {
 		resume_threads();
 		if (used >= 0 && t0 - start > 1000000000u) return FAIL("in use: %ld", used);
 		*ns = now_ns() - t0;
+		if (busy == CROWDED) return FAIL("the program has more than 4096 threads, so they can't all be stopped");
 		// Signals are also blocked for a moment while a thread leaves a signal
 		// handler or starts another thread. Only one that keeps it up is deaf.
 		if (busy != DEAF) deaf_since = 0;

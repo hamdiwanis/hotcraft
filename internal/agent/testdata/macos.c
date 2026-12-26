@@ -25,7 +25,7 @@ static int calls, fails, lasts, mapped_pages; // the calls that fail: the first 
 static int failing(void) { return ++calls >= fails && calls < fails + lasts; }
 
 static task_t mach_task_self(void) { return 1; }
-static thread_act_t mach_thread_self(void) { return 99; }
+static thread_act_t mach_thread_self(void) { return 99999; }
 static void sys_icache_invalidate(void *at, size_t n) { (void)at, (void)n; }
 
 static kern_return_t mach_vm_allocate(task_t t, mach_vm_address_t *at, mach_vm_size_t n, int flags) {
@@ -87,7 +87,7 @@ static arm_thread_state64_t states[THREADS];
 static int nthreads, silent = -1, going = -1; // one whose state can't be read, and one that can't be stopped
 
 static kern_return_t task_threads(task_t t, thread_act_array_t *list, mach_msg_type_number_t *n) {
-	static thread_act_t all[THREADS + 1] = {99};
+	static thread_act_t all[MANY + 2] = {99999};
 	(void)t;
 	mapped_pages++;
 	for (int i = 0; i < nthreads; i++) all[i + 1] = (thread_act_t)i;
@@ -102,7 +102,7 @@ static kern_return_t mach_port_deallocate(task_t t, thread_act_t i) { return (vo
 
 static kern_return_t thread_get_state(thread_act_t i, int kind, thread_state_t s, mach_msg_type_number_t *n) {
 	(void)kind, (void)n;
-	*s = states[i];
+	*s = states[i % THREADS];
 	return (int)i == silent;
 }
 
@@ -132,7 +132,9 @@ static int walks(void) {
 	for (int i = 0; i < 600; i++) call(&made[1000 + 2 * i], i == 599 ? 0 : &made[1002 + 2 * i], MAIN);
 	uint64_t *at[THREADS] = {&made[100], &own[10], &made[20], (uint64_t *)16, &made[50], 0, &made[1000], &made[100]};
 	for (nthreads = 0; nthreads < THREADS; nthreads++)
-		states[nthreads] = (arm_thread_state64_t){.pc = LOOP, .lr = START, .fp = (uintptr_t)at[nthreads], .sp = (uintptr_t)made};
+		states[nthreads] = (arm_thread_state64_t){.pc = LOOP, .lr = START, .fp = (uintptr_t)at[nthreads], .sp = (uintptr_t)&made[nthreads]};
+	states[4].sp = (uintptr_t)own;
+	fwrite((uint64_t[]){(uintptr_t)made, (uintptr_t)own}, 8, 2, stdout);
 	fwrite(frames, sizeof *frames, stacks(), stdout);
 	silent = THREADS - 1;
 	fwrite(frames, sizeof *frames, stacks(), stdout);
@@ -189,7 +191,15 @@ static int copies(void) {
 	return 0;
 }
 
+static int crowds(void) {
+	for (nthreads = MANY; nthreads <= MANY + 1; nthreads++) {
+		printf("%d\n", stop_threads(0, 0));
+		resume_threads();
+	}
+	return 0;
+}
+
 int main(int argc, char **argv) {
 	const char *what = argc > 1 ? argv[1] : "";
-	return !strcmp(what, "writes") ? writes() : !strcmp(what, "copies") ? copies() : walks();
+	return !strcmp(what, "writes") ? writes() : !strcmp(what, "copies") ? copies() : !strcmp(what, "crowds") ? crowds() : walks();
 }

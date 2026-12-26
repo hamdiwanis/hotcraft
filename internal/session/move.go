@@ -334,7 +334,7 @@ func (s *Session) lead(f *replaced, v, to *body, stacks []pause.Stack) (*lead, e
 		if lerr == nil && !f.fits(p.Deeper, to, stacks) {
 			lerr = errors.New("its stack frame would get too large for the stack of its thread")
 			if slices.ContainsFunc(stacks, func(t pause.Stack) bool { return t.Lost }) {
-				lerr = errLost
+				lerr = unseen(stacks)
 			}
 		}
 		if lerr == nil && (err != nil || len(p.Jumps) > len(l.plan.Jumps)) {
@@ -389,7 +389,10 @@ func (f *replaced) fits(d move.Depth, to *body, stacks []pause.Stack) bool {
 			}
 		}
 		if n > 0 {
-			room := pause.Room(t.PID, low, t.Own, own)
+			room := low - min(low, t.Low)
+			if t.Low == 0 {
+				room = pause.Room(t.PID, low, t.Own, own)
+			}
 			rooms[low] = max(rooms[low], room/uint64(n))
 		}
 	}

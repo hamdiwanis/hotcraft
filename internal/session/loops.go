@@ -71,6 +71,15 @@ type old struct {
 type span struct{ from, to uint64 }
 
 var errLost = errors.New("hcc can't see whether it still runs: the stack of a thread can't be read to its start")
+var errSilent = errors.New("hcc can't see whether it still runs: a process that the program forked doesn't answer")
+
+// unseen says why calls may be missing from the stacks.
+func unseen(stacks []pause.Stack) error {
+	if slices.ContainsFunc(stacks, func(t pause.Stack) bool { return t.Lost && !t.Silent }) {
+		return errLost
+	}
+	return errSilent
+}
 
 // in reports whether a thread is in this code, which it gets to only from its
 // start.
@@ -184,7 +193,7 @@ func (s *Session) stays(r link.Redirect) error {
 		err = l.stays(v.calls(stacks), true)
 	}
 	if err == nil && f.lost(stacks) {
-		err = errLost
+		err = unseen(stacks)
 	}
 	if err == nil {
 		return nil
@@ -332,7 +341,7 @@ func (s *Session) Look() (o Old) {
 			} else if c.blind >= enough {
 				c.done = true
 				if !c.told {
-					o.Unknown, o.Why = append(o.Unknown, c.name), errLost
+					o.Unknown, o.Why = append(o.Unknown, c.name), unseen(stacks)
 				}
 			}
 			newer := slices.Clone(c.replaced.old)

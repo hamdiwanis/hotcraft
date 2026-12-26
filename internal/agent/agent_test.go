@@ -42,15 +42,15 @@ func TestNoCompiler(t *testing.T) {
 
 func TestStacks(t *testing.T) {
 	var b []byte
-	for _, v := range []uint64{7, 120, 0, 2, 0x100, 0x200, 8, 0, 1, 1, 0x300} {
+	for _, v := range []uint64{7, 120, 0, 0x900, 0x800, 2, 0x100, 0x200, 8, 0, 1, 0x500, 0, 1, 0x300} {
 		b = le.AppendUint64(b, v)
 	}
 	got, err := stacks(b)
-	want := []pause.Stack{{Thread: 7, Ran: 120, At: []uint64{0x100, 0x200}}, {Thread: 8, At: []uint64{0x300}, Cut: true, Lost: true}}
+	want := []pause.Stack{{Thread: 7, Ran: 120, At: []uint64{0x100, 0x200}, SP: []uint64{0x900, 0x900}, Low: 0x800}, {Thread: 8, At: []uint64{0x300}, SP: []uint64{0x500}, Cut: true, Lost: true}}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("%v, %v", got, err)
 	}
-	for _, n := range []int{8, 40, len(b) - 8} {
+	for _, n := range []int{8, 56, len(b) - 8} {
 		if got, err := stacks(b[:n]); err == nil {
 			t.Errorf("%d bytes: %v", n, got)
 		}

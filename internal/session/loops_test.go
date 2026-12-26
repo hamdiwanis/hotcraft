@@ -152,6 +152,19 @@ func TestLost(t *testing.T) {
 	if elsewhere := (pause.Stack{At: []uint64{caller}}); !f.fits(deeper, nil, []pause.Stack{elsewhere}) || f.fits(deeper, nil, []pause.Stack{elsewhere, lost}) {
 		t.Error("a deeper frame has to fit on each stack that may need it")
 	}
+	for room, fits := range map[uint64]bool{1000: false, 1100: true} { // 100 for what it calls anyway, and 16 times as much as it adds
+		s := pause.Stack{At: []uint64{inside, caller}, SP: []uint64{0x9000, 0x9000}, Low: 0x9000 - room}
+		if f.fits(move.Depth{More: 80, Anyway: 100, Extra: 60}, nil, []pause.Stack{s}) != fits {
+			t.Errorf("%d bytes are left: fits isn't %v", room, fits)
+		}
+	}
+	silent := pause.Stack{Cut: true, Lost: true, Silent: true}
+	if why := unseen([]pause.Stack{silent, {}}); why != errSilent {
+		t.Error(why)
+	}
+	if why := unseen([]pause.Stack{silent, lost}); why != errLost {
+		t.Error(why)
+	}
 	for i, c := range []struct {
 		stacks []pause.Stack
 		done   bool

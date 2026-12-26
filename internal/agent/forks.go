@@ -521,13 +521,16 @@ func (f *Forks) PIDs() map[int]bool {
 }
 
 // Each calls do for every fork that answers, and waits. It may lack the latest
-// changes.
-func (f *Forks) Each(do func(c *Conn)) {
+// changes. It returns those that don't answer.
+func (f *Forks) Each(do func(c *Conn)) (silent []int) {
 	asked, answers := map[*fork]bool{}, make(chan *fork)
 	over := make(chan struct{})
 	defer close(over)
 	f.mu.Lock()
 	for k := range f.all {
+		if k.silent {
+			silent = append(silent, int(k.PID))
+		}
 		if k.err != nil || k.silent {
 			continue
 		}
@@ -551,16 +554,18 @@ func (f *Forks) Each(do func(c *Conn)) {
 			defer f.mu.Unlock()
 			for k := range asked {
 				k.silent = true
+				silent = append(silent, int(k.PID))
 			}
-			return
+			return silent
 		}
 	}
+	return silent
 }
 
 // Stacks returns where the threads of all forks are. See Conn.Stacks.
 func (f *Forks) Stacks(own [][2]uint64, learnt []pause.Frame) (out []pause.Stack) {
 	var mu sync.Mutex
-	f.Each(func(c *Conn) {
+	silent := f.Each(func(c *Conn) {
 		var at []pause.Stack
 		var err error
 		if p := f.pauser(c); p != nil {
@@ -581,7 +586,13 @@ func (f *Forks) Stacks(own [][2]uint64, learnt []pause.Frame) (out []pause.Stack
 	})
 	mu.Lock()
 	defer mu.Unlock()
-	return slices.Clone(out)
+	out = slices.Clone(out)
+	for _, pid := range silent {
+		if !pause.Ended(pid) {
+			out = append(out, pause.Stack{PID: pid, Cut: true, Lost: true, Silent: true, Fork: true})
+		}
+	}
+	return out
 }
 
 // Close ends all connections. The processes go on with the code they have.
