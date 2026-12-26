@@ -45,6 +45,7 @@ static struct slot {
 	uint64_t n;
 	volatile int state;
 	pthread_t thread;
+	uint64_t low, high; // where the kernel put what it knows about the crash
 	sigjmp_buf out;
 	struct crash crash;
 	struct target to;
@@ -310,6 +311,8 @@ static void on_crash(int sig, siginfo_t *si, void *arg) {
 		return;
 	}
 	s->thread = pthread_self();
+	__atomic_store_n(&s->low, (uintptr_t)uc, __ATOMIC_SEQ_CST);
+	__atomic_store_n(&s->high, (uintptr_t)(si + 1), __ATOMIC_SEQ_CST);
 	look(s, sig, si, uc);
 	s->crash.applied = version;
 	wait_mask();
@@ -322,6 +325,7 @@ static void on_crash(int sig, siginfo_t *si, void *arg) {
 		struct timespec ts = {0, 5000000};
 		nanosleep(&ts, 0);
 	}
+	__atomic_store_n(&s->high, 0, __ATOMIC_SEQ_CST);
 	if (state == GOING) {
 		for (uint64_t i = 0; i < s->to.catches; i++) end_catch();
 		memcpy(registers(uc), s->to.regs, sizeof s->to.regs);
@@ -380,6 +384,16 @@ static int crashes(void) {
 	return n;
 }
 
+// crash_at reports whether an address is in what the kernel wrote about a crash:
+// the thread doesn't go on where it says.
+static int crash_at(uint64_t at) {
+	for (struct slot *s = first_slot(); s; s = s->next)
+		if (__atomic_load_n(&s->state, __ATOMIC_SEQ_CST) != FREE && at >= __atomic_load_n(&s->low, __ATOMIC_SEQ_CST) &&
+		    at < __atomic_load_n(&s->high, __ATOMIC_SEQ_CST))
+			return 1;
+	return 0;
+}
+
 // crash_owns reports whether an address is where registers of a crash lie
 // around.
 static int crash_owns(uint64_t at) {
@@ -433,5 +447,5 @@ static void crash_end(void) { connected = 0; }
 
 static void crash_forget(void) {
 	connected = 0;
-	for (struct slot *s = first_slot(); s; s = s->next) s->state = FREE;
+	for (struct slot *s = first_slot(); s; s = s->next) s->state = FREE, s->high = 0;
 }

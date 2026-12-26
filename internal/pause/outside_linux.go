@@ -25,6 +25,7 @@ func (t *tracer) Outside(code []Code, since time.Time) error {
 	defer mem.Close()
 	regions, _, _, _ := maps(t.pid, nil)
 	u := &unwinder{mem: mem, regions: regions, tables: map[uint64]span{}, loaded: t.loaded}
+	left := budget(largest)
 	for _, th := range t.now {
 		var r syscall.PtraceRegs
 		if th.gone {
@@ -36,7 +37,9 @@ func (t *tracer) Outside(code []Code, since time.Time) error {
 			}
 			return err
 		}
-		if c := u.inside(registers(&r), code); c != nil {
+		f := registers(&r)
+		f.own = own(th.tid, &r)
+		if c := u.inside(f, code, &left); c != nil {
 			if time.Since(since) > time.Second {
 				return &InUse{*c}
 			}
@@ -49,7 +52,8 @@ func (t *tracer) Outside(code []Code, since time.Time) error {
 // inside returns the code that a thread is in or returns to. Where the
 // unwind tables end, everything on the stack counts that looks like a return
 // address.
-func (u *unwinder) inside(f frame, code []Code) *Code {
+func (u *unwinder) inside(f frame, code []Code, left *budget) *Code {
+	top := f.own
 	at := func(pc uint64, inner bool) *Code {
 		for i, c := range code {
 			if pc >= c.From && (pc < c.To || pc == c.To && !inner) {
@@ -76,28 +80,25 @@ func (u *unwinder) inside(f frame, code []Code) *Code {
 			return n
 		}
 	}
-	from := f.reg[stackReg]
-	read := false
-	for _, r := range u.regions {
-		if from < r.from || from >= r.to {
-			continue
-		}
-		b := make([]byte, 1<<16)
-		var err error
-		// An error is the end of this stack: a guard page, and then maybe another
-		// thread's stack.
-		for sp := from; sp < r.to && err == nil; sp += uint64(len(b)) {
-			var n int
-			n, err = u.mem.ReadAt(b[:min(r.to-sp, uint64(len(b)))], int64(sp))
-			read = read || n > 0
-			for i := 0; i+8 <= n; i += 8 {
-				if n := at(binary.LittleEndian.Uint64(b[i:])&addressBits, false); n != nil {
-					return n
-				}
+	sp, i := u.stack(f.reg[stackReg])
+	if i < 0 {
+		return &Code{Name: "an unknown function"}
+	}
+	end, all := left.reach(sp, top, u.top(i, top))
+	b := make([]byte, 1<<16)
+	// An error is the end of this stack: a guard page, and then maybe another
+	// thread's stack.
+	var err error
+	for ; sp < end && err == nil; sp += uint64(len(b)) {
+		var n int
+		n, err = u.mem.ReadAt(b[:min(end-sp, uint64(len(b)))], int64(sp))
+		for i := 0; i+8 <= n; i += 8 {
+			if n := at(binary.LittleEndian.Uint64(b[i:])&addressBits, false); n != nil {
+				return n
 			}
 		}
 	}
-	if !read {
+	if !all && err == nil {
 		return &Code{Name: "an unknown function"}
 	}
 	return nil

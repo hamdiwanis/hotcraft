@@ -290,6 +290,24 @@ func TestCrashAtOnce(t *testing.T) {
 	}
 }
 
+// The crash is in the program's own code, in the bytes that a jump replaces. The
+// thread never goes on there, so that is no reason to refuse the fix.
+func TestCrashAtStart(t *testing.T) {
+	t.Parallel()
+	files := sources(t, "crash")
+	files["main.cpp"] = strings.Replace(files["main.cpp"], `return "one";`, `__builtin_trap(); return "one";`, 1)
+	a := buildFiles(t, files, func(string) []string {
+		if runtime.GOARCH == "amd64" {
+			return []string{"-g", "-O0", "-fcf-protection=none"}
+		}
+		return []string{"-g", "-O0"}
+	})
+	a.launch(os.Getenv("HOTCRAFT_FAST"), []string{"-p", a.dir}, filepath.Join(a.dir, "app"))
+	a.waitLog("It waits")
+	a.matches(a.goesOn(`__builtin_trap(); return "one";`, `return "one";`), `title\(\) runs again`)
+	a.want(a.next(), "title", "one")
+}
+
 // The crashed thread is the one that should call hotcraft_frame().
 func TestCrashFrame(t *testing.T) {
 	t.Parallel()

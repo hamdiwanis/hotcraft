@@ -6,16 +6,36 @@ import (
 	"io"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
-	"time"
 )
 
 type span struct{ from, to uint64 }
 
+// budget is how much of the stacks may still be read while the program stands
+// still. A stack inside a large piece of memory doesn't show where it ends.
+type budget uint64
+
+const largest = 64 << 20
+
+// reach returns how far to look at a stack in memory that ends at to, and
+// whether that is all of it. own is where the thread keeps its own data, which
+// the C library puts right above the stack.
+func (left *budget) reach(sp, own, to uint64) (end uint64, all bool) {
+	if own > sp && own < to {
+		to = own
+	}
+	if to-sp > uint64(*left) {
+		return min(to, sp+1<<20), false
+	}
+	*left -= budget(to - sp)
+	return to, true
+}
+
 func (t *tracer) Stacks(code [][2]uint64) (out []Stack, err error) {
 	var walk func() []Stack
-	_, err = t.Do(func(uint64) bool { return false }, func() error {
+	_, err = t.Do(nil, func() error {
 		var threads []frame
 		for _, th := range t.now {
 			var r syscall.PtraceRegs
@@ -104,8 +124,13 @@ func maps(pid int, own [][2]uint64) (all []region, text, code, stacks []span) {
 	exe, _ := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid))
 	for l := range strings.Lines(string(b)) {
 		var r region
-		var perm, dev, ino string
-		fmt.Sscanf(l, "%x-%x %s %x %s %s", &r.from, &r.to, &perm, &r.off, &dev, &ino)
+		at, rest, _ := strings.Cut(l, " ") // fmt.Sscanf is too slow while the program stands still
+		perm, rest, _ := strings.Cut(rest, " ")
+		off, _, _ := strings.Cut(rest, " ")
+		from, to, _ := strings.Cut(at, "-")
+		r.from, _ = strconv.ParseUint(from, 16, 64)
+		r.to, _ = strconv.ParseUint(to, 16, 64)
+		r.off, _ = strconv.ParseUint(off, 16, 64)
 		if i := strings.IndexAny(l, "/["); i >= 0 {
 			r.path = strings.TrimSpace(l[i:])
 		}
@@ -132,6 +157,7 @@ type walker struct {
 	code  []span // and its libraries'
 	sp    uint64
 	stack []byte
+	cut   bool // there is more of it
 }
 
 func (w *walker) at(i int) uint64 { return binary.LittleEndian.Uint64(w.stack[i:]) }
@@ -286,58 +312,3 @@ func Ran(pid int, thread uint64) (ns uint64) {
 // MainEnded reports whether the main thread of a process is over. The others
 // may go on.
 func MainEnded(pid int) bool { return ended(pid, pid) }
-
-type deep struct{ *tracer }
-
-func (t *tracer) Deep() Pauser { return deep{t} }
-
-func (d deep) Do(busy func(pc uint64) bool, f func() error) (time.Duration, error) {
-	return d.tracer.Do(busy, func() error {
-		if in, err := d.interrupted(busy); err != nil {
-			return err
-		} else if in {
-			return fmt.Errorf("%w: a signal handler stayed on top of code being replaced", errAgain)
-		}
-		return f()
-	})
-}
-
-// interrupted looks for the place where a signal handler returns to. The
-// kernel leaves it on the stack that the handler uses.
-func (t *tracer) interrupted(busy func(pc uint64) bool) (bool, error) {
-	mem, err := os.Open(fmt.Sprintf("/proc/%d/mem", t.pid))
-	if err != nil {
-		return false, err
-	}
-	defer mem.Close()
-	_, _, _, stacks := maps(t.pid, nil)
-	for _, th := range t.now {
-		var r syscall.PtraceRegs
-		if th.gone || syscall.PtraceGetRegs(th.tid, &r) != nil {
-			continue
-		}
-		sp := registers(&r).reg[stackReg]
-		for _, s := range stacks {
-			if sp < s.from || sp >= s.to {
-				continue
-			}
-			b := make([]byte, 1<<20)
-			for at := sp &^ 7; at < s.to; at += uint64(len(b)) {
-				b = b[:min(uint64(len(b)), s.to-at)]
-				n, err := mem.ReadAt(b, int64(at))
-				if n == 0 && at == sp&^7 {
-					return false, err
-				}
-				for i := 0; i+8 <= n; i += 8 {
-					if busy(binary.LittleEndian.Uint64(b[i:])) {
-						return true, nil
-					}
-				}
-				if err != nil {
-					break // a guard page ends the stack, but maps may not show it
-				}
-			}
-		}
-	}
-	return false, nil
-}

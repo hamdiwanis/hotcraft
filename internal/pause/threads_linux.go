@@ -11,7 +11,7 @@ import (
 var errStacks = errors.New("the stacks of the program's threads can't be read")
 
 func (t *tracer) Threads() (out []Thread, err error) {
-	_, err = t.Do(func(uint64) bool { return false }, func() error {
+	_, err = t.Do(nil, func() error {
 		var threads []frame
 		for _, th := range t.now {
 			var r syscall.PtraceRegs
@@ -69,9 +69,8 @@ func copyThreads(pid int, threads []frame) (out []Thread, err error) {
 	defer mem.Close()
 	all, _, _, stacks := maps(pid, nil)
 	add := func(th Thread, to uint64) error {
-		const most = 64 << 20
 		th.From &^= 7
-		if to-th.From > most {
+		if to-th.From > largest {
 			return errStacks
 		}
 		th.Stack = make([]byte, to-th.From)

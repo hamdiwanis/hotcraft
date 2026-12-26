@@ -91,7 +91,7 @@ func (t *tracer) borrow(room uint64, pick func([]Stopped) (int, uint64, error), 
 	threads, err := t.stop()
 	defer func() { t.resume(threads) }()
 	if err == nil {
-		err = t.check(threads, func(uint64) bool { return false })
+		err = t.check(threads, nil)
 	}
 	if err != nil {
 		return err

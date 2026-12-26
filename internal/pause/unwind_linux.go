@@ -250,10 +250,17 @@ type row struct {
 
 // caller returns the call that f is in. ok is false if there is none.
 func (u *unwinder) caller(f *frame) (up frame, ok bool, err error) {
-	pc := f.pc
 	if !f.inner {
-		pc-- // the call, which may be the last thing in its function
+		// The call may be the last thing in its function.
+		if up, ok, err = u.callerAt(f, f.pc-1); err != errNoTable {
+			return up, ok, err
+		}
+		// A coroutine returns to the start of a function that never called it.
 	}
+	return u.callerAt(f, f.pc)
+}
+
+func (u *unwinder) callerAt(f *frame, pc uint64) (up frame, ok bool, err error) {
 	record, err := u.record(pc)
 	if err != nil {
 		return up, false, err

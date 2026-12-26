@@ -40,7 +40,7 @@
 #define POOL_SIZE (32u << 20) // half code, half data
 #endif
 
-enum { OP_DLSYM = 2, OP_WRITE = 3, OP_EHREG = 4, OP_COMMIT = 5, OP_READ = 6, OP_PREPARE = 7, OP_APPLY = 8, OP_THREAD = 9, OP_STACKS = 10, OP_HOLD = 11, OP_CALL = 12, OP_RELEASE = 13, OP_AVOID = 14, OP_TLS = 15, OP_RESTORE = 16, OP_RESUME = 20, OP_SETTLE = 21, OP_MARK = 30, OP_THAW = 35, OP_ORIGINAL = 40, OP_POINTERS = 41, OP_THREADS = 42, OP_BEGIN = 50, OP_SPARE = 51, OP_STILL = 52, OP_BEGUN = 53 };
+enum { OP_DLSYM = 2, OP_WRITE = 3, OP_EHREG = 4, OP_COMMIT = 5, OP_READ = 6, OP_PREPARE = 7, OP_APPLY = 8, OP_THREAD = 9, OP_STACKS = 10, OP_HOLD = 11, OP_CALL = 12, OP_RELEASE = 13, OP_AVOID = 14, OP_TLS = 15, OP_RESTORE = 16, OP_RESUME = 20, OP_SETTLE = 21, OP_CRASHED = 22, OP_MARK = 30, OP_THAW = 35, OP_ORIGINAL = 40, OP_POINTERS = 41, OP_THREADS = 42, OP_BEGIN = 50, OP_SPARE = 51, OP_STILL = 52, OP_BEGUN = 53 };
 enum { OP_IMAGES = 60, OP_DLSYM_IN = 61, OP_POOL = 62, OP_HOLD_LOADS = 63, OP_GO = 64, OP_KEEP = 65, OP_CLAIM = 66, OP_DEBUG = 70, OP_FORGET = 71, OP_EXPECT = 72, OP_SIGNAL = 73, OP_MAP = 74, OP_FILE = 80 };
 
 struct hello {
@@ -81,6 +81,7 @@ static int crash_tell(int fd);
 static int crash_release(const void *p, uint32_t n);
 static int crash_settle(int fd, int wait);
 static int crashes(void);
+static int crash_at(uint64_t at);
 static int crash_owns(uint64_t at);
 static void crash_end(void);
 static void crash_forget(void); // in a fork
@@ -2401,7 +2402,7 @@ static int uses(uint32_t op, const unsigned char *p, uint32_t n) {
 	case OP_DLSYM: case OP_DLSYM_IN: case OP_PREPARE: case OP_ORIGINAL: case OP_EXPECT: case OP_AVOID: case OP_SIGNAL:
 	case OP_THREAD: case OP_THREADS: case OP_STACKS: case OP_THAW: case OP_HOLD: case OP_RELEASE: case OP_READ:
 	case OP_IMAGES: case OP_KEEP: case OP_HOLD_LOADS: case OP_CLAIM: case OP_GO: case OP_POINTERS: case OP_RESUME:
-	case OP_SETTLE: case OP_SPARE: case OP_STILL: case OP_BEGUN:
+	case OP_SETTLE: case OP_CRASHED: case OP_SPARE: case OP_STILL: case OP_BEGUN:
 		return 0;
 	}
 	return 1;
@@ -2678,6 +2679,9 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 		if (crash_settle(fd, a != 0)) return -1;
 		return reply(fd, 0, v, sizeof v);
 	}
+	case OP_CRASHED:
+		a = (uint64_t)crash_at(a);
+		return reply(fd, 0, &a, 8);
 	case OP_SPARE: {
 		struct spare s;
 		find_spare(&s);

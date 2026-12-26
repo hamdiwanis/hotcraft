@@ -13,6 +13,10 @@ func isCall(b []byte) bool {
 	return in>>26 == 0x25 || in&0xfffffc1f == 0xd63f0000 // bl, blr
 }
 
+// interrupted is only for x86-64: here a jump is one instruction, so no thread
+// comes back into the middle of one.
+func interrupted(b []byte, i int) (sp, start, end uint64, ok bool) { return 0, 0, 0, false }
+
 // settled reports whether the frame pointer is that of the function that pc is
 // in, not its caller's. A function that calls nothing may have none.
 func settled(pc uint64, c Functions) bool {

@@ -130,7 +130,7 @@ func TestNoStack(t *testing.T) {
 	for _, sp := range []uint64{0x1000, 0x5000} {
 		f := frame{pc: 0x9000, inner: true}
 		f.reg[stackReg] = sp
-		if c := u.inside(f, []Code{{1, 2, "f"}}); c == nil || c.Name != "an unknown function" {
+		if c := u.inside(f, []Code{{1, 2, "f"}}, new(budget)); c == nil || c.Name != "an unknown function" {
 			t.Errorf("a stack at %#x that can't be read: %v", sp, c)
 		}
 	}
@@ -167,9 +167,15 @@ func TestAtTheStart(t *testing.T) {
 
 func startWaiting(t *testing.T, flags []string) (Pauser, map[string]Code) {
 	t.Helper()
+	return startC(t, waiter, flags)
+}
+
+// startC starts a program that prints the address of outer when it is ready.
+func startC(t *testing.T, code string, flags []string) (Pauser, map[string]Code) {
+	t.Helper()
 	dir := t.TempDir()
 	src, exe := filepath.Join(dir, "a.c"), filepath.Join(dir, "a")
-	if err := os.WriteFile(src, []byte(waiter), 0o644); err != nil {
+	if err := os.WriteFile(src, []byte(code), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	cc := os.Getenv("CC")

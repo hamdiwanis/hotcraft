@@ -116,7 +116,7 @@ func (t *tracer) run(before int) {
 
 func (t *tracer) Close() { close(t.calls) }
 
-func (t *tracer) Do(busy func(pc uint64) bool, f func() error) (d time.Duration, err error) {
+func (t *tracer) Do(busy Busy, f func() error) (d time.Duration, err error) {
 	patience := stuck
 	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
 		done := make(chan struct{})
@@ -134,7 +134,7 @@ func (t *tracer) Do(busy func(pc uint64) bool, f func() error) (d time.Duration,
 	return 0, err
 }
 
-func (t *tracer) do(busy func(pc uint64) bool, f func() error) (time.Duration, error) {
+func (t *tracer) do(busy Busy, f func() error) (time.Duration, error) {
 	if t.settle(); len(t.late) > 0 {
 		return 0, errWaits
 	}
@@ -162,7 +162,11 @@ type retry string
 func (r retry) Error() string        { return string(r) }
 func (r retry) Is(target error) bool { return target == errAgain }
 
-const errWaits = retry("a thread of the program doesn't stop: it waits in the kernel, for example for a program that it starts")
+const (
+	errWaits  = retry("a thread of the program doesn't stop: it waits in the kernel, for example for a program that it starts")
+	errStays  = retry("a thread stayed at the start of a function being replaced")
+	errHidden = retry("hcc can't see where a thread comes back to: nothing shows where its stack ends")
+)
 
 // stop stops every thread, including those that start meanwhile. It returns
 // the ones it attached to, also when it fails.
@@ -373,8 +377,9 @@ func waitid(tid, what int) (code int32, e syscall.Errno) {
 
 func over(code int32) bool { return code >= cldExited && code <= cldDumped }
 
-// check looks at where each thread is.
-func (t *tracer) check(threads []*thread, busy func(pc uint64) bool) error {
+// check looks at where each thread is, and where it comes back to.
+func (t *tracer) check(threads []*thread, busy Busy) error {
+	var at []frame
 	for _, th := range threads {
 		if th.gone {
 			continue
@@ -389,11 +394,20 @@ func (t *tracer) check(threads []*thread, busy func(pc uint64) bool) error {
 		if !native(&r) {
 			return fmt.Errorf("%w: registers can't be read (emulated CPU?)", ErrUnavailable)
 		}
-		if busy(r.PC()) {
-			return fmt.Errorf("%w: a thread stayed at the start of a function being replaced", errAgain)
+		if busy == nil {
+			continue
 		}
+		if busy(r.PC(), 0) {
+			return errStays
+		}
+		f := registers(&r)
+		f.own = own(th.tid, &r)
+		at = append(at, f)
 	}
-	return nil
+	if len(at) == 0 {
+		return nil
+	}
+	return t.returns(at, busy)
 }
 
 // resume lets the threads go on as if nothing had happened.

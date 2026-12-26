@@ -170,9 +170,9 @@ func TestStacks(t *testing.T) {
 	}
 }
 
-// TestDeep finds code that a thread goes back to only later, as from a signal
+// TestReturns finds code that a thread goes back to only later, as from a signal
 // handler.
-func TestDeep(t *testing.T) {
+func TestReturns(t *testing.T) {
 	cmd, c, p := startChild(t, 60000)
 	defer p.Close()
 	defer Wait(cmd)
@@ -184,17 +184,17 @@ func TestDeep(t *testing.T) {
 	fn := c[counters].Load()
 	ran := false
 	f := func() error { ran = true; return nil }
-	back := func(pc uint64) bool { return pc > fn && pc < fn+128 }
-	if _, err := p.Do(back, f); errors.Is(err, ErrUnavailable) {
+	back := func(pc, _ uint64) bool { return pc > fn && pc < fn+128 }
+	if _, err := p.Do(func(pc, at uint64) bool { return at == 0 && back(pc, at) }, f); errors.Is(err, ErrUnavailable) {
 		t.Skip(err)
 	} else if err != nil || !ran {
 		t.Fatalf("no thread is there now, but: %v", err)
 	}
 	ran = false
-	if _, err := p.Deep().Do(back, f); err == nil || ran {
+	if _, err := p.Do(back, f); err == nil || ran {
 		t.Errorf("a thread goes back there, but nothing was in the way (%v)", err)
 	}
-	if _, err := p.Deep().Do(never, f); err != nil || !ran {
+	if _, err := p.Do(never, f); err != nil || !ran {
 		t.Errorf("nothing is in the way, but: %v", err)
 	}
 }
@@ -253,7 +253,7 @@ func early(t *testing.T, c *[counters + 1]atomic.Uint64) {
 	}
 }
 
-func never(uint64) bool { return false }
+func never(_, _ uint64) bool { return false }
 
 func patience() time.Duration {
 	if d, err := time.ParseDuration(os.Getenv("HOTCRAFT_WAIT")); err == nil {

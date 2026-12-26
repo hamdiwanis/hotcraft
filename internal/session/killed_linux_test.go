@@ -96,13 +96,14 @@ func reached() {
 	select {}
 }
 
-// slow is a Pauser that stays at one moment of a patch.
+// slow is a Pauser that stays at one moment of a patch, or of the change after
+// it that moves a loop.
 type slow struct {
 	pause.Pauser
 	moment string
 }
 
-func (p *slow) Do(busy func(uint64) bool, f func() error) (time.Duration, error) {
+func (p *slow) Do(busy pause.Busy, f func() error) (time.Duration, error) {
 	at := func(moment string) {
 		if p.moment == moment {
 			reached()
@@ -116,18 +117,16 @@ func (p *slow) Do(busy func(uint64) bool, f func() error) (time.Duration, error)
 		return err
 	})
 	at("patched")
+	if err == nil {
+		p.moment = strings.TrimPrefix(p.moment, "moving-")
+	}
 	return d, err
-}
-
-// Deep stops the program for a loop that is moved.
-func (p *slow) Deep() pause.Pauser {
-	return &slow{p.Pauser.Deep(), strings.TrimPrefix(p.moment, "moving-")}
 }
 
 // absent is a Pauser that has been killed: nothing stands still any more.
 type absent struct{ pause.Pauser }
 
-func (absent) Do(_ func(uint64) bool, f func() error) (time.Duration, error) { return 0, f() }
+func (absent) Do(_ pause.Busy, f func() error) (time.Duration, error) { return 0, f() }
 
 // withoutStop writes a jump and takes it away while the program runs.
 func (s *Session) withoutStop() error {

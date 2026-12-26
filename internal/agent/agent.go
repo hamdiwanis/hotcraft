@@ -719,7 +719,7 @@ func (a *Conn) Outside(p pause.Pauser, code []pause.Code, since time.Time) error
 
 // Stop has p stop the threads for f. Until they go on, the agent takes no lock
 // that one of them may hold.
-func (a *Conn) Stop(p pause.Pauser, busy func(uint64) bool, f func() error) (time.Duration, error) {
+func (a *Conn) Stop(p pause.Pauser, busy pause.Busy, f func() error) (time.Duration, error) {
 	still := func(yes uint64) error {
 		_, err := a.request(52, le.AppendUint64(nil, yes))
 		return err
@@ -729,6 +729,27 @@ func (a *Conn) Stop(p pause.Pauser, busy func(uint64) bool, f func() error) (tim
 	}
 	defer still(0)
 	return p.Do(busy, f)
+}
+
+// within finds threads that would go on in the middle of a jump's bytes, in
+// garbage. Where a jump is one instruction, none can.
+func (a *Conn) within(jumps [][2]uint64, size uint64) pause.Busy {
+	if size == 4 || len(jumps) == 0 {
+		return nil
+	}
+	at := slices.Clone(jumps)
+	slices.SortFunc(at, func(a, b [2]uint64) int { return cmp.Compare(a[0], b[0]) })
+	first, last := at[0][0], at[len(at)-1][0]+16
+	return func(pc, on uint64) bool {
+		if pc <= first || pc >= last {
+			return false
+		}
+		i, _ := slices.BinarySearchFunc(at, pc, func(r [2]uint64, pc uint64) int { return cmp.Compare(r[0], pc) })
+		if i == 0 || pc >= at[i-1][0]+size+at[i-1][1]>>62 {
+			return false
+		}
+		return on == 0 || !a.crashedAt(on)
+	}
 }
 
 // Redirect makes all these changes at once. It returns how long the program
@@ -795,17 +816,8 @@ func (a *Conn) redirect(c Code, jump uint64, p pause.Pauser, fallback *string, a
 		return a.sharing()
 	}
 	if p != nil {
-		// A thread in the middle of a jump's bytes would go on in garbage.
-		busy := func(pc uint64) bool {
-			for _, r := range c.Jumps {
-				if pc > r[0] && pc < r[0]+jump+r[1]>>62 {
-					return true
-				}
-			}
-			return false
-		}
 		since := time.Now()
-		d, err := a.Stop(p, busy, func() error {
+		d, err := a.Stop(p, a.within(c.Jumps, jump), func() error {
 			if err := alone(); err != nil {
 				return err
 			}

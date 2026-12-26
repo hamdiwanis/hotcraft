@@ -36,7 +36,7 @@ type late struct {
 	make func()
 }
 
-func (p *late) Do(busy func(pc uint64) bool, f func() error) (time.Duration, error) {
+func (p *late) Do(busy pause.Busy, f func() error) (time.Duration, error) {
 	p.make()
 	if p.Pauser == nil {
 		return 0, pause.ErrUnavailable

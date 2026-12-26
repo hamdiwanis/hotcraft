@@ -214,7 +214,7 @@ func patchAndBackWith(t *testing.T, path string, c *agent.Conn, p pause.Pauser) 
 // slow stops the threads for longer than the agent waits between two looks.
 type slow struct{ pause.Pauser }
 
-func (p slow) Do(busy func(uint64) bool, f func() error) (time.Duration, error) {
+func (p slow) Do(busy pause.Busy, f func() error) (time.Duration, error) {
 	return p.Pauser.Do(busy, func() error {
 		time.Sleep(150 * time.Millisecond)
 		return f()
@@ -244,7 +244,7 @@ func TestLocksOfStoppedThreads(t *testing.T) {
 		patchAndBackWith(t, cmd.Path, c, p)
 		patchAndBackWith(t, cmd.Path, c, slow{p})
 		patchAndBackWith(t, cmd.Path, c, nil)
-		_, err := c.Stop(slow{p}, func(uint64) bool { return false }, func() error { return c.Outside(p, nil, time.Time{}) })
+		_, err := c.Stop(slow{p}, func(_, _ uint64) bool { return false }, func() error { return c.Outside(p, nil, time.Time{}) })
 		if err != nil && !errors.As(err, new(*pause.InUse)) {
 			t.Fatal(err)
 		}

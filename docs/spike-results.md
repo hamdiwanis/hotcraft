@@ -1469,6 +1469,10 @@ nested function's jump to a label of the function around it went to the old copy
   debugger or Ctrl-Z does: a long `write` to a pipe, `send`, `recv` with
   `MSG_WAITALL`, `getrandom` of more than 256 bytes. It returns how much it did. A
   program that calls it again for the rest doesn't notice.
+- **A coroutine that a signal handler switched away from** isn't on any thread's
+  stack, so hotcraft can't see it. If the signal came in the first bytes of a
+  function and that function is patched before the coroutine goes on, the program
+  crashes.
 - **Linux without `ptrace`:** if a debugger is attached, or a container forbids
   `ptrace`, hotcraft pauses threads with a signal and says so. Waiting
   calls then return early, a thread that blocks all signals makes the patch

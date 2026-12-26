@@ -381,7 +381,7 @@ func (f *Forks) repeat(k *fork, c *change) (got bool, err error) {
 		if p := f.pauser(k.Conn); p == nil {
 			_, err = k.Redirect(code, c.jump, nil, &why, nil, c.empty...)
 		} else {
-			_, err = k.Redirect(code, c.jump, only{p.Deep()}, &why, nil, c.empty...)
+			_, err = k.Redirect(code, c.jump, only{p}, &why, nil, c.empty...)
 			p.Close()
 		}
 		if !errors.Is(err, ErrClosed) || try == 5 {
@@ -394,7 +394,7 @@ func (f *Forks) repeat(k *fork, c *change) (got bool, err error) {
 // only is a Pauser without a substitute. The code was made for this way.
 type only struct{ pause.Pauser }
 
-func (p only) Do(busy func(pc uint64) bool, f func() error) (time.Duration, error) {
+func (p only) Do(busy pause.Busy, f func() error) (time.Duration, error) {
 	d, err := p.Pauser.Do(busy, f)
 	if errors.Is(err, pause.ErrUnavailable) {
 		err = errors.New("hcc may not stop its threads. A debugger may be attached to it")

@@ -144,6 +144,13 @@ func (a *Conn) anyCrashed() (bool, error) {
 	return err == nil && v[1] > 0, err
 }
 
+// crashedAt reports whether an address is in what the kernel wrote about a crash:
+// the thread doesn't go on where it says. It works while all are stopped.
+func (a *Conn) crashedAt(at uint64) bool {
+	yes, err := a.number(22, le.AppendUint64(nil, at))
+	return err == nil && yes != 0
+}
+
 // Resume lets the thread go on with these registers and the first 16 vector
 // registers, after it has ended some catches.
 func (a *Conn) Resume(c *Crash, regs []uint64, vec [32]uint64, catches int) error {

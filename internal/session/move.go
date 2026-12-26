@@ -599,9 +599,9 @@ func (s *Session) move(f *replaced, v *body, stacks []pause.Stack) error {
 	}
 	pauser := s.pauser
 	if s.traces() {
-		pauser = only{pauser.Deep()}
-	} else if s.quiet(s.Debugged()); pauser != nil {
-		pauser = pauser.Deep()
+		pauser = only{pauser}
+	} else {
+		s.quiet(s.Debugged())
 	}
 	c := agent.Code{Jumps: pairs, Was: was, Uses: map[uint64][]uint64{}}
 	for _, p := range pairs {
@@ -632,7 +632,7 @@ func (s *Session) move(f *replaced, v *body, stacks []pause.Stack) error {
 // only is for a plan that needs this way of pausing.
 type only struct{ pause.Pauser }
 
-func (p only) Do(busy func(pc uint64) bool, f func() error) (time.Duration, error) {
+func (p only) Do(busy pause.Busy, f func() error) (time.Duration, error) {
 	d, err := p.Pauser.Do(busy, f)
 	if errors.Is(err, pause.ErrUnavailable) {
 		err = &Debugger{"a debugger was attached just now; save again"}

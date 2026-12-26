@@ -7,13 +7,14 @@ import (
 	"syscall"
 )
 
-func (t *tracer) Active(code, frames, own, main [][2]uint64, held int, stack uint64) (int, bool) {
+func (t *tracer) Active(code, frames, ours, main [][2]uint64, held int, stack uint64) (int, bool) {
 	mem, err := os.Open(fmt.Sprintf("/proc/%d/mem", t.pid))
 	if err != nil {
 		return len(code), true
 	}
 	defer mem.Close()
-	_, text, all, stacks := maps(t.pid, own)
+	_, text, all, stacks := maps(t.pid, ours)
+	left := budget(largest)
 	for _, th := range t.now {
 		var r syscall.PtraceRegs
 		if th.gone || syscall.PtraceGetRegs(th.tid, &r) != nil {
@@ -31,13 +32,14 @@ func (t *tracer) Active(code, frames, own, main [][2]uint64, held int, stack uin
 		if i < 0 {
 			return len(code), th.tid == held
 		}
-		b := make([]byte, (stacks[i].to-sp)&^7)
+		end, whole := left.reach(sp, own(th.tid, &r), stacks[i].to)
+		b := make([]byte, (end-sp)&^7)
 		// A guard page ends the stack, but maps may not show it.
 		n, _ := mem.ReadAt(b, int64(sp))
 		if n == 0 {
 			return len(code), th.tid == held
 		}
-		w := walker{mem: mem, text: text, code: all, sp: sp, stack: b[:n&^7]}
+		w := walker{mem: mem, text: text, code: all, sp: sp, stack: b[:n&^7], cut: !whole && n == len(b)}
 		if n := w.active(code, frames, main, fp, link, th.tid == held); n >= 0 {
 			return n, th.tid == held
 		}
@@ -48,7 +50,8 @@ func (t *tracer) Active(code, frames, own, main [][2]uint64, held int, stack uin
 // active is walk for when a mistake is not only a wrong hint. It follows the
 // frame pointers as long as they lead from one function that keeps them to the
 // next. Elsewhere, any address after a call counts, also an old one that lies
-// around. If exact is true, fp is certain to be a frame.
+// around. If exact is true, fp is certain to be a frame. The result is len(code)
+// if the part of a stack that is cut off would have to tell.
 func (w *walker) active(code, frames, main [][2]uint64, fp, link uint64, exact bool) int {
 	which := func(v uint64) int {
 		// A call at the very end of a function doesn't return.
@@ -63,6 +66,9 @@ func (w *walker) active(code, frames, main [][2]uint64, fp, link uint64, exact b
 			if n := which(w.address(i)); n >= 0 {
 				return n
 			}
+		}
+		if w.cut && end == len(w.stack) {
+			return len(code)
 		}
 		return -1
 	}

@@ -20,9 +20,10 @@ var ErrHeld = errors.New("the program was killed, but a debugger still holds wha
 // A Pauser stops the threads of one process.
 type Pauser interface {
 	// Do stops every thread, runs f and lets them go on. It starts over if a
-	// thread stopped where busy says it must not be. It returns how long the
-	// process stood still.
-	Do(busy func(pc uint64) bool, f func() error) (time.Duration, error)
+	// thread is where busy, unless it is nil, says it must not be, or comes back
+	// there: a signal handler or a call may have it elsewhere now. It returns how
+	// long the process stood still.
+	Do(busy Busy, f func() error) (time.Duration, error)
 	// Stacks returns where the threads are, in the program itself or in one of
 	// the given ranges.
 	Stacks(own [][2]uint64) ([]Stack, error)
@@ -39,11 +40,12 @@ type Pauser interface {
 	Outside(code []Code, since time.Time) error
 	// Threads copies the registers and stacks of all threads.
 	Threads() ([]Thread, error)
-	// Deep returns a Pauser whose Do also starts over if a thread is in a
-	// signal handler that interrupted it where busy says.
-	Deep() Pauser
 	Close()
 }
+
+// Busy says whether a thread must not be at pc. at is where on the stack that
+// address was found, or 0 if the thread is there now.
+type Busy func(pc, at uint64) bool
 
 // Frame is the unwind record of a piece of code.
 type Frame struct{ From, To, Record uint64 }
