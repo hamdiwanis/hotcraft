@@ -2,6 +2,10 @@
 
 # Prototype plan
 
+This is the first plan, from 23 December 2026, kept as it was. Optimised builds, shared
+libraries and new layouts, which it leaves out, work by now, with
+[limits](limits.md). The [backlog](backlog.md) says how far things are.
+
 Question to answer: can a tool change functions inside a running C/C++
 program on macOS and Linux **without any change to that program**, and do it
 more reliably than jet-live, the closest existing tool?

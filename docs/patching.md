@@ -15,7 +15,8 @@ These changes go live at the next save, and the program keeps its memory:
 If a patch isn't safe or would do nothing, hcc doesn't make it, and says why. The
 most common reason is a new field in a struct: objects in memory don't have it.
 The program then [starts again](restart.md) with the change. [When hcc
-refuses](refusals.md) explains every reason.
+refuses](refusals.md) explains every reason, and [limits](limits.md) says what hcc
+doesn't notice.
 
 Three things surprise people at first:
 
@@ -28,7 +29,7 @@ Three things surprise people at first:
   was. Restart after such a change.
 
 Undoing a save, or switching back to another branch, goes live without a compile: hcc keeps
-the last 20 results of each file.
+the last 20 results of each file, up to 200 MB for all files together.
 
 Old code stays in the program's memory, because something may still use it. A save
 takes 4 KiB or more, on a Mac 16 KiB. `hcc status` shows how much is used. If hcc

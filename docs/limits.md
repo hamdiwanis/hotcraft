@@ -1,0 +1,47 @@
+<a href="../README.md"><img src="logo.svg" alt="hotcraft" width="200"></a>
+
+# Limits
+
+If hcc knows that a patch isn't safe, it [refuses](refusals.md). This page is about what
+it can't know, and what it can't do. The
+[measurements](spike-results.md#known-limits) have the details and the rare cases.
+
+## What can crash
+
+- **Memory with an old size.** After `#define SLOTS 4` becomes `8`, new code counts to
+  8, but memory from `malloc(SLOTS)` is as small as before. Restart after such a change.
+- **Writing to a string literal.** In patched code that works. The same code crashes
+  once you build it and start it again.
+- **Objects that your [hooks](hooks.md) forgot,** if they carry a changed struct over.
+- **A library with another layout.** If the program loads one while hcc says that a
+  restart is needed, it [runs with it](patching.md#shared-libraries) until then.
+- **Small stacks without ptrace.** Where [ptrace is forbidden](containers.md#ptrace),
+  or a debugger is attached, hcc stops threads with a signal. A fiber with a small
+  stack, or a thread whose signal stack was freed, can crash then.
+
+## What hcc doesn't notice
+
+- **Code that ran once.** A change in it is patched, but it doesn't run again.
+- **Pointers in another form.** A changed constant gets a new place. An offset or a
+  compressed pointer still leads to the old one.
+- **Some wrong options.** If `compile_commands.json` has another `-D` than your build,
+  hcc only sees that if the file's code differs because of it.
+- **A change in `CMakeLists.txt`,** until you save a source file too.
+- **Libraries loaded with `dlmopen`.** hcc says that their code isn't in the program.
+- **Other programs that yours starts.** Start those with [`-and`](processes.md).
+
+## What a patch changes for a moment
+
+On Linux, a long `write`, `send` or `recv` can end early and return how much it did, as
+after Ctrl-Z. `epoll_wait` and sockets with a timeout wait their full time again.
+
+## What never works
+
+- Patching a build with `-flto`, a source in assembly or Objective-C, or code that uses
+  header units (`import <vector>;`)
+- Starting a program that is linked with `-static`
+- Counting patched functions with `--coverage` or `-fprofile-generate`
+- Windows and Intel Macs
+
+These need a restart: a new field in a struct without [hooks](hooks.md), a changed
+coroutine, and new parameters of `main`.

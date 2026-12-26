@@ -8,12 +8,11 @@ link, no `update()` call, no splitting your program into a DLL.
 
 ![Three saves change a running platformer: higher jumps, an evening sky, and a hat for the hero](docs/demo.gif)
 
-**Status: feasibility prototype.** Not ready to use. See
-[docs/prototype-plan.md](docs/prototype-plan.md) for what it has to prove and
-[docs/spike-results.md](docs/spike-results.md) for what it has proved so far.
+**Status: early, no release yet.** It works for debug builds on Linux x86-64. Expect
+mistakes, and read [what doesn't work](docs/limits.md).
 
 ```bash
-hcc run -p build -build "cmake --build build" -- build/app
+hcc run -build "cmake --build build" -- build/app
 ```
 
 `hcc` is hotcraft's command. It starts your program, and patches it each time you
@@ -32,6 +31,7 @@ but hasn't run there yet.
 - [Getting started](docs/start.md), in five minutes
 - [Your build system](docs/build-systems.md): CMake, Make, Meson, Bazel, your own script
 - [What can be patched](docs/patching.md), and [what to do](docs/refusals.md) when hcc refuses
+- [Limits](docs/limits.md): what can crash, and what hcc doesn't notice
 - [Restart, crash and debugger](docs/restart.md)
 - [Several programs](docs/processes.md), such as a server and its clients, and `fork`
 - [An extension for VS Code](editors/vscode), and `hcc mcp` for
@@ -78,8 +78,8 @@ hcc try doom
 This fetches [Chocolate Doom](https://github.com/chocolate-doom/chocolate-doom)
 and the free levels of [Freedoom](https://freedoom.github.io) into a folder
 called `doom`, builds them, starts the game and names a few lines to change. It
-needs CMake and SDL2, and says how to install them if they're missing. To start
-over, delete the folder.
+needs git, CMake, SDL2 and SDL2_mixer, and says how to install them if they're
+missing. To start over, delete the folder.
 
 The game in the recording is [examples/game](examples/game). It has a list of
 edits to try too.
@@ -97,8 +97,9 @@ To uninstall it, end the programs that run under it, then delete:
   libraries that hotcraft built, the compile commands that it learned from your
   builds, the programs of `hcc test`, and its messages from the last run of each program. If you set
   `XDG_CACHE_HOME`, it is in there on Linux
-- the folders called `hotcraft-` and a number in `$TMPDIR` or `/tmp`. There are
-  none, unless hcc was killed. The next hcc deletes those too
+- the folders called `hotcraft-` and a number in `$TMPDIR` or `/tmp`, and on Linux
+  `/tmp/perf-PID.map`, with the process number of your program. There are none,
+  unless hcc was killed. The next hcc deletes those too
 
 In your projects, there is only what you put there: `hotcraft.json`,
 `hcc-report.txt`, or the folder of `hcc try`.

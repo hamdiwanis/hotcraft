@@ -5,6 +5,7 @@
 - [Getting started](start.md)
 - [Your build system](build-systems.md): CMake, Make, Meson, Bazel, your own script
 - [What can be patched](patching.md)
+- [Limits](limits.md): what can crash, and what hcc doesn't notice
 - [When hcc refuses](refusals.md): every reason, and what to do about it
 - [Restart, crash and debugger](restart.md)
 - [Several programs and processes](processes.md): a server with its clients, and `fork`
