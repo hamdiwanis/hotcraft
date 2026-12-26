@@ -355,11 +355,29 @@ func (a *app) poll(what string, f func() bool) {
 			case <-a.over:
 				a.t.Fatalf("hotcraft ended (%v), but not the program, while waiting for %s", a.cmd.ProcessState, what)
 			default:
+				a.dump()
 				a.t.Fatalf("timed out waiting for %s", what)
 			}
 		} else if idle {
 			end = time.Now().Add(wait() / 3)
 		}
+	}
+}
+
+var states = regexp.MustCompile(`(?m)^(State|TracerPid):.*`)
+
+// dump ends hotcraft, which writes down what each goroutine does.
+func (a *app) dump() {
+	a.t.Helper()
+	if a.cmd == nil {
+		return
+	}
+	b, _ := os.ReadFile(fmt.Sprintf("/proc/%d/status", a.cmd.Process.Pid))
+	a.t.Logf("hotcraft: %q", states.FindAllString(string(b), -1))
+	a.cmd.Process.Signal(syscall.SIGABRT)
+	select {
+	case <-a.over:
+	case <-time.After(5 * time.Second): // something has stopped it
 	}
 }
 
