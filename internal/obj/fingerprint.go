@@ -76,6 +76,8 @@ func (f *File) target(w *text, from *Atom, r Reloc, s *Sym) {
 	switch {
 	case t == from:
 		fmt.Fprintf(w, "self %d", off)
+	case s.Thunk(): // its place depends on the function before it
+		fmt.Fprintf(w, "name %s %d", f.neutral(w, s.Name), r.Add)
 	case IsPart(name):
 		fmt.Fprintf(w, "part %d %s", off, w.part(f.Fingerprint(t)))
 	case IsStartup(name):

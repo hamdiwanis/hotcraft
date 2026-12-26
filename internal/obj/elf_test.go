@@ -35,3 +35,28 @@ func TestLiteral(t *testing.T) {
 		}
 	}
 }
+
+func TestThunksOnArm64(t *testing.T) {
+	const add, ret, call = 0x8b100000, 0xd65f03c0, 0x94000000 // add x0, x0, x16
+	for _, c := range []struct {
+		code []uint32
+		ok   bool
+	}{
+		{[]uint32{ret, ret, add, 0x17fffffd}, true},
+		{[]uint32{ret, ret, add, 0x17fffffe}, false}, // to the second instruction
+		{[]uint32{ret, ret, add, ret}, false},
+		{[]uint32{ret, ret, call, 0x17fffffd}, false},
+	} {
+		a := &Atom{Kind: Text}
+		for _, w := range c.code {
+			a.Data = le.AppendUint32(a.Data, w)
+		}
+		a.Size = uint64(len(a.Data))
+		f, behind := &Sym{Name: "_ZN1V1bEv", Atom: a}, &Sym{Name: "_ZTv0_n24_N1V1bEv", Atom: a, Off: 8}
+		a.Names = []*Sym{f}
+		got, ok := (&File{arm64: true, Defs: map[string]*Sym{f.Name: f, behind.Name: behind}}).Thunks(a)
+		if ok != c.ok || ok && got[behind.Name] != string(a.Data[8:12]) {
+			t.Errorf("%x: %x %v", c.code, got, ok)
+		}
+	}
+}

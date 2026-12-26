@@ -39,13 +39,21 @@ func (l *linker) checkSections(old, new *obj.File) {
 		switch {
 		case was == nil && is == nil:
 		case d.Atom.Kind == obj.Text:
-			if old.Fingerprint(o.Atom) != new.Fingerprint(d.Atom) {
+			if !sameThunks(old, o.Atom, new, d.Atom) && old.Fingerprint(o.Atom) != new.Fingerprint(d.Atom) {
 				l.reason("the section %s has several functions, and one of them changed", d.Atom.Section)
 			}
 		case o.Atom.Size != d.Atom.Size || !slices.Equal(places(was), places(is)):
 			l.reason("the section %s has several variables, and they changed", d.Atom.Section)
 		}
 	}
+}
+
+// sameThunks reports whether the program's thunks behind a function go on to do
+// for the new one what they should.
+func sameThunks(old *obj.File, o *obj.Atom, new *obj.File, n *obj.Atom) bool {
+	was, ok := old.Thunks(o)
+	is, ok2 := new.Thunks(n)
+	return ok && ok2 && maps.Equal(was, is)
 }
 
 // checkAliases refuses to let two names of one function or variable go apart,

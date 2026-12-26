@@ -337,6 +337,53 @@ func TestNewPool(t *testing.T) {
 }
 
 // gcc puts a virtual function's thunks into its section.
+func TestThunks(t *testing.T) {
+	t.Parallel()
+	const text = "struct B { virtual int b() { return 2; } int y; }; struct V : virtual B { int b() { return CODE; } int z; };\nV v; int f(B *p) { return p->b(); } int g() { return f(&v); }\n"
+	for _, cc := range compilers()["linux"] {
+		make := func(code string, more ...string) *obj.File {
+			return object(t, slices.Concat(cc, []string{"-x", "c++", "-fno-stack-protector"}), strings.NewReplacer(append(more, "CODE", code)...).Replace(text))
+		}
+		lib := "extern \"C\" { void *_ZTVN10__cxxabiv120__si_class_type_infoE[4], *_ZTVN10__cxxabiv117__class_type_infoE[4], *_ZTVN10__cxxabiv121__vmi_class_type_infoE[4]; }"
+		p := started("linux", map[string]*obj.File{"a.c": make("y + z"), "b.c": object(t, slices.Concat(cc, []string{"-x", "c++"}), lib)})
+		thunk := *p.Globals["_ZTv0_n24_N1V1bEv"]
+		if f := p.Objects["a.c"]; !strings.Contains(cc[0], "clang") && f.Parts(f.Defs["_ZN1V1bEv"].Atom) == nil {
+			t.Fatalf("%s: the thunk isn't in the section of its function", cc)
+		}
+		for _, code := range []string{"y * z", "y * z + y * z * 3 + z * y * 7 + z % 3 + y % 5 + z / 7 + y / 9 + y * z * y * z * y * z", "1"} {
+			l, err := p.Link([]Change{{Source: "a.c", New: make(code)}})
+			if err != nil {
+				t.Fatalf("%s: %s: %v", cc, code, err)
+			}
+			if !slices.Equal(l.Names(), []string{"_ZN1V1bEv"}) || len(l.Kept) > 0 {
+				t.Errorf("%s: %s: %q, kept %q", cc, code, l.Names(), l.Kept)
+			}
+			l.Commit()
+		}
+		if k := p.Globals["_ZTv0_n24_N1V1bEv"]; k.Addr != thunk.Addr {
+			t.Errorf("%s: the thunk went from %#x to %#x", cc, thunk.Addr, k.Addr)
+		}
+		l, err := p.Link([]Change{{Source: "a.c", New: make("1", "return f(&v);", "struct W : V { int w; } w; return f(&w);")}})
+		if err != nil {
+			t.Fatalf("%s: a new class: %v", cc, err)
+		}
+		if !strings.Contains(string(l.Data), string(le.AppendUint64(nil, thunk.Addr))) {
+			t.Errorf("%s: the new class doesn't use the thunk", cc)
+		}
+		out, err := compiled("a.c", strings.Replace(text, "CODE", "y + z", 1), slices.Concat(cc, []string{"-x", "c++", "-O2", "-ffunction-sections", "-fPIC"})...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f, err := obj.Open(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := f.Thunks(f.Defs["_ZN1V1bEv"].Atom); ok {
+			t.Errorf("%s: a thunk with the code of its function", cc)
+		}
+	}
+}
+
 func TestAlign(t *testing.T) {
 	t.Parallel()
 	const text = "int f(void) { return 1; } int g(void) { return 1; }"

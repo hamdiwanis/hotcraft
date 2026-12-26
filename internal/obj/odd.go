@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/hamdiwanis/hotcraft/internal/x86"
 )
 
 // Parts returns the functions or variables of an atom that holds more than
@@ -32,11 +34,68 @@ func (f *File) Parts(a *Atom) []*Sym {
 	return f.parts[a]
 }
 
+var thunk = regexp.MustCompile(`^_ZT[hv]`)
+
+// Thunk reports whether s is a thunk behind its function.
+func (s *Sym) Thunk() bool { return s.Off > 0 && thunk.MatchString(s.Name) }
+
+// Thunks returns what the functions behind the first one of a section do before
+// they jump to it. gcc puts a virtual function's thunks there. It returns false
+// if there is anything else.
+func (f *File) Thunks(a *Atom) (map[string]string, bool) {
+	out := map[string]string{}
+	for _, s := range f.Parts(a) {
+		if s.Off == 0 {
+			continue
+		}
+		code, ok := f.before(a, s.Off)
+		if !ok || !s.Thunk() {
+			return nil, false
+		}
+		out[s.Name] = string(code)
+	}
+	return out, len(out) > 0 && len(a.Names) > 0
+}
+
+// before returns the code from a place on until a jump to the start.
+func (f *File) before(a *Atom, from uint64) ([]byte, bool) {
+	for at := from; at < uint64(len(a.Data)); {
+		in, ok := x86.Decode(a.Data[at:])
+		if f.arm64 {
+			in, ok = branch(a.Data[at:])
+		}
+		next := at + uint64(in.Len)
+		switch {
+		case !ok || slices.ContainsFunc(a.Relocs, func(r Reloc) bool { return r.Off >= at && r.Off < next }):
+			return nil, false
+		case in.Kind == x86.Jump:
+			return a.Data[from:at], int64(next)+in.Rel == 0
+		case in.Kind != x86.Other && in.Kind != x86.Nop:
+			return nil, false
+		}
+		at = next
+	}
+	return nil, false
+}
+
+// branch is x86.Decode for arm64. It only knows jumps, and what isn't a branch.
+func branch(b []byte) (in x86.Inst, ok bool) {
+	if len(b) < 4 {
+		return in, false
+	}
+	switch w := le.Uint32(b); {
+	case w&0xfc000000 == 0x14000000:
+		return x86.Inst{Len: 4, Kind: x86.Jump, Rel: int64(int32(w<<6)>>4) - 4}, true
+	default:
+		return x86.Inst{Len: 4}, w&0x1c000000 != 0x14000000
+	}
+}
+
 // Labels reports whether data holds the addresses of places inside a function:
 // the table of a computed goto.
 func (a *Atom) Labels(fn *Atom) bool {
 	return a.Kind != Text && slices.ContainsFunc(a.Relocs, func(r Reloc) bool {
-		return r.Kind == Abs64 && r.Sym != nil && r.Sym.Atom == fn && int64(r.Sym.Off)+r.Add != 0
+		return r.Kind == Abs64 && r.Sym != nil && r.Sym.Atom == fn && !r.Sym.Thunk() && int64(r.Sym.Off)+r.Add != 0
 	})
 }
 

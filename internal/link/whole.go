@@ -227,6 +227,9 @@ func (w *whole) collect() {
 				continue
 			}
 			it := &item{a: a, unit: i, odd: a.Name() == "" || a.Kind == obj.Text && len(w.inner[a]) > 0}
+			if b := u.Built.Defs[a.Name()]; b != nil && b.Atom != nil && sameThunks(u.Built, b.Atom, u.Latest, a) {
+				it.odd = false
+			}
 			names := a.Names
 			if len(names) == 0 {
 				names = w.inner[a]
@@ -736,11 +739,11 @@ func (w *whole) resolve(pl *place, s *obj.Sym, r obj.Reloc, unwind bool) (uint64
 		return w.load(w.units[it.unit].Latest, w.units[it.unit].Source, it.a).addr + off, nil
 	}
 	if it.a.Kind == obj.Text {
-		if c := w.placed[it.a]; c != nil && pl.file.At(pl.atom, r, &obj.Sym{Off: off}) != 0 {
+		if c := w.placed[it.a]; c != nil && !s.Thunk() && pl.file.At(pl.atom, r, &obj.Sym{Off: off}) != 0 {
 			return c.addr + off, nil
 		}
 	}
-	if k := w.table(w.units[it.unit].Source, s.Global)[s.Name]; k != nil && s.Name != "" && off == 0 {
+	if k := w.table(w.units[it.unit].Source, s.Global)[s.Name]; k != nil && s.Name != "" && (off == 0 || s.Thunk()) {
 		return k.Addr, nil
 	}
 	return it.homes[0].Addr + off, nil

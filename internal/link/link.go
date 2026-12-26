@@ -898,6 +898,9 @@ func (l *linker) resolve(pl *place, s *obj.Sym, r obj.Reloc, unwind bool) (uint6
 	}
 	from, f := pl.atom, pl.file
 	pl, t = l.origin(pl, t)
+	if k := l.table(pl.source, s.Global)[s.Name]; k != nil && s.Thunk() && !unwind && l.moved[l.was(pl.source, t)] == "" {
+		return l.at(k, 0)
+	}
 	k := l.find(pl.source, t)
 	switch {
 	case labels(t, from):
