@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/hamdiwanis/hotcraft/internal/mac"
 	"github.com/hamdiwanis/hotcraft/internal/obj"
 )
 
@@ -268,7 +269,7 @@ func readELF(b []byte, startup bool) (*code, error) {
 }
 
 func readMachO(b []byte, startup bool) (*code, error) {
-	m, err := macho.NewFile(bytes.NewReader(b))
+	m, err := mac.NewFile(bytes.NewReader(b))
 	if err != nil {
 		return nil, err
 	}

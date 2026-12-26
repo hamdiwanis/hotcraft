@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/hamdiwanis/hotcraft/internal/mac"
 )
 
 // Mach-O section types and symbol bits that debug/macho has no names for.
@@ -54,7 +56,7 @@ func private(name string) bool {
 // readMachO splits each section into atoms at its symbols, as the linker
 // does (MH_SUBSECTIONS_VIA_SYMBOLS).
 func (f *File) readMachO(b []byte) error {
-	m, err := macho.NewFile(bytes.NewReader(b))
+	m, err := mac.NewFile(bytes.NewReader(b))
 	if err != nil {
 		return err
 	}
@@ -186,7 +188,7 @@ func (f *File) readMachO(b []byte) error {
 		f.places.table, _ = s.Data()
 	}
 	f.Sections = func() ([]DebugSection, error) {
-		m, err := macho.Open(f.Path)
+		m, err := mac.Open(f.Path)
 		if err != nil {
 			return nil, err
 		}

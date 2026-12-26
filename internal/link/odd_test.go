@@ -498,3 +498,25 @@ func TestUnread(t *testing.T) {
 	const text = "static int n; int f(void) { __asm__(\".byte 0x06\"); n = 1; return 1; }"
 	edit{a: text, file: "a.c", text: strings.Replace(text, "return 1", "return 2", 1), refused: "f has an instruction that hotcraft doesn't know"}.check(t, "linux", compilers()["linux"][0])
 }
+
+// A static of such a function has a name with a dot, and labels of the
+// compiler begin with an l.
+func TestStaticsOnMacOS(t *testing.T) {
+	cc := compilers()["darwin"]
+	if cc == nil {
+		t.Skip("no clang")
+	}
+	for _, name := range []string{"loop", "log_x", "Later", "walk"} {
+		src := "int " + name + "(void) { static int count = 5; return count++ + 0; }"
+		p := started("darwin", map[string]*obj.File{"a.c": object(t, cc[0], src)})
+		had := len(p.Locals["a.c"])
+		l := p.live(t, Change{Source: "a.c", New: object(t, cc[0], strings.Replace(src, "+ 0", "+ 1", 1))})
+		if symbols(l.Names()) != name || had != 1 || len(p.Locals["a.c"]) != 1 || uint64(len(l.Data)) != l.UnwindLen {
+			t.Errorf("%s: patched %q, %d variables and then %d, %d bytes of new data", name, l.Names(), had, len(p.Locals["a.c"]), uint64(len(l.Data))-l.UnwindLen)
+		}
+	}
+	p := started("darwin", map[string]*obj.File{"a.c": object(t, cc[0], "int f(void) { return 1; } __asm__(\".text\\n_f.cold.1: ret\\n\");")})
+	if n := len(p.parts("a.c", "_f")); n != 1 {
+		t.Errorf("f has %d parts", n)
+	}
+}

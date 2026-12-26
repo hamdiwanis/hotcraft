@@ -4,13 +4,14 @@ import (
 	"bytes"
 	"debug/dwarf"
 	"debug/elf"
-	"debug/macho"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/hamdiwanis/hotcraft/internal/mac"
 )
 
 // Keep adds the debug information, from the bytes of the whole file. Without
@@ -50,7 +51,7 @@ func (f *File) Debug() (*dwarf.Data, error) {
 		}
 		return e.DWARF()
 	}
-	m, err := macho.NewFile(bytes.NewReader(f.raw))
+	m, err := mac.NewFile(bytes.NewReader(f.raw))
 	if err != nil {
 		return nil, err
 	}
@@ -115,7 +116,7 @@ func (f *File) readLines(b []byte) {
 
 func lines(b []byte) (line, names []byte) {
 	if !bytes.HasPrefix(b, []byte("\x7fELF")) {
-		m, err := macho.NewFile(bytes.NewReader(b))
+		m, err := mac.NewFile(bytes.NewReader(b))
 		if err != nil {
 			return nil, nil
 		}

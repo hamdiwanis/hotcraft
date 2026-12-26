@@ -4,13 +4,13 @@ import (
 	"bytes"
 	"debug/dwarf"
 	"debug/elf"
-	"debug/macho"
 	"encoding/binary"
 	"fmt"
 	"os"
 	"slices"
 	"strings"
 
+	"github.com/hamdiwanis/hotcraft/internal/mac"
 	"github.com/hamdiwanis/hotcraft/internal/mangle"
 	"github.com/hamdiwanis/hotcraft/internal/obj"
 )
@@ -139,7 +139,7 @@ func open(path string) (*dwarf.Data, symbols, error) {
 	if bytes.HasPrefix(b, []byte("\x7fELF")) {
 		return openELF(b)
 	}
-	m, err := macho.NewFile(bytes.NewReader(b))
+	m, err := mac.NewFile(bytes.NewReader(b))
 	if err != nil {
 		return nil, symbols{}, err
 	}

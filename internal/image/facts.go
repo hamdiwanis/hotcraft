@@ -11,6 +11,8 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+
+	"github.com/hamdiwanis/hotcraft/internal/mac"
 )
 
 type Facts struct {
@@ -76,7 +78,7 @@ func (f *Facts) elf(r io.ReaderAt) error {
 }
 
 func (f *Facts) macho(r io.ReaderAt) error {
-	m, err := macho.NewFile(r)
+	m, err := mac.NewFile(r)
 	if err != nil {
 		return err
 	}

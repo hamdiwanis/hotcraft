@@ -4,12 +4,12 @@ import (
 	"bytes"
 	"debug/dwarf"
 	"debug/elf"
-	"debug/macho"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
+	"github.com/hamdiwanis/hotcraft/internal/mac"
 	"github.com/hamdiwanis/hotcraft/internal/mangle"
 	"github.com/hamdiwanis/hotcraft/internal/obj"
 )
@@ -205,7 +205,7 @@ func elfFunctions(b []byte) (*dwarf.Data, map[uint64][]string, error) {
 }
 
 func machoFunctions(b []byte) (*dwarf.Data, map[uint64][]string, error) {
-	m, err := macho.NewFile(bytes.NewReader(b))
+	m, err := mac.NewFile(bytes.NewReader(b))
 	if err != nil {
 		return nil, nil, err
 	}

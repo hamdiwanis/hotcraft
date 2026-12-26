@@ -3,10 +3,11 @@ package image
 import (
 	"debug/dwarf"
 	"debug/elf"
-	"debug/macho"
 	"encoding/binary"
 	"path/filepath"
 	"strings"
+
+	"github.com/hamdiwanis/hotcraft/internal/mac"
 )
 
 // Copies returns a source file that isn't among the known ones and has its own
@@ -55,7 +56,7 @@ func (im *Image) dwarf() (*dwarf.Data, []byte, binary.ByteOrder) {
 			d, _ := e.DWARF()
 			return d, b, e.ByteOrder
 		}
-	} else if m, err := macho.Open(im.Path); err == nil {
+	} else if m, err := mac.Open(im.Path); err == nil {
 		defer m.Close()
 		if s := m.Section("__debug_info"); s != nil {
 			b, _ := s.Data()

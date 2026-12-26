@@ -1,11 +1,15 @@
 package image
 
 import (
+	"bytes"
+	"encoding/binary"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
+
+	"github.com/hamdiwanis/hotcraft/internal/mac"
 )
 
 func build(t *testing.T, dir, src string, args ...string) {
@@ -175,5 +179,57 @@ int main(void) { return work(1); }
 				t.Errorf("%s from %s.o: %v %v", n, o, made, known)
 			}
 		}
+	}
+}
+
+// A linker for a Mac writes the names of the sources into the symbol table.
+func TestMachONames(t *testing.T) {
+	clang, err := exec.LookPath("clang")
+	if err != nil {
+		t.Skip("only clang compiles for a Mac")
+	}
+	dir := t.TempDir()
+	in, out := filepath.Join(dir, "a.s"), filepath.Join(dir, "a.o")
+	const code = `
+"/src/" = 0
+"_helpers.c" = 0
+"/src/_a.o" = 0
+_loop.count = 0
+.globl _f
+_f: ret
+`
+	if err := os.WriteFile(in, []byte(code), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := exec.Command(clang, "-target", "arm64-apple-macos13", "-c", in, "-o", out).CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, b)
+	}
+	b, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := mac.NewFile(bytes.NewReader(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	table := binary.LittleEndian.Uint32(m.Symtab.LoadBytes[8:])
+	for i, s := range m.Symtab.Syms {
+		if kind := map[string]byte{"/src/": nSO, "_helpers.c": nSO, "/src/_a.o": nOSO, "_loop.count": nSTSYM}[s.Name]; kind != 0 {
+			b[int(table)+16*i+4] = kind
+		}
+	}
+	if err := os.WriteFile(out, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	im, err := Open(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	units, _ := im.Find("/src/_helpers.c")
+	if len(units) != 1 {
+		t.Fatalf("no _helpers.c in %+v", im.units)
+	}
+	if _, ok := im.Locals(units[0])["_loop.count"]; !ok || im.units[units[0]].object != "/src/_a.o" {
+		t.Errorf("%+v", im.units[units[0]])
 	}
 }

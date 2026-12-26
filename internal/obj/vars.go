@@ -5,11 +5,11 @@ import (
 	"cmp"
 	"debug/dwarf"
 	"debug/elf"
-	"debug/macho"
 	"fmt"
 	"slices"
 	"strings"
 
+	"github.com/hamdiwanis/hotcraft/internal/mac"
 	"github.com/hamdiwanis/hotcraft/internal/mangle"
 )
 
@@ -236,7 +236,7 @@ func debugInfo(b []byte) (*dwarf.Data, error) {
 		}
 		return e.DWARF()
 	}
-	m, err := macho.NewFile(bytes.NewReader(b))
+	m, err := mac.NewFile(bytes.NewReader(b))
 	if err != nil {
 		return nil, err
 	}

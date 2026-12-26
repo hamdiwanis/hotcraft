@@ -4,6 +4,8 @@ import (
 	"debug/elf"
 	"debug/macho"
 	"strings"
+
+	"github.com/hamdiwanis/hotcraft/internal/mac"
 )
 
 // Part is a stretch of the program's memory. Addresses are as linked.
@@ -62,7 +64,7 @@ func (im *Image) Parts() (*Parts, error) {
 		defer e.Close()
 		return p, p.readELF(e)
 	}
-	m, err := macho.Open(im.Path)
+	m, err := mac.Open(im.Path)
 	if err != nil {
 		return nil, err
 	}

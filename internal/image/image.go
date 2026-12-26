@@ -4,7 +4,6 @@ package image
 
 import (
 	"debug/elf"
-	"debug/macho"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,6 +11,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/hamdiwanis/hotcraft/internal/mac"
 	"github.com/hamdiwanis/hotcraft/internal/mangle"
 	"github.com/hamdiwanis/hotcraft/internal/obj"
 )
@@ -220,7 +220,7 @@ const (
 )
 
 func (im *Image) readMachO() error {
-	m, err := macho.Open(im.Path)
+	m, err := mac.Open(im.Path)
 	if err != nil {
 		return err
 	}

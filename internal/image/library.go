@@ -3,12 +3,13 @@ package image
 import (
 	"bytes"
 	"debug/elf"
-	"debug/macho"
 	"encoding/binary"
 	"errors"
 	"io"
 	"os"
 	"slices"
+
+	"github.com/hamdiwanis/hotcraft/internal/mac"
 )
 
 type Library struct {
@@ -91,7 +92,7 @@ func Imports(library, name string) bool {
 		syms, err := e.DynamicSymbols()
 		return err != nil && !errors.Is(err, elf.ErrNoSymbols) || slices.ContainsFunc(syms, func(s elf.Symbol) bool { return s.Section == elf.SHN_UNDEF && s.Name == name })
 	}
-	m, err := macho.Open(library)
+	m, err := mac.Open(library)
 	if err != nil {
 		return true
 	}
@@ -119,7 +120,7 @@ func Same(path string, read func(at, n uint64) ([]byte, error)) (bool, error) {
 				fixed = append(fixed, piece{p, p.Vaddr, p.Filesz})
 			}
 		}
-	} else if m, err := macho.NewFile(f); err == nil && m.Section("__text") != nil && m.Segment("__TEXT") != nil {
+	} else if m, err := mac.NewFile(f); err == nil && m.Section("__text") != nil && m.Segment("__TEXT") != nil {
 		// The header has a number that each build changes.
 		fixed = []piece{{f, m.Segment("__TEXT").Addr, uint64(32 + m.Cmdsz)}, {m.Section("__text"), m.Section("__text").Addr, m.Section("__text").Size}}
 	}

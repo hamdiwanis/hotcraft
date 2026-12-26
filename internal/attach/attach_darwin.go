@@ -3,7 +3,6 @@ package attach
 import (
 	"bytes"
 	"context"
-	"debug/macho"
 	_ "embed"
 	"errors"
 	"fmt"
@@ -20,6 +19,7 @@ import (
 
 	"github.com/hamdiwanis/hotcraft/internal/agent"
 	"github.com/hamdiwanis/hotcraft/internal/child"
+	"github.com/hamdiwanis/hotcraft/internal/mac"
 	"github.com/hamdiwanis/hotcraft/internal/pause"
 )
 
@@ -149,7 +149,7 @@ func (t *Target) unchanged(a *agent.Conn) error {
 		return err
 	}
 	defer f.Close()
-	m, err := macho.NewFile(f)
+	m, err := mac.NewFile(f)
 	if err != nil {
 		return fmt.Errorf("%s: %w", t.Exe, err)
 	}
