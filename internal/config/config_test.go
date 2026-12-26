@@ -97,7 +97,7 @@ func TestMistakes(t *testing.T) {
 }
 
 func TestOwner(t *testing.T) {
-	const evil = 1001
+	const evil = 54321
 	if os.Getuid() != 0 {
 		return // only root can give files away
 	}
