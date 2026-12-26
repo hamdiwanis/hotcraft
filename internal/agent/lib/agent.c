@@ -515,16 +515,18 @@ static int write_data(uint64_t at, const unsigned char *src, size_t n, int prot,
 // A page that gets jumps, a copy that has them, and the page as it was.
 static struct page {
 	mach_vm_address_t at, now, was;
+	vm_prot_t prot; // the program may have made its own code writable
 } pages[2 * 3 * 8192];
 static size_t npages;
 
-static kern_return_t map_page(mach_vm_address_t from, mach_vm_address_t *at, int flags) {
-	vm_prot_t cur, max;
-	return mach_vm_remap(mach_task_self(), at, page_size, 0, flags, mach_task_self(), from, FALSE, &cur, &max, VM_INHERIT_COPY);
+static kern_return_t map_page(mach_vm_address_t from, mach_vm_address_t *at, int flags, vm_prot_t *prot) {
+	vm_prot_t max;
+	return mach_vm_remap(mach_task_self(), at, page_size, 0, flags, mach_task_self(), from, FALSE, prot, &max, VM_INHERIT_COPY);
 }
 
 static kern_return_t put_page(mach_vm_address_t from, mach_vm_address_t at) {
-	kern_return_t kr = map_page(from, &at, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE);
+	vm_prot_t prot;
+	kern_return_t kr = map_page(from, &at, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, &prot);
 	if (!kr) sys_icache_invalidate((void *)at, page_size);
 	return kr;
 }
@@ -534,7 +536,8 @@ static kern_return_t copy_page(mach_vm_address_t at, struct page **out) {
 		if (pages[i].at == at) return *out = &pages[i], 0;
 	struct page *p = *out = &pages[npages++];
 	*p = (struct page){.at = at};
-	kern_return_t kr = map_page(at, &p->was, VM_FLAGS_ANYWHERE);
+	kern_return_t kr = map_page(at, &p->was, VM_FLAGS_ANYWHERE, &p->prot);
+	if (!(p->prot & VM_PROT_EXECUTE)) p->prot = VM_PROT_READ | VM_PROT_EXECUTE; // new memory for jumps
 	if (!kr) kr = mach_vm_allocate(mach_task_self(), &p->now, page_size, VM_FLAGS_ANYWHERE);
 	if (!kr) memcpy((void *)p->now, (void *)at, page_size);
 	return kr;
@@ -552,7 +555,7 @@ static int write_plan(void) {
 			struct page *p;
 			if (!(kr = copy_page(at & ~(page_size - 1), &p))) ((unsigned char *)p->now)[at & (page_size - 1)] = jumps[i][n];
 		}
-	for (size_t i = 0; i < npages && !kr; i++) kr = mach_vm_protect(mach_task_self(), pages[i].now, page_size, FALSE, VM_PROT_READ | VM_PROT_EXECUTE);
+	for (size_t i = 0; i < npages && !kr; i++) kr = mach_vm_protect(mach_task_self(), pages[i].now, page_size, FALSE, pages[i].prot);
 	if (kr) rc = FAIL("no memory for the jumps: %d", kr);
 	for (size_t i = 0; i < npages && !kr; i++) {
 		if (!(kr = put_page(pages[i].now, pages[i].at))) continue;
@@ -1060,9 +1063,25 @@ static void sync_cores(void) {
 #endif
 }
 
-static int writable(size_t i, int prot) {
-	uint64_t start = plan[i].at & ~(page_size - 1);
-	return (int)UNLOCKED(mprotect, (void *)start, plan[i].at + jumps[i][7] - start, PROT_READ | PROT_EXEC | prot);
+// The program may have made its own code writable. This adds 0 to it, and opens
+// no file, whose number the program could notice.
+static int is_writable(uint64_t page) {
+	static uint32_t nobody;
+	return syscall(SYS_futex, &nobody, FUTEX_WAKE_OP | FUTEX_PRIVATE_FLAG, 0, 0, page, FUTEX_OP(FUTEX_OP_ADD, 0, FUTEX_OP_CMP_EQ, 0)) >= 0;
+}
+
+static uint64_t opened[2 * 3 * 8192]; // pages that weren't writable
+static size_t nopened;
+
+static int open_page(uint64_t page) {
+	int was = is_writable(page);
+	if (UNLOCKED(mprotect, (void *)page, page_size, PROT_READ | PROT_WRITE | PROT_EXEC)) return -1;
+	if (!was) opened[nopened++] = page;
+	return 0;
+}
+
+static void close_pages(void) {
+	while (nopened) (void)UNLOCKED(mprotect, (void *)opened[--nopened], page_size, PROT_READ | PROT_EXEC);
 }
 
 // write_plan runs with every other thread stopped. But they go on at once if
@@ -1070,9 +1089,10 @@ static int writable(size_t i, int prot) {
 // isn't complete yet begins with a jump to itself, which holds them.
 static int write_plan(void) {
 	for (size_t i = 0; i < nplan; i++) {
-		if (!writable(i, PROT_WRITE)) continue;
+		uint64_t page = plan[i].at & ~(page_size - 1), last = (plan[i].at + jumps[i][7] - 1) & ~(page_size - 1);
+		if (!open_page(page) && !open_page(last)) continue;
 		(void)FAIL("mprotect rwx: %d", errno);
-		while (i--) writable(i, 0);
+		close_pages();
 		return -1;
 	}
 #ifdef __x86_64__
@@ -1089,10 +1109,8 @@ static int write_plan(void) {
 		*(volatile uint32_t *)plan[i].at = jump;
 	}
 #endif
-	for (size_t i = 0; i < nplan; i++) {
-		writable(i, 0);
-		__builtin___clear_cache((char *)plan[i].at, (char *)plan[i].at + jumps[i][7]);
-	}
+	close_pages();
+	for (size_t i = 0; i < nplan; i++) __builtin___clear_cache((char *)plan[i].at, (char *)plan[i].at + jumps[i][7]);
 	sync_cores();
 	return 0;
 }
