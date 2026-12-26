@@ -59,12 +59,11 @@ type runner struct {
 	unmade   map[string]bool // saved, but the generate command failed
 	informer informer
 
-	s       *session.Session
-	started bool             // the command is running
-	alive   bool             // so is the program
-	came    func()           // called when a program comes that a script starts
-	late    <-chan time.Time // when it should have come
-	here    chan func()      // see onMain
+	s    *session.Session
+	came func()      // called when a program comes that a script starts
+	here chan func() // see onMain
+	life
+	launch
 
 	seen    map[string]string // the files as they were last handled
 	owed    map[string]bool   // files that only a restart which failed has handled
@@ -88,19 +87,16 @@ type runner struct {
 	standing control.Diagnostics // mistakes in the source as it was last seen
 	building bool                // a new build, to restart with
 	loop     bool                // the restart is only for a call that doesn't return
-	quitAt   time.Time           // when Ctrl-\ was pressed for the running program
 	hold     hold
 
 	asked *control.Call    // waits until the program was left alone for a moment
 	calm  <-chan time.Time // when it was
 	turn  turn
-	after
 
 	noticed time.Time // when a save was first seen
 	looked  time.Time // when old code was last looked for
 	told    bool      // about pausing with signals
 	advised bool      // about -build
-	waiting bool      // for the program to call hotcraft_frame()
 	patient bool      // hcc said that it isn't ready for a save
 	behind  bool      // the program lacks changes that it had before
 	ahead   bool      // hcc said that the program on disk is older, or needn't
@@ -109,21 +105,35 @@ type runner struct {
 	brought string    // what was said about loaded libraries since the last save
 	unfit   uint64    // the process id of a program with a library that may not fit it
 	early   time.Time // when a library came that waits for a save which others keep out
-
-	crashes  []*session.Crash // threads that wait after a crash
-	hopeless *session.Crash   // a crash that the program is ending of
-	ordered  bool             // SIGTERM was passed on to the program
-	mode     *terminal        // the terminal's, when it crashed
-	death
-
-	without without // the patches
+	mode    *terminal // the terminal's, when it crashed
 }
 
-// death is of a program that was told to end.
-type death struct {
-	kill   <-chan time.Time // when to kill it
-	held   bool             // hcc said that a debugger is in the way of that
-	killed bool             // hcc said that it did
+// life is of the command that runs, and of its program. It is empty once they
+// have ended.
+type life struct {
+	started  bool             // the command is running
+	alive    bool             // so is the program
+	late     <-chan time.Time // when it should have come
+	crashes  []*session.Crash // threads that wait after a crash
+	hopeless *session.Crash   // a crash that the program is ending of
+	kill     <-chan time.Time // when to kill it
+	held     bool             // hcc said that a debugger is in the way of that
+	killed   bool             // hcc said that it did
+}
+
+// launch is what belongs to one start of the command.
+type launch struct {
+	quitAt  time.Time // when Ctrl-\ was pressed for the running program
+	ordered bool      // SIGTERM was passed on to the program
+	visit
+}
+
+// visit is what belongs to one start of the program. A script may start it more
+// than once.
+type visit struct {
+	waiting bool // for the program to call hotcraft_frame()
+	after
+	without without // the patches
 }
 
 // ended ends the run with an exit status.
@@ -686,7 +696,7 @@ func (r *runner) start(came func()) error {
 		return nil
 	}
 	r.tty.restore()
-	r.quitAt, r.waiting, r.ordered, r.after, r.without = time.Time{}, false, false, after{}, without{}
+	r.launch = launch{}
 	err := r.during(nil, func(ctx context.Context) error { return r.s.Start(ctx, r.args) })
 	if errors.Is(err, session.ErrEnded) {
 		err := <-r.s.Done
@@ -727,7 +737,7 @@ func (r *runner) visits() <-chan *session.Visit {
 }
 
 func (r *runner) enter(v *session.Visit) error {
-	r.alive, r.late, r.waiting, r.after, r.without = false, nil, false, after{}, without{}
+	r.alive, r.late, r.visit = false, nil, visit{}
 	r.lost()
 	plain := r.s.Deoptimized()
 	if v.New {
@@ -821,8 +831,7 @@ func (r *runner) lost() {
 // and hotcraft can build it again.
 func (r *runner) over(err error) error {
 	waited, hopeless := r.crashes, r.hopeless
-	r.started, r.alive, r.late, r.crashes, r.hopeless = false, false, nil, nil, nil
-	r.death = death{}
+	r.life = life{}
 	if r.first != nil {
 		return r.departed(hopeless)
 	}
@@ -1537,8 +1546,7 @@ func (r *runner) stop() error {
 		if r.team == nil || r.ordered {
 			return r.over(err)
 		}
-		r.started, r.alive, r.late, r.crashes, r.hopeless = false, false, nil, nil, nil // most likely because another one was stopped
-		r.death = death{}
+		r.life = life{} // most likely because another one was stopped
 		return nil
 	default:
 	}
@@ -1599,8 +1607,7 @@ func (r *runner) end(sig os.Signal) (err error) {
 	for {
 		select {
 		case err = <-r.s.Done:
-			r.started, r.alive, r.late, r.hopeless = false, false, nil, nil
-			r.death = death{}
+			r.life = life{}
 			return err
 		case <-tick.C:
 			r.wait(r.s.LetEnd)

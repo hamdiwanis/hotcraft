@@ -24,7 +24,7 @@ func TestNeedsByFile(t *testing.T) {
 		}
 		return filepath.Join(dir, out)
 	}
-	s := &Session{Conn: &agent.Conn{}}
+	s := &Session{running: running{Conn: &agent.Conn{}}}
 	add := func(path string) uint64 {
 		s.loaded = append(s.loaded, agent.Loaded{Image: agent.Image{ID: uint64(len(s.loaded) + 1), From: uint64(len(s.loaded) + 1)}, Path: path})
 		return uint64(len(s.loaded))

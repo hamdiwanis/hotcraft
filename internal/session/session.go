@@ -66,9 +66,9 @@ type unit struct {
 }
 
 type Session struct {
-	Cmd  *exec.Cmd   // the program or a command that starts it; nil if the program ran before
-	Conn *agent.Conn // nil if the program isn't there now
-	Done chan error  // gets what waiting for the command returned, once the program has ended too
+	running
+	Cmd  *exec.Cmd  // the program or a command that starts it; nil if the program ran before
+	Done chan error // gets what waiting for the command returned, once the program has ended too
 
 	// Agree, if there is one, is asked when a save can be linked, and for the
 	// last time when nothing speaks against it anymore. Its error keeps the
@@ -94,9 +94,7 @@ type Session struct {
 
 	Ahead bool // the program was started with changes that its file lacks
 
-	pauser   pause.Pauser // nil if the agent stops the threads
-	fallback string       // why it isn't used, once known
-	chained  bool         // the agent knows callers only by frame pointers
+	chained bool // the agent knows callers only by frame pointers
 
 	ctx context.Context // see Until
 
@@ -107,7 +105,6 @@ type Session struct {
 	unread  unread   // sources that hotcraft can't compile
 	untold  []string // why saves can't be patched that had a mistake too
 	exe     *module
-	libs    []*module         // those that have a part of the units
 	names   map[uint64]string // of the program's functions, for a crash
 	next    *build
 	disk    *disk
@@ -120,32 +117,14 @@ type Session struct {
 	door  *door
 	visit *Visit // of the program that is or was edited; an empty one before
 
-	stopped map[*Crash]bool // threads that wait after a crash
-	early   []*Crash        // those that crashed before the last patch, until Crashed returns them
+	foreign  map[string]string // the program's files that can't be patched, and why
+	rounds   int               // of patches
+	still    bool              // the program hasn't begun
+	mistaken error             // in sources of a library that was loaded
 
-	foreign  map[string]string    // the program's files that can't be patched, and why
-	replaced map[uint64]*replaced // by the address of the program's own copy
-	calls    calls
-	patched  []Function
-	rounds   int // of patches
-	old      olds
-	looks    looks
-	objects  []object      // what debuggers know
-	news     []*link.Patch // what they don't know yet
-	gates    gates
-	quieted  bool          // threads are stopped with a signal that debuggers ignore
-	frames   []pause.Frame // of the code that was loaded
-	still    bool          // the program hasn't begun
-	mistaken error         // in sources of a library that was loaded
-	starting []starting    // new globals that aren't set up yet
-
-	hooks    hooks
-	hookAt   uint64 // memory for what they are told
-	roomSize uint64 // of the program's
-	around   around
-	gaps     gaps
-	proved   sync.Map   // by provedKey
-	memo     agent.Note // what the program knows about it
+	around around
+	gaps   gaps
+	proved sync.Map // by provedKey
 
 	needs   map[uint64][]uint64 // for each function of a change what agent.Code.Uses says
 	only    string              // why only the program itself can get the change
@@ -157,24 +136,12 @@ type Session struct {
 	left  atomic.Int64
 
 	learning atomic.Bool
-	misfit   error           // what Learn found out while nobody listened
-	unmoved  []link.Redirect // whose loops wait for Learn
 
-	loaded  []agent.Loaded          // all that the program has loaded, in that order
-	images  map[uint64]*module      // the same by number; nil if hotcraft leaves it alone
-	linked  map[agent.Loaded]linked // what those say
-	unwound map[string]bool         // files that Warn was told of
-	strange map[uint64]*image.Image // those that it leaves alone, once elsewhere has read them
-	closed  []room                  // what libraries used that were closed
-	free    []room                  // and what they left
-	comers  []comer                 // libraries with files that aren't compiled yet
-	busy    []*unit                 // are being compiled
-	serving bool                    // a library gets what is compiled already
-	held    bool                    // the program waits when it loads a library
-	joined  bool                    // the program was running before
-	asked   int                     // how often the latest save called Agree
+	unwound map[string]bool // files that Warn was told of
+	busy    []*unit         // are being compiled
+	serving bool            // a library gets what is compiled already
+	asked   int             // how often the latest save called Agree
 
-	naming     naming
 	group      atomic.Pointer[Group] // of programs that run together, or nil
 	guest      bool                  // what it has made is for the others too
 	pchs       pchs
@@ -191,6 +158,44 @@ type Session struct {
 	Brought func(*Result, error, time.Duration)
 	// Warn is told what may go wrong, before it can.
 	Warn func(string)
+}
+
+// running is what the session knows about the process that it edits. The next one
+// begins without it.
+type running struct {
+	Conn     *agent.Conn          // nil if the program isn't there now
+	pauser   pause.Pauser         // nil if the agent stops the threads
+	fallback string               // why it isn't used, once known
+	libs     []*module            // those that have a part of the units
+	stopped  map[*Crash]bool      // threads that wait after a crash
+	early    []*Crash             // those that crashed before the last patch, until Crashed returns them
+	replaced map[uint64]*replaced // by the address of the program's own copy
+	calls    calls
+	patched  []Function
+	old      olds
+	looks    looks
+	objects  []object      // what debuggers know
+	news     []*link.Patch // what they don't know yet
+	gates    gates
+	quieted  bool          // threads are stopped with a signal that debuggers ignore
+	frames   []pause.Frame // of the code that was loaded
+	starting []starting    // new globals that aren't set up yet
+	hooks    hooks
+	hookAt   uint64                  // memory for what they are told
+	roomSize uint64                  // of the program's
+	memo     agent.Note              // what the program knows about it
+	misfit   error                   // what Learn found out while nobody listened
+	unmoved  []link.Redirect         // whose loops wait for Learn
+	loaded   []agent.Loaded          // all that the program has loaded, in that order
+	images   map[uint64]*module      // the same by number; nil if hotcraft leaves it alone
+	linked   map[agent.Loaded]linked // what those say
+	strange  map[uint64]*image.Image // those that it leaves alone, once elsewhere has read them
+	closed   []room                  // what libraries used that were closed
+	free     []room                  // and what they left
+	comers   []comer                 // libraries with files that aren't compiled yet
+	held     bool                    // the program waits when it loads a library
+	joined   bool                    // the program was running before
+	naming   naming
 }
 
 // Result says what a save did.
@@ -539,7 +544,7 @@ func (s *Session) use() {
 	}
 	s.basis = n.basis
 	s.units, s.entries, s.others, s.unread, s.foreign, s.exe, s.disk = n.units, n.entries, n.others, n.unread, n.foreign, n.exe, n.disk
-	s.next, s.patched, s.untold = nil, nil, nil
+	s.next, s.untold = nil, nil
 	for _, u := range s.units {
 		u.pending, u.waiting, u.news, u.with, u.was = false, false, false, nil, compiled{}
 	}
@@ -665,10 +670,8 @@ func (s *Session) Leave() {
 		s.Conn.Close()
 	}
 	s.unname()
-	s.pauser, s.Conn, s.fallback, s.hooks, s.calls, s.early, s.stopped = nil, nil, "", hooks{}, calls{}, nil, nil
-	s.replaced, s.looks, s.objects, s.news, s.gates, s.quieted, s.frames, s.old = nil, looks{}, nil, nil, gates{}, false, nil, olds{}
-	s.libs, s.loaded, s.images, s.strange, s.closed, s.free, s.starting, s.comers, s.held, s.joined = nil, nil, nil, nil, nil, nil, nil, nil, false, false
-	if s.misfit, s.unmoved = nil, nil; s.basis != nil {
+	s.running = running{}
+	if s.basis != nil {
 		s.basis.early, s.basis.crashed = nil, nil
 	}
 }

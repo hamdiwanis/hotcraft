@@ -18,7 +18,7 @@ import (
 func testTeam(names ...string) (*team, []*runner) {
 	var runners []*runner
 	for _, n := range names {
-		runners = append(runners, &runner{args: []string{n}, alive: true, s: &session.Session{}})
+		runners = append(runners, &runner{args: []string{n}, life: life{alive: true}, s: &session.Session{}})
 	}
 	return newTeam(runners), runners
 }

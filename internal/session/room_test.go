@@ -60,7 +60,7 @@ func newHouse(t *testing.T, jump, exe uint64) *house {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.Session = &Session{Conn: c, exe: aModule("app", jump, exe)}
+	h.Session = &Session{running: running{Conn: c}, exe: aModule("app", jump, exe)}
 	h.firstRoom(c)
 	h.house(h.exe)
 	return h

@@ -119,6 +119,33 @@ func TestCopiesOfPlugins(t *testing.T) {
 	a.want(a.next(), "same", "-aaa")
 }
 
+// TestCopiesRestart loads plug-ins the other way round after a restart: first the
+// one that was linked with the other.
+func TestCopiesRestart(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("hcc can't tell there whether plug-ins share something")
+	}
+	t.Parallel()
+	a := buildTargets(t, "copies", nil,
+		target{library("engine"), []string{"engine.cpp"}, []string{"-fPIC"}, nil},
+		target{library("one"), []string{"one.cpp"}, []string{"-fPIC"}, []string{"-lengine"}},
+		target{library("two"), []string{"two.cpp"}, []string{"-fPIC"}, []string{"-Wl,--no-as-needed", "-lone", "-lengine"}},
+		target{"app", []string{"main.cpp"}, nil, []string{"-lengine"}})
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil, a.dir)
+	a.touch("two")
+	a.poll("the second plug-in", func() bool { return a.next()["two"] == "1" })
+	a.patched(a.points("one.cpp", "inline int copied(int x) { return x + 1; }", "(const void *)copied"), "one_where")
+	a.patched(a.points("two.cpp", "", "(const void *)copied"), "two_where")
+	a.want(a.next(), "same", "--ab")
+	a.touch("no-one")
+	a.restart()
+	a.poll("the second plug-in again", func() bool { return a.next()["two"] == "1" })
+	if err := os.Remove(filepath.Join(a.dir, "no-one")); err != nil {
+		t.Fatal(err)
+	}
+	a.poll("one function in both", func() bool { return a.next()["same"] == "--aa" })
+}
+
 // A library that was built after a patch has its own copy.
 func TestCopiesArrive(t *testing.T) {
 	t.Parallel()

@@ -109,7 +109,7 @@ func TestFinish(t *testing.T) {
 		if c.change != nil {
 			c.change(f)
 		}
-		s := &Session{replaced: map[uint64]*replaced{f.at: f}}
+		s := &Session{running: running{replaced: map[uint64]*replaced{f.at: f}}}
 		s.finish(c.stacks)
 		var gone []uint64
 		for i, o := range f.old {
@@ -241,7 +241,7 @@ func TestMainUnseenLater(t *testing.T) {
 }
 
 func TestStaysDescribed(t *testing.T) {
-	s := &Session{objects: []object{{id: 1, funcs: []span{{0x100, 0x200}}}}, replaced: map[uint64]*replaced{0x100: {old: []*old{{body: &body{at: 0x100}}}}}}
+	s := &Session{running: running{objects: []object{{id: 1, funcs: []span{{0x100, 0x200}}}}, replaced: map[uint64]*replaced{0x100: {old: []*old{{body: &body{at: 0x100}}}}}}}
 	if s.undescribe([]pause.Stack{{Cut: true, Lost: true}}); len(s.objects) != 1 {
 		t.Error("a debugger can't see any more what a thread may still run")
 	}
@@ -280,7 +280,7 @@ func partial(t *testing.T) *agent.Conn {
 }
 
 func TestPartly(t *testing.T) {
-	s := &Session{Conn: partial(t)}
+	s := &Session{running: running{Conn: partial(t)}}
 	if err := s.partly(); err != nil {
 		t.Error(err)
 	}

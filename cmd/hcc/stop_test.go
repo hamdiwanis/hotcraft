@@ -19,7 +19,7 @@ import (
 
 func quietRunner(t *testing.T, started bool) *runner {
 	t.Helper()
-	r := &runner{started: started, intr: make(chan os.Signal, 1), term: make(chan os.Signal, 1), quit: make(chan os.Signal, 1)}
+	r := &runner{life: life{started: started}, intr: make(chan os.Signal, 1), term: make(chan os.Signal, 1), quit: make(chan os.Signal, 1)}
 	if started {
 		r.program(t, "exec sleep 1000")
 	}
@@ -398,7 +398,7 @@ func TestDebuggerLetsGo(t *testing.T) {
 	r := quietRunner(t, true)
 	r.held = true
 	if r.overdue(); r.killed || r.held || r.kill == nil {
-		t.Errorf("the program got no time to end: %+v", r.death)
+		t.Errorf("the program got no time to end: %+v", r.life)
 	}
 	if r.overdue(); !r.killed {
 		t.Error("it can go on for good")

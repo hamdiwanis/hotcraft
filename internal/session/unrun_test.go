@@ -46,10 +46,10 @@ func TestUnrun(t *testing.T) {
 // A function whose old code may still run isn't one that nothing calls.
 func TestUnrunOpen(t *testing.T) {
 	call := &old{body: &body{code: "old"}}
-	s := &Session{
+	s := &Session{running: running{
 		patched:  []Function{{Name: "f()", of: &part{unit: &unit{}}, run: run{at: 1, patch: 1, recast: true}}},
 		replaced: map[uint64]*replaced{1: {live: &body{code: "new"}, old: []*old{call}}},
-	}
+	}}
 	if names, known := s.Unrun(); known {
 		t.Errorf("Look hasn't found out yet, but %q didn't run", names)
 	}

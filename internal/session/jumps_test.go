@@ -59,7 +59,7 @@ func TestMirrorFar(t *testing.T) {
 	for _, code := range []uint64{at + 0x55000000, at - 0xc0000000} {
 		far, near := room{code: code, codeEnd: code + 1<<25}, room{code: at - 1<<26, codeEnd: at - 1<<25}
 		for _, h := range []rooms{{all: []room{far}}, {all: []room{far, near}}, {all: []room{near}, spare: far}} {
-			s := &Session{gates: gates{blocks: map[uint64]bool{}, mirrors: map[uint64]uint64{}}}
+			s := &Session{running: running{gates: gates{blocks: map[uint64]bool{}, mirrors: map[uint64]uint64{}}}}
 			for b := uint64(at-backwards) &^ (block - 1); b < at+1<<30; b += block {
 				s.gates.blocks[b] = true
 			}
@@ -72,7 +72,7 @@ func TestMirrorFar(t *testing.T) {
 }
 
 func TestSteps(t *testing.T) {
-	s := &Session{gates: gates{at: map[uint64]*gate{1: {to: [2]uint64{8, 8}}, 2: {to: [2]uint64{16, 24}}, 3: {}}}}
+	s := &Session{running: running{gates: gates{at: map[uint64]*gate{1: {to: [2]uint64{8, 8}}, 2: {to: [2]uint64{16, 24}}, 3: {}}}}}
 	p := &link.Patch{Redirects: []link.Redirect{{At: 1, Body: 100}, {At: 2, Body: 200}, {At: 3, Body: 300}, {At: 1, Body: 500, Stub: 1024}, {At: 4, Body: 600, Stub: 2048}}}
 	for range 2 {
 		for to, want := range map[uint64][]uint64{100: {8}, 200: {16, 24}, 300: nil, 400: nil, 500: {8, 1024, 1032, 1040, 1048}, 600: {2048, 2056, 2064, 2072}} {
@@ -136,7 +136,7 @@ func TestOwn(t *testing.T) {
 func TestReplace(t *testing.T) {
 	a, b := &body{span: span{16, 64}, at: 16}, &body{span: span{128, 256}, at: 128}
 	f := &replaced{live: a, next: b}
-	s := &Session{exe: &module{prog: &link.Program{JumpSize: 5}}, replaced: map[uint64]*replaced{16: f}, gates: gates{at: map[uint64]*gate{16: {at: 17, was: make([]byte, 5)}}}}
+	s := &Session{exe: &module{prog: &link.Program{JumpSize: 5}}, running: running{replaced: map[uint64]*replaced{16: f}, gates: gates{at: map[uint64]*gate{16: {at: 17, was: make([]byte, 5)}}}}}
 	s.replace(link.Redirect{At: 16, To: 128, Body: 128}, false)
 	if f.live != b || f.to != 128 || len(f.old) != 1 || f.old[0].body != a || a.from != 22 {
 		t.Errorf("%+v", f)

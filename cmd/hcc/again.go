@@ -140,7 +140,7 @@ func (r *runner) again(saved time.Time) error {
 		return r.replace(saved)
 	case err == nil:
 		r.starts++
-		r.started, r.alive, r.quitAt, r.waiting, r.ordered, r.without = true, true, time.Time{}, false, false, without{}
+		r.started, r.alive, r.launch = true, true, launch{}
 		r.team.current(r)
 		r.restarted(saved, was)
 		if r.verbose {

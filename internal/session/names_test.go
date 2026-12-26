@@ -20,7 +20,7 @@ func mapping(t *testing.T) (s *Session, add func(pid uint64) string) {
 	t.Cleanup(func() { perfMaps = was })
 	perfMaps = t.TempDir()
 	self := uint64(os.Getpid())
-	s = &Session{tmp: t.TempDir(), Conn: &agent.Conn{Hello: agent.Hello{PID: self}}}
+	s = &Session{tmp: t.TempDir(), running: running{Conn: &agent.Conn{Hello: agent.Hello{PID: self}}}}
 	return s, func(pid uint64) string {
 		s.Conn.PID = pid
 		s.nameForPerf(&link.Patch{Loaded: []*link.Loaded{{Pieces: []link.Piece{
