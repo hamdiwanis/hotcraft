@@ -581,6 +581,7 @@ func TestOtherHeader(t *testing.T) {
 	time.Sleep(20 * time.Millisecond)
 	a.write("never.h", "int never;\n")
 	a.start("off", nil)
+	a.waitLogNote("compiled every file once") // now hcc knows who uses it
 	a.patched(a.edit("main.cpp", `"v1"`, `"v2"`), "label()")
 	a.quiet(func() { a.write("never.h", "long never;\n") })
 	a.patched(a.edit("main.cpp", `"v2"`, `"v3"`), "label()")
