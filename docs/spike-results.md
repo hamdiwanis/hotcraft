@@ -900,6 +900,7 @@ any moment. These were tried on Linux x86-64:
 | a crashed thread waits for a fix | The program ends with its crash. |
 | a restart without a build prepares the new process | Both go on: the old one, and the new one as it was built. |
 | `hcc ran` counts | The jumps to the counters stay, and work. |
+| the `-build` command runs | It goes on, and the next hcc waits until it has ended. |
 
 Two gaps are left on x86, each a few microseconds long. No test has hit them, but
 the program could crash:

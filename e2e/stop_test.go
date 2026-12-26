@@ -638,3 +638,31 @@ func TestStopReader(t *testing.T) {
 	a.ends(143)
 	a.leavesNothing()
 }
+
+// hcc is killed, and its build goes on and leaves a server behind. The next hcc waits only for the build.
+func TestStopKilledBuild(t *testing.T) {
+	t.Parallel()
+	a := build(t, "app")
+	script, _ := os.ReadFile(a.dir + "/build.sh")
+	a.put("build.sh", "cd '"+a.dir+"'\necho begins >> builds\nsleep 1000 > /dev/null 2>&1 &\necho $! >> servers\n: > ready\nwhile [ -e hold ]; do sleep 0.02; done\n"+string(script)+"echo ends >> builds\n")
+	t.Cleanup(func() {
+		b, _ := os.ReadFile(a.dir + "/servers")
+		for _, pid := range strings.Fields(string(b)) {
+			exec.Command("kill", pid).Run()
+		}
+	})
+	a.put("hold", "")
+	flags := []string{"-p", a.dir, "-build", "sh '" + a.dir + "/build.sh'"}
+	a.launch("off", flags, a.dir+"/app")
+	a.poll("the build", func() bool { return a.has("ready") })
+	a.cmd.Process.Kill()
+	b := &app{t: t, dir: a.dir, done: make(chan error, 1)}
+	b.launch("off", flags, a.dir+"/app")
+	b.waitLog("another build uses " + a.dir)
+	os.Remove(a.dir + "/hold")
+	b.waitLog("watching")
+	b.next()
+	if builds, _ := os.ReadFile(a.dir + "/builds"); string(builds) != "begins\nends\nbegins\nends\n" {
+		t.Errorf("the builds:\n%s", builds)
+	}
+}

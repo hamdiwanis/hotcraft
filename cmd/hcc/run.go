@@ -1592,6 +1592,11 @@ func (r *runner) build(live bool) (string, error) {
 		return "", err
 	}
 	cmd := exec.Command("sh", "-c", r.command)
+	if r.locked != nil {
+		// If hcc is killed, the outer shell keeps the lock until the build ends. What that leaves behind doesn't.
+		cmd = exec.Command("sh", "-c", `sh -c "$1" 3>&-; exit $?`, "sh", r.command)
+		cmd.ExtraFiles = []*os.File{r.locked}
+	}
 	cmd.Dir = r.base
 	var out bytes.Buffer
 	if live {
