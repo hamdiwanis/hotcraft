@@ -27,16 +27,15 @@ func (e *Entry) Search() (folders, names []string) {
 	for _, n := range e.values("-include", "-imacros") {
 		names = append(names, `"`+n)
 	}
-	for _, d := range e.values("-iquote", "-I", "-isystem", "-idirafter") {
-		folders = append(folders, e.abs(d))
-	}
-	return append(folders, "/usr/local/include", "/usr/include"), names
+	return append(e.HeaderFolders(), "/usr/local/include", "/usr/include"), names
 }
 
 // HeaderFolders returns the folders of the command, in the order in which a compiler
 // looks into them for a header in quotes.
-func (e *Entry) HeaderFolders() (out []string) {
-	for _, o := range []string{"-iquote", "-I", "-isystem", "-idirafter"} {
+func (e *Entry) HeaderFolders() []string { return e.folders("-iquote", "-I", "-isystem", "-idirafter") }
+
+func (e *Entry) folders(options ...string) (out []string) {
+	for _, o := range options {
 		for _, d := range e.values(o) {
 			out = append(out, e.abs(d))
 		}

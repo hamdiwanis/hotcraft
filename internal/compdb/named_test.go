@@ -26,7 +26,7 @@ int include = 1; // #include "comment.h"
 		}
 	}
 	e := Entry{Dir: "/p/build", Args: []string{"cc", "-I../inc", "-isystem", "/lib", "-iquote", "q", "-include", "f.h", "a.c"}}
-	if got, names := e.Search(); !slices.Equal(got[:3], []string{"/p/inc", "/lib", "/p/build/q"}) || !slices.Equal(names, []string{`"f.h`}) {
+	if got, names := e.Search(); !slices.Equal(got[:3], []string{"/p/build/q", "/p/inc", "/lib"}) || !slices.Equal(names, []string{`"f.h`}) {
 		t.Errorf("searches %q for %q", got, names)
 	}
 }

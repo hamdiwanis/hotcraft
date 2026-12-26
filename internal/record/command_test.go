@@ -17,7 +17,7 @@ func TestProducts(t *testing.T) {
 		"x86_64-linux-gnu-g++-13 -ox/a.o -c -Iinc -I inc a.C":             "/b/x/a.o <- /b/a.C (/bin/x86_64-linux-gnu-g++-13 -Iinc -I inc -c a.C -o x/a.o)",
 		"cc -c a.c b.c -DX":                                               "/b/a.o <- /b/a.c (/bin/cc -DX -c a.c -o a.o); /b/b.o <- /b/b.c (/bin/cc -DX -c b.c -o b.o)",
 		"cc -O0 -Wp,-MMD,x.d -MTx -save-temps -c a.c":                     "/b/a.o <- /b/a.c (/bin/cc -O0 -c a.c -o a.o)",
-		"cc -Wp,-DX=1,-MMD,x.d,-DY -MT b.c -MJx -da -c a.c":               "/b/a.o <- /b/a.c (/bin/cc -Wp,-DX=1,-DY -c a.c -o a.o)",
+		"cc -Wp,-DX=1,-MMD,x.d,-DY -MT b.c -MJx -da -c a.c":               "/b/a.o <- /b/a.c (/bin/cc -Xpreprocessor -DX=1 -Xpreprocessor -DY -c a.c -o a.o)",
 		"cc -g a.c b.c x.o -Ll -L m -lz -Wl,-rpath,x,y.a -shared -o l.so": "/b/l.so <- /b/a.c (/bin/cc -g -c a.c), /b/b.c (/bin/cc -g -c b.c) + /b/x.o /b/y.a /b/l/libz.a /b/l/libz.so /b/l/libz.dylib /b/m/libz.a /b/m/libz.so /b/m/libz.dylib shared",
 		"cc a.c":                                  "/b/a.out <- /b/a.c (/bin/cc -c a.c)",
 		"cc a.o -o prog":                          "/b/prog <-  + /b/a.o",

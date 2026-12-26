@@ -91,7 +91,7 @@ func resolveModules(users, by []*Entry) {
 			m := &e.Imports[i]
 			if m.From = provider(e, m.Name); m.From == nil {
 				m.File = e.files[m.Name]
-				if f := e.path("gcm.cache/" + strings.ReplaceAll(m.Name, ":", "-") + ".gcm"); m.File == "" && exists(f) {
+				if f := e.abs("gcm.cache/" + strings.ReplaceAll(m.Name, ":", "-") + ".gcm"); m.File == "" && exists(f) {
 					m.File = f
 				}
 				continue
@@ -165,11 +165,11 @@ func (e *Entry) takeModule() {
 		case option == "-fmodule-output":
 			e.Modular = true
 			if value != "" {
-				e.made = e.path(value)
+				e.made = e.abs(value)
 			}
 		case option == "-fmodule-file" && named:
 			e.Modular = true
-			e.files[name] = e.path(file)
+			e.files[name] = e.abs(file)
 		case option == "-fmodule-mapper":
 			e.Modular = true
 			e.readMapper(value)
@@ -231,7 +231,7 @@ func (e *Entry) Rewired() bool {
 }
 
 func (e *Entry) readMapper(file string) {
-	b, _ := os.ReadFile(e.path(file))
+	b, _ := os.ReadFile(e.abs(file))
 	root := ""
 	for _, l := range strings.Split(string(b), "\n") {
 		f := strings.Fields(l)
@@ -245,7 +245,7 @@ func (e *Entry) readMapper(file string) {
 		if !filepath.IsAbs(f[1]) {
 			f[1] = filepath.Join(root, f[1])
 		}
-		e.files[f[0]] = e.path(f[1])
+		e.files[f[0]] = e.abs(f[1])
 	}
 }
 

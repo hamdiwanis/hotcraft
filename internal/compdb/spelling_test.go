@@ -10,6 +10,74 @@ import (
 	"testing"
 )
 
+func TestLanguage(t *testing.T) {
+	for args, want := range map[string]string{
+		"cc -c a.c":                               "c",
+		"cc -xc++ -c a.c":                         "c++",
+		"cc -x c++ -c a.c":                        "c++",
+		"cc --language=c++ -c a.c":                "c++",
+		"cc --language c++ -c a.c":                "c++",
+		"cc -xc++ -xnone -c a.c":                  "c",
+		"cc -x c++ -x c -c a.c":                   "c",
+		"cc -c a.c -x c++":                        "c",
+		"cc -xc++ -c a.c -xnone":                  "c++",
+		"cc -Xclang -x -Xclang c++ -c a.c":        "c",
+		"icx -xAVX -c a.c":                        "c",
+		"g++ -c a.c":                              "c++",
+		"env -u A CXX=g++ ccache gcc -c a.c":      "c",
+		"ccache /usr/bin/x86-linux-g++-13 -c a.c": "c++",
+		"clang++ -x c -c a.c":                     "c",
+	} {
+		e := entry("/p", "/p/a.c", args)
+		e.Respond()
+		if got := e.language(); got != want {
+			t.Errorf("%s: %s, want %s", args, got, want)
+		}
+		if got := slices.Contains(e.AllTypes(e.Command("o", "d"), false), "-femit-class-debug-always"); got != (want == "c++") {
+			t.Errorf("%s: all types: %v", args, got)
+		}
+		m := e.Macros(true)
+		if got := m[len(m)-4]; got != want {
+			t.Errorf("%s: macros of %s", args, got)
+		}
+		if got := e.Precompilable(); got != (e.asked() == "" && !strings.Contains(args, "-Xclang")) {
+			t.Errorf("%s: precompilable: %v", args, got)
+		}
+		c := e.Command("o", "d")
+		if behind := strings.HasSuffix(args, " c++") && strings.Contains(args, "a.c -x"); behind && slices.Contains(c, "-x") {
+			t.Errorf("%s became %q", args, c)
+		}
+	}
+}
+
+func TestPlainly(t *testing.T) {
+	for args, want := range map[string]string{
+		"-includea.h -include b.h -imacrosc.h -include-pch d.pch":         "-include a.h -include b.h -imacros c.h -include-pch d.pch",
+		"--include=a.h --include-directory=d --include-directory d":       "-include a.h -Id -I d",
+		"--define-macro=A=1 --optimize=2 --optimize --debug --output=x.o": "-DA=1 -O2 -O -g -ox.o",
+		"-Wp,-DA,-include,a.h":                    "-Xpreprocessor -DA -Xpreprocessor -include -Xpreprocessor a.h",
+		"-Xlinker -xc -Xclang -includea.h -xHost": "-Xlinker -xc -Xclang -includea.h -xHost",
+		"--std=c++20 --coverage --sysroot=/x":     "--std=c++20 --coverage --sysroot=/x",
+	} {
+		if got := strings.Join(Plainly(strings.Fields(args)), " "); got != want {
+			t.Errorf("%s: %s, want %s", args, got, want)
+		}
+	}
+	e := entry("/p", "/p/a.c", "cc -O2 -Xlinker -O0 -Wa,-O0 -Xassembler -O0 -c a.c")
+	if e.Optimised() != "-O2" {
+		t.Error("an option of the linker or the assembler changed the optimisation")
+	}
+	e = entry("/p", "/p/a.c", "cc -Wp,-include,a.h,-I,d,-Ie -Xclang -include -Xclang b.h -DX -c a.c")
+	e.Respond()
+	folders, names := e.Search()
+	if !slices.Equal(folders[:2], []string{"/p/d", "/p/e"}) || !slices.Equal(names, []string{`"a.h`, `"b.h`}) {
+		t.Errorf("%q %q", folders, names)
+	}
+	if got := strings.Join(e.Macros(false), " "); got != "cc -DX -x c -dM -E /dev/null" {
+		t.Error(got)
+	}
+}
+
 // gcc up to 14 and clang take a backslash in quotes for an escape. All look for a file
 // that another one names from the folder of the command.
 func TestResponseText(t *testing.T) {

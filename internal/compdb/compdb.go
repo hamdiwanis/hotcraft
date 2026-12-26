@@ -148,9 +148,11 @@ var counts = regexp.MustCompile(`^(--?coverage|-f(profile-arcs|(test|condition|p
 // "" if it doesn't.
 func (e *Entry) Optimised() string {
 	last := "-O0"
-	for _, a := range e.Args {
-		if level.MatchString(a) {
+	for i := 0; i < len(e.Args); i++ {
+		if a := e.Args[i]; level.MatchString(a) {
 			last = a
+		} else if a == "-Xlinker" || a == "-Xassembler" || a == "-mllvm" {
+			i++
 		}
 	}
 	if last == "-O0" {
@@ -172,7 +174,7 @@ func (e *Entry) Alike(o Entry) bool {
 // optimisation.
 func (e Entry) Unoptimised() Entry {
 	e.Args = append(slices.Clone(e.Args), "-O0")
-	if slices.ContainsFunc(e.Args, func(a string) bool { return strings.HasPrefix(strings.TrimPrefix(a, "-Wp,"), "-D_FORTIFY_SOURCE") }) {
+	if slices.ContainsFunc(e.Args, func(a string) bool { return strings.Contains(a, "_FORTIFY_SOURCE") }) {
 		e.Args = append(e.Args, "-U_FORTIFY_SOURCE") // it only works with optimisation
 	}
 	return e
@@ -193,7 +195,7 @@ func (e *Entry) AllTypes(args []string, clang bool) []string {
 	if clang {
 		return append(args, "-fstandalone-debug")
 	}
-	if strings.Contains(e.headerLanguage(), "++") {
+	if strings.Contains(e.language(), "++") {
 		return append(args, "-femit-class-debug-always")
 	}
 	return args
@@ -226,17 +228,8 @@ func (e *Entry) Macros(own bool) []string {
 			}
 		}
 	}
-	const drop = "\x00"
-	args = (&Entry{Args: args}).arguments(func(string, string) string { return drop })
-	var out []string
-	for _, a := range args {
-		if option, ok := strings.CutSuffix(a, drop); ok && option == "" {
-			out = out[:len(out)-1] // the option before it
-		} else if !ok && !strings.Contains(a, "-prefix-map=") {
-			out = append(out, a)
-		}
-	}
-	return append(out, "-x", strings.TrimSuffix(e.headerLanguage(), "-header"), "-dM", "-E", os.DevNull)
+	args = slices.DeleteFunc(without(args, including(args)), func(a string) bool { return strings.Contains(a, "-prefix-map=") })
+	return append(args, "-x", e.language(), "-dM", "-E", os.DevNull)
 }
 
 // List returns the command that only writes the header list.
@@ -283,31 +276,35 @@ func (e *Entry) Preprocess(out string) []string {
 // file.
 func (e *Entry) CommandFor(src, out string) []string {
 	args := e.flags()
-	for i := 0; i < len(args); i++ {
-		if args[i] == "-include" || args[i] == "-imacros" {
-			args = slices.Delete(args, i, min(i+2, len(args)))
-			i--
-		}
-	}
+	args = without(args, including(args, "-include", "-imacros"))
 	return append(args, "-w", "-fpermissive", "-x", "c++-cpp-output", "-c", src, "-o", out)
 }
 
 // options is the command without the source and what it writes.
 func (e *Entry) options() []string {
 	args := slices.Clone(e.Args[:1])
-	all := Quiet(e.Args[1:])
+	all, source := Quiet(e.Args[1:]), false
 	for i := 0; i < len(all); i++ {
 		a := all[i]
 		switch a {
 		case "-o":
 			i++
 			continue
+		case "-x":
+			if source { // it only counts for what follows
+				i++
+				continue
+			}
 		case "-c", "-M", "-MM":
 			continue
 		case "-fdebug-types-section": // hides types from hotcraft, like -gsplit-dwarf
 			continue
 		}
-		if !strings.HasPrefix(a, "-") && e.isSource(a) || strings.HasPrefix(a, "-o") || strings.HasPrefix(a, "-gsplit-dwarf") || counts.MatchString(a) {
+		if !strings.HasPrefix(a, "-") && e.isSource(a) {
+			source = true
+			continue
+		}
+		if strings.HasPrefix(a, "-o") || strings.HasPrefix(a, "-gsplit-dwarf") || counts.MatchString(a) {
 			continue
 		}
 		args = append(args, a)

@@ -2,6 +2,7 @@ package compdb
 
 import (
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -26,6 +27,74 @@ func (e *Entry) For(source string) Entry {
 		}
 	}
 	return out
+}
+
+var passes = []string{"-Xclang", "-Xpreprocessor", "-Xassembler", "-Xlinker", "-mllvm"}
+
+var spelled = map[string]string{"--language": "-x", "--output": "-o", "--compile": "-c", "--preprocess": "-E", "--assemble": "-S",
+	"--dependencies": "-M", "--user-dependencies": "-MM", "--include": "-include", "--imacros": "-imacros",
+	"--include-directory": "-I", "--include-directory-after": "-idirafter", "--define-macro": "-D", "--undefine-macro": "-U",
+	"--optimize": "-O", "--debug": "-g"}
+
+// Plainly gives options that can be written in several ways the one that the rest
+// of this package looks for: -xc++, --language=c++ and --language c++ are -x c++.
+func Plainly(args []string) (out []string) {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if slices.Contains(passes, a) && i+1 < len(args) {
+			i++
+			out = append(out, a, args[i])
+			continue
+		}
+		if list, ok := strings.CutPrefix(a, "-Wp,"); ok {
+			for _, o := range strings.Split(list, ",") {
+				out = append(out, "-Xpreprocessor", o)
+			}
+			continue
+		}
+		if name, value, _ := strings.Cut(a, "="); spelled[name] != "" {
+			a = spelled[name] + value
+		}
+		for _, o := range []string{"-x", "-include", "-imacros"} {
+			value, ok := strings.CutPrefix(a, o)
+			if ok && value != "" && value[0] != '-' && (o != "-x" || value[0] >= 'a') { // not -include-pch, nor -xAVX of icx
+				out, a = append(out, o), value
+				break
+			}
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
+var cxx = regexp.MustCompile(`^[^=]*(\+\+|cxx|icpx)`)
+
+// language returns the one that the compiler takes the source for.
+func (e *Entry) language() string {
+	if lang := e.asked(); lang != "" {
+		return lang
+	}
+	if filepath.Ext(e.Source) != ".c" || slices.ContainsFunc(e.Compiler(), func(a string) bool { return cxx.MatchString(filepath.Base(a)) }) {
+		return "c++"
+	}
+	return "c"
+}
+
+// asked returns the language that -x gives the source, or "". Behind the source,
+// it doesn't count for it.
+func (e *Entry) asked() (lang string) {
+	for i := 1; i < len(e.Args); i++ {
+		a := e.Args[i]
+		if e.isSource(a) {
+			break
+		}
+		if i+1 < len(e.Args) && (a == "-x" || slices.Contains(passes, a)) {
+			if i++; a == "-x" {
+				lang = strings.TrimPrefix(e.Args[i], "none")
+			}
+		}
+	}
+	return lang
 }
 
 // Dialect returns "C" or "C++" for a source, and "" for any other file.

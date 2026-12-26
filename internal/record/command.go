@@ -261,7 +261,7 @@ func compiled(dir string, compiler, args []string, rank int) []*product {
 	var flags, in, dirs, libs []string
 	out, lang, header := "", "", ""
 	only, shared := false, false
-	args = compdb.Quiet(args)
+	args = compdb.Quiet(compdb.Plainly(args))
 	for i := 0; i < len(args); i++ {
 		a, value := args[i], ""
 		if i+1 < len(args) {
@@ -296,8 +296,6 @@ func compiled(dir string, compiler, args []string, rank int) []*product {
 		case a == "-x":
 			lang = strings.TrimPrefix(value, "none")
 			i++
-		case strings.HasPrefix(a, "-x"):
-			lang = strings.TrimPrefix(a[2:], "none")
 		case strings.HasPrefix(a, "-o"):
 			out = a[2:]
 		case strings.HasPrefix(a, "-L"):

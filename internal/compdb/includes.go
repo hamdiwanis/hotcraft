@@ -83,21 +83,14 @@ func (s *Scan) headers(e *Entry) (files, absent []string) {
 }
 
 func (s *Scan) group(e *Entry) *group {
-	var folders [2][]string
-	for i, options := range [][]string{{"-iquote"}, {"-I", "-isystem", "-idirafter"}} {
-		for _, o := range options {
-			for _, d := range e.values(o) {
-				folders[i] = append(folders[i], e.abs(d))
-			}
-		}
-	}
+	quote, angle := e.folders("-iquote"), e.folders("-I", "-isystem", "-idirafter")
 	root, system := e.root(), e.system()
-	key := Quote(slices.Concat([]string{root}, folders[0], []string{""}, folders[1], []string{""}, system)...)
+	key := Quote(slices.Concat([]string{root}, quote, []string{""}, angle, []string{""}, system)...)
 	if s.groups == nil {
 		s.files, s.there, s.links, s.groups = map[string][]include{}, map[string]bool{}, links{}, map[string]*group{}
 	}
 	if s.groups[key] == nil {
-		s.groups[key] = &group{folders[0], folders[1], func(f string) bool { return watched(f, root, system) }, map[string]headers{}}
+		s.groups[key] = &group{quote, angle, func(f string) bool { return watched(f, root, system) }, map[string]headers{}}
 	}
 	return s.groups[key]
 }
@@ -277,43 +270,56 @@ func Redirect(text []byte, to func(path string) string) []byte {
 	return append(out, text[at:]...)
 }
 
-// values returns the arguments of options, joined to them or not.
-func (e *Entry) values(options ...string) (out []string) {
-	e.arguments(func(o, v string) string {
-		if slices.Contains(options, o) {
-			out = append(out, v)
+// given is an option that names a file or a folder to include, at args[from:to].
+type given struct {
+	option, value string
+	from, to      int
+}
+
+var paths = []string{"-isystem", "-iquote", "-idirafter", "-include-pch", "-include", "-imacros", "-I", "-F"}
+
+// including finds these options, or all that name a file or a folder to include. The
+// value may be joined to one, and all of it passed on by -Xclang or -Xpreprocessor.
+func including(args []string, options ...string) (out []given) {
+	for i := 1; i < len(args); i++ {
+		from, next := i, 1
+		if args[i] == "-Xclang" || args[i] == "-Xpreprocessor" {
+			if i, next = i+1, 2; i == len(args) {
+				break
+			}
 		}
-		return v
-	})
+		n := slices.IndexFunc(paths, func(o string) bool { return strings.HasPrefix(args[i], o) })
+		if n < 0 {
+			continue
+		}
+		o, value := paths[n], args[i][len(paths[n]):]
+		if value == "" {
+			if i += next; i >= len(args) {
+				break
+			}
+			value = args[i]
+		}
+		if len(options) == 0 || slices.Contains(options, o) {
+			out = append(out, given{o, value, from, i + 1})
+		}
+	}
 	return out
 }
 
-var paths = []string{"-isystem", "-iquote", "-idirafter", "-include", "-imacros", "-I", "-F"}
-
-// arguments calls f with each option that names a file or a folder to include,
-// and returns the arguments with what f makes of it.
-func (e *Entry) arguments(f func(option, value string) string) []string {
-	args := slices.Clone(e.Args)
-	for i := 1; i < len(args); i++ {
-		for _, o := range paths {
-			v, ok := strings.CutPrefix(args[i], o)
-			if !ok || o == "-include" && strings.HasPrefix(v, "-") { // -include-pch
-				continue
-			}
-			if v != "" {
-				args[i] = o + f(o, v)
-				break
-			}
-			if i++; i < len(args) && args[i] == "-Xclang" {
-				i++
-			}
-			if i < len(args) {
-				args[i] = f(o, args[i])
-			}
-			break
-		}
+func without(args []string, list []given) (out []string) {
+	at := 0
+	for _, g := range list {
+		out = append(out, args[at:g.from]...)
+		at = g.to
 	}
-	return args
+	return append(out, args[at:]...)
+}
+
+func (e *Entry) values(options ...string) (out []string) {
+	for _, g := range including(e.Args, options...) {
+		out = append(out, g.value)
+	}
+	return out
 }
 
 // Under returns the entry for a copy of its folders under root. copied reports
@@ -344,7 +350,10 @@ func (e *Entry) under(root string, copied func(path string) bool, done map[*Entr
 	if e.PCH != "" {
 		out.PCH = to(e.PCH)
 	}
-	out.Args = e.arguments(func(_, v string) string { return to(v) })
+	out.Args = slices.Clone(e.Args)
+	for _, g := range including(e.Args) {
+		out.Args[g.to-1] = strings.TrimSuffix(out.Args[g.to-1], g.value) + to(g.value)
+	}
 	names := []string{"-ffile-prefix-map=" + root + "="}
 	for i, a := range out.Args {
 		if filepath.IsAbs(a) && i > 0 && e.isSource(a) {

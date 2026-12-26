@@ -161,8 +161,8 @@ func (e *Entry) line() string { return "#line 1 " + strconv.Quote(e.source()) + 
 // Precompilable reports whether the entry's command leaves room for a
 // precompiled header: there can be only one, and it comes first.
 func (e *Entry) Precompilable() bool {
-	return e.PCH == "" && !e.Modular && !slices.ContainsFunc(e.Args, func(a string) bool {
-		return a == "-x" || a == "-Xclang" || strings.HasPrefix(a, "-include") || strings.HasPrefix(a, "-imacros") || strings.HasPrefix(a, "-fmodule")
+	return e.PCH == "" && !e.Modular && e.asked() == "" && !slices.ContainsFunc(e.Args, func(a string) bool {
+		return a == "-Xclang" || strings.HasPrefix(a, "-include") || strings.HasPrefix(a, "-imacros") || strings.HasPrefix(a, "-fmodule")
 	})
 }
 
@@ -181,7 +181,7 @@ func (e *Entry) Compiler() []string {
 
 // HeaderName is what the preamble's file has to be called.
 func (e *Entry) HeaderName() string {
-	if filepath.Ext(e.Source) == ".c" {
+	if e.language() == "c" {
 		return "hotcraft-preamble.h"
 	}
 	return "hotcraft-preamble.hpp"
@@ -195,7 +195,7 @@ func (e *Entry) Precompile(header, deps string, clang bool) (args []string, out 
 
 // Expand returns the command that only preprocesses header.
 func (e *Entry) Expand(header, out string, clang bool) []string {
-	return append(e.quote(e.flags(), clang), "-E", "-x", e.headerLanguage(), header, "-o", out)
+	return append(e.quote(e.flags(), clang), "-E", "-x", e.language()+"-header", header, "-o", out)
 }
 
 // ExpandWith is Expand for the whole file, as CommandWith compiles it.
@@ -242,7 +242,7 @@ func (e *Entry) precompile(args []string, header, deps string, clang bool) ([]st
 		out = header + ".pch"
 		args = append(args, "-fpch-instantiate-templates")
 	}
-	return append(args, "-MD", "-MF", deps, "-x", e.headerLanguage(), header, "-o", out), out
+	return append(args, "-MD", "-MF", deps, "-x", e.language()+"-header", header, "-o", out), out
 }
 
 // CommandWith is Command for src, the rest of the entry's file, with a

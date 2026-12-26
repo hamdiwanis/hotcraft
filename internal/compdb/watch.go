@@ -46,11 +46,7 @@ func (e *Entry) root() string {
 }
 
 func (e *Entry) system() []string {
-	system := slices.Clone(systemDirs)
-	for _, d := range e.values("-isystem", "-idirafter") {
-		system = append(system, e.abs(d))
-	}
-	return system
+	return append(slices.Clone(systemDirs), e.folders("-isystem", "-idirafter")...)
 }
 
 var systemDirs = []string{"/usr/include", "/usr/lib", "/usr/lib64", "/usr/local/include", "/usr/local/lib", "/opt", "/nix", "/Library/Developer", "/Applications"}
@@ -65,14 +61,7 @@ var incbin = regexp.MustCompile(`(?i)incbin[^"\n]*"([^"\\\n]+)`)
 // header list has them.
 func (e *Entry) Binaries() []string {
 	b, _ := os.ReadFile(e.Source)
-	dirs := []string{e.Dir, filepath.Dir(e.Source)}
-	for i, a := range e.Args {
-		if d, ok := strings.CutPrefix(a, "-I"); ok && d != "" {
-			dirs = append(dirs, e.abs(d))
-		} else if ok && i+1 < len(e.Args) {
-			dirs = append(dirs, e.abs(e.Args[i+1]))
-		}
-	}
+	dirs := append([]string{e.Dir, filepath.Dir(e.Source)}, e.folders("-I")...)
 	var out []string
 	for _, m := range incbin.FindAllStringSubmatch(strings.ReplaceAll(string(b), `\"`, `"`), -1) {
 		for _, d := range dirs {

@@ -63,14 +63,14 @@ func cut(s string, shell bool) (out []string, open bool) {
 }
 
 // Respond puts the options of response files, @file, in their place: the ones that
-// hotcraft changes may be among them.
+// hotcraft changes may be among them. All are then spelled as Plainly does.
 func (e *Entry) Respond() {
 	r := response{e.Compiler(), e.Dir}
 	out := e.Args[:1:1]
 	for _, a := range e.Args[1:] {
 		out = append(out, r.read(a, 0)...)
 	}
-	e.Args = out
+	e.Args = Plainly(out)
 }
 
 // Response splits the text of a response file as the compiler does, or as most do if
