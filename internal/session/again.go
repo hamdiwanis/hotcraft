@@ -193,6 +193,7 @@ func (s *Session) take(n *Session) {
 	s.loaded, s.images, s.strange, s.closed, s.free, s.comers, s.held = n.loaded, n.images, n.strange, n.closed, n.free, n.comers, n.held
 	s.hookAt, s.roomSize = n.hookAt, n.roomSize
 	s.around.gone, s.around.left, s.around.said = nil, nil, ""
+	s.joints = nil
 	s.naming = n.naming
 	s.replaced, s.gates, s.news, s.frames, s.hooks, s.memo, s.patched, s.old = n.replaced, n.gates, n.news, n.frames, n.hooks, n.memo, nil, olds{}
 	s.mistaken = errors.Join(s.mistaken, n.mistaken)
@@ -224,15 +225,21 @@ func (s *Session) changes() (units []*unit, done func(yes bool), err error) {
 	}
 	if why, err := s.regrouped(); err != nil {
 		return nil, nil, err
-	} else if len(why) > 0 {
+	} else if why = append(why, s.values()...); len(why) > 0 {
 		return nil, nil, &link.Restart{Reasons: why}
 	}
 	if done, err = s.optimised(); err != nil {
 		return nil, nil, err
 	}
 	units, err = s.sources()
-	if why := s.outside(); err == nil && len(why) > 0 {
-		err = &link.Restart{Reasons: why}
+	if err == nil {
+		var why []string
+		if why, err = s.later(); err == nil {
+			why = append(s.outside(), why...)
+		}
+		if len(why) > 0 {
+			err = &link.Restart{Reasons: why}
+		}
 	}
 	if err != nil {
 		done(false)
@@ -450,6 +457,7 @@ func (a along) redirects() (out []link.Redirect) {
 
 func (s *Session) along() (a along, err error) {
 	a.mods = s.modules()
+	defer s.unlink()
 	q, err := s.plan(nil, &Result{})
 	if err != nil {
 		return a, err
@@ -459,12 +467,14 @@ func (s *Session) along() (a along, err error) {
 		return a, readable(err)
 	}
 	a.units = q.by(a.patches)
-	reasons := q.strange(a.patches)
+	reasons, err := s.rivals()
+	if err != nil {
+		return a, err
+	}
+	reasons = append(reasons, q.strange(a.patches)...)
 	for i, p := range a.patches {
 		m := a.mods[i]
-		for _, n := range demangle(slices.Clone(p.Kept)) {
-			reasons = append(reasons, fmt.Sprintf("%s has the old initial value of %s", m.name(), n))
-		}
+		reasons = append(reasons, m.dates(p.Kept)...)
 		for _, n := range demangle(slices.Clone(p.Fresh)) {
 			reasons = append(reasons, fmt.Sprintf("the new global %s of %s has to be set up while that is loaded", n, m.name()))
 		}

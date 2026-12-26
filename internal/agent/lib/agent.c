@@ -45,6 +45,7 @@ struct hello {
 	uint64_t slide, exe, pool, pool_size, page, pid, at_frame;
 	uint64_t root, changes; // of a fork: the program it comes from, and how many changes it has
 	uint64_t last_image;	// of a fork: up to this id, its images are the program's
+	uint64_t first_images;	// up to this id, they were there before the agent
 };
 
 // knock says which file a process runs.
@@ -2397,6 +2398,7 @@ static int greet(int fd) {
 	safe.pid = getpid();
 	agent_init();
 	refresh(0);
+	self.first_images = first_ids;
 	int failed = find_program(&self) || make_pool(&self);
 	if (!reply(fd, failed, &self, sizeof self) && !failed) return 0;
 	hang_up(fd);

@@ -132,6 +132,31 @@ func (l *linker) arrange() {
 			delete(l.loose, n)
 		}
 	}
+	l.Program.Next = l.objects
+}
+
+// Latest returns the objects with the changes that are being linked, if any are.
+func (p *Program) Latest() map[string]*obj.File {
+	if p.Next != nil {
+		return p.Next
+	}
+	return p.Objects
+}
+
+// Has reports whether a file has a function or variable that others can use
+// instead of their own. It may not be in the program: nothing uses it yet.
+func (p *Program) Has(name string) bool {
+	for _, f := range p.Latest() {
+		if Shown(f, name) {
+			return true
+		}
+	}
+	return false
+}
+
+func Shown(f *obj.File, name string) bool {
+	d := f.Defs[name]
+	return d != nil && d.Atom != nil && d.Global && !d.Hidden && !d.Weak
 }
 
 // clash returns a function or variable that a spare file has and the program

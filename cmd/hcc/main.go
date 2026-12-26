@@ -336,9 +336,7 @@ func (h *runner) report(r *session.Result, err error, changed map[string]bool, w
 	for _, n := range notes {
 		h.say("·", "%s", n)
 	}
-	if len(r.Kept) > 0 {
-		h.say("·", "kept the current value of %s; the new initial value applies after a restart", strings.Join(r.Kept, ", "))
-	}
+	h.keeps(r)
 	if h.verbose {
 		how := ""
 		if r.Again > 0 {
@@ -353,6 +351,22 @@ func (h *runner) report(r *session.Result, err error, changed map[string]bool, w
 	}
 }
 
+// keeps says when new initial values apply. A restart without a build can only
+// bring those of the program itself.
+func (h *runner) keeps(r *session.Result) {
+	say := func(names []string, then string) {
+		if len(names) > 0 {
+			h.say("·", "kept the current value of %s; the new initial value applies after %s", strings.Join(names, ", "), then)
+		}
+	}
+	if h.command != "" {
+		say(r.Kept, "a restart")
+		return
+	}
+	say(slices.DeleteFunc(slices.Clone(r.Kept), func(n string) bool { return slices.Contains(r.Old, n) }), "a restart")
+	say(r.Old, "a build and a restart")
+}
+
 func (h *runner) moved(r *session.Result) string {
 	if len(r.Moved) == 0 {
 		return ""
@@ -364,6 +378,9 @@ func (h *runner) notes(r *session.Result) []string {
 	notes := append(h.newFiles(r), r.Notes...)
 	if len(r.Away) > 0 {
 		notes = append(notes, fmt.Sprintf("not in the running program now: %s. The changes go live when it loads a library made from it", files(r.Away, 0, false)))
+	}
+	if len(r.Later) > 0 {
+		notes = append(notes, "the new initial value of "+strings.Join(r.Later, ", ")+" needs a build")
 	}
 	if len(r.Fresh) > 0 {
 		notes = append([]string{"set up the new " + strings.Join(r.Fresh, ", ")}, notes...)

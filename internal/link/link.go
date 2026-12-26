@@ -51,6 +51,7 @@ type Program struct {
 	Globals map[string]*Known
 	Locals  map[string]map[string]*Known // by source file
 	Objects map[string]*obj.File         // latest live object of each source file
+	Next    map[string]*obj.File         // the same with the changes that are being linked, or nil
 	Spare   map[string]*obj.File         // latest object of source files that the program has nothing of
 	Fresh   map[string]bool              // which of those are new since the program was built
 	Lookup  func(name string) (uint64, error)

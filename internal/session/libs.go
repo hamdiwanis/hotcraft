@@ -484,9 +484,9 @@ func (s *Session) open(l agent.Loaded) (*module, error) {
 		know(u)
 	}
 	p := m.prog
-	p.Library = true
+	p.Library, p.Lasting = true, l.ID <= s.Conn.FirstImages
 	p.ExecStack = p.ExecStack || s.exe.prog.ExecStack
-	p.TLSModule, p.Late = l.TLSModule, !im.Library.StaticTLS && (s.images != nil || s.joined || l.TLSOffset == 0)
+	p.TLSModule, p.Late = l.TLSModule, !im.Library.StaticTLS && (!p.Lasting || s.joined || l.TLSOffset == 0)
 	if runtime.GOOS == "darwin" {
 		p.Header = l.From
 	}
@@ -668,25 +668,9 @@ func (s *Session) another(m *module, name string, gone bool) (string, error) {
 	if runtime.GOOS == "darwin" && !gone {
 		return "", nil
 	}
-	all := s.exe.im.Library.Names["main"] // it was linked with -rdynamic
 	for _, o := range s.modules() {
-		k := o.prog.Globals[name]
-		if o == m || k == nil || runtime.GOOS == "darwin" {
-			continue
-		}
-		seen := k.Added || o.im.Library.Names[name]
-		switch {
-		case m.prog.Lasting && o.prog.Lasting:
-			seen = seen || o == s.exe // the linker exports it if a library has it too
-		case m == s.exe:
-			seen = seen && all
-		case o == s.exe:
-			seen = o.im.Library.Names[name] || k.Added && all
-		default:
-			seen = seen && (m.prog.Lasting || o.prog.Lasting)
-		}
-		if seen {
-			return o.name(), nil
+		if yes, err := s.rival(m, o, name, s.joint); yes || err != nil {
+			return o.name(), err
 		}
 	}
 	if m == s.exe && !gone {
@@ -702,6 +686,148 @@ func (s *Session) another(m *module, name string, gone bool) (string, error) {
 		}
 	}
 	return "", err
+}
+
+// rival reports whether the loader could take what one module has under a name
+// for the other one (Linux).
+func (s *Session) rival(m, o *module, name string, joint func(a, b *module) (bool, error)) (bool, error) {
+	k := o.prog.Globals[name]
+	_, built := o.im.Globals[name]
+	added := k != nil && k.Added || !built && o.prog.Has(name)
+	if o == m || k == nil && !added || runtime.GOOS == "darwin" {
+		return false, nil
+	}
+	seen, all := added || o.im.Library.Names[name], s.exe.im.Library.Names["main"] // it was linked with -rdynamic
+	switch {
+	case m.prog.Lasting && o.prog.Lasting:
+		return seen || o == s.exe, nil // the linker exports it if a library has it too
+	case m == s.exe:
+		return seen && all, nil
+	case o == s.exe:
+		return o.im.Library.Names[name] || added && all, nil
+	case !seen || m.prog.Lasting || o.prog.Lasting:
+		return seen, nil
+	}
+	return joint(m, o)
+}
+
+// joint reports whether two libraries that were loaded later may see each
+// other: with RTLD_GLOBAL, or if a library needs both.
+func (s *Session) joint(a, b *module) (yes bool, err error) {
+	defer func() {
+		if yes && err == nil {
+			s.joints = append(slices.DeleteFunc(s.joints, func(p [2]*module) bool {
+				return !slices.Contains(s.libs, p[0]) || !slices.Contains(s.libs, p[1])
+			}), [2]*module{a, b})
+		}
+	}()
+	finds := func(m *module, find func(name string) (uint64, error)) (bool, error) {
+		for n, y := range m.im.Globals {
+			if !y.Func || y.Picks || !m.im.Library.Names[n] {
+				continue
+			}
+			if at, err := find(n); err != nil || at == 0 || at >= m.at.From && at < m.at.To {
+				return at != 0, err
+			}
+		}
+		return true, nil // others have all its names too
+	}
+	for _, m := range []*module{a, b} {
+		if yes, err := finds(m, s.Conn.Dlsym); yes || err != nil {
+			return yes, err
+		}
+	}
+	for _, l := range s.loaded {
+		in := func(name string) (uint64, error) { return s.Conn.DlsymIn(l.From, name) }
+		if yes, err := finds(a, in); err != nil {
+			return false, err
+		} else if !yes {
+			continue
+		}
+		if yes, err := finds(b, in); yes || err != nil {
+			return yes, err
+		}
+	}
+	return false, nil
+}
+
+// rivals says which changes since the build would have the loader take another
+// module's function or variable, if it loaded the libraries that are new with them.
+func (s *Session) rivals() ([]string, error) {
+	return s.clashes(func(m, o *module) bool { return m.fresh || o.fresh }, s.joint)
+}
+
+// unlink forgets the changes that were linked. Those that are live are in
+// Objects then.
+func (s *Session) unlink() {
+	for _, m := range s.modules() {
+		m.prog.Next = nil
+	}
+}
+
+func (s *Session) clashes(of func(m, o *module) bool, joint func(a, b *module) (bool, error)) ([]string, error) {
+	mods := s.modules()
+	if runtime.GOOS == "darwin" {
+		return nil, nil
+	}
+	var reasons []string
+	find := func(m *module, src, format string, names map[string]*obj.Sym, skip func(name string) bool) error {
+		for _, n := range slices.Sorted(maps.Keys(names)) {
+			if skip(n) {
+				continue
+			}
+			for _, o := range mods {
+				if o == m || o.parts[src] != nil || !of(m, o) {
+					continue
+				}
+				if yes, err := s.rival(m, o, n, joint); err != nil {
+					return err
+				} else if yes {
+					reasons = append(reasons, fmt.Sprintf(format, n, filepath.Base(src), o.name()))
+				}
+			}
+		}
+		return nil
+	}
+	for _, m := range mods {
+		latest := m.prog.Latest()
+		for _, src := range slices.Sorted(maps.Keys(latest)) {
+			was, is := &obj.File{}, latest[src]
+			if p := m.parts[src]; p != nil && p.built != nil {
+				was = p.built
+			}
+			if was == is {
+				continue
+			}
+			if err := errors.Join(find(m, src, "%s is in %s now, and %s has one too, which the loader may take", is.Defs, func(n string) bool {
+				_, ok := m.im.Globals[n]
+				return ok || !link.Shown(is, n)
+			}), find(m, src, "%s isn't in %s any more, and %s has one too, which the program would use then", was.Defs, func(n string) bool {
+				return !link.Shown(was, n) || m.prog.Has(n)
+			})); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return demangle(reasons), nil
+}
+
+// later returns the reasons for a build that only libraries give that a new
+// process loads after its start. It doesn't ask the program, which may hang or
+// have ended.
+func (s *Session) later() ([]string, error) {
+	defer s.unlink()
+	for _, m := range s.modules() {
+		m.prog.Next = maps.Clone(m.prog.Objects)
+		for src, p := range m.parts {
+			if m.prog.Next[src] != nil && p.unit != nil && p.unit.last.file != nil {
+				m.prog.Next[src] = p.unit.last.file
+			}
+		}
+	}
+	return s.clashes(func(m, o *module) bool { return !m.prog.Lasting || !o.prog.Lasting }, func(a, b *module) (bool, error) {
+		return slices.Contains(s.joints, [2]*module{a, b}) || slices.Contains(s.joints, [2]*module{b, a}), nil
+	})
 }
 
 // builtFrom returns how new a source can be in the module. A copy of a library
@@ -760,6 +886,31 @@ func (s *Session) boundTo(m *module, name string, own uint64) (uint64, error) {
 		return 0, fmt.Errorf("several libraries have %s, and hcc can't tell which one %s uses", name, m.name())
 	}
 	return own, nil
+}
+
+// values says which libraries that were loaded later would have old initial
+// values again. The program loads them before hcc can change that.
+func (s *Session) values() (out []string) {
+	for _, path := range slices.Sorted(maps.Keys(s.dated)) {
+		m := s.dated[path]
+		if fi, err := os.Stat(path); err != nil || !fi.ModTime().Equal(m.built) {
+			delete(s.dated, path)
+			continue
+		}
+		for _, src := range slices.Sorted(maps.Keys(m.prog.Objects)) {
+			if p := m.parts[src]; p != nil && p.built != nil {
+				out = append(out, m.dates(link.Initials(p.built, m.prog.Objects[src]))...)
+			}
+		}
+	}
+	return out
+}
+
+func (m *module) dates(names []string) (out []string) {
+	for _, n := range demangle(slices.Clone(names)) {
+		out = append(out, fmt.Sprintf("%s has the old initial value of %s", m.name(), n))
+	}
+	return out
 }
 
 func (m *module) refersTo(name string) bool {
@@ -880,7 +1031,7 @@ func (s *Session) serve(n uint32) bool {
 		if err != nil {
 			return false
 		}
-		if done = len(s.comers) == 0; len(res.Patched)+len(res.Without) > 0 || s.mistaken != nil {
+		if done = len(s.comers) == 0; len(res.Patched)+len(res.Without)+len(res.Kept) > 0 || s.mistaken != nil {
 			s.arrived(res, s.mistaken, time.Since(t0))
 			s.mistaken = nil
 		}
@@ -990,14 +1141,16 @@ func (s *Session) hold() error {
 	return s.Conn.HoldLoads()
 }
 
-func (s *Session) away(units []*unit, before []compiled, saved map[string]bool, all bool) []string {
-	var out []string
+func (s *Session) away(units []*unit, before []compiled, saved map[string]bool, all bool) (out, values []string) {
 	for i, u := range units {
 		if u.lib && !u.news && !s.part(u) && (all || saved[u.Source]) && unlike(before[i].file, u.last.file) && !slices.Contains(out, u.Source) {
 			out = append(out, u.Source)
+			if a, b := before[i].file, u.last.file; a != nil && b != nil {
+				values = append(values, link.Initials(a, b)...)
+			}
 		}
 	}
-	return out
+	return out, demangle(values)
 }
 
 func unlike(a, b *obj.File) bool {
@@ -1176,9 +1329,14 @@ func (s *Session) patch(units []*unit, saved map[string]bool, res *Result) error
 	for _, m := range q.mods {
 		m.needs = nil
 	}
+	defer s.unlink()
 	patches, err := q.link(units != nil)
 	if err == nil {
-		if r := q.strange(patches); len(r) > 0 {
+		r := q.strange(patches)
+		same, no := s.rivals()
+		if r = append(r, same...); no != nil {
+			err = no
+		} else if len(r) > 0 {
 			err = &link.Restart{Reasons: r}
 		} else {
 			err = q.apart(units, patches[0].Joined)
@@ -1286,9 +1444,12 @@ func (s *Session) change(mods []*module, patches []*link.Patch, units map[*part]
 			return err
 		}
 	}
-	var names, added, fresh, kept []string
+	var names, added, fresh, kept, old []string
 	avoid := false
-	for _, p := range patches {
+	for i, p := range patches {
+		if mods[i] != s.exe {
+			old = append(old, p.Kept...)
+		}
 		names, added, fresh, kept = append(names, p.Names()...), append(added, p.Added...), append(fresh, p.Fresh...), append(kept, p.Kept...)
 		avoid = avoid || len(p.Avoid) > 0
 	}
@@ -1398,6 +1559,12 @@ func (s *Session) change(mods []*module, patches []*link.Patch, units map[*part]
 	}
 	for i, p := range patches {
 		p.Commit()
+		if m := mods[i]; !m.prog.Lasting && (len(p.Kept) > 0 || s.dated[m.path] != nil) {
+			if s.dated == nil {
+				s.dated = map[string]*module{}
+			}
+			s.dated[m.path] = m
+		}
 		if len(p.Names()) > 0 && mods[i] != s.exe {
 			res.Libraries = append(res.Libraries, mods[i].name())
 		}
@@ -1409,7 +1576,7 @@ func (s *Session) change(mods []*module, patches []*link.Patch, units map[*part]
 	}
 	live()
 	s.old.add(patches)
-	res.Patched, res.Added, res.Fresh, res.Kept = about.functions, unique(added), unique(fresh), unique(kept)
+	res.Patched, res.Added, res.Fresh, res.Kept, res.Old = about.functions, unique(added), unique(fresh), unique(kept), unique(old)
 	res.Filling = append(res.Filling, s.filling()...)
 	// A library that is closed from here on doesn't matter.
 	if err := s.arm(); err != nil && !errors.Is(err, agent.ErrClosed) {

@@ -565,3 +565,28 @@ func TestStaticsOfOtherFunctions(t *testing.T) {
 		}
 	}
 }
+
+func TestInitials(t *testing.T) {
+	t.Parallel()
+	for goos, cc := range compilers() {
+		for _, cc := range cc {
+			t.Run(cc[0]+" "+goos, func(t *testing.T) {
+				t.Parallel()
+				const old = "int a = 1, b = 2, z; static int c = 3; __thread int t = 4; int f(void) { static int s = 5; return ++c + ++s + z; }"
+				for from, c := range map[string]struct{ to, want string }{
+					"a = 1":    {"a = 7", "a"},
+					"c = 3":    {"c = 7", "c"},
+					"z;":       {"z = 7;", "z"},
+					"t = 4":    {"t = 7", "t"},
+					"return":   {"return 1 +", ""},
+					", b = 2,": {",", ""},
+				} {
+					got := Initials(object(t, cc, old), object(t, cc, strings.Replace(old, from, c.to, 1)))
+					if s := strings.TrimLeft(strings.Join(got, " "), "_"); s != c.want {
+						t.Errorf("%s: %q, want %q", c.to, got, c.want)
+					}
+				}
+			})
+		}
+	}
+}

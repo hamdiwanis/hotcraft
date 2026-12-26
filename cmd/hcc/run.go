@@ -1226,12 +1226,13 @@ func (r *runner) library(res *session.Result, err error, took time.Duration) boo
 	if len(bad) > 0 {
 		why = "compile error\n" + bad[0].Output
 	}
-	text := fmt.Sprint(res.Libraries, res.Patched, res.Without, res.Late, err)
-	if len(res.Patched)+len(res.Without) == 0 && err == nil || text == r.brought { // some programs load a library over and over
+	text := fmt.Sprint(res.Libraries, res.Patched, res.Without, res.Late, res.Kept, err)
+	if len(res.Patched)+len(res.Without)+len(res.Kept) == 0 && err == nil || text == r.brought { // some programs load a library over and over
 		return false
 	}
 	r.brought = text
 	defer r.fills(res)
+	defer r.keeps(res)
 	lacks := "a library was loaded without the latest changes"
 	if res.Ahead {
 		lacks = "a library was loaded with changes that the program lacks"

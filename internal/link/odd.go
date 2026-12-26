@@ -339,10 +339,39 @@ func (l *linker) checkOnce(source string, f *obj.File, fn *obj.Atom) {
 	if old == nil || old.Defs[fn.Name()] == nil || old.Defs[fn.Name()].Atom == nil {
 		return
 	}
-	was, is := old.Once(old.Defs[fn.Name()].Atom), f.Once(fn)
-	for _, g := range slices.Sorted(maps.Keys(is)) {
-		if n := strings.Replace(g, "_ZGV", "_Z", 1); was[g] != "" && was[g] != is[g] && !slices.Contains(l.patch.Kept, n) {
+	for _, n := range otherwise(old.Once(old.Defs[fn.Name()].Atom), f.Once(fn)) {
+		if !slices.Contains(l.patch.Kept, n) {
 			l.patch.Kept = append(l.patch.Kept, n)
 		}
 	}
+}
+
+// Initials lists the variables that another version of a file sets up otherwise.
+func Initials(was, is *obj.File) (out []string) {
+	for _, a := range is.Atoms {
+		n := a.Name()
+		old := was.Defs[n]
+		if n == "" || old == nil || old.Atom == nil {
+			continue
+		}
+		switch a.Kind {
+		case obj.Data, obj.BSS, obj.TLS:
+			if !obj.IsVTable(n) && !obj.IsTypeInfo(n) && was.Fingerprint(old.Atom) != is.Fingerprint(a) {
+				out = append(out, strings.TrimSuffix(n, "$tlv$init"))
+			}
+		case obj.Text:
+			out = append(out, otherwise(was.Once(old.Atom), is.Once(a))...)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+func otherwise(was, is map[string]string) (out []string) {
+	for _, g := range slices.Sorted(maps.Keys(is)) {
+		if was[g] != "" && was[g] != is[g] {
+			out = append(out, strings.Replace(g, "_ZGV", "_Z", 1))
+		}
+	}
+	return out
 }

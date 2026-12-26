@@ -221,6 +221,7 @@ func (s *Session) linkAlone(u *unit) (q *search, patches []*link.Patch, err erro
 	}
 	q.adapt()
 	s.exe.needs = nil
+	defer s.unlink()
 	patches, err = q.link(false)
 	return q, patches, err
 }

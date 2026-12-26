@@ -134,6 +134,7 @@ type Hello struct {
 	AtFrame              uint64 // what hotcraft_frame() has to call
 	Root, Changes        uint64 // of a fork: the program's pid, and how many changes it has
 	LastImage            uint64 // of a fork: up to this ID, its libraries are the program's
+	FirstImages          uint64 // up to this ID, libraries were there before the agent, and stay
 }
 
 type Conn struct {

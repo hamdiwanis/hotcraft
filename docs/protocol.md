@@ -79,7 +79,7 @@ hcc that it is about:
 | `functions` | Names, as a C++ programmer would write them. |
 | `moved` | Functions whose running loop went on in the new code. |
 | `added` | New functions and variables. |
-| `kept` | Variables whose new initial value waits for a restart. |
+| `kept` | Variables whose new initial value waits for a restart, or for a build if they are in a library. |
 | `unsure` | Why a part of the patch has no effect. In `ran`, why functions that ran may be missing. |
 | `reasons` | Why the save can't be patched in, why the program restarts, or why a running loop keeps its old code. |
 | `files` | Full paths of the saved files. |

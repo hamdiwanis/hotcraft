@@ -236,6 +236,7 @@ a build. In these cases hcc builds, or without `-build` asks you to.
 
 | Message | Why |
 |---|---|
+| `draw is in part.cpp now, and libplug.so has one too, which the loader may take`<br>`draw isn't in part.cpp any more, and libplug.so has one too, which the program would use then` | Only a new build has the loader decide |
 | `part.cpp is new, and the build doesn't have it`<br>`part.cpp is gone, and the build still has it` | |
 | `draw is also in a library`<br>`draw is also in another part of the program`<br>`draw is new, and another part of the program uses the name`<br>`draw is new, and the program can look up names in itself` | Something that hcc can't compile may use the new function |
 | `a library may use draw, which moved or is gone`<br>`something in .data refers to draw, which moved or is gone`<br>`draw is gone, but util.c still uses it` | Something may still use the old one |
@@ -243,7 +244,7 @@ a build. In these cases hcc builds, or without `-build` asks you to.
 | `the startup code of a.cpp changed, and its order isn't clear`<br>`a.cpp has its first startup code, and it isn't clear when it has to run`<br>`a.cpp has its first startup code with this priority`<br>`the startup code of a.cpp is too small to redirect`<br>`the functions that run at the start or the end changed in a.cpp`<br>`the code that runs at the end changed in a.cpp` | Globals must be set up in the order that a build gives them |
 | `pick ran before the changes were there (ifunc, target_clones or .preinit_array)`<br>`table was in use before the program began`<br>`table isn't what its source says` | It was too late for the change |
 | `table can't stay in its section`<br>`there isn't enough room for new thread-local variables` | |
-| `libplug.so has the old initial value of count`<br>`the new global names of libplug.so has to be set up while that is loaded`<br>`libplug.so runs code while it is loaded, and that is still the old one` | A library that the program starts with is loaded before hcc can change it |
+| `libplug.so has the old initial value of count`<br>`the new global names of libplug.so has to be set up while that is loaded`<br>`libplug.so runs code while it is loaded, and that is still the old one` | A library that the program starts with is loaded before hcc can change it. So is one loaded later, as far as its initial values go |
 
 ## Something hcc doesn't know
 

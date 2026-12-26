@@ -169,7 +169,9 @@ type Session struct {
 	clang      sync.Map // by compiler
 	predefined sync.Map // by the commands that ask for them
 	faster     faster
-	sped       bool // speedUpAll did its work
+	sped       bool               // speedUpAll did its work
+	dated      map[string]*module // by path: libraries loaded later whose files have old initial values
+	joints     [][2]*module       // libraries loaded later that see each other
 	recent     recent
 	Notice     func(string) // told about faster compiles; may be called at any time
 	// Brought is told what a library got that was just loaded, also while Patch
@@ -186,6 +188,7 @@ type Result struct {
 	Added   []string
 	Fresh   []string // new variables that needed code to set them up
 	Kept    []string // variables that keep their value although their initial value changed
+	Old     []string // those of libraries, whose files have the old one
 	Stay    []string // functions that Deoptimize had to leave as they are
 	Compile time.Duration
 	Sources int // how many were compiled
@@ -209,6 +212,7 @@ type Result struct {
 	Late      bool     // the program didn't wait for a library's patches
 	Ahead     bool     // a library has changes that the program lacks
 	Away      []string // saved sources of libraries that the program hasn't loaded
+	Later     []string // variables in them with another initial value now
 
 	New     []NewFile // files that the program had nothing of until now
 	Taken   []link.Move
@@ -945,13 +949,7 @@ func (s *Session) connected(c *agent.Conn, patched []agent.Edited) error {
 	p.Page = c.Page
 	s.firstRoom(c)
 	s.exe.slide(c.Slide)
-	if err := s.steady(func() error { return nil }); err != nil {
-		return err
-	}
-	for _, m := range s.libs {
-		m.prog.Lasting = true
-	}
-	return nil
+	return s.steady(func() error { return nil })
 }
 
 // connections lets the linker ask the program about its symbols.
@@ -1480,7 +1478,7 @@ func (s *Session) save(files map[string]bool, hit map[*unit]bool, waiting bool, 
 		did.Forks, did.Behind = s.forked()
 		s.nameForks()
 	}
-	did.Away = s.away(units, was, files, len(did.Patched) == 0)
+	did.Away, did.Later = s.away(units, was, files, len(did.Patched) == 0)
 	for _, u := range units {
 		if files[u.Source] && !u.lib && !s.part(u) && !slices.ContainsFunc(did.Rivals, func(r link.Rival) bool { return r.Source == u.Source }) {
 			did.Unused = append(did.Unused, u.Source)
