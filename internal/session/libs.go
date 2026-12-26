@@ -1482,6 +1482,9 @@ func (s *Session) change(mods []*module, patches []*link.Patch, units map[*part]
 	} else if len(why) > 0 {
 		return &link.Restart{Reasons: demangle(why)}
 	}
+	if why := s.unset(mods, patches); len(why) > 0 {
+		return &link.Restart{Reasons: demangle(why)}
+	}
 	for i, m := range mods {
 		if patches[i].Unwind == 0 {
 			continue

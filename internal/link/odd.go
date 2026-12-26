@@ -346,6 +346,26 @@ func (l *linker) checkOnce(source string, f *obj.File, fn *obj.Atom) {
 	}
 }
 
+// Unset is a variable of a function that nothing sets up any more, because its
+// initial value is a constant now. Guard says whether that was done.
+type Unset struct {
+	Name  string
+	Guard *Known
+}
+
+func (l *linker) checkUnset(source string, f *obj.File, a *obj.Atom) {
+	old, name := l.Objects[source], guardOf(a.Name())
+	if old == nil || old.Defs[name] == nil || f.Defs[name] != nil {
+		return
+	}
+	k := l.table(source, old.Defs[name].Global)[name]
+	if k != nil && k.TLS {
+		l.reason("the initial value of %s is a constant now, and threads that haven't used it yet wouldn't get it", a.Name())
+		return
+	}
+	l.patch.Unset = append(l.patch.Unset, Unset{a.Name(), k})
+}
+
 // Initials lists the variables that another version of a file sets up otherwise.
 func Initials(was, is *obj.File) (out []string) {
 	for _, a := range is.Atoms {

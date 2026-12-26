@@ -160,6 +160,7 @@ type Patch struct {
 	Added              []string   // new functions
 	Fresh              []string   // new variables that are set up
 	Kept               []string   // variables whose new initial value was not applied
+	Unset              []Unset    // those of them that may have no value yet
 	Moved              []Moved    // constants with a new address
 	Behind             []Moved    // variables with new memory, which start anew
 	Avoid              []Span     // old code that no thread may be in, or return to, meanwhile
@@ -492,6 +493,7 @@ func (l *linker) compare(source string, f *obj.File, a *obj.Atom) {
 		l.patch.commit = append(l.patch.commit, func() { k.FP = fp })
 	case a.Kind == obj.Data || a.Kind == obj.BSS || a.Kind == obj.TLS:
 		l.edited[k] = true
+		l.checkUnset(source, f, a)
 		l.patch.Kept = append(l.patch.Kept, a.Name())
 		l.patch.commit = append(l.patch.commit, func() { k.FP = fp })
 	case a.Kind == obj.ROData:

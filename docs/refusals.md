@@ -53,6 +53,7 @@ use.
 | `it uses count, which is new too; save them one after the other`<br>`it uses table, which changed too; save them one after the other`<br>`the new global names can't be set up together with a changed constant or new parameters: add it in a save of its own` | One needs the other to be there already | Two saves |
 | `the new global limit can't be set up apart from the file's others: it is const, and they use it`<br>`the new global names can't be set up apart from the file's others: the file is optimised` | gcc makes one function for all globals of a file, and most of it ran already. The end of the message says why hcc can't cut the new part out | A `static` in a function |
 | `the initial value of count has to be computed now, and would replace the current one` | It was a plain number before | |
+| `the initial value of limit is a constant now, and the program hasn't set it up yet`<br>`the initial value of limit is a constant now, and threads that haven't used it yet wouldn't get it` | A `static` in a function had a computed value before, such as from a call. The function hasn't run yet, and its new code finds nothing there | |
 | `setting up the new global names takes too long` | It has run for 10 seconds. The next save looks again | |
 | `the new global names can't be set up while a library is loaded` | The library that is being loaded has code from before you added it | Save the file again when it is loaded |
 
