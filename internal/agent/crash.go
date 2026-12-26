@@ -34,6 +34,8 @@ type Crash struct {
 	Frames []Frame  // the innermost and the outermost of them
 	Inner  int      // how many of Frames are the innermost
 	Middle []uint64 // different places in the calls between, or nil if there were too many
+	Caught uint64   // the C++ exception that it caught last, or 0
+	Thrown int      // how many it hasn't caught yet, or -1 if nobody knows
 
 	applied uint64 // how often code had been replaced then
 }
@@ -53,7 +55,7 @@ const (
 )
 
 func (a *Conn) addCrash(b []byte) error {
-	head := 8 * (7 + numRegs + maxMiddle)
+	head := 8 * (9 + numRegs + maxMiddle)
 	size := 8*(3+numSaved) + nameLen
 	if len(b) < head || (len(b)-head)%size != 0 {
 		return ErrDamaged
@@ -67,11 +69,11 @@ func (a *Conn) addCrash(b []byte) error {
 		b = b[n*8:]
 		return out
 	}
-	h := words(7)
+	h := words(9)
 	if frames != min(h[4], 2*halfFrames) {
 		return ErrDamaged
 	}
-	c := &Crash{slot: h[0], Signal: syscall.Signal(h[1]), Code: int(int64(h[2])), Addr: h[3], Depth: int(h[4]), applied: h[6]}
+	c := &Crash{slot: h[0], Signal: syscall.Signal(h[1]), Code: int(int64(h[2])), Addr: h[3], Depth: int(h[4]), applied: h[6], Caught: h[7], Thrown: int(int64(h[8]))}
 	c.Regs = words(numRegs)
 	middle := words(maxMiddle)
 	if h[5] <= maxMiddle {
@@ -143,11 +145,12 @@ func (a *Conn) anyCrashed() (bool, error) {
 }
 
 // Resume lets the thread go on with these registers and the first 16 vector
-// registers.
-func (a *Conn) Resume(c *Crash, regs []uint64, vec [32]uint64) error {
+// registers, after it has ended some catches.
+func (a *Conn) Resume(c *Crash, regs []uint64, vec [32]uint64, catches int) error {
 	body := le.AppendUint64(nil, c.slot)
 	body, _ = binary.Append(body, le, regs)
 	body, _ = binary.Append(body, le, vec[:])
+	body = le.AppendUint64(body, uint64(catches))
 	_, err := a.request(20, body)
 	return err
 }

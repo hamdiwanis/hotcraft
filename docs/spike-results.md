@@ -584,6 +584,11 @@ How it works:
   the new code waits for the next.
 - **Other threads go on** while one waits. The waiting one runs no signal handlers
   of the program. Any number of threads can wait.
+- **Exceptions:** one that nobody caught, or that the abandoned calls had caught, would
+  stay the current one. The crashed thread ends those catches before it goes on. How
+  many they are, hcc finds out from the exceptions that the C++ library has for the
+  thread, and from which functions have a `catch`. If both the abandoned calls and those
+  that stay could have caught one, it refuses.
 - `hcc skip` leaves the function, which then returns 0. `hcc retry` runs it again
   without a save.
 - If hcc ends or is killed, the program dies of its crash, with the exit status

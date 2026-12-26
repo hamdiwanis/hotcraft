@@ -22,7 +22,7 @@ func TestHiddenCrash(t *testing.T) {
 			{agent.Frame{Name: "?"}, nil},
 			{agent.Frame{PC: 0x1014}, caller},
 		}}
-		if n, err := new(Session).abandon(c, nil); n != 2 || err == nil || err.Error() != want {
+		if n, err := new(Session).abandon(c); n != 2 || err == nil || err.Error() != want {
 			t.Errorf("%s: %d, %v", called, n, err)
 		}
 	}

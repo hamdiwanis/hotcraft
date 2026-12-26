@@ -33,10 +33,11 @@ type Crash struct {
 	Overflow bool    // the stack is full
 	Hopeless string  // why it can't go on, whatever is saved
 
-	raw   *agent.Crash
-	calls []call
-	free  int   // how many of calls can be given up
-	why   error // why not more
+	raw    *agent.Crash
+	calls  []call
+	middle []*function // of the calls between them
+	free   int         // how many of calls can be given up
+	why    error       // why not more
 }
 
 // Place is a function of the program and a line in it.
@@ -208,6 +209,9 @@ func (s *Session) describe(raw *agent.Crash) *Crash {
 	for _, f := range raw.Frames {
 		c.calls = append(c.calls, call{f, fns[inner(f)]})
 	}
+	for _, pc := range raw.Middle {
+		c.middle = append(c.middle, fns[pc-1])
+	}
 	// A null pointer is far from the stack.
 	if at := raw.Regs[agent.SP]; raw.Signal == syscall.SIGSEGV || raw.Signal == syscall.SIGBUS {
 		top := at + 64<<10
@@ -225,7 +229,7 @@ func (s *Session) describe(raw *agent.Crash) *Crash {
 			}
 		}
 	}
-	c.free, c.why = s.abandon(c, fns)
+	c.free, c.why = s.abandon(c)
 	if !slices.ContainsFunc(c.calls[:c.free], func(f call) bool { return f.fn != nil && again(f.fn) == nil }) {
 		first := slices.IndexFunc(c.calls, func(f call) bool { return f.fn != nil })
 		switch {
@@ -438,7 +442,7 @@ func bare(name string) string {
 // abandon counts the innermost calls that can end without returning. Nothing
 // cleans up after them: a lock would stay taken, and objects on the stack
 // would be gone without a destructor.
-func (s *Session) abandon(c *Crash, fns map[uint64]*function) (int, error) {
+func (s *Session) abandon(c *Crash) (int, error) {
 	if end := c.calls; len(end) == 0 || end[len(end)-1].fn == nil && end[len(end)-1].Name == "" {
 		// After a restart with changes, nobody can look past what calls these.
 		if i := slices.IndexFunc(end, func(f call) bool { return f.fn != nil && obj.IsStartup(f.fn.name) }); i >= 0 {
@@ -451,7 +455,7 @@ func (s *Session) abandon(c *Crash, fns map[uint64]*function) (int, error) {
 			return i, errors.New("it was in a signal handler")
 		}
 		if i == c.raw.Inner {
-			if err := s.middle(c, fns); err != nil {
+			if err := s.middle(c); err != nil {
 				return i, err
 			}
 		}
@@ -488,12 +492,12 @@ func damaged(name string) error {
 }
 
 // middle checks the calls between the innermost and the outermost ones.
-func (s *Session) middle(c *Crash, fns map[uint64]*function) error {
+func (s *Session) middle(c *Crash) error {
 	if c.raw.Middle == nil {
 		return errors.New("too many different functions are on the stack")
 	}
-	for _, pc := range c.raw.Middle {
-		if fn := fns[pc-1]; fn == nil {
+	for _, fn := range c.middle {
+		if fn == nil {
 			return errors.New("libraries are in the middle of the calls")
 		} else if why := s.holds(fn); why != "" {
 			return errors.New(why)
@@ -554,9 +558,10 @@ type Way struct {
 	Func string
 	Left bool // the function isn't run again, but ends
 
-	crash *Crash
-	regs  []uint64
-	vec   [32]uint64
+	crash   *Crash
+	regs    []uint64
+	vec     [32]uint64
+	catches int // to end first
 }
 
 var errArguments = errors.New("its arguments may have changed since it was called")
@@ -619,6 +624,10 @@ func (s *Session) unwind(c *Crash, i int) (*Way, uint64, error) {
 	w := &Way{Func: demangle([]string{f.fn.name})[0], crash: c}
 	if i+1 >= len(c.calls) || i+1 == c.raw.Inner && len(c.calls) > c.raw.Inner {
 		return nil, 0, fmt.Errorf("nobody knows what called %s", w.Func)
+	}
+	var err error
+	if w.catches, err = s.catches(c, i); err != nil {
+		return nil, 0, err
 	}
 	up := c.calls[i+1]
 	w.regs = slices.Clone(c.raw.Regs)
@@ -722,7 +731,7 @@ func register(n int) int {
 // GoOn lets the thread go on as planned.
 func (s *Session) GoOn(w *Way) error {
 	delete(s.stopped, w.crash)
-	return s.Conn.Resume(w.crash.raw, w.regs, w.vec)
+	return s.Conn.Resume(w.crash.raw, w.regs, w.vec, w.catches)
 }
 
 // Drop lets the thread die of its signal, and the program with it.

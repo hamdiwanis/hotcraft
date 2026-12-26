@@ -27,13 +27,14 @@ struct frame {
 
 struct crash {
 	uint64_t slot, sig, code, addr, depth, nother, applied;
+	uint64_t caught, thrown; // the exception it caught last, and how many no one caught yet, ~0 if unknown
 	uint64_t regs[NREGS];
 	uint64_t other[64]; // where the frames were that aren't below
 	struct frame frames[2 * HALF]; // the innermost, then the outermost ones in a ring
 };
 
 struct target {
-	uint64_t slot, regs[NREGS], vec[32];
+	uint64_t slot, regs[NREGS], vec[32], catches; // catches: to end first
 };
 
 enum { FREE, TAKEN, LOOKING, WAITING, TOLD, GOING, DYING };
@@ -57,6 +58,14 @@ static pid_t home;
 static sigset_t first_mask;
 static uint64_t spare_stack; // of the main thread, for signals
 #define SPARE_SIZE (256 << 10)
+
+// What the C++ library has for each thread.
+struct exceptions {
+	void *caught;
+	unsigned thrown;
+};
+static struct exceptions *(*exceptions)(void);
+static void (*end_catch)(void);
 
 // LOST is where a walk ends that found a damaged stack.
 #define LOST 1
@@ -214,6 +223,7 @@ static void look(struct slot *s, int sig, siginfo_t *si, ucontext_t *uc) {
 	c->slot = s->n;
 	c->sig = (uint64_t)sig;
 	c->code = (uint64_t)(int64_t)si->si_code;
+	c->thrown = ~(uint64_t)0;
 	c->addr = sig == SIGABRT ? 0 : (uint64_t)(uintptr_t)si->si_addr;
 	memcpy(c->regs, regs, sizeof c->regs);
 	if (sigsetjmp(s->out, 1)) {
@@ -242,6 +252,11 @@ static void look(struct slot *s, int sig, siginfo_t *si, ucontext_t *uc) {
 	climb(c, uc);
 	if (called) c->frames[0].exact = 0;
 	name_frames(c);
+	struct exceptions *e = exceptions && end_catch ? exceptions() : 0;
+	if (e) {
+		c->caught = (uintptr_t)e->caught;
+		c->thrown = e->thrown;
+	}
 done:
 	memcpy(regs, c->regs, sizeof c->regs);
 }
@@ -308,6 +323,7 @@ static void on_crash(int sig, siginfo_t *si, void *arg) {
 		nanosleep(&ts, 0);
 	}
 	if (state == GOING) {
+		for (uint64_t i = 0; i < s->to.catches; i++) end_catch();
 		memcpy(registers(uc), s->to.regs, sizeof s->to.regs);
 		set_vectors(uc, s->to.vec);
 #ifdef __APPLE__
@@ -328,6 +344,9 @@ static void on_crash(int sig, siginfo_t *si, void *arg) {
 static void crash_init(const sigset_t *mask) {
 	first_mask = *mask;
 	home = getpid();
+	// Looking them up in a crash could need the loader's lock.
+	exceptions = (struct exceptions * (*)(void)) dlsym(RTLD_DEFAULT, "__cxa_get_globals_fast");
+	end_catch = (void (*)(void))dlsym(RTLD_DEFAULT, "__cxa_end_catch");
 	connected = 1;
 	// For a stack overflow. Only this thread gets one: the others belong to
 	// the program.

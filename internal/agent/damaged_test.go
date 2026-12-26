@@ -189,7 +189,7 @@ func TestEndAfterAnswer(t *testing.T) {
 
 func TestDamagedCrash(t *testing.T) {
 	crash := func(depth uint64, frames int) []byte {
-		b := make([]byte, 8*(7+numRegs+maxMiddle)+frames*(8*(3+numSaved)+nameLen))
+		b := make([]byte, 8*(9+numRegs+maxMiddle)+frames*(8*(3+numSaved)+nameLen))
 		le.PutUint64(b[32:], depth)
 		return b
 	}

@@ -359,9 +359,9 @@ func refusals(t *testing.T) (out []*regexp.Regexp) {
 	for _, dir := range []string{"internal/link", "internal/session", "internal/move"} {
 		files := parse(t, dir)
 		for _, other := range []string{
-			"fast.go",  // only leads to a slower compile
-			"crash.go", // docs/restart.md has these
-			"x86.go",   // code.go says it in its own words
+			"fast.go",                   // only leads to a slower compile
+			"crash.go", "exceptions.go", // docs/restart.md has these
+			"x86.go", // code.go says it in its own words
 		} {
 			delete(files, other)
 		}
@@ -491,6 +491,6 @@ func TestDocsMessages(t *testing.T) {
 	_, say, _ := strings.Cut(agentC, "static int say(")
 	say, _, _ = strings.Cut(say, "\n}")
 	covered("docs/refusals.md", said(say))
-	covered("docs/restart.md", errorsIn(t, "internal/session", "crash.go"))
+	covered("docs/restart.md", errorsIn(t, "internal/session", "crash.go", "exceptions.go"))
 	covered("docs/troubleshooting.md", errorsIn(t, "internal/attach", "attach.go", "attach_other.go", "target_linux_amd64.go"))
 }

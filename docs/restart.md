@@ -43,6 +43,7 @@ In another terminal, there are two more ways to go on:
 - `hcc skip` leaves the function. Its caller gets 0.
 
 What the function did before it crashed happens twice, such as counting something.
+An exception that it threw or caught is over.
 
 Going on isn't always safe, because nothing cleans up after the calls that are given up.
 Then hcc says `It can't go on`, and why, and the program ends. With `-build`, your
@@ -54,7 +55,11 @@ next save starts it again.
 | A lock would stay taken | `load() may hold a lock (it calls pthread_mutex_unlock)`<br>`it was in fopen, which may hold a lock`<br>`it was called by dlopen, which holds a lock that hcc needs too` |
 | An object would never be destroyed, or stay half done | `load() has an object that must be destroyed (it calls File::~File())`<br>`load() was just creating a static variable`<br>`load() may have been creating a static variable`<br>`File::File() would leave an object half done` |
 | Something that can't run again | `main and what runs before it can't start over`<br>`it was in a signal handler`<br>`its arguments may have changed since it was called`<br>`load() has other parameters now`<br>`the caller of load() needs its result` |
-| hcc doesn't know enough | `load() is optimised, so hcc can't tell what it would leave behind`<br>`load() was replaced while it ran`<br>`hcc doesn't know the source of load()`<br>`the code of load() is unusual`<br>`nobody knows what called load()`<br>`too many different functions are on the stack`<br>`libraries are in the middle of the calls`<br>`no function on its stack can run again`<br>`no function on its stack can be left` |
+| hcc doesn't know enough | `load() is optimised, so hcc can't tell what it would leave behind`<br>`load() was replaced while it ran`<br>`hcc doesn't know the source of load()`<br>`the code of load() is unusual`<br>`nobody knows what called load()`<br>`hcc can't tell which exceptions load() was handling`<br>`too many different functions are on the stack`<br>`libraries are in the middle of the calls`<br>`no function on its stack can run again`<br>`no function on its stack can be left` |
+
+hcc finds a lock by the calls to functions with `unlock` in their name. It can't see
+one that your program has made itself, such as a loop around an atomic variable. If a
+function may crash while it holds one, start the program again.
 
 A program that handles crashes itself, as those with a crash reporter or
 AddressSanitizer do, goes on doing that. One that `hcc attach` edits ends after a
