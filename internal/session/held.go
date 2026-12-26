@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"github.com/hamdiwanis/hotcraft/internal/link"
+	"github.com/hamdiwanis/hotcraft/internal/obj"
 )
 
 // What is patched and what stays must come from the same version of each file
@@ -294,4 +295,73 @@ func (q *search) apart(units []*unit, joined []string) error {
 		}
 	}
 	return nil
+}
+
+// lone is a function that no file has any more. What still uses it goes on with
+// its old code.
+type lone struct {
+	source string
+	made   map[string]version // the headers that the code is from
+}
+
+// lost lists those that each module has after the patches. If a header changes
+// now that one was made from, it says who uses it: a build would fail, and the
+// program would have two versions of the header.
+func (q *search) lost(units []*unit, patches []*link.Patch) (all []map[string]*lone, why, names []string) {
+	all = make([]map[string]*lone, len(patches))
+	if !slices.ContainsFunc(patches, func(p *link.Patch) bool { return len(p.Lost) > 0 }) {
+		return all, nil, nil
+	}
+	units = slices.Concat(units, q.more)
+	now, v := madeFrom(units, make([]error, len(units))), q.view()
+	files := map[string]*obj.File{}
+	for i, m := range slices.Backward(q.mods) {
+		maps.Copy(files, m.prog.Objects)
+		for _, c := range q.parts[i].Changes {
+			files[c.Source] = c.New
+		}
+	}
+	for i, p := range patches {
+		m, its := q.mods[i], map[string]*lone{}
+		for _, n := range p.Lost {
+			l := m.lone[n]
+			for _, b := range q.behind[i] {
+				if l == nil && defines(m.prog.Objects[b.unit.Source], n) {
+					l = &lone{b.unit.Source, maps.Clone(b.unit.live().made)}
+					delete(l.made, l.source)
+				}
+			}
+			if l == nil {
+				continue
+			}
+			its[n] = l
+			if !slices.ContainsFunc(slices.Collect(maps.Keys(l.made)), func(f string) bool { is, ok := now[f]; return ok && !v.same(f, l.made[f], is) }) {
+				continue
+			}
+			for _, src := range slices.Sorted(maps.Keys(files)) {
+				if f := files[src]; f != nil && len(uses(f, func(u string) bool { return u == n })) > 0 {
+					why, names = append(why, fmt.Sprintf("%s is gone, but %s still uses it", n, filepath.Base(src))), append(names, n)
+				}
+			}
+		}
+		all[i] = its
+	}
+	return all, why, names
+}
+
+func defines(f *obj.File, name string) bool {
+	return f != nil && f.Defs[name] != nil && f.Defs[name].Atom != nil && f.Defs[name].Global
+}
+
+// uses returns what a file needs from others, of the names that count.
+func uses(f *obj.File, counts func(name string) bool) []string {
+	names := map[string]bool{}
+	for _, a := range f.Atoms {
+		for _, r := range a.Relocs {
+			if r.Sym != nil && r.Sym.Atom == nil && counts(r.Sym.Name) {
+				names[r.Sym.Name] = true
+			}
+		}
+	}
+	return slices.Sorted(maps.Keys(names))
 }

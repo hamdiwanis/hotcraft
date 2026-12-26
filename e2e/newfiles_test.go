@@ -432,6 +432,52 @@ func TestGoneFile(t *testing.T) {
 	})
 }
 
+// The function goes on, but no build could link the program, so its code can't
+// follow a header.
+func TestGoneFunction(t *testing.T) {
+	t.Parallel()
+	const uses, scaled = "other_scaled() is gone, but main.cpp still uses it", "int other_scaled() { return K; }\n"
+	start := func(t *testing.T) (*app, state) {
+		t.Parallel()
+		a := build(t, "files")
+		a.write("k.h", "#define K 10\n")
+		replace(t, filepath.Join(a.dir, "main.cpp"), "other_scaled()", "shown()", "int extra()", "int shown() { return other_scaled(); }\nint extra()")
+		a.write("other.cpp", "#include \"app.h\"\n#include \"k.h\"\nint other_bump() { return K; }\n"+scaled)
+		a.sh("sh", "build.sh")
+		a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+		first := a.next()
+		a.edit("other.cpp", scaled, "")
+		a.refused(a.edit("k.h", "K 10", "K 20"), uses)
+		a.want(a.next(), "other", "10", "scaled", "10")
+		return a, first
+	}
+	now := func(a *app, first state, other, scaled string) {
+		a.t.Helper()
+		a.want(a.next(), "other", other, "scaled", scaled, "pid", first["pid"])
+	}
+	t.Run("back", func(t *testing.T) {
+		a, first := start(t)
+		a.patched(a.hears(func() { a.write("other.cpp", a.text("other.cpp")+scaled) }), "other_bump()", "*")
+		now(a, first, "20", "20")
+	})
+	t.Run("elsewhere", func(t *testing.T) {
+		a, first := start(t)
+		a.patched(a.hears(func() { a.write("place.cpp", "#include \"k.h\"\n"+scaled) }), "other_bump()", "*")
+		now(a, first, "20", "20")
+	})
+	t.Run("not used any more", func(t *testing.T) {
+		a, first := start(t)
+		a.patched(a.edit("main.cpp", "return other_scaled();", "return 5;"), "shown()", "*")
+		now(a, first, "20", "5")
+	})
+	t.Run("header as before", func(t *testing.T) {
+		a, first := start(t)
+		contains(t, a.edit("k.h", "K 20", "K 10"), "no function changed")
+		a.patched(a.edit("main.cpp", "int extra() { return 0; }", "int extra() { return 1; }"), "extra()")
+		now(a, first, "10", "10")
+	})
+}
+
 func TestStrayFiles(t *testing.T) {
 	t.Parallel()
 	a := build(t, "files")

@@ -716,10 +716,6 @@ func (s *Session) orphan(u *unit, files map[string]*obj.File) (why, names []stri
 	if f == nil || f.Defs["main"] != nil {
 		return append(why, fmt.Sprintf("%s is gone, and %s still has its old code", base, s.exe.name())), nil
 	}
-	has := func(f *obj.File, name string) bool {
-		d := f.Defs[name]
-		return d != nil && d.Atom != nil && d.Global
-	}
 	maps.DeleteFunc(files, func(src string, f *obj.File) bool { return f == nil || missing(src) })
 	for _, m := range s.libs {
 		for src, f := range m.prog.Objects {
@@ -732,19 +728,10 @@ func (s *Session) orphan(u *unit, files map[string]*obj.File) (why, names []stri
 		if s.exe.prog.Objects[src] == nil && !slices.ContainsFunc(s.libs, func(m *module) bool { return m.prog.Objects[src] != nil }) {
 			continue
 		}
-		uses := map[string]bool{}
-		for _, a := range files[src].Atoms {
-			for _, r := range a.Relocs {
-				if r.Sym != nil && r.Sym.Atom == nil && has(f, r.Sym.Name) {
-					uses[r.Sym.Name] = true
-				}
-			}
-		}
-		maps.DeleteFunc(uses, func(n string, _ bool) bool {
-			return slices.ContainsFunc(slices.Collect(maps.Values(files)), func(f *obj.File) bool { return has(f, n) })
+		list := slices.DeleteFunc(uses(files[src], func(n string) bool { return defines(f, n) }), func(n string) bool {
+			return slices.ContainsFunc(slices.Collect(maps.Values(files)), func(f *obj.File) bool { return defines(f, n) })
 		})
-		if len(uses) > 0 {
-			list := slices.Sorted(maps.Keys(uses))
+		if len(list) > 0 {
 			why = append(why, fmt.Sprintf("%s is gone, but %s still uses %s", base, filepath.Base(src), strings.Join(demangle(list), ", ")))
 			names = append(names, list...)
 		}

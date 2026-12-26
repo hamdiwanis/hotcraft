@@ -42,6 +42,7 @@ type module struct {
 	saved time.Time       // the newest file that a patch was made from
 
 	past  map[string]layout.Types // of files that it had something of once
+	lone  map[string]*lone        // functions that no file has any more, by name
 	proof *proof
 }
 
@@ -1363,16 +1364,20 @@ func (s *Session) patch(units []*unit, saved map[string]bool, res *Result) error
 	if err != nil {
 		return readable(err)
 	}
+	lone, why, names := q.lost(units, patches)
+	if len(why) > 0 {
+		return &link.Restart{Reasons: demangle(why), Missing: names}
+	}
 	res.Link = time.Since(t0) - q.took
 	res.Compile += q.took
 	res.Sources += len(q.more)
 	files = q.brings(files, units, patches[0].Joined)
-	why, note := q.left(files, patches)
+	other, note := q.left(files, patches)
 	if slices.ContainsFunc(patches, func(p *link.Patch) bool { return len(p.Redirects) > 0 }) {
-		why = cmp.Or(s.elsewhere(files), why)
+		other = cmp.Or(s.elsewhere(files), other)
 	}
-	if why != "" {
-		return &link.Restart{Reasons: []string{why}}
+	if other != "" {
+		return &link.Restart{Reasons: []string{other}}
 	}
 	by, run := q.by(patches), units != nil || s.joined
 	if !run {
@@ -1390,6 +1395,9 @@ func (s *Session) patch(units []*unit, saved map[string]bool, res *Result) error
 	s.fits = fits
 	if err := s.change(q.mods, patches, by, res, q.carried, run, func() { q.live(patches, by, res) }); err != nil {
 		return err
+	}
+	for i, m := range q.mods {
+		m.lone = lone[i]
 	}
 	s.Conn.Forks.Check(old)
 	if note != "" {
