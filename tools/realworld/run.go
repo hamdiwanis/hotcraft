@@ -437,7 +437,7 @@ func (r *run) edit(e *edit) (*outcome, error) {
 		if says, _, err = r.save(e.changes(), true); err != nil {
 			return nil, err
 		}
-		if strings.Contains(says, "✗") || strings.Contains(says, "↻") {
+		if stuck(r.said(0)[:at], says) {
 			o.is, o.says = wrong, "taking it back: "+reason(says)
 		}
 		if err := r.healthy(); err != nil {
@@ -445,6 +445,12 @@ func (r *run) edit(e *edit) (*outcome, error) {
 		}
 	}
 	return o, nil
+}
+
+// stuck reports whether hcc refuses a file that is as it was before the edit.
+// It repeats what it said about an earlier edit.
+func stuck(before, says string) bool {
+	return (strings.Contains(says, "✗") || strings.Contains(says, "↻")) && !strings.Contains(before, reason(says))
 }
 
 func (r *run) traced() int {

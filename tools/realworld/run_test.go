@@ -97,3 +97,20 @@ func TestReason(t *testing.T) {
 		t.Errorf("%q", got)
 	}
 }
+
+func TestStuck(t *testing.T) {
+	const stays = "main keeps its old code, because it runs until the program ends and can't go on in the new one (line 98 changed): build and start the program again\n"
+	const before = "hcc ✓ patched version · 5ms\nhcc ! " + stays
+	for says, want := range map[string]bool{
+		"hcc · no function changed\n": false,
+		"hcc ↻ " + stays:              false,
+		"hcc ↻ not patched: build and start the program again\n      the layout of player changed\n": true,
+	} {
+		if got := stuck(before, says); got != want {
+			t.Errorf("%v after %q", got, says)
+		}
+	}
+	if !stuck("", "hcc ↻ "+stays) {
+		t.Error("a new refusal counts")
+	}
+}
