@@ -36,6 +36,9 @@ and [release notes](https://liveplusplus.tech/releases.html).
 | Unity builds | [Splits them](https://liveplusplus.tech/docs/documentation.html#unity_file_splitting), so a save compiles only the file that changed | A save compiles the whole unity file |
 | C++20 modules | Its documentation doesn't mention them | Yes, without header units |
 | Optimised builds | Yes, but not with link-time optimisation | Refuses more changes than in a debug build. Not with link-time optimisation |
+| Optimisation off for one file | Yes | Yes, with [`hcc deoptimize`](restart.md#optimised-code-in-a-debugger) |
+| New globals with a constructor | Not with Clang | Restarts if they use other variables of the program |
+| Choose the moment of the patch | Yes | Yes, with an [optional header](hooks.md#choose-the-moment) |
 | Breakpoints in patched code | Yes | Yes, with gdb and lldb |
 | After a crash | Skips the instruction or leaves the function, and goes on | Runs the corrected function again or leaves it, and goes on. Starts again if that isn't safe |
 | Restart | With the changes, without linking | With the changes, mostly without a build |

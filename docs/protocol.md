@@ -143,7 +143,7 @@ connection that doesn't read is closed when 256 events wait for it.
 | `pause`, `resume` | The event `paused` or `resumed`. It counts for all programs of that hcc |
 | `retry`, `skip` | The event `continued`, or an error if the program doesn't wait after a crash |
 | `deoptimize`, `optimize` | The event `deoptimized` or `optimized`, or an error. They take `"file"` |
-| `output` | `"output"`: the last `"lines"` that the program printed, 100 if the request doesn't say. A list with `from`, `file` and `text`. It fails if they didn't go to a file |
+| `output` | `"output"`: the last `"lines"` that the program printed, 100 if the request doesn't say, and at most 64 KiB. A list with `from`, `file` and `text`. It fails if they didn't go to a file |
 | `ran-start`, `ran-stop` | See [below](#what-ran) |
 
 `status` and `watch` are answered at any time. Other requests wait while a save

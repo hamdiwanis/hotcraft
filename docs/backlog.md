@@ -13,30 +13,7 @@ optimised builds, **M** like automatic restart, **L** is several of those.
 
 "State" says how far each item is, and what is missing.
 
-## Where hotcraft stands
-
-Compared with Live++'s [documentation](https://liveplusplus.tech/docs/documentation.html),
-version 2.11.5, on 25 December 2026.
-
-| | Live++ | hotcraft today |
-|---|---|---|
-| Change functions while the program runs, state kept | ✅ | ✅ |
-| Headers, new functions, constants | ✅ | ✅ |
-| Program needs no change | ❌ a few lines of code and build options | ✅ |
-| Unsafe changes are refused before anything is patched | not in its documentation | ✅ |
-| Restart with the changes | ✅ when you ask, without linking | ✅ when you ask or by itself, without a build in most cases |
-| Shared libraries | ✅ | ✅ also those loaded later |
-| Breakpoints in patched code | ✅ | ✅ gdb and lldb |
-| Fix a crash and go on | ✅ | ✅ or starts again, if going on isn't safe |
-| Optimised builds | ✅ | 🟡 refuses more saves than in a debug build |
-| Turn optimisation off for one file | ✅ | ✅ |
-| Changed structs | 🟡 with hooks you write | 🟡 with hooks you write |
-| New globals with a constructor | 🟡 not with Clang | 🟡 restarts if they use the program's other variables |
-| Choose the moment of the patch | ✅ | ✅ with an optional header |
-| Several processes, other machines | ✅ | 🟡 on this machine |
-| Unity builds | ✅ | ✅ |
-| Visual Studio, Rider | ✅ | 🟡 an extension for VS Code, and any editor without one |
-| Code in a function that never returns | ❌ | 🟡 most edits of a loop; otherwise restarts with `-build`, or says so |
+Where hotcraft stands today is in [hotcraft and Live++](compared.md#hotcraft-and-live).
 
 ## Step 1: a first version people can use
 

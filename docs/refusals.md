@@ -11,6 +11,27 @@ So the last column is only about how to need fewer restarts. Where it is empty,
 there is no better way than the restart. Names are examples. Search this page for a few
 words of your message.
 
+- [Data that has another shape](#data-that-has-another-shape)
+- [Code that ran at the start](#code-that-ran-at-the-start)
+- [New globals](#new-globals)
+- [Thread-local variables](#thread-local-variables)
+- [Something is missing, or there twice](#something-is-missing-or-there-twice)
+- [Code that moved to another file](#code-that-moved-to-another-file)
+- [Parameters and pointers](#parameters-and-pointers)
+- [Lambdas](#lambdas)
+- [Code that is running](#code-that-is-running)
+- [Optimised files](#optimised-files)
+- [Functions that can't be replaced](#functions-that-cant-be-replaced)
+- [Shared libraries](#shared-libraries)
+- [Another file isn't ready](#another-file-isnt-ready)
+- [hcc can't be sure](#hcc-cant-be-sure)
+- [The program doesn't stand still](#the-program-doesnt-stand-still)
+- [A restart that needs a build](#a-restart-that-needs-a-build)
+- [Something hcc doesn't know](#something-hcc-doesnt-know)
+- [Processes that the program forked](#processes-that-the-program-forked)
+- [Another instance of the program](#another-instance-of-the-program)
+- [With hooks](#with-hooks)
+
 ## Data that has another shape
 
 Objects in memory have the old layout, and new code would read them wrongly.
@@ -147,7 +168,7 @@ And these:
 |---|---|---|
 | `a coroutine changed, and one that waits would go on in the new code: load()` | It has the variables of the old one | Have it call normal functions, and change those |
 | `the change needs a moment when none of the changed functions run, and hcc can't see which functions are running (ptrace is not available)`<br>`steps changed, and hcc can't tell what has a pointer to it: the stacks of the program's threads can't be read` | Only for optimised files, and for constants | [Allow ptrace](containers.md#ptrace), detach a debugger |
-| `the change needs a moment when none of the changed functions run, and hcc can't see which ones do: main.cpp is built with -fomit-frame-pointer` | On macOS, for an optimised file. Build without that option |
+| `the change needs a moment when none of the changed functions run, and hcc can't see which ones do: main.cpp is built with -fomit-frame-pointer` | On macOS, for an optimised file | Build without that option |
 | `load() is running, and its old code doesn't go with the new`<br>`load() is running and may go on with an earlier result of limit()` | hcc waited a second, and the function hasn't returned. With `-O0`, only if a function that it calls loses its `noreturn` or `noexcept`, or can throw its first exception, or with gcc if it calls something outside the file for the first time, or if a pragma or an attribute has the compiler optimise something there | Build with `-O0` |
 | `the program has stacks of its own (swapcontext), so hcc can't see which functions are running` | Only in optimised files | Build with `-O0` |
 

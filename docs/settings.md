@@ -75,7 +75,8 @@ For example, this has the program reload its levels after a patch:
 ```
 
 hcc doesn't wait for the command, but starts it only when the one before has
-ended. What it prints appears among hcc's own messages.
+ended. If 100 results wait, hcc drops new ones and says so. A text of more than 32 KiB
+is cut. What the command prints appears among hcc's own messages.
 
 ## It runs commands
 

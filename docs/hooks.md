@@ -82,6 +82,9 @@ have the old layout. If your hooks save these objects and make them again,
 hotcraft can patch it:
 
 ```cpp
+#include <new>
+#include "hotcraft.h"
+
 struct Hero { int lives = 3; int x = 0; };
 static Hero hero;
 
@@ -175,17 +178,19 @@ if it also calls `hotcraft_frame()`; put it in a global, or on the heap. A
 coroutine or fiber that is waiting is invisible to hotcraft: make sure that none
 of them uses the type.
 
-These still need a restart: thread-local variables of the type, global arrays
-of a type with a destructor, a variable with an initial value that holds the
-address of a moved one, a variable that another library uses too, a variable in
-a plug-in whose destructor is in another library, other base classes, code that
-runs at startup and changes too, and files built with `-O1` or higher. So does a
-removed lambda, in this save or an earlier one: a `std::function` may still hold
-it, with code for the old layout. On Linux it also needs ptrace, which some
-containers forbid.
+These still need a restart:
 
-So does a change after you removed a function, or changed its parameters in C++,
-if the program ever took its address in a file that knows the type: a callback, a
-virtual function, or the start of a thread. The old one would go on with the old
-layout. hotcraft doesn't see a pointer that comes from `dlsym`, a library, or
-assembly.
+- a thread-local variable of the type, or a global array of a type with a destructor
+- a variable whose initial value holds the address of one that gets new memory
+- a variable that another library uses too, or one in a plug-in whose destructor is
+  in another library
+- other base classes
+- code that runs at startup and changes too
+- files built with `-O1` or higher
+- a removed lambda, in this save or an earlier one. A `std::function` may still hold
+  it, with code for the old layout
+- a function that you removed before, or gave other parameters in C++, if the program
+  ever took its address in a file that knows the type: a callback, a virtual function,
+  or the start of a thread. The old one would go on with the old layout. hotcraft
+  doesn't see a pointer that comes from `dlsym`, a library, or assembly
+- on Linux, a system without ptrace, which [some containers](containers.md#ptrace) forbid
