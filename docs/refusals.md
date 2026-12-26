@@ -232,7 +232,10 @@ hcc stops all threads for a moment to put a patch in.
 
 | Message | Why | What helps |
 |---|---|---|
-| `agent: the program's threads didn't stop in time` | A thread blocks all signals, or no more can be sent (`ulimit -i`) | [Allow ptrace](containers.md#ptrace) |
+| `agent: the program's threads didn't stop in time` | A thread waits in the kernel, for example for a program that it starts with `vfork`, or no more signals can be sent (`ulimit -i`) | Save again, or [allow ptrace](containers.md#ptrace) |
+| `agent: a thread of the program blocks signals, so it can't be stopped safely` | Without ptrace, a signal stops each thread | [Allow ptrace](containers.md#ptrace) |
+| `agent: a thread of the program has no room for a signal on its stack, so it can't be stopped safely` | The same. The thread waits on a small stack that the program made, such as that of a fiber | [Allow ptrace](containers.md#ptrace) |
+| `agent: the program's threads can't be listed: it has no free file descriptor, or can't see /proc` | Without ptrace, the program itself looks for its threads | `ulimit -n`, or [allow ptrace](containers.md#ptrace) |
 | `agent: the program has more than 4096 threads, so they can't all be stopped` | Without ptrace, and on macOS, hcc stops no more than that | On Linux, [allow ptrace](containers.md#ptrace) |
 | `a thread of the program doesn't stop: it waits in the kernel, for example for a program that it starts`<br>`a thread of the program doesn't stop` | In some calls, the kernel stops a thread only when they end. hcc tried for 5 seconds | Save again |
 | `the program starts threads faster than they can be stopped` | There was no moment when all of them stood still | Save again |

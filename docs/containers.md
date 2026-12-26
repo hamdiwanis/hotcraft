@@ -34,6 +34,8 @@ the threads with a signal, and works on. Some things are different then:
 
 - waiting calls such as `epoll_wait` may return early after a patch
 - a thread that blocks all signals makes the patch fail
+- a thread that computes on a very small stack of the program's own, such as that of
+  a fiber, can crash, unless it has a stack for signals (`sigaltstack`)
 - many saves of optimised files are refused
 - hcc can't tell which functions still run their old code
 - a program can't [carry its objects over](hooks.md#change-a-struct-and-keep-its-objects)

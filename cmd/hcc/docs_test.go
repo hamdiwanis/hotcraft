@@ -458,9 +458,14 @@ func TestDocsMessages(t *testing.T) {
 			})
 		}
 	}
-	for _, m := range regexp.MustCompile(`FAIL\("([^"]+)"[,)]`).FindAllStringSubmatch(readPage(t, "internal/agent/lib/agent.c"), -1) {
-		printed = append(printed, patterns("agent: "+regexp.MustCompile(`%#?[a-z]+`).ReplaceAllString(m[1], unknown))...)
+	agentC := readPage(t, "internal/agent/lib/agent.c")
+	said := func(text string) (out []*regexp.Regexp) {
+		for _, m := range regexp.MustCompile(`FAIL\("([^"]+)"[,)]`).FindAllStringSubmatch(text, -1) {
+			out = append(out, patterns("agent: "+regexp.MustCompile(`%#?[a-z]+`).ReplaceAllString(m[1], unknown))...)
+		}
+		return out
 	}
+	printed = append(printed, said(agentC)...)
 	for name, p := range manual(t) {
 		for _, m := range slices.Concat(column(p, "Message"), column(p, "What you see")) {
 			if !strings.Contains(all.String(), m) && !slices.ContainsFunc(printed, func(r *regexp.Regexp) bool { return r.MatchString(m) }) {
@@ -483,6 +488,9 @@ func TestDocsMessages(t *testing.T) {
 		}
 	}
 	covered("docs/refusals.md", refusals(t))
+	_, say, _ := strings.Cut(agentC, "static int say(")
+	say, _, _ = strings.Cut(say, "\n}")
+	covered("docs/refusals.md", said(say))
 	covered("docs/restart.md", errorsIn(t, "internal/session", "crash.go"))
 	covered("docs/troubleshooting.md", errorsIn(t, "internal/attach", "attach.go", "attach_other.go", "target_linux_amd64.go"))
 }

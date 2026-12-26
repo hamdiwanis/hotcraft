@@ -1462,6 +1462,15 @@ nested function's jump to a label of the function around it went to the old copy
   fail, many saves of optimised files are refused, and changed structs need a
   restart in spite of [hooks](hooks.md). hotcraft then can't say either which
   functions still run their old code.
+- **Linux without `ptrace`, and small stacks:** the signal takes about 4 KB of the
+  thread's stack (12 KB if the program uses AMX), or of the one that it has for
+  signals. The main thread gets one from hotcraft. hotcraft refuses if another thread
+  waits where there isn't that much room. But the system doesn't tell where a
+  thread is that runs: on a small stack of the program's own (a fiber) without
+  `sigaltstack`, it can crash, or damage what lies below that stack. The same goes
+  for a thread that waits on one in the middle of other memory, as from `malloc`.
+  A stack for signals that is too small for this (`MINSIGSTKSZ` is only 2 KB) ends
+  the program, as any other signal there would.
 - **Linux without `ptrace`, and a program that replaces itself with `exec`** in the
   same moment as a patch: the signal can come too late and end the new program. A
   process that the program forked is safe from that.

@@ -322,6 +322,9 @@ static void crash_init(const sigset_t *mask) {
 		stack_t st = {.ss_sp = p, .ss_size = SPARE_SIZE};
 		if (p != MAP_FAILED && !sigaltstack(&st, 0)) spare_stack = (uintptr_t)p;
 	}
+#ifdef __linux__
+	see_main();
+#endif
 	for (size_t i = 0; i < NSIGNALS; i++) {
 		struct sigaction sa, was;
 		if (sigaction(crash_signals[i], 0, &was) || was.sa_handler != SIG_DFL) continue;

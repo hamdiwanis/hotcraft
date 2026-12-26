@@ -25,6 +25,7 @@
 #include <time.h>
 #include <unistd.h>
 #ifdef __linux__
+#include <sys/auxv.h>
 #include <sys/syscall.h>
 #endif
 
@@ -257,7 +258,7 @@ static void call_agent(void) {
 }
 
 // What stop_threads returns if it fails.
-enum { HERE = 1, SLOW = -1, DEAF = -2, UNLISTED = -3, CROWDED = -4 };
+enum { HERE = 1, SLOW = -1, DEAF = -2, UNLISTED = -3, CROWDED = -4, SMALL = -5 };
 enum { MANY = 4096 }; // threads that can be stopped, as the messages say
 static uint64_t stopped_since;
 
@@ -266,6 +267,7 @@ static int say(int why) {
 	case HERE: return FAIL("a thread stayed at the start of a function being replaced");
 	case DEAF: return FAIL("a thread of the program blocks signals, so it can't be stopped safely");
 	case UNLISTED: return FAIL("the program's threads can't be listed: it has no free file descriptor, or can't see /proc");
+	case SMALL: return FAIL("a thread of the program has no room for a signal on its stack, so it can't be stopped safely");
 	case CROWDED: return FAIL("the program has more than 4096 threads, so they can't all be stopped");
 	}
 	return FAIL("the program's threads didn't stop in time");
@@ -1193,6 +1195,28 @@ static long read_about(pid_t tid, const char *file) {
 	return got > 0 ? got : 0;
 }
 
+// has_room reports whether there is memory for a signal below sp. The main
+// thread's stack grows if it has to.
+static int has_room(uint64_t sp) {
+	uint64_t size = getauxval(AT_MINSIGSTKSZ), can = 0, may = 0;
+#ifdef __x86_64__
+	// The 8 KB for AMX are needed only if the program has asked for it.
+	syscall(SYS_arch_prctl, 0x1021, &can); // ARCH_GET_XCOMP_SUPP
+	syscall(SYS_arch_prctl, 0x1022, &may); // ARCH_GET_XCOMP_PERM
+#endif
+	size = (size ? size : 4096) - ((can & ~may) >> 18 & 1) * 8192 + 1024; // and for on_stop
+	for (uint64_t at = (sp - size) & ~(page_size - 1); at < sp; at += page_size)
+		if (syscall(SYS_rt_sigprocmask, -1, at, 0, 8) && errno == EFAULT) return 0; // it reads first, and then does nothing
+	return 1;
+}
+
+static int main_safe; // whether the main thread has a stack of its own for signals
+
+static void see_main(void) {
+	stack_t st;
+	main_safe = !sigaltstack(0, &st) && !(st.ss_flags & SS_DISABLE);
+}
+
 static int active; // whether that thread goes on by itself, as soon as there is a CPU for it
 
 // check_thread tells whether a signal stops a thread at once.
@@ -1214,11 +1238,12 @@ static int check_thread(pid_t tid, const struct redirect *r, size_t n) {
 		for (int field = 2; at && field < 9; field++) at = strchr(at + 1, ' ');
 		return at && strtoull(at, 0, 10) & 0x10 ? WORKER : DEAF; // PF_IO_WORKER: the kernel's own, for io_uring
 	}
-	if (read_about(tid, "syscall") > 0 && (at = strrchr(about, ' '))) { // it waits
-		uint64_t pc = strtoull(at, 0, 16);
-		if (inside(pc, r, n) && inside(pc - 2, r, n)) return HERE; // after the call, or once more at it
-	}
-	return READY;
+	char *last = read_about(tid, "syscall") > 0 ? strrchr(about, ' ') : 0;
+	if (!last) return READY; // it runs, so its stack isn't known
+	uint64_t pc = strtoull(last, 0, 16);
+	*last = 0;
+	if (inside(pc, r, n) && inside(pc - 2, r, n)) return HERE; // after the call, or once more at it
+	return (main_safe && tid == getpid()) || has_room(strtoull(strrchr(about, ' '), 0, 16)) ? READY : SMALL;
 }
 
 // alive counts the stopped threads that still exist: one may end between
@@ -1384,7 +1409,7 @@ static int use_signal(int sig) {
 	struct sigaction sa;
 	memset(&sa, 0, sizeof sa);
 	sa.sa_sigaction = on_stop;
-	sa.sa_flags = SA_SIGINFO | SA_RESTART;
+	sa.sa_flags = SA_SIGINFO | SA_RESTART | SA_ONSTACK;
 	sigfillset(&sa.sa_mask);
 	sigaction(sig, &sa, 0);
 	return 0;
@@ -1980,7 +2005,7 @@ static int apply(void) {
 // commit redirects all functions in one stop, so no thread sees half a save.
 static int commit(uint64_t *ns) {
 	int busy = 0;
-	uint64_t deaf_since = 0, start = now_ns();
+	uint64_t stuck_since = 0, start = now_ns();
 	useconds_t t = 1000;
 	for (uint64_t give_up = start + 5000000000u; now_ns() < give_up; usleep(t), t = longer(t)) {
 		uint64_t t0 = now_ns();
@@ -1995,10 +2020,10 @@ static int commit(uint64_t *ns) {
 		if (!busy) return rc;
 		if (busy == CROWDED) break;
 		// Signals are also blocked for a moment while a thread leaves a signal
-		// handler or starts another thread. Only one that keeps it up is deaf.
-		if (busy != DEAF) deaf_since = 0;
-		else if (!deaf_since) deaf_since = t0;
-		else if (t0 - deaf_since > 1000000000u) break;
+		// handler or starts another thread. Only one that keeps it up can't be stopped.
+		if (busy != DEAF && busy != SMALL) stuck_since = 0;
+		else if (!stuck_since) stuck_since = t0;
+		else if (t0 - stuck_since > 1000000000u) break;
 	}
 	return say(busy);
 }
@@ -2806,6 +2831,7 @@ static void in_child(void) {
 	nstopped = 0;
 #ifdef __linux__
 	reporting = 0;
+	see_main();
 #endif
 	pthread_mutex_init(&safe.lock, 0);
 	pthread_cond_init(&safe.wake, 0);

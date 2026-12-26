@@ -279,6 +279,87 @@ func TestRefusedQuietly(t *testing.T) {
 	}
 }
 
+const fibers = `
+#include <pthread.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <ucontext.h>
+#include <unistd.h>
+volatile unsigned rounds;
+static char *how;
+static ucontext_t own, fiber;
+static char alt[64 << 10];
+static void run(void) {
+	int size = 2 * getpagesize() - 2200;
+	volatile char used[size];
+	if (!strcmp(how, "waits")) for (rounds = 1;;) pause();
+	for (;; rounds++) memset((char *)used, 1, size);
+}
+static void *begin(void *p) {
+	int page = getpagesize();
+	char *s = mmap(0, 3 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	mprotect(s, page, PROT_NONE);
+	if (!strcmp(how, "thread")) sigaltstack(&(stack_t){.ss_sp = alt, .ss_size = sizeof alt}, 0);
+	getcontext(&fiber);
+	fiber.uc_stack.ss_sp = s + page;
+	fiber.uc_stack.ss_size = 2 * page;
+	makecontext(&fiber, run, 0);
+	swapcontext(&own, &fiber);
+	return p;
+}
+int main(void) {
+	how = getenv("HOW");
+	if (!strcmp(how, "main")) begin(0);
+	pthread_t t;
+	pthread_create(&t, 0, begin, 0);
+	for (;;) pause();
+}
+`
+
+// A signal takes several KB of the stack, more than a small one of the
+// program's own may have left.
+func TestSmallStacks(t *testing.T) {
+	for how, threads := range map[string]int{"main": 1, "thread": 2, "waits": 0} {
+		t.Run(how, func(t *testing.T) {
+			t.Parallel()
+			c, at := variables(t, fibers, []string{"rounds"}, "HOW="+how, "LD_BIND_NOW=1") // finding a function during a call takes much stack too
+			rounds := func() uint32 {
+				b, err := c.Read(at[0], 4)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return le.Uint32(b)
+			}
+			for end := time.Now().Add(time.Minute); rounds() == 0; time.Sleep(10 * time.Millisecond) {
+				if time.Now().After(end) {
+					t.Fatal("the program isn't ready")
+				}
+			}
+			time.Sleep(100 * time.Millisecond)
+			for range 20 {
+				stacks, err := c.Stacks(nil, nil)
+				if threads == 0 {
+					if err == nil || !strings.Contains(err.Error(), "no room for a signal on its stack") {
+						t.Errorf("%d threads, %v", len(stacks), err)
+					}
+					rounds()
+					return
+				}
+				if err != nil || len(stacks) != threads {
+					t.Fatalf("%d threads, %v", len(stacks), err)
+				}
+				for was, end := rounds(), time.Now().Add(time.Minute); rounds() == was; time.Sleep(time.Millisecond) {
+					if time.Now().After(end) {
+						t.Fatal("the thread doesn't run")
+					}
+				}
+			}
+		})
+	}
+}
+
 const ring = `
 #include <linux/io_uring.h>
 #include <pthread.h>
