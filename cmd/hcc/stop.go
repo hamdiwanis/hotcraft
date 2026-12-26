@@ -29,6 +29,7 @@ func (r *runner) listen() {
 		signal.Notify(r.term, syscall.SIGHUP)
 	}
 	signal.Notify(r.quit, syscall.SIGQUIT)
+	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE) // go on if nobody reads the output any more
 }
 
 // during does work that can take long. The work's ctx ends when there is
