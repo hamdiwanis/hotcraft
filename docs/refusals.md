@@ -6,7 +6,8 @@ If a patch could break the program, or have no effect, hcc leaves the program as
 it is, says `not patched`, and gives the reason. Mostly a [restart](restart.md) with the
 change solves it. With `-build`, hcc does that by itself. Without it, press Ctrl-\ in
 hcc's terminal when it suits you. A restart doesn't help if [something is
-missing](#something-is-missing-or-there-twice), if a file doesn't compile, or if a
+missing or there twice](#something-is-missing-or-there-twice), and hcc says so then. It
+doesn't help either if a file doesn't compile, or if a
 [breakpoint](#the-program-doesnt-stand-still) is in the way. A program that hcc has
 [attached](commands.md#hcc-attach) to isn't restarted: start it again yourself.
 
@@ -96,7 +97,7 @@ use.
 |---|---|---|
 | `the program has no compress(int), nor do its libraries` | New code calls a function that nobody has. The lines below it say what hcc has found | Write it, or save the file that has it. A new library needs a build |
 | `part.cpp defines it, but also main like the program, so it can't be part of it` | hcc found the function in a new file, but that belongs to another program | |
-| `if it is in a new file: hotcraft can't add one to a library`<br>`part.cpp may have it, but it is built into a library`<br>`part.cpp may have it, but it is next to the files of a library, and hotcraft can't add a file to one` | [New files](patching.md#new-files) only work in the program itself | |
+| `if it is in a new file: hotcraft can't add one to a library, only a build can`<br>`part.cpp may have it, but it is built into a library`<br>`part.cpp may have it, but it is next to the files of a library, and hotcraft can't add a file to one` | [New files](patching.md#new-files) only work in the program itself | |
 | `part.cpp has it, but was there before, and compile_commands.json doesn't have it. If it belongs to the program, save it` | | Save it |
 | `part.cpp may have it, but doesn't compile` | The compiler's message follows | |
 | `the compiler options of part.cpp changed: -O2` | Your build changed, and running code has the old options | |

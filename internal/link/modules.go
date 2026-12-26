@@ -225,9 +225,8 @@ func finish(ls []*linker) ([]*Patch, error) {
 		re.Also = append(re.Also, l.also...)
 		if !l.Library {
 			re.Missing = l.missing
-		} else if len(l.missing) > 0 {
-			re.Lacking = true
 		}
+		re.Broken = re.Broken || l.twice || len(l.missing) > 0
 	}
 	if len(re.Reasons) > 0 {
 		return nil, re

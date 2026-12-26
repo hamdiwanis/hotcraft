@@ -218,7 +218,7 @@ func (h *runner) report(r *session.Result, err error, changed map[string]bool, w
 		h.tell(e, "✗", "not patched: %v", held)
 		return
 	case errors.As(err, &re):
-		h.tell(e, "↻", "not patched, %s\n%s", h.anew(), strings.Join(re.Reasons, "\n"))
+		h.tell(e, "↻", "not patched, %s\n%s", h.advice(re), strings.Join(re.Reasons, "\n"))
 		return
 	case errors.As(err, &ce) && ce.Slow:
 		h.tell(e, "✗", "%s", ce.Output)

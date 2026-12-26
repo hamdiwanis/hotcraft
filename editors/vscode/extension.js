@@ -251,7 +251,7 @@ function status(s) {
     case 'restarting':
       return ['sync~spin', `restarting${why}`, 'warning'];
     case 'refused':
-      return ['warning', `restart needed${why}`, 'warning'];
+      return ['warning', `not patched${why}`, 'warning'];
     case 'still_running':
       return ['warning', 'old code still runs', 'warning'];
     case 'still_using':

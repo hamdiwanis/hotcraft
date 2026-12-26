@@ -74,7 +74,7 @@ for (const build of ['', 'sh build.sh']) {
       p.edit('return 2;', 'return *(volatile int *)8;');
       await says('crashed (segmentation fault)');
     } else {
-      await says('restart needed: the layout of Pair changed');
+      await says('not patched: the layout of Pair changed');
     }
     assert.equal(ui.messages.length, 0);
 

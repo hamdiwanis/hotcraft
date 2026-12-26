@@ -127,8 +127,11 @@ type Restart struct {
 	Reasons []string
 	Also    []string // source files that weren't saved, where a change may help
 	Missing []string // functions and variables that nothing defines, but a new file could
-	Lacking bool     // something is missing that hcc can't add to a library
+	Broken  bool     // something is missing or there twice
 }
+
+// Futile reports whether the program couldn't start with the change either.
+func (r *Restart) Futile() bool { return r.Broken || len(r.Missing) > 0 }
 
 func (r *Restart) Error() string { return "needs a restart: " + strings.Join(r.Reasons, "; ") }
 
@@ -228,6 +231,7 @@ type linker struct {
 	given   map[string]map[string]*Known // what files got from another one, by name
 	found   map[string]found
 	missing []string
+	twice   bool                         // two files define the same
 	bare    map[string]map[string]string // by source: its static symbols, by bare name
 	aliases map[uint64][]symbol          // by address
 	edited  map[*Known]bool              // what this save changes

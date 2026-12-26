@@ -249,9 +249,11 @@ int main(void) {
 
 const advice = "hcc restarts the program itself if you start it with -build CMD"
 
+const futile = "not patched, and a restart doesn't help. The change goes live once this is solved:"
+
 func (a *app) notAdvised() {
 	a.t.Helper()
-	if log := strings.Join(a.snapshot(&a.log), "\n"); strings.Contains(log, advice) {
+	if log := strings.Join(a.snapshot(&a.log), "\n"); strings.Contains(log, advice) || strings.Contains(log, "a restart is needed") || !strings.Contains(log, futile) {
 		a.t.Errorf("a restart can't bring in what nobody has: %s", log)
 	}
 }

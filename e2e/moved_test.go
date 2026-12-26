@@ -112,7 +112,7 @@ func TestMovedToOtherVariable(t *testing.T) {
 func TestCopiedThenCut(t *testing.T) {
 	t.Parallel()
 	a := startProgram(t, "files")
-	contains(t, a.both(map[string]string{"other.cpp": a.read("other.cpp") + stepElse}), "not patched", "step(int) is in main.cpp and in other.cpp, and only one of them can be part of the program")
+	contains(t, a.both(map[string]string{"other.cpp": a.read("other.cpp") + stepElse}), futile, "step(int) is in main.cpp and in other.cpp, and only one of them can be part of the program")
 	st := a.next()
 	a.want(st, "calls", st["tick"])
 	a.patched(a.both(map[string]string{"main.cpp": a.read("main.cpp", step, "")}), "step(int)", "*")

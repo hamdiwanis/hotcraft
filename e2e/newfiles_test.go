@@ -585,7 +585,7 @@ func TestStrayFiles(t *testing.T) {
 		a.write("one.cpp", one)
 		a.write("two.cpp", one)
 	})
-	contains(t, said, "not patched", "from_new_file(int) is in one.cpp and two.cpp")
+	contains(t, said, futile, "from_new_file(int) is in one.cpp and two.cpp")
 	a.want(a.next(), "extra", "0")
 
 	// The other one appears again and doesn't compile.

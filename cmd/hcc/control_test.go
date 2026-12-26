@@ -259,5 +259,16 @@ func TestAnew(t *testing.T) {
 		if got := c.r.anew(); got != c.want {
 			t.Errorf("%q, want %q", got, c.want)
 		}
+		if got := c.r.advice(&link.Restart{Reasons: []string{"the layout of A changed"}}); got != c.want {
+			t.Errorf("%q, want %q", got, c.want)
+		}
+		for _, re := range []*link.Restart{{Missing: []string{"f"}}, {Broken: true}} {
+			if got := c.r.advice(re); got != "and a restart doesn't help. The change goes live once this is solved:" {
+				t.Errorf("%+v: %s", re, got)
+			}
+			if c.r.suggest(re); c.r.advised {
+				t.Errorf("%+v: advice that doesn't help", re)
+			}
+		}
 	}
 }

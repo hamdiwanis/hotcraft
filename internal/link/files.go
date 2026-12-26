@@ -248,6 +248,7 @@ func (l *linker) source(name string, threadLocal bool) found {
 	case f.addr != 0:
 		f.err = fmt.Errorf("%s is in %s, and in a library too", name, tell(src))
 	case len(src) > 1:
+		l.twice = true
 		f.err = fmt.Errorf("%s is in %s, and only one of them can be part of the program", name, tell(src))
 	default:
 		f.file = src[0]
@@ -281,7 +282,7 @@ func (l *linker) nowhere(name string) error {
 		}
 	}
 	if l.Library {
-		return fmt.Errorf("the program has no %s, nor do its libraries\nif it is in a new file: hotcraft can't add one to a library", name)
+		return fmt.Errorf("the program has no %s, nor do its libraries\nif it is in a new file: hotcraft can't add one to a library, only a build can", name)
 	}
 	return fmt.Errorf("the program has no %s, nor do its libraries", name)
 }
@@ -418,6 +419,7 @@ func (l *linker) moves() []transfer {
 			move(l.Globals[n], from, to[0], l.file(to[0]).Defs[n].Atom)
 			l.patch.commit = append(l.patch.commit, func() { delete(l.homeless, n) })
 		default:
+			l.twice = true
 			l.reason("%s is in %s now, and only one of them can be part of the program", n, tell(to))
 		}
 	}
@@ -597,6 +599,7 @@ func (l *linker) copied(source string, a *obj.Atom) bool {
 				most = max(most, o.Size)
 				continue
 			}
+			l.twice = true
 			l.reason("%s is in %s and in %s, and only one of them can be part of the program", n.Name, filepath.Base(src), filepath.Base(source))
 			l.also = append(l.also, src)
 			return true

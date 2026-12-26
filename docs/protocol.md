@@ -48,7 +48,7 @@ hcc that it is about:
 | `patched` | The save is live. | `functions`, `moved`, `added`, `kept`, `unsure`, `files`, `duration_ms`, `errors` |
 | `unchanged` | The save compiled, and no function is different, or only those of a library that the program hasn't loaded. After `restarting`: the old code returned, so the program goes on. | `kept`, `unsure`, `files`, `duration_ms`, `errors` |
 | `compile_error` | A save, the build or the [`generate`](settings.md) command has mistakes. The program goes on. | `errors`, `files`, `duration_ms` |
-| `refused` | The save can't be patched in, and needs a restart. The program goes on. | `reasons`, `files`, `duration_ms`, `errors` |
+| `refused` | The save can't be patched in. It needs a restart, or something is missing or there twice. The program goes on. | `reasons`, `files`, `duration_ms`, `errors` |
 | `restarting` | The same with `-build`, or a changed function doesn't return, or somebody asked for a restart. `building` follows if that needs a build, and then `watching`, `unchanged`, `compile_error`, `refused` or `error`. | `reasons`, `functions`, `files`, `duration_ms`, `errors` |
 | `building` | The `-build` command runs. | |
 | `starting` | A script or another command was started, and hcc waits until that starts the program (`-exe`). Also when the program ended and the script goes on. `watching` follows. | |

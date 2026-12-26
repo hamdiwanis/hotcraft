@@ -96,6 +96,9 @@ func TestReason(t *testing.T) {
 	if got := reason(says); got != "the layout of player changed" {
 		t.Errorf("%q", got)
 	}
+	if got := reason("hcc ↻ not patched, and a restart doesn't help. The change goes live once this is solved:\n      the program has no f()\n"); got != "the program has no f()" {
+		t.Errorf("%q", got)
+	}
 }
 
 func TestStuck(t *testing.T) {

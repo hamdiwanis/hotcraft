@@ -513,10 +513,9 @@ func (r *runner) learn() error {
 	return nil
 }
 
-// suggest isn't for a change that lacks something: the program couldn't start with it.
 func (r *runner) suggest(why error) {
 	var re *link.Restart
-	if r.advised || r.command != "" || errors.As(why, &re) && (re.Lacking || len(re.Missing) > 0) {
+	if r.advised || r.command != "" || errors.As(why, &re) && re.Futile() {
 		return
 	}
 	r.advised = true

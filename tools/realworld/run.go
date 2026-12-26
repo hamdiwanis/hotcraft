@@ -472,7 +472,7 @@ func (r *run) healthy() error {
 	return nil
 }
 
-var skip = regexp.MustCompile(`^hcc \$ |^hcc · (waited|hcc restarts the program itself|saves of)|not patched, a restart is needed|no function changed`)
+var skip = regexp.MustCompile(`^hcc \$ |^hcc · (waited|hcc restarts the program itself|saves of)|not patched, (a restart is needed|and a restart doesn't help)|no function changed`)
 
 // reason is what hcc said, in one line and without the timings.
 func reason(says string) string {

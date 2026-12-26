@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/control"
+	"github.com/hamdiwanis/hotcraft/internal/link"
 	"github.com/hamdiwanis/hotcraft/internal/session"
 )
 
@@ -71,6 +72,14 @@ func (r *runner) anew() string {
 		how = "type hcc restart"
 	}
 	return "a restart is needed: " + how
+}
+
+// advice says how a refused change can go live.
+func (r *runner) advice(re *link.Restart) string {
+	if re.Futile() {
+		return "and a restart doesn't help. The change goes live once this is solved:"
+	}
+	return r.anew()
 }
 
 // oldData says which functions go on using a constant that a patch replaced.

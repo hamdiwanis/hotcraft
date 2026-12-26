@@ -137,7 +137,7 @@ func TestFilesOfLibrary(t *testing.T) {
 	new := Change{Source: "new.c", New: cfile(t, "int g(void) { return 2; }\n"), Stray: true}
 	_, err := Link([]Part{{exe, []Change{new}}, {p, []Change{{Source: "main.c", New: cfile(t, callsG)}}}})
 	var re *Restart
-	if !errors.As(err, &re) || len(re.Missing) > 0 || !strings.Contains(err.Error(), "hotcraft can't add one to a library") {
+	if !errors.As(err, &re) || len(re.Missing) > 0 || !re.Futile() || !strings.Contains(err.Error(), "hotcraft can't add one to a library") {
 		t.Errorf("%#v", err)
 	}
 }

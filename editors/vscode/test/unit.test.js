@@ -179,7 +179,7 @@ test('what was there before', async () => {
   assert.equal(ui.problems.size, 0);
 
   send(status({ last: { event: 'refused', reasons: ['why'] } }));
-  await says('restart needed: why');
+  await says('not patched: why');
   send(status({ state: 'waiting', pid: undefined, last: { event: 'crashed', signal: 'aborted' } }));
   await says('crashed (aborted)');
   send(status({ state: 'crashed', last: { event: 'unchanged' } }));
@@ -194,7 +194,7 @@ test('a refusal or a failed build is not a mistake in the code', async () => {
   begin();
   send(status());
   send({ event: 'refused', reasons: ['the layout of Pair changed'], message: 'not patched' });
-  await says('restart needed: the layout of Pair changed');
+  await says('not patched: the layout of Pair changed');
   send({ event: 'compiling' });
   send({ event: 'restarting', reasons: ['the layout of Pair changed'] });
   send({ event: 'building' });
@@ -264,7 +264,7 @@ test('hcc attach can\'t restart a program', async () => {
   assert.equal(ui.messages.pop().text, "hotcraft: hcc didn't start this program, so it can't restart it");
   send({ hcc: 17, event: 'ran', ran: [{ name: 'f()', count: 2 }], idle: 3 });
   send({ hcc: 17, event: 'refused', reasons: ['low.S is assembly'] });
-  await says('restart needed: low.S is assembly');
+  await says('not patched: low.S is assembly');
 });
 
 test('saves that wait', async () => {
