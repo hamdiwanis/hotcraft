@@ -85,6 +85,9 @@ func (s *Session) retract(n int) {
 
 // undescribe drops the descriptions of code that can't run any more.
 func (s *Session) undescribe(stacks []pause.Stack) {
+	if slices.ContainsFunc(stacks, func(t pause.Stack) bool { return t.Lost }) {
+		return
+	}
 	dead := map[uint64]bool{}
 	for _, f := range s.replaced {
 		for _, o := range f.old {

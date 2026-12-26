@@ -64,9 +64,12 @@ type old struct {
 	waits   bool // others are in it, and will get to new code
 	missed  int
 	unsure  int
+	blind   int // looks in a row that saw nobody in it, but not all calls
 }
 
 type span struct{ from, to uint64 }
+
+var errLost = errors.New("hcc can't see whether it still runs: the stack of a thread can't be read to its start")
 
 // in reports whether a thread is in this code, which it gets to only from its
 // start.
@@ -166,16 +169,26 @@ func (s *Session) stays(r link.Redirect) error {
 	if v.code == f.next.code { // the change was taken back
 		return nil
 	}
-	stacks, serr := s.stacks()
-	stacks = ownStacks(stacks)
+	var stacks []pause.Stack
+	var serr error
+	for range enough {
+		stacks, serr = s.stacks()
+		if stacks = ownStacks(stacks); serr != nil || !f.lost(stacks) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 	l, err := s.lead(f, v, f.next, stacks)
 	if err == nil {
 		err = l.stays(v.calls(stacks), true)
 	}
+	if err == nil && f.lost(stacks) {
+		err = errLost
+	}
 	if err == nil {
 		return nil
 	}
-	ended := serr == nil && !slices.ContainsFunc(stacks, func(t pause.Stack) bool { return f.has(t.At) })
+	ended := serr == nil && f.left(stacks)
 	if runtime.GOOS == "linux" {
 		ended = pause.MainEnded(int(s.Conn.PID))
 	}
@@ -201,6 +214,16 @@ func blocked(why error) bool { return errors.As(why, new(*Debugger)) }
 func (f *replaced) has(at []uint64) bool {
 	in := func(v *body) bool { return v.in(at) || v.way != nil && v.way.in(at) }
 	return in(f.live) || slices.ContainsFunc(f.moved, in) || slices.ContainsFunc(f.old, func(c *old) bool { return in(c.body) })
+}
+
+// lost reports whether a call may run one of the copies where nobody can see it.
+func (f *replaced) lost(stacks []pause.Stack) bool {
+	return !f.left(stacks) && !slices.ContainsFunc(stacks, func(t pause.Stack) bool { return f.has(t.At) })
+}
+
+// left reports whether surely no call runs one of the copies.
+func (f *replaced) left(stacks []pause.Stack) bool {
+	return !slices.ContainsFunc(stacks, func(t pause.Stack) bool { return t.Lost || f.has(t.At) })
 }
 
 // Look looks for functions that go on with their old code.
@@ -305,6 +328,11 @@ func (s *Session) Look() (o Old) {
 					end.told = true
 					o.Running = append(o.Running, Running{c.name, end.why, false})
 				}
+			} else if c.blind >= enough {
+				c.done = true
+				if !c.told {
+					o.Unknown, o.Why = append(o.Unknown, c.name), errLost
+				}
 			}
 			newer := slices.Clone(c.replaced.old)
 			for _, v := range append([]*body{c.live}, c.moved...) {
@@ -336,6 +364,7 @@ func (s *Session) Look() (o Old) {
 func (s *Session) finish(stacks []pause.Stack) {
 	s.undescribe(stacks)
 	cut := slices.ContainsFunc(stacks, func(t pause.Stack) bool { return t.Cut })
+	lost := slices.ContainsFunc(stacks, func(t pause.Stack) bool { return t.Lost })
 	for _, f := range s.replaced {
 		reached := map[*body]bool{}
 		for _, c := range f.old { // a way leads to a later one
@@ -345,7 +374,7 @@ func (s *Session) finish(stacks []pause.Stack) {
 			})
 			switch {
 			case c.gone:
-			case !runs && c.at != f.at && time.Since(c.since) > soon && (!cut || c.missed >= enough) && (w == nil || w.taken || w.over):
+			case !runs && c.at != f.at && time.Since(c.since) > soon && (!cut || !lost && c.missed >= enough) && (w == nil || w.taken || w.over):
 				c.done = true
 				c.drop()
 			case w != nil:
@@ -407,9 +436,9 @@ func (f *replaced) reach(stacks []pause.Stack, reached map[*body]bool) {
 // even older code can get there.
 func (c *old) find(stacks []pause.Stack, standard func(pc uint64) bool, reached bool) {
 	c.threads, c.first, c.can, c.waits = nil, false, true, false
-	maybe, sure := false, true
+	maybe, sure, lost := false, true, false
 	for _, t := range stacks {
-		sure = sure && !t.Cut
+		sure, lost = sure && !t.Cut, lost || t.Lost
 		i := c.last(t.At)
 		can, will := c.leaves(t.At)
 		if i >= 0 && will {
@@ -421,6 +450,8 @@ func (c *old) find(stacks []pause.Stack, standard func(pc uint64) bool, reached 
 		}
 		maybe = maybe || c.in(t.Maybe)
 	}
+	blind := c.blind
+	c.blind = 0
 	switch {
 	case len(c.threads) > 0:
 		c.missed, c.unsure = 0, 0
@@ -434,7 +465,10 @@ func (c *old) find(stacks []pause.Stack, standard func(pc uint64) bool, reached 
 	default:
 		c.unsure = 0
 		c.missed++
-		c.done = sure || c.missed >= enough
+		c.done = sure || !lost && c.missed >= enough
+		if lost {
+			c.blind = blind + 1
+		}
 		if c.way != nil {
 			c.way.over = c.done
 		}

@@ -426,6 +426,9 @@ func Over(pid, fd int) error {
 	}
 }
 
+// Ended reports whether nothing of a process runs any more.
+func Ended(pid int) bool { return syscall.Kill(pid, 0) == syscall.ESRCH || dead(pid) }
+
 // dead reports whether all threads of a process are over.
 func dead(pid int) bool {
 	if !ended(pid, pid) {

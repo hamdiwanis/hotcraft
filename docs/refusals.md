@@ -136,6 +136,7 @@ own. Then you can change all of that.
 | `it was compiled in another way`<br>`its file is built with optimisation`<br>`it has no debug information`<br>`it has no line numbers`<br>`its code is unknown`<br>`it has no code` | hcc needs `-O0 -g` for this |
 | `there is no room for a jump in its loop`<br>`its loop is inside an expression`<br>`its loop is in another function's code`<br>`a register has a value there`<br>`a thread may be where the jump has to go`<br>`the new code is out of reach` | No place in the loop is safe to leave it |
 | `it does something that hotcraft can't follow, such as setjmp or a computed goto`<br>`its stack frame changes its size: alloca, an array of variable size, or a large alignment`<br>`its stack frame has an unusual form`<br>`it has a function inside`<br>`it has instructions that hotcraft doesn't know`<br>`hotcraft can't tell where its variables are`<br>`hotcraft can't tell which variables it uses`<br>`its assembly code changes a register that the function doesn't save here` | The function is too unusual |
+| `hcc can't see whether it still runs: the stack of a thread can't be read to its start` | On macOS: the thread is on a stack that the program made (a fiber), in a signal handler, or many hundred calls deep |
 
 And these:
 

@@ -308,6 +308,9 @@ func (s *Session) lead(f *replaced, v, to *body, stacks []pause.Stack) (*lead, e
 		}
 		if lerr == nil && !f.fits(p.Deeper, to, stacks) {
 			lerr = errors.New("its stack frame would get too large for the stack of its thread")
+			if slices.ContainsFunc(stacks, func(t pause.Stack) bool { return t.Lost }) {
+				lerr = errLost
+			}
 		}
 		if lerr == nil && (err != nil || len(p.Jumps) > len(l.plan.Jumps)) {
 			l.plan, l.loose, err = p, &c, nil
@@ -349,7 +352,7 @@ func (f *replaced) fits(d move.Depth, to *body, stacks []pause.Stack) bool {
 	}
 	rooms := map[uint64]uint64{} // below the last call; one that crashed is in two lists
 	for _, t := range stacks {
-		if slices.ContainsFunc(t.Maybe, in) {
+		if t.Lost || slices.ContainsFunc(t.Maybe, in) {
 			return false
 		}
 		n, low := int64(0), uint64(math.MaxUint64)
@@ -427,10 +430,12 @@ func (s *Session) moveLoops(r *Result, redirects []link.Redirect) {
 		s.finish(stacks)
 	}
 	main := s.replaced[s.main()]
+	// Look goes on to look for the others.
+	seen := func(f *replaced) bool { return known && (f != main || !f.lost(ownStacks(stacks))) }
 	var busy []*replaced
 	brief := false // most calls end soon, and need nothing
 	for _, f := range funcs {
-		if f == main && r.Stays != "" || len(f.stuck(stacks, known)) == 0 {
+		if f == main && r.Stays != "" || len(f.stuck(stacks, seen(f))) == 0 {
 			continue
 		}
 		busy, brief = append(busy, f), brief || f != main
@@ -448,7 +453,7 @@ func (s *Session) moveLoops(r *Result, redirects []link.Redirect) {
 		if f == main {
 			at = ownStacks(stacks)
 		}
-		for _, c := range f.stuck(at, known) {
+		for _, c := range f.stuck(at, seen(f)) {
 			c.told, c.done, c.busy, c.since = false, false, 0, time.Now()
 			if f == main {
 				c.since = time.Time{} // nothing to wait for

@@ -397,3 +397,23 @@ func TestEnds(t *testing.T) {
 		p.Close()
 	}
 }
+
+func TestEnded(t *testing.T) {
+	cmd := exec.Command("sleep", "1000")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pid := cmd.Process.Pid
+	if Ended(pid) {
+		t.Error("it runs")
+	}
+	cmd.Process.Kill()
+	for end := time.Now().Add(10 * time.Second); !Ended(pid); time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("nobody has waited for it yet, but it ended")
+		}
+	}
+	if cmd.Wait(); !Ended(pid) {
+		t.Error("it's gone")
+	}
+}

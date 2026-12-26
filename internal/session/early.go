@@ -207,7 +207,7 @@ func (s *Session) inside(u *unit, names []string) bool {
 		f := s.replaced[k.Addr]
 		return slices.ContainsFunc(stacks, func(t pause.Stack) bool {
 			at := append(slices.Clone(t.At), t.Maybe...)
-			return f == nil && span{k.Addr, k.Addr + k.Size}.in(at) || f != nil && f.has(at)
+			return t.Lost || f == nil && span{k.Addr, k.Addr + k.Size}.in(at) || f != nil && f.has(at)
 		})
 	})
 }

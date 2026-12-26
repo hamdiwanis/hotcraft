@@ -1,10 +1,16 @@
 package session
 
 import (
+	"encoding/binary"
+	"errors"
+	"io"
+	"net"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/hamdiwanis/hotcraft/internal/agent"
+	"github.com/hamdiwanis/hotcraft/internal/link"
 	"github.com/hamdiwanis/hotcraft/internal/move"
 	"github.com/hamdiwanis/hotcraft/internal/pause"
 )
@@ -77,6 +83,7 @@ func TestFinish(t *testing.T) {
 		{"one runs", []pause.Stack{{At: []uint64{0x910, 0x310}}}, nil, []uint64{2, 4}},
 		{"one may run", []pause.Stack{{At: []uint64{0x910}, Cut: true, Maybe: []uint64{0x310}}}, nil, nil},
 		{"the callers aren't known", []pause.Stack{{Cut: true}}, nil, nil},
+		{"a stack can't be read, three times", []pause.Stack{{Cut: true, Lost: true}}, func(f *replaced) { f.old[2].missed = enough }, nil},
 		{"they weren't found three times", []pause.Stack{{Cut: true}}, func(f *replaced) { f.old[2].missed = enough }, []uint64{3}},
 		{"a call goes from one to the other", []pause.Stack{{At: []uint64{0x210}}}, func(f *replaced) {
 			f.old[1].way = &way{to: f.old[3].body}
@@ -117,5 +124,158 @@ func TestFinish(t *testing.T) {
 		if slices.ContainsFunc(f.stuck(nil, false), func(o *old) bool { return o.gone }) {
 			t.Errorf("%s: one that is gone may still run", c.name)
 		}
+	}
+}
+
+func TestLost(t *testing.T) {
+	const inside, caller = 0x150, 0x350
+	f := &replaced{live: &body{span: span{0x100, 0x200}}}
+	for _, c := range []struct {
+		name       string
+		stacks     []pause.Stack
+		left, lost bool
+	}{
+		{"nobody is there", []pause.Stack{{At: []uint64{caller}}}, true, false},
+		{"one is", []pause.Stack{{At: []uint64{inside, caller}}}, false, false},
+		{"one can't be read", []pause.Stack{{At: []uint64{caller}}, {At: []uint64{caller}, Cut: true, Lost: true}}, false, true},
+		{"one is, and another can't be read", []pause.Stack{{At: []uint64{inside}}, {Cut: true, Lost: true}}, false, false},
+	} {
+		if left, lost := f.left(c.stacks), f.lost(c.stacks); left != c.left || lost != c.lost {
+			t.Errorf("%s: left %v, lost %v", c.name, left, lost)
+		}
+	}
+	o := &old{body: f.live}
+	cut, lost := pause.Stack{Cut: true}, pause.Stack{Cut: true, Lost: true}
+	deeper := move.Depth{More: 16}
+	if elsewhere := (pause.Stack{At: []uint64{caller}}); !f.fits(deeper, nil, []pause.Stack{elsewhere}) || f.fits(deeper, nil, []pause.Stack{elsewhere, lost}) {
+		t.Error("a deeper frame has to fit on each stack that may need it")
+	}
+	for i, c := range []struct {
+		stacks []pause.Stack
+		done   bool
+		blind  int
+	}{
+		{[]pause.Stack{cut}, false, 0},
+		{[]pause.Stack{cut}, false, 0},
+		{[]pause.Stack{cut, lost}, false, 1},
+		{[]pause.Stack{lost}, false, 2},
+		{[]pause.Stack{lost}, false, 3},
+		{[]pause.Stack{lost, {At: []uint64{inside}}}, false, 0},
+		{[]pause.Stack{lost}, false, 1},
+		{[]pause.Stack{{}}, true, 0},
+	} {
+		if o.find(c.stacks, func(uint64) bool { return false }, false); o.done != c.done || o.blind != c.blind {
+			t.Errorf("look %d: done %v, blind %d", i+1, o.done, o.blind)
+		}
+	}
+}
+
+// blinded sees stacks as the agent on macOS sees one that the program made.
+type blinded struct {
+	pause.Pauser
+	after *int // so many looks
+}
+
+func (b blinded) Stacks(own [][2]uint64) ([]pause.Stack, error) {
+	if *b.after--; *b.after >= 0 {
+		return b.Pauser.Stacks(own)
+	}
+	return []pause.Stack{{Thread: 1, At: []uint64{1}, Cut: true, Lost: true}}, nil
+}
+
+func TestMainUnseen(t *testing.T) {
+	t.Parallel()
+	g := startGame(t)
+	if g.pauser == nil {
+		t.Skip("no ptrace")
+	}
+	g.pauser = blinded{g.pauser, new(int)}
+	g.Rebuilds = false
+	res := g.save("main one", "main two")
+	if res.Stays != "main" || !errors.Is(res.Why, errLost) || slices.Contains(res.Patched, res.Stays) {
+		t.Errorf("patched %q, and %q stays because %v", res.Patched, res.Stays, res.Why)
+	}
+	if !g.inside(g.units[0], []string{"main"}) {
+		t.Error("nobody is in main, it says")
+	}
+	g.save("main one", "main two", "play one", "play two")
+	var old Old
+	for end := time.Now().Add(10 * time.Second); len(old.Unknown) == 0 && time.Now().Before(end); time.Sleep(LookEvery) {
+		old = g.Look()
+	}
+	if len(old.Unknown) != 1 || !errors.Is(old.Why, errLost) {
+		t.Errorf("%+v", old)
+	}
+}
+
+func TestMainUnseenLater(t *testing.T) {
+	t.Parallel()
+	g := startGame(t)
+	if g.pauser == nil {
+		t.Skip("no ptrace")
+	}
+	once := 1
+	g.pauser, g.Rebuilds = blinded{g.pauser, &once}, false
+	if res := g.save("main one", "main two"); errors.Is(res.Why, errLost) {
+		return // clang: the new frame is deeper
+	} else if res.Stays != "" {
+		t.Fatalf("it stays: %v", res.Why)
+	}
+	g.round("main one")
+	g.round("main two")
+}
+
+func TestStaysDescribed(t *testing.T) {
+	s := &Session{objects: []object{{id: 1, funcs: []span{{0x100, 0x200}}}}, replaced: map[uint64]*replaced{0x100: {old: []*old{{body: &body{at: 0x100}}}}}}
+	if s.undescribe([]pause.Stack{{Cut: true, Lost: true}}); len(s.objects) != 1 {
+		t.Error("a debugger can't see any more what a thread may still run")
+	}
+}
+
+// partial is an agent whose system fails in the middle of a change.
+func partial(t *testing.T) *agent.Conn {
+	t.Helper()
+	here, there := net.Pipe()
+	t.Cleanup(func() { here.Close() })
+	go func() {
+		say := func(failed uint32, b []byte) {
+			head := binary.LittleEndian.AppendUint32(binary.LittleEndian.AppendUint32(nil, failed), uint32(len(b)))
+			there.Write(append(head, b...))
+		}
+		say(0, make([]byte, binary.Size(agent.Hello{})))
+		var head [8]byte
+		for n := 0; ; n++ {
+			if _, err := io.ReadFull(there, head[:]); err != nil {
+				return
+			}
+			io.CopyN(io.Discard, there, int64(binary.LittleEndian.Uint32(head[4:])))
+			if n < 2 && binary.LittleEndian.Uint32(head[:]) == 5 {
+				say(1, []byte("mach_vm_remap: 3, and only some functions have their new code"))
+			} else {
+				say(0, make([]byte, 8))
+			}
+		}
+	}()
+	c, err := agent.Greet(here)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func TestPartly(t *testing.T) {
+	s := &Session{Conn: partial(t)}
+	if err := s.partly(); err != nil {
+		t.Error(err)
+	}
+	var why string
+	for range 2 {
+		if _, err := s.Conn.Redirect(agent.Code{Jumps: [][2]uint64{{0x1000, 0x2000}}}, 5, nil, &why, nil); err != agent.ErrPartly {
+			t.Error(err)
+		}
+	}
+	var re *link.Restart
+	if err := s.change(nil, nil, nil, &Result{}, carry{}, true, nil); !errors.As(err, &re) || re.Reasons[0] != agent.ErrPartly.Error() {
+		t.Error(err)
 	}
 }

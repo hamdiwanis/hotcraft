@@ -484,6 +484,7 @@ static int write_plan(void) {
 
 static thread_act_t stopped[4096];
 static size_t nstopped;
+static int running; // whether there may be a thread that didn't stop
 
 static int already_stopped(thread_act_t t) {
 	for (size_t i = 0; i < nstopped; i++)
@@ -504,18 +505,19 @@ static void resume_threads(void) {
 static int stop_threads(const struct redirect *r, size_t n) {
 	task_t self = mach_task_self();
 	thread_act_t me = mach_thread_self();
-	int bad = 0, found;
+	int bad = 0, found, tries = 0;
 	do {
-		found = 0;
+		found = running = 0;
 		thread_act_array_t list;
 		mach_msg_type_number_t count;
 		if (task_threads(self, &list, &count)) {
-			bad = -1;
+			bad = -1, running = 1;
 			break;
 		}
 		for (mach_msg_type_number_t i = 0; i < count; i++) {
-			if (list[i] == me || already_stopped(list[i]) || nstopped == sizeof stopped / sizeof *stopped ||
-			    thread_suspend(list[i])) {
+			int skip = list[i] == me || already_stopped(list[i]);
+			if (!skip && (nstopped == sizeof stopped / sizeof *stopped || thread_suspend(list[i]))) skip = running = 1;
+			if (skip) {
 				mach_port_deallocate(self, list[i]);
 				continue;
 			}
@@ -536,26 +538,42 @@ static int stop_threads(const struct redirect *r, size_t n) {
 #endif
 		}
 		mach_vm_deallocate(self, (mach_vm_address_t)list, count * sizeof *list);
-	} while (found); // again, for threads started meanwhile
+		if (running && !found) usleep(100); // it may just be ending
+	} while (found || (running && tries++ < 10)); // again, for threads started meanwhile
 	mach_port_deallocate(self, me);
 	return bad;
 }
 
 // stacks lists where every thread is. For each: its id, the CPU time it has
-// used, the number of addresses that follow, its program counter and the return
-// addresses on its stack. All code on macOS keeps frame pointers.
+// used, whether calls may be missing, the number of addresses that follow, its
+// program counter and the return addresses on its stack. All code on macOS
+// keeps frame pointers. An entry without addresses is about threads that
+// couldn't be read at all.
 static uint64_t frames[65536];
 static int unseen; // whether walk may have missed some
 
+// What calls a signal handler. The interrupted function isn't on the stack.
+static uint64_t trampoline;
+static int interrupts(uint64_t pc) { return trampoline && pc > trampoline && pc - trampoline <= 256; }
+
+// began reports whether an address is on a stack that the system made for a
+// thread. The calls on one of the program's own don't lead back to it.
+static int began(uint64_t at) {
+	uint64_t from, to = at;
+	int stack;
+	return next_area(&from, &to, &stack) && at >= from && stack;
+}
+
 static size_t walk(void) {
-	size_t n = 0, max = sizeof frames / sizeof *frames;
+	size_t n = 0, max = sizeof frames / sizeof *frames - 4;
 	task_t self = mach_task_self();
-	unseen = 0;
+	int missing = 0;
+	unseen = running;
 	for (size_t i = 0; i < nstopped; i++) {
 		thread_identifier_info_data_t id;
 		thread_basic_info_data_t used;
 		mach_msg_type_number_t c = THREAD_IDENTIFIER_INFO_COUNT, uc = THREAD_BASIC_INFO_COUNT;
-		if (n + 5 > max || thread_info(stopped[i], THREAD_IDENTIFIER_INFO, (thread_info_t)&id, &c) ||
+		if (n + 6 > max || thread_info(stopped[i], THREAD_IDENTIFIER_INFO, (thread_info_t)&id, &c) ||
 		    thread_info(stopped[i], THREAD_BASIC_INFO, (thread_info_t)&used, &uc)) {
 			unseen = 1;
 			continue;
@@ -571,10 +589,10 @@ static size_t walk(void) {
 			unseen = 1;
 			continue;
 		}
-		n += 3;
+		n += 4;
 		frames[n++] = arm_thread_state64_get_pc(st);
 		frames[n++] = arm_thread_state64_get_lr(st);
-		uint64_t fp = arm_thread_state64_get_fp(st);
+		uint64_t fp = arm_thread_state64_get_fp(st), first = arm_thread_state64_get_sp(st);
 #else
 		x86_thread_state64_t st;
 		c = x86_THREAD_STATE64_COUNT;
@@ -582,30 +600,37 @@ static size_t walk(void) {
 			unseen = 1;
 			continue;
 		}
-		n += 3;
+		n += 4;
 		frames[n++] = st.__rip;
-		uint64_t fp = st.__rbp;
+		uint64_t fp = st.__rbp, first = st.__rsp;
 #endif
+		int cut = interrupts(head[4]);
 		for (int depth = 0; fp; depth++) {
 			if (depth == 512 || n == max) {
-				unseen = 1;
+				cut = 1;
 				break;
 			}
 			uint64_t pair[2];
 			mach_vm_size_t got = 0; // a bad pointer is an error here, not a crash
 			if (mach_vm_read_overwrite(self, fp, sizeof pair, (mach_vm_address_t)pair, &got) || got != sizeof pair) {
-				unseen = 1;
+				cut = 1;
 				break;
 			}
 			frames[n++] = pair[1] & 0x7fffffffffff; // without a pointer signature
+			first = fp;
+			cut |= interrupts(frames[n - 1]);
 			if (pair[0] <= fp) {
-				unseen |= pair[0] != 0; // on another stack
+				cut |= pair[0] != 0; // on another stack
 				break;
 			}
 			fp = pair[0];
 		}
-		head[2] = (uint64_t)(&frames[n] - head) - 3;
+		head[2] = cut || !began(first);
+		head[3] = (uint64_t)(&frames[n] - head) - 4;
+		missing |= head[2] != 0;
 	}
+	if (unseen) memcpy(&frames[n], (uint64_t[4]){0, 0, 1, 0}, 32), n += 4;
+	unseen |= missing;
 	return n;
 }
 
@@ -669,10 +694,10 @@ static ssize_t threads(unsigned char *out) {
 	uint64_t mine = (uintptr_t)&nareas;
 	struct area a = {0};
 	while (nareas < most && next_area(&a.from, &a.to, &a.stack)) areas[nareas++] = a;
-	int bad = stop_threads(0, 0) < 0 || nareas == most;
+	int bad = stop_threads(0, 0) < 0 || running || nareas == most;
 	for (size_t i = 0; i < nstopped && !bad; i++) {
 		struct thread t = {0};
-		if (state(i, &t)) continue;
+		if ((bad = state(i, &t) != 0)) break;
 		size_t k = 0;
 		while (k < nareas && (t.sp < areas[k].from || t.sp >= areas[k].to)) k++;
 		if ((bad = k == nareas)) break;
@@ -692,8 +717,8 @@ static ssize_t threads(unsigned char *out) {
 // is none, and navoid means that it can't tell.
 static long in_use(void) {
 	size_t end = navoid ? walk() : 0;
-	for (uint64_t *t = frames; t < frames + end; t += 3 + t[2])
-		for (uint64_t *pc = t + 3; pc < t + 3 + t[2]; pc++)
+	for (uint64_t *t = frames; t < frames + end; t += 4 + t[3])
+		for (uint64_t *pc = t + 4; pc < t + 4 + t[3]; pc++)
 			for (size_t i = 0; i < navoid; i++) // a call can be a function's last instruction
 				if (*pc >= avoid[i].from && *pc <= avoid[i].to) return (long)i;
 	return navoid && (unseen || crashes()) ? (long)navoid : -1;
@@ -702,6 +727,7 @@ static long in_use(void) {
 static int use_signal(int sig) { return (void)sig, 0; }
 static void agent_init(void) {
 	if (loaded) return;
+	trampoline = (uint64_t)(uintptr_t)dlsym(RTLD_DEFAULT, "_sigtramp") & 0x7fffffffffff;
 	_dyld_register_func_for_add_image(image_added);
 	_dyld_register_func_for_remove_image(image_removed);
 }

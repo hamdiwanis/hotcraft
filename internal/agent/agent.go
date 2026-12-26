@@ -503,15 +503,18 @@ func (a *Conn) Threads() (out []pause.Thread, err error) {
 	return out, err
 }
 
-// stacks reads a list of threads: id, CPU time, how many addresses, and those.
+// stacks reads a list of threads: id, CPU time, whether some calls are missing,
+// how many addresses, and those.
 func stacks(b []byte) (out []pause.Stack, err error) {
 	for len(b) > 0 {
-		if len(b) < 24 {
+		if len(b) < 32 {
 			return nil, errors.New("unexpected list of threads from the agent")
 		}
 		s := pause.Stack{Thread: le.Uint64(b), Ran: le.Uint64(b[8:])}
-		n := le.Uint64(b[16:])
-		b = b[24:]
+		s.Cut = le.Uint64(b[16:]) != 0
+		s.Lost = s.Cut
+		n := le.Uint64(b[24:])
+		b = b[32:]
 		if n > uint64(len(b)/8) {
 			return nil, errors.New("unexpected list of threads from the agent")
 		}

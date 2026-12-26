@@ -23,6 +23,9 @@ func Room(pid int, sp, own uint64, others []uint64) uint64 { return 0 }
 // MainEnded is only for Linux.
 func MainEnded(pid int) bool { return false }
 
+// Ended reports whether nothing of a process runs any more.
+func Ended(pid int) bool { return syscall.Kill(pid, 0) == syscall.ESRCH }
+
 // Copy is only for Linux.
 func Copy(pid int, own [][2]uint64, loaded []Frame, regs []uint64) (func() []Stack, error) {
 	return nil, errors.ErrUnsupported

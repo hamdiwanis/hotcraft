@@ -569,8 +569,8 @@ func (f *Forks) Stacks(own [][2]uint64, learnt []pause.Frame) (out []pause.Stack
 		} else {
 			at, err = c.Stacks(own, learnt)
 		}
-		if err != nil && !errors.Is(err, ErrGone) {
-			at = append(at, pause.Stack{Cut: true})
+		if err != nil && !errors.Is(err, ErrGone) && !pause.Ended(int(c.PID)) {
+			at = append(at, pause.Stack{Cut: true, Lost: true})
 		}
 		mu.Lock()
 		defer mu.Unlock()
