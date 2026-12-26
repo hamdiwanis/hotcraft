@@ -1,8 +1,11 @@
 // hotcraft agent: a small library preloaded into the program being edited.
 //
-// It makes no decisions. The hotcraft process links the new code and tells
-// the agent what to do over a Unix socket: look up a symbol, write memory,
-// register unwind tables, redirect functions.
+// The hotcraft process links the new code and tells the agent what to do over a
+// Unix socket: look up a symbol, write memory, register unwind tables, redirect
+// functions. The agent only chooses what can't wait for an answer: which free
+// memory new code gets (pool_near), before the program takes it, and while threads
+// are stopped, whether one comes back to replaced code (beneath) and whether to
+// try again or give up (commit).
 #define _GNU_SOURCE
 #undef _FORTIFY_SOURCE // its __memcpy_chk isn't the one below
 #include <dlfcn.h>
