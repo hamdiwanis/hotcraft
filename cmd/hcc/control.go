@@ -146,8 +146,8 @@ func (r *runner) facts() (st control.Status) {
 		return st
 	}
 	st.Deoptimized = r.s.Deoptimized()
-	for _, f := range r.s.Patched() {
-		st.Patched = append(st.Patched, control.Function{Name: f.Name, File: f.File, Line: f.Line, Unrun: f.Unrun})
+	for _, f := range r.s.Patched() { // what crashed did run
+		st.Patched = append(st.Patched, control.Function{Name: f.Name, File: f.File, Line: f.Line, Unrun: f.Unrun && len(r.crashes) == 0})
 	}
 	if r.alive {
 		st.PID = int(r.s.Conn.PID)

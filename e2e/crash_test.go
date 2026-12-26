@@ -392,6 +392,9 @@ func TestCrashCommands(t *testing.T) {
 		t.Errorf("event %+v", e)
 	}
 	a.says("status", "waiting after a crash", "last: the program crashed (floating point exception) in ratio(int, int)")
+	if said, err := a.hcc("status"); err != nil || strings.Contains(said, "not run yet") {
+		t.Errorf("ratio(int, int) has run: %v %s", err, said)
+	}
 
 	from := len(a.snapshot(&a.log))
 	a.says("retry", "the program goes on: ratio(int, int) runs again")
