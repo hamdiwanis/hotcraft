@@ -63,8 +63,10 @@ hcc looks at the files' dates and sizes itself, and needs no notice from the sys
 
 ## CI
 
-`hcc doctor` ends with 1 if something is wrong, otherwise with 0. So a step in CI,
-after the build, can check that a project still works with hcc:
+`hcc doctor` ends with 1 if it found a `✗`: hcc can't patch programs on this machine,
+can't start yours or compile its files, or the build uses `-flto`. Otherwise it ends
+with 0, also when it has notes with `!`, such as `saves of util.c will be refused`. So a
+step in CI, after the build, can check that hcc still works for a project as a whole:
 
 ```bash
 hcc doctor -p build -build "cmake --build build" -- build/app

@@ -283,12 +283,16 @@ func (d *doctor) commands(exe string) {
 	d.warn()
 	merged := 0
 	for _, e := range all {
-		if slices.ContainsFunc(e.Args, func(a string) bool { return a == "-flto" || strings.HasPrefix(a, "-flto=") }) {
+		lto := false
+		for _, a := range e.Args {
+			lto = a != "-fno-lto" && (lto || a == "-flto" || strings.HasPrefix(a, "-flto="))
+		}
+		if lto {
 			merged++
 		}
 	}
 	if merged > 0 {
-		d.doubt("Build without -flto", "%d of %d files are built with -flto. The linker may then merge functions, and hcc can't find them all", merged, len(all))
+		d.wrong("Build without -flto", "%d of %d files are built with -flto. The linker may then merge functions, and hcc can't find them all", merged, len(all))
 	}
 	unsure := s.Unsure()
 	for _, f := range slices.Sorted(maps.Keys(unsure)) {

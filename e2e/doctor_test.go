@@ -111,7 +111,9 @@ func TestDoctorBuilds(t *testing.T) {
 		t.Parallel()
 		a := build(t, "app")
 		a.write("compile_commands.json", strings.ReplaceAll(a.text("compile_commands.json"), `"-O0"`, `"-O0","-flto"`))
-		a.doctor(0, "! 4 of 4 files are built with -flto", "Build without -flto")
+		a.doctor(1, "✗ 4 of 4 files are built with -flto", "Build without -flto")
+		a.write("compile_commands.json", strings.ReplaceAll(a.text("compile_commands.json"), `"-flto"`, `"-flto","-fno-lto"`))
+		a.doctor(0, "✓ the program's files compile")
 	})
 	t.Run("without debug information", func(t *testing.T) {
 		t.Parallel()
