@@ -1481,16 +1481,22 @@ func demangle(names []string) []string {
 	if len(names) == 0 {
 		return nil
 	}
+	in := slices.Clone(names)
+	for i, n := range in {
+		if runtime.GOOS == "darwin" && strings.HasPrefix(n, "_Z") {
+			in[i] = "_" + n // c++filt expects the symbol, not the C++ name
+		}
+	}
 	cmd := exec.Command("c++filt")
-	cmd.Stdin = strings.NewReader(strings.Join(names, "\n") + "\n")
+	cmd.Stdin = strings.NewReader(strings.Join(in, "\n") + "\n")
 	b, err := cmd.Output()
 	out := strings.Split(strings.TrimSpace(string(b)), "\n")
 	if err != nil || len(out) != len(names) {
 		return names
 	}
 	for i := range out {
-		if runtime.GOOS == "darwin" && out[i] == names[i] {
-			out[i] = strings.TrimPrefix(out[i], "_") // a C function
+		if runtime.GOOS == "darwin" && out[i] == in[i] {
+			out[i] = strings.TrimPrefix(names[i], "_") // a C function
 		}
 	}
 	return out

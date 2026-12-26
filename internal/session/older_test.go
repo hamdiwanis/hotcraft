@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
@@ -75,7 +76,11 @@ func TestOlderObjects(t *testing.T) {
 		lacks = append(lacks, filepath.Base(source))
 	}
 	slices.Sort(lacks)
-	if want := []string{"first.cpp", "main.cpp", "table.cpp"}; !slices.Equal(lacks, want) {
+	want := []string{"first.cpp", "main.cpp", "table.cpp"}
+	if runtime.GOOS == "darwin" { // its programs only have the paths of their object files, so another build's isn't seen
+		want = slices.Insert(want, 2, "other.cpp")
+	}
+	if !slices.Equal(lacks, want) {
 		t.Errorf("%q lack a change, want %q", lacks, want)
 	}
 	if err := s.Learn(); err != nil {
