@@ -70,7 +70,15 @@ func TestCarry(t *testing.T) {
 	a.carried(first, 32)
 
 	// Another function before one that is called through the table.
-	a.patched(a.edit("carry.h", "virtual int sides()", "virtual int corners() { return 9; }\n\tvirtual int sides()"), "*")
+	const forgotten = "the virtual functions of game::Shape changed: an object that the hooks didn't make again can crash the program"
+	if strings.Contains(said, "virtual functions") {
+		t.Errorf("no virtual function changed: %s", said)
+	}
+	said = a.edit("carry.h", "virtual int sides()", "virtual int corners() { return 9; }\n\tvirtual int sides()")
+	a.patched(said, "*")
+	if !strings.Contains(said, forgotten) {
+		t.Errorf("want %q in: %s", forgotten, said)
+	}
 	a.want(a.next(), "sides", "4", "hooks", "2")
 	a.patched(a.edit("other.cpp", "shape.sides()", "shape.sides() * 10 + shape.corners()"), "count_sides(game::Shape&)")
 	a.want(a.next(), "sides", "49")

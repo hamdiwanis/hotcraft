@@ -3,6 +3,7 @@ package session
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -130,6 +131,10 @@ func (s *Session) carry(todo []*part) (c carry, reasons []string) {
 	if moved = demangle(moved); len(moved) > 0 {
 		slices.Sort(moved)
 		c.notes[0] += "; new memory for " + strings.Join(moved, ", ")
+	}
+	virtual := slices.DeleteFunc(slices.Sorted(maps.Values(class)), func(n string) bool { return !now[n] })
+	if len(virtual) > 0 {
+		c.notes = append(c.notes, fmt.Sprintf("the virtual functions of %s changed: an object that the hooks didn't make again can crash the program", strings.Join(virtual, ", ")))
 	}
 	return c, reasons
 }

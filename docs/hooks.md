@@ -109,7 +109,9 @@ HOTCRAFT_AFTER_PATCH(hero) {
 `HOTCRAFT_CARRIES` is your promise that the hooks take care of every object of
 the type. hotcraft can't check that. A type that contains a `Hero` and changes
 with it needs its own promise, and hotcraft names it if that is missing. Adding or
-moving virtual functions works the same way.
+moving virtual functions works the same way. hotcraft then reminds you: "the virtual
+functions of Hero changed: an object that the hooks didn't make again can crash the
+program".
 
 What the hooks have to do:
 
@@ -164,6 +166,9 @@ function made for one line. Set pointers to null before you free what holds them
 
 The rest is up to you. hotcraft doesn't find:
 
+- objects that your hooks forgot. One with virtual functions still has the
+  old table of them: its next virtual call crashes or runs another function. In memory,
+  hotcraft can't tell such an object from one that you deleted
 - pointers to objects on the heap that your hooks make again. `main` can't keep
   one of those either
 - pointers in another form: compressed, or as bytes in a local array of `char`
