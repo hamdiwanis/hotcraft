@@ -27,6 +27,7 @@ type Forks struct {
 	all    map[*fork]bool
 	met    bool // there was one
 	frames []pause.Frame
+	unwind []unwind
 	closed bool
 	fits   func(Loaded) error // of the last change that isn't in the log anymore
 	old    func(Loaded) error
@@ -40,6 +41,7 @@ type change struct {
 	body []byte
 	at   time.Time
 
+	fresh  bool  // it tells all unwinders about new code
 	code   *Code // of a redirect
 	jump   uint64
 	empty  []pause.Code
@@ -82,6 +84,9 @@ func (f *Forks) add(c change) {
 	defer f.mu.Unlock()
 	if c.at = time.Now(); c.code != nil {
 		c.images = f.program.images
+	}
+	if c.fresh {
+		f.unwind = append(f.unwind, unwind{f.first + len(f.log), c.body[:24]})
 	}
 	f.log = append(f.log, c)
 	for k := range f.all {
@@ -149,6 +154,9 @@ func (f *Forks) begin() {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.fits, f.log, f.first = fits(f.fits, f.log), nil, 0
+		for i := range f.unwind {
+			f.unwind[i].by = -1
+		}
 	}
 }
 
@@ -275,11 +283,20 @@ func (f *Forks) compare(k *fork) {
 			k.loaded = 0
 		}
 	}()
-	if k.mixed || k.fits == nil && old == nil {
+	known := f.unwinds(k.has)
+	if (k.mixed || k.fits == nil && old == nil) && len(known) == 0 {
 		return
 	}
 	k.Claim()
 	if _, err := k.Images(); err != nil {
+		return
+	}
+	if err := k.meet(known, k.LastImage, false); err != nil && !k.gone(time.After(100*time.Millisecond)) {
+		f.mu.Lock()
+		k.err = cmp.Or(k.err, err)
+		f.mu.Unlock()
+	}
+	if k.mixed || k.fits == nil && old == nil {
 		return
 	}
 	own := slices.DeleteFunc(slices.Clone(k.images), func(l Loaded) bool { return l.ID <= k.LastImage })
@@ -329,7 +346,9 @@ func (k *fork) gone(late <-chan time.Time) bool {
 // repeat makes a change that the program got. It reports whether the fork runs
 // other code now. It doesn't if it has none of the libraries that this is about.
 func (f *Forks) repeat(k *fork, c *change) (got bool, err error) {
-	if c.code == nil {
+	if c.op == opUnwind {
+		return false, k.repeatUnwind(c)
+	} else if c.code == nil {
 		_, err := k.request(c.op, c.body)
 		return false, err
 	}

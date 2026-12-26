@@ -191,6 +191,7 @@ running program.
 | `clear would be destroyed by code of another library`<br>`it needs its own copy of clear` | Two libraries share something that would be in two places | |
 | `hcc can't tell whether a new build would have one scores for the program and libplug.so, or two` | A new inline variable, a static variable of an inline function or template, or the address of an inline function. Which copy the loader takes depends on how the libraries are linked, for example with `-Bsymbolic` | Build and start again, or use `-build` |
 | `the program and libplug.so each have a scores of their own, and a new build would have only one` | They were apart until this save, or the library was built after a patch had added `scores` | Build and start again, or use `-build` |
+| `app has its own copy of the code that handles exceptions, and hcc can't find __register_frame in it: don't strip it, or link it without -static-libgcc` | Exceptions would end the program in new code. With `-static-libgcc`, each program and library has its own copy, which has to be told about new code | As it says |
 | `another library would use scores of libplug.so, which the program can close` | It would be gone after `dlclose` | Build and start again, or use `-build` |
 | `pointers to clear lead to the copy of libplug.so, which doesn't have it any more` | `clear` is an inline function that a patch added, and its address is the same in all modules | Build and start again, or use `-build` |
 

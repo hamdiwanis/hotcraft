@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/child"
+	"github.com/hamdiwanis/hotcraft/internal/image"
 	"github.com/hamdiwanis/hotcraft/internal/pause"
 )
 
@@ -138,13 +139,14 @@ type Hello struct {
 type Conn struct {
 	c net.Conn
 	Hello
-	since   atomic.Int64 // when the unanswered request was made
-	replies chan answer
-	over    chan struct{} // closed when nothing more is read
-	loads   chan uint32
-	Forks   *Forks     // of the program, or nil
-	images  []Loaded   // the latest list
-	latest  sync.Mutex // for sending to loads
+	since     atomic.Int64 // when the unanswered request was made
+	replies   chan answer
+	over      chan struct{} // closed when nothing more is read
+	loads     chan uint32
+	Forks     *Forks                     // of the program, or nil
+	images    []Loaded                   // the latest list
+	unwinders map[uint64]*image.Unwinder // by ID of a library, nil for one without
+	latest    sync.Mutex                 // for sending to loads
 
 	mu      sync.Mutex
 	crashes []*Crash // not asked for yet
@@ -399,12 +401,6 @@ func (a *Conn) File(addr, n, off uint64, path string) error {
 	body := le.AppendUint64(le.AppendUint64(le.AppendUint64(nil, addr), n), off)
 	_, err := a.request(80, append(body, path...))
 	return err
-}
-
-// RegisterUnwind makes exceptions and backtraces work in loaded code. pc is an
-// address in it.
-func (a *Conn) RegisterUnwind(addr, n, pc uint64) error {
-	return a.change(4, le.AppendUint64(le.AppendUint64(le.AppendUint64(nil, addr), n), pc))
 }
 
 // Describe gives debuggers an object file. The result is for Forget.

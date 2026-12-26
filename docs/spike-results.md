@@ -1106,6 +1106,14 @@ in all three.
   doesn't see a linker script that hides only some names. In 80
   random mixes of modules, link options and saves on Linux x86-64, 71 gave the same
   copies as a new build, and hcc refused the other 9.
+- **Exceptions** pass through old and new code of the program and all libraries, in
+  each mix. With `-static-libgcc`, a program or library has its own copy of the code
+  that looks for a function's callers, and each copy has to know the new code. hcc
+  finds `__register_frame` in the symbols of each file, also of libraries that are
+  loaded later and of those that a fork loads itself. It refuses to patch one that
+  has such a copy without that name. A library of somebody else that is stripped
+  isn't found: an exception that it throws through new code ends the program.
+  LLVM's libunwind wants one entry at a time instead of a list, on Linux too.
 - **The address of a new inline function** is the same in all those modules too.
   Constants have one address in each. So has a function that a patch added and
   that a library built later has as well: that matters only if they compare it.

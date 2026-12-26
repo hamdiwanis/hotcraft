@@ -310,6 +310,9 @@ func (s *Session) look() error {
 		}
 	}
 	s.images = now
+	if err := s.Conn.Meet(); err != nil {
+		return err
+	}
 	s.comers = slices.DeleteFunc(s.comers, func(c comer) bool { _, ok := now[c.at.ID]; return !ok })
 	if s.basis == nil {
 		mark(s.units, s.modules())
@@ -1268,6 +1271,14 @@ func (s *Session) change(mods []*module, patches []*link.Patch, units map[*part]
 		return err
 	} else if len(why) > 0 {
 		return &link.Restart{Reasons: demangle(why)}
+	}
+	for i, m := range mods {
+		if patches[i].Unwind == 0 {
+			continue
+		}
+		if who, bad := s.Conn.NoUnwinder(m.at.From); bad {
+			return &link.Restart{Reasons: []string{filepath.Base(who) + " has its own copy of the code that handles exceptions, and hcc can't find __register_frame in it: don't strip it, or link it without -static-libgcc"}}
+		}
 	}
 	for i, m := range mods {
 		if err := m.prog.Mark(patches[i]); err != nil {

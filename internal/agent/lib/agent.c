@@ -66,20 +66,9 @@ static uint64_t page_size;
 static char errbuf[256];
 #define FAIL(...) (snprintf(errbuf, sizeof errbuf, __VA_ARGS__), -1)
 
-extern void __register_frame(const void *);
-#ifndef __APPLE__
-extern const void *_Unwind_Find_FDE(void *pc, void *bases);
-#endif
-
-static int one_by_one(void) {
 #ifdef __APPLE__
-	return 1;
-#else
-	Dl_info mine, llvm;
-	void *f = dlsym(RTLD_DEFAULT, "__unw_add_dynamic_fde");
-	return f && dladdr(f, &llvm) && dladdr((void *)__register_frame, &mine) && mine.dli_fbase == llvm.dli_fbase;
+extern void __register_frame(const void *);
 #endif
-}
 
 // In crash.c, which is compiled together with this file.
 static void crash_init(const sigset_t *mask);
@@ -2069,6 +2058,53 @@ static int uses(uint32_t op, const unsigned char *p, uint32_t n) {
 	return 1;
 }
 
+static void one_by_one(void (*add)(const void *), uint64_t at, uint64_t n) {
+	for (uint64_t end = at + n; at < end;) {
+		uint32_t len, id;
+		memcpy(&len, (void *)at, 4);
+		if (!len) break;
+		memcpy(&id, (void *)(at + 4), 4);
+		if (id) add((void *)at);
+		at += 4 + len;
+	}
+}
+
+#ifndef __APPLE__
+struct unwinder {
+	uint64_t image, add, search, single; // search may be 0
+};
+
+static int is_loaded(uint64_t id) {
+	int yes = 0;
+	pthread_mutex_lock(&images_lock);
+	for (size_t i = 0; i < nimages; i++) yes |= images[i].id == id;
+	pthread_mutex_unlock(&images_lock);
+	return yes;
+}
+
+// teach tells unwinders about new code, but not those that are gone.
+static int teach(uint64_t at, uint64_t len, uint64_t pc, const unsigned char *list, size_t n) {
+	int rc = 0;
+	pthread_mutex_lock(&closing_lock);
+	if (!settled()) rc = FAIL("a library was closed");
+	for (size_t i = 0; !rc && i < n; i++) {
+		struct unwinder u;
+		void *bases[3];
+		memcpy(&u, list + i * sizeof u, sizeof u);
+		if (!is_loaded(u.image)) continue;
+		void (*add)(const void *) = (void (*)(const void *))u.add;
+		if (u.single)
+			one_by_one(add, at, len);
+		else
+			add((void *)at);
+		// The first search allocates memory. A crash may be in malloc.
+		if (u.search) ((const void *(*)(void *, void *))u.search)((void *)pc, bases);
+	}
+	pthread_mutex_unlock(&closing_lock);
+	return rc;
+}
+#endif
+
 static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 	uint64_t a = 0, b = 0;
 	if (n >= 8) memcpy(&a, p, 8);
@@ -2103,26 +2139,22 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 		return reply(fd, FAIL("not on macOS"), 0, 0);
 #endif
 	}
-	case OP_EHREG: // address, length of a list of CIEs and FDEs ending in a zero word, a pc
+	case OP_EHREG: { // address, length of a list of CIEs and FDEs ending in a zero word, a pc, 1 if it's a change of the program, unwinders
+		uint64_t more[2];
+		memcpy(more, p + 16, sizeof more);
 		pthread_mutex_lock(&changing);
-		// libunwind takes one FDE at a time, libgcc all of them.
-		for (uint64_t at = a; one_by_one() && at < a + b;) {
-			uint32_t len, id;
-			memcpy(&len, (void *)at, 4);
-			if (!len) break;
-			memcpy(&id, (void *)(at + 4), 4);
-			if (id) __register_frame((void *)at);
-			at += 4 + len;
-		}
-#ifndef __APPLE__
-		if (!one_by_one()) __register_frame((void *)a);
-		// The first search allocates memory. A crash may be in malloc.
-		uint64_t pc;
-		void *bases[3];
-		memcpy(&pc, p + 16, 8);
-		_Unwind_Find_FDE((void *)pc, bases);
+#ifdef __APPLE__
+		one_by_one(__register_frame, a, b);
+		int rc = 0;
+#else
+		int rc = teach(a, b, more[0], p + 32, (n - 32) / sizeof(struct unwinder));
 #endif
-		return reply(fd, changed(0), 0, 0);
+		if (!more[1]) {
+			pthread_mutex_unlock(&changing);
+			return reply(fd, rc, 0, 0);
+		}
+		return reply(fd, changed(rc), 0, 0);
+	}
 	case OP_PREPARE:
 		return reply(fd, prepare((struct redirect *)p, n / sizeof(struct redirect)), 0, 0);
 	case OP_ORIGINAL: // after OP_PREPARE
