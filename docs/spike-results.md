@@ -919,7 +919,7 @@ any moment. These were tried on Linux x86-64:
 |---|---|
 | nothing is going on | The program goes on with the code it has. |
 | it attaches | The borrowed thread finds its own way back. |
-| the threads stand still (`ptrace`) | The kernel lets them go. Calls such as `epoll_wait` used to return early then. Now each thread is prepared as soon as it stops. |
+| the threads stand still (`ptrace`) | The kernel lets them go. Signals that had stopped a thread aren't lost. Calls such as `epoll_wait` only return early if hotcraft was still stopping threads: each one is prepared as soon as hotcraft sees that it stopped. |
 | it waits for `hotcraft_frame()`, or holds a thread there | The agent lets the thread go. |
 | a hook runs, or between the hooks and the patch | The hooks after the patch used to be left out, so whatever a "before" hook had locked stayed locked. Now the agent knows them beforehand and runs them. |
 | the agent writes the jumps | They all get in. The threads may be running again by then, so on x86 a function first gets a jump to itself, which holds them until the real one is complete. |
@@ -1542,7 +1542,10 @@ nested function's jump to a label of the function around it went to the old copy
   something may still use them, and a new copy comes. After about 60 such times,
   the memory near the program is full and `hcc attach` asks for a restart.
 - **If hotcraft is killed while threads stand still,** calls such as `epoll_wait`
-  return early on Linux arm64. On x86-64 they go on waiting.
+  return early on Linux arm64. On x86-64 they go on waiting, unless hotcraft was
+  still stopping threads: those that it hadn't prepared yet return `EINTR`. That
+  takes milliseconds, so it is rare. Only a second process could avoid it, one
+  that does the stopping and isn't killed along with hotcraft.
 - **New parameters or another result type of `main` need a restart:** nothing calls
   it again.
 - **Lambdas:** adding, removing, moving and changing them goes live. A closure

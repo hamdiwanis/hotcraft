@@ -27,6 +27,7 @@ const (
 	wAll      = 0x40000000
 	cldExited = 1
 	cldDumped = 3
+	cldTraced = 4 // CLD_TRAPPED
 
 	sysPidfdOpen = 434
 	pollIn       = 1
@@ -255,7 +256,7 @@ func (t *tracer) collect(threads []*thread) {
 		if th.gone || th.tid == t.pid {
 			continue
 		}
-		if code, e := waitid(th.tid, wExited|wNoWait); over(code) || e == syscall.ECHILD {
+		if code, _, e := waitid(th.tid, wExited|wNoWait); over(code) || e == syscall.ECHILD {
 			waitid(th.tid, wExited)
 			th.gone, t.over = true, t.over || th.stopped || code == 0
 		}
@@ -336,11 +337,12 @@ func (t *tracer) poll(th *thread) error {
 
 const nothing = syscall.WaitStatus(0xffff) // neither stopped nor ended
 
-// report takes what the kernel has to say about a thread.
+// report returns what the kernel has to say about a thread.
 func (t *tracer) report(th *thread) (syscall.WaitStatus, error) {
 	// Look before taking: if this is the whole program ending, its exit
-	// status is for Wait.
-	code, e := waitid(th.tid, wExited|wStopped|wNoWait)
+	// status is for Wait. And a stop is never taken: the kernel would forget
+	// the signal, and it would be lost if hotcraft is killed.
+	code, status, e := waitid(th.tid, wExited|wStopped|wNoWait)
 	if e == syscall.EINTR {
 		return nothing, nil
 	}
@@ -349,11 +351,14 @@ func (t *tracer) report(th *thread) (syscall.WaitStatus, error) {
 		th.gone, t.over = true, t.over || th.tid != t.pid
 		return nothing, nil
 	}
-	if code == 0 {
+	if code == cldTraced {
+		return syscall.WaitStatus(status<<8 | 0x7f), nil
+	}
+	if !over(code) {
 		return nothing, nil // nothing yet
 	}
 	var ws syscall.WaitStatus
-	if over(code) && th.tid == t.pid {
+	if th.tid == t.pid {
 		th.gone = true
 		if !t.child {
 			syscall.Wait4(th.tid, &ws, wAll|syscall.WNOHANG, nil) // its parent hears of it only now
@@ -363,16 +368,16 @@ func (t *tracer) report(th *thread) (syscall.WaitStatus, error) {
 	if n, err := syscall.Wait4(th.tid, &ws, wAll|syscall.WNOHANG, nil); err != nil || n == 0 {
 		return nothing, nil
 	}
-	th.gone = ws.Exited() || ws.Signaled()
+	th.gone = true
 	return ws, nil
 }
 
-// waitid asks what became of a thread. It returns 0 if there is nothing new. The
+// waitid asks what became of a thread. The code is 0 if there is nothing new. The
 // kernel also tells of stops that nobody asked for.
-func waitid(tid, what int) (code int32, e syscall.Errno) {
+func waitid(tid, what int) (code, status int32, e syscall.Errno) {
 	var info [128]byte
 	_, _, e = syscall.RawSyscall6(syscall.SYS_WAITID, pPID, uintptr(tid), uintptr(unsafe.Pointer(&info)), uintptr(what|wAll|syscall.WNOHANG), 0, 0)
-	return *(*int32)(unsafe.Pointer(&info[8])), e
+	return *(*int32)(unsafe.Pointer(&info[8])), *(*int32)(unsafe.Pointer(&info[24])), e
 }
 
 func over(code int32) bool { return code >= cldExited && code <= cldDumped }
