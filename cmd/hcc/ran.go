@@ -115,15 +115,13 @@ func missing(r *session.Ran) string {
 }
 
 func askRan(args []string) error {
-	fs := flag.NewFlagSet("ran", flag.ExitOnError)
-	fs.Usage = func() { fmt.Fprint(os.Stderr, usage) }
+	fs := flag.NewFlagSet("ran", flag.ContinueOnError)
 	pid := fs.Int("pid", 0, "")
 	seconds := fs.Float64("seconds", 0, "")
 	edit := fs.Bool("edit", false, "")
-	fs.Parse(args)
-	if fs.NArg() > 0 || *seconds < 0 {
-		fs.Usage()
-		os.Exit(2)
+	onlyFlags(fs, args)
+	if *seconds < 0 {
+		mistake("-seconds can't be less than 0")
 	}
 	s, err := choose(*pid)
 	if err != nil {

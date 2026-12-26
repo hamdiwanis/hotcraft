@@ -19,13 +19,11 @@ func askDeoptimize(args []string) error { return askAboutFile("deoptimize", args
 func askOptimize(args []string) error   { return askAboutFile("optimize", args) }
 
 func askAboutFile(cmd string, args []string) error {
-	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
-	fs.Usage = func() { fmt.Fprint(os.Stderr, usage) }
+	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	pid := fs.Int("pid", 0, "")
-	fs.Parse(args)
+	readFlags(fs, args)
 	if fs.NArg() != 1 {
-		fs.Usage()
-		os.Exit(2)
+		mistake("which file? hcc %s FILE", cmd)
 	}
 	file := fs.Arg(0)
 	if _, err := os.Stat(file); err == nil {

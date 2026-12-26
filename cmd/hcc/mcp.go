@@ -180,13 +180,7 @@ type mcpServer struct {
 }
 
 func askMCP(args []string) error {
-	fs := flag.NewFlagSet("mcp", flag.ExitOnError)
-	fs.Usage = func() { fmt.Fprint(os.Stderr, usage) }
-	fs.Parse(args)
-	if fs.NArg() > 0 {
-		fs.Usage()
-		os.Exit(2)
-	}
+	onlyFlags(flag.NewFlagSet("mcp", flag.ContinueOnError), args)
 	(&mcpServer{out: os.Stdout, calls: map[string]bool{}}).serve(os.Stdin)
 	return nil
 }

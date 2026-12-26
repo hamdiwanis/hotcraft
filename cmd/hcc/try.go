@@ -1,57 +1,35 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"flag"
-	"fmt"
-	"os"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/try"
 )
 
-const tryUsage = `hcc try fetches a well-known program, builds it and starts it, ready to edit.
-
-  hcc try NAME [-dir DIR] [-log FILE] [-v]
-
-  -dir DIR   where to put it (default: a folder with its name, right here).
-             The next time, hcc goes on with what is there
-
-NAME is one of these:
-
-`
-
-func listPrograms() {
-	fmt.Print(tryUsage)
-	for _, p := range try.Programs {
-		fmt.Printf("  %-9s  %s\n", p.Name, p.About)
-	}
-}
-
 func prepareTry(args []string) (*runner, error) {
-	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
-		listPrograms()
-		os.Exit(0)
-	}
-	var p *try.Program
-	for _, known := range try.Programs {
-		if known.Name == args[0] {
-			p = known
-		}
-	}
-	if p == nil {
-		return nil, fmt.Errorf("hcc doesn't know a program %q; hcc try lists those it does", args[0])
-	}
-	fs := flag.NewFlagSet("try", flag.ExitOnError)
-	fs.Usage = listPrograms
-	dir := fs.String("dir", p.Name, "")
+	fs := flag.NewFlagSet("try", flag.ContinueOnError)
+	dir := fs.String("dir", "", "")
 	log := fs.String("log", "", "")
 	verbose := fs.Bool("v", false, "")
-	fs.Parse(args[1:])
-	if fs.NArg() > 0 {
-		return nil, fmt.Errorf("hcc try %s takes no %q", p.Name, fs.Arg(0))
+	if len(args) == 0 {
+		args = []string{"-h"}
 	}
+	if strings.HasPrefix(args[0], "-") {
+		readFlags(fs, args)
+		mistake("which program? hcc try NAME, and then the options; hcc try lists the names")
+	}
+	i := slices.IndexFunc(try.Programs, func(p *try.Program) bool { return p.Name == args[0] })
+	if i < 0 {
+		mistake("hcc doesn't know a program %q; hcc try lists those it does", args[0])
+	}
+	p := try.Programs[i]
+	onlyFlags(fs, args[1:])
+	*dir = cmp.Or(*dir, p.Name)
 	logTo(*log)
 	note := func(format string, args ...any) { say("›", format, args...) }
 	r := &runner{verbose: *verbose}

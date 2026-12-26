@@ -14,18 +14,18 @@ import (
 )
 
 func prepareTest(args []string) (*runner, error) {
-	fs := flag.NewFlagSet("test", flag.ExitOnError)
-	fs.Usage = func() { fmt.Fprint(os.Stderr, usage) }
+	fs := flag.NewFlagSet("test", flag.ContinueOnError)
 	db := fs.String("p", "", "")
 	target := fs.String("target", "", "")
 	only := fs.Bool("n", false, "")
 	manual := fs.Bool("manual", false, "")
 	verbose := fs.Bool("v", false, "")
 	log := fs.String("log", "", "")
-	fs.Parse(args)
-	if fs.NArg() == 0 || fs.NArg() > 1 && fs.Arg(1) != "--" {
-		fs.Usage()
-		os.Exit(2)
+	readFlags(fs, args)
+	if fs.NArg() == 0 {
+		mistake("which test? hcc test FILE")
+	} else if fs.NArg() > 1 && fs.Arg(1) != "--" {
+		mistake("%q is after the test: hcc's options come before it, and the test's own after --", fs.Arg(1))
 	}
 	src, err := filepath.Abs(fs.Arg(0))
 	if err != nil {

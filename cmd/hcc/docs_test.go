@@ -144,34 +144,30 @@ func anchors(text string) map[string]bool {
 	return out
 }
 
-func commands() map[string][]string {
-	out := map[string][]string{}
-	name := ""
-	for l := range strings.Lines(usage) {
-		if m := regexp.MustCompile(`^  hcc ([a-z]+)`).FindStringSubmatch(l); m != nil {
-			name = m[1]
-			out[name] = nil
-		} else if !strings.HasPrefix(l, "      ") {
-			name = ""
-		}
-		if name != "" {
-			for _, m := range regexp.MustCompile(`\[(-[a-z][a-z-]*)`).FindAllStringSubmatch(l, -1) {
-				out[name] = append(out[name], m[1])
+// commands returns the options of each command, from what hcc help says.
+func commands(t *testing.T) map[string][]string {
+	t.Helper()
+	known := map[string][]string{}
+	for _, g := range help {
+		for _, c := range g.commands {
+			page, _, _ := hcc(t, "help", c.name)
+			known[c.name] = nil
+			for _, m := range regexp.MustCompile(`(?m)^  (-[a-z][a-z-]*)`).FindAllStringSubmatch(page, -1) {
+				known[c.name] = append(known[c.name], m[1])
 			}
 		}
 	}
-	out["doctor"], out["report"] = out["run"], out["run"]
-	return out
+	return known
 }
 
 func TestDocsCommands(t *testing.T) {
-	known := commands()
+	known := commands(t)
 	page := readPage(t, "docs/commands.md")
 	var documented []string
 	for _, c := range column(page, "Command") {
 		documented = append(documented, strings.TrimPrefix(c, "hcc "))
 	}
-	same(t, "commands in hcc's usage and in docs/commands.md", slices.Collect(maps.Keys(known)), documented)
+	same(t, "commands in hcc's help and in docs/commands.md", slices.Collect(maps.Keys(known)), documented)
 
 	var defined, used, options []string
 	for _, f := range parse(t, "cmd/hcc") {
@@ -191,7 +187,7 @@ func TestDocsCommands(t *testing.T) {
 		o, _, _ = strings.Cut(o, " ")
 		options = append(options, o)
 	}
-	same(t, "options in the code and in hcc's usage", defined, used)
+	same(t, "options in the code and in hcc's help", defined, used)
 	same(t, "options in the code and in docs/commands.md", defined, options)
 
 	line := regexp.MustCompile(`(?:^|[ \n])hcc ([a-z]+)\b(?:$|[ \n])((?:-[a-z-]+ (?:"[^"]*"|[^-\s]\S*)? ?)*)`)
@@ -200,7 +196,7 @@ func TestDocsCommands(t *testing.T) {
 		written := slices.DeleteFunc(spans(p), func(s string) bool { return !strings.HasPrefix(s, "hcc ") || slices.Contains(messages, s) })
 		for _, s := range append(written, blocks(p, "bash")...) {
 			for _, m := range line.FindAllStringSubmatch(s, -1) {
-				if _, ok := known[m[1]]; !ok {
+				if _, ok := known[m[1]]; !ok && m[1] != "help" {
 					t.Errorf("%s: there is no hcc %s", name, m[1])
 				}
 				for _, o := range regexp.MustCompile(`(?:^| )(-[a-z][a-z-]*)`).FindAllStringSubmatch(regexp.MustCompile(`"[^"]*"`).ReplaceAllString(m[2], ""), -1) {

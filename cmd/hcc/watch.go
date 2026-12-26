@@ -17,9 +17,8 @@ import (
 // askWatch prints the events of all sessions, also of those that start later. It
 // ends with the editor that started it.
 func askWatch(args []string) error {
-	fs := flag.NewFlagSet("watch", flag.ExitOnError)
-	fs.Usage = func() { fmt.Fprint(os.Stderr, usage) }
-	fs.Parse(args)
+	fs := flag.NewFlagSet("watch", flag.ContinueOnError)
+	readFlags(fs, args)
 	var in []string
 	for _, d := range fs.Args() {
 		p, err := filepath.Abs(d)

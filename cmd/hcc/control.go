@@ -484,17 +484,12 @@ func title(st control.Status) string {
 // pidFlag reads the arguments of a command: -pid, and the options that more
 // adds.
 func pidFlag(cmd string, args []string, more ...func(*flag.FlagSet)) int {
-	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
-	fs.Usage = func() { fmt.Fprint(os.Stderr, usage) }
+	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	pid := fs.Int("pid", 0, "")
 	for _, f := range more {
 		f(fs)
 	}
-	fs.Parse(args)
-	if fs.NArg() > 0 {
-		fs.Usage()
-		os.Exit(2)
-	}
+	onlyFlags(fs, args)
 	return *pid
 }
 

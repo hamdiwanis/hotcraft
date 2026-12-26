@@ -21,106 +21,6 @@ import (
 	"github.com/hamdiwanis/hotcraft/internal/watch"
 )
 
-const usage = `hcc runs a C or C++ program and patches it on every save.
-
-  hcc run [-p DIR] [-build CMD] [-exe FILE] [-manual] [-log FILE] [-v]
-          [-notify] [-on-patch CMD] [-and "PROGRAM ARGS..."]...
-          [-- PROGRAM [ARGS...]]
-  hcc attach [-p DIR] [-manual] [-log FILE] [-v] [-notify] [-on-patch CMD] PID
-  hcc test [-p DIR] [-target NAME] [-n] [-manual] [-log FILE] [-v] FILE
-           [-- ARGS...]
-  hcc status [-pid N] [-json]
-  hcc restart [-pid N]
-  hcc retry [-pid N]
-  hcc skip [-pid N]
-  hcc patch [-pid N]
-  hcc pause [-pid N]
-  hcc resume [-pid N]
-  hcc ran [-seconds N] [-edit] [-pid N]
-  hcc doctor [the same as for hcc run]
-  hcc report [the same as for hcc run]
-  hcc try [NAME] [-dir DIR] [-log FILE] [-v]
-  hcc watch [DIR...]
-  hcc mcp
-  hcc version
-  hcc deoptimize [-pid N] FILE
-  hcc optimize [-pid N] FILE
-
-  -p DIR     the folder with compile_commands.json (default: the program's
-             folder, or for a test the nearest one above it). Without that
-             file, hcc run learns the commands from -build
-  -build CMD the command that builds the program, such as "cmake --build build".
-             hcc runs it at the start. When a change can't be patched or a
-             crash can't be fixed, hcc restarts the program, and builds only
-             if it has to
-  -exe FILE  the program to edit, if PROGRAM is a script or another command
-             that starts it
-  -manual    start paused, see below
-  -log FILE  write hcc's messages to a file, for a program that uses the
-             whole terminal; read them in another one with tail -f FILE
-  -v         print timings and compile commands
-  -notify    show on the desktop what a save led to
-  -on-patch CMD
-             run a command after every save that was patched, was refused or
-             didn't compile, after every restart, and when patched functions
-             haven't run. HOTCRAFT_RESULT has "patched", "refused", "error",
-             "restarted" or "not_run"
-  -and "PROGRAM ARGS..."
-             run this program too, such as a client next to its server. A save
-             goes to all that contain the file, or to none of them. -exe is
-             about the first program
-
-hcc attach does the same for a program that is already running, without a
-restart. When hcc ends, the program goes on with the code it has.
-
-A file called hotcraft.json can hold the program and these options, and more.
-Then hcc run alone starts the program. See docs/settings.md.
-
-test builds the program of one test from only the files that the test needs,
-and runs it. It works with Ninja and with CMake's Makefiles.
-
-  FILE         the source of the test
-  -target NAME the program to build, if FILE is part of several
-  -n           build it, but don't run it
-
-From another terminal, status shows what runs and what is patched, and restart
-starts the program again with everything you saved. Ctrl-\ in hcc's own terminal
-does that too. A program that hcc has attached to isn't restarted.
-
-After a crash the program waits, and goes on when you save the fix. retry goes on
-without a save, and skip leaves the function that crashed: it returns 0.
-
-In an optimised program, deoptimize gives a source file code that a debugger can
-follow, and optimize puts it back.
-
-After pause, or with -manual, saves wait, and hcc doesn't restart the program by
-itself either. patch brings in all that was saved as one patch, and says what came
-of it. resume goes back to a patch with every save.
-
-ran lists which of the program's functions run while you do something in it,
-such as press a button. It leaves out those that run all the time.
-
-  -seconds N watch for N seconds, instead of until you press Enter
-  -edit      open one of the functions in $VISUAL or $EDITOR
-
-  -pid N     the program to use, if several run under hcc
-
-doctor checks what decides whether hcc works here, and says how to repair what
-doesn't. report writes that, the versions of your tools and hcc's messages into
-a file, for a bug report. It sends nothing.
-
-try fetches, builds and starts a well-known program, ready to edit. Without a
-name it lists them.
-
-For editors, watch prints what happens in every running hcc, one JSON object per
-line, until it is stopped. With folders, only programs from there count.
-docs/protocol.md describes it.
-
-For coding agents, mcp is a server for the Model Context Protocol on standard
-input and output. An agent can patch, get the result of a save, restart, and read
-what the program prints. docs/protocol.md says how to set it up.
-`
-
 // heard gets what say says.
 var heard struct {
 	sync.Mutex
@@ -146,35 +46,44 @@ var messages io.Writer = os.Stderr
 
 func main() {
 	record.Compile()
-	if len(os.Args) > 1 && clients[os.Args[1]] != nil {
-		if err := clients[os.Args[1]](os.Args[2:]); err != nil {
+	command, args := "help", []string(nil)
+	if len(os.Args) > 1 {
+		command, args = os.Args[1], os.Args[2:]
+	}
+	if slices.Contains([]string{"help", "-h", "-help", "--help"}, command) {
+		if len(args) == 0 || args[0] == "help" {
+			fmt.Print(overview())
+			return
+		}
+		command, args = args[0], []string{"-h"}
+	}
+	if client := clients[command]; client != nil {
+		if err := client(args); err != nil {
 			say("✗", "%v", err)
 			os.Exit(1)
 		}
 		return
 	}
-	command := ""
-	if len(os.Args) > 1 {
-		command = os.Args[1]
-	}
 	switch command {
 	case "run", "attach", "doctor", "report":
 	case "test":
-		r, err := prepareTest(os.Args[2:])
+		r, err := prepareTest(args)
 		finish(r, err)
 	case "try":
-		r, err := prepareTry(os.Args[2:])
+		r, err := prepareTry(args)
 		finish(r, err)
 	case "version", "-version", "--version":
+		onlyFlags(flag.NewFlagSet("version", flag.ContinueOnError), args)
 		fmt.Println("hcc", versionText())
 		return
 	default:
-		fmt.Fprint(os.Stderr, usage)
-		os.Exit(2)
+		if strings.HasPrefix(command, "-") {
+			mistake("the command comes first, and then its options, such as hcc run %s; hcc help lists the commands", command)
+		}
+		mistake("there is no command %q; hcc help lists them", command)
 	}
 	attaching := command == "attach"
-	fs := flag.NewFlagSet(command, flag.ExitOnError)
-	fs.Usage = func() { fmt.Fprint(os.Stderr, usage) }
+	fs := flag.NewFlagSet(command, flag.ContinueOnError)
 	db := fs.String("p", "", "")
 	verbose := fs.Bool("v", false, "")
 	log := fs.String("log", "", "")
@@ -196,13 +105,16 @@ func main() {
 			return err
 		})
 	}
-	fs.Parse(os.Args[2:])
+	readFlags(fs, args)
 	r := &runner{db: *db, command: *build, verbose: *verbose, exe: *exe, args: fs.Args(), informer: informer{command: *onPatch, notify: *notify}, hold: hold{on: *manual}, and: and}
 	if attaching {
 		pid, err := strconv.Atoi(fs.Arg(0))
-		if fs.NArg() != 1 || err != nil || pid <= 0 {
-			fs.Usage()
-			os.Exit(2)
+		if fs.NArg() == 0 {
+			mistake("which program? Give its process number: hcc attach PID")
+		} else if err != nil || pid <= 0 {
+			mistake("%q isn't a process number", fs.Arg(0))
+		} else if fs.NArg() > 1 {
+			mistake("hcc attach takes one process number, and options only before it")
 		}
 		r.pid = pid
 	}
@@ -224,8 +136,7 @@ func main() {
 		return
 	}
 	if err == nil && len(r.args) == 0 {
-		fs.Usage()
-		os.Exit(2)
+		mistake("which program? hcc run -build CMD -- ./app, or \"program\" in hotcraft.json")
 	}
 	logTo(*log)
 	finish(r, err)

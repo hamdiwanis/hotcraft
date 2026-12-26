@@ -3,7 +3,8 @@
 # For editors: talking to a running hcc
 
 An editor needs these commands. The first two print JSON, one object per line, on
-standard output, and the others print text for people. Mistakes go to standard error, with exit status 1.
+standard output, and the others print text for people. Mistakes go to standard error,
+with exit status 1, or 2 if hcc doesn't understand the command line.
 
 | Command | What it does |
 |---|---|

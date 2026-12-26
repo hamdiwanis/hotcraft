@@ -2,7 +2,7 @@
 
 # Commands
 
-`hcc` without anything else shows them all in short.
+`hcc` without anything else shows them all in short, and `hcc help run` explains one.
 
 | Command | What it does |
 |---|---|
@@ -27,8 +27,8 @@
 
 ## Options
 
-For `hcc run`. Most also work with `hcc attach`, `hcc test` and `hcc try`; `hcc` shows
-which. `hcc doctor` and `hcc report` accept the same options, and use those that say
+For `hcc run`. Most also work with `hcc attach`, `hcc test` and `hcc try`; `hcc help attach`
+shows which. `hcc doctor` and `hcc report` accept the same options, and use those that say
 what is started and how it is built. Some can be in a [settings file](settings.md) instead.
 
 | Option | What it does |
