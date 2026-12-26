@@ -323,6 +323,18 @@ test('start', async () => {
   assert.equal(ui.provider.resolveTask({ definition: { type: 'hotcraft' } }), undefined);
 });
 
+test('start with hotcraft.json', async () => {
+  begin({ args: ['x'] });
+  fs.writeFileSync(path.join(dir, 'hotcraft.json'), '{"program": "./app"}');
+  await ui.run('start');
+  assert.deepEqual(ui.messages, []);
+  await until('hcc run', () => fs.existsSync(path.join(dir, 'calls')) && calls().includes('run'));
+  assert.equal(ui.task.name, 'run hotcraft.json');
+  assert.equal(ui.task.execution.options.cwd, dir);
+  const [folder] = ui.vscode.workspace.workspaceFolders;
+  assert.deepEqual(ui.provider.resolveTask({ definition: { type: 'hotcraft' }, scope: folder }).execution.args, ['run']);
+});
+
 test('a missing hcc is only mentioned in the log', async () => {
   begin();
   ui.extension.deactivate();

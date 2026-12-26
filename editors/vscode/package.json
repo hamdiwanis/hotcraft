@@ -59,7 +59,7 @@
           "type": "string",
           "default": "",
           "scope": "resource",
-          "markdownDescription": "The program that *hotcraft: Start* runs, such as `build/app`. A relative path starts at the workspace folder."
+          "markdownDescription": "The program that *hotcraft: Start* runs, such as `build/app`. A relative path starts at the workspace folder. Not needed if the folder has a `hotcraft.json`."
         },
         "hotcraft.args": {
           "type": "array",
@@ -91,9 +91,8 @@
     "taskDefinitions": [
       {
         "type": "hotcraft",
-        "required": ["program"],
         "properties": {
-          "program": { "type": "string", "description": "The program to run." },
+          "program": { "type": "string", "description": "The program to run, if hotcraft.json doesn't name it." },
           "args": { "type": "array", "items": { "type": "string" }, "description": "Its arguments." },
           "build": { "type": "string", "description": "The command that builds it." },
           "compileCommands": { "type": "string", "description": "The folder with compile_commands.json, if it isn't the program's folder." },

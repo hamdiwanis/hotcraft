@@ -41,6 +41,10 @@ program. `hotcraft.compileCommands` and `hotcraft.cwd` are for projects where
 `compile_commands.json` isn't beside the program, or where the program has to run in
 another folder.
 
+If the folder has a `hotcraft.json`, you need none of this: **hotcraft: Start** runs
+`hcc run`, which takes everything from there. With `hotcraft.program`, the `args`, `exe`
+and `and` of that file don't count.
+
 For more than one program, use tasks:
 
 ```json

@@ -408,23 +408,26 @@ async function start() {
   await vscode.tasks.executeTask(task);
 }
 
+// hcc run alone then knows the program.
+const hasFile = (folder) => folder && folder.uri && fs.existsSync(path.join(folder.uri.fsPath, 'hotcraft.json'));
+
 function settingsTasks() {
   const tasks = [];
   for (const folder of folders()) {
     const config = vscode.workspace.getConfiguration('hotcraft', folder.uri);
-    if (!config.get('program')) continue;
+    if (!config.get('program') && !hasFile(folder)) continue;
     const definition = { type: 'hotcraft' };
     for (const key of ['program', 'args', 'build', 'compileCommands', 'cwd']) {
       const v = config.get(key);
       if (v && v.length) definition[key] = v;
     }
-    tasks.push(makeTask(definition, folder, `run ${path.basename(definition.program)}`));
+    tasks.push(makeTask(definition, folder, `run ${path.basename(definition.program || 'hotcraft.json')}`));
   }
   return tasks;
 }
 
 function resolveTask(task) {
-  return task.definition.program ? makeTask(task.definition, task.scope, task.name) : undefined;
+  return task.definition.program || hasFile(task.scope) ? makeTask(task.definition, task.scope, task.name) : undefined;
 }
 
 function makeTask(definition, scope, name) {
@@ -433,7 +436,7 @@ function makeTask(definition, scope, name) {
   const args = ['run'];
   if (definition.compileCommands) args.push('-p', from(definition.compileCommands));
   if (definition.build) args.push('-build', definition.build);
-  args.push('--', from(definition.program), ...(definition.args || []));
+  if (definition.program) args.push('--', from(definition.program), ...(definition.args || []));
   const run = new vscode.ProcessExecution(command(), args, { cwd: definition.cwd ? from(definition.cwd) : root });
   const task = new vscode.Task(definition, scope, name, 'hotcraft', run, []);
   task.isBackground = true;
