@@ -2288,6 +2288,32 @@ static int teach(uint64_t at, uint64_t len, uint64_t pc, const unsigned char *li
 }
 #endif
 
+// read_memory fails if a part isn't there.
+static int read_memory(uint64_t at, unsigned char *to, uint64_t n) {
+#ifdef __APPLE__
+	return memory_copy(at, to, n) != n;
+#else
+	struct iovec here = {to, n}, there = {(void *)(uintptr_t)at, n};
+	if (syscall(SYS_process_vm_readv, getpid(), &here, 1, &there, 1, 0) == (ssize_t)n) return 0;
+	uint64_t done = 0;
+	int file = open("/proc/self/mem", O_RDONLY | O_CLOEXEC); // also has what the program itself may not read
+	for (ssize_t got; done < n && (got = pread(file, to + done, n - done, (off_t)(at + done))) > 0;) done += (uint64_t)got;
+	if (file >= 0) close(file);
+	return done != n;
+#endif
+}
+
+static int send_memory(int fd, uint64_t at, uint64_t n) {
+	unsigned char few[4096], *to = few;
+	if (n > sizeof few) to = mmap(0, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+	if (to == MAP_FAILED) return reply(fd, no_memory(), 0, 0);
+	int failed = read_memory(at, to, n);
+	if (failed) failed = as_listed() ? FAIL("the program's memory at %#llx can't be read", (unsigned long long)at) : FAIL("a library was closed");
+	int rc = reply(fd, failed, to, (uint32_t)n);
+	if (to != few) munmap(to, n);
+	return rc;
+}
+
 static int still; // hotcraft may have stopped the threads, one of them with the loader's lock
 
 static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
@@ -2434,12 +2460,8 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 	case OP_FORGET:
 		drop_object((struct jit_code_entry *)(uintptr_t)a);
 		return reply(fd, 0, 0, 0);
-	case OP_READ: { // a few bytes, which sendmsg sends or, if a library was closed, doesn't
-		uint32_t head[2] = {0, (uint32_t)b};
-		struct iovec v[2] = {{head, sizeof head}, {(void *)(uintptr_t)a, b}};
-		if (send_parts(fd, v, 2) == (ssize_t)(sizeof head + b)) return 0;
-		return errno == EFAULT ? reply(fd, FAIL("a library was closed"), 0, 0) : -1;
-	}
+	case OP_READ:
+		return send_memory(fd, a, b);
 	case OP_IMAGES:
 		return list_images(fd);
 	case OP_DLSYM_IN: { // where a library is, symbol

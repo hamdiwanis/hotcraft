@@ -32,6 +32,9 @@ func TestNoMemory(t *testing.T) {
 		if err := c.Write(c.FirstPool, code, true); err == nil || !strings.Contains(err.Error(), "can't get more memory") {
 			t.Errorf("a request: %v", err)
 		}
+		if _, err := c.Read(c.FirstPool, 100000); err == nil || !strings.Contains(err.Error(), "can't get more memory") {
+			t.Errorf("an answer: %v", err)
+		}
 		if _, err := c.Read(c.FirstPool, 8); err != nil {
 			t.Errorf("a small one: %v", err)
 		}

@@ -1,11 +1,13 @@
 package session
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"runtime"
 	"slices"
 
+	"github.com/hamdiwanis/hotcraft/internal/agent"
 	"github.com/hamdiwanis/hotcraft/internal/image"
 	"github.com/hamdiwanis/hotcraft/internal/link"
 )
@@ -36,7 +38,9 @@ func (s *Session) stranger(m *module, r link.Redirect) (string, error) {
 		}
 		for i, p := range o.im.Data {
 			b, err := s.Conn.Read(p.Addr+o.at.Slide, p.Size)
-			if err != nil {
+			if errors.Is(err, agent.ErrRefused) {
+				return "hcc can't read all of " + p.Name + ", where something may use it", nil
+			} else if err != nil {
 				return "", err
 			}
 			data[i] = link.Stretch{Name: p.Name, Addr: p.Addr + o.at.Slide, Bytes: b}

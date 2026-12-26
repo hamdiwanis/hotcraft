@@ -459,7 +459,7 @@ func TestDocsMessages(t *testing.T) {
 		}
 	}
 	for _, m := range regexp.MustCompile(`FAIL\("([^"]+)"[,)]`).FindAllStringSubmatch(readPage(t, "internal/agent/lib/agent.c"), -1) {
-		printed = append(printed, patterns("agent: "+regexp.MustCompile(`%[a-z]+`).ReplaceAllString(m[1], unknown))...)
+		printed = append(printed, patterns("agent: "+regexp.MustCompile(`%#?[a-z]+`).ReplaceAllString(m[1], unknown))...)
 	}
 	for name, p := range manual(t) {
 		for _, m := range slices.Concat(column(p, "Message"), column(p, "What you see")) {

@@ -102,6 +102,7 @@ New parameters are fine if hcc can bring all callers along.
 | Message | Why | What helps |
 |---|---|---|
 | `the parameters or the result of draw changed, and frame takes its address`<br>`the parameters or the result of draw changed, and handlers points to it` | Something may still call it the old way | Add a new function, and keep the old one until the next restart |
+| `the parameters or the result of draw changed, and hcc can't read all of .data, where something may use it` | The program gave back a part of its own memory | The same |
 | `the parameters or the result of draw changed, and libplug.so, which hcc has no source of, uses it`<br>`the parameters or the result of draw changed, and something that hcc has no source of uses it`<br>`the parameters or the result of draw changed, and other code may have found it by its name (dlsym, dlopen)` | The same | The same |
 | `the parameters or the result of draw changed, and frame in main.cpp still calls it the old way` | C allows that, and it would go wrong | Declare the function in a header that both files include |
 
@@ -220,6 +221,7 @@ running program.
 | `app wasn't built from util.c as it is now`<br>`util.c was replaced after app was built, but it has an older time, which the build may not notice; touch it and build again first` | `mv`, `cp -p`, `tar` or `rsync` brought an old file back with its old time, and most builds only look at the time | `touch` the file and build again |
 | `util.c was patched before hcc knew the rest of the program, and that was wrong: spare.c includes it`<br>`util.c was patched before hcc knew the rest of the program, and that was wrong: the program has nothing of it`<br>`util.c was patched before hcc knew the rest of the program, and that was wrong: it needs other code` | A save in the first seconds can go in before hcc has [compiled every file](troubleshooting.md#it-is-slow). It is checked again afterwards. This one is in the program already, but not in every place where it belongs | Start the program again. `-build` does it for you |
 | `the memory for new code is full, and no more is free near the program`<br>`the memory for new code of libgame.so is full, and no more is free near it`<br>`the memory for the jumps to new code is full` | Old patches are never removed. hcc takes more memory when it needs some, but a jump doesn't reach everywhere. It says so at 80%, and `hcc status` shows how much is used | |
+| `agent: the program's memory at 0x404040 can't be read` | The program gave back a part of its own memory | |
 | `agent: the program can't get more memory: Cannot allocate memory`<br>`agent: the program can't start a thread: Resource temporarily unavailable` | The program is at a limit that was set for it. hcc needs some memory and a thread in it | Raise the limit, for example with `ulimit -v` |
 
 ## The program doesn't stand still
