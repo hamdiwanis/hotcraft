@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/hamdiwanis/hotcraft/internal/mangle"
+	"github.com/hamdiwanis/hotcraft/internal/obj"
 )
 
 var le = binary.LittleEndian
@@ -174,15 +175,14 @@ func openELF(b []byte) (*dwarf.Data, symbols, error) {
 	if e.Section(".debug_info") == nil && e.Section(".zdebug_info") == nil {
 		return nil, s, nil
 	}
-	table := e.SectionByType(elf.SHT_SYMTAB)
-	if table == nil {
-		return nil, s, elf.ErrNoSymbols
-	}
-	syms := b[table.Offset : table.Offset+table.Size]
-	for ; len(syms) >= elf.Sym64Size; syms = syms[elf.Sym64Size:] {
-		if i := int(le.Uint16(syms[6:])); i < len(e.Sections) && e.Sections[i].Flags&elf.SHF_ALLOC != 0 {
-			le.PutUint64(syms[8:], le.Uint64(syms[8:])+uint64(i)<<32)
+	b, _, err = obj.Spread(b, func(i int, s *elf.Section) uint64 {
+		if s.Flags&elf.SHF_ALLOC == 0 {
+			return 0
 		}
+		return uint64(i) << 32
+	})
+	if err != nil {
+		return nil, s, err
 	}
 	if e, err = elf.NewFile(bytes.NewReader(b)); err != nil {
 		return nil, s, err

@@ -11,6 +11,8 @@ import (
 	"os"
 	"slices"
 	"strings"
+
+	"github.com/hamdiwanis/hotcraft/internal/obj"
 )
 
 type symbols struct {
@@ -176,11 +178,10 @@ func readELF(b []byte, startup bool) (*code, error) {
 	if err != nil {
 		return nil, err
 	}
-	table := e.Symbols
+	syms, err := obj.Symbols(e)
 	if e.Type == elf.ET_DYN {
-		table = e.DynamicSymbols
+		syms, err = e.DynamicSymbols()
 	}
-	syms, err := table()
 	if err != nil && !errors.Is(err, elf.ErrNoSymbols) {
 		return nil, err
 	}
@@ -193,7 +194,7 @@ func readELF(b []byte, startup bool) (*code, error) {
 			return nil, errors.New("it has no machine code (is -flto on?)")
 		case bind == elf.STB_LOCAL || s.Name == "":
 		case s.Section != elf.SHN_UNDEF:
-			c.defs[s.Name] = bind != elf.STB_GLOBAL || s.Section == elf.SHN_COMMON
+			c.defs[s.Name] = bind != elf.STB_GLOBAL || s.Section == obj.Common
 		case bind == elf.STB_GLOBAL:
 			c.needs = append(c.needs, s.Name)
 		}
@@ -246,7 +247,7 @@ func readELF(b []byte, startup bool) (*code, error) {
 				}
 			}
 			switch {
-			case y.Section == elf.SHN_UNDEF || y.Section == elf.SHN_COMMON:
+			case y.Section == elf.SHN_UNDEF || y.Section == obj.Common:
 				r.name = y.Name
 			case int(y.Section) < len(e.Sections):
 				r.target = place{int(y.Section), y.Value + add}

@@ -225,7 +225,15 @@ func typed(d *dwarf.Data, e *dwarf.Entry) bool {
 }
 
 func debugInfo(b []byte) (*dwarf.Data, error) {
-	if e, err := elf.NewFile(bytes.NewReader(b)); err == nil {
+	if bytes.HasPrefix(b, []byte("\x7fELF")) {
+		b, _, err := Spread(b, func(int, *elf.Section) uint64 { return 0 })
+		if err != nil {
+			return nil, err
+		}
+		e, err := elf.NewFile(bytes.NewReader(b))
+		if err != nil {
+			return nil, err
+		}
 		return e.DWARF()
 	}
 	m, err := macho.NewFile(bytes.NewReader(b))

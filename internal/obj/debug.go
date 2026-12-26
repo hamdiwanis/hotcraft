@@ -35,7 +35,12 @@ func (f *File) Debug() (*dwarf.Data, error) {
 	case f.raw == nil:
 		return f.lines, nil
 	case bytes.HasPrefix(f.raw, []byte("\x7fELF")):
-		b, err := spread(f.raw)
+		b, _, err := Spread(f.raw, func(i int, s *elf.Section) uint64 {
+			if s.Flags&elf.SHF_EXECINSTR == 0 {
+				return 0
+			}
+			return addressOf(i)
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -93,27 +98,6 @@ func (f *File) Lines() (map[uint64]Line, error) {
 // sections start at 0.
 func addressOf(section int) uint64 { return uint64(section+1) << 32 }
 
-// spread moves the sections of an ELF object file apart, by moving the symbols
-// that the debug information's relocations refer to.
-func spread(b []byte) ([]byte, error) {
-	e, err := elf.NewFile(bytes.NewReader(b))
-	if err != nil {
-		return nil, err
-	}
-	tab := e.SectionByType(elf.SHT_SYMTAB)
-	if tab == nil || tab.Offset+tab.FileSize > uint64(len(b)) {
-		return nil, errors.New("no symbol table")
-	}
-	b = bytes.Clone(b)
-	syms := b[tab.Offset : tab.Offset+tab.FileSize]
-	for ; len(syms) >= elf.Sym64Size; syms = syms[elf.Sym64Size:] {
-		if i := int(le.Uint16(syms[6:])); i > 0 && i < len(e.Sections) && e.Sections[i].Flags&elf.SHF_EXECINSTR != 0 {
-			le.PutUint64(syms[8:], le.Uint64(syms[8:])+addressOf(i))
-		}
-	}
-	return b, nil
-}
-
 // readLines gets the line numbers, which are a small part of the debug
 // information.
 func (f *File) readLines(b []byte) {
@@ -147,7 +131,7 @@ func lines(b []byte) (line, names []byte) {
 	if err != nil {
 		return nil, nil
 	}
-	syms, _ := e.Symbols()
+	syms, _ := Symbols(e)
 	for i, s := range e.Sections {
 		switch s.Name {
 		case ".debug_line_str":

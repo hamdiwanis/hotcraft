@@ -5,7 +5,6 @@ import (
 	"debug/dwarf"
 	"debug/elf"
 	"debug/macho"
-	"encoding/binary"
 	"os"
 	"path/filepath"
 	"slices"
@@ -181,25 +180,25 @@ func functions(object []byte) (*dwarf.Data, map[uint64][]string, error) {
 // function has a section of its own. All of them start at address 0. To tell
 // them apart, section n is moved to n<<32 first.
 func elfFunctions(b []byte) (*dwarf.Data, map[uint64][]string, error) {
+	code := map[int]bool{}
+	b, syms, err := obj.Spread(b, func(i int, s *elf.Section) uint64 {
+		if code[i] = s.Flags&elf.SHF_EXECINSTR != 0; !code[i] {
+			return 0
+		}
+		return uint64(i) << 32
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	names := map[uint64][]string{}
+	for _, s := range syms {
+		if at := uint64(s.Section)<<32 + s.Value; code[int(s.Section)] && elf.ST_TYPE(s.Info) == elf.STT_FUNC {
+			names[at] = append(names[at], mangle.Plain(s.Name))
+		}
+	}
 	e, err := elf.NewFile(bytes.NewReader(b))
 	if err != nil {
 		return nil, nil, err
-	}
-	syms, err := e.Symbols()
-	if err != nil {
-		return nil, nil, err
-	}
-	table := e.Sections[slices.IndexFunc(e.Sections, func(s *elf.Section) bool { return s.Type == elf.SHT_SYMTAB })]
-	names := map[uint64][]string{}
-	for i, s := range syms {
-		if s.Section == elf.SHN_UNDEF || int(s.Section) >= len(e.Sections) || e.Sections[s.Section].Flags&elf.SHF_EXECINSTR == 0 {
-			continue
-		}
-		at := uint64(s.Section)<<32 + s.Value
-		binary.LittleEndian.PutUint64(b[table.Offset+uint64(i+1)*elf.Sym64Size+8:], at)
-		if elf.ST_TYPE(s.Info) == elf.STT_FUNC {
-			names[at] = append(names[at], mangle.Plain(s.Name))
-		}
 	}
 	d, err := e.DWARF()
 	return d, names, err

@@ -25,7 +25,7 @@ func (f *File) readELF(b []byte, optimised bool) error {
 		return fmt.Errorf("unsupported CPU %v", e.Machine)
 	}
 	f.arm64 = e.Machine == elf.EM_AARCH64
-	syms, err := e.Symbols()
+	syms, err := Symbols(e)
 	if err != nil {
 		return err
 	}
@@ -94,7 +94,7 @@ func (f *File) readELF(b []byte, optimised bool) error {
 		vis := elf.ST_VISIBILITY(s.Other)
 		n.Hidden = vis == elf.STV_HIDDEN || vis == elf.STV_INTERNAL
 		refs[i+1] = n
-		if s.Section == elf.SHN_COMMON {
+		if s.Section == Common {
 			// A C tentative definition: Value is its alignment.
 			a := &Atom{Section: "COMMON", Kind: BSS, Align: max(s.Value, 1), Size: s.Size, Names: []*Sym{n}}
 			n.Atom, n.Off = a, 0

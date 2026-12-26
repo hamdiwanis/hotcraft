@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/hamdiwanis/hotcraft/internal/mangle"
+	"github.com/hamdiwanis/hotcraft/internal/obj"
 )
 
 // MadeFrom reports whether a unit was linked from this very object file: the
@@ -32,7 +33,7 @@ func (im *Image) MadeFrom(object string, n int) (made, known bool) {
 		return false, false
 	}
 	defer e.Close()
-	syms, _ := o.Symbols()
+	syms, _ := obj.Symbols(o)
 	var weak []elf.Symbol
 	unsure := false
 	for _, s := range syms {
