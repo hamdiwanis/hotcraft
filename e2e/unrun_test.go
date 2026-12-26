@@ -82,7 +82,7 @@ func TestUnrunAfterAll(t *testing.T) {
 func TestUnrunThread(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct{ name, old, new, says, unrun string }{
-		{"goes on with its old code", "worker() {\n", "worker() {\n\tbeats = 5;\n", "still running its old code: worker()", "theme(), worker()"},
+		{"goes on with its old code", "worker() {\n", "worker() {\n\tclicks = 0;\n", "still running its old code: worker()", "theme(), worker()"},
 		{"moves to the new code", "usleep(1000)", "usleep(1500)", "moved the running loop of worker() to the new code", "theme()"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
