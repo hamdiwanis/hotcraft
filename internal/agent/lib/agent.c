@@ -261,7 +261,7 @@ static void call_agent(void) {
 }
 
 // What stop_threads returns if it fails.
-enum { HERE = 1, SLOW = -1, DEAF = -2, UNLISTED = -3, CROWDED = -4, SMALL = -5, FILTERED = -6 };
+enum { HERE = 1, SLOW = -1, DEAF = -2, UNLISTED = -3, CROWDED = -4, SMALL = -5, FILTERED = -6, UNSEEN = -7 };
 enum { MANY = 4096 }; // threads that can be stopped, as the messages say
 static uint64_t stopped_since;
 
@@ -272,6 +272,7 @@ static int say(int why) {
 	case UNLISTED: return FAIL("the program's threads can't be listed: it has no free file descriptor, or can't see /proc");
 	case SMALL: return FAIL("a thread of the program has no room for a signal on its stack, so it can't be stopped safely");
 	case FILTERED: return FAIL("a thread of the program restricts its own system calls (seccomp) and could be killed by a signal");
+	case UNSEEN: return FAIL("hcc can't see where a thread comes back to: nothing shows where its stack ends");
 	case CROWDED: return FAIL("the program has more than 4096 threads, so they can't all be stopped");
 	}
 	return FAIL("the program's threads didn't stop in time");
@@ -1264,6 +1265,10 @@ static long read_about(pid_t tid, const char *file) {
 	return got > 0 ? got : 0;
 }
 
+static int readable(uint64_t at) {
+	return !syscall(SYS_rt_sigprocmask, -1, at, 0, 8) || errno != EFAULT; // it reads first, and then does nothing
+}
+
 // has_room reports whether there is memory for a signal below sp. The main
 // thread's stack grows if it has to.
 static int has_room(uint64_t sp) {
@@ -1275,7 +1280,7 @@ static int has_room(uint64_t sp) {
 #endif
 	size = (size ? size : 4096) - ((can & ~may) >> 18 & 1) * 8192 + 1024; // and for on_stop
 	for (uint64_t at = (sp - size) & ~(page_size - 1); at < sp; at += page_size)
-		if (syscall(SYS_rt_sigprocmask, -1, at, 0, 8) && errno == EFAULT) return 0; // it reads first, and then does nothing
+		if (!readable(at)) return 0;
 	return 1;
 }
 
@@ -1390,6 +1395,65 @@ static int all_stopped(void) {
 	return want == 1 + reports() + nworkers + main_ended;
 }
 
+#ifdef __x86_64__
+// find_stack returns where the memory of a thread's stack begins, at sp or above, or 0.
+// A stack that is full ends in a guard above sp, and the main thread's only grows
+// when it's used.
+static uint64_t find_stack(uint64_t sp, int main) {
+	unsigned char in;
+	for (int n = 0; n < 2048; n++, sp = (sp & ~(page_size - 1)) + page_size) {
+		if (readable(sp)) return sp;
+		if (!main && syscall(SYS_mincore, sp & ~(page_size - 1), 1, &in) && errno == ENOMEM) return 0;
+	}
+	return 0;
+}
+
+// beneath tells whether a stopped thread comes back to where a jump goes: a signal
+// handler interrupted it there, or a call returns there. Any such address on a stack
+// counts. It does what return_linux.go does from outside.
+static int beneath(size_t i, const struct redirect *r, size_t n) {
+	enum { STACKS = 64, SEEN = 1024 };
+	static uint64_t seen[SEEN][2], left; // what other threads' stacks have shown
+	static size_t nseen;
+	uint64_t low = ~0ull, high = 0, from[STACKS] = {(uint64_t)park_uc[i]->uc_mcontext.gregs[REG_RSP]};
+	size_t stacks = 1;
+	if (!n) return 0;
+	if (!i) nseen = 0, left = 64 << 20;
+	for (size_t j = 0; j < n; j++) {
+		if (r[j].at < low) low = r[j].at;
+		if (r[j].at + 8 > high) high = r[j].at + 8;
+	}
+	for (size_t s = 0; s < stacks; s++) {
+		uint64_t first = find_stack(from[s] & ~7ull, park_tid[i] == getpid());
+		if (!first) return UNSEEN;
+		uint64_t end = park_own[i] > first ? park_own[i] : ~0ull, at = first;
+		for (; at < end; at += 8) {
+			if (at == first || !(at & (page_size - 1))) {
+				size_t j = 0;
+				while (j < nseen && at - seen[j][0] >= seen[j][1] - seen[j][0]) j++;
+				if (j < nseen || !readable(at)) break;
+				if (left < page_size) return UNSEEN;
+				left -= page_size;
+			}
+			uint64_t v = *(uint64_t *)at, *w = (uint64_t *)at;
+			if (v > low && v < high && inside(v, r, n) && !crash_at(at)) return HERE;
+			// The last of the registers that the kernel keeps for a handler: rsp, rip, flags, segments.
+			if ((v & 0xffff) != 0x33 || at - first < 21 * 8 || (w[-1] & 0x202) != 0x202 || w[-1] >> 22) continue;
+			if (stacks == STACKS) return UNSEEN;
+			from[stacks++] = w[-3];
+			if (first - w[-21] < w[-19] && w[-21] + w[-19] < end) end = w[-21] + w[-19]; // the handler has a stack of its own
+		}
+		if (nseen < SEEN) seen[nseen][0] = first, seen[nseen++][1] = at;
+	}
+	return 0;
+}
+#else
+static int beneath(size_t i, const struct redirect *r, size_t n) { // no thread comes back into the middle of one instruction
+	(void)i, (void)r, (void)n;
+	return 0;
+}
+#endif
+
 // stop_threads: as on macOS, nothing may take a lock until resume_threads,
 // so it lists threads with raw system calls instead of opendir.
 static int stop_threads(const struct redirect *r, size_t n) {
@@ -1428,7 +1492,7 @@ static int stop_threads(const struct redirect *r, size_t n) {
 		if (now_ns() > give_up) return SLOW;
 	}
 	for (size_t i = 0; !rc && i < reports(); i++)
-		if (inside(park_pc[i], r, n)) rc = HERE;
+		rc = inside(park_pc[i], r, n) ? HERE : beneath(i, r, n);
 	return rc;
 }
 

@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"cmp"
 	"os"
 	"runtime"
 	"testing"
@@ -13,11 +14,12 @@ func TestParked(t *testing.T) {
 	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
 		t.Skip("a jump replaces one instruction, so no thread can be in the middle")
 	}
-	for _, how := range []string{"handler", "nested"} {
-		t.Run(how, func(t *testing.T) {
+	for _, c := range [][2]string{{"handler", ""}, {"nested", ""}, {"handler", "signals"}, {"nested", "signals"}} {
+		how, pause := c[0], c[1]
+		t.Run(how+pause, func(t *testing.T) {
 			t.Parallel()
 			a := buildWith(t, "parked", func(string) []string { return []string{"-g", "-Os", "-fcf-protection=none"} })
-			a.cwd = a.dir
+			a.cwd, a.env = a.dir, []string{"HOTCRAFT_PAUSE=" + cmp.Or(pause, os.Getenv("HOTCRAFT_PAUSE"))}
 			a.start(os.Getenv("HOTCRAFT_FAST"), nil, how)
 			var before state
 			a.poll("a thread to be parked", func() bool { before = a.next(); return before["parked"] == "1" })
@@ -31,6 +33,32 @@ func TestParked(t *testing.T) {
 			a.saves("✓ patched", "main.cpp", "*p + 2", "*p + 3")
 			a.poll("the new code", func() bool { return a.next()["sum"] == "4" })
 			a.want(a.next(), "pid", before["pid"])
+		})
+	}
+}
+
+func TestParkedCoroutine(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("a jump replaces one instruction, so no thread can be in the middle")
+	}
+	for pause, want := range map[string]string{"": "✓ patched", "signals": "can't see where a thread comes back to"} {
+		if os.Getenv("HOTCRAFT_PAUSE") != pause && pause == "" {
+			continue
+		}
+		t.Run(pause, func(t *testing.T) {
+			t.Parallel()
+			a := buildWith(t, "parked", func(string) []string { return []string{"-g", "-Os"} })
+			a.cwd, a.env = a.dir, []string{"HOTCRAFT_PAUSE=" + pause}
+			a.start(os.Getenv("HOTCRAFT_FAST"), nil, "coroutine")
+			a.poll("the coroutine to run", func() bool { return a.next()["sum"] == "2" })
+			pid := a.next()["pid"]
+			a.saves(want, "main.cpp", "*p + 1", "*p + 2")
+			st := a.next()
+			a.want(st, "pid", pid)
+			if pause != "" {
+				a.want(st, "sum", "2")
+			}
 		})
 	}
 }
