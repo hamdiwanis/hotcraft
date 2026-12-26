@@ -15,7 +15,13 @@ import (
 	"github.com/hamdiwanis/hotcraft/internal/obj"
 )
 
-const setUpTime = 10 * time.Second
+// setUpTime is how long a new global may take to be set up. Tests wait less.
+func setUpTime() time.Duration {
+	if d, err := time.ParseDuration(os.Getenv("HOTCRAFT_SETUP")); err == nil {
+		return d
+	}
+	return 10 * time.Second
+}
 
 // SetUpEnded means that the program ended while a new global was set up.
 type SetUpEnded struct{ Global string }
@@ -39,14 +45,14 @@ func (s *Session) started() error {
 			library = p.in.at.From
 		}
 		globals := strings.Join(demangle(p.Fresh), ", ")
-		m, err := s.Conn.Hold(false, setUpTime)
+		m, err := s.Conn.Hold(false, setUpTime())
 		for done := m.Ready; err == nil && (!done || len(p.Inits) > 0); {
 			if !done {
 				return &link.Restart{Reasons: []string{"setting up the new global " + globals + " takes too long"}}
 			}
 			f := p.Inits[0]
 			p.Inits = p.Inits[1:]
-			done, err = s.Conn.Call(f, 0, setUpTime, library)
+			done, err = s.Conn.Call(f, 0, setUpTime(), library)
 		}
 		if errors.Is(err, agent.ErrClosed) {
 			return err

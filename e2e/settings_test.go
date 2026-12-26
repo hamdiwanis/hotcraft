@@ -72,7 +72,7 @@ func TestIgnore(t *testing.T) {
 	t.Parallel()
 	a := build(t, "app")
 	a.configured(settings{"ignore": []string{"*.h"}})
-	from := len(a.snapshot(&a.log))
+	from := a.settled()
 	header := filepath.Join(a.dir, "app.h")
 	a.save(header, strings.Replace(a.text("app.h"), "x * 1", "x * 2", 1))
 	time.Sleep(wait() / 30)

@@ -14,7 +14,7 @@ import (
 // of a message that began before.
 func (a *app) since(from int) string {
 	log := a.snapshot(&a.log)[from:]
-	for len(log) > 0 && (strings.HasPrefix(log[0], "hcc · waited ") || strings.HasPrefix(log[0], "hcc · hcc can do that ")) {
+	for len(log) > 0 && (strings.HasPrefix(log[0], "hcc · waited ") || strings.HasPrefix(log[0], `hcc · Ctrl-\ or hcc restart `)) {
 		log = log[1:]
 	}
 	return strings.Join(log, "\n")
@@ -23,13 +23,13 @@ func (a *app) since(from int) string {
 // hears returns what hotcraft says after do.
 func (a *app) hears(do func()) (said string) {
 	a.t.Helper()
-	from := len(a.snapshot(&a.log))
+	from := a.settled()
 	do()
 	a.poll("hotcraft to say something", func() bool {
 		if a.since(from) == "" {
 			return false
 		}
-		time.Sleep(50 * time.Millisecond)
+		time.Sleep(max(pause(), 50*time.Millisecond))
 		said = a.since(from)
 		return true
 	})
@@ -39,7 +39,7 @@ func (a *app) hears(do func()) (said string) {
 // quiet checks that do makes hotcraft say nothing.
 func (a *app) quiet(do func()) {
 	a.t.Helper()
-	from := len(a.snapshot(&a.log))
+	from := a.settled()
 	do()
 	time.Sleep(700 * time.Millisecond)
 	if said := a.since(from); said != "" {
@@ -443,9 +443,9 @@ int from_new_file() {
 // Setting up a new file's global takes too long for one save.
 func TestNewFileSlow(t *testing.T) {
 	t.Parallel()
-	a := startProgram(t, "globals")
+	a := startSlow(t)
 	pid := a.next()["pid"]
-	a.write("new.cpp", "#include \"track.h\"\n#include <unistd.h>\nstatic Track slow(\"slow\", (sleep(15), 42));\nint from_new_file() { return slow.n; }\n")
+	a.write("new.cpp", "#include \"track.h\"\n#include <unistd.h>\nstatic Track slow(\"slow\", (sleep(5), 42));\nint from_new_file() { return slow.n; }\n")
 	contains(t, a.edit("main.cpp", "int value() { return 0; }", "int from_new_file();\nint value() { return from_new_file(); }"), "setting up the new global slow takes too long")
 	a.want(a.next(), "value", "0")
 	said := a.edit("new.cpp", "return slow.n;", "return slow.n + 1;")

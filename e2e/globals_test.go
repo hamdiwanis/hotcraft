@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 )
 
 func (a *app) builtAndDestroyed() []string {
@@ -113,9 +112,18 @@ func TestRefusedGlobals(t *testing.T) {
 	a.want(a.next(), "value", "8", "pid", before["pid"])
 }
 
+// startSlow starts a program where hotcraft waits 3 seconds for new globals.
+func startSlow(t *testing.T) *app {
+	t.Helper()
+	a := build(t, "globals")
+	a.env = append(a.env, "HOTCRAFT_SETUP=3s")
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+	return a
+}
+
 func TestSlowGlobal(t *testing.T) {
 	t.Parallel()
-	a := startProgram(t, "globals")
+	a := startSlow(t)
 	pid := a.next()["pid"]
 	p := filepath.Join(a.dir, "main.cpp")
 	b, err := os.ReadFile(p)
@@ -123,8 +131,7 @@ func TestSlowGlobal(t *testing.T) {
 		t.Fatal(err)
 	}
 	contains(t, a.hears(func() {
-		a.save(p, strings.NewReplacer("// GLOBALS", "static Track slow(\"slow\", (sleep(15), 42));\nusing Function = int (*)();\nstatic Function held = (getpid(), +[] { return 7; });", "value() { return 0; }", "value() { return slow.n + held(); }").Replace(string(b)))
-		time.Sleep(10 * time.Second)
+		a.save(p, strings.NewReplacer("// GLOBALS", "static Track slow(\"slow\", (sleep(5), 42));\nusing Function = int (*)();\nstatic Function held = (getpid(), +[] { return 7; });", "value() { return 0; }", "value() { return slow.n + held(); }").Replace(string(b)))
 	}), "setting up the new global slow, held takes too long")
 	a.want(a.next(), "value", "0", "pid", pid)
 	a.patched(a.edit("main.cpp", "static Track slow", "static int early = [] { return getpid() ? 2 : 0; }();\nstatic Track slow", "return slow.n + held();", "return slow.n + held() + early;"), "value()", "*")

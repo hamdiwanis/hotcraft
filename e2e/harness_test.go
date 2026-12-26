@@ -53,13 +53,14 @@ type app struct {
 	dir   string
 	cmd   *exec.Cmd
 	mu    sync.Mutex
-	out   []string // the program's lines
-	log   []string // hotcraft's lines
-	notes []string // hotcraft's hints about functions that still run old code
-	noted []int    // how many notes there were before each line of log
-	idle  []string // about functions that didn't run, or did later
-	fast  []string // about compiling ahead
-	cc    []string // compile commands
+	out   []string  // the program's lines
+	log   []string  // hotcraft's lines
+	notes []string  // hotcraft's hints about functions that still run old code
+	noted []int     // how many notes there were before each line of log
+	heard time.Time // when hotcraft last added to log
+	idle  []string  // about functions that didn't run, or did later
+	fast  []string  // about compiling ahead
+	cc    []string  // compile commands
 	mode  string
 	env   []string // more of it for hotcraft
 	group bool     // hotcraft and the program get a process group, as in a terminal
@@ -224,7 +225,7 @@ var aside = regexp.MustCompile(`still running its old code|still using the old |
 var ahead = regexp.MustCompile(`^hcc · ` + who + `(saves of |compil(ed|ing) every file once)`)
 
 // late matches a warning about the build, and what follows a patch.
-var late = regexp.MustCompile(`^(hcc !|      |hcc · ` + who + `(waited|pausing threads) )`)
+var late = regexp.MustCompile(`^(hcc !|      |hcc · ` + who + `(waited |pausing threads |Ctrl-\\ or hcc restart starts it again))`)
 
 var idle = regexp.MustCompile(`^hcc · ` + who + `(not run since the patch|now it ran): `)
 
@@ -272,6 +273,9 @@ func (a *app) begin(mode string, args ...string) {
 				*to = append(*to, sc.Text())
 				if to == &a.log {
 					a.noted = append(a.noted, len(a.notes))
+					if strings.HasPrefix(sc.Text(), "hcc ") {
+						a.heard = time.Now()
+					}
 				}
 			}
 			a.mu.Unlock()
@@ -441,7 +445,7 @@ func (a *app) edit(file string, pairs ...string) string {
 		s = strings.Replace(s, pairs[i], pairs[i+1], 1)
 	}
 	a.prepared(file)
-	from := len(a.snapshot(&a.log))
+	from := a.settled()
 	a.save(p, s)
 	var said string
 	a.poll("hotcraft to handle the save", func() bool {
@@ -452,11 +456,27 @@ func (a *app) edit(file string, pairs ...string) string {
 		if len(log) == from {
 			return false
 		}
-		time.Sleep(wait() / 500) // the lines that belong to it
+		time.Sleep(pause())
 		said = strings.Join(a.snapshot(&a.log)[from:], "\n")
 		return true
 	})
 	return said
+}
+
+// pause is how long after a line another one may still belong to the same save.
+func pause() time.Duration { return wait() / 500 }
+
+// settled waits until hotcraft has said all about what came before, and returns
+// where the next line will be. The answer to a save starts there.
+func (a *app) settled() (from int) {
+	a.t.Helper()
+	a.poll("hotcraft to finish", func() bool {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		from = len(a.log)
+		return time.Since(a.heard) > pause()
+	})
+	return from
 }
 
 // prepared waits until hotcraft has done what it can for the next save.

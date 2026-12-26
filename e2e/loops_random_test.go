@@ -86,7 +86,7 @@ func randomLoop(t *testing.T, seed uint64) {
 			always = true
 			time.Sleep(20 * time.Millisecond)
 		}
-		from := len(a.snapshot(&a.log))
+		from := a.settled()
 		a.save(filepath.Join(a.dir, name), text)
 		var said string
 		var notes int // that belong to earlier saves
