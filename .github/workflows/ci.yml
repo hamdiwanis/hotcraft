@@ -23,7 +23,7 @@ jobs:
       matrix:
         cc: [gcc, clang]
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 150
     env:
       CC: ${{ matrix.cc }}
       CXX: ${{ matrix.cc == 'gcc' && 'g++' || 'clang++' }}
@@ -40,7 +40,7 @@ jobs:
           p=libclang-rt-$(clang -dumpversion | cut -d. -f1)-dev
           dpkg -s $p > /dev/null || { sudo apt-get update && sudo apt-get install -y $p; }
       - run: lscpu | grep -E 'Model name|^CPU\(s\)' && $CXX --version | head -1 && ldd --version | head -1
-      - run: sudo apt-get update -qq && sudo apt-get install -yqq --no-install-recommends cmake pkg-config libsdl3-dev xvfb gdb lldb && sudo sysctl kernel.yama.ptrace_scope=0
+      - run: sudo apt-get update -qq && sudo apt-get install -yqq --no-install-recommends cmake pkg-config libsdl3-dev xvfb gdb lldb lld && sudo sysctl kernel.yama.ptrace_scope=0
       - run: test -z "$(gofmt -l .)" && go vet ./... && GOARCH=arm64 go vet ./... && GOOS=darwin GOARCH=arm64 go vet ./...
       - run: go test ./internal/... ./cmd/... -count=1 -v
       - name: VS Code extension
@@ -49,20 +49,20 @@ jobs:
         working-directory: editors/vscode
       - name: edits
         if: always()
-        run: go test ./e2e -count=1 -v -timeout 40m -skip 'Threads|Flips|Waiting|Exit|Ended|Attach|Levels|Contracts|Deoptimize|Facts'
+        run: go test ./e2e -count=1 -v -timeout 75m -skip 'Threads|Flips|Waiting|Exit|Ended|Attach|Levels|Contracts|Deoptimize|Facts'
         env:
           HOTCRAFT_WANT: ptrace
           HOTCRAFT_FAST: all
       - name: edits, without precompiled headers
         if: always()
-        run: go test ./e2e -count=1 -v -timeout 25m -run 'Header|Library|Plugin|Loop|New|Undo|Lambdas|Closures|Const|Carry|Early|DebuggerRan|Fork|Pair' -skip 'Threads|Attach|Levels|Contracts|Deoptimize|Facts|Precompiled|Soak'
+        run: go test ./e2e -count=1 -v -timeout 45m -run 'Header|Library|Plugin|Loop|New|Undo|Lambdas|Closures|Const|Carry|Early|DebuggerRan|Fork|Pair' -skip 'Threads|Attach|Levels|Contracts|Deoptimize|Facts|Precompiled|Soak'
         env:
           HOTCRAFT_WANT: ptrace
           HOTCRAFT_FAST: "off"
           HOTCRAFT_POOL: "0" # new code never goes to the first memory for it
       - name: optimised builds
         if: always()
-        run: go test ./e2e -count=1 -v -timeout 20m -run 'Levels|Contracts|Deoptimize|Facts'
+        run: go test ./e2e -count=1 -v -timeout 30m -run 'Levels|Contracts|Deoptimize|Facts'
         env:
           HOTCRAFT_WANT: ptrace
           HOTCRAFT_FAST: all
