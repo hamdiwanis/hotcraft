@@ -681,6 +681,7 @@ func (r *runner) start(came func()) error {
 			r.say("·", "the program stood still for %v while a thread started for the agent", r.target.Stopped.Round(time.Microsecond))
 		}
 		r.started, r.alive = true, true
+		go r.insist()
 		came()
 		return nil
 	}

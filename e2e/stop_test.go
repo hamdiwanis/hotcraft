@@ -606,30 +606,36 @@ func TestStopTest(t *testing.T) {
 	a.stops(syscall.SIGTERM, 143)
 }
 
+// piped gives what hcc says to a pipe, and returns that once hcc watches the program.
+func (a *app) piped(start func()) *os.File {
+	a.t.Helper()
+	pipe := filepath.Join(a.dir, "said")
+	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+		a.t.Fatal(err)
+	}
+	a.bin = filepath.Join(a.dir, "hcc")
+	if err := os.WriteFile(a.bin, []byte("#!/bin/sh\nexec '"+bin+"' \"$@\" 2> '"+pipe+"'\n"), 0o755); err != nil {
+		a.t.Fatal(err)
+	}
+	start()
+	said, err := os.Open(pipe)
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	a.t.Cleanup(func() { said.Close() })
+	for lines := bufio.NewScanner(said); !strings.Contains(lines.Text(), "watching"); {
+		if !lines.Scan() {
+			a.t.Fatal("hcc ended before it watched the program")
+		}
+	}
+	return said
+}
+
 // Another program read what hcc says, and has ended.
 func TestStopReader(t *testing.T) {
 	t.Parallel()
 	a := build(t, "app")
-	pipe := filepath.Join(a.dir, "said")
-	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	a.bin = filepath.Join(a.dir, "hcc")
-	if err := os.WriteFile(a.bin, []byte("#!/bin/sh\nexec '"+bin+"' \"$@\" 2> '"+pipe+"'\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	a.launch(os.Getenv("HOTCRAFT_FAST"), []string{"-p", a.dir}, a.dir+"/app")
-	said, err := os.Open(pipe)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer said.Close()
-	for lines := bufio.NewScanner(said); !strings.Contains(lines.Text(), "watching"); {
-		if !lines.Scan() {
-			t.Fatal("hcc ended before the program ran")
-		}
-	}
-	said.Close()
+	a.piped(func() { a.launch(os.Getenv("HOTCRAFT_FAST"), []string{"-p", a.dir}, a.dir+"/app") }).Close()
 	for _, label := range []string{"v2", "v3"} {
 		replaceAll(t, a.dir+"/main.cpp", `label() { return "`, `label() { return "`+label+`"; "`)
 		a.poll("the save", func() bool { return a.next()["label"] == label })

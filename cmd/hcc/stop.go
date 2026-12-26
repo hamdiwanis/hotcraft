@@ -43,6 +43,20 @@ func (r *runner) home() error {
 	return err
 }
 
+// insist ends an attached hcc if a signal hasn't done that in time, such as when nobody reads what hcc says. The program goes on, as if hcc was killed.
+func (r *runner) insist() {
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	if !signal.Ignored(syscall.SIGHUP) {
+		signal.Notify(sig, syscall.SIGHUP)
+	}
+	<-sig
+	time.Sleep(patience)
+	go r.say("·", "pid %d goes on with the code it has now", r.pid)
+	session.Clean()
+	os.Exit(0)
+}
+
 // during does work that can take long. The work's ctx ends when there is
 // something else to handle first, or when files, if given, have changed.
 func (r *runner) during(files map[string]string, work func(ctx context.Context) error) error {
