@@ -256,6 +256,7 @@ func (r *runner) note(e control.Event) {
 // failed tells why something failed, and that the next save tries again if no
 // program is left.
 func (r *runner) failed(e control.Event, format string, args ...any) error {
+	r.blamed = true
 	r.tell(e, "✗", format, args...)
 	if !r.alive {
 		r.control.Emit(control.Event{Event: "waiting"})

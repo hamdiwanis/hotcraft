@@ -224,6 +224,29 @@ func TestSaveDuringBuild(t *testing.T) {
 	}
 }
 
+// Taking back what the build was for leaves only what was saved during it.
+func TestSaveDuringFailedBuild(t *testing.T) {
+	t.Parallel()
+	a := startRebuild(t, "app")
+	before := a.next()
+	a.touch("slow")
+	a.write("build.sh", strings.Replace(a.text("build.sh"), "[ ! -e broken ]", "sleep 0.2; [ ! -e broken ]", 1))
+	from := len(a.snapshot(&a.log))
+	a.edit("app.h", "int a, b;", "int a, b, c;")
+	a.waitLogFrom(from, "building")
+	a.touch("broken")
+	replace(t, a.dir+"/util.c", `"c1"`, `"c2"`)
+	a.waitLogFrom(from, "the build failed")
+	os.Remove(filepath.Join(a.dir, "slow"))
+	os.Remove(filepath.Join(a.dir, "broken"))
+	a.patched(a.edit("app.h", "int a, b, c;", "int a, b;"), "c_name")
+	after := a.next()
+	a.want(after, "pid", before["pid"])
+	if !strings.HasSuffix(after["c"], "/c2") {
+		t.Errorf("the change of util.c is lost: %v", after)
+	}
+}
+
 // A file is saved while the build compiles it. The object file is newer than
 // the save then, but has the old code, and make would leave it at that.
 func TestSaveDuringCompile(t *testing.T) {

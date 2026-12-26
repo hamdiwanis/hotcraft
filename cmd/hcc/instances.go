@@ -215,7 +215,11 @@ func (r *runner) askFirst() error {
 
 // restartAll is for another instance that needs it.
 func (r *runner) restartAll(o errand) error {
-	if !r.tried.Before(o.asked) || !r.accept() {
+	if !r.tried.Before(o.asked) {
+		return nil
+	}
+	defer r.trying()()
+	if !r.accept() {
 		return nil
 	}
 	return r.again(o.asked)

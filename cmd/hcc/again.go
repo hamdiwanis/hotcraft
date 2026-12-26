@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"strings"
 	"syscall"
@@ -22,11 +23,45 @@ func (r *runner) restart() error {
 	}
 	r.note(control.Event{Event: "restarting", Message: "restarting", Reasons: []string{"you asked for it"}, Diagnostics: r.standing})
 	r.wait(r.s.Abort) // one may hang
+	defer r.trying()()
 	saved := time.Now()
 	if !r.accept() {
 		return nil
 	}
 	return r.again(saved)
+}
+
+// trying is for a restart. The returned function is for its end: what was saved
+// meanwhile is only handled if the program has started. If a mistake is in the
+// way, trying again waits for the next save.
+func (r *runner) trying() (done func()) {
+	seen, starts := maps.Clone(r.seen), r.starts
+	r.blamed = false
+	return func() {
+		if r.starts != starts {
+			r.owed = nil
+			return
+		}
+		late := diff(seen, r.seen)
+		if len(late) == 0 {
+			return
+		}
+		if r.owed == nil {
+			r.owed = map[string]bool{}
+		}
+		maps.Copy(r.owed, late)
+		if !r.blamed || r.hold.on && !r.hold.now {
+			r.recall()
+		}
+	}
+}
+
+// recall has the next look handle what a failed restart has left.
+func (r *runner) recall() {
+	for f := range r.owed {
+		r.seen[f] = ""
+	}
+	r.owed, r.quiet = nil, 0
 }
 
 // accept takes note of what was saved until now. It returns false if the
@@ -58,6 +93,7 @@ func (r *runner) again(saved time.Time) error {
 	if r.command != "" && (r.script() || os.Getenv("HOTCRAFT_RESTART") == "build") {
 		return r.rebuild(saved)
 	}
+	defer r.trying()()
 	defer func() { r.tried = time.Now() }()
 	r.team.away(r)
 	defer r.team.back(r)
@@ -95,6 +131,7 @@ func (r *runner) again(saved time.Time) error {
 	case err == nil && r.script(): // it can't run twice at the same time
 		return r.replace(saved)
 	case err == nil:
+		r.starts++
 		r.started, r.alive, r.quitAt, r.waiting, r.ordered, r.without = true, true, time.Time{}, false, false, without{}
 		r.team.current(r)
 		r.restarted(saved, was)
@@ -129,6 +166,7 @@ func (r *runner) again(saved time.Time) error {
 		}
 	}
 	e := r.outcome(nil, err, nil, 0)
+	defer func() { r.blamed = false }() // what else was saved may not need a build
 	return r.failed(e, "not restarted: build the program again; %s\n%s", r.still(), strings.Join(e.Reasons, "\n"))
 }
 

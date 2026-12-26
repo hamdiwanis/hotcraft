@@ -66,6 +66,9 @@ type runner struct {
 	here    chan func()      // see onMain
 
 	seen   map[string]string    // the files as they were last handled
+	owed   map[string]bool      // files that only a restart which failed has handled
+	blamed bool                 // the last restart that failed told of a mistake
+	starts int                  // how often the program was started
 	quiet  int                  // the news that was looked at without finding a change, or 0
 	other  [2]map[string]string // files of other programs: as last mentioned, and a moment ago
 	term   chan os.Signal
@@ -673,6 +676,7 @@ func (r *runner) start(came func()) error {
 		return err
 	}
 	r.started = true
+	r.starts++
 	if r.script() {
 		r.came, r.late = came, time.After(10*time.Second)
 		r.tell(control.Event{Event: "starting"}, "·", "waiting for %s to start %s", r.args[0], r.exe)
@@ -893,7 +897,11 @@ func (r *runner) look() error {
 		r.quiet = 0
 		now = stamps(r.s.Files())
 		r.s.Miss(now)
-		changed = r.collect(now, diff(r.seen, now))
+		if changed = diff(r.seen, now); len(changed) > 0 && len(r.owed) > 0 {
+			r.recall()
+			changed = diff(r.seen, now)
+		}
+		changed = r.collect(now, changed)
 	}
 	held := len(changed) == 0 && r.behind && len(r.hold.files) == 0
 	if len(changed) == 0 && !held && r.waiting {
@@ -1331,6 +1339,7 @@ func (r *runner) rebuild(saved time.Time) error {
 	if r.first != nil {
 		return r.askFirst()
 	}
+	defer r.trying()()
 	defer func() { r.tried = time.Now() }()
 	r.building, r.quiet = true, 0
 	r.team.away(r)

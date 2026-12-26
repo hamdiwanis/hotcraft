@@ -208,6 +208,24 @@ func TestManualRestart(t *testing.T) {
 	}
 }
 
+// What a restart that is refused would have brought still waits.
+func TestManualRefusedRestart(t *testing.T) {
+	t.Parallel()
+	a := startProgram(t, "files")
+	first := a.next()
+	a.write("new.h", newHeader)
+	a.write("new.cpp", newFile)
+	a.patched(a.edit("main.cpp", oldExtra, newExtra), "extra()", "*")
+	a.says("pause", "paused")
+	a.change("other.cpp", "scale(shape.side)", "scale(8)")
+	a.waits("other.cpp")
+	a.failing("restart", "new.cpp is new, and the build doesn't have it")
+	a.waits("other.cpp")
+	a.says("patch", "patched other_scaled()")
+	a.want(a.next(), "scaled", "8", "pid", first["pid"])
+	a.waits()
+}
+
 // Old code that doesn't return would need a restart, which has to wait too.
 func TestManualLoop(t *testing.T) {
 	t.Parallel()

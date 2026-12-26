@@ -110,7 +110,11 @@ func (r *runner) unsaved() (now map[string]string, changed map[string]bool) {
 // catchUp handles all that was saved, also while hcc is paused.
 func (r *runner) catchUp() error {
 	r.hold.now = true
-	defer func() { r.hold.now = false }()
+	defer func() {
+		if r.hold.now = false; r.hold.on {
+			r.recall()
+		}
+	}()
 	if r.alive && len(r.crashes) == 0 {
 		r.crashed()
 	}
@@ -191,6 +195,7 @@ func (r *runner) saves(cmd string) (any, error) {
 
 func (r *runner) pause() {
 	r.hold.on, r.hold.texts = true, map[string]text{}
+	r.recall()
 	r.noticed = time.Time{}
 	e := r.paused()
 	r.team.write(r, e.Mark, e.Message)
