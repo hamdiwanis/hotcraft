@@ -175,11 +175,10 @@ func (t *tracer) stop() ([]*thread, error) {
 		if err != nil {
 			return all, err
 		}
+		// This takes a moment, so it comes before the first of them stops.
+		others := slices.DeleteFunc(slices.Clone(tids), func(tid int) bool { return seen[tid] || still(t.pid, tid) })
 		var fresh []*thread
-		for _, tid := range tids {
-			if seen[tid] {
-				continue
-			}
+		for _, tid := range others {
 			e := t.seize(tid, all)
 			if t.over {
 				return all, ErrGone
@@ -297,7 +296,20 @@ func (t *tracer) complete(tids []int, stopped map[int]bool) bool {
 	const threads = 17
 	f := stat(fmt.Sprintf("/proc/%d/stat", t.pid))
 	return len(f) > threads && f[threads] == strconv.Itoa(len(tids)) &&
-		!slices.ContainsFunc(tids, func(tid int) bool { return !stopped[tid] && state(t.pid, tid) != "Z" })
+		!slices.ContainsFunc(tids, func(tid int) bool { return !stopped[tid] && !still(t.pid, tid) })
+}
+
+// still reports whether a thread runs nothing of the program: the main thread
+// may end before the others, and io_uring has threads that stay in the kernel.
+// What those are doing would fail if they were stopped.
+func still(pid, tid int) bool {
+	const ioWorker = 0x10 // PF_IO_WORKER
+	f := stat(fmt.Sprintf("/proc/%d/task/%d/stat", pid, tid))
+	if len(f) < 7 {
+		return false
+	}
+	flags, _ := strconv.Atoi(f[6])
+	return f[0] == "Z" || flags&ioWorker != 0
 }
 
 var errEnded = errors.New("the program ended")
@@ -477,10 +489,17 @@ func state(pid, tid int) string {
 }
 
 // stat returns the state of a process or thread, its parent and so on: what
-// follows the name, which is in parentheses.
+// follows the name, which is in parentheses. os.ReadFile takes twice as long.
 func stat(path string) []string {
-	b, _ := os.ReadFile(path)
-	return strings.Fields(string(b[strings.LastIndexByte(string(b), ')')+1:]))
+	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return nil
+	}
+	defer syscall.Close(fd)
+	var b [2048]byte
+	n, _ := syscall.Read(fd, b[:])
+	s := string(b[:max(n, 0)])
+	return strings.Fields(s[strings.LastIndexByte(s, ')')+1:])
 }
 
 func parent(pid int) int {
