@@ -485,6 +485,28 @@ func TestPairPaused(t *testing.T) {
 	}
 }
 
+// The server gets its patch after the client has started again, and hcc patch
+// answers then.
+func TestPairPausedBuild(t *testing.T) {
+	t.Parallel()
+	a := buildPair(t)
+	a.startPair(os.Getenv("HOTCRAFT_FAST"), a.buildFlags(), "client")
+	server, client := a.agree("client")
+	for i, asked := range []string{"client", "server"} {
+		a.says("pause", "paused")
+		a.change("proto.h", " width;", " more"+itoa(i)+", width;", "return "+itoa(i+1)+";", "return "+itoa(i+2)+";")
+		out, err := a.hccArgs("patch", "-pid", map[string]string{"client": client["pid"], "server": server["pid"]}[asked])
+		if err != nil || !strings.Contains(out, "client: restarted") || !strings.Contains(out, "server: patched version") || strings.Contains(out, "old code stays") {
+			t.Errorf("asked the %s: %v %s", asked, err, out)
+		}
+		now, st := a.agree("client")
+		a.want(st, "version", itoa(i+2))
+		a.went(server, now)
+		server, client = now, st
+		a.says("resume", "every save is patched again")
+	}
+}
+
 // While the client's compile hangs, the server has to wait for it.
 func TestPairStops(t *testing.T) {
 	t.Parallel()

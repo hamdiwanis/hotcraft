@@ -390,7 +390,7 @@ func (r *runner) together(cmd string) (any, error) {
 	}
 	last := r.result.Time
 	var others []outcome
-	for !r.signalled() && (len(answers) > 0 || r.team.waits(r)) {
+	for !r.signalled() && (len(answers) > 0 || r.team.waits()) {
 		select {
 		case o := <-r.seat.orders:
 			err = r.serve(o)
@@ -536,10 +536,10 @@ func (t *team) idle(r *runner, began time.Time) bool {
 }
 
 // waits reports whether a program is about to get a change that had to wait.
-func (t *team) waits(r *runner) bool {
+func (t *team) waits() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.due(r.seat)
+	return slices.ContainsFunc(t.seats, func(s *seat) bool { return !s.gone && t.due(s) })
 }
 
 // holds reports whether a program can take a change that others have to take first.
