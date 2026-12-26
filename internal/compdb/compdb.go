@@ -23,6 +23,7 @@ type Entry struct {
 	PCH     string // a header that the project precompiles and includes first
 	Root    string // set for a copy of the project's folders
 	Exact   bool   // compile it as the build does, which can't be patched in
+	Unsplit bool   // also without a section for each function
 
 	modules
 }
@@ -148,6 +149,9 @@ func (e *Entry) Command(out, deps string) []string {
 // AllTypes makes a command describe also the classes whose constructors or first
 // virtual function are in another file. By default, only that one does.
 func (e *Entry) AllTypes(args []string, clang bool) []string {
+	if e.Exact {
+		return args
+	}
 	if clang {
 		return append(args, "-fstandalone-debug")
 	}
@@ -252,7 +256,11 @@ func (e *Entry) options() []string {
 }
 
 func (e *Entry) flags() []string {
-	args := append(e.profiled(e.options()), "-g", "-ffunction-sections", "-fdata-sections", "-fno-lto")
+	args := append(e.profiled(e.options()), "-g", "-fno-lto")
+	if e.Unsplit {
+		return args
+	}
+	args = append(args, "-ffunction-sections", "-fdata-sections")
 	if e.Optimised() != "" || e.Exact {
 		return args // anything else might change what the compiler inlines
 	}

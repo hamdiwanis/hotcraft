@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -302,18 +303,64 @@ func TestSaveDuringBuilds(t *testing.T) {
 	}
 }
 
+// The same file is saved in each of the builds, just before its object file is
+// written. The last build either fails, or its program lacks the save.
+func TestSaveInEachBuild(t *testing.T) {
+	t.Parallel()
+	for _, fails := range []bool{true, false} {
+		t.Run(fmt.Sprintf("fails=%v", fails), func(t *testing.T) {
+			t.Parallel()
+			a := build(t, "app")
+			a.env = []string{"HOTCRAFT_RESTART=build"}
+			script := a.text("build.sh")
+			said := []string{"a file was saved during the build", "main.cpp changes during every build"}
+			if fails {
+				script = strings.Replace(script, "touch *.o;", "touch *.o; exit 3;", 1)
+				said = []string{said[0], said[0], "the build failed"}
+			}
+			a.write("build.sh", script)
+			a.startBuild()
+			a.touch("late")
+			object := filepath.Join(a.dir, "main.cpp.o")
+			was, _ := os.Stat(object)
+			a.edit("app.h", "int a, b;", "int a, b, c;")
+			for i, text := range said {
+				a.poll("the compile", func() bool {
+					now, err := os.Stat(object)
+					return err == nil && now.ModTime().After(was.ModTime())
+				})
+				time.Sleep(500 * time.Millisecond) // the rest of it
+				saved := len(a.snapshot(&a.log))
+				replace(t, a.dir+"/main.cpp", fmt.Sprintf("v%d", i+1), fmt.Sprintf("v%d", i+2))
+				a.waitLogFrom(saved, text)
+			}
+			os.Remove(filepath.Join(a.dir, "late"))
+			if fails {
+				a.edit("util.c", `"c1"`, `"c2"`)
+			}
+			a.poll("the last save", func() bool { return a.next()["label"] == fmt.Sprintf("v%d", len(said)+1) })
+		})
+	}
+}
+
 func TestSaveDuringFirstBuild(t *testing.T) {
 	t.Parallel()
-	a := build(t, "app")
-	a.touch("late")
-	a.launch(os.Getenv("HOTCRAFT_FAST"), []string{"-p", a.dir, "-build", "sh '" + a.dir + "/build.sh'"}, a.dir+"/app")
-	a.waitLog("building")
-	time.Sleep(500 * time.Millisecond)
-	replace(t, a.dir+"/main.cpp", `"v1"`, `"v2"`)
-	os.Remove(filepath.Join(a.dir, "late"))
-	a.waitLog("a file was saved during the build")
-	a.waitLog("watching")
-	a.want(a.next(), "label", "v2")
+	for _, touch := range []string{"touch *.o", ":"} { // or the object file is older than the save
+		t.Run(touch, func(t *testing.T) {
+			t.Parallel()
+			a := build(t, "app")
+			a.write("build.sh", strings.Replace(a.text("build.sh"), "touch *.o", touch, 1))
+			a.touch("late")
+			a.launch(os.Getenv("HOTCRAFT_FAST"), []string{"-p", a.dir, "-build", "sh '" + a.dir + "/build.sh'"}, a.dir+"/app")
+			a.waitLog("building")
+			time.Sleep(500 * time.Millisecond)
+			replace(t, a.dir+"/main.cpp", `"v1"`, `"v2"`)
+			os.Remove(filepath.Join(a.dir, "late"))
+			a.waitLog("a file was saved during the build")
+			a.waitLog("watching")
+			a.want(a.next(), "label", "v2")
+		})
+	}
 }
 
 // The build makes a header, which isn't a save.

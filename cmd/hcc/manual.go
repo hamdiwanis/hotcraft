@@ -177,6 +177,7 @@ func (r *runner) saves(cmd string) (any, error) {
 		}
 		return r.result, nil
 	}
+	r.recall()
 	err := r.catchUp()
 	if err == nil && !r.started && r.result.Time == before {
 		err = r.again(time.Now())

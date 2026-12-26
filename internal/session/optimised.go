@@ -76,7 +76,8 @@ func (m *module) other(f *obj.File, find func(*obj.Sym) (at, size uint64)) strin
 func (s *Session) misfits(m *module, e *member, c compiled) string {
 	u, built := e.of, m.builtFrom(e.of).UnixNano()
 	files := slices.Sorted(maps.Keys(c.made))
-	moved := slices.DeleteFunc(slices.Clone(files), func(f string) bool { return touched(f) <= built })
+	moved := slices.DeleteFunc(slices.Clone(files), func(f string) bool { return touched(f) <= built && !s.doubted[f] })
+	doubted := slices.ContainsFunc(moved, func(f string) bool { return s.doubted[f] })
 	differs := func(c compiled) bool {
 		return m.other(c.file, func(n *obj.Sym) (uint64, uint64) {
 			y := e.locals[n.Name]
@@ -90,26 +91,34 @@ func (s *Session) misfits(m *module, e *member, c compiled) string {
 		return ""
 	}
 	// The code of a function doesn't show which part of a global it uses.
-	var changed []string
-	if made, _ := m.im.MadeFrom(e.Made(), e.unit); made {
+	retyped := func(compiled) bool { return false }
+	made, _ := m.im.MadeFrom(e.Made(), e.unit)
+	if made {
 		if was, _, err := layout.Read(e.Made(), u.text); err == nil {
-			changed = layout.Changed(was, c.types)
+			retyped = func(c compiled) bool { return len(layout.Changed(was, c.types)) > 0 }
 		}
 	}
-	if len(changed) == 0 {
-		if !differs(c) {
-			return ""
-		}
-		as := u.as(*u.usual(), nil)
-		as.Exact = true
-		if c, err := s.compileWith(s.ctx, as, nil, "", ""); err == nil && !differs(c) {
-			return ""
-		}
+	if !doubted && !retyped(c) && !differs(c) {
+		return ""
+	}
+	as := u.as(*u.usual(), nil)
+	as.Exact, as.Unsplit = true, doubted && made
+	if c, err := s.compileWith(s.ctx, as, nil, "", ""); err == nil && !retyped(c) && (as.Unsplit && sameObject(e.Made(), c.file) || !as.Unsplit && !differs(c)) {
+		return ""
 	}
 	s.moves.Lock()
 	defer s.moves.Unlock()
 	s.misplaced = append(s.misplaced, moved...)
 	return fmt.Sprintf("%s wasn't built from %s as it is now", m.name(), filepath.Base(e.Source))
+}
+
+func sameObject(path string, f *obj.File) bool {
+	was, err := obj.Open(path)
+	if err != nil {
+		return false
+	}
+	pairs, why := obj.Same(was, f)
+	return why == "" && len(pairs) == 0
 }
 
 // elsewhere says why a change to these headers can't get into the whole

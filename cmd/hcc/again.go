@@ -39,7 +39,14 @@ func (r *runner) trying() (done func()) {
 	r.blamed = false
 	return func() {
 		if r.starts != starts {
-			r.owed = nil
+			known := len(r.writes)
+			if r.writes == nil {
+				r.writes = map[string]bool{}
+			}
+			maps.Copy(r.writes, r.doubted)
+			if r.owed = maps.Clone(r.doubted); len(r.writes) > known || r.hold.on && !r.hold.now {
+				r.recall()
+			}
 			return
 		}
 		late := diff(seen, r.seen)

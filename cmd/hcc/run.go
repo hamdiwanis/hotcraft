@@ -65,18 +65,20 @@ type runner struct {
 	late    <-chan time.Time // when it should have come
 	here    chan func()      // see onMain
 
-	seen   map[string]string    // the files as they were last handled
-	owed   map[string]bool      // files that only a restart which failed has handled
-	blamed bool                 // the last restart that failed told of a mistake
-	starts int                  // how often the program was started
-	quiet  int                  // the news that was looked at without finding a change, or 0
-	other  [2]map[string]string // files of other programs: as last mentioned, and a moment ago
-	term   chan os.Signal
-	intr   chan os.Signal
-	quit   chan os.Signal // Ctrl-\
-	up     bool           // the first start is over
-	vacant bool           // no program ran when the work under way began
-	tty    *terminal
+	seen    map[string]string    // the files as they were last handled
+	owed    map[string]bool      // files that only a restart which failed has handled
+	doubted map[string]bool      // files that the last build may not have as they are
+	writes  map[string]bool      // files that changed in one build after the other, so it may write them itself
+	blamed  bool                 // the last restart that failed told of a mistake
+	starts  int                  // how often the program was started
+	quiet   int                  // the news that was looked at without finding a change, or 0
+	other   [2]map[string]string // files of other programs: as last mentioned, and a moment ago
+	term    chan os.Signal
+	intr    chan os.Signal
+	quit    chan os.Signal // Ctrl-\
+	up      bool           // the first start is over
+	vacant  bool           // no program ran when the work under way began
+	tty     *terminal
 
 	control  *control.Server
 	latest   control.Event       // the last one that isn't only a message
@@ -208,7 +210,12 @@ func ready(rs ...*runner) error {
 					r.db, r.from, r.rec = first.db, first.from, first.rec
 				}
 			}
-			if err := r.prepare(); err != nil {
+			err := r.prepare()
+			var old *session.Outdated
+			if errors.As(err, &old) && first.command != "" && before == nil && changedAfter(old.Files[0], first.began) {
+				late = old.Files
+				break
+			} else if err != nil {
 				return err
 			}
 			late = append(late, slices.DeleteFunc(r.s.Saved(r.began), r.s.Generated)...)
@@ -219,13 +226,23 @@ func ready(rs ...*runner) error {
 		slices.Sort(late)
 		if late = slices.Compact(late); within(late, before) {
 			rewritten(say, late)
+			for _, r := range rs {
+				r.doubted = map[string]bool{}
+				for _, f := range late {
+					r.doubted[f] = true
+				}
+				r.owed, r.writes = maps.Clone(r.doubted), maps.Clone(r.doubted)
+				r.s.Doubt(r.doubted)
+			}
 			break
 		}
 		say("·", "a file was saved during the build")
 		for _, r := range rs {
-			r.s.Discard(late)
-			r.discardMissing()
-			r.s.Close()
+			if r.s != nil {
+				r.s.Discard(late)
+				r.discardMissing()
+				r.s.Close()
+			}
 			r.s, r.began = nil, time.Time{}
 		}
 		before = late
@@ -234,6 +251,11 @@ func ready(rs ...*runner) error {
 		r.equip()
 	}
 	return nil
+}
+
+func changedAfter(file string, t time.Time) bool {
+	fi, err := os.Stat(file)
+	return err == nil && fi.ModTime().After(t)
 }
 
 func (r *runner) equip() (undo func()) {
@@ -1353,6 +1375,8 @@ func (r *runner) rebuild(saved time.Time) error {
 	var built, read time.Duration
 	var compiled int
 	var before []string
+	var doubted map[string]bool
+	r.s.Discard(r.s.Lacking())
 	again := false
 	asked, since := saved, time.Time{}
 	for ; ; asked = time.Now() {
@@ -1398,12 +1422,14 @@ func (r *runner) rebuild(saved time.Time) error {
 			r.seen, changed = r.settle(now, changed)
 			late := slices.DeleteFunc(slices.Sorted(maps.Keys(changed)), r.s.Generated)
 			repeated := within(late, before)
-			if len(late) > 0 && (!repeated || err != nil && !again) {
+			if len(late) > 0 && (!repeated || err != nil) {
 				if errors.As(err, &old) {
 					r.s.Discard(old.Files)
 				}
 				r.s.Discard(late)
 				r.discardMissing()
+			}
+			if len(late) > 0 && (!repeated || err != nil && !again) {
 				r.say("·", "a file was saved during the build")
 				r.loop, since, before, again = false, time.Now(), late, again || repeated
 				saved = lastSave(late, saved)
@@ -1411,6 +1437,7 @@ func (r *runner) rebuild(saved time.Time) error {
 			}
 			if len(late) > 0 && !errors.Is(err, session.ErrStale) {
 				rewritten(r.say, late)
+				doubted = changed
 			}
 		}
 		if errors.Is(err, session.ErrStale) {
@@ -1455,6 +1482,8 @@ func (r *runner) rebuild(saved time.Time) error {
 	if r.returned() {
 		return nil
 	}
+	r.doubted = doubted
+	r.s.Doubt(doubted)
 	stopped := time.Now()
 	if err := r.replace(saved); err != nil || !r.alive {
 		return err

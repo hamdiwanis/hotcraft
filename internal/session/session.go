@@ -111,6 +111,7 @@ type Session struct {
 
 	moves     sync.Mutex
 	misplaced []string // files that got an older text back before hotcraft came, after the build
+	doubted   map[string]bool
 
 	door  *door
 	visit *Visit // of the program that is or was edited; an empty one before
@@ -507,6 +508,17 @@ func (s *Session) Discard(files []string) {
 			}
 		}
 	}
+}
+
+// Doubt takes note of files that were saved while the build under way compiled
+// them, maybe. Their object files have to show it.
+func (s *Session) Doubt(files map[string]bool) { s.doubted = files }
+
+// Lacking returns those of them that the build has an earlier text of.
+func (s *Session) Lacking() []string {
+	s.moves.Lock()
+	defer s.moves.Unlock()
+	return slices.DeleteFunc(slices.Clone(s.misplaced), func(f string) bool { return !s.doubted[f] })
 }
 
 // use makes the build that was read the current one.

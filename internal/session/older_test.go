@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -93,5 +94,56 @@ func TestOlderObjects(t *testing.T) {
 	slices.Sort(unsure)
 	if want := []string{"first.cpp", "main.cpp", "other.cpp", "table.cpp"}; !slices.Equal(unsure, want) {
 		t.Errorf("can't patch %q, want %q", unsure, want)
+	}
+}
+
+// A file is saved while the build compiles it, so its object file is newer.
+// Only the text in it shows whether the build has the save.
+func TestDoubted(t *testing.T) {
+	cc := os.Getenv("CC")
+	if cc == "" {
+		cc = "cc"
+	}
+	const text = "const char *label(void) { return \"v1\"; }\nint main(void) { return label()[1] == '2'; }\n"
+	for name, saved := range map[string]string{"other text": strings.Replace(text, "v1", "v2", 1), "as it was": text + "\n"} {
+		t.Run(name, func(t *testing.T) {
+			dir, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			source, object, app := filepath.Join(dir, "a.c"), filepath.Join(dir, "a.o"), filepath.Join(dir, "app")
+			compile := []string{cc, "-g", "-c", source, "-o", object}
+			write(t, source, text)
+			for _, args := range [][]string{compile, {cc, "-o", app, object}} {
+				if out, err := exec.Command(args[0], args[1:]...).CombinedOutput(); err != nil {
+					t.Fatalf("%v\n%s", err, out)
+				}
+			}
+			b, err := json.Marshal([]map[string]any{{"directory": dir, "file": source, "arguments": compile}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			write(t, filepath.Join(dir, "compile_commands.json"), string(b))
+			write(t, source, saved)
+			time.Sleep(20 * time.Millisecond)
+			for _, f := range []string{object, app} {
+				if err := os.Chtimes(f, time.Now(), time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s, err := Prepare(context.Background(), filepath.Join(dir, "compile_commands.json"), app, Settings{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			s.Doubt(map[string]bool{source: true})
+			_, done, err := s.changes()
+			if err == nil {
+				done(false)
+			}
+			if lacks := saved != text+"\n"; (err != nil) != lacks || (len(s.Lacking()) > 0) != lacks {
+				t.Errorf("the program lacks %q, and can start again: %v", s.Lacking(), err)
+			}
+		})
 	}
 }

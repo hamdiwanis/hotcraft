@@ -1133,6 +1133,7 @@ PLUGIN: plugin.o plugin-common.o ENGINE
 	$(CXX) $(CXXFLAGS) -DWHERE='"$*"' -c common.cpp -o $@
 %.o: %.cpp shared.h
 	$(CXX) $(CXXFLAGS) -c $< -o $@
+	@[ ! -e meanwhile ] || sh meanwhile $@
 `))
 	a.done = make(chan error, 1)
 	a.launch(os.Getenv("HOTCRAFT_FAST"), []string{"-build", "make"}, "./app", a.dir)
@@ -1174,6 +1175,42 @@ func TestOldFilesBack(t *testing.T) {
 	contains(t, back("shared.h"), "a restart is needed")
 	a.waitLogFrom(from, "● restarted")
 	now("9")
+}
+
+// cp -a gives a copy of a project new files with their old times, but the same
+// text.
+func TestCopiedProject(t *testing.T) {
+	t.Parallel()
+	a := build(t, "app")
+	a.sh("sh", "-c", "sleep 0.1; for f in *.cpp *.c *.h; do cp -p $f $f.new; mv $f.new $f; done")
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+	a.patched(a.edit("main.cpp", `"v1"`, `"v2"`), "label()")
+	a.patched(a.edit("util.c", `"c1"`, `"c2"`), "c_name")
+	a.want(a.next(), "label", "v2")
+}
+
+// In each of two builds, a library's source is saved just before its object
+// file is written.
+func TestLibrarySavedInEachBuild(t *testing.T) {
+	t.Parallel()
+	a := startMake(t)
+	first := a.next()
+	a.touch("save1")
+	a.touch("save2")
+	a.write("meanwhile", `[ $1 = engine.o ] || exit 0
+for s in save1 save2; do
+	[ -e $s ] || continue
+	rm $s
+	sleep 0.1
+	sed 's/side \* side/side * side + 1/' engine.cpp > new
+	mv new engine.cpp
+	sleep 0.1
+	touch $1
+	exit 0
+done
+`)
+	a.restarted(first, "shared.h", "int side = 3;", "long side = 5;")
+	a.poll("both saves", func() bool { return a.next()["area"] == "27" })
 }
 
 func TestLibraryMakefile(t *testing.T) {
