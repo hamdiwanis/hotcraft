@@ -46,7 +46,7 @@ func (a *app) called() (out []string) {
 }
 
 func (a *app) hold() string {
-	return `case "$*" in *--version|*" -dM -E /dev/null") ;; *) while [ -e '` + a.dir + `/hold' ]; do sleep 0.02; done;; esac`
+	return `case "$*" in *--version|*" -dM -E "*) ;; *) while [ -e '` + a.dir + `/hold' ]; do sleep 0.02; done;; esac`
 }
 
 // stalled has the compilers wait until the first edit was made.
