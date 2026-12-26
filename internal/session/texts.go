@@ -72,6 +72,11 @@ func (p *past) had(path string, is version, then int64) bool {
 	return is.changed <= then && (!known || i < 0 || p.of[path][i].text == was)
 }
 
+// SavedSince returns the files that people edit and that were saved after a time.
+func SavedSince(files []string, t time.Time) []string {
+	return slices.DeleteFunc(newer(files, t), generated)
+}
+
 // newer returns the files that got the text they have after some time.
 func newer(files []string, than time.Time) []string {
 	then := than.UnixNano()

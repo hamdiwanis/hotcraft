@@ -148,7 +148,7 @@ func (r *runner) catchUp() error {
 		r.crashed()
 	}
 	for len(r.quit) == 0 && !r.signalled() {
-		if _, changed := r.unsaved(); len(changed) == 0 {
+		if _, changed := r.unsaved(); len(changed) == 0 && !r.loose() {
 			break
 		}
 		r.quiet = 0

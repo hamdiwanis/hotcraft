@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"maps"
 	"os/exec"
@@ -88,6 +89,14 @@ func rewritten(say func(mark, format string, args ...any), late []string) {
 		change = "change"
 	}
 	say("!", "%s %s during every build, so the program may lack what you just saved there", files(late, 0, false), change)
+}
+
+func textsOf(files []string) (sums [][sha256.Size]byte) {
+	for _, f := range files {
+		sum, _ := sumOf(f)
+		sums = append(sums, sum)
+	}
+	return sums
 }
 
 // within reports whether all of the files are among others.

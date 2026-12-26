@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -496,6 +497,48 @@ func TestPairPaused(t *testing.T) {
 	a.went(client, a.from("client"))
 	if log := strings.Join(a.snapshot(&a.log)[from:], "\n"); strings.Count(log, "every save is patched again") != 1 {
 		t.Errorf("want one line: %s", log)
+	}
+}
+
+// The server's build fails because of a file that only the client has. The
+// server tries again when that is fixed.
+func TestPairMistakeInBuild(t *testing.T) {
+	t.Parallel()
+	for _, during := range []bool{true, false} {
+		t.Run(fmt.Sprintf("fixed during a build=%v", during), func(t *testing.T) {
+			t.Parallel()
+			a := buildPair(t)
+			a.env = []string{"HOTCRAFT_RESTART=build"}
+			a.write("build.sh", strings.Replace(a.text("build.sh"), "-c client.c -o client.o\n", "-c client.c -o client.o || { echo failed >> failures; sleep 1; rmdir building; exit 1; }\n", 1))
+			a.startPair(os.Getenv("HOTCRAFT_FAST"), a.buildFlags(), "client")
+			a.touch("slow")
+			from := len(a.snapshot(&a.log))
+			a.edit("server.c", "static int answered,", "static long answered = 100000,")
+			a.waitLogFrom(from, "building")
+			replace(t, a.dir+"/client.c", "return view.width;", "return view.width")
+			if during {
+				a.poll("the mistake", func() bool { return a.count("failures", "failed") == 1 })
+			} else {
+				a.waitLogFrom(from, "server: the build failed")
+				a.waitLogFrom(from, "client.c:")
+			}
+			replace(t, a.dir+"/client.c", "return view.width", "return view.width + 1;")
+			a.waitLogFrom(from, "server: restarted")
+			a.waitLogFrom(from, "✓ patched width in client")
+			server, client := a.agree("client")
+			a.want(client, "width", "81")
+			if server.num("answered") < 100000 {
+				t.Errorf("the server has its old code: %v", server)
+			}
+			builds := a.count("builds", "built")
+			time.Sleep(time.Second)
+			now, st := a.agree("client")
+			a.went(server, now)
+			a.went(client, st)
+			if n := a.count("builds", "built"); n != builds {
+				t.Errorf("%d builds, then %d", builds, n)
+			}
+		})
 	}
 }
 

@@ -94,6 +94,7 @@ func (r *runner) usual(plain []string) {
 // takes the changes along without a build. If that isn't possible, the build
 // command has to run. saved is when that was asked for.
 func (r *runner) again(saved time.Time) error {
+	r.stuck = nil
 	if r.first != nil {
 		return r.askFirst()
 	}

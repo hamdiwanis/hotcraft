@@ -4,10 +4,14 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"time"
+
+	"github.com/hamdiwanis/hotcraft/internal/session"
 )
 
 // making is a run of the build command. The programs of a team share it.
@@ -39,6 +43,56 @@ func (t *team) share(r *runner, asked, since time.Time) (m *making, mine bool) {
 	}
 	t.built = &making{began: time.Now(), done: make(chan struct{})}
 	return t.built, true
+}
+
+// stuck is a program that a build which failed keeps back.
+type stuck struct {
+	by    *making
+	files map[string]string // the other programs' at the end of it
+}
+
+// others are the files that only other programs are built from.
+func (t *team) others(r *runner) map[string]string {
+	if t == nil {
+		return nil
+	}
+	t.mu.Lock()
+	var out []string
+	for _, s := range t.seats {
+		if s == r.seat || s.gone {
+			continue
+		}
+		for f := range s.files {
+			if !r.seat.files[f] {
+				out = append(out, f)
+			}
+		}
+	}
+	t.mu.Unlock()
+	return stamps(out)
+}
+
+// loose reports whether the build that kept a program back may do better now:
+// another one did, or a file of another program was saved. What builds write
+// themselves doesn't count.
+func (r *runner) loose() bool {
+	if r.stuck == nil || r.team == nil || r.hold.on && !r.hold.now {
+		return false
+	}
+	t := r.team
+	t.mu.Lock()
+	last := t.built
+	ended, err := last.ended, last.err
+	t.mu.Unlock()
+	switch {
+	case ended.IsZero():
+		return false
+	case last != r.stuck.by && err == nil:
+		return true
+	}
+	was := r.stuck.files
+	saved := diff(was, stamps(slices.Collect(maps.Keys(was))))
+	return len(session.SavedSince(slices.Collect(maps.Keys(saved)), ended)) > 0
 }
 
 func (m *making) cut() bool { return errors.As(m.err, &ended{}) || errors.Is(m.err, errStopped) }

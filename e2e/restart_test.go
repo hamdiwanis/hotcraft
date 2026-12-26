@@ -316,7 +316,7 @@ func TestSaveInEachBuild(t *testing.T) {
 			said := []string{"a file was saved during the build", "main.cpp changes during every build"}
 			if fails {
 				script = strings.Replace(script, "touch *.o;", "touch *.o; exit 3;", 1)
-				said = []string{said[0], said[0], "the build failed"}
+				said = []string{said[0], said[0], said[0]}
 			}
 			a.write("build.sh", script)
 			a.startBuild()
@@ -335,9 +335,6 @@ func TestSaveInEachBuild(t *testing.T) {
 				a.waitLogFrom(saved, text)
 			}
 			os.Remove(filepath.Join(a.dir, "late"))
-			if fails {
-				a.edit("util.c", `"c1"`, `"c2"`)
-			}
 			a.poll("the last save", func() bool { return a.next()["label"] == fmt.Sprintf("v%d", len(said)+1) })
 		})
 	}
@@ -411,6 +408,24 @@ func TestBuildWritesHeader(t *testing.T) {
 	}
 	a.patched(a.edit("main.cpp", `"v1"`, `"v2"`), "label()")
 	a.want(a.next(), "label", "v2", "pid", now["pid"])
+}
+
+func TestFailingBuildWritesHeader(t *testing.T) {
+	t.Parallel()
+	a := build(t, "app")
+	a.env = []string{"HOTCRAFT_RESTART=build"}
+	a.write("build.sh", strings.Replace(a.text("build.sh"), "\n[ ! -e slow", "\necho built >> builds; [ ! -e broken ] || { echo >> app.h; exit 3; }\n[ ! -e slow", 1))
+	a.startBuild()
+	a.touch("broken")
+	from := len(a.snapshot(&a.log))
+	a.edit("app.h", "int a, b;", "int a, b, c;")
+	a.waitLogFrom(from, "app.h changes during every build")
+	a.waitLogFrom(from, "the build failed")
+	n := a.count("builds", "built")
+	time.Sleep(time.Second)
+	if now := a.count("builds", "built"); now != n || n > 8 {
+		t.Errorf("%d builds, and %d a second later", n, now)
+	}
 }
 
 func TestEndDuringBuild(t *testing.T) {
