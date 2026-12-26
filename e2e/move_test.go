@@ -195,6 +195,36 @@ func TestLoopCpp(t *testing.T) {
 	}
 }
 
+// Objects in a loop that ends with break: gcc puts the code that destroys them
+// behind the function's end.
+func TestLoopObjects(t *testing.T) {
+	t.Parallel()
+	a := startSource(t, "main.cpp", `#include <cstdio>
+#include <string>
+#include <unistd.h>
+static int over;
+int main(int argc, char **) {
+	int tick = 0;
+	std::string name(argc, 'x');
+	size_t size = 0;
+	for (;;) {
+		tick++;
+		if (over) break;
+		usleep(3000);
+		std::printf("tick=%d size=%zu pid=%d name=%s\n", tick, size, (int)getpid(), name.c_str());
+		std::fflush(stdout);
+	}
+	return 0;
+}
+`)
+	pid := a.next()["pid"]
+	a.moves("main.cpp", "\t\tusleep(3000);\n", "\t\tusleep(3000);\n\t\tstd::string s = std::to_string(tick + 1000000);\n\t\tsize = s.size();\n")
+	a.want(a.next(), "size", "7")
+	a.moves("main.cpp", "size = s.size()", "size = tick ? (s + std::to_string(12345)).size() : 1")
+	a.want(a.next(), "size", "12", "pid", pid, "name", "x")
+	a.ticks()
+}
+
 // Where the new code can't take over, the old one goes on unharmed.
 func TestLoopStays(t *testing.T) {
 	cases := []struct {

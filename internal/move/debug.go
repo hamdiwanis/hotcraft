@@ -102,11 +102,12 @@ func FromProgram(path, name string, addr, size uint64) (*Func, error) {
 func (f *Func) Loose() bool { return !f.arm }
 
 // LooseOptions returns the compiler's options for that. gcc's functions save no
-// registers then, and nothing but their variables decides where these are.
+// registers then, and no two variables share a place. -fstack-reuse=none would do
+// the latter too, but it also changes the order of the code.
 func (f *Func) LooseOptions() []string {
 	out := []string{"-fno-stack-protector", "-fno-stack-clash-protection"}
 	if f.gcc {
-		out = append(out, "-fstack-reuse=none", "-ffixed-rbx", "-ffixed-r12", "-ffixed-r13", "-ffixed-r14", "-ffixed-r15")
+		out = append(out, "--param=min-size-for-stack-sharing=2147483647", "-ffixed-rbx", "-ffixed-r12", "-ffixed-r13", "-ffixed-r14", "-ffixed-r15")
 	}
 	return out
 }
@@ -291,6 +292,8 @@ func (f *Func) register(n byte) (at int64, ok bool) {
 	return 0, false
 }
 
+const gnuCallSite dwarf.Tag = 0x4109
+
 func (f *Func) scope(d *dwarf.Data, r *dwarf.Reader, addr uint64, base int64, in []span, depth int) error {
 	for {
 		e, err := r.Next()
@@ -333,6 +336,8 @@ func (f *Func) scope(d *dwarf.Data, r *dwarf.Reader, addr uint64, base int64, in
 			for _, x := range rs {
 				f.inlined = append(f.inlined, span{int(x[0] - addr), int(x[1] - addr)})
 			}
+		case dwarf.TagCallSite, gnuCallSite: // compilers describe these only then
+			return errors.New("it is built with optimisation")
 		case dwarf.TagSubprogram:
 			if e.Val(dwarf.AttrLowpc) != nil && e.Val(dwarf.AttrSpecification) == nil && e.Val(dwarf.AttrObjectPointer) == nil {
 				return errors.New("it has a function inside")

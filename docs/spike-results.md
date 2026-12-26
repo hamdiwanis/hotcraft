@@ -474,7 +474,7 @@ This is what can't move:
 - edits before the loop, or of a constant whose address was taken there, a changed
   type, other values for the names of an enum that a variable has, and variables
   declared in another order
-- functions of optimised files
+- functions of optimised files, and those that have an attribute for optimisation
 - a function that gets its first array, if clang checks the stack
   (`-fstack-protector`), and lambdas that capture something else
 - functions with `setjmp`, `vfork`, a computed `goto`, `alloca` or arrays of

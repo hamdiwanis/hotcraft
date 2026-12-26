@@ -372,6 +372,82 @@ int run(int seed) {
 	}
 }
 
+// New objects whose code to destroy them comes after the loop.
+func TestArrangeObjects(t *testing.T) { onHost(t, testArrangeObjects) }
+
+func testArrangeObjects(t *testing.T, cc compiler) {
+	const text = `
+struct Text {
+	long size, room[5];
+	Text(long);
+	Text(const Text &);
+	~Text();
+	long length() const;
+};
+extern "C" int rest(long);
+extern "C" long run(long seed) {
+	long kept = seed;
+	for (;;) {
+		kept++;
+		if (rest(kept)) break;
+		kept--;
+	}
+	return kept;
+}
+`
+	for _, now := range []string{
+		"Text s = Text(kept); kept = s.length();",
+		"Text s(Text(3)); kept = s.length();",
+		"kept = (kept & 1 ? Text(kept).length() : 3);",
+		"{ Text a(1); rest(a.length()); } { long b[6] = {kept}; rest(b[1]); } Text c(kept); kept = c.length();",
+	} {
+		is := change(t, text, []string{"kept--;", now})
+		_, old, err := cc.plan(text, is)
+		if err != nil {
+			t.Errorf("%s: %v", now, err)
+			continue
+		}
+		if !old.Loose() {
+			continue
+		}
+		base, err := cc.loose(is, old)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, v := range base.vars {
+			for _, w := range base.vars[i+1:] {
+				if v.off < w.off+w.typ.Size && w.off < v.off+v.typ.Size {
+					t.Errorf("%s: %s and %s are in the same place", now, v.name, w.name)
+				}
+			}
+		}
+	}
+}
+
+// gcc shares places there although LooseOptions says no.
+func TestOptimisedByAttribute(t *testing.T) {
+	const text = `
+extern int rest(void *);
+__attribute__((optimize("O1", "no-omit-frame-pointer"))) int run(int seed) {
+	int kept = seed;
+	rest(&seed);
+	for (;;) {
+		kept++;
+		if (rest(&kept)) break;
+		rest(&seed);
+	}
+	return kept;
+}
+`
+	for format, cc := range compilers(t) {
+		cc.t = t
+		f, err := cc.compile(text)
+		if err == nil && f.gcc || err != nil && err.Error() != "it is built with optimisation" { // clang has no such attribute
+			t.Errorf("%s: %v", format, err)
+		}
+	}
+}
+
 func TestReaches(t *testing.T) {
 	was := change(t, source, []string{"\treturn total", "\trest(100);\n\treturn total"})
 	for _, c := range []struct {
