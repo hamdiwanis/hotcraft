@@ -8,6 +8,7 @@
 #include <sys/mman.h>
 #include <thread>
 #include <unistd.h>
+#include <vector>
 
 static int counter = 0; // engine.cpp has one too
 static std::string dir;
@@ -30,7 +31,9 @@ static bool exists(const char *name) { return access((dir + "/" + name).c_str(),
 
 #ifdef __APPLE__
 #define PLUGIN "@rpath/libplugin.dylib"
+#define ENGINE "@rpath/libengine.dylib"
 #else
+#define ENGINE "libengine.so"
 #define PLUGIN "libplugin.so"
 #endif
 
@@ -83,6 +86,30 @@ static void churn() {
 	}
 }
 
+static std::atomic<int> closes{0}, unclosed{0};
+
+static void open_and_close() {
+	while (!stop) {
+		void *again = dlopen(ENGINE, RTLD_NOW);
+		if (!again) break;
+		dlclose(again);
+		closes++;
+		usleep(100);
+	}
+}
+
+static void close_many() {
+	std::vector<void *> all;
+	while (void *h = dlopen((dir + "/many/" + std::to_string(all.size())).c_str(), RTLD_NOW)) all.push_back(h);
+	unclosed = (int)all.size();
+	while (!stop && !exists("compiled")) usleep(1000);
+	for (void *h : all) {
+		dlclose(h);
+		unclosed--;
+		usleep(2000);
+	}
+}
+
 static volatile sig_atomic_t asked;
 
 static void on_term(int) { asked = 1; }
@@ -98,6 +125,8 @@ int main(int argc, char **argv) {
 	for (int tick = 1; !exists("stop") && !asked; tick++) {
 		counter += 1;
 		if (!other.joinable() && exists("churn")) other = std::thread(churn);
+		if (!other.joinable() && exists("open and close")) other = std::thread(open_and_close);
+		if (!other.joinable() && exists("close many")) other = std::thread(close_many);
 		if (!plugin.handle && exists("load")) plugin.open();
 		if (plugin.handle && !exists("load")) place = plugin.close();
 		if (exists("press") && !unlink((dir + "/press").c_str())) pressed += engine_press() + (plugin.handle ? plugin.press() : 0);
@@ -112,7 +141,7 @@ int main(int argc, char **argv) {
 			printf(" plugin=%d ptls=%d pname=%s part=%d prisky=%d/%d pcommon=%s", now, plugin.tls(), plugin.name(), plugin.part(), guard(plugin.risky, 1),
 			       guard(plugin.risky, 2), plugin.common());
 		}
-		printf(" pressed=%d spoiled=%d loads=%d old=%d\n", pressed, spoiled, loads.load(), old.load());
+		printf(" pressed=%d spoiled=%d loads=%d old=%d closes=%d unclosed=%d\n", pressed, spoiled, loads.load(), old.load(), closes.load(), unclosed.load());
 		fflush(stdout);
 		usleep(5000);
 	}

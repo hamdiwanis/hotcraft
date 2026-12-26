@@ -1075,6 +1075,9 @@ in all three.
 - **After `dlclose`** the library's variables and patches are gone, as without
   hotcraft. A patch is dropped and made again if a library was closed while it
   was prepared, so no jump is written into memory that something else uses now.
+  Many programs open and close several while they start, so hcc tries for up to
+  3 seconds, with longer and longer pauses. Only then does it say that a restart
+  is needed. Closing a library that something else still has open doesn't count.
 - **Two modules with a function of the same name:** the loader takes one of them.
   hotcraft says why it doesn't patch when an edit changes only the other one, or
   when a function is new or gone and the loader would now take another.

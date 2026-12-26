@@ -992,7 +992,9 @@ func unlike(a, b *obj.File) bool {
 
 // update brings all modules up to date, or none.
 func (s *Session) update(units []*unit, saved map[string]bool, res *Result) error {
+	start := *res
 	return s.steady(func() error {
+		*res = start
 		err := s.started()
 		if err == nil {
 			err = s.arm()
@@ -1006,7 +1008,12 @@ func (s *Session) update(units []*unit, saved map[string]bool, res *Result) erro
 
 // steady does something again if the program closed a library meanwhile.
 func (s *Session) steady(do func() error) error {
-	for try := 0; ; try++ {
+	limit := 3 * time.Second
+	if s.serving {
+		limit = 500 * time.Millisecond // a thread of the program waits
+	}
+	t0, pause := time.Now(), time.Millisecond
+	for {
 		err := s.look()
 		if err == nil && !s.serving {
 			err = s.meet()
@@ -1015,9 +1022,15 @@ func (s *Session) steady(do func() error) error {
 			s.settle()
 			err = do()
 		}
-		if !errors.Is(err, agent.ErrClosed) || errors.As(err, new(*HookEnded)) || try == 5 {
+		if !errors.Is(err, agent.ErrClosed) || errors.As(err, new(*HookEnded)) || time.Since(t0) > limit {
 			return err
 		}
+		select {
+		case <-time.After(pause):
+		case <-s.ctx.Done():
+			return context.Cause(s.ctx)
+		}
+		pause = min(4*pause, limit/8)
 	}
 }
 

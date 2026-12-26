@@ -1375,8 +1375,19 @@ static struct image *images, *before; // now, and the last time
 static size_t nimages, nbefore, room;
 static uint64_t last_id, first_ids; // up to first_ids, an image is never unloaded
 static uint32_t loading, closing, closed; // calls of dlopen under way, and of dlclose begun and ended
-static uint32_t listed;			  // closing, when hotcraft last got the list
+static uint32_t opening, since;		  // calls of dlopen before their refresh, and closed when the first began
+static uint32_t lost, listed;		  // how often libraries were gone, and that when hotcraft last got the list
 static pthread_mutex_t closing_lock = PTHREAD_MUTEX_INITIALIZER; // held while hotcraft writes into a library
+
+// settled means that no library is about to go, or may be where another was.
+static int settled(void) {
+	uint32_t now = __atomic_load_n(&closed, __ATOMIC_SEQ_CST);
+	return __atomic_load_n(&closing, __ATOMIC_SEQ_CST) == now && (!__atomic_load_n(&opening, __ATOMIC_SEQ_CST) || __atomic_load_n(&since, __ATOMIC_SEQ_CST) == now);
+}
+
+static int as_listed(void) { return settled() && __atomic_load_n(&lost, __ATOMIC_SEQ_CST) == listed; }
+
+static int renew; // for note_image
 
 static void note_image(const struct image *im, const char *name) {
 	if (nimages == room) {
@@ -1387,11 +1398,15 @@ static void note_image(const struct image *im, const char *name) {
 	}
 	struct image *to = &images[nimages];
 	*to = *im;
-	char *path = joined ? realpath(name, 0) : 0;
+	char *path = joined || renew ? realpath(name, 0) : 0;
+	int doubt = 0;
 	for (size_t i = 0; i < nbefore; i++) {
 		struct image *was = &before[i];
 		if (!was->id || was->lo != im->lo || was->hi != im->hi) continue;
-		if (path && was->name && strcmp(path, was->name)) continue;
+		if (path && was->name && (joined || was->id > first_ids) && strcmp(path, was->name)) {
+			doubt = !joined; // another library, or its link leads to another file now
+			continue;
+		}
 		free(path);
 		*to = *was;
 		was->id = 0;
@@ -1400,7 +1415,7 @@ static void note_image(const struct image *im, const char *name) {
 	}
 	if (!path) path = realpath(name, 0);
 	struct stat st;
-	if (path && !stat(path, &st)) {
+	if (path && !doubt && !stat(path, &st)) {
 		to->inode = (uint64_t)st.st_ino;
 		to->size = (uint64_t)st.st_size;
 #ifdef __APPLE__
@@ -1419,10 +1434,14 @@ static void refresh(int again) {
 	pthread_mutex_lock(&images_lock);
 	before = images, nbefore = nimages;
 	images = 0, nimages = room = 0;
-	int busy = __atomic_load_n(&loading, __ATOMIC_SEQ_CST) != 0; // new ones may not be ready
+	int gone = renew = again, busy = __atomic_load_n(&loading, __ATOMIC_SEQ_CST) != 0; // new ones may not be ready
 	each_loaded(note_image);
-	for (size_t i = 0; i < nbefore; i++)
-		if (before[i].id) free(before[i].name);
+	for (size_t i = 0; i < nbefore; i++) {
+		if (!before[i].id) continue;
+		free(before[i].name);
+		gone = 1;
+	}
+	if (gone) __atomic_add_fetch(&lost, 1, __ATOMIC_SEQ_CST);
 	free(before);
 	before = 0, nbefore = 0;
 	size_t kept = 0;
@@ -1476,17 +1495,19 @@ static void *keep(uint64_t at); // takes a reference to the library there; its f
 static void *open_library(const char *file, int mode, void *caller) {
 	if (served != getpid()) return load(file, mode, caller);
 	uint32_t were = __atomic_load_n(&closed, __ATOMIC_SEQ_CST);
+	if (!__atomic_fetch_add(&opening, 1, __ATOMIC_SEQ_CST)) __atomic_store_n(&since, were, __ATOMIC_SEQ_CST);
 	__atomic_add_fetch(&loading, 1, __ATOMIC_SEQ_CST);
 	depth++;
 	void *h = load(file, mode, caller);
 	depth--;
 	__atomic_sub_fetch(&loading, 1, __ATOMIC_SEQ_CST);
-	// A library's constructor calls this with the loader locked.
-	if (!h || !file || depth) return h;
-	int saved = errno;
+	int saved = errno, again = __atomic_load_n(&closing, __ATOMIC_SEQ_CST) != were;
 	uint64_t newest = __atomic_load_n(&last_id, __ATOMIC_SEQ_CST);
-	refresh(__atomic_load_n(&closing, __ATOMIC_SEQ_CST) != were);
-	if (__atomic_load_n(&last_id, __ATOMIC_SEQ_CST) != newest) wait_patched();
+	// A library's constructor calls this with the loader locked.
+	int look = file && !depth && (h || again);
+	if (look) refresh(again);
+	__atomic_sub_fetch(&opening, 1, __ATOMIC_SEQ_CST);
+	if (look && __atomic_load_n(&last_id, __ATOMIC_SEQ_CST) != newest) wait_patched();
 	errno = saved;
 	return h;
 }
@@ -1684,7 +1705,7 @@ static void leave(void) {
 // apply writes the jumps. Every other thread is stopped, so it must not take
 // a lock: no malloc, no stdio.
 static int apply(void) {
-	if (__atomic_load_n(&closing, __ATOMIC_SEQ_CST) != listed) return FAIL("a library was closed");
+	if (!as_listed()) return FAIL("a library was closed");
 	for (size_t i = 0; i < nexpected; i++)
 		if (memcmp((void *)expected[i].at, &expected[i].to, expected[i].to >> 56)) return FAIL("the code changed meanwhile");
 	if (nplan && next.pending) leave();
@@ -1850,7 +1871,7 @@ static int call(uint64_t hook, uint64_t arg, uint64_t ms) {
 // call_in does the same for a hook of the library that is at in, unless that is 0.
 static int call_in(uint64_t in, uint64_t hook, uint64_t arg, uint64_t ms) {
 	void *lib = in ? keep(in) : 0;
-	if (in && (!lib || __atomic_load_n(&closing, __ATOMIC_SEQ_CST) != listed)) {
+	if (in && (!lib || !as_listed())) {
 		if (lib) unload(lib);
 		return FAIL("a library was closed");
 	}
@@ -1931,7 +1952,7 @@ static int begin(const unsigned char *p, size_t n) {
 		if (n - at < w[1]) return FAIL("a write is cut short");
 		if (write_data(w[0], p + at, w[1], (int)w[2], page_size)) return -1;
 	}
-	listed = __atomic_load_n(&closing, __ATOMIC_SEQ_CST); // this is about the program itself, which nothing closes
+	listed = __atomic_load_n(&lost, __ATOMIC_SEQ_CST); // this is about the program itself, which nothing closes
 	if (next.pending) leave();
 	int rc = apply();
 	changes = 0; // nothing has forked yet
@@ -1986,11 +2007,10 @@ static ssize_t pointers(const struct piece *in, size_t nin) {
 
 // list_images waits for a dlclose under way, whose images are still there.
 static int list_images(int fd) {
-	uint32_t now;
-	for (int i = 0; (now = __atomic_load_n(&closing, __ATOMIC_SEQ_CST)) != __atomic_load_n(&closed, __ATOMIC_SEQ_CST) && i < 1000; i++) usleep(1000);
-	refresh(0);
-	listed = now == __atomic_load_n(&closed, __ATOMIC_SEQ_CST) ? now : now - 1;
+	for (int i = 0; !settled() && i < 1000; i++) usleep(1000);
 	pthread_mutex_lock(&images_lock);
+	refresh(0);
+	listed = __atomic_load_n(&lost, __ATOMIC_SEQ_CST);
 	size_t n = 0;
 	for (size_t i = 0; i < nimages; i++) n += offsetof(struct image, name) + images[i].name_len;
 	char *out = malloc(n + 1), *at = out;
@@ -2054,7 +2074,7 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 	case OP_WRITE: { // address, 1 = code or 2 = in a library, bytes
 		if (b == 2) {
 			pthread_mutex_lock(&closing_lock);
-			int same = __atomic_load_n(&closing, __ATOMIC_SEQ_CST) == listed;
+			int same = as_listed();
 			if (same) put((void *)a, p + 16, n - 16);
 			pthread_mutex_unlock(&closing_lock);
 			return reply(fd, same ? 0 : FAIL("a library was closed"), 0, 0);
@@ -2449,7 +2469,7 @@ static void in_child(void) {
 	wake[0] = wake[1] = -1;
 	if (!self.last_image) self.last_image = last_id;
 	// What another thread was doing to the libraries never ends here.
-	if (fd >= 0 && !loading && closing == closed && !before && (fd = dial(O_NONBLOCK)) >= 0) {
+	if (fd >= 0 && !opening && closing == closed && !before && (fd = dial(O_NONBLOCK)) >= 0) {
 		self.pid = (uint64_t)(served = getpid());
 		self.changes = changes;
 		if (reply(fd, 0, &self, sizeof self)) {

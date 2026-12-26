@@ -364,6 +364,7 @@ func (f *Forks) repeat(k *fork, c *change) (got bool, err error) {
 		if !errors.Is(err, ErrClosed) || try == 5 {
 			return err == nil, err
 		}
+		time.Sleep(time.Millisecond << (2 * try))
 	}
 }
 

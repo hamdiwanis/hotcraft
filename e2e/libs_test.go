@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -394,6 +395,63 @@ func TestPluginChurnDuringCompile(t *testing.T) {
 	a.want(a.next(), "old", first["old"], "pid", first["pid"])
 	if n := st.num("loads") - first.num("loads"); n < 20 {
 		t.Errorf("%d loads while hcc compiled", n)
+	}
+}
+
+// many makes libraries that no source of the project is in.
+func (a *app) many(n int) {
+	a.t.Helper()
+	dir := filepath.Join(a.dir, "many")
+	src, lib := filepath.Join(a.dir, "nothing.c"), filepath.Join(dir, "0")
+	if err := errors.Join(os.Mkdir(dir, 0o755), os.WriteFile(src, []byte("int nothing;\n"), 0o644)); err != nil {
+		a.t.Fatal(err)
+	}
+	a.sh(env("CC", "cc"), "-shared", "-fPIC", "-o", lib, src)
+	b, err := os.ReadFile(lib)
+	for i := 1; i < n && err == nil; i++ {
+		err = os.WriteFile(filepath.Join(dir, itoa(i)), b, 0o755)
+	}
+	if err != nil {
+		a.t.Fatal(err)
+	}
+}
+
+// Something else has the library open, so it stays.
+func TestLibrariesClosedAllTheTime(t *testing.T) {
+	t.Parallel()
+	a := startLibs(t)
+	a.touch("open and close")
+	a.poll("some closes", func() bool { return a.next().num("closes") > 20 })
+	first, last := a.next(), "side * side"
+	for i := range 3 {
+		next := fmt.Sprintf("side * side + %d", i+1)
+		a.patched(a.edit("engine.cpp", last, next), "Square::area() const")
+		last = next
+		st := a.next()
+		a.want(st, "area", itoa(10+i), "pid", first["pid"])
+		a.poll("more closes", func() bool { return a.next().num("closes") > st.num("closes")+20 })
+	}
+}
+
+func TestLibrariesClosedForAMoment(t *testing.T) {
+	t.Parallel()
+	a := buildLibs(t)
+	a.many(300)
+	a.wrap(`case "$*" in *--version) ;; *) "$@" || exit 1; [ ! -e edited ] || touch compiled; exit;; esac`)
+	a.start("off", nil, a.dir)
+	a.touch("close many")
+	a.poll("the libraries", func() bool { return a.next().num("unclosed") == 300 })
+	a.patched(a.edit("main.cpp", "return 0; }", "return 1; }"), "extra()")
+	before := a.next()
+	a.touch("edited")
+	a.patched(a.edit("engine.cpp", "side * side", "side * side + 1"), "Square::area() const")
+	st := a.next()
+	a.want(st, "area", "10", "pid", before["pid"])
+	if st.num("unclosed") == 300 {
+		t.Error("no library was closed")
+	}
+	if n := st.num("tick") - before.num("tick"); st.num("counter") != before.num("counter")+n {
+		t.Errorf("the program lost its state: %v after %v", st, before)
 	}
 }
 
