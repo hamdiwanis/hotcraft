@@ -23,8 +23,8 @@ static void handle_events() {
 	}
 }
 
-// The loop in main never ends, so it keeps its old code. What a frame does is
-// in a function of its own, which gets new code like any other.
+// Some changes in the loop of main need a restart. What a frame does is in a
+// function of its own, which gets new code like any other.
 static void frame(SDL_Renderer *renderer, Game &game, float seconds) {
 	const float dt = 1 / 120.0f;
 	static float left = 0;

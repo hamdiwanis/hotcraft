@@ -6,8 +6,9 @@ hcc has to know two things:
 
 - **How to build the program,** from `-build`. It runs that at the start, and
   when a [restart](restart.md) needs a build.
-- **How each file is compiled.** That is in `compile_commands.json`, whose folder
-  you give with `-p`. Without that file, hcc learns it while `-build` runs.
+- **How each file is compiled.** That is in `compile_commands.json`. hcc finds it if it
+  is in the program's folder. If it is in another one, give that with `-p`. Without
+  the file, hcc learns the commands while `-build` runs.
 
 Make a debug build, `-g -O0`. [Optimised ones](patching.md#optimised-builds) work
 less well. Each example below is for a program
@@ -17,8 +18,10 @@ called `app`.
 
 ```bash
 cmake -G Ninja -B build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
-hcc run -p build -build "cmake --build build" -- build/app
+hcc run -build "cmake --build build" -- build/app
 ```
+
+If CMake puts the program further down, such as in `build/bin`, add `-p build`.
 
 After a change in `CMakeLists.txt`, save a source file too: hcc only watches
 sources, headers and `compile_commands.json`.
@@ -27,7 +30,7 @@ sources, headers and `compile_commands.json`.
 
 ```bash
 cmake -G "Unix Makefiles" -B build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
-hcc run -p build -build "cmake --build build" -- build/app
+hcc run -build "cmake --build build" -- build/app
 ```
 
 ## Makefile
@@ -53,7 +56,7 @@ If the Makefile sets no debug options, give them to it, for example with
 
 ```bash
 meson setup build
-hcc run -p build -build "meson compile -C build" -- build/app
+hcc run -build "meson compile -C build" -- build/app
 ```
 
 Meson makes debug builds unless you ask for something else, and always writes

@@ -4,8 +4,8 @@
 
 You need gcc or clang, [`hcc`](../README.md#install), hotcraft's command, and Linux on
 x86-64 or a Mac with Apple silicon. On a Mac, [less has been tried](../README.md) so far.
-hotcraft's tests run with gcc 13 and 15, and clang 18 and 21. Other versions may work
-less well.
+hotcraft's automatic tests run with gcc 15 and clang 21 on Ubuntu 26.04. gcc 13 and
+clang 18 were tested by hand. Other versions may work less well.
 
 ## See it work
 
@@ -39,7 +39,8 @@ While it runs, change `hello` in your editor and save. hcc says `patched step`,
 and the next line has the new text. The count goes on: the program didn't start
 again, and everything it had in memory is still there.
 
-Ctrl-C ends the program and hcc.
+Ctrl-C ends the program and hcc. The file `app` doesn't have your changes: they were
+only in the running program. Build it again before you start it without hcc.
 
 ## Your own program
 
