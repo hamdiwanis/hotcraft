@@ -1648,7 +1648,9 @@ nested function's jump to a label of the function around it went to the old copy
   - a new function that a library has too, or that was only declared `weak`,
     if older code calls it;
   - one more or one fewer of several static variables with the same name in
-    one function;
+    one function. Two that change places too: hotcraft compares the text of their
+    blocks. It goes on if one block changed, or if the conditions in front of
+    all of them are different and stayed;
   - a function that puts addresses of its labels (`&&label`) into memory
     itself. A static table of them is fine;
   - a function in which a nested one (gcc) returns or goes to a label of it;

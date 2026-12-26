@@ -1796,6 +1796,10 @@ func (s *Session) writeOne(p *link.Patch) error {
 	return nil
 }
 
+func mixed(variable string) string {
+	return "there are several static variables like " + variable + ", and it isn't clear which is which now"
+}
+
 func changedTypes(names []string, old, new layout.Types, carried map[string]bool) []string {
 	var out []string
 	moved := func(n string) string {
@@ -1809,7 +1813,9 @@ func changedTypes(names []string, old, new layout.Types, carried map[string]bool
 			continue
 		}
 		r := "the layout of " + n + " changed"
-		if old[n] != "" && layout.Unclear(n, old[n], new[n]) {
+		if v, ok := strings.CutPrefix(n, "blocks of "); ok {
+			r = mixed(v)
+		} else if old[n] != "" && layout.Unclear(n, old[n], new[n]) {
 			v := n
 			for _, what := range []string{"variable ", "kind of ", "enum of ", "enum "} {
 				v = strings.TrimPrefix(v, what)

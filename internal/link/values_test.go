@@ -12,7 +12,7 @@ func valued(files map[string]*obj.File) *Program {
 	p := &Program{Globals: map[string]*Known{}, Locals: map[string]map[string]*Known{}, Objects: map[string]*obj.File{}, Partial: map[string]bool{}, Fresh: map[string]bool{}, Optimised: map[string]bool{},
 		Page: 4096, Code: 1 << 20, CodeEnd: 2 << 20, DataAt: 2 << 20, DataEnd: 3 << 20, JumpSize: 5}
 	p.Lookup = func(name string) (uint64, error) {
-		if strings.HasPrefix(name, "__") || strings.HasPrefix(name, "_U") || strings.HasPrefix(name, "_ZN1VD") {
+		if n := strings.TrimLeft(name, "_"); !strings.HasPrefix(n, "Z") && n != name || strings.HasPrefix(n, "ZN1VD") {
 			return 9 << 20, nil
 		}
 		return 0, nil
@@ -44,7 +44,7 @@ func (p *Program) variable(source, name string) *Known {
 		return nil
 	}
 	for _, a := range f.Atoms {
-		if a.Kind == obj.Text || a.Kind == obj.ROData || a.Name() == "" || strings.HasPrefix(a.Name(), "_ZGV") != guard {
+		if a.Kind == obj.Text || a.Kind == obj.ROData || a.Name() == "" || isGuard(a.Name()) != guard {
 			continue
 		}
 		if s := path(a.Name()); strings.TrimLeft(s[strings.LastIndex(s, "::")+2:], "0123456789") == name {

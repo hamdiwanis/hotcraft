@@ -120,3 +120,31 @@ func TestValuesOptimised(t *testing.T) {
 	contains(t, a.edit("main.cpp", "static long hits(int by)", "static long hits(int by, int)", "hits(1)", "hits(1, 0)"), "not patched", "its value would be lost")
 	a.holds()
 }
+
+// Compilers only number static variables of the same name.
+func TestValuesInBlocks(t *testing.T) {
+	const (
+		ten    = "static long n = 10;\n\t\tr = ++n;"
+		twenty = "static long n = 20;\n\t\tr = ++n * 1000;"
+		blocks = "\tif (k) {\n\t\t" + ten + "\n\t} else {\n\t\t" + twenty + "\n\t}\n"
+		main   = "#include <stdio.h>\n#include <unistd.h>\nlong f(int k) {\n\tlong r;\n" + blocks + "\treturn r;\n}\n__attribute__((noinline)) void show(long tick) { printf(\"tick=%ld one=%ld two=%ld\\n\", tick, f(1) - tick, f(0) - tick * 1000); fflush(stdout); }\n" +
+			"int main(void) { for (long tick = 1;; tick++) { show(tick); usleep(20000); } }\n"
+	)
+	t.Parallel()
+	for _, c := range [][2]string{{"main.c", "-O0"}, {"main.cpp", "-O0"}, {"main.cpp", "-O2"}} {
+		t.Run(c[0]+c[1], func(t *testing.T) {
+			t.Parallel()
+			a := buildFiles(t, map[string]string{c[0]: main}, func(string) []string { return []string{"-g", c[1]} })
+			a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+			a.want(a.next(), "one", "10", "two", "20000")
+			turned := "\tif (!k) {\n\t\t" + twenty + "\n\t} else {\n\t\t" + ten + "\n\t}\n"
+			contains(t, a.edit(c[0], blocks, turned), "not patched", "it isn't clear which is which now")
+			a.want(a.next(), "one", "10", "two", "20000")
+			a.edit(c[0], turned, blocks)
+			a.patched(a.edit(c[0], "r = ++n;", "r = ++n + 5;"), "*")
+			a.want(a.next(), "one", "15", "two", "20000")
+			a.patched(a.edit(c[0], "r = ++n + 5;", "r = ++n + 7;", "* 1000;", "* 1000 + 1;"), "*")
+			a.want(a.next(), "one", "17", "two", "20001")
+		})
+	}
+}

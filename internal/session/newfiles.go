@@ -1013,7 +1013,9 @@ func (q *search) strange(patches []*link.Patch) []string {
 	var out []string
 	check := func(source string, old, now layout.Types, shared func(string) bool) {
 		for _, n := range layout.Changed(old, now) {
-			if shared(n) && !strings.HasPrefix(n, "function ") {
+			if v, ok := strings.CutPrefix(n, "blocks of "); ok && shared(n) {
+				out = append(out, mixed(v))
+			} else if shared(n) && !strings.HasPrefix(n, "function ") {
 				out = append(out, fmt.Sprintf("%s in %s isn't laid out as in the program", strings.TrimPrefix(n, "kind of "), filepath.Base(source)))
 			}
 		}
@@ -1051,7 +1053,7 @@ func (q *search) strange(patches []*link.Patch) []string {
 // shared reports whether a type or variable of one file is the same in all
 // others.
 func (m *module) shared(name string) bool {
-	for _, of := range []string{"variable ", "enum of "} {
+	for _, of := range []string{"variable ", "enum of ", "blocks of "} {
 		if v, ok := strings.CutPrefix(name, of); ok {
 			return m.prog.HasGlobal(v)
 		}

@@ -29,6 +29,9 @@ import (
 // "kind of TYPE" says how objects of a class are copied and destroyed, and
 // "enum NAME" has the values of an enum that a variable or a member has.
 //
+// "blocks of VARIABLE" says where a function declares its static variables of
+// this name, if there are several.
+//
 // Several can have the same name, in other blocks or in overloads of a function.
 // Then each is on a line of its own, in the order of the source, and what tells
 // the function follows after a tab.
@@ -75,7 +78,7 @@ func ReadUnit(d *dwarf.Data, names map[uint64]string, addresses []byte, threadLo
 func readAll(file *dwarf.Data, syms symbols, source func(string) ([]byte, error)) (out Types, lambdas Lambdas, err error) {
 	d := &data{Data: file, named: map[dwarf.Offset]string{}, enums: map[dwarf.Offset]string{}, stored: Types{}, has: map[string]bool{}, places: map[dwarf.Offset]string{}}
 	out, lambdas = Types{}, Lambdas{}
-	calls := &operators{declared: map[dwarf.Offset]declaration{}, class: map[dwarf.Offset]*dwarf.Entry{}, body: map[dwarf.Offset][]string{}, passed: map[dwarf.Offset]bool{}, source: source, lines: map[string][]string{}, inlined: map[string]int{}, functions: map[string]string{},
+	calls := &operators{declared: map[dwarf.Offset]declaration{}, class: map[dwarf.Offset]*dwarf.Entry{}, body: map[dwarf.Offset][]string{}, passed: map[dwarf.Offset]bool{}, source: source, lines: map[string][]string{}, inlined: map[string]int{}, statics: map[variable][]spot{}, functions: map[string]string{},
 		objects: objects{symbols: syms}}
 	if err := walk(d, d.Reader(), "", out, calls); err != nil {
 		return nil, nil, err
@@ -88,6 +91,7 @@ func readAll(file *dwarf.Data, syms symbols, source func(string) ([]byte, error)
 	if err := calls.strays(d, out); err != nil {
 		return nil, nil, err
 	}
+	calls.blocks(out)
 	for decl, symbols := range calls.body {
 		e := calls.class[decl]
 		if e == nil {
@@ -136,6 +140,8 @@ type operators struct {
 	source func(string) ([]byte, error)
 	lines  map[string][]string // the source files that have lambdas
 
+	statics map[variable][]spot
+
 	inlined map[string]int // by function: lambdas whose bodies have no symbol
 
 	member    bool              // a class is being read
@@ -175,6 +181,7 @@ func (o *operators) variable(d *data, e *dwarf.Entry, scope, name, in string, ou
 	}
 	if (static(loc) || e.Val(dwarf.AttrLocation) == nil && o.objects.threadLocal(name)) && o.objects.see(e, scope+name, loc) {
 		d.owner = scope + name
+		o.spot(e, scope, name, in, loc)
 		t, err := typeName(d, typed, false, 0)
 		out.add("variable "+scope+name, t, in)
 		return err
@@ -253,16 +260,7 @@ func (o *operators) describe(d *data, e *dwarf.Entry, out Types, name string) {
 // of its lines. clang doesn't give the column; there it is all that the line
 // begins.
 func (o *operators) text(l obj.Lambda) string {
-	name := l.File
-	if !filepath.IsAbs(name) {
-		name = filepath.Join(o.dir, name)
-	}
-	lines, ok := o.lines[name]
-	if !ok {
-		b, _ := o.source(name)
-		lines = strings.Split(string(b), "\n")
-		o.lines[name] = lines
-	}
+	lines := o.read(l.File)
 	if l.Line < 1 || l.Line > int64(len(lines)) || l.Column > int64(len(lines[l.Line-1])) {
 		return ""
 	}
@@ -289,6 +287,20 @@ func (o *operators) text(l obj.Lambda) string {
 		}
 	}
 	return ""
+}
+
+// read returns the lines of a source file.
+func (o *operators) read(name string) []string {
+	if !filepath.IsAbs(name) {
+		name = filepath.Join(o.dir, name)
+	}
+	lines, ok := o.lines[name]
+	if !ok {
+		b, _ := o.source(name)
+		lines = strings.Split(string(b), "\n")
+		o.lines[name] = lines
+	}
+	return lines
 }
 
 func isCall(name string) bool { return name == "operator()" || strings.HasPrefix(name, "operator()<") }
@@ -413,6 +425,9 @@ const (
 func compare(name, old, new string) difference {
 	if old == new {
 		return alike
+	}
+	if strings.HasPrefix(name, "blocks of ") {
+		return mixed(old, new)
 	}
 	if nameless.MatchString(name) {
 		if same(old, new) {

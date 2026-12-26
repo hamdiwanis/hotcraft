@@ -111,6 +111,8 @@ type symbols struct {
 	table []byte // addresses that it refers to by number
 
 	threadLocals []string // in an ELF file
+
+	constant map[uint64]bool
 }
 
 func (s symbols) threadLocal(name string) bool {
@@ -121,16 +123,23 @@ func (s symbols) threadLocal(name string) bool {
 }
 
 func (s symbols) find(loc []byte) string {
+	if at, ok := s.address(loc); ok {
+		return s.names[at]
+	}
+	return ""
+}
+
+func (s symbols) address(loc []byte) (at uint64, ok bool) {
 	const addr, addrx = 0x03, 0xa1
 	switch {
 	case len(loc) == 9 && loc[0] == addr:
-		return s.names[le.Uint64(loc[1:])]
+		return le.Uint64(loc[1:]), true
 	case len(loc) > 0 && loc[0] == addrx:
 		if n, size := binary.Uvarint(loc[1:]); size == len(loc)-1 && 8*n+16 <= uint64(len(s.table)) {
-			return s.names[le.Uint64(s.table[8+8*n:])] // after its header
+			return le.Uint64(s.table[8+8*n:]), true // after its header
 		}
 	}
-	return ""
+	return 0, false
 }
 
 // open returns nil without debug information: compilers write none for an empty source.
@@ -149,12 +158,15 @@ func open(path string) (*dwarf.Data, symbols, error) {
 	if m.Section("__debug_info") == nil && m.Section("__zdebug_info") == nil {
 		return nil, symbols{}, nil
 	}
-	s := symbols{names: map[uint64]string{}}
+	s := symbols{names: map[uint64]string{}, constant: map[uint64]bool{}}
 	if m.Symtab != nil {
 		for _, y := range m.Symtab.Syms {
 			const stab, kind, inSection = 0xe0, 0x0e, 0x0e
 			if y.Type&stab == 0 && y.Type&kind == inSection && !strings.HasPrefix(y.Name, "ltmp") {
 				s.names[y.Value] = y.Name
+				if i := int(y.Sect) - 1; i < len(m.Sections) && (m.Sections[i].Seg == "__TEXT" || m.Sections[i].Name == "__const") {
+					s.constant[y.Value] = true
+				}
 			}
 		}
 	}
@@ -170,7 +182,7 @@ func open(path string) (*dwarf.Data, symbols, error) {
 // openELF moves the sections of an object file apart, by changing the values
 // of its symbols: all begin at address 0, and each holds one variable.
 func openELF(b []byte) (*dwarf.Data, symbols, error) {
-	s := symbols{names: map[uint64]string{}}
+	s := symbols{names: map[uint64]string{}, constant: map[uint64]bool{}}
 	e, err := elf.NewFile(bytes.NewReader(b))
 	if err != nil {
 		return nil, s, err
@@ -199,6 +211,9 @@ func openELF(b []byte) (*dwarf.Data, symbols, error) {
 		switch elf.ST_TYPE(y.Info) {
 		case elf.STT_OBJECT, elf.STT_FUNC:
 			s.names[y.Value] = y.Name
+			if i := int(y.Section); i < len(e.Sections) && (e.Sections[i].Flags&elf.SHF_WRITE == 0 || strings.HasPrefix(e.Sections[i].Name, ".data.rel.ro")) {
+				s.constant[y.Value] = true
+			}
 		case elf.STT_TLS:
 			s.threadLocals = append(s.threadLocals, y.Name)
 		}
