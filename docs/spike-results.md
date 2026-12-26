@@ -1380,8 +1380,11 @@ nested function's jump to a label of the function around it went to the old copy
   program linked with `-pthread -ldl` should do too, but that hasn't been tried.
   Linux arm64 is refused.
 - **Attaching leaves a little behind:** one open file and one copy of the agent
-  stay in the program each time, and `dlclose` doesn't unload your libraries any
-  more.
+  stay in the program, and `dlclose` doesn't unload your libraries any more. The
+  next `hcc attach` uses that copy again, unless new code ran from it: a patched
+  library or `hcc ran`. Then it stays with its 64 MB of address space, as
+  something may still use them, and a new copy comes. After about 60 such times,
+  the memory near the program is full and `hcc attach` asks for a restart.
 - **If hotcraft is killed while threads stand still,** calls such as `epoll_wait`
   return early on Linux arm64. On x86-64 they go on waiting.
 - **New parameters or another result type of `main` need a restart:** nothing calls

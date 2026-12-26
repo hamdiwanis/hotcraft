@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"debug/elf"
 	"errors"
 	"fmt"
 	"io"
@@ -147,6 +148,172 @@ func TestAligned(t *testing.T) {
 	}
 	finish(t, cmd)
 }
+
+// leftovers is what a program has: its maps without the heap, open files, and the
+// signals that it handles.
+func leftovers(t *testing.T, pid int) string {
+	t.Helper()
+	proc := fmt.Sprintf("/proc/%d/", pid)
+	maps, err := os.ReadFile(proc + "maps")
+	files, e := os.ReadDir(proc + "fd")
+	if err := errors.Join(err, e); err != nil {
+		t.Fatal(err)
+	}
+	pools, copies := 0, 0
+	for l := range strings.Lines(string(maps)) {
+		var from, to uint64
+		fmt.Sscanf(l, "%x-%x", &from, &to)
+		if f := strings.Fields(l); len(f) == 5 && to-from >= 16<<20 && from < 0x7f0000000000 {
+			pools++
+		} else if len(f) > 5 && strings.HasPrefix(f[5], "/memfd:") && strings.Contains(f[1], "x") {
+			copies++
+		}
+	}
+	return fmt.Sprintf("%d pools, %d copies, %d files, signals %s", pools, copies, len(files), status(proc+"status", "SigCgt"))
+}
+
+// patchAndBack has a function of the program run new code, and then its own again.
+func patchAndBack(t *testing.T, path string, c *agent.Conn) {
+	t.Helper()
+	f, err := elf.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	syms, _ := f.Symbols()
+	i := slices.IndexFunc(syms, func(s elf.Symbol) bool { return s.Name == "on_term" })
+	at := c.Slide + syms[i].Value
+	was, err := c.Read(at, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tid, err := c.Thread()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, why := pause.New(int(c.PID), tid), ""
+	for _, code := range []agent.Code{
+		{Jumps: [][2]uint64{{at, c.FirstPool}}},
+		{Back: [][2]uint64{{at, le.Uint64(append(slices.Clone(was), 0, 0, 5))}}},
+	} {
+		if _, err := c.Redirect(code, 5, p, &why, nil); err != nil || why != "" {
+			t.Fatal(err, why)
+		}
+		if now, err := c.Read(at, 5); err != nil || bytes.Equal(now, was) != (code.Back != nil) {
+			t.Fatalf("the function begins with %x, %v", now, err)
+		}
+	}
+}
+
+// TestAgain attaches many times. An agent that has changed something stays as
+// it is, and any other is used again.
+func TestAgain(t *testing.T) {
+	t.Parallel()
+	cmd, _ := start(t, build(t, "testdata/spin.c"))
+	lib := library(t)
+	was := ""
+	for i := range 100 {
+		target, c, err := attached(cmd.Process.Pid, lib)
+		if err != nil {
+			t.Fatalf("time %d: %v", i, err)
+		}
+		pool := c.FirstPool
+		if b, err := c.Read(pool, 64); err != nil || !bytes.Equal(b, make([]byte, 64)) {
+			t.Fatalf("time %d: the memory for new code has %x, %v", i, b, err)
+		}
+		if err := c.Write(pool, []byte("new code"), true); err != nil { // of a patch that is refused in the end
+			t.Fatal(err)
+		}
+		changes := i == 30 || i == 60
+		if changes {
+			patchAndBack(t, cmd.Path, c)
+		}
+		leave(t, target, c)
+		b := make([]byte, 8)
+		target, err = Open(cmd.Process.Pid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := target.p.mem.ReadAt(b, int64(pool)); changes != (string(b) == "new code") {
+			t.Errorf("time %d: the memory for new code has %q, %v", i, b, err)
+		}
+		target.Close()
+		is := leftovers(t, cmd.Process.Pid)
+		if was != "" && was != is && !changes && i != 31 && i != 61 {
+			t.Fatalf("time %d: %s, before %s", i, is, was)
+		}
+		was = is
+	}
+	t.Log(was)
+	finish(t, cmd)
+}
+
+// TestFull attaches until what stays of each time fills the memory near the
+// program.
+func TestFull(t *testing.T) {
+	t.Parallel()
+	cmd, _ := start(t, build(t, "testdata/spin.c"))
+	lib := library(t)
+	n := 0
+	for ; n < 100; n++ {
+		target, c, err := attached(cmd.Process.Pid, lib)
+		if err != nil {
+			if want := fmt.Sprintf("the memory near the program is full: %d times,", n); n < 50 || !strings.HasPrefix(err.Error(), want) {
+				t.Errorf("time %d: %v", n, err)
+			}
+			break
+		}
+		patchAndBack(t, cmd.Path, c)
+		leave(t, target, c)
+	}
+	if n == 100 {
+		t.Error("the memory never got full")
+	}
+	t.Logf("full after %d times", n)
+	finish(t, cmd)
+}
+
+// TestAgainFork attaches to forks of a program: one that was made while an hcc
+// was there, and one from later.
+func TestAgainFork(t *testing.T) {
+	t.Parallel()
+	cmd, out := start(t, build(t, "testdata/forks.c"))
+	lines, lib := bufio.NewScanner(out), library(t)
+	lines.Scan()
+	fork := func() (pid int) {
+		t.Helper()
+		cmd.Process.Signal(syscall.SIGUSR1)
+		if _, err := fmt.Sscan(scan(lines), &pid); err != nil {
+			t.Fatal(err)
+		}
+		return pid
+	}
+	target, c, err := attached(cmd.Process.Pid, lib)
+	if err != nil {
+		t.Fatal(err)
+	}
+	during := fork()
+	leave(t, target, c)
+	later := fork()
+	for _, x := range []struct{ pid, copies int }{{during, 2}, {later, 1}, {cmd.Process.Pid, 1}} {
+		for range 3 {
+			target, c, err := attached(x.pid, lib)
+			if err != nil {
+				t.Fatalf("%+v: %v", x, err)
+			}
+			if int(c.PID) != x.pid {
+				t.Errorf("attached to %d, not %d", c.PID, x.pid)
+			}
+			leave(t, target, c)
+			if is := leftovers(t, x.pid); !strings.Contains(is, fmt.Sprintf(" %d copies", x.copies)) {
+				t.Errorf("%+v: %s", x, is)
+			}
+		}
+	}
+	finish(t, cmd)
+}
+
+func scan(s *bufio.Scanner) string { s.Scan(); return s.Text() }
 
 // TestBusy attaches to programs whose threads nearly always hold the locks
 // that loading a library needs.

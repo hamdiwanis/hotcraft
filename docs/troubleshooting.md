@@ -91,6 +91,7 @@ write it only when something in it is different.
 | `the program uses musl; hotcraft's agent needs glibc` | Start the program with `hcc run`, which works with musl |
 | `the program restricts its own system calls (seccomp) and could be killed for loading the agent` | Turn that off in the debug build |
 | `the program runs with a shadow stack (CET), which could end it for loading the agent. Start it with hcc run` | Do that |
+| `the memory near the program is full: 61 times, hcc attach has left something there that may still be in use. Start the program again` | Do that. These were times with a patched library or `hcc ran` |
 | `the program doesn't load the agent: it may still be loading another library` | Try again |
 | `hcc attach needs Linux 5.6 or newer` | Start the program with `hcc run` |
 | `hcc attach doesn't work on this kind of machine yet; start the program with hcc run` | Do that |

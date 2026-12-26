@@ -26,7 +26,53 @@ type process struct {
 	mods   []*module // that are loaded now
 	exe    *module
 	libc   *module
-	agents int // how often hotcraft's agent was loaded before
+	agents []*module // copies of hotcraft's agent that were loaded before
+	stay   int       // how many of them aren't used again
+}
+
+// idle returns where an agent begins that is this library and that no hcc has
+// used to change anything, and the variable that says so, or 0.
+func (p *process) idle(lib []byte) (begin, variable uint64) {
+	e, err := elf.NewFile(bytes.NewReader(lib))
+	if err != nil {
+		return 0, 0
+	}
+	syms, _ := e.DynamicSymbols()
+	for _, m := range p.agents {
+		for _, s := range syms {
+			switch s.Name {
+			case "hotcraft_attach":
+				begin = m.base + s.Value
+			case "hotcraft_idle":
+				variable = m.base + s.Value
+			}
+		}
+		var is [4]byte
+		if begin == 0 || variable == 0 || !p.same(e, m.base) {
+			continue
+		}
+		if _, err := p.mem.ReadAt(is[:], int64(variable)); err == nil && le.Uint32(is[:]) == 1 {
+			return begin, variable
+		}
+	}
+	return 0, 0
+}
+
+// same reports whether what a program doesn't write is there as in the file.
+func (p *process) same(e *elf.File, base uint64) bool {
+	for _, s := range e.Progs {
+		if s.Type != elf.PT_LOAD || s.Flags&elf.PF_W != 0 {
+			continue
+		}
+		file, there := make([]byte, s.Filesz), make([]byte, s.Filesz)
+		if _, err := s.ReadAt(file, 0); err != nil {
+			return false
+		}
+		if _, err := p.mem.ReadAt(there, int64(base+s.Vaddr)); err != nil || !bytes.Equal(file, there) {
+			return false
+		}
+	}
+	return true
 }
 
 // module is the program or one of its libraries.
@@ -79,7 +125,7 @@ func (p *process) look() error {
 	if err != nil {
 		return err
 	}
-	p.mods, p.agents, p.exe, p.libc = nil, 0, nil, nil
+	p.mods, p.agents, p.exe, p.libc = nil, nil, nil, nil
 	for l := range strings.Lines(string(b)) {
 		f := strings.SplitN(l, " ", 6) // range, permissions, offset, device, file number, path
 		if len(f) < 6 || strings.Trim(f[2], "0") != "" || f[1][0] != 'r' {
@@ -102,7 +148,7 @@ func (p *process) look() error {
 		m := p.known[i]
 		p.mods = append(p.mods, m)
 		if strings.HasPrefix(path, "/memfd:"+agentName) {
-			p.agents++
+			p.agents = append(p.agents, m)
 		}
 		if p.entry >= m.from && p.entry < m.to {
 			p.exe = m

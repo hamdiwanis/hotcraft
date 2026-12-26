@@ -197,7 +197,11 @@ func (t *Target) Load(ctx context.Context, lib string) (*agent.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return greet(ctx, conn)
+	c, err := greet(ctx, conn)
+	if err != nil && strings.HasSuffix(err.Error(), "no free memory near the program") && p.stay > 0 {
+		return nil, fmt.Errorf("the memory near the program is full: %d times, hcc attach has left something there that may still be in use. Start the program again", p.stay)
+	}
+	return c, err
 }
 
 // start starts a thread in the program that loads the library.
@@ -219,24 +223,31 @@ func (p *process) start(pidfd int, b *pause.Borrowed, lib []byte) (_ net.Conn, e
 	// The program gets the library and the socket as open files. It needs no
 	// right to read hcc's folders, and nobody else can connect.
 	name := b.Data + uint64(binary.Size(l))
-	if err := b.Write(name, []byte(agentName+"\x00")); err != nil {
-		return nil, err
-	}
-	fd, err := b.Syscall(sysMemfdCreate, name, memfdCloexec|memfdExec)
-	if errors.Is(err, syscall.EINVAL) {
-		fd, err = b.Syscall(sysMemfdCreate, name, memfdCloexec) // before Linux 6.3
-	}
-	if err != nil {
-		return nil, fmt.Errorf("the program can't open the agent: %w", err)
-	}
-	fds := []uint64{fd}
+	var fd uint64
+	var fds []uint64
 	defer func() {
 		for _, fd := range fds {
 			b.Syscall(syscall.SYS_CLOSE, fd)
 		}
 	}()
-	if err := os.WriteFile(p.proc(fmt.Sprintf("fd/%d", fd)), lib, 0); err != nil {
-		return nil, err
+	begin, idle := p.idle(lib)
+	if p.stay = len(p.agents); begin != 0 {
+		p.stay--
+	} else {
+		if err := b.Write(name, []byte(agentName+"\x00")); err != nil {
+			return nil, err
+		}
+		fd, err = b.Syscall(sysMemfdCreate, name, memfdCloexec|memfdExec)
+		if errors.Is(err, syscall.EINVAL) {
+			fd, err = b.Syscall(sysMemfdCreate, name, memfdCloexec) // before Linux 6.3
+		}
+		if err != nil {
+			return nil, fmt.Errorf("the program can't open the agent: %w", err)
+		}
+		fds = append(fds, fd)
+		if err := os.WriteFile(p.proc(fmt.Sprintf("fd/%d", fd)), lib, 0); err != nil {
+			return nil, err
+		}
 	}
 	if _, err := b.Syscall(syscall.SYS_SOCKETPAIR, syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0, name); err != nil {
 		return nil, fmt.Errorf("the program can't open a socket: %w", err)
@@ -269,7 +280,7 @@ func (p *process) start(pidfd int, b *pause.Borrowed, lib []byte) (_ net.Conn, e
 	// file may be closed: hence the dots.
 	ids := strings.Fields(status(p.proc("status"), "NSpid")) // the last is the program's own view
 	text := []string{
-		fmt.Sprintf("/proc/%s%s/fd/%d", append(ids, fmt.Sprint(p.pid))[max(0, len(ids)-1)], strings.Repeat("/.", p.agents), fd),
+		fmt.Sprintf("/proc/%s%s/fd/%d", append(ids, fmt.Sprint(p.pid))[max(0, len(ids)-1)], strings.Repeat("/.", len(p.agents)), fd),
 		"hotcraft_attach",
 		"%s",
 	}
@@ -286,8 +297,16 @@ func (p *process) start(pidfd int, b *pause.Borrowed, lib []byte) (_ net.Conn, e
 	if err := errors.Join(b.Write(b.Data, data.Bytes()), b.Write(b.Code, code)); err != nil {
 		return nil, err
 	}
-	id := at
-	if rc, err := b.Call(create, id, 0, b.Code, b.Data); err != nil {
+	id, arg := at, b.Data
+	if begin != 0 {
+		arg += uint64(unsafe.Offsetof(l.Socket))
+		if err := b.Write(idle, make([]byte, 4)); err != nil { // another hcc may look before the thread runs
+			return nil, err
+		}
+	} else {
+		begin = b.Code
+	}
+	if rc, err := b.Call(create, id, 0, begin, arg); err != nil {
 		return nil, err
 	} else if rc != 0 {
 		return nil, fmt.Errorf("the program can't start another thread: %w", syscall.Errno(rc))

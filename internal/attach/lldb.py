@@ -45,6 +45,19 @@ def notes(target):
             yield text
 
 
+def idle(target, lib):
+    """Where a copy of the agent that is there already connects, if it's the
+    same and no hcc has used it to change anything, or 0."""
+    for found in target.FindSymbols("hotcraft_idle"):
+        if found.GetModule().GetFileSpec().GetFilename() != os.path.basename(lib):
+            continue
+        at = found.GetSymbol().GetStartAddress().GetLoadAddress(target)
+        if target.GetProcess().ReadUnsignedFromMemory(at, 4, lldb.SBError()) == 1:
+            connect = found.GetModule().FindSymbol("hotcraft_connect")
+            return connect.GetStartAddress().GetLoadAddress(target)
+    return 0
+
+
 def load(debugger):
     target = debugger.GetSelectedTarget()
     process = target.GetProcess()
@@ -71,13 +84,16 @@ def load(debugger):
         debugger.SetAsync(False)
     frame = thread.GetFrameAtIndex(0)
     lib = os.environ["HOTCRAFT_ATTACH_LIB"]
-    handle = call(frame, '((void *(*)(const char *, int))dlopen)("%s", 2)' % lib)
-    if not handle.GetValueAsUnsigned():
-        why = call(frame, "((const char *(*)(void))dlerror)()")
-        return "the program can't load the agent: %s" % (why.GetSummary() or handle.GetError())
-    connect = call(frame, '((void *(*)(void *, const char *))dlsym)((void *)%d, "hotcraft_connect")' % handle.GetValueAsUnsigned())
+    connect = idle(target, lib)
+    if not connect:
+        handle = call(frame, '((void *(*)(const char *, int))dlopen)("%s", 2)' % lib)
+        if not handle.GetValueAsUnsigned():
+            why = call(frame, "((const char *(*)(void))dlerror)()")
+            return "the program can't load the agent: %s" % (why.GetSummary() or handle.GetError())
+        symbol = '((void *(*)(void *, const char *))dlsym)((void *)%d, "hotcraft_connect")'
+        connect = call(frame, symbol % handle.GetValueAsUnsigned()).GetValueAsUnsigned()
     sock = os.environ["HOTCRAFT_ATTACH_SOCKET"]
-    result = call(frame, '((int (*)(const char *))%d)("%s")' % (connect.GetValueAsUnsigned(), sock))
+    result = call(frame, '((int (*)(const char *))%d)("%s")' % (connect, sock))
     if result.GetError().Fail() or result.GetValueAsSigned():
         return "the agent can't reach hcc: %s" % (result.GetError() if result.GetError().Fail() else "it doesn't connect")
     return "loaded"

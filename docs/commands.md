@@ -92,7 +92,9 @@ The sources must be the ones the program was built from.
 When hcc ends, or is killed, the program goes on with the code it has. Another hcc
 can attach if nothing was patched. After a patch it refuses, and says which
 functions were patched and when: start the program again first. If only your
-libraries were patched, it attaches and leaves those alone. hcc never restarts a
+libraries were patched, it attaches and leaves those alone. You can attach as often
+as you like, but patched libraries and `hcc ran` each leave some memory in use: after
+about 60 such times, the program needs a restart. hcc never restarts a
 program that it didn't start, and such a program doesn't wait after a crash.
 
 It works on Linux x86-64 with a dynamically linked program. Many systems let only

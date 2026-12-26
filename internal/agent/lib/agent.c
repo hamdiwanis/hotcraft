@@ -2011,6 +2011,33 @@ static void put(void *to, const void *from, size_t n) {
 	for (const unsigned char *f = from; n--;) *t++ = *f++;
 }
 
+static struct hello self;
+
+// The next hcc that attaches reads this from outside, and uses this copy of the
+// agent again if it is 1.
+__attribute__((visibility("default"))) uint32_t hotcraft_idle;
+static int used; // something may refer to memory for new code, for as long as the program runs
+
+// uses reports whether that is so after a request.
+static int uses(uint32_t op, const unsigned char *p, uint32_t n) {
+	uint64_t v[3] = {0};
+	memcpy(v, p, n < sizeof v ? n : sizeof v);
+	switch (op) {
+	case OP_WRITE:
+		return v[1] == 2 ? n != sizeof v || v[2] != self.at_frame : v[0] - self.pool >= POOL_SIZE;
+	case OP_COMMIT: case OP_APPLY:
+		return nplan > 0;
+	case OP_MARK:
+		return v[1] > 0;
+	case OP_DLSYM: case OP_DLSYM_IN: case OP_PREPARE: case OP_ORIGINAL: case OP_EXPECT: case OP_AVOID: case OP_SIGNAL:
+	case OP_THREAD: case OP_THREADS: case OP_STACKS: case OP_THAW: case OP_HOLD: case OP_RELEASE: case OP_READ:
+	case OP_IMAGES: case OP_KEEP: case OP_HOLD_LOADS: case OP_CLAIM: case OP_GO: case OP_POINTERS: case OP_RESUME:
+	case OP_SETTLE: case OP_SPARE:
+		return 0;
+	}
+	return 1;
+}
+
 static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 	uint64_t a = 0, b = 0;
 	if (n >= 8) memcpy(&a, p, 8);
@@ -2264,6 +2291,7 @@ static int requests(int fd) {
 		unsigned char *buf = size <= sizeof small ? small : mmap(0, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
 		if (buf == MAP_FAILED || read_full(fd, buf, head[1])) break;
 		buf[head[1]] = 0;
+		used |= uses(head[0], buf, head[1]);
 		int rc = handle(fd, head[0], buf, head[1]);
 		if (buf != small) munmap(buf, size);
 		else memset(small, 0, sizeof small);
@@ -2277,13 +2305,27 @@ static int requests(int fd) {
 	return 0;
 }
 
+// rest makes the agent ready for another hcc.
+static void rest(void) {
+	if (!joined || used) return;
+#ifdef __linux__
+	if (self.pool) munmap((void *)self.pool, POOL_SIZE);
+#endif
+	self.pool = 0;
+	for (size_t i = 0; i < nimages; i++) free(images[i].name); // their files may be others by then
+	free(images);
+	images = 0, nimages = room = 0;
+	last_id = first_ids = 0;
+	applied = changes = 0;
+	__atomic_store_n(&hotcraft_idle, 1, __ATOMIC_SEQ_CST);
+}
+
 static void *serve(void *arg) {
 	name_thread("hotcraft");
 	requests((int)(intptr_t)arg);
+	rest();
 	return 0;
 }
-
-static struct hello self;
 
 static int greet(int fd) {
 	page_size = self.page = (uint64_t)sysconf(_SC_PAGESIZE);
@@ -2296,6 +2338,7 @@ static int greet(int fd) {
 	int failed = find_program(&self) || make_pool(&self);
 	if (!reply(fd, failed, &self, sizeof self) && !failed) return 0;
 	hang_up(fd);
+	rest();
 	return -1;
 }
 
@@ -2431,6 +2474,7 @@ static void follow_forks(void) {
 // hotcraft_connect is what a debugger calls after loading the agent into a
 // program that is already running. Its crashes stay its own.
 __attribute__((visibility("default"))) int hotcraft_connect(const char *path) {
+	hotcraft_idle = 0;
 	snprintf(link_to.path, sizeof link_to.path, "%s", path);
 	int fd = dial(0);
 	return fd < 0 ? -1 : enter(fd);
@@ -2438,7 +2482,7 @@ __attribute__((visibility("default"))) int hotcraft_connect(const char *path) {
 
 #ifdef __linux__
 struct attached {
-	int fd, file; // file is this library
+	int fd, file; // file is this library, if it was loaded for this
 	void *mem;
 	size_t size;
 };
@@ -2448,6 +2492,7 @@ struct attached {
 __attribute__((visibility("default"))) void *hotcraft_attach(const struct attached *p) {
 	struct attached a = *p;
 	char c;
+	hotcraft_idle = 0;
 	if (greet(on_link(a.fd))) return 0;
 	// The first request comes when hotcraft is done with the memory it used.
 	if (recv(a.fd, &c, 1, MSG_PEEK) == 1) munmap(a.mem, a.size);

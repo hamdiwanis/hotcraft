@@ -276,6 +276,55 @@ func TestAttachAgain(t *testing.T) {
 	a.want(a.next(), "label", "v2")
 }
 
+// TestAttachOften attaches a hundred times. The agent is used again, but not one
+// with the code of a library's patch.
+func TestAttachOften(t *testing.T) {
+	t.Parallel()
+	a := buildLibs(t)
+	source := filepath.Join(a.dir, "engine.cpp")
+	built, err := os.ReadFile(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, _ := os.Stat(source)
+	cmd := a.alone(a.dir)
+	pid := itoa(cmd.Process.Pid)
+	copies, area := 1, "9"
+	for i := range 100 {
+		a.attach(cmd)
+		a.waitLog("watching")
+		switch i {
+		case 10:
+			if said := a.edit("engine.cpp", "struct Square : Shape {", "struct Square : Shape {\n\tint more = 1;"); !strings.Contains(said, "not patched") {
+				t.Errorf("a new field: %s", said)
+			}
+		case 20:
+			a.patched(a.edit("engine.cpp", "side * side", "side * side + 1"), "Square::area() const")
+			area = "10"
+		case 21:
+			copies = 2
+		}
+		if i%2 == 0 {
+			a.detach()
+		} else {
+			a.kill()
+		}
+		a.save(source, string(built))
+		if err := os.Chtimes(source, st.ModTime(), st.ModTime()); err != nil {
+			t.Fatal(err)
+		}
+		maps, _ := os.ReadFile("/proc/" + pid + "/maps")
+		if n := len(regexp.MustCompile(`r-xp .*/memfd:hotcraft`).FindAll(maps, -1)); n != copies {
+			t.Fatalf("time %d: %d copies of the agent, want %d", i, n, copies)
+		}
+	}
+	a.want(a.next(), "area", area, "pid", pid)
+	a.attach(cmd)
+	a.waitLog("watching")
+	a.patched(a.edit("main.cpp", "int extra() { return 0; }", "int extra() { return 1; }"), "extra()")
+	a.want(a.next(), "extra", "1", "area", area, "pid", pid)
+}
+
 // TestAttachHooks attaches to programs that use the optional header.
 func TestAttachHooks(t *testing.T) {
 	t.Parallel()
