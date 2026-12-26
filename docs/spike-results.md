@@ -1473,6 +1473,17 @@ new code doesn't fit. If only the nested one changes, old code gets it too.
     normally. Compilers leave it out of the debug information then.
 - **A program built with `-gdwarf64`** is patched like one without `-g`: hotcraft doesn't
   read which source files its debug information has.
+- **A program without debug information** doesn't show that it was built from a file
+  before `compile_commands.json` had it. hotcraft takes that file for a new one.
+- **Another calling convention** (`ms_abi`, `vectorcall` and the like) is only noticed in
+  declarations in the project's own files, and only under the names that gcc and clang
+  have for it.
+- **The same class, copied into a file of the program and one of a library,** can be
+  refused without need if the two files are built with other options, such as `-O2`.
+- **Odd files as libraries:** `hcc attach` doesn't wait for a pipe or read a huge file.
+  `hcc run` checks for a pipe too, but not against a file that is swapped at that
+  very moment, and it has no limit for the size of a `.dwo` file. A program that
+  handles its own page faults (`userfaultfd`) may make hotcraft wait.
 - **A start script** (`-exe`) reaches the program only if the program inherits
   the environment: `sudo` and `env -i` don't pass it on. On macOS, neither do
   the system's own shells, so hotcraft refuses scripts for them.
