@@ -162,7 +162,7 @@ type Session struct {
 
 	loaded  []agent.Loaded          // all that the program has loaded, in that order
 	images  map[uint64]*module      // the same by number; nil if hotcraft leaves it alone
-	linked  map[uint64]linked       // what those say, by id
+	linked  map[agent.Loaded]linked // what those say
 	unwound map[string]bool         // files that Warn was told of
 	strange map[uint64]*image.Image // those that it leaves alone, once elsewhere has read them
 	closed  []room                  // what libraries used that were closed
@@ -183,7 +183,6 @@ type Session struct {
 	faster     faster
 	sped       bool               // speedUpAll did its work
 	dated      map[string]*module // by path: libraries loaded later whose files have old initial values
-	joints     [][2]*module       // libraries loaded later that see each other
 	recent     recent
 	texts      readTexts
 	Notice     func(string) // told about faster compiles; may be called at any time

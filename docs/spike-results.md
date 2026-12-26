@@ -1679,6 +1679,14 @@ nested function's jump to a label of the function around it went to the old copy
   about four seconds. hotcraft compares the times of the build and the sources
   for that, so it misses a build that began before the save and ended after it.
   On Linux it only sees processes of the same user.
+- **A plugin that becomes `RTLD_GLOBAL` after it was loaded** (Linux): hotcraft only
+  notices that at a later save. If it happens after a patch, or before hotcraft has
+  first looked at the plugin, a patch can have another plugin use a different
+  function, variable or class description than a new build would. To avoid this, give
+  `RTLD_GLOBAL` at the first `dlopen`, or build and restart after such an edit.
+  A save is also refused for no reason if the program itself has all the names that a
+  plugin exports. And two libraries aren't known to belong together if one needs the
+  other through a symlink in another folder.
 - **A process that shares the program's memory** (`clone` with `CLONE_VM`, but not a
   thread) makes every patch refused for as long as it runs. In a container that
   forbids the system call `kcmp`, hotcraft goes by the amount of memory, and can

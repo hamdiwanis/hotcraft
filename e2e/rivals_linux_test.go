@@ -12,8 +12,13 @@ var exported = []string{"-rdynamic"}
 
 func buildRivals(t *testing.T, app []string, two ...string) *app {
 	t.Helper()
+	return buildRivalsWith(t, nil, app, two...)
+}
+
+func buildRivalsWith(t *testing.T, options, app []string, two ...string) *app {
+	t.Helper()
 	pic := []string{"-fPIC"}
-	return buildTargets(t, "rivals", nil,
+	return buildTargets(t, "rivals", options,
 		target{library("first"), []string{"first.cpp"}, pic, nil},
 		target{library("one"), []string{"one.cpp"}, pic, nil},
 		target{library("two"), []string{"two.cpp"}, pic, two},
@@ -68,20 +73,35 @@ func TestSameNameInOneSave(t *testing.T) {
 
 func TestSameNameInPlugins(t *testing.T) {
 	t.Parallel()
-	one, two := []string{"count + 1", "who() + 1", `extern "C"`, "int who() { return 50; }\n\nextern \"C\""}, []string{"return 1", "return who()", `extern "C"`, "int who() { return 70; }\n\nextern \"C\""}
+	same := []string{"-DGET=get"}
+	one, two := []string{"count + 1", "who() + 1", "static int value()", "int who() { return 50; }\n\nstatic int value()"}, []string{"return 1", "return who()", "static int value()", "int who() { return 70; }\n\nstatic int value()"}
 	for _, c := range []struct {
-		mode    string
-		options []string
-		shared  bool
-	}{{"local", nil, false}, {"global", nil, true}, {"needed", []string{"-L.", "-Wl,--no-as-needed", "-lone"}, true}} {
-		t.Run(c.mode, func(t *testing.T) {
+		name, mode string
+		defines    []string
+		options    []string
+		shared     bool
+	}{
+		{"local", "local", nil, nil, false},
+		{"global", "global", nil, nil, true},
+		{"needed", "local", nil, []string{"-L.", "-Wl,--no-as-needed", "-lone"}, true},
+		{"later global", "later", nil, nil, true},
+		{"same names", "local", same, nil, false},
+		{"same names, global", "global", same, nil, true},
+		{"same names, later global", "later", same, nil, true},
+		{"same names, needed", "local", same, []string{"-L.", "-Wl,--no-as-needed", "-lone"}, true},
+		{"the program has them too", "global", append(same, "-DALSO"), nil, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			a := buildRivals(t, exported, c.options...)
+			a := buildRivalsWith(t, c.defines, exported, c.options...)
 			a.touch("load")
 			a.startRivals(c.mode)
 			a.next()
-			a.patched(a.edit("one.cpp", one...), "get_one")
+			a.patched(a.edit("one.cpp", one...), "value()")
 			a.want(a.next(), "one", "51")
+			if c.mode == "later" {
+				a.share()
+			}
 			said := a.edit("two.cpp", two...)
 			if c.shared {
 				a.refuses(said, "who() is in two.cpp now, and libone.so has one too, which the loader may take")
@@ -93,8 +113,46 @@ func TestSameNameInPlugins(t *testing.T) {
 				a.poll("the plugins", func() bool { now := a.next(); return now["one"] == "51" && now["two"] == "70" })
 				return
 			}
-			a.patched(said, "get_two")
+			a.patched(said, "value()")
 			a.want(a.next(), "one", "51", "two", "70")
+			a.restart()
+			a.poll("the plugins", func() bool { now := a.next(); return now["one"] == "51" && now["two"] == "70" })
+		})
+	}
+}
+
+// share makes a plugin RTLD_GLOBAL that is loaded already.
+func (a *app) share() {
+	a.t.Helper()
+	a.touch("share")
+	a.poll("the plugin to be shared", func() bool { return a.next()["shared"] == "1" })
+}
+
+// A plugin that is made global after another one was loaded isn't used by what
+// that one had by then, so hcc can't tell whether the two share a class.
+func TestSameClassInPlugins(t *testing.T) {
+	t.Parallel()
+	for mode, shared := range map[string]bool{"local": false, "later": true} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			a := buildRivals(t, exported)
+			a.touch("load")
+			a.startRivals(mode)
+			a.next()
+			class := "struct Same { virtual int is() { return 40; } };\nstatic int value()"
+			a.patched(a.edit("one.cpp", "static int value()", class, "return count + 1", "Same *volatile s = new Same; return s->is() + 1"), "value()", "*")
+			a.want(a.next(), "one", "41")
+			if shared {
+				a.share()
+			}
+			said := a.edit("two.cpp", "static int value()", class, "return 1", "Same *volatile s = new Same; return s->is() + 2")
+			if shared {
+				a.refuses(said, "can't tell")
+				a.want(a.next(), "two", "1")
+				return
+			}
+			a.patched(said, "value()", "*")
+			a.want(a.next(), "two", "42")
 		})
 	}
 }
@@ -102,12 +160,12 @@ func TestSameNameInPlugins(t *testing.T) {
 // A plugin that is loaded later would have used the program's new function.
 func TestSameNameInLaterPlugin(t *testing.T) {
 	t.Parallel()
-	const who = "int who() { return 70; }\n\nextern \"C\""
+	const who = "int who() { return 70; }\n\nstatic int value()"
 	for _, built := range []bool{true, false} {
 		t.Run(map[bool]string{true: "built", false: "edited"}[built], func(t *testing.T) {
 			t.Parallel()
 			a := buildRivals(t, exported)
-			edit := []string{"return 1", "return who()", `extern "C"`, who}
+			edit := []string{"return 1", "return who()", "static int value()", who}
 			why := "who() is in two.cpp now, and app has one too"
 			if built {
 				a.rewrite("two.cpp", edit[0], edit[1])

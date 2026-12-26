@@ -25,17 +25,25 @@ type loads struct {
 
 func (s *Session) loads() loads {
 	if s.linked == nil {
-		s.linked = map[uint64]linked{}
+		s.linked = map[agent.Loaded]linked{}
 	}
 	return loads{s.loaded, func(l agent.Loaded) linked {
-		v, ok := s.linked[l.ID]
+		v, ok := s.linked[l]
 		if !ok {
 			path := l.Path
 			if l.From == s.Conn.Exe {
 				path = s.exe.path
 			}
 			v.needs, v.own = image.Needs(path)
-			s.linked[l.ID] = v
+			for _, n := range v.needs { // the loader also knows a library by its file
+				if real, err := filepath.EvalSymlinks(filepath.Join(filepath.Dir(path), filepath.Base(n))); err == nil {
+					v.needs = append(v.needs, real)
+				}
+			}
+			if real, err := filepath.EvalSymlinks(path); err == nil && v.own == "" {
+				v.own = filepath.Base(real)
+			}
+			s.linked[l] = v
 		}
 		return v
 	}}
@@ -48,7 +56,7 @@ func (g loads) needs(l agent.Loaded) (first, all map[uint64]bool) {
 	for i := 0; i < len(todo); i++ {
 		for _, n := range g.says(todo[i]).needs {
 			for _, o := range g.all {
-				if o.ID == l.ID || filepath.Base(n) != filepath.Base(o.Path) && n != g.says(o).own {
+				if o.ID == l.ID || filepath.Base(n) != filepath.Base(o.Path) && filepath.Base(n) != g.says(o).own {
 					continue
 				}
 				first[o.ID] = first[o.ID] || i == 0
@@ -81,6 +89,16 @@ func (g loads) near(a, b uint64) link.Bond {
 		}
 	}
 	return bond
+}
+
+// together reports whether a library, or one of them, was linked with both.
+// Then they see each other.
+func (g loads) together(a, b uint64) bool {
+	return slices.ContainsFunc(g.all, func(root agent.Loaded) bool {
+		_, with := g.needs(root)
+		with[root.ID] = true
+		return with[a] && with[b]
+	})
 }
 
 // under reports whether a library was linked with another one, which stays as long.
@@ -116,20 +134,26 @@ func (s *Session) locate(m *module) {
 			return
 		}
 	}
-	p.Scope = link.Opened
-	for _, n := range slices.Sorted(maps.Keys(names)) {
+	sure := false
+	p.Scope, sure, _ = s.scope(m)
+	p.Odd = p.Odd || !sure
+}
+
+// scope finds out whether the loader finds the names of a library of dlopen for
+// all others. It isn't sure if others have all of them.
+func (s *Session) scope(m *module) (is link.Scope, sure bool, err error) {
+	for _, n := range slices.Sorted(maps.Keys(m.im.Library.Names)) {
 		if y := m.im.Globals[n]; y.TLS || y.Picks || y.Addr == 0 {
 			continue
 		}
 		at, err := s.Conn.Dlsym(n)
 		if err != nil {
-			break
+			return link.Global, false, err
 		} else if at == 0 {
-			return
+			return link.Opened, true, nil
 		} else if at >= m.at.From && at < m.at.To {
-			p.Scope = link.Global
-			return
+			return link.Global, true, nil
 		}
 	}
-	p.Odd = true
+	return link.Global, false, nil
 }

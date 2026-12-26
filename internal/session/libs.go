@@ -657,7 +657,16 @@ func (s *Session) lookups(m *module) {
 		}
 		return m.need(s.Conn.DlsymIn(m.at.From, name))
 	}
-	p.Near = func(o *link.Program) link.Bond { return s.loads().near(m.at.ID, o.Loaded) }
+	p.Near = func(o *link.Program) link.Bond {
+		for _, l := range s.libs {
+			if l == m || l.prog == o {
+				if _, err := s.global(l); err != nil || l.prog.Odd {
+					return link.Doubtful
+				}
+			}
+		}
+		return s.loads().near(m.at.ID, o.Loaded)
+	}
 	p.Under = func(o *link.Program) bool { return s.loads().under(m.at.ID, o.Loaded) }
 	p.Use = func(o *link.Program) { m.use(s, o) }
 	p.Another = func(name string, gone bool) (string, error) { return s.another(m, name, gone) }
@@ -685,7 +694,7 @@ func (s *Session) another(m *module, name string, gone bool) (string, error) {
 		return "", nil
 	}
 	for _, o := range s.modules() {
-		if yes, err := s.rival(m, o, name, s.joint); yes || err != nil {
+		if yes, err := s.rival(m, o, name, s.global); yes || err != nil {
 			return o.name(), err
 		}
 	}
@@ -706,7 +715,7 @@ func (s *Session) another(m *module, name string, gone bool) (string, error) {
 
 // rival reports whether the loader could take what one module has under a name
 // for the other one (Linux).
-func (s *Session) rival(m, o *module, name string, joint func(a, b *module) (bool, error)) (bool, error) {
+func (s *Session) rival(m, o *module, name string, global func(*module) (bool, error)) (bool, error) {
 	k := o.prog.Globals[name]
 	_, built := o.im.Globals[name]
 	added := k != nil && k.Added || !built && o.prog.Has(name)
@@ -724,53 +733,34 @@ func (s *Session) rival(m, o *module, name string, joint func(a, b *module) (boo
 	case !seen || m.prog.Lasting || o.prog.Lasting:
 		return seen, nil
 	}
-	return joint(m, o)
+	for _, l := range []*module{m, o} {
+		if yes, err := global(l); yes || err != nil {
+			return yes, err
+		}
+	}
+	return s.loads().together(m.at.ID, o.at.ID), nil
 }
 
-// joint reports whether two libraries that were loaded later may see each
-// other: with RTLD_GLOBAL, or if a library needs both.
-func (s *Session) joint(a, b *module) (yes bool, err error) {
-	defer func() {
-		if yes && err == nil {
-			s.joints = append(slices.DeleteFunc(s.joints, func(p [2]*module) bool {
-				return !slices.Contains(s.libs, p[0]) || !slices.Contains(s.libs, p[1])
-			}), [2]*module{a, b})
-		}
-	}()
-	finds := func(m *module, find func(name string) (uint64, error)) (bool, error) {
-		for n, y := range m.im.Globals {
-			if !y.Func || y.Picks || !m.im.Library.Names[n] {
-				continue
-			}
-			if at, err := find(n); err != nil || at == 0 || at >= m.at.From && at < m.at.To {
-				return at != 0, err
-			}
-		}
-		return true, nil // others have all its names too
-	}
-	for _, m := range []*module{a, b} {
-		if yes, err := finds(m, s.Conn.Dlsym); yes || err != nil {
-			return yes, err
-		}
-	}
-	for _, l := range s.loaded {
-		in := func(name string) (uint64, error) { return s.Conn.DlsymIn(l.From, name) }
-		if yes, err := finds(a, in); err != nil {
+// global reports whether the loader finds the names of a library that was
+// loaded later for all others: with RTLD_GLOBAL, which a program can also ask
+// for later. If others have all these names too, it may.
+func (s *Session) global(m *module) (bool, error) {
+	if p := m.prog; p.Scope == link.Opened {
+		scope, _, err := s.scope(m)
+		if err != nil {
 			return false, err
-		} else if !yes {
-			continue
 		}
-		if yes, err := finds(b, in); yes || err != nil {
-			return yes, err
+		if scope != link.Opened {
+			p.Scope, p.Odd = scope, true // what came before that didn't find them
 		}
 	}
-	return false, nil
+	return m.prog.Scope == link.Global, nil
 }
 
 // rivals says which changes since the build would have the loader take another
 // module's function or variable, if it loaded the libraries that are new with them.
 func (s *Session) rivals() ([]string, error) {
-	return s.clashes(func(m, o *module) bool { return m.fresh || o.fresh }, s.joint)
+	return s.clashes(func(m, o *module) bool { return m.fresh || o.fresh }, s.global)
 }
 
 // unlink forgets the changes that were linked. Those that are live are in
@@ -781,7 +771,7 @@ func (s *Session) unlink() {
 	}
 }
 
-func (s *Session) clashes(of func(m, o *module) bool, joint func(a, b *module) (bool, error)) ([]string, error) {
+func (s *Session) clashes(of func(m, o *module) bool, global func(*module) (bool, error)) ([]string, error) {
 	mods := s.modules()
 	if runtime.GOOS == "darwin" {
 		return nil, nil
@@ -796,7 +786,7 @@ func (s *Session) clashes(of func(m, o *module) bool, joint func(a, b *module) (
 				if o == m || o.parts[src] != nil || !of(m, o) {
 					continue
 				}
-				if yes, err := s.rival(m, o, n, joint); err != nil {
+				if yes, err := s.rival(m, o, n, global); err != nil {
 					return err
 				} else if yes {
 					reasons = append(reasons, fmt.Sprintf(format, n, filepath.Base(src), o.name()))
@@ -841,9 +831,7 @@ func (s *Session) later() ([]string, error) {
 			}
 		}
 	}
-	return s.clashes(func(m, o *module) bool { return !m.prog.Lasting || !o.prog.Lasting }, func(a, b *module) (bool, error) {
-		return slices.Contains(s.joints, [2]*module{a, b}) || slices.Contains(s.joints, [2]*module{b, a}), nil
-	})
+	return s.clashes(func(m, o *module) bool { return !m.prog.Lasting || !o.prog.Lasting }, func(m *module) (bool, error) { return m.prog.Scope == link.Global, nil })
 }
 
 // builtFrom returns how new a source can be in the module. A copy of a library

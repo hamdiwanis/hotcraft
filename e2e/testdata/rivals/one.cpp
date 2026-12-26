@@ -1,3 +1,7 @@
+#ifndef GET
+#define GET get_one
+#endif
 static int count = 10;
 
-extern "C" int get_one() { return count + 1; }
+static int value() { return count + 1; }
+extern "C" int GET() { return value(); }
