@@ -691,6 +691,9 @@ func TestRenamedFile(t *testing.T) {
 			t.Parallel()
 			a := startProgram(t, "files")
 			first := a.next()
+			if listed { // so that hcc sees both at once
+				a.waitLogNote("compiled every file once")
+			}
 			said := a.hears(func() {
 				if err := os.Rename(filepath.Join(a.dir, "other.cpp"), filepath.Join(a.dir, "better.cpp")); err != nil {
 					t.Fatal(err)

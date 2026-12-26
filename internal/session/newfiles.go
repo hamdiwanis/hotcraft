@@ -354,6 +354,9 @@ func (s *Session) reload() {
 		case len(list) == 0 && s.part(u) && s.exe.part(u) == nil:
 			// a library that is loaded still has it
 		case len(list) == 0 && s.exe.part(u) != nil && (missing(u.Source) || !added) && s.wanted(u):
+			if missing(u.Source) {
+				n.away[u.Source] = time.Time{} // the build says so too: no editor is saving it
+			}
 			u.like, s.entries = u.Source, append(s.entries, *is)
 			n.dropped = append(n.dropped, u.Source)
 		case len(list) == 0:
