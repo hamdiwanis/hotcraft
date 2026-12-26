@@ -120,18 +120,18 @@ type call struct {
 
 // calls returns where a thread is, from the inside out.
 func (p *process) calls(r *syscall.PtraceRegs) (out []call, err error) {
-	at := registers{r.Rax, r.Rdx, r.Rcx, r.Rbx, r.Rsi, r.Rdi, r.Rbp, r.Rsp, r.R8, r.R9, r.R10, r.R11, r.R12, r.R13, r.R14, r.R15, r.Rip}
+	at := pause.Registers{r.Rax, r.Rdx, r.Rcx, r.Rbx, r.Rsi, r.Rdi, r.Rbp, r.Rsp, r.R8, r.R9, r.R10, r.R11, r.R12, r.R13, r.R14, r.R15, r.Rip}
 	for more := true; more; {
-		pc := at[regPC]
+		pc := at[len(at)-1]
 		m := p.module(pc)
 		if m == nil || len(out) > 10000 {
-			return nil, errLost
+			return nil, pause.ErrLost
 		}
 		out = append(out, call{pc, m})
 		if len(out) > 1 {
 			pc-- // a return address may belong to the next function
 		}
-		if more, err = caller(p.mem, m.unwind, &at, pc); err != nil {
+		if more, err = at.Caller(p.mem, m.unwind, pc); err != nil {
 			return nil, err
 		}
 	}

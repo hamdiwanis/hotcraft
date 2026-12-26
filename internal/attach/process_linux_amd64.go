@@ -17,6 +17,8 @@ import (
 	"github.com/hamdiwanis/hotcraft/internal/pause"
 )
 
+var le = binary.LittleEndian
+
 // process is what can be seen of a program from outside.
 type process struct {
 	pid    int
@@ -79,8 +81,8 @@ func (p *process) same(e *elf.File, base uint64) bool {
 type module struct {
 	path     string
 	from, to uint64
-	base     uint64 // what to add to the addresses in the file
-	unwind   table
+	base     uint64     // what to add to the addresses in the file
+	unwind   uint64     // where its unwind tables are, or 0
 	tail     uint64     // the end of its code, if some of the last page is left
 	funcs    []function // that it exports
 	// A thread inside it may hold a lock that loading the agent needs: it has
@@ -196,7 +198,7 @@ func (p *process) read(from uint64, path string) *module {
 	}
 	for _, s := range progs {
 		if elf.ProgType(s.Type) == elf.PT_GNU_EH_FRAME {
-			m.unwind = readTable(p.mem, m.base+s.Vaddr)
+			m.unwind = m.base + s.Vaddr
 		}
 	}
 	m.core = !p.exports(m, page) && path != "[vdso]"

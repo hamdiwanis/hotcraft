@@ -20,6 +20,7 @@ type frame struct {
 	inner  bool   // pc is where the thread is, not a return address
 	own    uint64 // where the thread keeps its own data, or 0
 	saved  []slot // where the call below keeps registers of this one
+	back   byte   // the kind of rule that pc comes from
 }
 
 type slot struct {
@@ -113,7 +114,12 @@ func (u *unwinder) record(pc uint64) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
-	c := cursor{u: u, at: t.from}
+	return u.search(t.from, pc)
+}
+
+// search looks a function up in a search table.
+func (u *unwinder) search(table, pc uint64) (uint64, error) {
+	c := cursor{u: u, at: table}
 	c.byte()
 	encoded := [3]byte{c.byte(), c.byte(), c.byte()}
 	c.pointer(encoded[0])
@@ -124,7 +130,7 @@ func (u *unwinder) record(pc uint64) (uint64, error) {
 	entry := func(i uint64) (from, record uint64) {
 		v, err := u.u64(c.at + i*8)
 		c.err = errors.Join(c.err, err)
-		return t.from + uint64(int64(int32(v))), t.from + uint64(int64(v)>>32)
+		return table + uint64(int64(int32(v))), table + uint64(int64(v)>>32)
 	}
 	lo, hi := uint64(0), n
 	for lo < hi && c.err == nil {
@@ -147,13 +153,18 @@ func (u *unwinder) record(pc uint64) (uint64, error) {
 type cursor struct {
 	u       *unwinder
 	at, end uint64
+	room    []byte // what is before end, or nil if that isn't known
 	err     error
 }
 
 func (c *cursor) int(n int) uint64 {
 	var b [8]byte
-	if _, err := c.u.mem.ReadAt(b[:n], int64(c.at)); err != nil && c.err == nil {
-		c.err = err
+	if c.err == nil && c.room == nil {
+		_, c.err = c.u.mem.ReadAt(b[:n], int64(c.at))
+	} else if c.err == nil && uint64(n) <= c.end-c.at {
+		copy(b[:n], c.room[uint64(len(c.room))-(c.end-c.at):])
+	} else if c.err == nil {
+		c.err = errNoTable
 	}
 	c.at += uint64(n)
 	return binary.LittleEndian.Uint64(b[:])
@@ -219,18 +230,38 @@ func (c *cursor) pointer(encoding byte) uint64 {
 	return v
 }
 
-func (c *cursor) block() cursor {
+func (c *cursor) block() *cursor {
 	n := c.uleb()
-	b := cursor{u: c.u, at: c.at, end: c.at + n}
+	if n > c.end-c.at {
+		c.err = errNoTable
+	}
+	if c.err != nil {
+		return &cursor{err: c.err}
+	}
+	b := &cursor{u: c.u, at: c.at, end: c.at + n, room: c.room[:uint64(len(c.room))-(c.end-c.at)+n]}
 	c.at += n
 	return b
+}
+
+// open reads a whole record, which begins with its size.
+func (u *unwinder) open(at uint64) cursor {
+	c := cursor{u: u, at: at}
+	n := c.int(4)
+	if n == 0 || n > 1<<20 {
+		c.err = errNoTable
+		return c
+	}
+	c.room = make([]byte, n)
+	_, c.err = u.mem.ReadAt(c.room, int64(c.at))
+	c.end = c.at + n
+	return c
 }
 
 type rule struct {
 	kind byte
 	reg  uint64
 	off  int64
-	expr cursor
+	expr *cursor
 }
 
 const (
@@ -265,12 +296,14 @@ func (u *unwinder) callerAt(f *frame, pc uint64) (up frame, ok bool, err error) 
 	if err != nil {
 		return up, false, err
 	}
-	d := cursor{u: u, at: record}
-	d.end = record + 4 + d.int(4)
+	return u.step(f, pc, record)
+}
+
+// step follows one call by the record of the function at pc.
+func (u *unwinder) step(f *frame, pc, record uint64) (up frame, ok bool, err error) {
+	d := u.open(record)
 	general := d.at
-	general -= d.int(4)
-	c := cursor{u: u, at: general}
-	c.end = general + 4 + c.int(4)
+	c := u.open(general - d.int(4))
 	c.int(4)
 	version := c.byte()
 	var augmentation []byte
@@ -301,6 +334,9 @@ func (u *unwinder) callerAt(f *frame, pc uint64) (up frame, ok bool, err error) 
 				extra.pointer(e & 0x0f)
 			case 'S':
 				signal = true
+			case 'B', 'G': // arm64: how return addresses are signed, and tagged memory
+			default:
+				return up, false, errNoTable
 			}
 		}
 		if extra.err != nil {
@@ -318,6 +354,7 @@ func (u *unwinder) callerAt(f *frame, pc uint64) (up frame, ok bool, err error) 
 		return up, false, errNoTable
 	}
 
+	up.inner = signal
 	var now, first row
 	if err := now.run(&c, nil, from, ^uint64(0), code, data, encoding); err != nil {
 		return up, false, err
@@ -336,7 +373,7 @@ func (u *unwinder) callerAt(f *frame, pc uint64) (up frame, ok bool, err error) 
 	if err != nil {
 		return up, false, err
 	}
-	up = frame{reg: f.reg, inner: signal}
+	up = frame{reg: f.reg, inner: signal, back: now.regs[ra].kind}
 	up.reg[stackReg] = stack
 	for i, r := range now.regs {
 		var v uint64
@@ -366,7 +403,7 @@ func (u *unwinder) callerAt(f *frame, pc uint64) (up frame, ok bool, err error) 
 		up.reg[i] = v
 	}
 	up.pc = up.reg[ra] & addressBits
-	return up, now.regs[ra].kind != undefined && up.pc != 0, nil
+	return up, up.back != undefined && up.pc != 0, nil
 }
 
 // deepest is how many rows a record may put aside. Compilers need one or two.
@@ -384,6 +421,13 @@ func (w *row) run(c *cursor, first *row, at, pc, code uint64, data int64, encodi
 		if first != nil && reg < uint64(len(w.regs)) {
 			w.regs[reg] = first.regs[reg]
 		}
+	}
+	reg := func() uint64 {
+		n := c.uleb()
+		if n >= registerCount && c.err == nil {
+			c.err = errNoTable
+		}
+		return n
 	}
 	for c.at < c.end && at <= pc && c.err == nil {
 		op := c.byte()
@@ -418,7 +462,7 @@ func (w *row) run(c *cursor, first *row, at, pc, code uint64, data int64, encodi
 		case 8:
 			set(c.uleb(), rule{})
 		case 9:
-			set(c.uleb(), rule{kind: inRegister, reg: c.uleb() % 33})
+			set(c.uleb(), rule{kind: inRegister, reg: reg()})
 		case 0xa:
 			if len(kept) == deepest {
 				return errNoTable
@@ -430,9 +474,9 @@ func (w *row) run(c *cursor, first *row, at, pc, code uint64, data int64, encodi
 			}
 			*w, kept = kept[len(kept)-1], kept[:len(kept)-1]
 		case 0xc:
-			w.frame = rule{reg: c.uleb() % 33, off: int64(c.uleb())}
+			w.frame = rule{reg: reg(), off: int64(c.uleb())}
 		case 0xd:
-			w.frame.kind, w.frame.reg = same, c.uleb()%33
+			w.frame.kind, w.frame.reg = same, reg()
 		case 0xe:
 			w.frame.off = int64(c.uleb())
 		case 0xf:
@@ -442,7 +486,7 @@ func (w *row) run(c *cursor, first *row, at, pc, code uint64, data int64, encodi
 		case 0x11:
 			set(c.uleb(), rule{kind: saved, off: c.sleb() * data})
 		case 0x12:
-			w.frame = rule{reg: c.uleb() % 33, off: c.sleb() * data}
+			w.frame = rule{reg: reg(), off: c.sleb() * data}
 		case 0x13:
 			w.frame.off = c.sleb() * data
 		case 0x14:
@@ -479,7 +523,7 @@ func (c cursor) eval(f *frame, start *uint64) (uint64, error) {
 		switch {
 		case op >= 0x30 && op <= 0x4f:
 			s = append(s, uint64(op-0x30))
-		case op >= 0x70 && op <= 0x8f:
+		case op >= 0x70 && (op-0x70 < registerCount || op-0x70 == pcReg):
 			v := f.reg[op-0x70]
 			if op-0x70 == pcReg {
 				v = f.pc
