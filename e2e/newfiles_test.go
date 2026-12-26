@@ -322,6 +322,26 @@ func TestNewFileRestart(t *testing.T) {
 	a.want(a.counts("extra", 4), "scaled", "9", "pid", now["pid"])
 }
 
+func TestNewFileRemoved(t *testing.T) {
+	t.Parallel()
+	a := startProgram(t, "files")
+	first := a.next()
+	a.write("new.h", newHeader)
+	a.write("new.cpp", newFile)
+	a.patched(a.edit("main.cpp", oldExtra, newExtra), "extra()", "*")
+	a.patched(a.edit("main.cpp", newExtra, oldExtra), "extra()")
+	os.Remove(filepath.Join(a.dir, "new.cpp"))
+	a.restart()
+	second := a.next()
+	a.want(second, "extra", "0")
+	if second["pid"] == first["pid"] {
+		t.Error("still the old process")
+	}
+	a.write("new.cpp", newFile)
+	a.patched(a.edit("main.cpp", oldExtra, newExtra), "extra()", "*")
+	a.want(a.counts("extra", 2), "pid", second["pid"])
+}
+
 func TestStrayFiles(t *testing.T) {
 	t.Parallel()
 	a := build(t, "files")

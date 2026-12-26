@@ -341,7 +341,12 @@ func (s *Session) regrouped() (why []string, err error) {
 		why = append(why, filepath.Base(src)+" is gone, and the build still has it")
 	}
 	for _, src := range slices.Sorted(maps.Keys(s.exe.parts)) {
-		if !s.disk.has[src] {
+		if s.disk.has[src] {
+			continue
+		}
+		if gone, sure := s.vanished(s.exe.parts[src].unit); gone && !sure {
+			return nil, ErrStale
+		} else if !gone {
 			why = append(why, filepath.Base(src)+" is new, and the build doesn't have it")
 		}
 	}
