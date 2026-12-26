@@ -191,7 +191,7 @@ func (e *Entry) Alone(clang bool, more ...string) string {
 		first = []string{"-include", os.DevNull}
 	}
 	args := append(e.flags(), "-c", e.source(), "-o", os.DevNull)
-	return "cd " + Quote(e.Dir) + " && " + Quote(slices.Insert(args, len(e.Compiler()), append(first, more...)...)...)
+	return "cd " + Quote(e.Dir) + " && " + Quote(slices.Insert(shown(args), len(e.Compiler()), append(first, more...)...)...)
 }
 
 // Macros returns the command that lists the macros that the compiler defines by
@@ -224,7 +224,29 @@ func (e *Entry) List(deps string) []string {
 	return append(e.flags(), "-M", "-MF", deps, e.source())
 }
 
-func (e *Entry) Options() string { return "cd " + Quote(e.Dir) + " && " + Quote(e.flags()...) }
+func (e *Entry) Options() string { return "cd " + Quote(e.Dir) + " && " + Quote(shown(e.flags())...) }
+
+// shown leaves out the values that env gives to variables, as one may be a secret.
+func shown(args []string) []string {
+	env := slices.IndexFunc(args, func(a string) bool { return filepath.Base(a) == "env" })
+	if env < 0 || env > 0 && args[env-1] != "-E" { // as in cmake -E env
+		return args
+	}
+	args = slices.Clone(args)
+	for i := env + 1; i < len(args); i++ {
+		name, _, ok := strings.Cut(args[i], "=")
+		switch {
+		case args[i] == "-u":
+			i++
+		case strings.HasPrefix(args[i], "-"):
+		case !ok:
+			return args
+		default:
+			args[i] = name + "=…"
+		}
+	}
+	return args
+}
 
 // Assembly returns the command that compiles the entry's file to x86-64
 // assembly, with more options.

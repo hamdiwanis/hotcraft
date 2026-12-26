@@ -318,6 +318,33 @@ func TestVariables(t *testing.T) {
 	})
 }
 
+func TestSecrets(t *testing.T) {
+	both(t, func(f *folder) {
+		f.write("p.c", "int main(void) { return 0; }\n")
+		f.Setenv("NIX_CONFIG", "access-tokens = github.com=hunter2")
+		f.Setenv("NIX_CFLAGS_COMPILE", "-DA=1")
+		f.builds(`$CC -g p.c -o p`)
+		b, err := os.ReadFile(f.r.Path)
+		if err != nil || strings.Contains(string(b), "hunter2") || !strings.Contains(string(b), "NIX_CFLAGS_COMPILE=-DA=1") {
+			f.Errorf("%v: %s", err, b)
+		}
+		old := strings.ReplaceAll(string(b), `"NIX_CFLAGS_COMPILE=`, `"NIX_CONFIG=hunter2","NIX_CFLAGS_COMPILE=`)
+		if err := os.WriteFile(f.r.Path, []byte(old), 0o600); err != nil {
+			f.Fatal(err)
+		}
+		os.Unsetenv("NIX_CONFIG")
+		os.Unsetenv("NIX_CFLAGS_COMPILE")
+		entries, _, err := Load(f.r.Path, filepath.Join(f.dir, "p"), nil, 2, run)
+		if err != nil || len(entries) != 1 || !slices.Contains(entries[0].Args, "NIX_CFLAGS_COMPILE=-DA=1") || strings.Contains(fmt.Sprint(entries), "hunter2") {
+			f.Errorf("%v: %v", err, entries)
+		}
+		f.builds(`touch p.c`)
+		if b, err := os.ReadFile(f.r.Path); err != nil || strings.Contains(string(b), "hunter2") {
+			f.Errorf("the next build keeps it: %v %s", err, b)
+		}
+	})
+}
+
 func TestWhichCommand(t *testing.T) {
 	both(t, func(f *folder) {
 		f.write("main.c", mainFile, "f.c", "int f(void) { return F; }\n", "other/main.c", "int main(void) { return 0; }\n",

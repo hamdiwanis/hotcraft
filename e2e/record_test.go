@@ -137,6 +137,27 @@ func TestVariablesOfBuild(t *testing.T) {
 	}
 }
 
+// TestSecretsOfBuild has a Makefile set variables that nobody else may read.
+func TestSecretsOfBuild(t *testing.T) {
+	t.Parallel()
+	a := project(t, "make")
+	a.done = make(chan error, 1)
+	a.write("Makefile", "export NIX_CONFIG = access-tokens = hunter2\nexport NIX_LDFLAGS = -L/hunter2\n"+a.text("Makefile"))
+	a.launch("off", []string{"-log", "messages", "-build", "make"}, "./app")
+	a.poll("hotcraft to watch", func() bool { return strings.Contains(a.text("messages"), "● watching") })
+	a.write("main.cpp", strings.Replace(a.text("main.cpp"), `"v1"`, `"v2"`, 1))
+	a.poll("the patch", func() bool { return strings.Contains(a.text("messages"), "✓ patched label()") })
+	a.end()
+	if said, code := a.in("report", "-build", "make", "--", "./app"); code != 0 {
+		t.Error(said)
+	}
+	for _, file := range []string{"messages", "hcc-report.txt"} {
+		if text := a.text(file); strings.Contains(text, "hunter2") || strings.Contains(text, "NIX_CONFIG") || !strings.Contains(text, "NIX_LDFLAGS=…") {
+			t.Errorf("%s: %s", file, text)
+		}
+	}
+}
+
 func TestOneCommand(t *testing.T) {
 	t.Parallel()
 	a := project(t, "make")

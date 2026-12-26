@@ -6,12 +6,13 @@ import (
 )
 
 // kept are the starts of the variables that change what a compiler makes, or
-// where a wrapper finds one.
+// where a wrapper finds one. NIX_CONFIG can have a password.
 var kept = []string{
 	"CPATH=", "C_INCLUDE_PATH=", "CPLUS_INCLUDE_PATH=", "OBJC_INCLUDE_PATH=", "OBJCPLUS_INCLUDE_PATH=",
 	"COMPILER_PATH=", "GCC_EXEC_PREFIX=", "SOURCE_DATE_EPOCH=", "CCC_OVERRIDE_OPTIONS=", "CCC_ADD_ARGS=",
 	"SDKROOT=", "DEVELOPER_DIR=", "TOOLCHAINS=", "MACOSX_DEPLOYMENT_TARGET=", "IPHONEOS_DEPLOYMENT_TARGET=",
-	"CCACHE_COMPILER=", "CCACHE_PATH=", "CCACHE_PREFIX=", "NIX_",
+	"CCACHE_COMPILER=", "CCACHE_PATH=", "CCACHE_PREFIX=",
+	"NIX_CFLAGS_", "NIX_CXXSTDLIB_", "NIX_LDFLAGS", "NIX_CC=", "NIX_CC_", "NIX_BINTOOLS", "NIX_HARDENING_ENABLE", "NIX_ENFORCE_", "NIX_STORE=", "NIX_BUILD_TOP=", "NIX_APPLE_SDK_VERSION",
 	inPath,
 }
 
@@ -61,6 +62,9 @@ func (m made) usable() made {
 	for path, p := range m {
 		if slices.ContainsFunc(p.Compiles, func(c compile) bool { return c.Env == nil }) {
 			delete(m, path) // recorded before there was one
+		}
+		for i := range p.Compiles {
+			p.Compiles[i].Env = relevant(p.Compiles[i].Env) // an earlier hcc kept more
 		}
 	}
 	return m

@@ -38,7 +38,7 @@ also work with `hcc attach`, `hcc test` and `hcc try`; `hcc` shows which. Some c
 | `-exe FILE` | The program to edit, if a [script](#a-script-that-starts-the-program) starts it |
 | `-manual` | Starts paused: saves [wait](#several-files-at-once) for `hcc patch` |
 | `-log FILE` | Writes hcc's messages to a file, for a program that uses the whole terminal. Read them with `tail -f FILE` in another one |
-| `-v` | Shows how long things took, whether saves of a file are faster now or why not, and the command for each file that hcc compiles. You can run it yourself, except for a file that uses C++20 modules |
+| `-v` | Shows how long things took, whether saves of a file are faster now or why not, and the command for each file that hcc compiles. You can run it yourself, except for a file that uses C++20 modules. Where it starts with `env`, put in the values of the variables first: hcc shows `CPATH=…`, because a value can be a secret |
 | `-notify` | Shows on the desktop what a save led to |
 | `-on-patch CMD` | Runs a command [after each save](settings.md#a-command-after-each-save) |
 | `-and "PROGRAM ARGS..."` | Runs [another program](processes.md) too, and patches both together. It can be there several times |
@@ -144,7 +144,7 @@ opens the one you pick.
 | `XDG_CACHE_HOME` | On Linux, where hcc keeps its files, in a folder called `hotcraft`. Otherwise that is in `~/.cache`. Only you may be able to write there. As root, hcc uses root's own `~/.cache` if this folder belongs to somebody else, as with `sudo` |
 | `TMPDIR` | Where hcc puts temporary files. Otherwise that is `/tmp`, also if the folder belongs to somebody else, as with `sudo -E`, or if everybody can write to it and it isn't sticky. If its path has a `=` and you use clang, saves take longer, and hcc refuses one that comes before it has compiled the file once. A path of more than about 60 characters is too long for the sockets in there, and hcc says so |
 | `LD_PRELOAD`, `DYLD_INSERT_LIBRARIES` | The libraries that you preload, such as an allocator or a profiler, stay in your program and in what it starts. hcc adds its own to them, and takes that out of the variable again when your program starts |
-| `C_INCLUDE_PATH`, `CPLUS_INCLUDE_PATH`, `OBJC_INCLUDE_PATH`, `OBJCPLUS_INCLUDE_PATH`, `COMPILER_PATH`, `GCC_EXEC_PREFIX`, `SOURCE_DATE_EPOCH`, `CCC_OVERRIDE_OPTIONS`, `CCC_ADD_ARGS`, `DEVELOPER_DIR`, `MACOSX_DEPLOYMENT_TARGET`, `IPHONEOS_DEPLOYMENT_TARGET`, `CCACHE_COMPILER`, `CCACHE_PATH`, `CCACHE_PREFIX` | They change what a compiler does. While hcc learns the commands of a build, it keeps their values, and compiles with them later. The same goes for `CPATH`, `SDKROOT`, `TOOLCHAINS` and all that start with `NIX_` |
+| `C_INCLUDE_PATH`, `CPLUS_INCLUDE_PATH`, `OBJC_INCLUDE_PATH`, `OBJCPLUS_INCLUDE_PATH`, `COMPILER_PATH`, `GCC_EXEC_PREFIX`, `SOURCE_DATE_EPOCH`, `CCC_OVERRIDE_OPTIONS`, `CCC_ADD_ARGS`, `DEVELOPER_DIR`, `MACOSX_DEPLOYMENT_TARGET`, `IPHONEOS_DEPLOYMENT_TARGET`, `CCACHE_COMPILER`, `CCACHE_PATH`, `CCACHE_PREFIX`, `NIX_CC`, `NIX_LDFLAGS`, `NIX_BINTOOLS`, `NIX_HARDENING_ENABLE`, `NIX_STORE`, `NIX_BUILD_TOP`, `NIX_APPLE_SDK_VERSION` | They change what a compiler does. While hcc learns the commands of a build, it keeps their values, and compiles with them later. The same goes for `CPATH`, `SDKROOT` and `TOOLCHAINS`, and for those that start with `NIX_CFLAGS_`, `NIX_CXXSTDLIB_` or `NIX_ENFORCE_`. It keeps no others, such as `NIX_CONFIG`, which can have a password |
 
 A command from `-on-patch` gets [its own](settings.md#a-command-after-each-save).
 

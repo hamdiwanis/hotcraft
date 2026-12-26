@@ -107,6 +107,6 @@ hcc report -p build -build "cmake --build build" -- build/app
 
 This writes `hcc-report.txt`: versions, what the doctor found, the commands, and
 hcc's messages from the last run. It sends nothing. Read it before you pass it on,
-since it can quote your code, then add it to an
+since it can quote your code and has your compile options, then add it to an
 [issue](https://github.com/hamdiwanis/hotcraft/issues). For a security problem, see
 [SECURITY.md](../SECURITY.md).

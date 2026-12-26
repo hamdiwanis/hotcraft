@@ -95,3 +95,22 @@ func TestRepeats(t *testing.T) {
 		}
 	}
 }
+
+func TestValuesOfVariables(t *testing.T) {
+	for _, args := range [][]string{
+		{"env", "-u", "SDKROOT", "NIX_LDFLAGS=hunter2", "PATH=/hunter2", "gcc", "-DA=1", "-c", "a.c"},
+		{"/usr/bin/env", "-i", "NIX_LDFLAGS=hunter2", "gcc", "-DA=1", "-c", "a.c"},
+		{"cmake", "-E", "env", "NIX_LDFLAGS=hunter2", "ccache", "gcc", "-DA=1", "-c", "a.c"},
+		{"gcc", "-D", "NIX_LDFLAGS=1", "-DA=1", "-I", "env", "-c", "a.c"},
+	} {
+		e := Entry{Dir: "/", Source: "/a.c", Args: args}
+		for _, shown := range []string{e.Options(), e.Alone(false, "-DB=2")} {
+			if strings.Contains(shown, "hunter2") || !strings.Contains(shown, "NIX_LDFLAGS=") || !strings.Contains(shown, "-DA=1") || !strings.Contains(shown, "gcc") {
+				t.Error(shown)
+			}
+		}
+		if slices.Contains(args, "NIX_LDFLAGS=hunter2") && !slices.Contains(e.Command("a.o", "a.d"), "NIX_LDFLAGS=hunter2") {
+			t.Error("the compiler doesn't get the value")
+		}
+	}
+}
