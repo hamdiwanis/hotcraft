@@ -381,7 +381,7 @@ func (a *app) dump() {
 	}
 }
 
-var compiler = regexp.MustCompile(`(?m)^ *(\d+) +(\S*/)?(cc|c\+\+|gcc|g\+\+|clang|sh|wrapped)[^/\n]*$`)
+var compiler = regexp.MustCompile(`(?m)^ *(\d+) +[^Z ]\S* +(\S*/)?(cc|c\+\+|gcc|g\+\+|clang|sh|wrapped)[^/\n]*$`)
 
 // compiling reports whether hotcraft waits for a compiler or a build: on a busy
 // machine, that takes its time.
@@ -390,7 +390,7 @@ func (a *app) compiling() bool {
 		return false
 	}
 	for range 20 {
-		out, _ := exec.Command("ps", "-A", "-o", "ppid=,comm=").Output()
+		out, _ := exec.Command("ps", "-A", "-o", "ppid=,stat=,comm=").Output()
 		for _, m := range compiler.FindAllStringSubmatch(string(out), -1) {
 			if m[1] == itoa(a.cmd.Process.Pid) {
 				return true
