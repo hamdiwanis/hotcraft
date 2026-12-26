@@ -150,7 +150,7 @@ func switches(pid, tid int) (n int) {
 }
 
 // restartable are the calls that did nothing yet when they return EINTR.
-// close and connect are not among them.
+// close is not among them. Connect waits for the same connection again.
 var restartable = map[uint64]bool{
 	syscall.SYS_EPOLL_PWAIT:     true,
 	441:                         true, // epoll_pwait2
@@ -169,6 +169,12 @@ var restartable = map[uint64]bool{
 	syscall.SYS_RECVMMSG:        true,
 	syscall.SYS_SENDTO:          true,
 	syscall.SYS_SENDMSG:         true,
+	269:                         true, // sendmmsg
+	286:                         true, // preadv2
+	287:                         true, // pwritev2
+	syscall.SYS_SPLICE:          true,
+	syscall.SYS_SENDFILE:        true,
+	syscall.SYS_CONNECT:         true,
 	syscall.SYS_ACCEPT:          true,
 	syscall.SYS_ACCEPT4:         true,
 }

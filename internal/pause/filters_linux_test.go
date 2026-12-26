@@ -118,7 +118,7 @@ func TestRestricted(t *testing.T) {
 	}
 }
 
-const waits = `
+const sleeps = `
 #include <poll.h>
 #include <stdio.h>
 #include <time.h>
@@ -138,7 +138,7 @@ int main(void) {
 // TestTimeLeft pauses a program all the time while it waits. That must not
 // begin again each time.
 func TestTimeLeft(t *testing.T) {
-	cmd, out := compile(t, waits)
+	cmd, out := compile(t, sleeps)
 	out.Scan()
 	p := newTracer(cmd.Process.Pid, 0)
 	defer p.Close()

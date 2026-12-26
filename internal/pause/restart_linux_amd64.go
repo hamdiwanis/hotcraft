@@ -63,7 +63,7 @@ func again(r *syscall.PtraceRegs) bool {
 }
 
 // restartable are the calls that did nothing yet when they return EINTR.
-// close and connect are not among them.
+// close is not among them. Connect waits for the same connection again.
 var restartable = map[uint64]bool{
 	syscall.SYS_EPOLL_WAIT:      true,
 	syscall.SYS_EPOLL_PWAIT:     true,
@@ -83,6 +83,12 @@ var restartable = map[uint64]bool{
 	299:                         true, // recvmmsg
 	syscall.SYS_SENDTO:          true,
 	syscall.SYS_SENDMSG:         true,
+	307:                         true, // sendmmsg
+	327:                         true, // preadv2
+	328:                         true, // pwritev2
+	syscall.SYS_SPLICE:          true,
+	syscall.SYS_SENDFILE:        true,
+	syscall.SYS_CONNECT:         true,
 	syscall.SYS_ACCEPT:          true,
 	syscall.SYS_ACCEPT4:         true,
 }

@@ -1442,6 +1442,10 @@ nested function's jump to a label of the function around it went to the old copy
   patch. `poll`, `select` and `nanosleep` keep the time that was left, unless the
   thread restricts its own system calls (seccomp): the kernel would go on through
   a call that such filters seldom allow.
+- **Linux: a patch can cut a call short that has done a part of its work**, as a
+  debugger or Ctrl-Z does: a long `write` to a pipe, `send`, `recv` with
+  `MSG_WAITALL`, `getrandom` of more than 256 bytes. It returns how much it did. A
+  program that calls it again for the rest doesn't notice.
 - **Linux without `ptrace`:** if a debugger is attached, or a container forbids
   `ptrace`, hotcraft pauses threads with a signal and says so. Waiting
   calls then return early, a thread that blocks all signals makes the patch
