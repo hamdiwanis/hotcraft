@@ -222,6 +222,7 @@ type place struct {
 	block  uint64  // of a thread-local: its place in the block of each thread
 	by     *linker // whose file it is from, if that isn't the module it is loaded into
 	guests []guest // other modules that use it
+	least  uint64  // room for a constant that was longer: the program may have an index into it
 }
 
 type linker struct {
@@ -607,7 +608,7 @@ func (l *linker) layout() error {
 		}
 		*buf = append(*buf, a.Lead...)
 		pl.addr = base + uint64(len(*buf))
-		b := make([]byte, a.Size)
+		b := make([]byte, max(a.Size, pl.least))
 		copy(b, a.Data)
 		*buf = append(*buf, b...)
 		if a.Kind == obj.TLS && !isDescriptor(a) {
@@ -789,7 +790,7 @@ func (l *linker) publish(pl *place) {
 				}
 				l.anew[n.Name] = true
 			}
-			l.table(pl.source, n.Global)[n.Name] = &Known{Addr: addr, Size: a.Size, FP: fp, Kind: kind, TLS: a.Kind == obj.TLS, Added: !n.Hidden, since: since}
+			l.table(pl.source, n.Global)[n.Name] = &Known{Addr: addr, Size: max(a.Size, pl.least), FP: fp, Kind: kind, TLS: a.Kind == obj.TLS, Added: !n.Hidden, since: since}
 		}
 		for _, n := range pl.file.Parts(a) {
 			if n.Off > 0 {

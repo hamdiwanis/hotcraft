@@ -282,11 +282,11 @@ func (l *linker) moveConst(f *obj.File, source string, a *obj.Atom, k *Known) {
 		l.reason("%s can't be moved: another part of the program has it", a.Name())
 	}
 	l.moved[k] = a.Name()
-	l.load(f, source, a)
-	size := max(k.Size, 1)
+	pl, size := l.load(f, source, a), max(k.Size, 1)
 	if old := l.Objects[source]; old != nil && old.Defs[a.Name()] != nil && old.Defs[a.Name()].Atom != nil {
 		size = max(size, old.Defs[a.Name()].Atom.Size)
 	}
+	pl.least = max(pl.least, size)
 	l.patch.Moved = append(l.patch.Moved, Moved{a.Name(), k.Addr, k.Addr + size})
 }
 

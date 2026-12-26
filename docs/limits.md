@@ -10,6 +10,7 @@ it can't know, and what it can't do. The
 
 - **Memory with an old size.** After `#define SLOTS 4` becomes `8`, new code counts to
   8, but memory from `malloc(SLOTS)` is as small as before. Restart after such a change.
+  It is the same with memory for the rows of a constant table that got more of them.
 - **Memory that gets another type.** If `new Cat` becomes `new Dog`, and only a
   `void*` or a pointer to a base class leads to the object, new code reads the old
   `Cat` as a `Dog`. hcc notices that if it is a name such as `using Pet = Cat` that

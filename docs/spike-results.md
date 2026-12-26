@@ -1620,6 +1620,10 @@ new code doesn't fit. If only the nested one changes, old code gets it too.
   in a thread with an optimised function, or in a coroutine or fiber with a
   stack of its own, it refuses as well. Other calls that are running go on with
   the old constant, and hcc names them a second after the patch.
+- **A constant table with fewer rows keeps the room of the old one**, filled with
+  zeros: the program may have an index that it got from the longer table. After a
+  restart, that room is gone. On macOS and arm64 a table can't change its length
+  yet: hcc compares the sizes of the other variables only on x86-64 Linux.
 - **What that search can't find:** a pointer that is stored as something else,
   such as an offset, a number with fewer than 48 bits or in encrypted form, and
   one that only points to the end of the constant. It would lead to the old

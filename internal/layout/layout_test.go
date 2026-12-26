@@ -1,6 +1,7 @@
 package layout
 
 import (
+	"cmp"
 	"maps"
 	"os"
 	"os/exec"
@@ -132,6 +133,50 @@ func TestVariables(t *testing.T) {
 		}
 		if !maps.Equal(got, want) {
 			t.Errorf("%s: %v, want %v", f, got, want)
+		}
+	}
+}
+
+// The length of a constant array says nothing about memory that stays.
+func TestTables(t *testing.T) {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("the linker can't tell the sizes of variables there")
+	}
+	read := func(text string) Types {
+		dir := t.TempDir()
+		src, out := filepath.Join(dir, "a.c"), filepath.Join(dir, "a.o")
+		if err := os.WriteFile(src, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if said, err := exec.Command(cmp.Or(os.Getenv("CC"), "cc"), "-g", "-c", src, "-o", out).CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s", err, said)
+		}
+		types, _, err := Read(out, os.ReadFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return types
+	}
+	const more = "typedef int row[2]; typedef const int fixed; typedef int three[3]; typedef int four[4];\n"
+	for _, c := range []struct {
+		old, new string
+		differs  bool
+	}{
+		{"const int t[] = {1, 2, 3};", "const int t[] = {1, 2, 3, 4};", false},
+		{"const int t[][2] = {{1, 2}};", "const int t[][2] = {{1, 2}, {3, 4}};", false},
+		{"const int t[][2] = {{1, 2}};", "const int t[][3] = {{1, 2}};", true},
+		{"const row t[] = {{1, 2}};", "const row t[] = {{1, 2}, {3, 4}};", false},
+		{"fixed t[] = {1};", "fixed t[] = {1, 2};", false},
+		{"const three t = {1};", "const four t = {1};", false},
+		{"const char *const t[] = {\"a\"};", "const char *const t[] = {\"a\", \"b\"};", false},
+		{"const int t[] = {1, 2};", "const short t[] = {1, 2, 3, 4};", true},
+		{"const int t[] = {1};", "const int t = 1;", true},
+		{"const char *t[] = {\"a\"};", "const char *t[] = {\"a\", \"b\"};", true},
+		{"int t[] = {1, 2, 3};", "int t[] = {1, 2, 3, 4};", true},
+		{"const int t[] = {1, 2};", "int t[] = {1, 2};", true},
+	} {
+		if got := Changed(read(more+c.old), read(more+c.new)); (len(got) > 0) != c.differs {
+			t.Errorf("%s -> %s: %q", c.old, c.new, got)
 		}
 	}
 }

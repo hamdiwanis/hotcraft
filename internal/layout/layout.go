@@ -10,6 +10,7 @@ import (
 	"maps"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -186,6 +187,9 @@ func (o *operators) variable(d *data, e *dwarf.Entry, scope, name, in string, ou
 		d.owner = scope + name
 		o.spot(e, scope, name, in, loc)
 		t, err := typeName(d, typed, false, 0)
+		if err == nil && runtime.GOOS == "linux" && runtime.GOARCH == "amd64" { // the linker compares the sizes of the others there
+			t, err = table(d, typed, t)
+		}
 		out.add("variable "+scope+name, t, in)
 		return err
 	}
@@ -902,14 +906,8 @@ func typeName(d *data, e *dwarf.Entry, behind bool, depth int) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		for t.Children {
-			c, err := r.Next()
-			if err != nil || c == nil || c.Tag == 0 {
-				break
-			}
-			el += fmt.Sprintf("[%v,%v]", c.Val(dwarf.AttrCount), c.Val(dwarf.AttrUpperBound))
-		}
-		return el, nil
+		first, more := dimensions(r, t)
+		return el + first + more, nil
 	case dwarf.TagSubroutineType:
 		how, err := signature(d, t, t, depth+1)
 		return fmt.Sprintf("%v(%s)", t.Tag, how), err
@@ -917,6 +915,56 @@ func typeName(d *data, e *dwarf.Entry, behind bool, depth int) (string, error) {
 	behind = behind || t.Tag == dwarf.TagPointerType || t.Tag == dwarf.TagReferenceType || t.Tag == dwarf.TagRvalueReferenceType
 	in, err := typeName(d, t, behind, depth+1)
 	return fmt.Sprintf("%v(%s)", t.Tag, in), err
+}
+
+// table names a constant array without the number of its elements: a longer or
+// shorter one gets a new place, like any constant with a new value.
+func table(d *data, e *dwarf.Entry, name string) (string, error) {
+	r, constant := d.Reader(), false
+	for range 16 {
+		off, ok := e.Val(dwarf.AttrType).(dwarf.Offset)
+		if !ok {
+			break
+		}
+		r.Seek(off)
+		t, err := r.Next()
+		if err != nil || t == nil {
+			return name, err
+		}
+		switch t.Tag {
+		case dwarf.TagTypedef:
+		case dwarf.TagConstType:
+			constant = true
+		case dwarf.TagArrayType:
+			el, err := typeName(d, t, false, 0)
+			if err != nil || !constant && !strings.HasPrefix(el, dwarf.TagConstType.String()+"(") {
+				return name, err
+			}
+			_, more := dimensions(r, t)
+			return "constant " + el + "[]" + more, nil
+		default:
+			return name, nil
+		}
+		e = t
+	}
+	return name, nil
+}
+
+// dimensions names the sizes of an array, of which r reads the children.
+func dimensions(r *dwarf.Reader, t *dwarf.Entry) (first, more string) {
+	for t.Children {
+		c, err := r.Next()
+		if err != nil || c == nil || c.Tag == 0 {
+			break
+		}
+		n := fmt.Sprintf("[%v,%v]", c.Val(dwarf.AttrCount), c.Val(dwarf.AttrUpperBound))
+		if first == "" {
+			first = n
+		} else {
+			more += n
+		}
+	}
+	return first, more
 }
 
 // Type is the type of a variable with everything in it.

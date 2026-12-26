@@ -97,7 +97,8 @@ func TestLoopConstAlong(t *testing.T) {
 	t.Parallel()
 	a := startLevels(t, true, "held[1]", "limits[1]", "\tconst int *held = limits;\n", "", "\tint tick = 0;\n", "", "\t\ttick++;\n", "",
 		"for (;;)", "for (int tick = 1; tick < 1000000; tick++)")
-	after := a.takenAlong(a.next(), "level.c", "limits[2] = {1, 2}", "limits[9] = {1, 3}")
+	after := a.takenAlong(a.next(), "level.c", "#include \"level.h\"", "#define limits others\n#include \"level.h\"\n#undef limits",
+		"const int limits[2] = {1, 2}", "const unsigned limits[9] = {1, 3}")
 	a.want(after, "limit", "3")
 	after = a.takenAlong(after, "main.c", "usleep(3000);", "int more[40] = {tick};\n\t\tusleep(3000 + more[1]);")
 	a.want(after, "limit", "3")

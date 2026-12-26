@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
@@ -11,11 +12,9 @@ func TestConstsOfOtherFiles(t *testing.T) {
 	pid := a.next()["pid"]
 	a.patched(a.edit("table.c", "limits[3] = {1, 2, 3}", "limits[3] = {1, 2, 30}"), "sum")
 	a.want(a.next(), "sum", "33", "count", "6")
-	if said := a.edit("table.c", "longer[] = {1, 2, 3}", "longer[] = {1, 2, 3, 4}"); !strings.Contains(said, "the type of longer changed") {
-		t.Errorf("a longer table: %q", said)
-	}
-	a.edit("table.c", "longer[] = {1, 2, 3, 4}", "longer[] = {1, 2, 3}")
-	a.patched(a.edit("table.c", "longer[] = {1, 2, 3}", "longer[] = {1, 2, 4}"), "count")
+	a.patched(a.edit("table.c", "longer[] = {1, 2, 3}", "longer[] = {1, 2, 3, 4}"), "count")
+	a.want(a.next(), "sum", "33", "count", "10")
+	a.patched(a.edit("table.c", "longer[] = {1, 2, 3, 4}", "longer[] = {1, 2, 4}"), "count")
 	a.want(a.next(), "sum", "33", "count", "7")
 	a.patched(a.edit("table.c", `{"one", twice}`, `{"two", thrice}`), "call", "name")
 	a.want(a.next(), "name", "two", "call", "30")
@@ -57,4 +56,98 @@ func TestStoredPointersToConsts(t *testing.T) {
 	if said := a.edit("main.c", "extra = 1", "extra = 2"); !strings.Contains(said, "again points to extra, which changed") {
 		t.Errorf("a pointer that an edit added: %q", said)
 	}
+}
+
+func startTables(t *testing.T, cpp bool, options ...string) *app {
+	t.Helper()
+	files := sources(t, "tables")
+	if cpp {
+		for n, text := range files {
+			if base, ok := strings.CutSuffix(n, ".c"); ok {
+				delete(files, n)
+				files[base+".cpp"] = text
+			}
+		}
+	}
+	a := buildFiles(t, files, func(string) []string { return options })
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+	return a
+}
+
+// A constant table can get more or fewer rows. An index that the program kept
+// finds a zero where a row was.
+func TestTables(t *testing.T) {
+	t.Parallel()
+	for _, ext := range []string{".c", ".cpp"} {
+		for _, level := range []string{"-O0", "-O2"} {
+			t.Run(ext[1:]+level, func(t *testing.T) {
+				t.Parallel()
+				a := startTables(t, ext == ".cpp", "-g", level)
+				first := a.next()
+				a.want(first, "in", "60", "header", "3", "more", "506", "names", "ab", "title", "old4", "cells", "14", "pick", "9", "hold", "8")
+				same := []string{"pid", first["pid"], "pick", "9", "hold", "8"}
+				check := func(said string, pairs ...string) {
+					t.Helper()
+					a.patched(said, "*")
+					a.want(a.next(), append(pairs, same...)...)
+				}
+				check(a.edit("main"+ext, "steps[] = {10, 20, 30}", "steps[] = {10, 25, 30, 40, 50, 60}"), "in", "215")
+				check(a.edit("main"+ext, "steps[] = {10, 25, 30, 40, 50, 60}", "steps[] = {10}"), "in", "10")
+				check(a.edit("main"+ext, "steps[] = {10}", "steps[] = {10, 20, 30, 40}"), "in", "100")
+				check(a.edit("main"+ext, `{"a", "b"}`, `{"a", "x", "b"}`), "names", "axb")
+				check(a.edit("more"+ext, `title[] = "old"`, `title[] = "a_longer_one"`), "title", "a_longer_one13")
+				check(a.edit("more"+ext, `title[] = "a_longer_one"`, `title[] = "s"`), "title", "s2")
+				check(a.edit("main"+ext, "{{1, 2}, {3, 4}}", "{{1, 2}, {3, 4}, {5, 6}}"), "cells", "44")
+				check(a.edit("table.h", "{1, 2, 3}", "{1, 2, 3, 4}"), "header", "4", "more", "510")
+				check(a.edit("table"+ext, `{"three", thrice}`, `{"three", thrice}, {"again", twice}`), "more", "710")
+				check(a.edit("table"+ext, `, {"three", thrice}, {"again", twice}`, ""), "more", "210")
+				a.patched(a.edit("main"+ext, "beats[] = {1, 1}", "beats[] = {1, 1, 1, 1, 1}"), "*")
+				a.poll("the thread", func() bool { return a.next()["beat"] == "5" })
+				a.patched(a.edit("main"+ext, "beats[] = {1, 1, 1, 1, 1}", "beats[] = {3}"), "*")
+				a.poll("the thread", func() bool { return a.next()["beat"] == "3" })
+				a.want(a.next(), same...)
+
+				a.patched(a.edit("main"+ext, "slots[] = {7, 8, 9}", "slots[] = {7, 8}"), "*")
+				now := a.next()
+				a.want(now, "pid", first["pid"], "pick", "0", "in", "100")
+				a.patched(a.edit("main"+ext, "slots[] = {7, 8}", "slots[] = {6, 5}"), "*")
+				a.want(a.next(), "pick", "0")
+				a.patched(a.edit("main"+ext, "slots[] = {6, 5}", "slots[] = {7, 8, 9, 10, 11}"), "*")
+				a.want(a.next(), "pid", first["pid"], "pick", "9")
+
+				for _, e := range [][3]string{
+					{"held[] = {5, 6}", "held[] = {5, 6, 7}", "holder"},
+					{"levels[] = {1, 2}", "levels[] = {1, 2, 3}", "the type of levels changed"},
+				} {
+					a.refused(a.edit("main"+ext, e[0], e[1]), e[2])
+					a.want(a.next(), "pid", first["pid"], "hold", "8")
+					a.edit("main"+ext, e[1], e[0])
+				}
+				if level == "-O2" && !a.signals() { // gcc makes one table of two that are equal
+					a.patched(a.edit("main"+ext, "return left(n) / 9 + right", "return right"), "sides", "*")
+					a.want(a.next(), "pid", first["pid"], "sides", "1")
+					a.patched(a.edit("main"+ext, "return right", "return left(n) / 9 + right"), "sides", "*")
+					a.want(a.next(), "pid", first["pid"], "sides", "1")
+				}
+				a.restart()
+				a.want(a.next(), "in", "100", "names", "axb", "title", "s2", "cells", "44", "header", "4", "more", "210", "pick", "11")
+			})
+		}
+	}
+}
+
+// An array that is set up at the start is a variable, even if it is const.
+func TestTableSetUpAtStart(t *testing.T) {
+	t.Parallel()
+	files := map[string]string{"main.cpp": `#include <cstdio>
+#include <unistd.h>
+static int five() { return 5; }
+static const int table[] = {five(), 1};
+static int sum() { int all = 0; for (int n : table) all += n; return all; }
+int main() { for (int tick = 1;; tick++) { printf("tick=%d pid=%d sum=%d\n", tick, getpid(), sum()); fflush(stdout); usleep(20000); } }
+`}
+	a := buildFiles(t, files, func(string) []string { return []string{"-g", "-O0"} })
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+	a.refused(a.edit("main.cpp", "{five(), 1}", "{five(), 1, 2}"), "the size of table changed")
+	a.want(a.next(), "sum", "6")
 }
