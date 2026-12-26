@@ -336,6 +336,45 @@ func TestNewPool(t *testing.T) {
 	}
 }
 
+// gcc puts a virtual function's thunks into its section.
+func TestAlign(t *testing.T) {
+	t.Parallel()
+	const text = "int f(void) { return 1; } int g(void) { return 1; }"
+	for goos, ccs := range compilers() {
+		for _, cc := range ccs {
+			p := started(goos, map[string]*obj.File{"a.c": object(t, cc, text)})
+			pools := 0
+			p.NewPool = func(_ *Program, need uint64) error {
+				pools++
+				p.Code, p.CodeEnd, p.DataAt, p.DataEnd = 4<<20, 4<<20+need, 5<<20+4096, 5<<20+4096+need
+				return nil
+			}
+			for _, src := range []string{
+				"static int n; int f(void) { return ++n; } int g(void) { return 1; }",
+				"static int n; int f(void) { return ++n; } static __attribute__((aligned(128))) char line[3]; static __attribute__((aligned(16384))) char big[5000] = {1}; __attribute__((aligned(64))) int g(void) { return ++line[1] + ++big[1]; }",
+				"static int n; int f(void) { return ++n; } static __attribute__((aligned(128))) char line[3]; static __attribute__((aligned(16384))) char big[5000] = {1}; static __attribute__((aligned(1 << 20))) char huge[2 << 20]; int g(void) { return ++line[1] + ++big[1] + ++huge[1]; }",
+			} {
+				l, err := p.Link([]Change{{Source: "a.c", New: object(t, cc, src)}})
+				if err != nil {
+					t.Fatalf("%s: %v", cc, err)
+				}
+				l.Spend()
+				l.Commit()
+				p.DataAt = p.DataEnd - 64
+			}
+			if pools > 2 {
+				t.Errorf("%s: %d times new memory", cc, pools)
+			}
+			for n, to := range map[string]uint64{"line": 128, "big": 16384, "huge": 1 << 20} {
+				k := p.table("a.c", false)[map[bool]string{true: "_"}[goos == "darwin"]+n]
+				if k == nil || k.Addr%to != 0 || k.Addr < 2<<20 {
+					t.Errorf("%s: %s is at %+v", cc, n, k)
+				}
+			}
+		}
+	}
+}
+
 func TestUnread(t *testing.T) {
 	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
 		t.Skip("x86-64")

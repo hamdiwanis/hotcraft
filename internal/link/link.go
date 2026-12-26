@@ -564,16 +564,18 @@ func (l *linker) layout() error {
 	p := l.Program
 	l.patch.CodeAddr = align(p.Code, p.Page)
 	l.patch.DataAddr = align(p.DataAt, 64)
+	most := uint64(1)
 	for _, pl := range l.order {
 		a := pl.atom
-		buf, base := &l.patch.Data, l.patch.DataAddr
+		buf, base, to, with := &l.patch.Data, l.patch.DataAddr, a.Align, byte(0)
 		if a.Kind == obj.Text {
-			buf, base = &l.patch.Code, l.patch.CodeAddr
-			l.patch.Code = padCode(l.patch.Code, max(a.Align, 16))
+			buf, base, to, with = &l.patch.Code, l.patch.CodeAddr, max(to, 16), int3
 		} else if isDescriptor(a) {
-			l.patch.Data = pad(l.patch.Data, max(a.Align, 8)) // clang leaves that to the linker
-		} else {
-			l.patch.Data = pad(l.patch.Data, a.Align)
+			to = max(to, 8) // clang leaves that to the linker
+		}
+		most = max(most, to)
+		for (base+uint64(len(*buf)))&(to-1) != 0 {
+			*buf = append(*buf, with)
 		}
 		*buf = append(*buf, a.Lead...)
 		pl.addr = base + uint64(len(*buf))
@@ -584,7 +586,12 @@ func (l *linker) layout() error {
 			l.inBlocks(pl)
 		}
 	}
-	return l.enough(l.patch.CodeAddr+uint64(len(l.patch.Code)), l.patch.DataAddr+uint64(len(l.patch.Data)))
+	err := l.enough(l.patch.CodeAddr+uint64(len(l.patch.Code)), l.patch.DataAddr+uint64(len(l.patch.Data)))
+	var m *full
+	if errors.As(err, &m) {
+		m.need += most // the new memory may need more of it to align them
+	}
+	return err
 }
 
 func (l *linker) relocate() error {
@@ -1225,8 +1232,10 @@ func align(v, a uint64) uint64 { return (v + a - 1) &^ (a - 1) }
 
 func pad(b []byte, a uint64) []byte { return fill(b, a, 0) }
 
-// padCode fills up with x86-64's int3. A jump can go over that.
-func padCode(b []byte, a uint64) []byte { return fill(b, a, 0xcc) }
+const int3 = 0xcc // of x86-64
+
+// padCode fills up with what a jump can go over.
+func padCode(b []byte, a uint64) []byte { return fill(b, a, int3) }
 
 func fill(b []byte, a uint64, with byte) []byte {
 	for uint64(len(b))&(a-1) != 0 {

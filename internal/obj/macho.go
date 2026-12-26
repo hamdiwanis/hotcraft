@@ -127,7 +127,7 @@ func (f *File) readMachO(b []byte) error {
 			}
 			at := &Atom{Section: s.Name, Kind: kind, Size: end - a, Addr: a}
 			// The section's alignment, or less if the address shows less.
-			at.Align = uint64(1) << min(s.Align, 12)
+			at.Align = uint64(1) << min(s.Align, 31)
 			for at.Align > 1 && a%at.Align != 0 {
 				at.Align /= 2
 			}
