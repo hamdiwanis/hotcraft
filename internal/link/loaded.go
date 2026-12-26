@@ -27,7 +27,7 @@ func (l *linker) loaded() []*Loaded {
 	var out []*Loaded
 	by := map[string]*Loaded{}
 	for _, pl := range l.order {
-		if l.apart[pl.file] != nil {
+		if l.apart[pl.file] != nil || pl.by != nil {
 			continue
 		}
 		f := by[pl.source]

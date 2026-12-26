@@ -150,6 +150,7 @@ type Session struct {
 
 	loaded  []agent.Loaded          // all that the program has loaded, in that order
 	images  map[uint64]*module      // the same by number; nil if hotcraft leaves it alone
+	linked  map[uint64]linked       // what those say, by id
 	strange map[uint64]*image.Image // those that it leaves alone, once elsewhere has read them
 	closed  []room                  // what libraries used that were closed
 	free    []room                  // and what they left

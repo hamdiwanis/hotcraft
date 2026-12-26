@@ -58,6 +58,7 @@ type Sym struct {
 	Off    uint64
 	Global bool
 	Weak   bool
+	Unique bool // gcc's STB_GNU_UNIQUE: weak, and one copy for all libraries, however they are loaded
 	Picks  bool // an ifunc: a function that picks the one to use, at startup
 	Hidden bool // from other modules
 }

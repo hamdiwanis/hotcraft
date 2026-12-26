@@ -1094,6 +1094,21 @@ in all three.
 - **Two modules with a function of the same name:** the loader takes one of them.
   hotcraft says why it doesn't patch when an edit changes only the other one, or
   when a function is new or gone and the loader would now take another.
+- **New inline variables,** static variables of inline functions and templates, and
+  the tables that describe a class are there once in memory if a new build has them
+  once, and otherwise in each module. The program and the libraries that it's linked
+  with share them. A plug-in shares those of the program only if the program exports
+  them, because of `-rdynamic` or because one of those libraries has them too. Two
+  plug-ins share what gcc marks as unique. clang doesn't mark it, so each has its
+  own. As without hotcraft, a plug-in then stays in memory after `dlclose` if
+  another one uses such a variable of it. hcc refuses what it can't tell: libraries with
+  `-Bsymbolic`, one that only other libraries need, and all plug-ins on macOS. It
+  doesn't see a linker script that hides only some names. In 80
+  random mixes of modules, link options and saves on Linux x86-64, 71 gave the same
+  copies as a new build, and hcc refused the other 9.
+- **The address of a new inline function** is the same in all those modules too.
+  Constants have one address in each. So has a function that a patch added and
+  that a library built later has as well: that matters only if they compare it.
 - **Thread-local variables** of a library loaded later have no fixed place. On
   x86-64, patched code asks `__tls_get_addr` for all of them, which is a little
   slower than what the compiler makes for a program. On Linux arm64, a function

@@ -189,6 +189,10 @@ running program.
 | `libplug.so was replaced after the program had loaded it`<br>`the code of libplug.so isn't what its file has: a debugger has set breakpoints in it, or it was built again` | The program and the file don't fit any more | Start the program again |
 | `an hcc that has ended (pid 4711) patched libplug.so at 14:05, and only that one knew what it runs now` | After [`hcc attach`](commands.md#hcc-attach). The rest of the program can still be patched | Start the program again |
 | `clear would be destroyed by code of another library`<br>`it needs its own copy of clear` | Two libraries share something that would be in two places | |
+| `hcc can't tell whether a new build would have one scores for the program and libplug.so, or two` | A new inline variable, a static variable of an inline function or template, or the address of an inline function. Which copy the loader takes depends on how the libraries are linked, for example with `-Bsymbolic` | Build and start again, or use `-build` |
+| `the program and libplug.so each have a scores of their own, and a new build would have only one` | They were apart until this save, or the library was built after a patch had added `scores` | Build and start again, or use `-build` |
+| `another library would use scores of libplug.so, which the program can close` | It would be gone after `dlclose` | Build and start again, or use `-build` |
+| `pointers to clear lead to the copy of libplug.so, which doesn't have it any more` | `clear` is an inline function that a patch added, and its address is the same in all modules | Build and start again, or use `-build` |
 
 ## Another file isn't ready
 

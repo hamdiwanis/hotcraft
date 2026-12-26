@@ -23,6 +23,17 @@ type Module struct {
 	Lasting bool                                // it is never unloaded, so others may use what is new in it
 	Library bool
 
+	Name    string // of a library
+	Scope   Scope
+	Loaded  uint64                // a number that grows with each library
+	Exports bool                  // the program's functions and variables can be found by name
+	Odd     bool                  // it doesn't export what it has as libraries usually do
+	New     bool                  // it was just loaded
+	Kept    bool                  // it can't be unloaded any more, as others use something of it
+	Near    func(p *Program) Bond // for two that dlopen loaded
+	Under   func(p *Program) bool // whether the other one needs it, so that it stays as long
+	Use     func(p *Program)      // is told that this module's new code uses something of another
+
 	// Another returns who else has a new function or variable of this module,
 	// or one that is gone from it, if the loader could take the other one.
 	Another func(name string, gone bool) (string, error)
@@ -75,6 +86,7 @@ func roomy[T any](f func() (T, error)) (T, error) {
 func link(parts []Part) ([]*Patch, error) {
 	ls := linkers(parts)
 	for _, l := range ls {
+		l.checkArrived()
 		l.lostHalf(l.changes)
 		l.carry = l.move()
 	}
@@ -157,7 +169,7 @@ func (p *Program) Extend(at uint64, s Span) {
 
 func (p *Program) linker() *linker {
 	return &linker{Program: p, objects: map[string]*obj.File{}, patch: &Patch{},
-		given: map[string]map[string]*Known{}, found: map[string]found{}, edited: map[*Known]bool{}, spent: map[*obj.File]map[*obj.Atom]bool{}, begins: map[*obj.File]map[*obj.Atom]bool{},
+		given: map[string]map[string]*Known{}, found: map[string]found{}, edited: map[*Known]bool{}, joints: map[string]*joint{}, lent: map[string]*joint{}, spent: map[*obj.File]map[*obj.Atom]bool{}, begins: map[*obj.File]map[*obj.Atom]bool{},
 		placed: map[*obj.Atom]*place{}, slots: map[uint64]uint64{}, stubs: map[uint64]uint64{}, uses: map[string][]uint64{},
 		externs: map[string]uint64{}, pairs: map[[2]uint64]uint64{}, bound: map[*Known]uint64{},
 		several: map[string]*place{}, apart: map[*obj.File]*obj.File{}, once: map[*obj.Atom]bool{}, blocks: p.Blocks, finds: map[uint64]bool{},
@@ -191,6 +203,7 @@ func follow(ls []*linker) {
 // finish makes patches that replace functions, unless there is a reason not to.
 func finish(ls []*linker) ([]*Patch, error) {
 	re := &Restart{}
+	checkJoints(ls)
 	for _, l := range ls {
 		l.refuseLost()
 		l.refuseMoved()
@@ -214,6 +227,14 @@ func finish(ls []*linker) ([]*Patch, error) {
 			}
 			if err := step(l); err != nil {
 				return nil, err
+			}
+		}
+	}
+	for _, l := range ls {
+		l.borrow()
+		for _, pl := range l.order {
+			for _, g := range pl.guests {
+				g.in.patch.keeps = append(g.in.patch.keeps, func() { g.in.adopt(g.file, g.atom, pl.addr) })
 			}
 		}
 	}
@@ -272,7 +293,7 @@ func (l *linker) refuseMoved() {
 // own reports whether the module uses its own copy of something.
 func (l *linker) own(k *Known) bool {
 	at, err := l.at(k, 0)
-	return err == nil && at == k.Addr
+	return err == nil && at == k.Addr && !k.Shared
 }
 
 // theirs returns the other module's copy that the loader has taken instead.
@@ -299,13 +320,8 @@ func (p *Program) Promote(source string, f *obj.File) {
 
 // common returns where a new variable is, if other modules have it too.
 func (l *linker) common(s *obj.Sym) (at uint64, ok bool, err error) {
-	if !s.Global || s.Hidden || !s.Weak && !l.First {
+	if !visible(s) || !l.First {
 		return 0, false, nil
-	}
-	if s.Weak {
-		if at, err = l.lookup(s.Name); at != 0 || err != nil {
-			return at, true, err
-		}
 	}
 	return l.beyond(s.Name, true)
 }
@@ -334,19 +350,11 @@ func (l *linker) beyond(name string, before bool) (uint64, bool, error) {
 			if (d.Atom.Kind == obj.Data || d.Atom.Kind == obj.BSS) && p.absent[src][d.Atom.Name()] {
 				return 0, false, lostError(name)
 			}
-			return p.load(f, src, d.Atom).addr + d.Off, true, nil
+			at, err := p.settle(&place{file: f, source: src}, d.Atom)
+			return at + d.Off, true, err
 		}
 	}
 	return 0, false, nil
-}
-
-func (l *linker) hides(name string) bool {
-	for _, f := range l.objects {
-		if d := f.Defs[name]; d != nil && d.Global && d.Hidden {
-			return true
-		}
-	}
-	return false
 }
 
 // target is resolve for all references but those that pair is about.
@@ -396,6 +404,12 @@ func (l *linker) thread(pl *place, s *obj.Sym, r obj.Reloc) (module, offset uint
 	}
 	switch {
 	case k == nil && d != nil:
+		if o, in, err := l.livingThreadLocal(d.Atom); err != nil {
+			return 0, 0, err
+		} else if o != nil {
+			l.use(in)
+			return in.TLSModule, o.Addr - in.TLSBase + d.Off + s.Off, nil
+		}
 		v, err := l.newThreadLocal(f, source, d.Atom)
 		return blockModule, v&^inBlock + d.Off + s.Off, err
 	case k == nil || k.Bind != "":

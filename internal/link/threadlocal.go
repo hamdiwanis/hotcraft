@@ -34,6 +34,14 @@ func (l *linker) newThreadLocal(f *obj.File, source string, a *obj.Atom) (uint64
 	if l.absent[source][a.Name()] {
 		return 0, lostError(a.Name())
 	}
+	if k, in, err := l.livingThreadLocal(a); err != nil {
+		return 0, err
+	} else if k != nil && isDescriptor(a) {
+		l.use(in)
+		return k.Addr, nil
+	} else if k != nil {
+		return 0, fmt.Errorf("hcc doesn't know where the thread-local variable %s of a library is", a.Name())
+	}
 	if l.Library {
 		return 0, fmt.Errorf("new thread-local variable in a library: %s", a.Name())
 	}
@@ -50,6 +58,21 @@ func (l *linker) newThreadLocal(f *obj.File, source string, a *obj.Atom) (uint64
 		return pl.addr, nil
 	}
 	return pl.block | inBlock, nil
+}
+
+// livingThreadLocal finds the copy of another module that the loader would have
+// this one use.
+func (l *linker) livingThreadLocal(a *obj.Atom) (*Known, *linker, error) {
+	if len(a.Names) == 0 || !a.Names[0].Weak || !visible(a.Names[0]) {
+		return nil, nil, nil
+	}
+	k, in, _, err := l.living(a.Names[0])
+	if err == nil && k != nil {
+		if _, ok := blockOffset(k.Addr); ok && !isDescriptor(a) {
+			err = fmt.Errorf("new thread-local variable in a library: %s", a.Name())
+		}
+	}
+	return k, in, err
 }
 
 // agent returns the agent's function that finds the block of a thread, or 0

@@ -92,8 +92,8 @@ func (f *File) readELF(b []byte) error {
 	refs := make([]*Sym, len(syms)+1)
 	refs[0] = &Sym{}
 	for i, s := range syms {
-		bind := elf.ST_BIND(s.Info) // STB_LOOS is gcc's STB_GNU_UNIQUE: a static in an inline function
-		n := &Sym{Name: s.Name, Off: s.Value, Global: bind != elf.STB_LOCAL, Weak: bind == elf.STB_WEAK || bind == elf.STB_LOOS}
+		bind := elf.ST_BIND(s.Info) // STB_LOOS is STB_GNU_UNIQUE
+		n := &Sym{Name: s.Name, Off: s.Value, Global: bind != elf.STB_LOCAL, Weak: bind == elf.STB_WEAK || bind == elf.STB_LOOS, Unique: bind == elf.STB_LOOS}
 		n.Picks = elf.ST_TYPE(s.Info) == elf.STT_GNU_IFUNC && s.Section != elf.SHN_UNDEF
 		vis := elf.ST_VISIBILITY(s.Other)
 		n.Hidden = vis == elf.STV_HIDDEN || vis == elf.STV_INTERNAL

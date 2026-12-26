@@ -312,11 +312,23 @@ func sameOrder(a, b *obj.File) bool {
 func (l *linker) guarded(f *obj.File, a *obj.Atom) bool {
 	vars := setUp(f, a)
 	for _, v := range vars {
-		if l.Globals[v.Name()] == nil || l.Globals[guardOf(v.Name())] == nil {
+		if !l.lives(v.Names[0]) || !l.lives(f.Defs[guardOf(v.Name())]) {
 			return false
 		}
 	}
 	return len(vars) > 0
+}
+
+func (l *linker) lives(s *obj.Sym) bool {
+	if s == nil {
+		return false
+	} else if l.Globals[s.Name] != nil {
+		return true
+	} else if !visible(s) || !s.Weak {
+		return false
+	}
+	k, _, _, err := l.living(s)
+	return k != nil && err == nil
 }
 
 // checkInits refuses new globals that can't be set up while the program runs.

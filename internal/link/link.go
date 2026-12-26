@@ -5,6 +5,7 @@ package link
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -26,9 +27,10 @@ type Known struct {
 	Kind obj.Kind // if FP isn't empty
 	TLS  bool
 
-	Picks bool   // an ifunc: the code there picks the function to use
-	Bind  string // the name that references find it by, if the loader may have taken another module's
-	Added bool   // by a patch
+	Picks  bool   // an ifunc: the code there picks the function to use
+	Bind   string // the name that references find it by, if the loader may have taken another module's
+	Added  bool   // by a patch
+	Shared bool   // other modules use it too, by a patch
 
 	Also []string // other functions at the same address
 
@@ -75,10 +77,11 @@ type Program struct {
 	homeless map[string]string          // functions of the program that no file defines anymore, and the last that did
 	loose    map[string]string          // what was loaded from a new file that didn't go live then, and that file
 
-	gone   map[string][]*kind           // by source file: unnamed types that aren't in it anymore
-	twins  map[string]bool              // unnamed types that could be another just like them
-	doubts map[string]string            // by spare file: why its unnamed types can't get their numbers
-	paired map[string]map[string]string // by source file: unnamed types that were in another file, and that file
+	gone     map[string][]*kind           // by source file: unnamed types that aren't in it anymore
+	twins    map[string]bool              // unnamed types that could be another just like them
+	borrowed map[string]uint64            // functions of which pointers lead to another module's copy
+	doubts   map[string]string            // by spare file: why its unnamed types can't get their numbers
+	paired   map[string]map[string]string // by source file: unnamed types that were in another file, and that file
 
 	Page            uint64
 	Code, CodeEnd   uint64 // free part of the code pool
@@ -166,6 +169,7 @@ type Patch struct {
 	Moves              []Move
 	Lost               []string   // functions of the program that no file defines anymore
 	Libs               []string   // functions and variables found in a library
+	Stays              bool       // the library must not be unloaded any more: another one uses something of it
 	Idle               []string   // new and changed functions that nothing in the program uses
 	Rivals             []Rival    // that the program has from elsewhere, or did without
 	Recast             []Redirect // functions whose parameters or result changed: At, Name and Source
@@ -207,7 +211,9 @@ type place struct {
 	source string
 	atom   *obj.Atom
 	addr   uint64
-	block  uint64 // of a thread-local: its place in the block of each thread
+	block  uint64  // of a thread-local: its place in the block of each thread
+	by     *linker // whose file it is from, if that isn't the module it is loaded into
+	guests []guest // other modules that use it
 }
 
 type linker struct {
@@ -237,6 +243,8 @@ type linker struct {
 	carry   bool                   // the program carries objects over
 	externs map[string]uint64
 	several map[string]*place // what several files may have, by name
+	joints  map[string]*joint // what other modules may have too, by name
+	lent    map[string]*joint // functions of which they may have the address
 
 	apart  map[*obj.File]*obj.File // from Change.Apart to New
 	inits  []*place
@@ -444,6 +452,9 @@ func (l *linker) compare(source string, f *obj.File, a *obj.Atom) {
 	l.checkKind(source, a)
 	fp := f.Fingerprint(a)
 	k := l.was(source, a)
+	if a.Kind == obj.Text && l.borrowed[a.Name()] != 0 && l.oldFP(source, a.Name()) != fp {
+		l.checkBorrowed(a.Name())
+	}
 	if k == nil {
 		k = l.inherit(source, source, a)
 	}
@@ -533,12 +544,13 @@ func (l *linker) change(k *Known, from, source string, f *obj.File, a *obj.Atom)
 func (l *linker) follow() {
 	for ; l.seen < len(l.order); l.seen++ {
 		pl := l.order[l.seen]
-		l.checkFirstUse(pl)
+		in := cmp.Or(pl.by, l)
+		in.checkFirstUse(pl)
 		if pl.atom.NoUnwind {
 			l.reason("hotcraft can't read the unwind information of %s, so an exception couldn't pass it", pl.atom.Name())
 		}
 		for _, r := range pl.atom.Relocs {
-			l.visit(pl, r, false)
+			in.visit(pl, r, false)
 		}
 		for _, f := range pl.file.Frames[pl.atom] {
 			for _, r := range f.CIE.Relocs {
@@ -700,6 +712,7 @@ func (l *linker) record() {
 		l.patch.commit, l.patch.keeps = append(l.patch.commit, l.patch.keeps...), nil
 	}
 	l.patch.commit = append(l.patch.commit, func() {
+		l.New = false
 		for _, c := range l.changes {
 			l.note(&l.past, c)
 		}
@@ -918,6 +931,11 @@ func (l *linker) resolve(pl *place, s *obj.Sym, r obj.Reloc, unwind bool) (uint6
 	case t.Kind == obj.Text && l.once[from] && from.Calls(r) && l.placed[t] != nil && !destructor.MatchString(t.Name()):
 	case t.Kind == obj.Text:
 		off := f.At(from, r, s)
+		if off == 0 && !unwind && (k == nil || k.Added) && l.points(from, r, t) {
+			if j := l.address(t); j != nil {
+				return j.addr() + s.Off, j.err
+			}
+		}
 		// A place inside a function, or its unwind information, means this
 		// very copy. The function itself means whichever copy is current:
 		// its first address, which jumps there.
@@ -927,6 +945,9 @@ func (l *linker) resolve(pl *place, s *obj.Sym, r obj.Reloc, unwind bool) (uint6
 	case t.Kind == obj.ROData:
 		if n := t.Name(); k != nil && (obj.IsVTable(n) || obj.IsTypeInfo(n) || k.FP == pl.file.Fingerprint(t)) {
 			return l.at(k, s.Off)
+		} else if k == nil {
+			at, err := l.settle(pl, t)
+			return at + s.Off, err
 		}
 	case k != nil:
 		return l.at(k, s.Off)
@@ -935,7 +956,10 @@ func (l *linker) resolve(pl *place, s *obj.Sym, r obj.Reloc, unwind bool) (uint6
 		return v + s.Off, err
 	default:
 		if len(t.Names) > 0 && l.moved[l.Program.find(pl.source, t)] == "" {
-			if v, ok, err := l.common(t.Names[0]); ok || err != nil {
+			if l.joins(t) {
+				at, err := l.settle(pl, t)
+				return at + s.Off, err
+			} else if v, ok, err := l.common(t.Names[0]); ok || err != nil {
 				return v + s.Off, err
 			}
 		}
@@ -944,6 +968,14 @@ func (l *linker) resolve(pl *place, s *obj.Sym, r obj.Reloc, unwind bool) (uint6
 		}
 	}
 	return l.load(pl.file, pl.source, t).addr + s.Off, nil
+}
+
+// settle loads something new, unless the module shares another one's.
+func (l *linker) settle(pl *place, t *obj.Atom) (uint64, error) {
+	if l.joins(t) && !t.Names[0].Picks {
+		return l.joined(pl, t)
+	}
+	return l.load(pl.file, pl.source, t).addr, nil
 }
 
 // lostError names a variable that the program should have. A new copy would
@@ -1000,7 +1032,8 @@ func (l *linker) extern(s *obj.Sym, threadLocal bool) (uint64, error) {
 		if (d.Atom.Kind == obj.Data || d.Atom.Kind == obj.BSS) && l.absent[src][d.Atom.Name()] {
 			return 0, lostError(d.Atom.Name())
 		}
-		return l.load(f, src, d.Atom).addr + d.Off, nil
+		at, err := l.settle(&place{file: f, source: src}, d.Atom)
+		return at + d.Off, err
 	}
 	if in.addr != 0 {
 		return in.addr, nil
@@ -1051,7 +1084,7 @@ func (l *linker) apply(pl *place, r obj.Reloc, base uint64, unwind bool) error {
 	if pair(r.Kind) {
 		return l.applyPair(pl, r, at)
 	}
-	s, err := l.target(pl, r.Sym, r, unwind)
+	s, err := cmp.Or(pl.by, l).target(pl, r.Sym, r, unwind)
 	if l.finds[at] {
 		s, err = l.agent()
 	}

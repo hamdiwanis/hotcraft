@@ -3,7 +3,6 @@ package link
 import (
 	"cmp"
 	"errors"
-	"fmt"
 	"runtime"
 	"strings"
 	"testing"
@@ -240,7 +239,7 @@ func TestNewInBoth(t *testing.T) {
 					var mods []*Program
 					for i := range uint64(2) {
 						p := apart(goos, "a.c", object(t, cc, old), i<<24)
-						p.First, p.Lasting = goos == "linux", true
+						p.First, p.Lasting, p.Scope = goos == "linux", true, Scope(i)
 						mods = append(mods, p)
 					}
 					for _, text := range []string{text, strings.Replace(text, "++", "--", 1)} {
@@ -257,16 +256,16 @@ func TestNewInBoth(t *testing.T) {
 								t.Errorf("module %d: %+v", i, p.Redirects)
 							}
 						}
-						var in []int
-						for i, p := range mods {
+						at := map[uint64]bool{}
+						for _, p := range mods {
 							for _, t := range []map[string]*Known{p.Globals, p.Locals["a.c"]} {
-								if t["n"] != nil || t["_n"] != nil {
-									in = append(in, i)
+								if k := cmp.Or(t["n"], t["_n"]); k != nil {
+									at[k.Addr] = true
 								}
 							}
 						}
-						if want := map[bool]string{true: "[0]", false: "[0 1]"}[one]; fmt.Sprint(in) != want {
-							t.Errorf("modules %v have a variable, want %s", in, want)
+						if want := map[bool]int{true: 1, false: 2}[one]; len(at) != want {
+							t.Errorf("the variable is at %d places, want %d", len(at), want)
 						}
 					}
 				})

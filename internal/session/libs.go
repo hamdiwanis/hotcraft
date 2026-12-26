@@ -77,6 +77,7 @@ func newModule(path string, im *image.Image) *module {
 		p.JumpSize = 5
 	}
 	p.First = runtime.GOOS != "darwin"
+	p.Exports = im.Library.Names["main"] || im.Library.Names["_main"]
 	m := &module{path: path, im: im, prog: p, parts: map[string]*part{}, past: map[string]layout.Types{}}
 	p.Read = func(addr, n uint64) []byte { return im.Code(addr-m.at.Slide, n) }
 	return m
@@ -90,6 +91,15 @@ func (m *module) need(at uint64, err error) (uint64, error) {
 		m.needs = append(m.needs, at)
 	}
 	return at, err
+}
+
+// use notes that a patch uses something in another module.
+func (m *module) use(s *Session, p *link.Program) {
+	for _, o := range s.modules() {
+		if o.prog == p {
+			m.need(o.at.From, nil)
+		}
+	}
 }
 
 func (m *module) known(syms map[string]image.Sym) map[string]*link.Known {
@@ -608,6 +618,7 @@ func (s *Session) fit(m *module, in []*member, why func(*unit) string) bool {
 	m.slide(m.at.Slide)
 	p.Page = s.Conn.Page
 	s.lookups(m)
+	s.locate(m)
 	return true
 }
 
@@ -626,6 +637,9 @@ func (s *Session) lookups(m *module) {
 		}
 		return m.need(s.Conn.DlsymIn(m.at.From, name))
 	}
+	p.Near = func(o *link.Program) link.Bond { return s.loads().near(m.at.ID, o.Loaded) }
+	p.Under = func(o *link.Program) bool { return s.loads().under(m.at.ID, o.Loaded) }
+	p.Use = func(o *link.Program) { m.use(s, o) }
 	p.Another = func(name string, gone bool) (string, error) { return s.another(m, name, gone) }
 	p.Bound = func(name string, own uint64) (uint64, error) { return m.need(s.boundTo(m, name, own)) }
 	p.Thread = func(name string) (uint64, uint64, error) { return s.thread(m, name) }
@@ -1320,6 +1334,14 @@ func (s *Session) change(mods []*module, patches []*link.Patch, units map[*part]
 	if hooked || len(fresh) > 0 {
 		if err := s.wait(); err != nil {
 			return err
+		}
+	}
+	for i, p := range patches {
+		if p.Stays && !mods[i].prog.Kept {
+			if ok, err := s.Conn.Keep(mods[i].at.From); err != nil || !ok {
+				return cmp.Or(err, agent.ErrClosed)
+			}
+			mods[i].prog.Kept = true
 		}
 	}
 	if err := s.write(mods, patches, res); err != nil {

@@ -138,3 +138,19 @@ func Same(path string, read func(at, n uint64) ([]byte, error)) (bool, error) {
 	}
 	return len(fixed) > 0, nil
 }
+
+// Needs returns the libraries that a program or library was linked with, as it
+// names them, and the name that others know it by.
+func Needs(path string) (names []string, own string) {
+	if e, err := elf.Open(path); err == nil {
+		defer e.Close()
+		names, _ = e.ImportedLibraries()
+		if n, _ := e.DynString(elf.DT_SONAME); len(n) > 0 {
+			own = n[0]
+		}
+	} else if m, err := mac.Open(path); err == nil {
+		defer m.Close()
+		names, _ = m.ImportedLibraries()
+	}
+	return names, own
+}
