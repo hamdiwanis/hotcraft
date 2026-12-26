@@ -26,6 +26,7 @@ import (
 	"github.com/hamdiwanis/hotcraft/internal/child"
 	"github.com/hamdiwanis/hotcraft/internal/image"
 	"github.com/hamdiwanis/hotcraft/internal/pause"
+	"github.com/hamdiwanis/hotcraft/internal/private"
 )
 
 //go:embed lib/agent.c
@@ -54,7 +55,7 @@ func Compile(ctx context.Context, name string, source []byte) (string, error) {
 	if cc == "" {
 		cc = "cc"
 	}
-	cache, err := os.UserCacheDir()
+	cache, err := private.Cache()
 	if err != nil {
 		return "", err
 	}
@@ -66,17 +67,11 @@ func Compile(ctx context.Context, name string, source []byte) (string, error) {
 		args = append(args, "-ldl")
 	}
 	sum := sha256.Sum256(append([]byte(cc+runtime.GOARCH), source...))
-	path := filepath.Join(cache, "hotcraft", name+"-"+hex.EncodeToString(sum[:8])+ext)
+	path := filepath.Join(cache, name+"-"+hex.EncodeToString(sum[:8])+ext)
 	compiling.Lock()
 	defer compiling.Unlock()
 	if _, err := os.Stat(path); err == nil {
 		return path, nil
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		if runtime.GOOS == "linux" {
-			err = fmt.Errorf("%w. Name another folder for hcc's cache in XDG_CACHE_HOME", err)
-		}
-		return "", err
 	}
 	tmp := fmt.Sprintf("%s.%d", path, os.Getpid())
 	defer os.Remove(tmp)
@@ -95,14 +90,14 @@ func Compile(ctx context.Context, name string, source []byte) (string, error) {
 }
 
 // Temporary makes a folder for a session. The path of a socket has a limit.
-func Temporary(name string) (string, error) {
-	dir, err := os.MkdirTemp("", name)
+func Temporary() (string, error) {
+	dir, err := private.Temporary()
 	if err != nil {
 		return "", err
 	}
 	const longest = "/s1234567890/s"
 	if n := len(syscall.RawSockaddrUnix{}.Path); len(dir)+len(longest) >= n {
-		os.Remove(dir)
+		private.Remove(dir)
 		return "", fmt.Errorf("the path of %s is too long for a socket in it; set TMPDIR to a shorter folder", filepath.Dir(dir))
 	}
 	return dir, nil

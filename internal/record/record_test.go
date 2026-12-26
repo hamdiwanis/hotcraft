@@ -360,7 +360,7 @@ func TestFind(t *testing.T) {
 		}
 
 		// With sudo, root gets a copy.
-		cache, root := filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(r.Path)))), f.TempDir()
+		cache, root := filepath.Dir(filepath.Dir(filepath.Dir(r.Path))), f.TempDir()
 		got := find(p, root, cache)
 		if rel, err := filepath.Rel(root, got); err != nil || !filepath.IsLocal(rel) || !Is(got) {
 			t.Fatalf("found %q, want a copy in %s", got, root)

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/compdb"
+	"github.com/hamdiwanis/hotcraft/internal/private"
 )
 
 const reportName = "hcc-report.txt"
@@ -39,7 +40,7 @@ func (r *runner) keep() {
 }
 
 func (r *runner) messagesPath() (string, error) {
-	cache, err := os.UserCacheDir()
+	cache, err := private.Cache()
 	if err != nil {
 		return "", err
 	}
@@ -50,7 +51,7 @@ func (r *runner) messagesPath() (string, error) {
 		}
 	}
 	sum := sha256.Sum256([]byte(program))
-	return filepath.Join(cache, "hotcraft", "messages", hex.EncodeToString(sum[:8])), nil
+	return filepath.Join(cache, "messages", hex.EncodeToString(sum[:8])), nil
 }
 
 func (r *runner) writeReport() error {

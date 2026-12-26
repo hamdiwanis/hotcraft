@@ -105,7 +105,7 @@ func TestTemporary(t *testing.T) {
 	if len(short) > limit-50 {
 		t.Skip("the test's own folder has a long path")
 	}
-	dir, err := Temporary("hotcraft-1-")
+	dir, err := Temporary()
 	if err != nil || filepath.Dir(dir) != short {
 		t.Fatal(dir, err)
 	}
@@ -114,7 +114,7 @@ func TestTemporary(t *testing.T) {
 		long := filepath.Join(short, strings.Repeat("x", n-len(short)-1))
 		os.Mkdir(long, 0o755)
 		t.Setenv("TMPDIR", long)
-		dir, err := Temporary("hotcraft-1-")
+		dir, err := Temporary()
 		if err != nil {
 			refused++
 			if want := "the path of " + long + " is too long for a socket in it; set TMPDIR to a shorter folder"; err.Error() != want {

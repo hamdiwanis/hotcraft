@@ -18,6 +18,7 @@ import (
 
 	"github.com/hamdiwanis/hotcraft/internal/child"
 	"github.com/hamdiwanis/hotcraft/internal/compdb"
+	"github.com/hamdiwanis/hotcraft/internal/private"
 )
 
 type Options struct {
@@ -30,7 +31,7 @@ type Options struct {
 
 // Dir returns the folder of the program that Build makes, and the program.
 func (o *Options) Dir() (dir, exe string, err error) {
-	cache, err := os.UserCacheDir()
+	cache, err := private.Cache()
 	if err != nil {
 		return "", "", err
 	}
@@ -44,7 +45,7 @@ func (o *Options) Dir() (dir, exe string, err error) {
 	}
 	sum := sha256.Sum256([]byte(db + "\n" + src + "\n" + o.Target))
 	name := filepath.Base(src)
-	dir = filepath.Join(cache, "hotcraft", "tests", hex.EncodeToString(sum[:8]))
+	dir = filepath.Join(cache, "tests", hex.EncodeToString(sum[:8]))
 	return dir, filepath.Join(dir, strings.TrimSuffix(name, filepath.Ext(name))), nil
 }
 

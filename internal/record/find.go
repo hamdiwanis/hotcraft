@@ -4,13 +4,14 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
-	"runtime"
 	"time"
+
+	"github.com/hamdiwanis/hotcraft/internal/private"
 )
 
 // Find returns the last recording of a build that made the program, or nothing.
 func Find(exe string) string {
-	own, err1 := os.UserCacheDir()
+	own, err1 := private.Cache()
 	exe, err2 := filepath.Abs(exe)
 	if err1 != nil || err2 != nil {
 		return ""
@@ -21,7 +22,7 @@ func Find(exe string) string {
 func find(exe, own, other string) string {
 	from, at, last := "", "", time.Time{}
 	for _, cache := range []string{own, other} {
-		found, _ := filepath.Glob(filepath.Join(cache, "hotcraft", "builds", "*", fileName))
+		found, _ := filepath.Glob(filepath.Join(cache, "builds", "*", fileName))
 		for _, path := range found {
 			all, err1 := read(path)
 			fi, err2 := os.Stat(path)
@@ -49,8 +50,5 @@ func caller() string {
 	if err != nil || os.Geteuid() != 0 {
 		return ""
 	}
-	if runtime.GOOS == "darwin" {
-		return filepath.Join(u.HomeDir, "Library", "Caches")
-	}
-	return filepath.Join(u.HomeDir, ".cache")
+	return filepath.Join(private.UserCache(u), "hotcraft")
 }

@@ -7,6 +7,8 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/hamdiwanis/hotcraft/internal/private"
 )
 
 // Group is for programs that run together. What they have in common is compiled
@@ -58,7 +60,7 @@ func (g *Group) clean() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	for _, f := range g.kept {
-		os.RemoveAll(f)
+		private.Remove(f)
 	}
 	g.kept = nil
 }

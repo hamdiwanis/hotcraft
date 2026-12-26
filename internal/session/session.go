@@ -28,6 +28,7 @@ import (
 	"github.com/hamdiwanis/hotcraft/internal/link"
 	"github.com/hamdiwanis/hotcraft/internal/obj"
 	"github.com/hamdiwanis/hotcraft/internal/pause"
+	"github.com/hamdiwanis/hotcraft/internal/private"
 	"github.com/hamdiwanis/hotcraft/internal/record"
 )
 
@@ -325,9 +326,9 @@ func (g *Group) Prepare(ctx context.Context, db, exe string, settings Settings) 
 	s := &Session{settings: settings, visit: &Visit{}, chained: runtime.GOOS == "darwin"}
 	s.group.Store(g)
 	s.Until(context.Background())
-	clean(false)
+	private.Clean(dropMaps)
 	var err error
-	if s.tmp, err = agent.Temporary(tmpName()); err != nil {
+	if s.tmp, err = agent.Temporary(); err != nil {
 		return nil, err
 	}
 	if _, err := s.Read(ctx, db, exe); err != nil {
@@ -611,17 +612,10 @@ func (s *Session) Outdated(file string) bool {
 }
 
 // Clean removes the temporary files of this run.
-func Clean() { clean(true) }
-
-// clean removes what earlier runs left behind when they were killed.
-func clean(own bool) {
-	dirs, _ := filepath.Glob(filepath.Join(os.TempDir(), "hotcraft-*-*"))
-	for _, d := range dirs {
-		var pid, n int
-		if _, err := fmt.Sscanf(filepath.Base(d), "hotcraft-%d-%d", &pid, &n); err == nil && (own && pid == os.Getpid() || syscall.Kill(pid, 0) == syscall.ESRCH) {
-			dropMaps(d)
-			os.RemoveAll(d)
-		}
+func Clean() {
+	for _, d := range private.Held() {
+		dropMaps(d)
+		private.Remove(d)
 	}
 }
 
@@ -652,7 +646,7 @@ func (s *Session) Close() {
 	if s.door != nil {
 		s.door.l.Close()
 	}
-	os.RemoveAll(s.tmp)
+	private.Remove(s.tmp)
 	g.clean()
 }
 

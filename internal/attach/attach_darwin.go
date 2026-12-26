@@ -21,6 +21,7 @@ import (
 	"github.com/hamdiwanis/hotcraft/internal/child"
 	"github.com/hamdiwanis/hotcraft/internal/mac"
 	"github.com/hamdiwanis/hotcraft/internal/pause"
+	"github.com/hamdiwanis/hotcraft/internal/private"
 )
 
 //go:embed lldb.py
@@ -72,11 +73,11 @@ func (t *Target) Wait() { pause.WaitFD(t.fd) }
 // it. Neither ctx nor Ctrl-C stops lldb: the program might stay as it is then.
 func (t *Target) Load(stop context.Context, lib string) (*agent.Conn, error) {
 	// The program may belong to another user than hcc, so it gets the folder.
-	dir, err := agent.Temporary(fmt.Sprintf("hotcraft-%d-", os.Getpid())) // cleaned up like a session's
+	dir, err := agent.Temporary()
 	if err != nil {
 		return nil, err
 	}
-	defer os.RemoveAll(dir)
+	defer private.Remove(dir)
 	b, err := os.ReadFile(lib)
 	if err != nil {
 		return nil, err

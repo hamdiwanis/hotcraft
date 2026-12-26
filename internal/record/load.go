@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/hamdiwanis/hotcraft/internal/compdb"
+	"github.com/hamdiwanis/hotcraft/internal/private"
 )
 
 type way struct {
@@ -178,11 +179,11 @@ func (m made) ways(of map[string]bool, exe string) map[string][]*way {
 // A command that still makes the same object file as another build holds.
 func again(ways map[string]*way, jobs int, run func(dir string, args []string) error) map[string]bool {
 	same := map[string]bool{}
-	dir, err := os.MkdirTemp("", "hotcraft-"+strconv.Itoa(os.Getpid())+"-")
+	dir, err := private.Temporary()
 	if err != nil {
 		return same
 	}
-	defer os.RemoveAll(dir)
+	defer private.Remove(dir)
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, jobs)

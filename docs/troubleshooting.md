@@ -47,6 +47,7 @@ Without a program, it only checks the computer.
 | `run.sh is a script. Name the program that it starts with -exe` | [Do that](commands.md#a-script-that-starts-the-program) |
 | `./run.sh hasn't started build/app yet, or it did so without LD_PRELOAD and HOTCRAFT_SOCKET, which hcc has set for it` | The script has to pass on the environment. `sudo` and `env -i` don't. If it preloads a library itself, it has to keep hcc's: `LD_PRELOAD="$LD_PRELOAD:libjemalloc.so"` |
 | `macOS doesn't let /bin/sh pass hotcraft on to what it starts. Use a shell from another place, such as Homebrew's, or start the program itself` | Do that |
+| `hcc's cache ~/.cache/hotcraft belongs to root, and hcc loads libraries from there. Delete it, and hcc makes a new one`<br>`others can change hcc's cache ~/.cache/hotcraft, and hcc loads libraries from there. Delete it, and hcc makes a new one` | `sudo rm -r ~/.cache/hotcraft`, or on a Mac `sudo rm -r ~/Library/Caches/hotcraft`. On Linux, you can also name another folder in `XDG_CACHE_HOME` |
 | `app is statically linked, so it can't load hotcraft's agent. Link it without -static` | Do that |
 | `the program didn't load hotcraft's agent (is it signed with the hardened runtime?)` | On a Mac, sign your debug build without it |
 

@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"syscall"
 	"time"
+
+	"github.com/hamdiwanis/hotcraft/internal/private"
 )
 
 // Session is a running hcc.
@@ -33,21 +35,11 @@ func Sessions() []Session {
 		if _, err := fmt.Sscanf(filepath.Base(dir), "hotcraft-%d-", &s.PID); err != nil || s.PID <= 0 {
 			continue
 		}
-		if private(dir) && syscall.Kill(s.PID, 0) != syscall.ESRCH {
+		if private.Only(dir) && syscall.Kill(s.PID, 0) != syscall.ESRCH {
 			out = append(out, s)
 		}
 	}
 	return out
-}
-
-// private reports whether only this user can have put something in a folder.
-func private(dir string) bool {
-	fi, err := os.Lstat(dir)
-	if err != nil || !fi.IsDir() || fi.Mode().Perm()&0o077 != 0 {
-		return false
-	}
-	st, ok := fi.Sys().(*syscall.Stat_t)
-	return ok && int(st.Uid) == os.Geteuid()
 }
 
 // Call sends a request and decodes its reply. It waits as long as it takes if

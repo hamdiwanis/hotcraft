@@ -22,5 +22,7 @@ branch.
 - It loads a library into the program that it starts or that you attach it to,
   and changes that program's code. Whatever can reach hcc's socket can do that
   too. The socket is in a folder that only you can open.
+- It builds that library itself and keeps it in its cache folder. If another user
+  owns that folder or can write to it, hcc doesn't start.
 - It opens no network connection. Only `hcc try` fetches something, and checks
   what it got.

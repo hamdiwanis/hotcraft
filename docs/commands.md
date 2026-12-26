@@ -141,7 +141,7 @@ opens the one you pick.
 |---|---|
 | `CC`, `CXX` | `CC` is the compiler for the small library that hcc loads into your program. While it learns the commands of a build, hcc also watches for the compilers that these name |
 | `VISUAL`, `EDITOR` | The editor for `hcc ran -edit` |
-| `XDG_CACHE_HOME` | On Linux, where hcc keeps its files, in a folder called `hotcraft`. Otherwise that is in `~/.cache` |
+| `XDG_CACHE_HOME` | On Linux, where hcc keeps its files, in a folder called `hotcraft`. Otherwise that is in `~/.cache`. Only you may be able to write there. As root, hcc uses root's own `~/.cache` if this folder belongs to somebody else, as with `sudo` |
 | `TMPDIR` | Where hcc puts temporary files. Otherwise that is `/tmp`. If its path has a `=` and you use clang, saves take longer, and hcc refuses one that comes before it has compiled the file once. A path of more than about 60 characters is too long for the sockets in there, and hcc says so |
 | `LD_PRELOAD`, `DYLD_INSERT_LIBRARIES` | The libraries that you preload, such as an allocator or a profiler, stay in your program and in what it starts. hcc adds its own to them, and takes that out of the variable again when your program starts |
 | `C_INCLUDE_PATH`, `CPLUS_INCLUDE_PATH`, `OBJC_INCLUDE_PATH`, `OBJCPLUS_INCLUDE_PATH`, `COMPILER_PATH`, `GCC_EXEC_PREFIX`, `SOURCE_DATE_EPOCH`, `CCC_OVERRIDE_OPTIONS`, `CCC_ADD_ARGS`, `DEVELOPER_DIR`, `MACOSX_DEPLOYMENT_TARGET`, `IPHONEOS_DEPLOYMENT_TARGET`, `CCACHE_COMPILER`, `CCACHE_PATH`, `CCACHE_PREFIX` | They change what a compiler does. While hcc learns the commands of a build, it keeps their values, and compiles with them later. The same goes for `CPATH`, `SDKROOT`, `TOOLCHAINS` and all that start with `NIX_` |

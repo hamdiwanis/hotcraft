@@ -54,7 +54,7 @@ func (s *Session) Twin(settings Settings) (open func(context.Context) (*Session,
 	kept, fresh := s.keptOf(built), maps.Clone(s.exe.prog.Fresh)
 	return func(ctx context.Context) (*Session, error) {
 		var err error
-		if n.tmp, err = agent.Temporary(tmpName()); err != nil {
+		if n.tmp, err = agent.Temporary(); err != nil {
 			return nil, err
 		}
 		if err := n.reopen(ctx, built, kept); err != nil {

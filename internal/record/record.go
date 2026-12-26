@@ -9,7 +9,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -21,6 +20,7 @@ import (
 	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/agent"
+	"github.com/hamdiwanis/hotcraft/internal/private"
 )
 
 //go:embed lib/record.c
@@ -43,7 +43,7 @@ const (
 func Is(path string) bool { return filepath.Base(path) == fileName }
 
 func Open(ctx context.Context, folder string) (*Recorder, error) {
-	cache, err := os.UserCacheDir()
+	cache, err := private.Cache()
 	if err != nil {
 		return nil, err
 	}
@@ -51,7 +51,7 @@ func Open(ctx context.Context, folder string) (*Recorder, error) {
 		return nil, err
 	}
 	sum := sha256.Sum256([]byte(real(folder)))
-	dir := filepath.Join(cache, "hotcraft", "builds", hex.EncodeToString(sum[:8]))
+	dir := filepath.Join(cache, "builds", hex.EncodeToString(sum[:8]))
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
@@ -72,7 +72,7 @@ func Open(ctx context.Context, folder string) (*Recorder, error) {
 
 // End has to follow.
 func (r *Recorder) Begin() ([]string, error) {
-	tmp, err := os.MkdirTemp("", fmt.Sprintf("hotcraft-%d-", os.Getpid()))
+	tmp, err := private.Temporary()
 	if err != nil {
 		return nil, err
 	}
@@ -91,7 +91,7 @@ func (r *Recorder) Begin() ([]string, error) {
 	}
 	lib, err := agent.Preload(r.lib, tmp)
 	if err != nil {
-		os.RemoveAll(tmp)
+		private.Remove(tmp)
 		return nil, err
 	}
 	// It insists on being first, but this library replaces nothing.
@@ -107,7 +107,7 @@ func Join(name, entry string) string {
 
 func (r *Recorder) End() error {
 	log, err := os.ReadFile(r.log)
-	os.RemoveAll(filepath.Dir(r.log))
+	private.Remove(filepath.Dir(r.log))
 	if err != nil {
 		return err
 	}

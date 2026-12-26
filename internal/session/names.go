@@ -15,6 +15,7 @@ import (
 	"github.com/hamdiwanis/hotcraft/internal/agent"
 	"github.com/hamdiwanis/hotcraft/internal/debug"
 	"github.com/hamdiwanis/hotcraft/internal/link"
+	"github.com/hamdiwanis/hotcraft/internal/private"
 )
 
 // naming is how tools that look at the program find the names of patched
@@ -170,7 +171,7 @@ func openMap(path string, text []byte) *os.File {
 
 // dropMaps removes the maps that a session's folder has a copy of.
 func dropMaps(dir string) {
-	if st, err := os.Lstat(dir); err != nil || !st.IsDir() || int(st.Sys().(*syscall.Stat_t).Uid) != os.Geteuid() {
+	if st, err := os.Lstat(dir); err != nil || !st.IsDir() || private.Owner(st) != os.Geteuid() {
 		return
 	}
 	copies, _ := filepath.Glob(filepath.Join(dir, "perf-*.map"))
