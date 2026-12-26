@@ -47,9 +47,10 @@ func (v *Visit) known() error {
 	return nil
 }
 
-// let lets the program go on, and hotcraft talk to it.
-func (v *Visit) let() error {
-	c, err := agent.Welcome(v.c, true)
+// let lets the program go on, and hotcraft talk to it. If wait is true, its own
+// code waits for Begun.
+func (v *Visit) let(wait bool) error {
+	c, err := agent.Welcome(v.c, wait)
 	if err != nil {
 		return err
 	}
@@ -164,7 +165,7 @@ func (d *door) open(c *net.UnixConn, k agent.Knock, pid int) bool {
 
 // another passes a further instance on if it stays: many run for a moment only.
 func (d *door) another(v *Visit) {
-	if v.known() != nil || v.let() != nil {
+	if v.known() != nil || v.let(false) != nil {
 		v.Refuse()
 	}
 	select {

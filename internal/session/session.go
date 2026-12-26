@@ -851,7 +851,7 @@ func (s *Session) connect(v *Visit) error {
 	}
 	defer context.AfterFunc(s.ctx, v.Refuse)()
 	if v.conn == nil {
-		if err := v.let(); err != nil {
+		if err := v.let(true); err != nil {
 			return err
 		}
 	}
