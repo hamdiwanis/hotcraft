@@ -1399,7 +1399,15 @@ func (s *Session) follow(mods []*module, patches []*link.Patch, res *Result, sav
 		res.funcs = slices.DeleteFunc(res.funcs, func(at uint64) bool { return at == s.main() })
 	}
 	s.note(mods, patches, res.Stays, saved)
-	return s.needed(res)
+	return cmp.Or(s.partly(), s.needed(res))
+}
+
+// partly asks for a restart if the program has only a part of a change.
+func (s *Session) partly() error {
+	if !s.Conn.Partly() {
+		return nil
+	}
+	return &link.Restart{Reasons: []string{agent.ErrPartly.Error()}}
 }
 
 // readable is for an error from the linker.
@@ -1419,9 +1427,15 @@ func readable(err error) error {
 // code of each part comes from. Unless hotcraft joined the program, a thread
 // that loads a library is waiting, so no hook may run then, and nothing waits
 // for hotcraft_frame().
-func (s *Session) change(mods []*module, patches []*link.Patch, units map[*part]*unit, res *Result, carried carry, run bool, live func()) error {
+func (s *Session) change(mods []*module, patches []*link.Patch, units map[*part]*unit, res *Result, carried carry, run bool, live func()) (err error) {
 	res.Stays, res.Why = "", nil
+	if err := s.partly(); err != nil {
+		return err
+	}
 	defer func() {
+		if errors.Is(err, agent.ErrPartly) {
+			err = s.partly()
+		}
 		for _, f := range s.replaced {
 			f.next = nil
 		}

@@ -256,6 +256,10 @@ Messages such as `target out of reach`, `draw is out of reach`, `draw is misalig
 `the program has no __dso_handle` are about machine code that hcc can't handle.
 Please send the output of [`hcc report`](troubleshooting.md#report-a-problem).
 
+`the system stopped hcc in the middle of a change, and only some functions have their new
+code` means that macOS had no memory left for the change, and none to take it back.
+Start the program again: hcc doesn't patch it any more.
+
 ## Processes that the program forked
 
 The program is patched, but a process that it made with [`fork`](processes.md#fork)

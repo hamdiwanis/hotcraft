@@ -47,7 +47,19 @@ func (a *Conn) Images() ([]Loaded, error) {
 // ErrClosed means that the program closed a library, and nothing was patched.
 var ErrClosed = errors.New("the program closed a library just now")
 
+// ErrPartly means that the system let the agent write only a part of a change,
+// and not even take that back.
+var ErrPartly = errors.New("the system stopped hcc in the middle of a change, " + partly)
+
+// Partly says whether that has happened. Nothing can be patched any more.
+func (a *Conn) Partly() bool { return a.partly.Load() }
+
+const partly = "and only some functions have their new code" // as in agent.c
+
 func closed(err error) error {
+	if err != nil && strings.HasSuffix(err.Error(), partly) {
+		return ErrPartly
+	}
 	if err != nil && strings.HasSuffix(err.Error(), "a library was closed") {
 		return ErrClosed
 	}

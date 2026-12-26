@@ -205,6 +205,9 @@ static struct redirect plan[3 * 8192];
 static unsigned char jumps[3 * 8192][8];
 static size_t nplan;
 
+// How the reason ends if a save is only partly in the program. hotcraft looks for it.
+#define PARTLY "and only some functions have their new code"
+
 // inside reports whether a thread stopped at pc would resume in the middle
 // of a jump, after its first byte.
 static int inside(uint64_t pc, const struct redirect *r, size_t n) {
@@ -424,9 +427,58 @@ static int write_data(uint64_t at, const unsigned char *src, size_t n, int prot,
 	return 0;
 }
 
+// A page that gets jumps, a copy that has them, and the page as it was.
+static struct page {
+	mach_vm_address_t at, now, was;
+} pages[2 * 3 * 8192];
+static size_t npages;
+
+static kern_return_t map_page(mach_vm_address_t from, mach_vm_address_t *at, int flags) {
+	vm_prot_t cur, max;
+	return mach_vm_remap(mach_task_self(), at, page_size, 0, flags, mach_task_self(), from, FALSE, &cur, &max, VM_INHERIT_COPY);
+}
+
+static kern_return_t put_page(mach_vm_address_t from, mach_vm_address_t at) {
+	kern_return_t kr = map_page(from, &at, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE);
+	if (!kr) sys_icache_invalidate((void *)at, page_size);
+	return kr;
+}
+
+static kern_return_t copy_page(mach_vm_address_t at, struct page **out) {
+	for (size_t i = npages; i--;)
+		if (pages[i].at == at) return *out = &pages[i], 0;
+	struct page *p = *out = &pages[npages++];
+	*p = (struct page){.at = at};
+	kern_return_t kr = map_page(at, &p->was, VM_FLAGS_ANYWHERE);
+	if (!kr) kr = mach_vm_allocate(mach_task_self(), &p->now, page_size, VM_FLAGS_ANYWHERE);
+	if (!kr) memcpy((void *)p->now, (void *)at, page_size);
+	return kr;
+}
+
+// write_plan prepares all that can fail for lack of memory before it changes
+// anything. If a page still can't be put in its place, the others go back.
 static int write_plan(void) {
+	kern_return_t kr = 0;
 	int rc = 0;
-	for (size_t i = 0; i < nplan && !rc; i++) rc = write_code(plan[i].at, jumps[i], jumps[i][7], page_size);
+	npages = 0;
+	for (size_t i = 0; i < nplan; i++)
+		for (size_t n = 0; n < jumps[i][7] && !kr; n++) {
+			uint64_t at = plan[i].at + n;
+			struct page *p;
+			if (!(kr = copy_page(at & ~(page_size - 1), &p))) ((unsigned char *)p->now)[at & (page_size - 1)] = jumps[i][n];
+		}
+	for (size_t i = 0; i < npages && !kr; i++) kr = mach_vm_protect(mach_task_self(), pages[i].now, page_size, FALSE, VM_PROT_READ | VM_PROT_EXECUTE);
+	if (kr) rc = FAIL("no memory for the jumps: %d", kr);
+	for (size_t i = 0; i < npages && !kr; i++) {
+		if (!(kr = put_page(pages[i].now, pages[i].at))) continue;
+		rc = FAIL("mach_vm_remap: %d", kr);
+		for (size_t k = i + 1; k--;)
+			if (put_page(pages[k].was, pages[k].at)) rc = FAIL("mach_vm_remap: %d, " PARTLY, kr);
+	}
+	for (size_t i = 0; i < npages; i++) {
+		if (pages[i].now) mach_vm_deallocate(mach_task_self(), pages[i].now, page_size);
+		if (pages[i].was) mach_vm_deallocate(mach_task_self(), pages[i].was, page_size);
+	}
 	return rc;
 }
 
@@ -1696,9 +1748,8 @@ static struct mark {
 	char note[4096 - 64];
 } left, next;
 
-static void leave(void) {
-	left = next;
-	next.pending = 0;
+static void leave(const struct mark *m) {
+	left = *m;
 	memcpy(hotcraft_note + sizeof NOTE - 1, left.note, sizeof left.note);
 }
 
@@ -1708,8 +1759,11 @@ static int apply(void) {
 	if (!as_listed()) return FAIL("a library was closed");
 	for (size_t i = 0; i < nexpected; i++)
 		if (memcmp((void *)expected[i].at, &expected[i].to, expected[i].to >> 56)) return FAIL("the code changed meanwhile");
-	if (nplan && next.pending) leave();
+	static struct mark before;
+	int marks = nplan && next.pending;
+	if (marks) before = left, leave(&next), next.pending = 0;
 	int rc = write_plan();
+	if (rc && marks) leave(&before);
 	if (!rc && nplan) changes++;
 	applied++;
 	return rc;
@@ -1953,7 +2007,7 @@ static int begin(const unsigned char *p, size_t n) {
 		if (write_data(w[0], p + at, w[1], (int)w[2], page_size)) return -1;
 	}
 	listed = __atomic_load_n(&lost, __ATOMIC_SEQ_CST); // this is about the program itself, which nothing closes
-	if (next.pending) leave();
+	if (next.pending) leave(&next), next.pending = 0;
 	int rc = apply();
 	changes = 0; // nothing has forked yet
 	return rc;
@@ -2234,7 +2288,7 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 		next.pending = a, next.n = b;
 		memcpy(next.later, p + 16, hooks);
 		memcpy(next.note, p + 16 + hooks, n - 16 - hooks);
-		if (!a) leave();
+		if (!a) leave(&next);
 		return reply(fd, changed(0), 0, 0);
 	}
 	case OP_RELEASE:

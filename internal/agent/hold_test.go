@@ -155,3 +155,32 @@ func TestBeginFails(t *testing.T) {
 		t.Errorf("%q", out)
 	}
 }
+
+// A patch that can't be written leaves nothing, not even what it says about itself.
+func TestWriteFails(t *testing.T) {
+	c, _, end := hold(t)
+	code := bytes.Repeat([]byte{0, 1, 2, 3}, 4)
+	if err := errors.Join(c.Write(c.FirstPool, code, true), c.Mark(true, nil, Note{PID: 5}), c.Mark(false, nil, Note{PID: 7})); err != nil {
+		t.Fatal(err)
+	}
+	const nowhere = 1 << 14
+	var why string
+	size := uint64(4)
+	if runtime.GOARCH == "amd64" {
+		size = 5
+	}
+	for _, jumps := range [][][2]uint64{{{c.FirstPool, c.FirstPool + 8}, {nowhere, nowhere + 8}}, {{nowhere, nowhere + 8}, {c.FirstPool, c.FirstPool + 8}}} {
+		if _, err := c.Redirect(Code{Jumps: jumps}, size, nil, &why, nil); !errors.Is(err, ErrRefused) || c.Partly() {
+			t.Error(err)
+		}
+		if b, err := c.Read(c.FirstPool, uint64(len(code))); err != nil || !bytes.Equal(b, code) {
+			t.Errorf("the code is % x, %v", b, err)
+		}
+	}
+	if err := c.Begin(nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if n, ok := FindNote([]byte(end())); !ok || n.PID != 5 {
+		t.Errorf("the note is %+v", n)
+	}
+}

@@ -148,6 +148,7 @@ type Conn struct {
 	images    []Loaded                   // the latest list
 	unwinders map[uint64]*image.Unwinder // by ID of a library, nil for one without
 	latest    sync.Mutex                 // for sending to loads
+	partly    atomic.Bool
 
 	mu      sync.Mutex
 	crashes []*Crash // not asked for yet
@@ -585,11 +586,16 @@ func (a *Conn) Outside(p pause.Pauser, code []pause.Code, since time.Time) error
 // It waits for up to a second until no thread is in what empty lists, or
 // returns to it.
 func (a *Conn) Redirect(c Code, jump uint64, p pause.Pauser, fallback *string, avoid *Avoid, empty ...pause.Code) (time.Duration, error) {
+	if a.Partly() {
+		return 0, ErrPartly
+	}
 	done := func(err error) error {
+		err = closed(err)
+		a.partly.Store(err == ErrPartly)
 		if err == nil && len(c.Jumps)+len(c.Back) > 0 {
 			a.Forks.add(change{code: &c, jump: jump, empty: empty})
 		}
-		return closed(err)
+		return err
 	}
 	var body []byte
 	for _, r := range c.Jumps {
