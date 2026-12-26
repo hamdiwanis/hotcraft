@@ -736,7 +736,11 @@ func (s *Session) compileLoose(v *body, live *obj.File, name string) (l loose, e
 		return l, failed
 	}
 	defer s.releaseAll(uses)
-	if err := s.compiler(s.ctx, &u.Entry, args); err != nil {
+	clang, err := s.isClang(s.ctx, &u.Entry)
+	if err != nil {
+		return l, failed
+	}
+	if err := s.compiler(s.ctx, &u.Entry, u.AllTypes(args, clang)); err != nil {
 		return l, failed
 	}
 	if !u.current() {

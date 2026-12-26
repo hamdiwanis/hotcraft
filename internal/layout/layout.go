@@ -849,65 +849,87 @@ func typeName(d *data, e *dwarf.Entry, behind bool, depth int) (string, error) {
 
 // Type is the type of a variable with everything in it.
 type Type struct {
-	Name  string
-	Size  int64    // or 0 if the debug information doesn't tell
-	enums []string // the values of each one in it
+	Name     string
+	Size     int64    // or 0 if the debug information doesn't tell
+	enums    []string // the values of each one in it
+	class    string   // describes it, with these enums
+	within   []string
+	declared bool   // nothing else is known about the class
+	parts    []Type // of the class
 }
 
-// Same reports whether a value of one means the same as the other.
+// Same reports whether a value of one means the same as the other. What only
+// one of them tells about a class doesn't count, as in Changed.
 func (t Type) Same(o Type) bool {
-	return t.Name == o.Name && t.Size == o.Size && slices.EqualFunc(t.enums, o.enums, func(a, b string) bool { return Renumbered(a, b, false) == "" })
+	like := func(a, b string) bool { return Renumbered(a, b, false) == "" }
+	if !agree(t.Name, o.Name) || t.Size != o.Size && t.Size != 0 && o.Size != 0 || !slices.EqualFunc(t.enums, o.enums, like) {
+		return false
+	}
+	return t.declared || o.declared || agree(t.class, o.class) && slices.EqualFunc(t.within, o.within, like) && slices.EqualFunc(t.parts, o.parts, Type.Same)
+}
+
+var sizes = regexp.MustCompile(`/(\d+|<nil>)`)
+
+// agree compares the names of types. The size is missing for a class that is
+// only declared.
+func agree(a, b string) bool {
+	if a == b {
+		return true
+	}
+	x, y := sizes.FindAllString(a, -1), sizes.FindAllString(b, -1)
+	return slices.Equal(sizes.Split(a, -1), sizes.Split(b, -1)) &&
+		slices.EqualFunc(x, y, func(m, n string) bool { return m == n || m == "/<nil>" || n == "/<nil>" })
 }
 
 func TypeOf(d *dwarf.Data, e *dwarf.Entry) (t Type, err error) {
-	t.Name, err = whole(&data{Data: d, found: &t.enums}, e, map[dwarf.Offset]bool{})
+	t, err = whole(d, e, 0)
 	t.Size = sizeOf(d, e, 0)
 	return t, err
 }
 
 // whole names an entry's type and describes the structs in it.
-func whole(d *data, e *dwarf.Entry, seen map[dwarf.Offset]bool) (string, error) {
-	s, err := typeName(d, e, false, 0)
-	if err != nil {
-		return "", err
+func whole(file *dwarf.Data, e *dwarf.Entry, depth int) (t Type, err error) {
+	d := &data{Data: file, found: &t.enums}
+	if t.Name, err = typeName(d, e, false, 0); err != nil {
+		return t, err
+	} else if depth > 64 {
+		return t, fmt.Errorf("%s is inside itself", t.Name)
 	}
 	r := d.Reader()
 	for {
 		off, ok := e.Val(dwarf.AttrType).(dwarf.Offset)
 		if !ok {
-			return s, nil
+			return t, nil
 		}
 		r.Seek(off)
 		if e, err = r.Next(); err != nil || e == nil {
-			return s, err
+			return t, err
 		}
 		switch e.Tag {
 		case dwarf.TagPointerType, dwarf.TagReferenceType, dwarf.TagRvalueReferenceType, dwarf.TagPtrToMemberType:
-			return s, nil // to something that stays where it is
+			return t, nil // to something that stays where it is
 		case dwarf.TagStructType, dwarf.TagClassType, dwarf.TagUnionType:
-			if seen[off] || !e.Children {
-				return s, nil
+			if t.declared = e.Val(dwarf.AttrDeclaration) != nil; t.declared {
+				return t, nil
 			}
-			seen[off] = true
-			in, err := describe(d, e)
-			if err != nil {
-				return "", err
+			d.found = &t.within
+			if t.class, err = describe(d, e); err != nil || !e.Children {
+				return t, err
 			}
-			s += " {" + in
 			for {
 				m, err := r.Next()
 				if err != nil {
-					return "", err
+					return t, err
 				}
 				if m == nil || m.Tag == 0 {
-					return s + "}", nil
+					return t, nil
 				}
 				if m.Tag == dwarf.TagInheritance || m.Tag == dwarf.TagMember && (m.Val(dwarf.AttrDataMemberLoc) != nil || e.Tag == dwarf.TagUnionType) {
-					in, err := whole(d, m, seen)
+					part, err := whole(file, m, depth+1)
 					if err != nil {
-						return "", err
+						return t, err
 					}
-					s += "; " + in
+					t.parts = append(t.parts, part)
 				}
 				if m.Children {
 					r.SkipChildren()
