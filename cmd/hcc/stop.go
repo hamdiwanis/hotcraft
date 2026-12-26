@@ -105,11 +105,30 @@ func (r *runner) during(files map[string]string, work func(ctx context.Context) 
 	ctx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)
 	save, newer := session.Newer(ctx)
+	paths, news := slices.Collect(maps.Keys(files)), 0
+	err := r.tend(ctx, cancel, func() error { return work(save) }, func() {
+		if files != nil && save.Err() == nil && news != watched().News() {
+			news = watched().News()
+			if len(diff(files, stamps(paths))) > 0 {
+				r.noticed = time.Now()
+				newer()
+			}
+		}
+	})
+	if err != nil && (!r.started || r.pid != 0) && r.signalled() && !errors.As(err, &ended{}) {
+		return r.stopped()
+	}
+	return err
+}
+
+// tend does work and handles meanwhile what can't wait. It cancels ctx, which
+// the work uses, when there is something else to handle first. It calls check
+// again and again.
+func (r *runner) tend(ctx context.Context, cancel context.CancelCauseFunc, work func() error, check func()) error {
 	here, leave := r.receive()
 	defer leave()
 	done, facts := make(chan error, 1), r.facts()
-	go func() { done <- work(save) }()
-	paths, news := slices.Collect(maps.Keys(files)), 0
+	go func() { done <- work() }()
 	var late <-chan time.Time
 	tick := time.NewTicker(20 * time.Millisecond)
 	defer tick.Stop()
@@ -117,9 +136,6 @@ func (r *runner) during(files map[string]string, work func(ctx context.Context) 
 	for {
 		select {
 		case err := <-done:
-			if err != nil && (!r.started || r.pid != 0) && r.signalled() && !errors.As(err, &ended{}) {
-				return r.stopped()
-			}
 			return err
 		case f := <-here:
 			f()
@@ -139,13 +155,7 @@ func (r *runner) during(files map[string]string, work func(ctx context.Context) 
 			}
 		}
 		r.pass(began, &told)
-		if files != nil && save.Err() == nil && news != watched().News() {
-			news = watched().News()
-			if len(diff(files, stamps(paths))) > 0 {
-				r.noticed = time.Now()
-				newer()
-			}
-		}
+		check()
 	}
 }
 
@@ -176,34 +186,12 @@ func (r *runner) onMain(f func()) {
 func (r *runner) wait(f func()) {
 	ctx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)
-	here, leave := r.receive()
-	defer leave()
-	facts, undo, done := r.facts(), r.s.Until(ctx), make(chan struct{})
-	go func() {
-		defer close(done)
+	undo := r.s.Until(ctx)
+	r.tend(ctx, cancel, func() error {
 		defer undo()
 		f()
-	}()
-	tick := time.NewTicker(20 * time.Millisecond)
-	defer tick.Stop()
-	began, told := time.Now(), false
-	for {
-		select {
-		case <-done:
-			return
-		case f := <-here:
-			f()
-		case c := <-r.control.Asks():
-			c.Answer(r.status(c.Request, facts))
-		case c := <-r.requests():
-			r.later(c, facts)
-		case <-tick.C:
-			if ctx.Err() == nil && r.interrupted() {
-				cancel(errStopped)
-			}
-			r.pass(began, &told)
-		}
-	}
+		return nil
+	}, func() {})
 }
 
 // requests are those that come during work. They wait for its end, which comes
