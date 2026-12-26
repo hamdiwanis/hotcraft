@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -396,11 +397,31 @@ func (h *runner) fills(r *session.Result) {
 
 // unsure says which part of a patch has no effect, or "".
 func unsure(r *session.Result) string {
-	text := behind(r)
+	text := strings.TrimSpace(behind(r) + "\n" + left(r.Left))
 	if r.Stays != "" && len(r.Patched) > 0 {
 		text = strings.TrimSpace(again(r) + "\n" + text)
 	}
 	return text
+}
+
+// left says which functions of older saves may go on with old values.
+func left(all []session.Left) string {
+	var lines []string
+	for _, l := range all {
+		is, value := "is", "value"
+		if len(l.Funcs) > 1 {
+			is = "are"
+		}
+		if len(l.Of) > 1 {
+			value = "values"
+		}
+		away := is + " gone from"
+		if l.Unused {
+			away = is + "n't used any more in"
+		}
+		lines = append(lines, fmt.Sprintf("%s %s %s, but may still run with the old %s of %s", list(l.Funcs, false), away, filepath.Base(l.Source), value, list(l.Of, false)))
+	}
+	return strings.Join(lines, "\n")
 }
 
 func again(r *session.Result) string {

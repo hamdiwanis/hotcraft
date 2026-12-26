@@ -60,6 +60,7 @@ type Use struct {
 	What string // the constant
 	Ends bool   // it gets the new copy when it is called again
 	in   string // the variable that has it, if that is known
+	from uint64 // where it is, or 0 in a register
 	old  bool   // the call is of a function that was replaced, which Look tells
 	runs bool   // on a stack, or in a register
 	done bool   // the call doesn't use it anymore, or only a library that it went to has it
@@ -147,7 +148,7 @@ func (s *Session) uses(old []link.Moved) (out []Use, err error) {
 		if !known && (slices.ContainsFunc(s.old.vars, in) || s.placed(f[0]) || s.describes(f[0]) || s.atExit(f[0])) {
 			continue
 		} else if known {
-			out = append(out, Use{What: what(f[1]), in: name})
+			out = append(out, Use{What: what(f[1]), in: name, from: f[0]})
 		} else {
 			places = append(places, f)
 		}
@@ -191,7 +192,7 @@ func (s *Session) calling(into, places [][2]uint64, code program) (out []held, e
 	}
 	for _, f := range places {
 		if !slices.ContainsFunc(threads, func(t pause.Thread) bool { return t.Has(f[0], code) }) {
-			out = append(out, held{at: f[1]})
+			out = append(out, held{at: f[1], Use: Use{from: f[0]}})
 		}
 	}
 	fns := pause.Functions{Plain: code.plain, Other: code.other, Mem: code, Main: code.main}

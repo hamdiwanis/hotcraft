@@ -42,6 +42,7 @@ type around struct {
 	away    map[string]time.Time // sources of units that are missing, and since when
 	gone    []*unit              // that the build doesn't have anymore, but the program does
 	left    []*part              // that the program had once
+	lone    []string             // headers of code that no file has any more
 	added   []string             // sources that are new in db
 	dropped []string
 	options []string // why other compiler options need a restart
@@ -513,7 +514,8 @@ func (s *Session) Patch(ctx context.Context, files map[string]bool, current func
 		return slices.ContainsFunc(res.Taken, func(m link.Move) bool { return m.From == src })
 	})
 	n.added, n.dropped, n.options, n.gone = nil, nil, nil, nil
-	if len(hit) == 0 && len(res.Patched)+len(res.New)+len(res.Taken)+len(res.Listed)+len(res.Dropped)+len(res.Options)+len(res.Notes)+len(res.Filling) == 0 {
+	res.Left = s.leftovers()
+	if len(hit) == 0 && len(res.Left)+len(res.Patched)+len(res.New)+len(res.Taken)+len(res.Listed)+len(res.Dropped)+len(res.Options)+len(res.Notes)+len(res.Filling) == 0 {
 		return nil, ErrNothing
 	}
 	return res, nil

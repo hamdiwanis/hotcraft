@@ -42,7 +42,7 @@ type module struct {
 	saved time.Time       // the newest file that a patch was made from
 
 	past  map[string]layout.Types // of files that it had something of once
-	lone  map[string]*lone        // functions that no file has any more, by name
+	lone  map[string]*lone        // what no file has any more
 	proof *proof
 }
 
@@ -1406,9 +1406,17 @@ func (s *Session) patch(units []*unit, saved map[string]bool, res *Result) error
 	if err := s.change(q.mods, patches, by, res, q.carried, run, func() { q.live(patches, by, res) }); err != nil {
 		return err
 	}
+	s.around.lone = nil
 	for i, m := range q.mods {
 		m.lone = lone[i]
+		for _, l := range m.lone {
+			if len(l.of) > 0 {
+				s.around.lone = append(s.around.lone, slices.DeleteFunc(slices.Clone(l.files), func(f string) bool { return f == l.unit.Source })...)
+			}
+		}
 	}
+	slices.Sort(s.around.lone)
+	s.around.lone = slices.Compact(s.around.lone)
 	s.Conn.Forks.Check(old)
 	if note != "" {
 		res.Notes = append(res.Notes, note)

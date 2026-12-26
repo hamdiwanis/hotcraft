@@ -281,7 +281,7 @@ func (r *runner) outcome(res *session.Result, err error, changed map[string]bool
 	case len(res.Patched) == 0 && len(res.Moved) > 0:
 		e.Event, e.Functions, e.Moved = "patched", res.Moved, res.Moved
 	case len(res.Patched) == 0:
-		e.Event, e.Kept = "unchanged", res.Kept
+		e.Event, e.Kept, e.Unsure = "unchanged", res.Kept, unsure(res)
 	default:
 		e.Event, e.Functions, e.Moved, e.Added, e.Kept, e.Unsure = "patched", res.Patched, res.Moved, res.Added, res.Kept, unsure(res)
 	}

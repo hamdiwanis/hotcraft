@@ -45,7 +45,7 @@ hcc that it is about:
 | `attached` | First, for each hcc. Again if `hcc watch` fell so far behind that events are missing: forget what you knew. | `status` |
 | `compiling` | A save was seen. It comes again if another save follows before the result. | `files` |
 | `patched` | The save is live. | `functions`, `moved`, `added`, `kept`, `unsure`, `files`, `duration_ms`, `errors` |
-| `unchanged` | The save compiled, and no function is different, or only those of a library that the program hasn't loaded. After `restarting`: the old code returned, so the program goes on. | `kept`, `files`, `duration_ms`, `errors` |
+| `unchanged` | The save compiled, and no function is different, or only those of a library that the program hasn't loaded. After `restarting`: the old code returned, so the program goes on. | `kept`, `unsure`, `files`, `duration_ms`, `errors` |
 | `compile_error` | A save, the build or the [`generate`](settings.md) command has mistakes. The program goes on. | `errors`, `files`, `duration_ms` |
 | `refused` | The save can't be patched in, and needs a restart. The program goes on. | `reasons`, `files`, `duration_ms`, `errors` |
 | `restarting` | The same with `-build`, or a changed function doesn't return, or somebody asked for a restart. `building` follows if that needs a build, and then `watching`, `unchanged`, `compile_error`, `refused` or `error`. | `reasons`, `functions`, `files`, `duration_ms`, `errors` |
@@ -80,7 +80,7 @@ hcc that it is about:
 | `moved` | Functions whose running loop went on in the new code. |
 | `added` | New functions and variables. |
 | `kept` | Variables whose new initial value waits for a restart, or for a build if they are in a library. |
-| `unsure` | Why a part of the patch has no effect. In `ran`, why functions that ran may be missing. |
+| `unsure` | Why a part of the save has no effect, such as a constant that removed code still has the old value of. In `ran`, why functions that ran may be missing. |
 | `reasons` | Why the save can't be patched in, why the program restarts, or why a running loop keeps its old code. |
 | `files` | Full paths of the saved files. |
 | `duration_ms` | Milliseconds since the save was seen, or since the restart was asked for. |

@@ -658,9 +658,18 @@ and its variables keep their values.
 - **A file that is gone** can leave functions that others still call. They go on
   as they were, until something changes that the file was made from. That is
   refused then, and so is a restart: a build couldn't link it either.
-  The same goes for a function that you remove while others call it, but only
-  for the headers it was made from: hcc doesn't know what it used of its own
-  file. Code that only a pointer leads to isn't noticed in either case.
+  The same goes for a function that you remove while others call it, also if
+  those were removed too and are still called themselves.
+- **Removed code that keeps an old constant** isn't refused in two cases, as most
+  of it never runs again: the constant is in the function's own file, or only a
+  pointer leads to it, such as a callback. hcc says so with the save that changes
+  the constant: `cb() is gone from new.cpp, but may still run with the old value
+  of K`. It counts macros, constants, enumerators and what `#if` looks at, also
+  through others, and only if a file still calls the function, a pointer to it is
+  in the program's memory, or a thread is in it. That can be a pointer that is
+  never used again. hcc says nothing about other changes that the old code lacks,
+  such as another body of the function, and doesn't see a pointer that is stored
+  in another form.
 - **A copy in a second file** is refused until the first one is gone. Then it
   takes effect without another save.
 - **A struct that no file uses anymore** is remembered, because the program may
