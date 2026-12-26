@@ -44,7 +44,7 @@
 #endif
 
 enum { OP_DLSYM = 2, OP_WRITE = 3, OP_EHREG = 4, OP_COMMIT = 5, OP_READ = 6, OP_PREPARE = 7, OP_APPLY = 8, OP_THREAD = 9, OP_STACKS = 10, OP_HOLD = 11, OP_CALL = 12, OP_RELEASE = 13, OP_AVOID = 14, OP_TLS = 15, OP_RESUME = 20, OP_SETTLE = 21, OP_CRASHED = 22, OP_MARK = 30, OP_THAW = 35, OP_ORIGINAL = 40, OP_POINTERS = 41, OP_THREADS = 42, OP_BEGIN = 50, OP_SPARE = 51, OP_STILL = 52, OP_BEGUN = 53 };
-enum { OP_IMAGES = 60, OP_DLSYM_IN = 61, OP_POOL = 62, OP_HOLD_LOADS = 63, OP_GO = 64, OP_KEEP = 65, OP_CLAIM = 66, OP_DEBUG = 70, OP_FORGET = 71, OP_EXPECT = 72, OP_SIGNAL = 73, OP_MAP = 74, OP_FILE = 80 };
+enum { OP_IMAGES = 60, OP_DLSYM_IN = 61, OP_POOL = 62, OP_HOLD_LOADS = 63, OP_GO = 64, OP_KEEP = 65, OP_CLAIM = 66, OP_DEBUG = 70, OP_FORGET = 71, OP_EXPECT = 72, OP_MAP = 74, OP_FILE = 80 };
 
 struct hello {
 	uint64_t slide, exe, pool, pool_size, page, pid, at_frame;
@@ -138,6 +138,29 @@ HIDDEN int memcmp(const void *a, const void *b, size_t n) {
 	for (; n; n--, p++, q++)
 		if (*p != *q) return *p - *q;
 	return 0;
+}
+
+HIDDEN char *(strchr)(const char *s, int c) {
+	while (*s != (char)c)
+		if (!*s++) return 0;
+	return (char *)s;
+}
+
+HIDDEN char *(strrchr)(const char *s, int c) {
+	const char *last = 0;
+	do
+		if (*s == (char)c) last = s;
+	while (*s++);
+	return (char *)last;
+}
+
+HIDDEN char *(strstr)(const char *s, const char *of) {
+	for (;; s++) {
+		size_t i = 0;
+		while (of[i] && s[i] == of[i]) i++;
+		if (!of[i]) return (char *)s;
+		if (!*s) return 0;
+	}
 }
 
 HIDDEN int bcmp(const void *a, const void *b, size_t n) { return memcmp(a, b, n); } // what clang makes of it
@@ -829,8 +852,8 @@ static long in_use(void) {
 	return navoid && (unseen || crashes()) ? (long)navoid : -1;
 }
 
-static int use_signal(int sig) { return (void)sig, 0; }
 static useconds_t longer(useconds_t t) { return t; }
+static void take_signal(int sig) { (void)sig; }
 static void agent_init(void) {
 	if (loaded) return;
 	trampoline = (uint64_t)(uintptr_t)dlsym(RTLD_DEFAULT, "_sigtramp") & 0x7fffffffffff;
@@ -845,6 +868,7 @@ static void find_spare(struct spare *s) { memset(s, 0, sizeof *s); }
 #include <link.h>
 #include <linux/futex.h>
 #include <linux/membarrier.h>
+#include <sched.h>
 #include <ucontext.h>
 
 #ifndef MAP_FIXED_NOREPLACE
@@ -1175,8 +1199,11 @@ static int write_data(uint64_t at, const unsigned char *src, size_t n, int prot,
 }
 
 // Threads are stopped with a signal: each one reports where it was and
-// waits in the handler.
-static int stop_sig;
+// waits in the handler. That needs a signal that no thread blocks or waits for.
+// The C library keeps LIBCS for itself (glibc for setuid) and leaves it out of
+// every set, even a full one, and debuggers don't stop at it.
+enum { LIBCS = 33 };
+static int stop_sig; // LIBCS, but SIGURG in a fork
 static volatile uint32_t gen, parked, reporting;
 static volatile uint64_t park_pc[MANY];
 static ucontext_t *volatile park_uc[MANY];
@@ -1184,14 +1211,21 @@ static volatile pid_t park_tid[MANY];
 static volatile uint64_t park_own[MANY];
 static pid_t stopped[MANY];
 static size_t nstopped;
+static struct wait {
+	uint64_t pc, set; // where a thread is in rt_sigtimedwait without a limit, or 0
+} calls[MANY];
 
 static long futex(volatile uint32_t *a, int op, uint32_t v, const struct timespec *t) {
 	return syscall(SYS_futex, a, op | FUTEX_PRIVATE_FLAG, v, t, 0, 0);
 }
 
+static void (*volatile libcs)(int, siginfo_t *, void *); // the C library's handler of LIBCS
+
 static void on_stop(int sig, siginfo_t *si, void *uc_) {
-	(void)sig;
-	if (si->si_code != SI_QUEUE || si->si_pid != getpid()) return;
+	if (si->si_code != SI_QUEUE || si->si_pid != getpid()) {
+		if (sig == LIBCS && libcs) libcs(sig, si, uc_);
+		return;
+	}
 	int saved = errno;
 	// The signal says which stop it belongs to. If that one is over, the
 	// thread has nothing to wait for.
@@ -1201,6 +1235,7 @@ static void on_stop(int sig, siginfo_t *si, void *uc_) {
 		__atomic_fetch_sub(&reporting, 1, __ATOMIC_SEQ_CST);
 		return;
 	}
+	struct wait w = calls[(uint64_t)(uintptr_t)si->si_value.sival_ptr >> 32];
 	ucontext_t *uc = uc_;
 #if defined(__x86_64__)
 	uint64_t pc = (uint64_t)uc->uc_mcontext.gregs[REG_RIP];
@@ -1217,6 +1252,14 @@ static void on_stop(int sig, siginfo_t *si, void *uc_) {
 	__atomic_fetch_add(&parked, 0x10000, __ATOMIC_SEQ_CST); // the high half counts finished reports
 	__atomic_fetch_sub(&reporting, 1, __ATOMIC_SEQ_CST);
 	while (__atomic_load_n(&gen, __ATOMIC_SEQ_CST) == g) futex(&gen, FUTEX_WAIT, g, 0);
+	// The program may take a sigwaitinfo that fails for a signal, so it goes on waiting.
+#if defined(__x86_64__)
+	greg_t *regs = uc->uc_mcontext.gregs;
+	if (w.pc == pc && regs[REG_RAX] == -EINTR && (uint64_t)regs[REG_RDI] == w.set) regs[REG_RAX] = SYS_rt_sigtimedwait, regs[REG_RIP] -= 2;
+#else
+	mcontext_t *m = &uc->uc_mcontext;
+	if (w.pc == pc && (int64_t)m->regs[0] == -EINTR && m->regs[8] == SYS_rt_sigtimedwait) m->regs[0] = w.set, m->pc -= 4;
+#endif
 	errno = saved;
 }
 
@@ -1224,6 +1267,7 @@ static void resume_threads(void) {
 	__atomic_fetch_add(&gen, 1, __ATOMIC_SEQ_CST);
 	futex(&gen, FUTEX_WAKE, INT32_MAX, 0);
 	nstopped = 0;
+	still = 0;
 }
 
 static int open_tasks(void) {
@@ -1301,9 +1345,27 @@ static uint64_t filters(void) {
 static uint64_t our_filters; // of the agent's thread
 static int active; // whether that thread goes on by itself, as soon as there is a CPU for it
 
+static int has(uint64_t set, int sig) { return set >> (sig - 1) & 1; }
+
+// set_at reads a set of signals. Another thread may free that memory meanwhile.
+static uint64_t set_at(uint64_t at) {
+	uint64_t set = ~0ull;
+	int fd = (int)syscall(SYS_openat, AT_FDCWD, "/proc/thread-self/mem", O_RDONLY | O_CLOEXEC);
+	if (fd < 0) return set;
+	if (syscall(SYS_pread64, fd, &set, sizeof set, at) != sizeof set) set = ~0ull;
+	syscall(SYS_close, fd);
+	return set;
+}
+
+// The signal for the thread that check_thread has looked at last, and its place in
+// calls. Compilers don't expect that clone changes these.
+static volatile int fits, first;
+static volatile struct wait waiting_at;
+
 // check_thread tells whether a signal stops a thread at once.
 enum { READY = 0, ENDED = 2, WORKER };
 static int check_thread(pid_t tid, const struct redirect *r, size_t n) {
+	fits = stop_sig, waiting_at.pc = 0;
 	long got = read_about(tid, "status");
 	if (got <= 0) return got ? UNLISTED : ENDED;
 	const char *at = strstr(about, "\nState:\t");
@@ -1313,7 +1375,8 @@ static int check_thread(pid_t tid, const struct redirect *r, size_t n) {
 	if (at[8] == 'D') return SLOW;
 	at = strstr(at, "\nSigBlk:\t");
 	if (!at) return UNLISTED;
-	if (strtoull(at + 9, 0, 16) >> (stop_sig - 1) & 1) {
+	uint64_t closed_to = strtoull(at + 9, 0, 16);
+	if (has(closed_to, LIBCS)) {
 		got = read_about(tid, "stat");
 		if (got <= 0) return got ? UNLISTED : ENDED;
 		at = strrchr(about, ')'); // the end of the name, the second of the fields
@@ -1322,8 +1385,17 @@ static int check_thread(pid_t tid, const struct redirect *r, size_t n) {
 	}
 	if (filters() > our_filters) return FILTERED; // on_stop makes calls too
 	char *last = read_about(tid, "syscall") > 0 ? strrchr(about, ' ') : 0;
-	if (!last) return READY; // it runs, so its stack isn't known
+	if (!last) return has(closed_to, stop_sig) ? DEAF : READY; // it runs, so its stack isn't known
 	uint64_t pc = strtoull(last, 0, 16);
+	char *arg = about;
+	if (strtoull(arg, &arg, 10) == SYS_rt_sigtimedwait) { // the system doesn't list what it waits for as blocked
+		uint64_t set = strtoull(arg, &arg, 16), wanted = set_at(set);
+		if (has(wanted, LIBCS)) return DEAF;
+		closed_to |= wanted;
+		strtoull(arg, &arg, 16);
+		if (!strtoull(arg, 0, 16)) waiting_at.set = set, waiting_at.pc = pc;
+	}
+	if (has(closed_to, stop_sig)) fits = LIBCS;
 	*last = 0;
 	if (inside(pc, r, n) && inside(pc - 2, r, n)) return HERE; // after the call, or once more at it
 	return (main_safe && tid == getpid()) || has_room(strtoull(strrchr(about, ' '), 0, 16)) ? READY : SMALL;
@@ -1345,9 +1417,10 @@ static int ask_to_stop(pid_t pid, pid_t tid) {
 	si.si_code = SI_QUEUE;
 	si.si_pid = pid;
 	si.si_uid = getuid();
-	si.si_value.sival_int = (int)gen;
+	si.si_value.sival_ptr = (void *)(uintptr_t)(gen | (uint64_t)nstopped << 32);
+	calls[nstopped] = waiting_at;
 	if (!nstopped) stopped_since = now_ns();
-	if (syscall(SYS_rt_tgsigqueueinfo, pid, tid, stop_sig, &si)) return errno == ESRCH ? 0 : SLOW;
+	if (syscall(SYS_rt_tgsigqueueinfo, pid, tid, fits, &si)) return errno == ESRCH ? 0 : SLOW;
 	stopped[nstopped++] = tid;
 	return 0;
 }
@@ -1454,19 +1527,52 @@ static int beneath(size_t i, const struct redirect *r, size_t n) { // no thread 
 }
 #endif
 
+struct action {
+	void (*handler)(int, siginfo_t *, void *);
+	unsigned long flags;
+	void (*restorer)(void);
+	uint64_t mask;
+};
+static struct action stop_action;
+
+// armed reports whether the signals are the agent's. The C library sets its own
+// handler when the program starts its first thread, and refuses to set this one.
+static int armed(void) {
+	struct sigaction sa;
+	struct action is;
+	if (stop_sig != LIBCS && (sigaction(stop_sig, 0, &sa) || sa.sa_sigaction != on_stop)) return 0;
+	if (!stop_action.handler || syscall(SYS_rt_sigaction, LIBCS, 0, &is, 8)) return 0;
+	if (is.handler == on_stop) return 1;
+	libcs = (uintptr_t)is.handler > 1 ? is.handler : 0;
+	return !syscall(SYS_rt_sigaction, LIBCS, &stop_action, 0, 8);
+}
+
+// A fork with one thread may rely on the number that its next file gets, so
+// another one with files of its own looks at that thread.
+static int look_at_first(void *arg) {
+	(void)arg;
+	first = check_thread(getpid(), 0, 0);
+	return 0;
+}
+
 // stop_threads: as on macOS, nothing may take a lock until resume_threads,
 // so it lists threads with raw system calls instead of opendir.
 static int stop_threads(const struct redirect *r, size_t n) {
 	pid_t pid = getpid();
-	struct sigaction sa;
-	if (!stop_sig || sigaction(stop_sig, 0, &sa) || sa.sa_sigaction != on_stop) return DEAF; // the signal would end the program
+	if (!armed()) return DEAF; // the signal would end the program
+	still = 1;
 	stopped_since = now_ns();
 	// A slow thread may still report for the last stop, and would count for this one.
 	for (uint64_t give_up = now_ns() + 1000000000u; __atomic_load_n(&reporting, __ATOMIC_SEQ_CST); nap())
 		if (now_ns() > give_up) return SLOW;
 	__atomic_store_n(&parked, 0, __ATOMIC_SEQ_CST);
-	// A fork with one thread may rely on the number that its next file gets, so
-	// that thread stands still before this one opens any.
+	if (stop_sig == SIGURG && pid != (pid_t)syscall(SYS_gettid)) {
+		static char stack[65536] __attribute__((aligned(16)));
+		first = DEAF;
+		clone(look_at_first, stack + sizeof stack, CLONE_VM | CLONE_SIGHAND | CLONE_THREAD | CLONE_VFORK, 0);
+		if (first == DEAF) return DEAF;
+	}
+	// It stands still before this one opens any.
 	if (stop_sig == SIGURG && pid != (pid_t)syscall(SYS_gettid) && !ask_to_stop(pid, pid) && nstopped) {
 		for (uint64_t give_up = now_ns() + 100000000u; !reports() && now_ns() < give_up;) nap();
 		int no = reports() ? 0 : check_thread(pid, r, n);
@@ -1542,27 +1648,31 @@ static int unused(int sig) {
 	return !sigaction(sig, 0, &sa) && (sa.sa_handler == SIG_DFL || sa.sa_sigaction == on_stop);
 }
 
-// use_signal keeps the handlers of earlier signals: one may still arrive.
-static int use_signal(int sig) {
-	if (sig && !unused(sig)) return FAIL("the program uses signal %d", sig);
-	for (int n = SIGRTMAX - 3; !sig && n >= SIGRTMIN; n--)
-		if (unused(n)) sig = n;
-	stop_sig = sig;
-	if (!sig) return 0;
+static void take_signal(int sig) {
 	struct sigaction sa;
 	memset(&sa, 0, sizeof sa);
 	sa.sa_sigaction = on_stop;
 	sa.sa_flags = SA_SIGINFO | SA_RESTART | SA_ONSTACK;
 	sigfillset(&sa.sa_mask);
-	sigaction(sig, &sa, 0);
-	return 0;
+	if (unused(sig)) sigaction(stop_sig = sig, &sa, 0);
+}
+
+// prepare_signal has the C library set a handler, to see how it comes back from one.
+static void prepare_signal(void) {
+	if (stop_sig) return;
+	for (int n = SIGRTMAX - 3; !stop_sig && n >= SIGRTMIN; n--) take_signal(n);
+	if (!stop_sig || syscall(SYS_rt_sigaction, stop_sig, 0, &stop_action, 8)) return;
+	signal(stop_sig, SIG_DFL);
+	stop_action.handler = on_stop; // a sanitizer may have put another before it
+	stop_action.mask = ~0ull;
+	stop_sig = LIBCS;
 }
 
 static void agent_init(void) {
 #ifdef MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED_SYNC_CORE
 	syscall(SYS_membarrier, MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED_SYNC_CORE, 0, 0);
 #endif
-	use_signal(0);
+	prepare_signal();
 }
 #endif
 
@@ -2512,7 +2622,7 @@ static int uses(uint32_t op, const unsigned char *p, uint32_t n) {
 		return nplan > 0;
 	case OP_MARK:
 		return v[1] > 0;
-	case OP_DLSYM: case OP_DLSYM_IN: case OP_PREPARE: case OP_ORIGINAL: case OP_EXPECT: case OP_AVOID: case OP_SIGNAL:
+	case OP_DLSYM: case OP_DLSYM_IN: case OP_PREPARE: case OP_ORIGINAL: case OP_EXPECT: case OP_AVOID:
 	case OP_THREAD: case OP_THREADS: case OP_STACKS: case OP_THAW: case OP_HOLD: case OP_RELEASE: case OP_READ:
 	case OP_IMAGES: case OP_KEEP: case OP_HOLD_LOADS: case OP_CLAIM: case OP_GO: case OP_POINTERS: case OP_RESUME:
 	case OP_SETTLE: case OP_CRASHED: case OP_SPARE: case OP_STILL: case OP_BEGUN:
@@ -2660,8 +2770,6 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 	case OP_MAP: // address, length
 		pthread_mutex_lock(&changing);
 		return reply(fd, changed(map_at(a, b) ? 0 : FAIL("no free memory there")), 0, 0);
-	case OP_SIGNAL:
-		return reply(fd, use_signal((int)a), 0, 0);
 	case OP_COMMIT: { // stop the threads from in here
 		uint64_t ns = 0;
 		int rc = commit(fd, &ns);
@@ -3059,7 +3167,7 @@ static void in_child(void) {
 			hang_up(fd);
 		} else {
 			// Later, it could take the number of a file that the program expects.
-			use_signal(SIGURG); // ignored by default, so a late one doesn't end what the fork runs with exec
+			take_signal(SIGURG); // ignored by default, so a late one doesn't end what the fork runs with exec
 			if (!open_wake()) holding = hold_loads;
 			begun = 1;
 			if (start_serving(fd)) holding = 0;

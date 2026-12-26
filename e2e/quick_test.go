@@ -205,16 +205,7 @@ func TestQuickSanitizers(t *testing.T) {
 			a.stalledBut("part.cpp")
 			a.start("off", nil)
 			first := a.next()
-			if name == "thread" { // it blocks signals, so without ptrace the save waits
-				time.AfterFunc(3*time.Second, a.release)
-			}
-			said := a.edit("part.cpp", "* 0 + 1", "* 0 + 2")
-			if name == "thread" && a.signals() {
-				contains(t, said, "blocks signals")
-				a.want(a.next(), "part", "1")
-				return
-			}
-			a.patched(said, "part(int)")
+			a.patched(a.edit("part.cpp", "* 0 + 1", "* 0 + 2"), "part(int)")
 			a.want(a.next(), "part", "2")
 			if said := strings.Join(a.snapshot(&a.fast), "\n"); strings.Contains(said, waits) {
 				t.Errorf("it waited: %s", said)

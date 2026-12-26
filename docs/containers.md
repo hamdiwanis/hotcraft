@@ -38,7 +38,7 @@ program that hcc has started. If something forbids it, hcc says so, pauses
 the threads with a signal, and works on. Some things are different then:
 
 - waiting calls such as `epoll_wait` may return early after a patch
-- a thread that blocks all signals makes the patch fail
+- a thread that blocks all signals without the C library makes the patch fail
 - a thread that restricts its own system calls (seccomp) makes it fail too
 - a thread that computes on a very small stack of the program's own, such as that of
   a fiber, can crash, unless it has a stack for signals (`sigaltstack`)

@@ -178,7 +178,6 @@ type running struct {
 	objects  []object      // what debuggers know
 	news     []*link.Patch // what they don't know yet
 	gates    gates
-	quieted  bool          // threads are stopped with a signal that debuggers ignore
 	frames   []pause.Frame // of the code that was loaded
 	starting []starting    // new globals that aren't set up yet
 	hooks    hooks

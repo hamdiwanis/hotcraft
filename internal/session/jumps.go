@@ -374,7 +374,6 @@ func (s *Session) jump(pairs [][2]uint64, back []link.Redirect, old *agent.Avoid
 func (s *Session) redirect(pairs [][2]uint64, back []link.Redirect, old *agent.Avoid, empty ...pause.Code) (time.Duration, error) {
 	for n := 1; ; n++ {
 		debugged := s.Debugged()
-		s.quiet(debugged)
 		c, err := s.jumps(pairs, back, debugged)
 		if err != nil {
 			return 0, err

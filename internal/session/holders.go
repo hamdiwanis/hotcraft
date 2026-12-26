@@ -260,7 +260,6 @@ func (s *Session) threads() ([]pause.Thread, error) {
 			return out, err
 		}
 	}
-	s.quiet(s.Debugged())
 	return s.Conn.Threads()
 }
 

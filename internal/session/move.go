@@ -600,8 +600,6 @@ func (s *Session) move(f *replaced, v *body, stacks []pause.Stack) error {
 	pauser := s.pauser
 	if s.traces() {
 		pauser = only{pauser}
-	} else {
-		s.quiet(s.Debugged())
 	}
 	c := agent.Code{Jumps: pairs, Was: was, Uses: map[uint64][]uint64{}}
 	for _, p := range pairs {

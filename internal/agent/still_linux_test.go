@@ -32,7 +32,7 @@ int main(void) {
 	munmap(room + 65536, 65536);
 	gone = room + 65536;
 	pthread_create(&t, 0, flush, 0);
-	sleep(60);
+	for (;;) pause();
 }
 `
 
@@ -47,7 +47,7 @@ func TestLocksOfThreadSanitizer(t *testing.T) {
 		{"crashes", ""},
 		{"other code", "agent: the code changed meanwhile"},
 		{"no page", "agent: the program can't get more memory"},
-		{"signals", "agent: a thread of the program blocks signals, so it can't be stopped safely"},
+		{"signals", ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			c, exe, _ := start(t, door(t), flushes, []string{"-fsanitize=thread", "-pthread"})
@@ -79,7 +79,7 @@ func TestLocksOfThreadSanitizer(t *testing.T) {
 			case "no page":
 				code.Jumps[0][0] = value("gone")
 			case "signals":
-				p, n = nil, 3
+				p = nil
 			}
 			done, why := make(chan string, 1), ""
 			go func() {

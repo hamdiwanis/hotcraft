@@ -1,9 +1,6 @@
 package session
 
-import (
-	"runtime"
-	"time"
-)
+import "time"
 
 // Debugger is the error for a save that a debugger is in the way of. A restart is no answer to it.
 type Debugger struct{ Why string }
@@ -27,20 +24,4 @@ func (s *Session) Halted() bool {
 // Stopped reports whether one of them has stopped the program. It may be called at any time.
 func (s *Session) Stopped() bool {
 	return s.Conn != nil && stopped(int(s.Conn.PID)) || s.Halted()
-}
-
-// quiet stops threads with a signal at which gdb and lldb don't stop the program.
-func (s *Session) quiet(debugged bool) {
-	if runtime.GOOS != "linux" || debugged == s.quieted {
-		return
-	}
-	s.quieted = debugged
-	if debugged {
-		for _, sig := range []int{27, 26, 23} { // SIGPROF, SIGVTALRM, SIGURG
-			if s.Conn.Signal(sig) == nil {
-				return
-			}
-		}
-	}
-	s.Conn.Signal(0)
 }

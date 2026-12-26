@@ -18,7 +18,7 @@ func macos(t *testing.T, what string) []byte {
 	t.Helper()
 	text := string(agentC)
 	common, rest, ok := strings.Cut(text, "// ---------------------------------------------------------------- macOS\n")
-	from, to := strings.Index(rest, "// next_area goes on"), strings.Index(rest, "static int use_signal(")
+	from, to := strings.Index(rest, "// next_area goes on"), strings.Index(rest, "static useconds_t longer(")
 	if !ok || from < 0 || to < from {
 		t.Fatal("agent.c looks different")
 	}

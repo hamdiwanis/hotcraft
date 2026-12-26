@@ -38,7 +38,6 @@ const (
 	opDebug     = 70
 	opForget    = 71
 	opExpect    = 72
-	opSignal    = 73
 	opMap       = 74
 	opFile      = 80
 )

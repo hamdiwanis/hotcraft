@@ -16,7 +16,7 @@ import (
 func (a *app) signals() bool {
 	a.t.Helper()
 	log := strings.Join(a.snapshot(&a.log), "\n")
-	used := strings.Contains(log, "pausing threads with signals") || strings.Contains(log, "blocks signals")
+	used := strings.Contains(log, "pausing threads with signals")
 	checkPtrace(a.t, used)
 	return used
 }

@@ -376,24 +376,11 @@ func TestLambdas(t *testing.T) {
 	a.want(a.next(), "callback", "612")
 }
 
-// A thread that blocks every signal can't be paused with one. hotcraft only
-// uses signals where it can't use ptrace.
+// A thread that blocks every signal can still be paused with one.
 func TestDeafThread(t *testing.T) {
 	t.Setenv("DEAF", "1")
 	a := start(t)
-	said := a.edit("main.cpp", `"v1"`, `"v2"`)
-	if a.signals() {
-		if !strings.Contains(said, "blocks signals") {
-			t.Errorf("not refused: %s", said)
-		}
-		a.want(a.next(), "label", "v1")
-		if said = a.edit("main.cpp", `"v2"`, `"v3"`); !strings.Contains(said, "blocks signals") {
-			t.Errorf("the second time: %s", said)
-		}
-		a.want(a.next(), "label", "v1")
-		return
-	}
-	a.patched(said, "label()")
+	a.patched(a.edit("main.cpp", `"v1"`, `"v2"`), "label()")
 	a.want(a.next(), "label", "v2")
 }
 

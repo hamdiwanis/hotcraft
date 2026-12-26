@@ -267,7 +267,7 @@ hcc stops all threads for a moment to put a patch in.
 | Message | Why | What helps |
 |---|---|---|
 | `agent: the program's threads didn't stop in time` | A thread waits in the kernel, for example for a program that it starts with `vfork`, or no more signals can be sent (`ulimit -i`) | Save again, or [allow ptrace](containers.md#ptrace) |
-| `agent: a thread of the program blocks signals, so it can't be stopped safely` | Without ptrace, a signal stops each thread | [Allow ptrace](containers.md#ptrace) |
+| `agent: a thread of the program blocks signals, so it can't be stopped safely` | Without ptrace, a signal stops each thread. This one blocks even those that the C library keeps for itself, or waits for them, or the process has reset its signal handlers | [Allow ptrace](containers.md#ptrace) |
 | `agent: a thread of the program has no room for a signal on its stack, so it can't be stopped safely` | The same. The thread waits on a small stack that the program made, such as that of a fiber | [Allow ptrace](containers.md#ptrace) |
 | `agent: a thread of the program restricts its own system calls (seccomp) and could be killed by a signal` | Without ptrace, a thread that stands still makes some system calls | [Allow ptrace](containers.md#ptrace), or turn the restriction off in the debug build |
 | `agent: the program's threads can't be listed: it has no free file descriptor, or can't see /proc` | Without ptrace, the program itself looks for its threads | `ulimit -n`, or [allow ptrace](containers.md#ptrace) |

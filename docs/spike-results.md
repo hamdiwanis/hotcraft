@@ -41,7 +41,7 @@ clang.
 | 64 functions, 8 busy threads | 1.6–2.0 ms on average, 27 ms at worst | 6.1–6.8 ms, 29 ms |
 | 1 function, about 20 threads that wait, start and end | 0.5–0.8 ms, 5 ms | 0.8–1.2 ms, 10 ms |
 | Waiting calls that return early | none, with [a rare exception](#known-limits) | after every patch |
-| A thread that blocks all signals | patched | refused |
+| A thread that blocks all signals, or waits for them all | patched | patched, unless it does so without the C library |
 
 `TestWaiting` and `TestWaitingFlips` check this with threads waiting in ten
 kinds of system calls, and that no signal gets lost.
@@ -100,6 +100,13 @@ stood still for 0.3 s.
   too small for it. It's refused now, as for other structs.
 - **Linux, threads that block all signals:** the patch hung. They are paused
   with `ptrace` now, which works.
+- **Linux without `ptrace`, a thread that waits for all signals** (`sigwait` after
+  `sigfillset`): it got the signal that hotcraft stops threads with, and programs
+  took it for a request to end. hotcraft now uses signal 33. glibc keeps it for
+  `setuid` and leaves it out of every set, so no thread blocks it or waits for it.
+  `sigwaitinfo` without a time limit goes on waiting after a patch.
+- **Linux without `ptrace`:** programs that were started during a patch got files of
+  the agent.
 - **Linux, late stop signals:** a thread that got its signal after the stop
   was over waited forever. Signals now carry the number of their stop.
 - **Linux, a thread that ends during a stop** froze the program for 1 s when
@@ -293,8 +300,7 @@ These early saves wait, because the other files can matter:
 - An inline function, a template or a weak function: other files have copies.
 - A source that another one includes.
 - A function that a thread stays in, such as a main loop. Any function, if hotcraft
-  can't look at the threads: it has to use signals, and the thread sanitizer holds
-  them back.
+  can't look at the threads: it has to use signals, and a thread blocks them.
 - Anything in a program with optimised files, with libraries of its own, with
   [hooks](hooks.md), with a debugger attached, that has forked, or that
   [shares hcc](processes.md) with another one.
@@ -1072,8 +1078,8 @@ globals and backtraces work in patched code.
 - **A stopped program isn't killed:** saves wait until it goes on, and so does a
   restart with `-build`.
 - **Pausing threads:** a program can have only one tracer. While a debugger is
-  attached, hotcraft pauses threads with `SIGPROF`, which gdb and lldb pass on
-  without stopping, or with another such signal if the program uses that one.
+  attached, hotcraft pauses threads with signal 33, which gdb and lldb pass on
+  without stopping.
 
 What doesn't work:
 
@@ -1496,8 +1502,8 @@ nested function's jump to a label of the function around it went to the old copy
   signal runs there too.
 - **Linux without `ptrace`:** if a debugger is attached, or a container forbids
   `ptrace`, hotcraft pauses threads with a signal and says so. Waiting
-  calls then return early, a thread that blocks all signals makes the patch
-  fail, many saves of optimised files are refused, and changed structs need a
+  calls then return early, a thread that blocks all signals without the C library
+  makes the patch fail, many saves of optimised files are refused, and changed structs need a
   restart in spite of [hooks](hooks.md). hotcraft then can't say either which
   functions still run their old code.
 - **Linux without `ptrace`, and small stacks:** the signal takes about 4 KB of the

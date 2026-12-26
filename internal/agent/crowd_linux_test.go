@@ -200,6 +200,7 @@ const quiet = `
 #include <string.h>
 #include <sys/epoll.h>
 #include <sys/prctl.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 volatile int early, ready;
 #ifdef __x86_64__
@@ -212,12 +213,12 @@ void certain(int f, void *b, long n) { (void)!read(f, b, n); }
 void (*volatile place)(int, void *, long) = certain;
 static void *other(void *p) {
 	sigset_t all;
-	sigfillset(&all);
+	memset(&all, 255, sizeof all); // sigfillset leaves out what stops a thread
 	int end[2];
 	char c;
 	if (pipe(end)) return 0;
 	ready++;
-	if (!strcmp(p, "blocks")) pthread_sigmask(SIG_BLOCK, &all, 0);
+	if (!strcmp(p, "blocks")) syscall(SYS_rt_sigprocmask, SIG_BLOCK, &all, 0, 8);
 	if (!strcmp(p, "vfork") && !vfork()) {
 		prctl(PR_SET_PDEATHSIG, SIGKILL);
 		for (;;) pause();

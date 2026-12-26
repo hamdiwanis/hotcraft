@@ -509,7 +509,6 @@ func ownStacks(stacks []pause.Stack) []pause.Stack {
 // stacks returns those of the program and of its forks.
 func (s *Session) stacks() (out []pause.Stack, err error) {
 	if s.pauser == nil || s.fallback != "" {
-		s.quiet(s.Debugged())
 		out, err = s.Conn.Stacks(s.text(), s.frames)
 	} else {
 		out, err = s.pauser.Stacks(s.text())
