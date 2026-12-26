@@ -31,6 +31,36 @@ func (t *tracer) Threads() (out []Thread, err error) {
 // has stopped. For regs, see Copy.
 func CopyThreads(pid int, regs []uint64) ([]Thread, error) { return copyThreads(pid, listed(regs)) }
 
+// Kept lists what calls of a thread keep in registers, by Call.To. It leaves out
+// those for which the unwind tables don't tell.
+func (t *Thread) Kept(pid int, loaded []Frame) map[uint64]Kept {
+	mem, err := os.Open(fmt.Sprintf("/proc/%d/mem", pid))
+	if err != nil {
+		return nil
+	}
+	defer mem.Close()
+	regions, _, _, _ := maps(pid, nil)
+	u := &unwinder{mem: &then{mem, t.From, t.Stack}, regions: regions, tables: map[uint64]span{}, loaded: loaded}
+	f := frame{pc: t.PC, inner: true}
+	copy(f.reg[:], t.Regs)
+	out := map[uint64]Kept{}
+	for {
+		up, ok, err := u.caller(&f)
+		if err != nil || up.reg[stackReg] <= f.reg[stackReg] {
+			return out
+		}
+		var k Kept
+		for _, s := range up.saved {
+			k.Values, k.Slots = append(k.Values, f.reg[s.reg]&untagged), append(k.Slots, s.at)
+		}
+		out[up.reg[stackReg]] = k
+		if !ok {
+			return out
+		}
+		f = up
+	}
+}
+
 func copyThreads(pid int, threads []frame) (out []Thread, err error) {
 	mem, err := os.Open(fmt.Sprintf("/proc/%d/mem", pid))
 	if err != nil {

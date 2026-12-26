@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bytes"
 	"cmp"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -193,6 +195,7 @@ func (s *Session) calling(into, places [][2]uint64, code program) (out []held, e
 		}
 	}
 	fns := pause.Functions{Plain: code.plain, Other: code.other, Mem: code, Main: code.main}
+	in := func(c pause.Call) uint64 { return c.PC[len(c.PC)-1] }
 	for _, t := range threads {
 		found := t.Pointers(into)
 		if len(found) == 0 {
@@ -202,17 +205,18 @@ func (s *Session) calling(into, places [][2]uint64, code program) (out []held, e
 		for i := range calls {
 			calls[i] = code.settle(calls[i])
 		}
+		kept := t.Kept(int(s.Conn.PID), s.frames)
 		for _, f := range found {
 			i := slices.IndexFunc(calls, func(c pause.Call) bool { return f[0] < c.To })
 			if !ok || i < 0 {
-				above := ok && len(calls) > 0 && code.above(calls[len(calls)-1], f[0])
+				above := ok && len(calls) > 0 && code.above(calls[len(calls)-1], f[0]) && f[0] < s.arguments()
 				out = append(out, held{at: f[1], Use: Use{runs: true, Ends: above, done: above}})
 				continue
 			}
-			in := func(c pause.Call) uint64 { return c.PC[len(c.PC)-1] }
-			brief := f[0] < calls[i].From
+			brief := f[0] < calls[i].From || slices.Contains(kept[calls[i].To].Slots, f[0])
 			for n := len(calls) - 1; n >= i && brief; n-- {
-				if fns.Registers(in(calls[n])) && code.keeps(calls[n]) {
+				k, known := kept[calls[n].To]
+				if (known && slices.Contains(k.Values, f[1]) || !known && fns.Registers(in(calls[n]))) && code.keeps(calls[n]) {
 					i, brief = n, false
 				}
 			}
@@ -230,6 +234,22 @@ func (s *Session) calling(into, places [][2]uint64, code program) (out []held, e
 		}
 	}
 	return out, nil
+}
+
+// arguments returns where the program's arguments and environment begin, above
+// the main stack. The program can change those.
+func (s *Session) arguments() uint64 {
+	if runtime.GOOS != "linux" {
+		return ^uint64(0)
+	}
+	b, _ := os.ReadFile(fmt.Sprintf("/proc/%d/stat", s.Conn.PID))
+	stat := strings.Fields(string(b[bytes.LastIndexByte(b, ')')+1:]))
+	const startStack = 28 - 3
+	if len(stat) <= startStack {
+		return 0
+	}
+	at, _ := strconv.ParseUint(stat[startStack], 10, 64)
+	return at
 }
 
 // threads copies what the program's threads have on their stacks.

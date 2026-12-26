@@ -8,8 +8,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 const library = `
@@ -105,5 +107,101 @@ func TestUnwind(t *testing.T) {
 	}
 	if got := strings.Join(names, " "); got != "handler inner outer main _start" || stacks[0].Cut {
 		t.Errorf("the thread is in %s (cut: %v)", got, stacks[0].Cut)
+	}
+}
+
+const keeper = `
+#include <stdint.h>
+#include <stdio.h>
+void keeps(uintptr_t mine, uintptr_t theirs);
+void inner(void);
+#if defined(__x86_64__)
+__asm__(".globl keeps\n.type keeps, @function\nkeeps:\n.cfi_startproc\n"
+	"push %rbp\n.cfi_def_cfa_offset 16\n.cfi_offset 6, -16\nmov %rsp, %rbp\n.cfi_def_cfa_register 6\n"
+	"push %rbx\n.cfi_offset 3, -24\nsub $8, %rsp\n"
+	"mov %rdi, %rbx\nmov %rsi, %r12\ncall inner\nud2\n.cfi_endproc\n.size keeps, .-keeps\n"
+	".globl inner\n.type inner, @function\ninner:\n.cfi_startproc\n"
+	"push %rbx\n.cfi_def_cfa_offset 16\n.cfi_offset 3, -16\nxor %ebx, %ebx\n"
+	"0: mov $34, %eax\nsyscall\njmp 0b\n.cfi_endproc\n.size inner, .-inner\n");
+#else
+__asm__(".globl keeps\n.type keeps, %function\nkeeps:\n.cfi_startproc\n"
+	"stp x29, x30, [sp, #-32]!\n.cfi_def_cfa_offset 32\n.cfi_offset 29, -32\n.cfi_offset 30, -24\nmov x29, sp\n"
+	"str x19, [sp, #16]\n.cfi_offset 19, -16\n"
+	"mov x19, x0\nmov x20, x1\nbl inner\nbrk #1\n.cfi_endproc\n.size keeps, .-keeps\n"
+	".globl inner\n.type inner, %function\ninner:\n.cfi_startproc\n"
+	"str x19, [sp, #-16]!\n.cfi_def_cfa_offset 16\n.cfi_offset 19, -16\nmov x19, #0\n"
+	"0: mov x0, #0\nmov x1, #0\nmov x2, #0\nmov x3, #0\nmov x8, #73\nsvc #0\nb 0b\n.cfi_endproc\n.size inner, .-inner\n");
+#endif
+int main(void) { puts("ready"); fflush(stdout); keeps(0x1234, 0x5678); }
+`
+
+// Only what a call has saved a register for can be its own.
+func TestKept(t *testing.T) {
+	for _, linker := range []string{"bfd", "lld"} {
+		t.Run(linker, func(t *testing.T) { kept(t, linker) })
+	}
+}
+
+func kept(t *testing.T, linker string) {
+	dir := t.TempDir()
+	app, source := filepath.Join(dir, "app"), filepath.Join(dir, "app.c")
+	if err := os.WriteFile(source, []byte(keeper), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cc := os.Getenv("CC")
+	if cc == "" {
+		cc = "cc"
+	}
+	if _, err := exec.LookPath("ld." + linker); err != nil {
+		t.Skip(err)
+	}
+	if out, err := exec.Command(cc, "-fuse-ld="+linker, "-g", "-o", app, source).CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	cmd := exec.Command(app)
+	out, _ := cmd.StdoutPipe()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer Wait(cmd)
+	defer cmd.Process.Kill()
+	if _, err := io.ReadFull(out, make([]byte, 5)); err != nil {
+		t.Fatal(err)
+	}
+	p := New(cmd.Process.Pid, 0)
+	defer p.Close()
+	var all []Kept
+	for end := time.Now().Add(20 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		threads, err := p.Threads()
+		if errors.Is(err, ErrUnavailable) {
+			t.Skip(err)
+		}
+		if err != nil || len(threads) != 1 {
+			t.Fatalf("%d threads, %v", len(threads), err)
+		}
+		all = nil
+		kept := threads[0].Kept(cmd.Process.Pid, nil)
+		var calls []uint64
+		for to := range kept {
+			calls = append(calls, to)
+		}
+		slices.Sort(calls)
+		for _, to := range calls {
+			all = append(all, kept[to])
+		}
+		if len(all) > 1 && slices.Contains(all[1].Values, 0x1234) {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatalf("no call keeps it: %x", all)
+		}
+	}
+	if len(all[0].Values) != 1 || all[0].Values[0] != 0 || len(all[0].Slots) != 1 {
+		t.Errorf("inner: %x", all[0])
+	}
+	for _, k := range all[:min(3, len(all))] { // up to main
+		if slices.Contains(k.Values, 0x5678) {
+			t.Errorf("a call keeps a register that it hasn't saved: %x", all)
+		}
 	}
 }

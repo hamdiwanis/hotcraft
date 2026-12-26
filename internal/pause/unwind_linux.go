@@ -19,6 +19,12 @@ type frame struct {
 	reg    [33]uint64
 	inner  bool   // pc is where the thread is, not a return address
 	own    uint64 // where the thread keeps its own data, or 0
+	saved  []slot // where the call below keeps registers of this one
+}
+
+type slot struct {
+	reg int
+	at  uint64
 }
 
 type region struct {
@@ -52,6 +58,10 @@ func (u *unwinder) table(pc uint64) (span, error) {
 		if start--; start < 0 {
 			return span{}, errNoTable
 		}
+	}
+	// All parts of a file that is smaller than a page can begin at 0.
+	for start > 0 && u.regions[start-1].off == 0 && u.regions[start-1].path == u.regions[start].path {
+		start--
 	}
 	if u.regions[start].path != u.regions[i].path {
 		return span{}, errNoTable
@@ -328,7 +338,10 @@ func (u *unwinder) caller(f *frame) (up frame, ok bool, err error) {
 		case same, undefined:
 			continue
 		case saved:
-			v, err = u.u64(stack + uint64(r.off))
+			at := stack + uint64(r.off)
+			if v, err = u.u64(at); uint64(i) != ra {
+				up.saved = append(up.saved, slot{i, at})
+			}
 		case isOffset:
 			v = stack + uint64(r.off)
 		case inRegister:

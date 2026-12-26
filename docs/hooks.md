@@ -163,8 +163,7 @@ The rest is up to you. hotcraft doesn't find:
 
 - pointers to objects on the heap that your hooks make again. `main` can't keep
   one of those either
-- pointers in another form: compressed, with a tag in the upper bits, not at a
-  multiple of 8, or as bytes in a local array of `char`
+- pointers in another form: compressed, or as bytes in a local array of `char`
 - pointers to the end of an array
 - pointers in files, in other processes, or that the system keeps, for example
   with `epoll`
