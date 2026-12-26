@@ -257,3 +257,14 @@ func TestPlacesByName(t *testing.T) {
 		}
 	}
 }
+
+func TestGlobalsOfNothing(t *testing.T) {
+	dir := t.TempDir()
+	out := filepath.Join(dir, "a.o")
+	if b, err := exec.Command("cc", "-x", "c", "-c", "/dev/null", "-o", out).CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, b)
+	}
+	if all, err := Globals(out); err != nil || len(all) > 0 {
+		t.Error(all, err)
+	}
+}

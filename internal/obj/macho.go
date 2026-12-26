@@ -108,6 +108,9 @@ func (f *File) readMachO(b []byte) error {
 		}
 		cuts := map[uint64]bool{s.Addr: true}
 		for _, y := range bySec[i] {
+			if y.Value < s.Addr {
+				return fmt.Errorf("the symbol %s isn't in its section %s", y.Name, s.Name)
+			}
 			cuts[y.Value] = true
 		}
 		for a := range cuts {
@@ -161,6 +164,9 @@ func (f *File) readMachO(b []byte) error {
 			continue
 		}
 		n.Weak = s.Desc&nWeakDef != 0
+		if s.Sect == 0 || int(s.Sect) > len(secs) {
+			return fmt.Errorf("the symbol %s has no section", s.Name)
+		}
 		sec := secs[s.Sect-1]
 		if sec == nil || len(sec.addrs) == 0 {
 			continue
@@ -207,6 +213,9 @@ func (f *File) readMachO(b []byte) error {
 				continue
 			}
 			a, off := s.at(s.Addr + uint64(r.Addr))
+			if n := max(uint64(1)<<r.Len, 4); off+n > uint64(len(a.Data)) || r.Extern && int(r.Value) >= len(refs) || !r.Extern && (r.Value == 0 || int(r.Value) > len(secs)) {
+				return fmt.Errorf("a relocation of %s refers to something that isn't there", s.Name)
+			}
 			out := Reloc{Off: off, Add: add}
 			add = 0
 			if r.Extern {
@@ -355,6 +364,9 @@ func (f *File) readCompactUnwind(m *macho.File, secs []*machoSection, refs []*Sy
 	for _, r := range cu.Relocs {
 		if r.Type != 0 || r.Len != 3 {
 			return fmt.Errorf("unsupported relocation in __compact_unwind")
+		}
+		if uint64(r.Addr)+8 > uint64(len(b)) || r.Extern && int(r.Value) >= len(refs) || !r.Extern && (r.Value == 0 || int(r.Value) > len(secs)) {
+			return fmt.Errorf("a relocation of __compact_unwind refers to something that isn't there")
 		}
 		if r.Extern {
 			at[r.Addr] = refs[r.Value]

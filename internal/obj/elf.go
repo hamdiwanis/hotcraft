@@ -132,7 +132,9 @@ func (f *File) readELF(b []byte) error {
 		defer e.Close()
 		return debugELF(e, syms, refs)
 	}
-	name(refs)
+	if err := name(refs); err != nil {
+		return err
+	}
 	for _, s := range e.Sections {
 		if s.Type != elf.SHT_RELA || int(s.Info) >= len(atoms) {
 			continue
@@ -161,9 +163,11 @@ func (f *File) readELF(b []byte) error {
 		for ; len(d) >= 24; d = d[24:] {
 			info := le.Uint64(d[8:])
 			r := Reloc{Off: le.Uint64(d), Add: int64(le.Uint64(d[16:]))}
-			if i := info >> 32; i < uint64(len(refs)) {
-				r.Sym = refs[i]
+			i := info >> 32
+			if i >= uint64(len(refs)) || r.Off >= e.Sections[s.Info].Size {
+				return fmt.Errorf("%s refers to something that isn't there", s.Name)
 			}
+			r.Sym = refs[i]
 			if e.Machine == elf.EM_AARCH64 {
 				t := elf.R_AARCH64(uint32(info))
 				if t == elf.R_AARCH64_NONE {
@@ -249,7 +253,7 @@ func (f *File) readELF(b []byte) error {
 	return nil
 }
 
-func name(refs []*Sym) {
+func name(refs []*Sym) error {
 	first := map[*Atom]uint64{}
 	for _, n := range refs {
 		if a := n.Atom; a != nil && a.Kind == Text && n.Name != "" {
@@ -259,6 +263,9 @@ func name(refs []*Sym) {
 		}
 	}
 	for a, off := range first {
+		if off > uint64(len(a.Data)) {
+			return fmt.Errorf("no symbol is inside the section %s", a.Section)
+		}
 		a.Lead, a.Data, a.Size, a.Addr = a.Data[:off], a.Data[off:], a.Size-off, a.Addr+off
 	}
 	for _, n := range refs {
@@ -269,6 +276,7 @@ func name(refs []*Sym) {
 			n.Atom.Names = append(n.Atom.Names, n)
 		}
 	}
+	return nil
 }
 
 // readEHFrame splits an .eh_frame section into its records.
@@ -300,8 +308,8 @@ func (f *File) readEHFrame(b []byte, rs []Reloc) error {
 					fn = r.Sym.Atom
 				}
 			}
-			if cie == nil {
-				return fmt.Errorf("no CIE for the .eh_frame record at %#x", at)
+			if cie == nil || len(rec.Data) < 16 {
+				return fmt.Errorf("no CIE for the .eh_frame record at %#x, or it is too short", at)
 			}
 			if fn != nil {
 				f.Frames[fn] = append(f.Frames[fn], &Frame{Func: fn, CIE: cie, FDE: rec})

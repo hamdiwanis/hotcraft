@@ -70,7 +70,8 @@ type unit struct {
 	code   [][2]uint64 // where its functions are (Linux, with debug information)
 }
 
-func Open(path string) (*Image, error) {
+func Open(path string) (_ *Image, err error) {
+	defer obj.Damaged(path, &err)
 	im := empty(path)
 	magic := make([]byte, 4)
 	f, err := os.Open(path)
@@ -132,7 +133,7 @@ func (im *Image) readELF() error {
 				im.TPOff = int64(16 + (p.Vaddr-16)&(al-1))
 			} else {
 				// x86-64 puts the program's block right below the thread pointer.
-				im.TPOff = -int64((p.Memsz + p.Align - 1) / p.Align * p.Align)
+				im.TPOff = -int64((p.Memsz + al - 1) / al * al)
 			}
 		}
 	}

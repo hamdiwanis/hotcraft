@@ -97,6 +97,9 @@ func Imports(library, name string) bool {
 		return true
 	}
 	defer m.Close()
+	if d := m.Dysymtab; d != nil && m.Symtab != nil && uint64(d.Iundefsym)+uint64(d.Nundefsym) > uint64(len(m.Symtab.Syms)) {
+		return true
+	}
 	names, err := m.ImportedSymbols()
 	return err != nil || slices.Contains(names, name)
 }

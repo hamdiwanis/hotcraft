@@ -195,7 +195,16 @@ func Open(path string) (*File, error) { return open(path, false) }
 // OpenOptimised is Open for a file that was compiled with optimisation.
 func OpenOptimised(path string) (*File, error) { return open(path, true) }
 
-func open(path string, optimised bool) (*File, error) {
+// Damaged turns a panic into an error. The files that hcc reads are made by many
+// tools, and can be cut off or overwritten.
+func Damaged(path string, err *error) {
+	if x := recover(); x != nil {
+		*err = fmt.Errorf("%s is damaged, or hcc can't read it: %v", path, x)
+	}
+}
+
+func open(path string, optimised bool) (_ *File, err error) {
+	defer Damaged(path, &err)
 	was, err := os.Stat(path)
 	if err != nil {
 		return nil, err

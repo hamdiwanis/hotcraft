@@ -21,6 +21,9 @@ func Globals(path string) (map[string]Global, error) {
 		return nil, err
 	}
 	out := map[string]Global{}
+	if d == nil {
+		return out, nil // the source is empty
+	}
 	var all []*dwarf.LineFile
 	for r := d.Reader(); ; {
 		e, err := r.Next()

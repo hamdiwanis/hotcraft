@@ -256,6 +256,7 @@ a build. In these cases hcc builds, or without `-build` asks you to.
 Messages such as `target out of reach`, `draw is out of reach`, `draw is misaligned`,
 `unsupported relocation 42`, `unwind information of draw: too long`,
 `draw uses something that hotcraft can't link (relocation type 42)`,
+`draw.o is damaged, or hcc can't read it: index out of range`,
 `draw has an instruction that hotcraft doesn't know`,
 `hotcraft can't read the unwind information of draw, so an exception couldn't pass it` or
 `the program has no __dso_handle` are about machine code that hcc can't handle.
