@@ -241,6 +241,9 @@ func open(path string, optimised bool) (*File, error) {
 // AddressSanitizer's strings have such a name in clang. Without it they have none.
 var literal = regexp.MustCompile(`^_?\.str(\.\d+)?$`)
 
+// inFunction matches clang's names of statics, but not gcc's of constants, as in C.25.0.
+var inFunction = regexp.MustCompile(`^([^.]+)\.[^.\d]`)
+
 var numbered = regexp.MustCompile(`^(.+)\.\d+$`)
 
 // nameStatics gives the statics inside C functions names that don't depend
@@ -275,8 +278,8 @@ func (f *File) nameStatics(b []byte) {
 				continue
 			}
 			in := owners[a]
-			if fn, _, ok := strings.Cut(m[1], "."); in == "" && ok { // clang's names have it
-				in = fn
+			if fn := inFunction.FindStringSubmatch(m[1]); in == "" && fn != nil {
+				in = fn[1]
 			}
 			if in == "" && len(users[a]) == 1 {
 				in = users[a][0].Name()
