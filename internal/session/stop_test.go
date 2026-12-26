@@ -22,6 +22,8 @@ import (
 
 var errStop = errors.New("stop")
 
+const patience = 2 * time.Minute // the machine may be busy
+
 // slowly has a compiler that hangs for files whose name begins with slow, as
 // long as there is a file called hang.
 func slowly(t *testing.T, limit time.Duration, files ...string) (s *Session, dir string) {
@@ -67,12 +69,27 @@ func write(t *testing.T, path, text string) {
 
 func appears(t *testing.T, path string) string {
 	t.Helper()
-	for end := time.Now().Add(20 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+	for end := time.Now().Add(patience); ; time.Sleep(5 * time.Millisecond) {
 		if b, err := os.ReadFile(path); err == nil {
 			return string(b)
 		}
 		if time.Now().After(end) {
 			t.Fatalf("no %s", path)
+		}
+	}
+}
+
+func finds(t *testing.T, b *basis, u *unit) {
+	t.Helper()
+	for end := time.Now().Add(patience); ; time.Sleep(5 * time.Millisecond) {
+		b.mu.Lock()
+		_, ok := b.found[u]
+		b.mu.Unlock()
+		if ok {
+			return
+		}
+		if time.Now().After(end) {
+			t.Fatalf("%s isn't compiled", u.Source)
 		}
 	}
 }
@@ -170,6 +187,7 @@ func TestStopLearn(t *testing.T) {
 			t.Fatalf("behind %v: a newer save stopped it: %v", behind, err)
 		case <-time.After(300 * time.Millisecond):
 		}
+		finds(t, b, s.units[0])
 		stop(errStop)
 		if err := <-done; err != errStop {
 			t.Fatalf("behind %v: got %v, want %v", behind, err, errStop)

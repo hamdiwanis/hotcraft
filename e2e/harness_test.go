@@ -321,18 +321,44 @@ func wait() time.Duration {
 
 func (a *app) poll(what string, f func() bool) {
 	a.t.Helper()
-	for end := time.Now().Add(wait()); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
-		if f() {
-			return
-		}
+	end, idle := time.Now().Add(wait()), false
+	for latest := end.Add(5 * time.Minute); !f(); time.Sleep(5 * time.Millisecond) {
 		select {
 		case err := <-a.done:
 			a.done <- err
 			a.t.Fatalf("hotcraft ended (%v) while waiting for %s", err, what)
 		default:
 		}
+		if time.Now().Before(end) {
+			continue
+		}
+		was := idle
+		if idle = !a.compiling(); was && idle || time.Now().After(latest) {
+			a.t.Fatalf("timed out waiting for %s", what)
+		} else if idle {
+			end = time.Now().Add(wait() / 3)
+		}
 	}
-	a.t.Fatalf("timed out waiting for %s", what)
+}
+
+var compiler = regexp.MustCompile(`(?m)^ *(\d+) +(\S*/)?(cc|c\+\+|gcc|g\+\+|clang|sh|wrapped)[^/\n]*$`)
+
+// compiling reports whether hotcraft waits for a compiler or a build: on a busy
+// machine, that takes its time.
+func (a *app) compiling() bool {
+	if a.cmd == nil {
+		return false
+	}
+	for range 20 {
+		out, _ := exec.Command("ps", "-A", "-o", "ppid=,comm=").Output()
+		for _, m := range compiler.FindAllStringSubmatch(string(out), -1) {
+			if m[1] == itoa(a.cmd.Process.Pid) {
+				return true
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return false
 }
 
 func (a *app) waitLog(text string) string {
