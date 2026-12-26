@@ -14,7 +14,6 @@ import (
 // A save runs the compiler once. A script can hide that it takes a .c file for
 // C++, and then hcc learns that from the first object file.
 func TestCompilerRuns(t *testing.T) {
-	t.Parallel()
 	cc, cxx := cmp.Or(os.Getenv("CC"), "cc"), cmp.Or(os.Getenv("CXX"), "c++")
 	hidden := 2
 	if clang, _ := (&Session{}).isClang(t.Context(), &compdb.Entry{Source: "a.c", Args: []string{cxx}}); clang {
