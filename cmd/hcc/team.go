@@ -43,6 +43,7 @@ type seat struct {
 	r     *runner
 	gone  bool
 	files map[string]bool
+	stale []string // files saved while another program had the build run, so object files may be older
 
 	looked time.Time         // when it last had nothing to do
 	ready  time.Time         // since when it has a save to handle, or 0

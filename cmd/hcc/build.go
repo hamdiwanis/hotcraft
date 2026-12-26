@@ -38,7 +38,7 @@ func (t *team) share(r *runner, asked, since time.Time) (m *making, mine bool) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if m := t.built; m != nil && last.Before(m.began) && len(r.s.Since(m.began)) == 0 && (m.ended.IsZero() || m.ended.After(asked)) && !m.cut() {
+	if m := t.built; m != nil && last.Before(m.began) && len(r.s.Since(m.began)) == 0 && (m.ended.IsZero() || m.ended.After(asked)) && !m.cut() && len(r.seat.stale) == 0 {
 		return m, false
 	}
 	t.built = &making{began: time.Now(), done: make(chan struct{})}
@@ -95,6 +95,18 @@ func (r *runner) loose() bool {
 	return len(session.SavedSince(slices.Collect(maps.Keys(saved)), ended)) > 0
 }
 
+// overtook returns what a program saved while others had the build run, once.
+func (t *team) overtook(r *runner) []string {
+	if t == nil {
+		return nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	files := r.seat.stale
+	r.seat.stale = nil
+	return files
+}
+
 func (m *making) cut() bool { return errors.As(m.err, &ended{}) || errors.Is(m.err, errStopped) }
 
 // errAbandoned means that the program ended that the build was run for.
@@ -119,6 +131,11 @@ func (m *making) run(r *runner, mine bool) (string, error) {
 	if t := r.team; t != nil {
 		t.mu.Lock()
 		defer t.mu.Unlock()
+		for _, s := range t.seats {
+			if s != r.seat {
+				s.stale = append(s.stale, session.SavedSince(slices.Collect(maps.Keys(s.files)), m.began)...)
+			}
+		}
 	}
 	m.out, m.err, m.ended = out, err, time.Now()
 	close(m.done)

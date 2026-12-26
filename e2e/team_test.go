@@ -542,6 +542,33 @@ func TestPairMistakeInBuild(t *testing.T) {
 	}
 }
 
+// The server's build has the client's file as it was before the save, in an
+// object file that is newer than the save.
+func TestPairSaveDuringOthersBuild(t *testing.T) {
+	t.Parallel()
+	a := buildPair(t)
+	a.env = []string{"HOTCRAFT_RESTART=build"}
+	a.write("build.sh", strings.Replace(a.text("build.sh"), "-c client.c -o client.o\n", "-c client.c -o client.o\nif [ -e late ]; then touch compiling; while [ -e late ]; do sleep 0.05; done; touch client.o; fi\n", 1))
+	a.startPair(os.Getenv("HOTCRAFT_FAST"), a.buildFlags(), "client")
+	a.patched(a.edit("client.c", "return view.width;", "return view.width + 1;"), "width in client")
+	a.touch("late")
+	from := len(a.snapshot(&a.log))
+	replace(t, a.dir+"/server.c", "static int answered,", "static long answered = 100000,")
+	a.poll("the client's file to be compiled", func() bool { _, err := os.Stat(a.dir + "/compiling"); return err == nil })
+	replace(t, a.dir+"/client.c", "return view.width + 1;", "return view.width + 2;")
+	os.Remove(a.dir + "/late")
+	a.waitLogFrom(from, "server: restarted")
+	a.waitLogFrom(from, "✓ patched width in client")
+	a.poll("the save", func() bool { return a.from("client")["width"] == "82" })
+	from = len(a.snapshot(&a.log))
+	if out, err := a.hccArgs("restart", "-pid", a.from("client")["pid"]); err != nil || !strings.Contains(out, "restarted") {
+		t.Errorf("%v %s", err, out)
+	}
+	a.waitLogFrom(from, "client: restarted")
+	_, client := a.agree("client")
+	a.want(client, "width", "82")
+}
+
 // The server gets its patch after the client has started again, and hcc patch
 // answers then.
 func TestPairPausedBuild(t *testing.T) {

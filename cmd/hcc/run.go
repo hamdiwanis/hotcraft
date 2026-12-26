@@ -1443,7 +1443,7 @@ func (r *runner) rebuild(saved time.Time) error {
 				if errors.As(err, &old) {
 					r.s.Discard(old.Files)
 				}
-				r.s.Discard(late)
+				r.s.Discard(slices.Concat(late, r.team.overtook(r)))
 				r.discardMissing()
 			}
 			if !repeated {
@@ -1611,6 +1611,9 @@ func (r *runner) end(sig os.Signal) (err error) {
 func (r *runner) build(live bool) (string, error) {
 	if err := r.lock(syscall.LOCK_EX, live); err != nil {
 		return "", err
+	}
+	if old := r.team.overtook(r); len(old) > 0 {
+		r.s.Discard(old)
 	}
 	cmd := exec.Command("sh", "-c", r.command)
 	if r.locked != nil {
