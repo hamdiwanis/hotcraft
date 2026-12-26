@@ -297,7 +297,7 @@ int main(int argc, char **) { loop(argc); }
 `}, func(string) []string { return []string{"-g", "-O2"} })
 	a.start(os.Getenv("HOTCRAFT_FAST"), nil)
 	said := a.edit("main.cpp", "n * 3", "n * 4")
-	if a.blind(said) || a.signals() {
+	if a.blind(said) {
 		return
 	}
 	a.patched(said, "loop(int)", "*")

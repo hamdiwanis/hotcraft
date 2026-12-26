@@ -311,7 +311,7 @@ func (a *app) begin(mode string, args ...string) {
 		}
 		if t.Failed() || testing.Verbose() {
 			a.mu.Lock()
-			t.Logf("hotcraft said:\n%s", strings.Join(slices.Concat(a.log, a.idle, a.fast), "\n"))
+			t.Logf("hotcraft said:\n%s", strings.Join(slices.Concat(a.log, a.notes, a.idle, a.fast), "\n"))
 			if n := len(a.out); n > 0 {
 				t.Logf("last output: %s", a.out[n-1])
 			}

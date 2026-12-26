@@ -426,9 +426,18 @@ int main(int argc, char **argv) {
 	pid := a.next()["pid"]
 	a.patched(a.edit("main.c", "\t\tdo {\n\t\t\ttick(id);\n\t\t} while (retry);\n", "\t\ttick(id);\n"), "*")
 	a.patched(a.edit("main.c", "v=1", "v=2"), "*")
-	a.poll("the first thread to move", func() bool { return a.next()["v"] == "2" })
+	stays := false
+	a.poll("the first thread to move", func() bool {
+		// With signals, only an instruction that is long enough can make place for a jump.
+		stays = a.signals() && strings.Contains(strings.Join(a.snapshot(&a.notes), "\n"), "still running its old code: loop (a thread may be where the jump has to go). It gets the new code when it is called again")
+		return stays || a.next()["v"] == "2"
+	})
 	os.Remove(hold)
-	a.poll("the second thread to move", func() bool { s := a.next(); return s["id"] == "1" && s["v"] == "2" })
+	v := "2"
+	if stays {
+		v = "1"
+	}
+	a.poll("the second thread to move", func() bool { s := a.next(); return s["id"] == "1" && s["v"] == v })
 	a.want(a.next(), "pid", pid)
 }
 

@@ -63,7 +63,7 @@ func TestFacts(t *testing.T) {
 						a.shows(f.key, f.after)
 					case where != "the same file" && f.file == "callees.cpp":
 						t.Errorf("%s: %s", f.name, said)
-					case a.blind(said) || a.signals():
+					case a.blind(said) || a.signals() && !patched:
 						t.Skip("hotcraft can't look at the program's stacks here")
 					case patched:
 						a.poll("the hint about "+loop, func() bool {

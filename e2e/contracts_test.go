@@ -89,10 +89,10 @@ func TestOldCallers(t *testing.T) {
 
 				a.edit("work.cpp", "x * by + (x ^ by) % 5;", "x * by + (x ^ by) % 3;", "i % 2000 + 1", "i % 1000 + 1")
 				a.patched(a.edit("work.cpp", "i % 1000 + 1", "i % 3000 + 1"), "busy()")
+				a.poll("the hint about busy", func() bool { return len(a.snapshot(&a.notes)) > 0 })
 				if a.signals() {
 					return
 				}
-				a.poll("the hint about busy", func() bool { return len(a.snapshot(&a.notes)) > 0 })
 				if said = a.edit("work.cpp", "x * by + (x ^ by) % 3;", "x * by + (x ^ by) % 5;"); !strings.Contains(said, "busy() is running, and its old code doesn't go with the new") {
 					t.Errorf("not refused: %s", said)
 				}
