@@ -157,7 +157,7 @@ func (r *runner) edit(v *session.Visit, paused bool) error {
 	}
 	r.started, r.alive, r.behind = true, true, r.s.Behind()
 	r.addNew()
-	r.watching(0, "watching %d files · pid %d", len(r.seen), r.s.Conn.PID)
+	r.watching(0, "watching %s · pid %d", count(len(r.seen), "file"), r.s.Conn.PID)
 	r.warn()
 	if paused {
 		r.pause()

@@ -166,9 +166,9 @@ func askRan(args []string) error {
 	case none && e.Idle == 0:
 		say("·", "none of the program's functions ran")
 	case none:
-		say("·", "nothing ran but the %d functions that run all the time", e.Idle)
+		say("·", "nothing ran but %s", steady(e.Idle))
 	case e.Idle > 0:
-		say("·", "left out %d that run all the time", e.Idle)
+		say("·", "left out %s", steady(e.Idle))
 	}
 	if e.Unsure != "" {
 		say("!", "%s", e.Unsure)
@@ -187,6 +187,13 @@ func askRan(args []string) error {
 	}
 	f := e.Ran[n-1]
 	return editor(f.File, f.Line).Run()
+}
+
+func steady(functions int) string {
+	if functions == 1 {
+		return "the one function that runs all the time"
+	}
+	return fmt.Sprintf("the %d functions that run all the time", functions)
 }
 
 // typed reads one line at a time, so that nothing reads along with an editor.

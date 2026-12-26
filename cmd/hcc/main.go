@@ -350,6 +350,13 @@ func loops(names []string, clear, verbose bool) string {
 	return "the running loops of " + list(names, verbose)
 }
 
+func count(n int, what string) string {
+	if n != 1 {
+		what += "s"
+	}
+	return fmt.Sprint(n, " ", what)
+}
+
 // list names functions. Without -v it leaves out their parameters, and all
 // but the first few.
 func list(names []string, verbose bool) string {

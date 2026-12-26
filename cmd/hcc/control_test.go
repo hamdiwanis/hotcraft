@@ -230,6 +230,17 @@ func TestChooseAny(t *testing.T) {
 	}
 }
 
+func TestOneFile(t *testing.T) {
+	for n, want := range map[int]string{1: "running · 1 file watched\n", 2: "running · 2 files watched\n"} {
+		if got := describe(control.Status{State: "running", Files: n}); !strings.Contains(got, want) {
+			t.Errorf("want %q: %s", want, got)
+		}
+	}
+	if one, two := steady(1), steady(2); one != "the one function that runs all the time" || two != "the 2 functions that run all the time" {
+		t.Error(one, two)
+	}
+}
+
 // A build is only advised where hcc can't restart the program.
 func TestAnew(t *testing.T) {
 	const press, call = `a restart is needed: press Ctrl-\ or type hcc restart`, "a restart is needed: type hcc restart"

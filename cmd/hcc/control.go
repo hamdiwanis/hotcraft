@@ -539,7 +539,7 @@ func describe(st control.Status) string {
 	if patched == "" {
 		patched = "nothing"
 	}
-	text := fmt.Sprintf("%s\n  %s%s · %d files watched\n  patched since it started: %s\n", title(st), name, state, st.Files, patched)
+	text := fmt.Sprintf("%s\n  %s%s · %s watched\n  patched since it started: %s\n", title(st), name, state, count(st.Files, "file"), patched)
 	if len(st.Deoptimized) > 0 {
 		text += fmt.Sprintf("  without optimisation: %s\n", files(st.Deoptimized, 0, false))
 	}

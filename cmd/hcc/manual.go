@@ -2,7 +2,6 @@ package main
 
 import (
 	"crypto/sha256"
-	"fmt"
 	"maps"
 	"os"
 	"slices"
@@ -247,13 +246,10 @@ func (r *runner) paused() control.Event {
 }
 
 func pausedWith(changed int) string {
-	switch changed {
-	case 0:
+	if changed == 0 {
 		return "paused, nothing changed"
-	case 1:
-		return "paused, 1 file changed"
 	}
-	return fmt.Sprintf("paused, %d files changed", changed)
+	return "paused, " + count(changed, "file") + " changed"
 }
 
 // whatNext names what makes hcc try again: a save, in the words of the caller,

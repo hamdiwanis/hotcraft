@@ -108,7 +108,7 @@ func TestRanCommand(t *testing.T) {
 	if want := a.listed("1"); list != want {
 		t.Errorf("got\n%swant\n%s\n%s", list, want, said)
 	}
-	if !strings.Contains(said, "that run all the time") {
+	if !strings.Contains(said, "left out the ") {
 		t.Errorf("it doesn't say what it left out: %s", said)
 	}
 	if e := events(); e.Version != 1 || e.Time == "" || len(e.Ran) != strings.Count(list, "\n") || e.Ran[0].Count != 1 || !strings.HasPrefix(e.Ran[0].File, a.dir) {

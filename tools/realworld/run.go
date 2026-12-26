@@ -224,7 +224,7 @@ func (r *run) start() error {
 	}
 	r.ended = make(chan struct{})
 	go func() { r.cmd.Wait(); close(r.ended) }()
-	watching := regexp.MustCompile(`watching \d+ files · pid (\d+)`)
+	watching := regexp.MustCompile(`watching \d+ files? · pid (\d+)`)
 	var at []string
 	if poll(20*time.Minute, func() bool {
 		at = watching.FindStringSubmatch(r.said(0))

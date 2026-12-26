@@ -352,7 +352,7 @@ func (r *runner) mix() error {
 func (r *runner) begin() error {
 	if err := r.start(func() {
 		r.addNew()
-		r.watching(0, "watching %d files · pid %d", len(r.seen), r.s.Conn.PID)
+		r.watching(0, "watching %s · pid %d", count(len(r.seen), "file"), r.s.Conn.PID)
 		r.warn()
 		if r.ready != nil {
 			r.ready()
