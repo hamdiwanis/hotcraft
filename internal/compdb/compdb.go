@@ -28,6 +28,20 @@ type Entry struct {
 	modules
 }
 
+// AsBuilt returns the entry without the options that hotcraft adds for its
+// patches.
+func (e Entry) AsBuilt() Entry {
+	e.Exact = true
+	return e
+}
+
+// Repeats reports whether hotcraft's compile can give the code of the build.
+func (e *Entry) Repeats() bool {
+	return !slices.ContainsFunc(e.Args, func(a string) bool {
+		return counts.MatchString(a) || a == "-flto" || strings.HasPrefix(a, "-flto=") || moved.MatchString(a)
+	})
+}
+
 // Path returns the file that Load reads.
 func Path(dir string) string {
 	if filepath.Ext(dir) == ".json" {
@@ -101,6 +115,10 @@ func (e *Entry) Object() string {
 func (e *Entry) Made() string { return cmp.Or(e.Product, e.Object()) }
 
 var level = regexp.MustCompile(`^-O(\d*|[sgz]|fast)$`) // not -ObjC
+
+// moved matches options with which code depends on its place in the object file,
+// or the linker rewrites it in a way that hotcraft doesn't know.
+var moved = regexp.MustCompile(`^(-Wa,.*)?-m(branches-within-32B-boundaries|align-branch|tls-dialect=gnu2)`)
 
 // counts matches options that count calls, with code that runs at startup and
 // at exit. New code isn't counted.

@@ -59,6 +59,7 @@ type Sym struct {
 	Raw    string // the name in the file, if Name is a stable one made from it
 	Atom   *Atom
 	Off    uint64
+	Size   uint64 // ELF
 	Global bool
 	Weak   bool
 	Unique bool // gcc's STB_GNU_UNIQUE: weak, and one copy for all libraries, however they are loaded
@@ -137,7 +138,8 @@ type File struct {
 	// Sections has the debug information. It fails with fs.ErrNotExist if the file at Path is gone or another one.
 	Sections func() ([]DebugSection, error)
 
-	ExecStack bool // it puts code on the stack
+	ExecStack bool     // it puts code on the stack
+	Makers    []string // the compiler (Linux)
 
 	Root string    // set for a copy of the project's folders: strings for sanitizers have it
 	Copy [2]string // the path of a copy that was compiled instead of a source, and the source's name

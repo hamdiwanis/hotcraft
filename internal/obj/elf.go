@@ -18,6 +18,16 @@ var le = binary.LittleEndian
 // large matches the sections of -mcmodel=medium and large that may be far away.
 var large = regexp.MustCompile(`^\.l(text|rodata|data|bss)\b`)
 
+// Makers returns what compilers have written about themselves.
+func Makers(e *elf.File) []string {
+	s := e.Section(".comment")
+	if s == nil {
+		return nil
+	}
+	b, _ := s.Data()
+	return strings.FieldsFunc(string(b), func(r rune) bool { return r == 0 })
+}
+
 // readELF makes one atom of each section: hotcraft compiles with
 // -ffunction-sections -fdata-sections, so each holds one function or variable.
 func (f *File) readELF(b []byte) error {
@@ -28,7 +38,7 @@ func (f *File) readELF(b []byte) error {
 	if e.Machine != elf.EM_X86_64 && e.Machine != elf.EM_AARCH64 {
 		return fmt.Errorf("unsupported CPU %v", e.Machine)
 	}
-	f.arm64 = e.Machine == elf.EM_AARCH64
+	f.arm64, f.Makers = e.Machine == elf.EM_AARCH64, Makers(e)
 	syms, err := Symbols(e)
 	if err != nil {
 		return err
@@ -93,7 +103,7 @@ func (f *File) readELF(b []byte) error {
 	refs[0] = &Sym{}
 	for i, s := range syms {
 		bind := elf.ST_BIND(s.Info) // STB_LOOS is STB_GNU_UNIQUE
-		n := &Sym{Name: s.Name, Off: s.Value, Global: bind != elf.STB_LOCAL, Weak: bind == elf.STB_WEAK || bind == elf.STB_LOOS, Unique: bind == elf.STB_LOOS}
+		n := &Sym{Name: s.Name, Off: s.Value, Size: s.Size, Global: bind != elf.STB_LOCAL, Weak: bind == elf.STB_WEAK || bind == elf.STB_LOOS, Unique: bind == elf.STB_LOOS}
 		n.Picks = elf.ST_TYPE(s.Info) == elf.STT_GNU_IFUNC && s.Section != elf.SHN_UNDEF
 		vis := elf.ST_VISIBILITY(s.Other)
 		n.Hidden = vis == elf.STV_HIDDEN || vis == elf.STV_INTERNAL

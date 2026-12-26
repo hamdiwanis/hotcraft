@@ -14,9 +14,10 @@ import (
 
 // source is a compiled file in the debug information of an ELF program.
 type source struct {
-	path  string
-	code  [][2]uint64
-	parts []string // other sources that it includes
+	at, size int64 // where its debug information is
+	path     string
+	code     [][2]uint64
+	parts    []string // other sources that it includes
 }
 
 func within(code [][2]uint64, y Sym) bool {
@@ -99,6 +100,7 @@ func readSources(e *elf.File) []*source {
 		b := slices.Clone(buf[:min(int64(n), size)])
 		e.ByteOrder.PutUint32(b, uint32(len(b)-4))
 		if s := readSource(b, abbrev, line, ranges, str, more); s != nil {
+			s.at, s.size = at, size
 			out = append(out, s)
 		}
 		at += size

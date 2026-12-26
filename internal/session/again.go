@@ -26,6 +26,7 @@ type disk struct {
 	path    string
 	version version
 	image   *image.Image
+	proof   *proof
 	in      []*member
 	built   map[string]compiled // by source file
 	has     map[string]bool     // the program has something of these
@@ -33,9 +34,10 @@ type disk struct {
 }
 
 func openDisk(exe string) (*disk, error) {
-	d := &disk{path: exe, version: versions([]string{exe})[exe], built: map[string]compiled{}}
+	d := &disk{path: exe, version: versions([]string{exe})[exe], built: map[string]compiled{}, proof: &proof{}}
 	var err error
 	d.image, err = image.Open(exe)
+	d.proof.im, d.proof.built = d.image, time.Unix(0, d.version.changed)
 	return d, err
 }
 
@@ -480,7 +482,11 @@ func (s *Session) along() (a along, err error) {
 	if err != nil {
 		return a, err
 	}
-	reasons = append(reasons, q.strange(a.patches)...)
+	other, err := q.estranged(a.patches)
+	if err != nil {
+		return a, err
+	}
+	reasons = append(append(reasons, other...), q.strange(a.patches)...)
 	for i, p := range a.patches {
 		m := a.mods[i]
 		reasons = append(reasons, m.dates(p.Kept)...)

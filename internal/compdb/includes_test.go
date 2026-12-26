@@ -91,6 +91,9 @@ func TestUnder(t *testing.T) {
 	if got.Dir != "/m/p/build" || got.Source != "/m/p/src/a.c" || got.PCH != "/m/p/build/all.h" || !slices.Equal(got.Args, want) {
 		t.Errorf("%s %s %s %q", got.Dir, got.Source, got.PCH, got.Args)
 	}
+	if built := e.AsBuilt(); got.Exact || e.Exact || !built.Under("/m", in).Exact {
+		t.Error("only a copy of an entry as built is compiled as built")
+	}
 	if e.Args[1] != "-I/p/src/" {
 		t.Error("the entry itself was changed")
 	}

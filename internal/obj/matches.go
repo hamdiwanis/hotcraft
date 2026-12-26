@@ -12,10 +12,24 @@ import (
 // Jumps may be shorter and padding different if the program's object file
 // holds all functions in one section.
 func (a *Atom) Matches(code []byte, arm64 bool) bool {
+	a = a.first()
 	if arm64 {
 		return a.matchesARM(code)
 	}
 	return a.matches(code) || slices.ContainsFunc(a.Relocs, func(r Reloc) bool { return r.Kind == TLSPair32 || r.Kind == TLSModule32 }) && a.localTLS().matches(code)
+}
+
+// first returns the function without the thunks that gcc puts behind it.
+func (a *Atom) first() *Atom {
+	if len(a.Names) == 0 || a.Names[0].Size == 0 || a.Names[0].Size >= uint64(len(a.Data)) {
+		return a
+	}
+	b := *a
+	b.Data = a.Data[:a.Names[0].Size]
+	if i := slices.IndexFunc(a.Relocs, func(r Reloc) bool { return r.Off >= uint64(len(b.Data)) }); i >= 0 {
+		b.Relocs = a.Relocs[:i]
+	}
+	return &b
 }
 
 func (a *Atom) matches(code []byte) bool {
@@ -34,7 +48,9 @@ func (a *Atom) matches(code []byte) bool {
 	}
 	i, j, rs := 0, 0, a.Relocs
 	for {
-		at[int64(i)] = int64(j)
+		for k, end := i, skip(a.Data, i); k <= end; k++ { // a jump may lead to any of the nops
+			at[int64(k)] = int64(j)
+		}
 		i, j = skip(a.Data, i), skip(code, j)
 		at[int64(i)] = int64(j)
 		if i >= len(a.Data) || j >= len(code) {
@@ -88,7 +104,7 @@ func (a *Atom) matches(code []byte) bool {
 	}
 	for _, b := range branches {
 		to, ok := at[b.from]
-		if !ok || to != b.to && int64(skip(code, int(to))) != b.to {
+		if !ok || to != b.to && (b.to < 0 || skip(code, int(to)) != skip(code, int(b.to))) {
 			return false
 		}
 	}

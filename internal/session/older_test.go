@@ -46,6 +46,7 @@ func TestOlderObjects(t *testing.T) {
 		{"empty.cpp", "#ifdef NEVER\nint more() { return one; }\n#endif"},
 		{"declared.cpp", "extern int more; struct S { int a() { return one; } };"},
 		{"other.cpp", "int other() { return one; }"},
+		{"same.cpp", "int same() { return 3; }"},
 	} {
 		name := f[0]
 		write(t, filepath.Join(dir, name), "#include \"a.h\"\n"+f[1]+"\n")
@@ -55,6 +56,7 @@ func TestOlderObjects(t *testing.T) {
 	}
 	run(objects...)
 	run("-g", "-O2", "-c", "other.cpp", "-o", "other.cpp.o")
+	run("-g", "-O2", "-c", "same.cpp", "-o", "same.cpp.o")
 	b, err := json.Marshal(db)
 	if err != nil {
 		t.Fatal(err)

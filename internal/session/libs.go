@@ -41,7 +41,8 @@ type module struct {
 	needs []uint64        // addresses that its latest patch uses, in any module
 	saved time.Time       // the newest file that a patch was made from
 
-	past map[string]layout.Types // of files that it had something of once
+	past  map[string]layout.Types // of files that it had something of once
+	proof *proof
 }
 
 // part is a source file as a module has it.
@@ -54,6 +55,8 @@ type part struct {
 	next  compiled     // what a save brings, with the module's numbers for lambdas
 	used  bool         // the module has functions of it
 	lost  bool         // but its unexported ones and its static variables can't be found
+	other bool         // the module was built with other options
+	blind bool         // and doesn't say what types it has of this one then
 }
 
 const history = 8 // results to keep of each source
@@ -78,7 +81,7 @@ func newModule(path string, im *image.Image) *module {
 	}
 	p.First = runtime.GOOS != "darwin"
 	p.Exports = im.Library.Names["main"] || im.Library.Names["_main"]
-	m := &module{path: path, im: im, prog: p, parts: map[string]*part{}, past: map[string]layout.Types{}}
+	m := &module{path: path, im: im, prog: p, parts: map[string]*part{}, past: map[string]layout.Types{}, proof: &proof{im: im}}
 	p.Read = func(addr, n uint64) []byte { return im.Code(addr-m.at.Slide, n) }
 	return m
 }
@@ -131,12 +134,23 @@ func (m *module) slide(by uint64) {
 // fill adds files. built returns the result that the module was made from, or
 // why it isn't known.
 func (s *Session) fill(m *module, in []*member, built func(*unit) (compiled, string)) {
-	was := map[string]compiled{}
+	was, is, whys := map[string]compiled{}, map[*member]compiled{}, map[*member]string{}
 	for _, e := range in {
 		c, why := built(e.of)
 		m.parts[e.Source] = &part{in: m, unit: e.of, types: c.types, lost: e.locals == nil}
-		if e.unsure != "" {
-			why = e.unsure
+		if whys[e] = cmp.Or(e.unsure, why); c.file != nil {
+			is[e] = c
+		}
+	}
+	proofs := s.proofs(m, is)
+	for _, e := range in {
+		c, why := is[e], whys[e]
+		if f := proofs[e]; f != nil && f.why != "" {
+			p := m.parts[e.Source]
+			if p.other, p.blind = true, f.mute; f.is != nil {
+				p.types = layout.After(c.types, f.is)
+			}
+			why = cmp.Or(why, f.why)
 		}
 		if why != "" {
 			m.prog.Unsure[e.Source] = &link.Unsure{Why: why, File: c.file}
@@ -165,6 +179,8 @@ func (s *Session) fill(m *module, in []*member, built func(*unit) (compiled, str
 		m.prog.Partial[src] = p.lost || m.prog.Optimised[src]
 		if p.used && m.prog.Optimised[src] {
 			m.prog.Foreign[src] = s.differs(p, c)
+			p.other = m.prog.Foreign[src] != "" && p.unit.Repeats()
+			p.blind = p.other && m.im.Quiet()
 		}
 		p.built = m.prog.Objects[src]
 	}
@@ -438,6 +454,7 @@ func (s *Session) open(l agent.Loaded) (*module, error) {
 	}
 	m := newModule(l.Path, im)
 	m.at, m.built, m.fresh = l.Image, fi.ModTime(), true
+	m.proof.built = m.built
 	st, _ := fi.Sys().(*syscall.Stat_t)
 	why := ""
 	if s.joined && !s.loadedFrom(l) || st == nil || uint64(st.Ino) != l.Inode || uint64(fi.Size()) != l.Size || uint64(fi.ModTime().UnixNano()) != l.ModifiedAt {
@@ -1332,7 +1349,10 @@ func (s *Session) patch(units []*unit, saved map[string]bool, res *Result) error
 	if err == nil {
 		r := q.strange(patches)
 		same, no := s.rivals()
-		if r = append(r, same...); no != nil {
+		if r = append(r, same...); no == nil && len(r) == 0 {
+			r, no = q.estranged(patches)
+		}
+		if no != nil {
 			err = no
 		} else if len(r) > 0 {
 			err = &link.Restart{Reasons: r}

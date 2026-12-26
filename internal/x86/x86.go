@@ -2,8 +2,6 @@
 // where it jumps to.
 package x86
 
-import "encoding/binary"
-
 type Kind uint8
 
 const (
@@ -24,6 +22,9 @@ type Inst struct {
 	Rel  int64 // of a Jump, JumpIf or Call: the target, from the end of the instruction
 	Cond byte  // of a JumpIf: which condition
 	Disp int   // where the 4 bytes of a place relative to its end are in it, or 0
+	Off  int64 // what it adds to a register for an address, if that isn't in the stack
+	Imm  int   // how many bytes of a constant it ends with
+	Sum  bool  // it adds the constant to a register, takes it away or shifts by it
 }
 
 const (
@@ -72,7 +73,7 @@ func init() {
 // Decode reads the instruction at the start of b. It returns false if it
 // doesn't know it.
 func Decode(b []byte) (in Inst, ok bool) {
-	i, short, wide, rep, high := 0, false, false, false, false
+	i, short, wide, rep, high, segment := 0, false, false, false, false, false
 	at := func(n int) byte {
 		if n < len(b) {
 			return b[n]
@@ -86,7 +87,9 @@ prefixes:
 			short = true
 		case 0xf3:
 			rep = true
-		case 0x67, 0xf2, 0x2e, 0x36, 0x3e, 0x26, 0x64, 0x65, 0xf0:
+		case 0x64, 0x65:
+			segment = true
+		case 0x67, 0xf2, 0x2e, 0x36, 0x3e, 0x26, 0xf0:
 		default:
 			break prefixes
 		}
@@ -153,28 +156,38 @@ prefixes:
 	if form&bad != 0 {
 		return in, false
 	}
-	reg := byte(0)
+	reg, direct := byte(0), false
 	if form&modrm != 0 {
 		m := at(i)
 		i++
 		mod, rm := m>>6, m&7
-		reg = m >> 3 & 7
+		reg, direct = m>>3&7, mod == 3
+		base := rm
 		if mod != 3 && rm == 4 {
-			if mod == 0 && at(i)&7 == 5 {
+			if base = at(i) & 7; mod == 0 && base == 5 {
+				in.Off = rel(b, i+1, 4)
 				i += 4
 			}
 			i++
 		}
+		stack := !high && (base == 4 || base == 5)
 		switch {
 		case mod == 1:
+			if !stack {
+				in.Off = rel(b, i, 1)
+			}
 			i++
 		case mod == 2:
+			if !stack {
+				in.Off = rel(b, i, 4)
+			}
 			i += 4
 		case mod == 0 && rm == 5:
 			in.Disp = i
 			i += 4
 		}
 	}
+	args := i
 	if form&imm8 != 0 {
 		i++
 	}
@@ -213,8 +226,8 @@ prefixes:
 		return in, false
 	}
 	in.Len = i
-	rel8 := func() int64 { return int64(int8(b[i-1])) }
-	rel32 := func() int64 { return int64(int32(binary.LittleEndian.Uint32(b[i-4:]))) }
+	rel8 := func() int64 { return rel(b, i-1, 1) }
+	rel32 := func() int64 { return rel(b, i-4, 4) }
 	switch {
 	case space == 0 && op == 0x90 && !rep && !high, space == 1 && op == 0x1f:
 		in.Kind = Nop
@@ -237,5 +250,26 @@ prefixes:
 	case space == 0 && (op == 0xc2 || op == 0xc3):
 		in.Kind = Return
 	}
+	if segment {
+		in.Off = 0
+	}
+	if in.Kind == Other {
+		in.Imm = i - args
+		in.Sum = in.Imm > 0 && space == 0 && (direct && (op >= 0x80 && op <= 0x83 && (reg == 0 || reg == 5) || op&0xfe == 0xc0) || op == 0x05 || op == 0x2d)
+	}
 	return in, true
 }
+
+// rel reads a signed number of n bytes, or 0 if b ends before.
+func rel(b []byte, at, n int) (v int64) {
+	if at+n > len(b) {
+		return 0
+	}
+	for i := n - 1; i >= 0; i-- {
+		v = v<<8 | int64(b[at+i])
+	}
+	return v << (64 - 8*n) >> (64 - 8*n)
+}
+
+// Constant returns the constant at the end of an instruction.
+func (in Inst) Constant(b []byte) int64 { return rel(b, in.Len-in.Imm, in.Imm) }

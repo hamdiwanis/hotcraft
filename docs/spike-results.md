@@ -1400,6 +1400,14 @@ nested function's jump to a label of the function around it went to the old copy
   comes first, goes into all files that include that name. If only a macro names
   it, hotcraft doesn't notice, and such a file keeps the old header until you save
   it.
+- **Commands that aren't those of the build** show if they change a file's code, a
+  variable's size or a struct that its debug information has. If a file looks
+  the same either way, hotcraft can't tell. Its edits are refused if it has a
+  struct from a header that another file shows to be laid out otherwise in the
+  program. Without `-g`, a common header is enough. A macro with another value
+  isn't noticed there. Not compared: a function with `__TIME__` or `__DATE__` in its
+  code, and files built with `-mbranches-within-32B-boundaries` or
+  `-mtls-dialect=gnu2`. In an optimised file, these count as other code.
 - **A start script** (`-exe`) reaches the program only if the program inherits
   the environment: `sudo` and `env -i` don't pass it on. On macOS, neither do
   the system's own shells, so hotcraft refuses scripts for them.

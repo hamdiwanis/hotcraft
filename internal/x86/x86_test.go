@@ -40,26 +40,34 @@ func TestDecode(t *testing.T) {
 		{"ffd0", Inst{Len: 2, Kind: CallAny}},
 		{"ff1510000000", Inst{Len: 6, Kind: CallAny, Disp: 2}},
 		{"3effe0", Inst{Len: 3, Kind: JumpAny}},
-		{"803d0000000000", Inst{Len: 7, Disp: 2}},              // cmpb $0, x(%rip)
-		{"66c70500000000ffff", Inst{Len: 9, Disp: 3}},          // movw $-1, x(%rip)
-		{"48c70500000000ffffffff", Inst{Len: 11, Disp: 3}},     // movq $-1, x(%rip)
-		{"660f70050000000000", Inst{Len: 9, Disp: 4}},          // pshufd $0, x(%rip), %xmm0
-		{"48b80000000000000000", Inst{Len: 10}},                // movabs
-		{"64488b042528000000", Inst{Len: 9}},                   // mov %fs:0x28, %rax
-		{"c5f877", Inst{Len: 3}},                               // vzeroupper
-		{"c4e37d18050000000001", Inst{Len: 10, Disp: 5}},       // vinsertf128
-		{"62f17c4828058000000000", Inst{Len: 10, Disp: 6}},     // vmovaps (evex)
-		{"f7c100000000", Inst{Len: 6}}, {"f7d1", Inst{Len: 2}}, // test, not
+		{"803d0000000000", Inst{Len: 7, Disp: 2, Imm: 1}},              // cmpb $0, x(%rip)
+		{"66c70500000000ffff", Inst{Len: 9, Disp: 3, Imm: 2}},          // movw $-1, x(%rip)
+		{"48c70500000000ffffffff", Inst{Len: 11, Disp: 3, Imm: 4}},     // movq $-1, x(%rip)
+		{"660f70050000000000", Inst{Len: 9, Disp: 4, Imm: 1}},          // pshufd $0, x(%rip), %xmm0
+		{"48b80000000000000000", Inst{Len: 10, Imm: 8}},                // movabs
+		{"64488b042528000000", Inst{Len: 9}},                           // mov %fs:0x28, %rax
+		{"c5f877", Inst{Len: 3}},                                       // vzeroupper
+		{"c4e37d18050000000001", Inst{Len: 10, Disp: 5, Imm: 1}},       // vinsertf128
+		{"62f17c4828058000000000", Inst{Len: 10, Disp: 6}},             // vmovaps (evex)
+		{"f7c100000000", Inst{Len: 6, Imm: 4}}, {"f7d1", Inst{Len: 2}}, // test, not
 
 		{"4890", Inst{Len: 2, Kind: Nop}}, {"4190", Inst{Len: 2}}, // xchg %rax, %rax and %eax, %r8d
 
-		{"62f11505588001000000", Inst{Len: 10}},              // vaddph (evex map 5)
-		{"d51055", Inst{Len: 3}},                             // push %r21
-		{"d51090", Inst{Len: 3}},                             // xchg %eax, %r16d
-		{"d5488b0510000000", Inst{Len: 8, Disp: 4}},          // mov x(%rip), %r16
-		{"d518c70500000000ffffffff", Inst{Len: 12, Disp: 4}}, // movq $-1, x(%rip)
-		{"d519ffd0", Inst{Len: 4, Kind: CallAny}},            // call *%r24
-		{"d5c0c4c001", Inst{Len: 5}},                         // pinsrw $1, %r16d, %mm0
+		{"83c003", Inst{Len: 3, Imm: 1, Sum: true}},                          // add $3, %eax
+		{"4881e900010000", Inst{Len: 7, Imm: 4, Sum: true}},                  // sub $256, %rcx
+		{"48c1e004", Inst{Len: 4, Imm: 1, Sum: true}},                        // shl $4, %rax
+		{"83f803", Inst{Len: 3, Imm: 1}}, {"834508ff", Inst{Len: 4, Imm: 1}}, // cmp $3, %eax; addl $-1, 8(%rbp)
+		{"8b4008", Inst{Len: 3, Off: 8}}, {"8b45f8", Inst{Len: 3}}, // mov 8(%rax), %eax and -8(%rbp), %eax
+		{"8b442408", Inst{Len: 4}}, {"418b45f8", Inst{Len: 4, Off: -8}}, // mov 8(%rsp), %eax and -8(%r13), %eax
+		{"8b80c4000000", Inst{Len: 6, Off: 196}},                     // mov 196(%rax), %eax
+		{"8b048500104000", Inst{Len: 7, Off: 0x401000}},              // mov 0x401000(,%rax,4), %eax
+		{"62f11505588001000000", Inst{Len: 10, Off: 1}},              // vaddph (evex map 5)
+		{"d51055", Inst{Len: 3}},                                     // push %r21
+		{"d51090", Inst{Len: 3}},                                     // xchg %eax, %r16d
+		{"d5488b0510000000", Inst{Len: 8, Disp: 4}},                  // mov x(%rip), %r16
+		{"d518c70500000000ffffffff", Inst{Len: 12, Disp: 4, Imm: 4}}, // movq $-1, x(%rip)
+		{"d519ffd0", Inst{Len: 4, Kind: CallAny}},                    // call *%r24
+		{"d5c0c4c001", Inst{Len: 5, Imm: 1}},                         // pinsrw $1, %r16d, %mm0
 	} {
 		if got, ok := Decode(code(t, c.code)); !ok || got != c.want {
 			t.Errorf("%s: %+v %v, want %+v", c.code, got, ok, c.want)

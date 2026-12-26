@@ -141,6 +141,7 @@ type Session struct {
 	hookAt   uint64 // memory for what they are told
 	roomSize uint64 // of the program's
 	around   around
+	proved   sync.Map   // by provedKey
 	memo     agent.Note // what the program knows about it
 
 	needs   map[uint64][]uint64 // for each function of a change what agent.Code.Uses says
@@ -414,7 +415,7 @@ func (s *Session) Read(ctx context.Context, db, exe string) (int, error) {
 	stale := slices.DeleteFunc(slices.Clone(b.units), (*unit).current)
 	if len(stale) > 0 {
 		b.basis = newBasis()
-		b.basis.in = in
+		b.basis.in, b.basis.proof = in, d.proof
 		b.basis.add(stale)
 		b.basis.reuse(s.basis)
 	}
@@ -471,6 +472,7 @@ func (s *Session) Read(ctx context.Context, db, exe string) (int, error) {
 // program describes a program that wasn't patched. Addresses are as linked.
 func (s *Session) program(d *disk) *module {
 	m := newModule(d.path, d.image)
+	m.proof = d.proof
 	m.built = time.Unix(0, d.version.changed)
 	m.prog.TLSBase, m.prog.Lasting = uint64(d.image.TPOff), true
 	m.prog.Globals = m.known(d.image.Globals)

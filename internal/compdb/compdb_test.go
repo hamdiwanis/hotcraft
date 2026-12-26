@@ -74,3 +74,24 @@ func TestCounts(t *testing.T) {
 		t.Error(got)
 	}
 }
+
+func TestAsBuilt(t *testing.T) {
+	e := Entry{Dir: "/p", Source: "/p/a.c", Args: strings.Fields("cc -DX -c a.c")}
+	built := e.AsBuilt()
+	if got := strings.Join(built.flags(), " "); got != "cc -DX -g -fno-lto -ffunction-sections -fdata-sections" {
+		t.Error(got)
+	}
+	if !slices.Contains(e.flags(), "-fno-inline") {
+		t.Error("the entry itself was changed")
+	}
+}
+
+func TestRepeats(t *testing.T) {
+	for args, want := range map[string]bool{"cc -O2 -c a.c": true, "cc -flto -c a.c": false, "cc -flto=thin -c a.c": false, "cc -fno-lto -c a.c": true,
+		"cc --coverage -c a.c": false, "cc -fprofile-generate=d -c a.c": false, "cc -fprofile-use -c a.c": true,
+		"cc -Wa,--noexecstack,-mbranches-within-32B-boundaries -c a.c": false, "cc -malign-branch=jcc -c a.c": false, "cc -mtls-dialect=gnu2 -c a.c": false, "cc -mtls-dialect=gnu -c a.c": true, "cc -Wa,--noexecstack -c a.c": true} {
+		if got := (&Entry{Args: strings.Fields(args)}).Repeats(); got != want {
+			t.Errorf("%s: %v", args, got)
+		}
+	}
+}

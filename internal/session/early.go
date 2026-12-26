@@ -126,8 +126,12 @@ func (s *Session) simple(u *unit) bool {
 // description of the program is for this: Learn begins with the first one.
 func (s *Session) admit(u *unit) bool {
 	t, m := s.basis, s.exe
+	whole := func() bool {
+		p := m.parts[u.Source]
+		return p != nil && p.used && !p.lost && !m.prog.Partial[u.Source]
+	}
 	if m.parts[u.Source] != nil {
-		return true
+		return whole()
 	}
 	in := slices.DeleteFunc(slices.Clone(t.in), func(e *member) bool { return e.Source != u.Source })
 	if len(in) != 1 || in[0].of != u || in[0].locals == nil || in[0].unsure != "" {
@@ -161,8 +165,7 @@ func (s *Session) admit(u *unit) bool {
 		}
 		s.fill(m, in, func(*unit) (compiled, string) { return c, "" })
 	})
-	p := m.parts[u.Source]
-	return p != nil && p.used && !p.lost && !m.prog.Partial[u.Source]
+	return whole()
 }
 
 // linked does something with addresses as they are in the program's file.
@@ -277,6 +280,11 @@ func (s *Session) repeat(r *quick) string {
 		if v != u && slices.Contains(v.files(), u.Source) {
 			return filepath.Base(v.Source) + " includes it"
 		}
+	}
+	if why, err := s.against(m, u); err != nil {
+		return err.Error()
+	} else if why != "" {
+		return why
 	}
 	last := u.last
 	defer func() { u.last = last }()

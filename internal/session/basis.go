@@ -36,6 +36,7 @@ type basis struct {
 
 	units  []*unit // without a result that still holds
 	in     []*member
+	proof  *proof                       // of the program
 	behind map[string][]string          // headers that are newer than a source's object file, but not than the program
 	made   map[string]time.Time         // when the build made something of a source
 	libs   []func(why map[*unit]string) // fit those that were loaded meanwhile
@@ -260,7 +261,13 @@ func (s *Session) compileOnce(ctx context.Context, t *basis, u *unit) {
 			ctx = j.ctx
 		}
 	}
-	c, err := promptly(ctx, func(ctx context.Context) (compiled, error) { return s.compileFirst(ctx, t, u) })
+	c, err := promptly(ctx, func(ctx context.Context) (compiled, error) {
+		c, err := s.compileFirst(ctx, t, u)
+		if i := slices.IndexFunc(t.in, func(e *member) bool { return e.of == u }); err == nil && i >= 0 {
+			_, err = s.proves(ctx, t, t.proof, t.in[i], c)
+		}
+		return c, err
+	})
 	c.object = nil
 	t.mu.Lock()
 	defer t.mu.Unlock()

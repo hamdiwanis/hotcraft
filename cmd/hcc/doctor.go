@@ -292,7 +292,11 @@ func (d *doctor) commands(exe string) {
 	}
 	unsure := s.Unsure()
 	for _, f := range slices.Sorted(maps.Keys(unsure)) {
-		d.doubt("Build with -g. If that doesn't help, give the files different names, or build each only once", "saves of %s will be refused: %s", here(f), unsure[f])
+		fix := "Build with -g. If that doesn't help, give the files different names, or build each only once"
+		if strings.HasSuffix(unsure[f], "in compile_commands.json gives") {
+			fix = d.again("Build the program again. If that doesn't help, compile_commands.json has other options than the build")
+		}
+		d.doubt(fix, "saves of %s will be refused: %s", here(f), unsure[f])
 	}
 }
 

@@ -332,7 +332,7 @@ func (e *Entry) under(root string, copied func(path string) bool, done map[*Entr
 		}
 		return path
 	}
-	out := &Entry{Dir: root + e.Dir, Source: root + e.Source, Root: root, modules: e.modules}
+	out := &Entry{Dir: root + e.Dir, Source: root + e.Source, Root: root, modules: e.modules, Exact: e.Exact}
 	done[e] = out
 	out.hash += root
 	out.Imports = slices.Clone(e.Imports)

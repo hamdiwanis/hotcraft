@@ -3,6 +3,7 @@
 package image
 
 import (
+	"cmp"
 	"debug/elf"
 	"fmt"
 	"os"
@@ -32,7 +33,8 @@ type Image struct {
 	Machine elf.Machine // 0 on macOS
 	Globals map[string]Sym
 	Library Library
-	Bare    bool // it has no symbol table
+	Bare    bool     // it has no symbol table
+	Makers  []string // the compilers of its files, if they say so (Linux)
 	units   []unit
 	sources []*source // of an ELF program with debug information
 	sized   bool      // the symbols' sizes are exact
@@ -51,6 +53,7 @@ type Image struct {
 	Loads bool   // it finds functions by name while it runs
 
 	stacks string
+	fixed  [2]uint64 // where it always is, or nothing (Linux)
 }
 
 // Code returns the program's bytes at an address, or fewer if it has none.
@@ -121,12 +124,17 @@ func (im *Image) readELF() error {
 	if err != nil {
 		return fmt.Errorf("no symbol table (is the program stripped?): %w", err)
 	}
+	im.Makers = obj.Makers(e)
 	im.ExecStack = !slices.ContainsFunc(e.Progs, func(p *elf.Prog) bool { return p.Type == elf.PT_GNU_STACK && p.Flags&elf.PF_X == 0 })
 	if err := im.readSlots(e); err != nil {
 		return err
 	}
 	im.Static = static(e)
 	for _, p := range e.Progs {
+		if p.Type == elf.PT_LOAD && e.Type == elf.ET_EXEC {
+			im.fixed[0] = min(p.Vaddr, cmp.Or(im.fixed[0], p.Vaddr))
+			im.fixed[1] = max(p.Vaddr+p.Memsz, im.fixed[1])
+		}
 		if p.Type == elf.PT_TLS {
 			if al := max(p.Align, 1); e.Machine == elf.EM_AARCH64 {
 				// The block comes after 16 bytes that belong to the C library.

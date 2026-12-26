@@ -151,3 +151,18 @@ func TestAfter(t *testing.T) {
 		t.Errorf("unnamed types: %q", got)
 	}
 }
+
+func TestVersion(t *testing.T) {
+	for producer, want := range map[string]string{
+		"GNU C++17 13.3.0 -mtune=generic -march=x86-64 -g": "13.3.0",
+		"GNU C17 13.3.0 -g":                              "13.3.0",
+		"GNU AS 2.42":                                    "2.42",
+		"Ubuntu clang version 18.1.3 (1ubuntu1)":         "Ubuntu clang version 18.1.3 (1ubuntu1)",
+		"Apple clang version 17.0.0 (clang-1700.0.13.5)": "Apple clang version 17.0.0 (clang-1700.0.13.5)",
+		"clang version 21.1.0 -g -O2 -c a.c":             "clang version 21.1.0",
+	} {
+		if got := version(producer); got != want {
+			t.Errorf("%q: %q, want %q", producer, got, want)
+		}
+	}
+}

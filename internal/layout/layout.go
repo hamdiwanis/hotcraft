@@ -34,6 +34,17 @@ import (
 // the function follows after a tab.
 type Types map[string]string
 
+// Compiler is the name under which Types has the compiler's version.
+const Compiler = "the compiler"
+
+func version(producer string) string {
+	producer, _, _ = strings.Cut(producer, " -")
+	if f := strings.SplitN(producer, " ", 3); f[0] == "GNU" && len(f) == 3 {
+		return f[2] // without the language
+	}
+	return producer
+}
+
 // Lambdas has what the debug information says about each lambda, by the symbol
 // of its body.
 type Lambdas map[string]obj.Lambda
@@ -48,8 +59,19 @@ func Read(path string, source func(string) ([]byte, error)) (Types, Lambdas, err
 	if file == nil {
 		return Types{}, nil, nil // the source is empty
 	}
+	return readAll(file, syms, source)
+}
+
+// ReadUnit is Read for one unit of a program, without the lambdas. names has
+// the program's symbols by address.
+func ReadUnit(d *dwarf.Data, names map[uint64]string, addresses []byte, threadLocals []string) (Types, error) {
+	out, _, err := readAll(d, symbols{names: names, table: addresses, threadLocals: threadLocals}, func(string) ([]byte, error) { return nil, nil })
+	return out, err
+}
+
+func readAll(file *dwarf.Data, syms symbols, source func(string) ([]byte, error)) (out Types, lambdas Lambdas, err error) {
 	d := &data{Data: file, named: map[dwarf.Offset]string{}, enums: map[dwarf.Offset]string{}, stored: Types{}, has: map[string]bool{}, places: map[dwarf.Offset]string{}}
-	out, lambdas := Types{}, Lambdas{}
+	out, lambdas = Types{}, Lambdas{}
 	calls := &operators{declared: map[dwarf.Offset]declaration{}, class: map[dwarf.Offset]*dwarf.Entry{}, body: map[dwarf.Offset][]string{}, passed: map[dwarf.Offset]bool{}, source: source, lines: map[string][]string{}, inlined: map[string]int{}, functions: map[string]string{},
 		objects: objects{symbols: syms}}
 	if err := walk(d, d.Reader(), "", out, calls); err != nil {
@@ -363,7 +385,7 @@ func same(old, new string) bool {
 func Changed(old, new Types) []string {
 	var out []string
 	for n, l := range new {
-		if o, ok := old[n]; ok && !strings.HasPrefix(n, "object ") && compare(n, o, l) != alike {
+		if o, ok := old[n]; ok && n != Compiler && !strings.HasPrefix(n, "object ") && compare(n, o, l) != alike {
 			out = append(out, n)
 		}
 	}
@@ -373,7 +395,9 @@ func Changed(old, new Types) []string {
 
 // Unclear reports whether one of several with the same name was added or
 // removed, so nobody can tell which of the others is which.
-func Unclear(name, old, new string) bool { return compare(name, old, new) == unclear }
+func Unclear(name, old, new string) bool {
+	return name != Compiler && compare(name, old, new) == unclear
+}
 
 type difference int
 
@@ -600,6 +624,9 @@ func walk(d *data, r *dwarf.Reader, scope string, out Types, calls *operators) e
 			}
 		case dwarf.TagCompileUnit:
 			calls.dir, _ = e.Val(dwarf.AttrCompDir).(string)
+			if made, _ := e.Val(dwarf.AttrProducer).(string); made != "" {
+				out[Compiler] = version(made)
+			}
 			calls.files = files(d.Data, e)
 		case dwarf.TagLexDwarfBlock:
 		case dwarf.TagVariable, dwarf.TagMember:
@@ -792,7 +819,9 @@ func passed(d *data, e *dwarf.Entry, depth int) (string, error) {
 // const doesn't matter.
 func typeName(d *data, e *dwarf.Entry, behind bool, depth int) (string, error) {
 	off, ok := e.Val(dwarf.AttrType).(dwarf.Offset)
-	if !ok {
+	if !ok && e.Val(dwarf.AttrType) != nil {
+		return "?", nil // in a unit of its own (-fdebug-types-section)
+	} else if !ok {
 		return "void", nil
 	}
 	if n := d.named[off]; n != "" { // it has an entry of its own
@@ -803,6 +832,9 @@ func typeName(d *data, e *dwarf.Entry, behind bool, depth int) (string, error) {
 	t, err := r.Next()
 	if err != nil || t == nil {
 		return "?", err
+	}
+	if t.Val(dwarf.AttrSignature) != nil {
+		return "?", nil
 	}
 	if t.Tag == dwarf.TagEnumerationType {
 		if err := d.store(t, e); err != nil {
