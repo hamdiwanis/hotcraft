@@ -147,7 +147,7 @@ func (s *Session) original(p *part, r link.Redirect, code string) *body {
 // been replaced since.
 func (s *Session) file(m *module) (string, error) {
 	if m == s.exe {
-		return fmt.Sprintf("/proc/%d/exe", s.Conn.PID), nil
+		return pause.Proc(int(s.Conn.PID), "exe"), nil
 	}
 	fi, err := os.Stat(m.path)
 	if err == nil && (uint64(fi.Size()) != m.at.Size || uint64(fi.ModTime().UnixNano()) != m.at.ModifiedAt) {

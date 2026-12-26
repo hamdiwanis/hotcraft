@@ -72,7 +72,11 @@ func TestWaiting(t *testing.T) {
 func TestEndedMainThread(t *testing.T) {
 	a := startProgram(t, "blocked", "0", "x")
 	a.patched(a.edit("blocked.c", "return 1; }\n\nstatic double", "return 2; }\n\nstatic double"), "value")
-	a.want(a.next(), "value", "2")
+	st := a.next()
+	a.want(st, "value", "2")
+	if !a.signals() {
+		a.want(st, "poll", "0", "select", "0", "recv", "0", "epoll", "0", "sigwait", "0", "semop", "0")
+	}
 }
 
 // TestExitStatus patches a program until it ends on its own. hotcraft must

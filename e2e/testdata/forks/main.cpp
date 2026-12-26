@@ -5,8 +5,10 @@
 #include <cstring>
 #include <ctime>
 #include <fcntl.h>
+#include <pthread.h>
 #include <sys/select.h>
 #include <sys/wait.h>
+#include <thread>
 #include <unistd.h>
 
 static long now() {
@@ -39,6 +41,10 @@ static void start(const char *name) {
 	if (getenv("CLOSE"))
 		for (int fd = 3; fd < 4096; fd++) close(fd);
 	if (!strcmp(name, "outer")) start("inner");
+	if (getenv("ENDED")) {
+		std::thread(work, name).detach();
+		pthread_exit(nullptr);
+	}
 	work(name);
 }
 
@@ -64,7 +70,7 @@ static int short_fork(int *slowest) {
 	return status;
 }
 
-int main(int argc, char **argv) {
+static int run(int argc, char **argv) {
 	const char *mode = argc > 1 ? argv[1] : "";
 	if (!strcmp(mode, "helper")) work("helper");
 	if (!strcmp(mode, "short")) {
@@ -101,4 +107,10 @@ int main(int argc, char **argv) {
 		print("main", n);
 		usleep(10000);
 	}
+}
+
+int main(int argc, char **argv) {
+	if (!getenv("ENDED")) return run(argc, argv);
+	std::thread(run, argc, argv).detach();
+	pthread_exit(nullptr);
 }

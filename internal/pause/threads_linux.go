@@ -2,7 +2,6 @@ package pause
 
 import (
 	"errors"
-	"fmt"
 	"os"
 	"slices"
 	"syscall"
@@ -34,7 +33,7 @@ func CopyThreads(pid int, regs []uint64) ([]Thread, error) { return copyThreads(
 // Kept lists what calls of a thread keep in registers, by Call.To. It leaves out
 // those for which the unwind tables don't tell.
 func (t *Thread) Kept(pid int, loaded []Frame) map[uint64]Kept {
-	mem, err := os.Open(fmt.Sprintf("/proc/%d/mem", pid))
+	mem, err := os.Open(Proc(pid, "mem"))
 	if err != nil {
 		return nil
 	}
@@ -62,7 +61,7 @@ func (t *Thread) Kept(pid int, loaded []Frame) map[uint64]Kept {
 }
 
 func copyThreads(pid int, threads []frame) (out []Thread, err error) {
-	mem, err := os.Open(fmt.Sprintf("/proc/%d/mem", pid))
+	mem, err := os.Open(Proc(pid, "mem"))
 	if err != nil {
 		return nil, errStacks
 	}

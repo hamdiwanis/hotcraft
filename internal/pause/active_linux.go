@@ -1,14 +1,13 @@
 package pause
 
 import (
-	"fmt"
 	"os"
 	"slices"
 	"syscall"
 )
 
 func (t *tracer) Active(code, frames, ours, main [][2]uint64, held int, stack uint64) (int, bool) {
-	mem, err := os.Open(fmt.Sprintf("/proc/%d/mem", t.pid))
+	mem, err := os.Open(Proc(t.pid, "mem"))
 	if err != nil {
 		return len(code), true
 	}

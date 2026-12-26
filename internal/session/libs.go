@@ -672,7 +672,7 @@ func (s *Session) loadedFrom(l agent.Loaded) bool {
 	if runtime.GOOS != "linux" {
 		return true
 	}
-	maps, _ := os.ReadFile(fmt.Sprintf("/proc/%d/maps", s.Conn.PID))
+	maps, _ := os.ReadFile(pause.Proc(int(s.Conn.PID), "maps"))
 	_, line, _ := strings.Cut("\n"+string(maps), fmt.Sprintf("\n%08x-", l.From))
 	line, _, _ = strings.Cut(line, "\n")
 	return strings.HasSuffix(line, " "+l.Path)

@@ -104,6 +104,7 @@ write it only when something in it is different.
 | `the program runs in a PID namespace of its own, most likely a container. Run hcc in there`<br>`the program sees other files than hcc (it has a mount namespace of its own), most likely in a container. Run hcc in there` | See [containers](containers.md#attach) |
 | `the program doesn't load the agent: it may still be loading another library` | Try again |
 | `hcc attach needs Linux 5.6 or newer` | Start the program with `hcc run` |
+| `the program's main thread has ended, and hcc attach needs Linux 6.9 for such a program` | Start the program with `hcc run` |
 | `hcc attach doesn't work on this kind of machine yet; start the program with hcc run` | Do that |
 
 ## Report a problem

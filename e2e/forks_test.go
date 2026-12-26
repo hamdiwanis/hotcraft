@@ -126,6 +126,14 @@ func TestForkedWorkers(t *testing.T) { testForkedWorkers(t) }
 // Each patch needs more memory than the program had when it forked.
 func TestForkedWorkersRooms(t *testing.T) { testForkedWorkers(t, "HOTCRAFT_POOL=0") }
 
+// The program and its forks go on without their main threads.
+func TestForkedWorkersEnded(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("only Linux keeps an ended main thread")
+	}
+	testForkedWorkers(t, "ENDED=1")
+}
+
 func TestForkedWorkersSignals(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("macOS suspends threads directly")

@@ -3,7 +3,6 @@ package pause
 import (
 	"fmt"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -55,18 +54,13 @@ type process struct {
 }
 
 func sharer(pid int) process {
-	p := process{tid: pid}
-	if ended(pid, pid) {
-		tids, _ := (&tracer{pid: pid}).tids()
-		if i := slices.IndexFunc(tids, func(tid int) bool { return !ended(pid, tid) }); i >= 0 {
-			p.tid = tids[i]
-		}
-	}
+	p := process{tid: living(pid)}
 	p.kcmp, p.was = kcmp(p.tid, p.tid), used(p.tid)
 	return p
 }
 
 func (p process) shares(pid int) (is, sure bool) {
+	pid = living(pid)
 	if p.kcmp {
 		return kcmp(p.tid, pid), true
 	}

@@ -20,6 +20,7 @@ import (
 	"github.com/hamdiwanis/hotcraft/internal/image"
 	"github.com/hamdiwanis/hotcraft/internal/link"
 	"github.com/hamdiwanis/hotcraft/internal/obj"
+	"github.com/hamdiwanis/hotcraft/internal/pause"
 )
 
 // disk is the program as it was built last, and what it was built from.
@@ -688,7 +689,7 @@ func mentioned(pid int, exe string) (map[string]bool, error) {
 	if runtime.GOOS == "darwin" {
 		return out, nil
 	}
-	f, err := os.Open(fmt.Sprintf("/proc/%d/maps", pid))
+	f, err := os.Open(pause.Proc(pid, "maps"))
 	if err != nil {
 		return nil, err
 	}

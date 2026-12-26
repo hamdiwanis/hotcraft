@@ -154,6 +154,12 @@ func (t *Target) Load(ctx context.Context, lib string) (*agent.Conn, error) {
 	p := t.p
 	var conn net.Conn
 	why, begun := "", time.Now()
+	files := t.fd // stands for a thread that has the program's open files
+	defer func() {
+		if files != t.fd {
+			syscall.Close(files)
+		}
+	}()
 	pick := func(threads []pause.Stopped) (int, uint64, error) {
 		if err := context.Cause(ctx); err != nil {
 			return 0, 0, err
@@ -170,13 +176,21 @@ func (t *Target) Load(ctx context.Context, lib string) (*agent.Conn, error) {
 		for i, th := range threads {
 			err := p.ready(&th.Regs)
 			if err == nil {
-				if err := borrowable(t.proc(fmt.Sprintf("task/%d/status", th.TID))); err != nil {
+				if err := borrowable(fmt.Sprintf("/proc/%d/task/%d/status", t.PID, th.TID)); err != nil {
 					return 0, 0, err
 				}
-				if at := p.unused(); at != 0 {
-					return i, at, nil
+				at := p.unused()
+				if at == 0 {
+					return 0, 0, errors.New("the program has no room for a few more instructions")
 				}
-				return 0, 0, errors.New("the program has no room for a few more instructions")
+				if pause.MainEnded(t.PID) {
+					fd, err := pause.ThreadFD(th.TID)
+					if err != nil {
+						return 0, 0, fmt.Errorf("the program's main thread has ended, and hcc attach needs Linux 6.9 for such a program: %w", err)
+					}
+					files = fd
+				}
+				return i, at, nil
 			}
 			if why == "" {
 				why = fmt.Sprintf("thread %d: %v", th.TID, err)
@@ -185,7 +199,7 @@ func (t *Target) Load(ctx context.Context, lib string) (*agent.Conn, error) {
 		return 0, 0, pause.ErrBusy
 	}
 	t.Stopped, err = pause.Borrow(t.PID, uint64(binary.Size(loader{}))+1024, pick, func(b *pause.Borrowed) error {
-		conn, err = p.start(t.fd, b, code)
+		conn, err = p.start(files, b, code)
 		return err
 	})
 	switch {
@@ -290,7 +304,7 @@ func (p *process) start(pidfd int, b *pause.Borrowed, lib []byte) (_ net.Conn, e
 	// program. The C library compares it with those of earlier agents, whose
 	// file may be closed: hence the dots.
 	text := []string{
-		fmt.Sprintf("/proc/%d%s/fd/%d", p.pid, strings.Repeat("/.", len(p.agents)), fd),
+		p.proc(fmt.Sprintf("%sfd/%d", strings.Repeat("./", len(p.agents)), fd)),
 		"hotcraft_attach",
 		"%s",
 	}

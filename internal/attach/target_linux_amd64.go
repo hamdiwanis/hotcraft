@@ -51,7 +51,7 @@ func Open(pid int) (*Target, error) {
 	return t, nil
 }
 
-func (t *Target) proc(name string) string { return fmt.Sprintf("/proc/%d/%s", t.PID, name) }
+func (t *Target) proc(name string) string { return pause.Proc(t.PID, name) }
 
 func (t *Target) Close() {
 	syscall.Close(t.fd)
@@ -97,7 +97,7 @@ func (t *Target) check() error {
 	case "Z", "X", "":
 		return errors.New("the program has ended")
 	}
-	if ids := strings.Fields(status(st, "NSpid")); len(ids) > 0 && ids[len(ids)-1] != strconv.Itoa(t.PID) {
+	if ids := strings.Fields(status(fmt.Sprintf("/proc/%d/status", t.PID), "NSpid")); len(ids) > 0 && ids[len(ids)-1] != strconv.Itoa(t.PID) {
 		return errNamespace
 	}
 	// The thread of an hcc that has just ended may need a moment to end too.
@@ -185,9 +185,9 @@ func (p *process) note() (n *agent.Note) {
 
 // edited reports whether the agent has a connection: its thread ends with it.
 func (t *Target) edited() bool {
-	tasks, _ := os.ReadDir(t.proc("task"))
+	tasks, _ := os.ReadDir(fmt.Sprintf("/proc/%d/task", t.PID))
 	return slices.ContainsFunc(tasks, func(d os.DirEntry) bool {
-		name, _ := os.ReadFile(t.proc("task/" + d.Name() + "/comm"))
+		name, _ := os.ReadFile(fmt.Sprintf("/proc/%d/task/%s/comm", t.PID, d.Name()))
 		return strings.TrimSpace(string(name)) == agentName
 	})
 }

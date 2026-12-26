@@ -11,7 +11,7 @@ import (
 // returns fails if a thread comes back to where busy says: a call returns there,
 // or a signal handler interrupted it there. Any such address on a stack counts.
 func (t *tracer) returns(threads []frame, busy Busy) error {
-	mem, err := os.Open(fmt.Sprintf("/proc/%d/mem", t.pid))
+	mem, err := os.Open(Proc(t.pid, "mem"))
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}

@@ -17,7 +17,7 @@ const guardGap = 1 << 20
 // The result is 0 if sp may be in a stack that the program made by itself:
 // nothing shows where that ends.
 func Room(pid int, sp, own uint64, others []uint64) uint64 {
-	mem, err := os.Open(fmt.Sprintf("/proc/%d/mem", pid))
+	mem, err := os.Open(Proc(pid, "mem"))
 	if err != nil {
 		return 0
 	}

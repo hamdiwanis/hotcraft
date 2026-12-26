@@ -117,7 +117,7 @@ func openProcess(pid int) (*process, error) {
 	return p, err
 }
 
-func (p *process) proc(name string) string { return fmt.Sprintf("/proc/%d/%s", p.pid, name) }
+func (p *process) proc(name string) string { return pause.Proc(p.pid, name) }
 
 // look finds out what is loaded.
 func (p *process) look() error {

@@ -154,7 +154,7 @@ func (s *Session) uses(old []link.Moved) (out []Use, err error) {
 	}
 	code := program{s: s}
 	if runtime.GOOS == "linux" {
-		mem, err := os.Open(fmt.Sprintf("/proc/%d/mem", s.Conn.PID))
+		mem, err := os.Open(pause.Proc(int(s.Conn.PID), "mem"))
 		if err != nil {
 			return nil, err
 		}
@@ -242,7 +242,7 @@ func (s *Session) arguments() uint64 {
 	if runtime.GOOS != "linux" {
 		return ^uint64(0)
 	}
-	b, _ := os.ReadFile(fmt.Sprintf("/proc/%d/stat", s.Conn.PID))
+	b, _ := os.ReadFile(pause.Proc(int(s.Conn.PID), "stat"))
 	stat := strings.Fields(string(b[bytes.LastIndexByte(b, ')')+1:]))
 	const startStack = 28 - 3
 	if len(stat) <= startStack {

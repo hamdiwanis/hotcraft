@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 	"strings"
+
+	"github.com/hamdiwanis/hotcraft/internal/pause"
 )
 
 func traced(pid int) bool {
@@ -18,7 +20,7 @@ func stopped(pid int) bool {
 }
 
 func status(pid int, name string) string {
-	b, _ := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+	b, _ := os.ReadFile(pause.Proc(pid, "status"))
 	_, rest, _ := strings.Cut(string(b), "\n"+name+":")
 	return strings.TrimSpace(rest)
 }

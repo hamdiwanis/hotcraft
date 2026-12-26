@@ -2,7 +2,6 @@ package agent
 
 import (
 	"errors"
-	"fmt"
 	"math"
 	"os"
 	"slices"
@@ -10,6 +9,7 @@ import (
 	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/image"
+	"github.com/hamdiwanis/hotcraft/internal/pause"
 )
 
 const opUnwind = 4
@@ -158,11 +158,10 @@ func (a *Conn) unwindersAfter(id uint64) (out []unwinder) {
 
 // file returns where hcc finds what a module was loaded from.
 func (a *Conn) file(l Loaded) string {
-	proc := fmt.Sprintf("/proc/%d/", a.PID)
 	if l.From == a.Exe {
-		return proc + "exe"
+		return pause.Proc(int(a.PID), "exe")
 	}
-	for _, path := range []string{l.Path, proc + "root" + l.Path} {
+	for _, path := range []string{l.Path, pause.Proc(int(a.PID), "root") + l.Path} {
 		if fi, err := os.Stat(path); err == nil && fi.Sys().(*syscall.Stat_t).Ino == l.Inode {
 			return path
 		}

@@ -18,7 +18,7 @@ func (t *tracer) Learn(f []Frame) {
 }
 
 func (t *tracer) Outside(code []Code, since time.Time) error {
-	mem, err := os.Open(fmt.Sprintf("/proc/%d/mem", t.pid))
+	mem, err := os.Open(Proc(t.pid, "mem"))
 	if err != nil {
 		return err
 	}

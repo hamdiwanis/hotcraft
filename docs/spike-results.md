@@ -1506,7 +1506,8 @@ nested function's jump to a label of the function around it went to the old copy
   shadow stack (CET), that use musl or ThreadSanitizer, that were patched
   before, or whose file was built again since they started. No machine with a
   shadow stack was there to try: that check is only tested on the text the
-  kernel writes. It needs Linux 5.6 and glibc 2.34. With an older glibc, a
+  kernel writes. It needs Linux 5.6 (6.9 if the
+  program's main thread has ended) and glibc 2.34. With an older glibc, a
   program linked with `-pthread -ldl` should do too, but that hasn't been tried.
   Linux arm64 is refused.
 - **Attaching leaves a little behind:** one open file and one copy of the agent

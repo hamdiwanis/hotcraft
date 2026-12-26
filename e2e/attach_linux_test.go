@@ -217,8 +217,13 @@ func TestNewFileAttach(t *testing.T) {
 
 // TestAttachBlocked attaches to a program whose threads wait in system calls,
 // take signals, and start and end all the time. It must not notice.
-func TestAttachBlocked(t *testing.T) {
-	a, cmd := alone(t, "blocked")
+func TestAttachBlocked(t *testing.T) { testAttachBlocked(t) }
+
+// The program goes on without its main thread.
+func TestAttachBlockedEnded(t *testing.T) { testAttachBlocked(t, "0", "x") }
+
+func testAttachBlocked(t *testing.T, args ...string) {
+	a, cmd := alone(t, "blocked", args...)
 	a.attach(cmd)
 	a.waitLog("watching")
 	for i := 1; i <= 5; i++ {

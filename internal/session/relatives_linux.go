@@ -6,6 +6,8 @@ import (
 	"os"
 	"strconv"
 	"strings"
+
+	"github.com/hamdiwanis/hotcraft/internal/pause"
 )
 
 // processes is a look at what runs.
@@ -41,17 +43,17 @@ func (processes) parent(pid int) int {
 // exe is the path of a process's executable, and file is where to find that
 // even if there is another one by now.
 func (processes) exe(pid int) string {
-	path, _ := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid))
+	path, _ := os.Readlink(pause.Proc(pid, "exe"))
 	return strings.TrimSuffix(path, " (deleted)")
 }
 
-func (processes) file(pid int) string { return fmt.Sprintf("/proc/%d/exe", pid) }
+func (processes) file(pid int) string { return pause.Proc(pid, "exe") }
 
 func (p processes) name(pid int) string { return p.exe(pid) }
 
 // mapped lists the libraries of a process, and says which ones were replaced.
 func (processes) mapped(pid int) map[string]bool {
-	b, _ := os.ReadFile(fmt.Sprintf("/proc/%d/maps", pid))
+	b, _ := os.ReadFile(pause.Proc(pid, "maps"))
 	files := map[string]bool{}
 	for l := range strings.Lines(string(b)) {
 		if i := strings.IndexByte(l, '/'); i > 0 {
@@ -65,6 +67,6 @@ func (processes) mapped(pid int) map[string]bool {
 // orphan reports whether a process comes from the program with this socket,
 // although the one in between may have ended. The environment has it.
 func (processes) orphan(pid int, socket string) bool {
-	env, _ := os.ReadFile(fmt.Sprintf("/proc/%d/environ", pid))
+	env, _ := os.ReadFile(pause.Proc(pid, "environ"))
 	return bytes.Contains(env, []byte("HOTCRAFT_SOCKET="+socket+"\x00"))
 }

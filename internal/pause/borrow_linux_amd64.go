@@ -107,7 +107,7 @@ func (t *tracer) borrow(room uint64, pick func([]Stopped) (int, uint64, error), 
 	if err != nil {
 		return err
 	}
-	mem, err := os.OpenFile(fmt.Sprintf("/proc/%d/mem", t.pid), os.O_RDWR, 0)
+	mem, err := os.OpenFile(Proc(t.pid, "mem"), os.O_RDWR, 0)
 	if err != nil {
 		return err
 	}

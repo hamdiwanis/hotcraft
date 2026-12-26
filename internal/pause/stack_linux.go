@@ -71,7 +71,7 @@ func listed(regs []uint64) (out []frame) {
 }
 
 func copyStacks(pid int, own [][2]uint64, loaded []Frame, threads []frame) (func() []Stack, error) {
-	mem, err := os.Open(fmt.Sprintf("/proc/%d/mem", pid))
+	mem, err := os.Open(Proc(pid, "mem"))
 	if err != nil {
 		return nil, err
 	}
@@ -120,8 +120,8 @@ func (t *then) ReadAt(b []byte, at int64) (int, error) {
 // maps returns what is mapped, the program's own code, all code with its
 // libraries', and the memory a stack may be in.
 func maps(pid int, own [][2]uint64) (all []region, text, code, stacks []span) {
-	b, _ := os.ReadFile(fmt.Sprintf("/proc/%d/maps", pid))
-	exe, _ := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid))
+	b, _ := os.ReadFile(Proc(pid, "maps"))
+	exe, _ := os.Readlink(Proc(pid, "exe"))
 	for l := range strings.Lines(string(b)) {
 		var r region
 		at, rest, _ := strings.Cut(l, " ") // fmt.Sscanf is too slow while the program stands still
@@ -312,3 +312,23 @@ func Ran(pid int, thread uint64) (ns uint64) {
 // MainEnded reports whether the main thread of a process is over. The others
 // may go on.
 func MainEnded(pid int) bool { return ended(pid, pid) }
+
+// Proc returns where Linux has a file about a process, such as its memory. Once
+// the main thread is over, only the other threads have most of them.
+func Proc(pid int, name string) string {
+	if tid := living(pid); tid != pid {
+		return fmt.Sprintf("/proc/%d/task/%d/%s", pid, tid, name)
+	}
+	return fmt.Sprintf("/proc/%d/%s", pid, name)
+}
+
+// living returns the main thread, or the oldest one that goes on without it.
+func living(pid int) int {
+	if ended(pid, pid) {
+		tids, _ := (&tracer{pid: pid}).tids()
+		if i := slices.IndexFunc(tids, func(tid int) bool { return !ended(pid, tid) }); i >= 0 {
+			return tids[i]
+		}
+	}
+	return pid
+}

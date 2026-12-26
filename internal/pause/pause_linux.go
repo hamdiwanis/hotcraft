@@ -529,8 +529,16 @@ func parent(pid int) int {
 
 // PIDFD returns a file that stands for a process. Unlike the number, it never
 // means another one later.
-func PIDFD(pid int) (int, error) {
-	fd, _, e := syscall.Syscall(sysPidfdOpen, uintptr(pid), 0, 0)
+func PIDFD(pid int) (int, error) { return pidfd(pid, 0) }
+
+// ThreadFD returns a file that stands for one thread (Linux 6.9).
+func ThreadFD(tid int) (int, error) {
+	const thread = syscall.O_EXCL // PIDFD_THREAD
+	return pidfd(tid, thread)
+}
+
+func pidfd(id, flags int) (int, error) {
+	fd, _, e := syscall.Syscall(sysPidfdOpen, uintptr(id), uintptr(flags), 0)
 	if e != 0 {
 		return -1, e
 	}
