@@ -17,7 +17,7 @@ func TestExceptionTables(t *testing.T) {
 				t.Errorf("%s has a name", n)
 			}
 		}
-		return f.Fingerprint(f.Defs["_Z1fi"].Atom)
+		return f.Fingerprint(def(f, "_Z1fi").Atom)
 	}
 	const catch, call = "D d; try { return g(n); } catch (A) { return 1; }", "return g(n);"
 	for _, c := range []struct {
@@ -100,7 +100,7 @@ void g(void) { __asm__("lea .Ltext(%rip), %rax"); }`
 	for _, more := range []string{"nop", ".byte 6"} { // 6 is no instruction
 		print := func(text string) string {
 			f := compile(t, ".c", text, "-O0")
-			a := f.Defs["f"].Atom
+			a := def(f, "f").Atom
 			if len(a.Relocs) != 1 || a.Relocs[0].Unread != (more != "nop") {
 				t.Fatalf("%s: %+v", more, a.Relocs)
 			}

@@ -1,6 +1,7 @@
 package obj
 
 import (
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -31,6 +32,10 @@ int main() { return step(1); }
 `
 
 func TestEdited(t *testing.T) {
+	edited := edited
+	if runtime.GOOS == "darwin" { // it has no aliases
+		edited = strings.Replace(edited, `extern "C" int alias(int) __attribute__((alias("_Z4twini")));`, "", 1)
+	}
 	base := compile(t, ".cpp", edited, "-O0")
 	for _, c := range []struct {
 		was, is string
@@ -67,6 +72,9 @@ func TestEdited(t *testing.T) {
 		{"static int hidden(int x) {", "int hidden(int x) {", "", false},
 		{"&e) { return 1", "&e) { return 1; } catch (int) { return 2", "", false},
 	} {
+		if runtime.GOOS == "darwin" && strings.HasPrefix(c.was, "twin(") {
+			continue
+		}
 		if !strings.Contains(edited, c.was) {
 			t.Fatalf("no %q", c.was)
 		}

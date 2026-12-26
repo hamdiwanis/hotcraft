@@ -72,6 +72,9 @@ func TestIdentifiers(t *testing.T) {
 		"_ZN2ns3VecplERKS0_":     "ns Vec",
 		"_ZGVZN3Foo3getEvE4what": "Foo get",
 	} {
+		if runtime.GOOS == "darwin" {
+			in = "_" + in
+		}
 		if got := strings.Join(identifiers(in), " "); got != want {
 			t.Errorf("%s: %q, want %q", in, got, want)
 		}
@@ -274,7 +277,11 @@ func TestGuess(t *testing.T) {
 	x := &test{all: all, object: all[0]}
 	all[0].fresh, all[1].fresh = true, true
 	p := makePlan(all[0], all, nil)
-	if got := names(x.guess(p, "undefined reference to `_Z4areai'\nundefined reference to `_ZN2ns3Pen4drawEv'")); got != "shapes.lib pen.lib" {
+	prefix := ""
+	if runtime.GOOS == "darwin" {
+		prefix = "_"
+	}
+	if got := names(x.guess(p, "undefined reference to `"+prefix+"_Z4areai'\nundefined reference to `"+prefix+"_ZN2ns3Pen4drawEv'")); got != "shapes.lib pen.lib" {
 		t.Errorf("tries %s", got)
 	}
 	if got := names(x.guess(p, "undefined reference to `ns::Pen::draw()'")); got != "pen.lib" {

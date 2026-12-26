@@ -116,7 +116,7 @@ func TestLooseFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	l.Keep()
-	p.fails(t, "the program has no _Z7fromNewv", user, Change{Source: "new.cpp"})
+	p.fails(t, "the program has no "+prefix()+"_Z7fromNewv", user, Change{Source: "new.cpp"})
 	added.Source = "other.cpp"
 	if l = p.goes(t, user, Change{Source: "new.cpp"}, added); !slices.Equal(l.Joined, []string{"other.cpp"}) || symbols(l.Added) != "Z7fromNewv" {
 		t.Errorf("%+v", l)

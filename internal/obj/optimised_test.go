@@ -37,6 +37,28 @@ func compile(t *testing.T, ext, text string, flags ...string) *File {
 	return f
 }
 
+// def finds a function or variable by the name that it has on Linux.
+func def(f *File, name string) *Sym {
+	if s := f.Defs[name]; s != nil {
+		return s
+	}
+	return f.Defs["_"+name]
+}
+
+// intel returns the options for x86-64 Linux, whose assembly a test has.
+func intel(t *testing.T) []string {
+	t.Helper()
+	if runtime.GOOS == "linux" && runtime.GOARCH == "amd64" {
+		return nil
+	}
+	clang, err := exec.LookPath("clang")
+	if err != nil {
+		t.Skip("only clang compiles for other systems")
+	}
+	t.Setenv("CC", clang)
+	return []string{"-target", "x86_64-linux-gnu"}
+}
+
 func TestNothing(t *testing.T) {
 	for _, ext := range []string{".c", ".cpp"} {
 		if f := compile(t, ext, "extern int n;\n", "-O2"); len(f.Defs) > 0 {
@@ -162,13 +184,13 @@ int f(int x) {
 `, "-O2")
 	got := f.Pointed()
 	for n, want := range map[string]bool{"called": false, "taken": true, "stored": true, "both": false, "f": false} {
-		if got[n] != want {
+		if got[def(f, n).Name] != want {
 			t.Errorf("a pointer to %s: %v, want %v", n, got[n], want)
 		}
 	}
 	var calls []string
-	for _, a := range Calls(f.Defs["f"].Atom) {
-		calls = append(calls, a.Name())
+	for _, a := range Calls(def(f, "f").Atom) {
+		calls = append(calls, strings.TrimPrefix(a.Name(), "_"))
 	}
 	for _, n := range []string{"called", "both"} {
 		if !slices.Contains(calls, n) {
@@ -201,7 +223,7 @@ int f(int x) {
 	return 0;
 }
 `, "-O2")
-	a := f.Defs["f"].Atom
+	a := def(f, "f").Atom
 	cases := f.Cases(a)
 	if len(cases) < 7 {
 		t.Skipf("no jump table, only %v", cases)
@@ -224,10 +246,7 @@ int f() {
 }
 `
 	a, b := compile(t, ".cpp", text, "-O0", "-DTYPE=A"), compile(t, ".cpp", text, "-O0", "-DTYPE=B")
-	n := a.Defs["_Z1fv"]
-	if n == nil {
-		n = a.Defs["__Z1fv"]
-	}
+	n := def(a, "_Z1fv")
 	if a.Fingerprint(n.Atom) == b.Fingerprint(b.Defs[n.Name].Atom) {
 		t.Error("they look the same")
 	}

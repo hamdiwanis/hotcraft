@@ -48,7 +48,7 @@ two:
 				at := f.At(a, r, r.Sym)
 				switch {
 				case to.Kind == Text && to != a:
-					if functions++; at != 0 {
+					if functions++; at != 0 && !(a.Kind != Text && strings.HasSuffix(to.Name(), "jump")) { // clang may have a table of labels
 						t.Errorf("%s: %s refers to %s+%d with relocation %d, addend %d", options, a.Name(), to.Name(), at, r.Kind, r.Add)
 					}
 				case to.Name() == "numbers" && r.Kind != GOTPCRel32 && a.Kind == Text:

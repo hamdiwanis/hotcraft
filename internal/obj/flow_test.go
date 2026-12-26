@@ -39,9 +39,9 @@ func TestPast(t *testing.T) {
 	for _, c := range flows {
 		text := fmt.Sprintf("__asm__(%q);\n", defines.String()+`.section .text.one,"ax"; .type one,@function; one: ret; .size one, .-one
 .section .text.flow,"ax"; .globl flow; .type flow,@function; flow: `+strings.ReplaceAll(c.code, "; .section", "; .size flow, .-flow; .section")+`; .ifndef flow.cold; .size flow, .-flow; .endif; .text`)
-		f := compile(t, ".c", text+"int unused;\n")
-		a := f.Defs["flow"].Atom
-		pieces, parts := f.Past(a, func(s *Sym) bool { return s.Atom == f.Defs["one"].Atom })
+		f := compile(t, ".c", text+"int unused;\n", intel(t)...)
+		a := def(f, "flow").Atom
+		pieces, parts := f.Past(a, func(s *Sym) bool { return s.Atom == def(f, "one").Atom })
 		got := ""
 		for i := range 9 {
 			mark := binary.LittleEndian.AppendUint32([]byte{0xb9}, uint32(0x5a5a5a01+i))
@@ -78,8 +78,8 @@ void flow(int x) {
 }
 `
 	f := compile(t, ".c", text, "-O2")
-	is := func(s *Sym) bool { return s.Atom != nil && s.Atom.Name() != "flow" }
-	a := f.Defs["flow"].Atom
+	is := func(s *Sym) bool { return s.Atom != nil && s.Atom != def(f, "flow").Atom }
+	a := def(f, "flow").Atom
 	pieces, parts := f.Past(a, is)
 	pieces = slices.DeleteFunc(pieces, func(p [2]uint64) bool { // padding between the cases
 		in, _ := f.decode(a.Data[p[0]:])
@@ -129,7 +129,7 @@ int *address(void) { return &m; }
 		"writes": "w", "adds": "w", "counts": "w", "flips": "w", "doubles": "w", "reads": "", "compares": "", "compares5": "", "picks": "", "sees": "strlen",
 		"prints": "printf", "points": "?", "jumps": "?", "ends": "abort",
 	} {
-		w, calls := f.Effects(f.Defs[name].Atom)
+		w, calls := f.Effects(def(f, name).Atom)
 		var got []string
 		if w {
 			got = append(got, "w")
@@ -144,11 +144,11 @@ int *address(void) { return &m; }
 		if strings.Join(got, " ") != want {
 			t.Errorf("%s: %q, want %q", name, got, want)
 		}
-		if !f.Returns(f.Defs[name].Atom) {
+		if !f.Returns(def(f, name).Atom) {
 			t.Errorf("%s has a result", name)
 		}
 	}
-	if f.Returns(f.Defs["none"].Atom) {
+	if f.Returns(def(f, "none").Atom) {
 		t.Error("none has no result")
 	}
 	for name, want := range map[string]string{"strlen": "pure", "sinf": "pure", "memcmp": "pure", "isalpha": "pure", "memcpy": "pure", "__memset_chk": "pure", "printf": "",
@@ -183,7 +183,7 @@ int once(int x) { int r = one(x); out(5); return r; }
 		}
 	}
 	for name, want := range map[string]bool{"_writes": true, "_reads": false, "_one": false} {
-		if w, calls := f.Effects(f.Defs[name].Atom); w != want || len(calls) > 0 {
+		if w, calls := f.Effects(def(f, name).Atom); w != want || len(calls) > 0 {
 			t.Errorf("%s: writes %v, calls %d", name, w, len(calls))
 		}
 	}
@@ -195,9 +195,9 @@ int waits(volatile int *p) { while (*p) {} return 1; }
 int waits2(volatile int *p) { int n = 0; while (*p) n++; return n; }
 int once(volatile int *p) { return *p + 1; }
 `
-	f := compile(t, ".c", source, "-O2", "-fcf-protection=none", "-fno-align-loops")
+	f := compile(t, ".c", source, append(intel(t), "-O2", "-fcf-protection=none", "-fno-align-loops")...)
 	for name, want := range map[string]bool{"waits": true, "waits2": false, "once": false} {
-		if got := f.Again(f.Defs[name].Atom); got != want {
+		if got := f.Again(def(f, name).Atom); got != want {
 			t.Errorf("%s: %v", name, got)
 		}
 	}

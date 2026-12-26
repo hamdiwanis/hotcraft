@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -64,7 +65,7 @@ func TestTypes(t *testing.T) {
 			objects := map[string]string{}
 			for n, of := range first {
 				if n, ok := strings.CutPrefix(n, "object "); ok {
-					if name == "macos" {
+					if name == "macos" || name == "here" && runtime.GOOS == "darwin" {
 						n = strings.TrimPrefix(n, "_")
 					}
 					objects[n] = of

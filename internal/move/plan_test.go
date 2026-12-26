@@ -106,6 +106,15 @@ func onHost(t *testing.T, test func(*testing.T, compiler)) {
 	}
 }
 
+// unguarded compiles without a Mac's check of frames with arrays, which moves
+// the variables.
+func (c compiler) unguarded() compiler {
+	if strings.HasPrefix(c.name, "_") {
+		c.args = append(slices.Clone(c.args), "-fno-stack-protector")
+	}
+	return c
+}
+
 func (c compiler) object(args ...string) (*Func, error) {
 	c.t.Helper()
 	return FromObject(c.file(args...))
@@ -565,7 +574,7 @@ int run(int seed) {
 }
 `
 	is := change(t, was, []string{"\t\ttotal++;\n", "\t\tlong more[4];\n\t\tfill(more);\n\t\ttotal += more[1];\n"})
-	p, old, err := cc.plan(was, is)
+	p, old, err := cc.unguarded().plan(was, is)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -671,6 +680,7 @@ int main(void) {
 	}
 }
 `
+	cc = cc.unguarded()
 	cc.name = strings.Replace(cc.name, "run", "main", 1)
 	must := func(f *Func, err error) *Func {
 		t.Helper()
@@ -693,7 +703,11 @@ int main(void) {
 		}
 	}
 
-	new := change(t, text, []string{"\t\trest(total);\n", "\t\tint extra[40] = {total, 2, 3};\n\t\twide(extra, total);\n"})
+	size := 40
+	if !old.Loose() {
+		size = 1 // in a larger frame, clang gets to the variables in another way
+	}
+	new := change(t, text, []string{"\t\trest(total);\n", fmt.Sprintf("\t\tint extra[%d]", size) + " = {total, 2, 3};\n\t\twide(extra, total);\n"})
 	next := must(cc.compile(new))
 	e, err := NewEdit(old, old, next)
 	if err != nil {
@@ -804,7 +818,11 @@ int run(short seed) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = e.Direct(next); err != nil && !errors.Is(err, ErrMoved) {
+	_, err = e.Direct(next)
+	if cc.name == "_run" && err == nil { // a Mac's clang adds the check, too
+		t.Fatal("it goes on where the check would fail")
+	}
+	if cc.name != "_run" && err != nil && !errors.Is(err, ErrMoved) {
 		t.Fatal(err)
 	}
 	if !old.Loose() {

@@ -58,7 +58,7 @@ func TestNoThreadLocals(t *testing.T) {
 		return 0xffff000, nil
 	}
 	_, err := p.Link([]Change{{Source: "a.cpp", New: build(t, "static thread_local int fresh;\nthread_local int old;\nint f() { return old + ++fresh; }\n")}})
-	if err == nil || !strings.Contains(err.Error(), "new thread-local variable: _ZL5fresh") {
+	if err == nil || !strings.Contains(err.Error(), "new thread-local variable: "+prefix()+"_ZL5fresh") {
 		t.Errorf("want a refusal, got %v", err)
 	}
 }
@@ -132,7 +132,7 @@ func TestExternThreadLocals(t *testing.T) {
 	p := linked(build(t, "int f() { return 1; }\n"))
 	if patch, err := link(p); err == nil {
 		t.Errorf("one from a library was linked: % x", patch.Data)
-	} else if !strings.Contains(err.Error(), "the program has no thread-local variable there") {
+	} else if !strings.Contains(err.Error(), "the program has no thread-local variable "+prefix()+"there") {
 		t.Error(err)
 	}
 	patch, err := link(p, Change{Source: "b.cpp", New: build(t, "__thread int there = 5;\n")})
@@ -142,7 +142,7 @@ func TestExternThreadLocals(t *testing.T) {
 	if len(patch.ThreadLocals) != 1 {
 		t.Errorf("a new one from another file: %+v", patch.ThreadLocals)
 	}
-	p.Globals["there"] = &Known{Addr: ^uint64(0) - 15, Size: 4}
+	p.Globals[prefix()+"there"] = &Known{Addr: ^uint64(0) - 15, Size: 4}
 	if patch, err = link(p); err != nil {
 		t.Fatal(err)
 	}

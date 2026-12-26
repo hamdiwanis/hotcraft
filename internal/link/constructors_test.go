@@ -118,7 +118,7 @@ int order[] = {2, 1};
 			t.Errorf("%s: %v", c.new, err)
 		case c.why == "" && (err != nil || len(p.Inits) == 0):
 			t.Errorf("%s: %v", c.new, err)
-		case c.why != "" && (err == nil || !strings.Contains(err.Error(), c.why)):
+		case c.why != "" && (err == nil || !strings.Contains(strings.ReplaceAll(err.Error(), "it uses "+prefix(), "it uses "), c.why)):
 			t.Errorf("%s: %v, want %s", c.new, err, c.why)
 		}
 	}
@@ -240,6 +240,13 @@ func TestNewConstructors(t *testing.T) {
 		{"", "__attribute__((section(\".preinit_array\"), used)) static void (*hook)() = known;", "a function that runs at startup was added: _ZL5knownv"},
 		{"", "__attribute__((destructor)) static void late() {}", "a function that runs at exit was added: _ZL4latev"},
 	} {
+		if runtime.GOOS == "darwin" {
+			if strings.Contains(c.new, ".preinit_array") {
+				continue
+			}
+			c.new = strings.Replace(c.new, ".init_array", "__DATA,__mod_init_func,mod_init_funcs", 1)
+			c.why = strings.Replace(c.why, "added: ", "added: _", 1)
+		}
 		src := before + c.new
 		if c.old != "" {
 			src = strings.Replace(before, c.old, c.new, 1)

@@ -43,7 +43,7 @@ func TestSame(t *testing.T) {
 		if why != c.why || len(pairs) != c.pairs {
 			t.Errorf("%s: %q and %d pairs, want %q and %d", c.name, why, len(pairs), c.why, c.pairs)
 		}
-		if b.Equate(pairs); why == "" && a.Fingerprint(a.Defs["f"].Atom) != b.Fingerprint(b.Defs["f"].Atom) {
+		if b.Equate(pairs); why == "" && a.Fingerprint(def(a, "f").Atom) != b.Fingerprint(def(b, "f").Atom) {
 			t.Errorf("%s: f still looks changed", c.name)
 		}
 	}
