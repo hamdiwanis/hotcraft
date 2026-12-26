@@ -292,6 +292,8 @@ func name(refs []*Sym) error {
 // readEHFrame splits an .eh_frame section into its records.
 func (f *File) readEHFrame(b []byte, rs []Reloc) error {
 	cies := map[uint64]*Record{}
+	rs = slices.Clone(rs)
+	slices.SortStableFunc(rs, func(a, b Reloc) int { return cmp.Compare(a.Off, b.Off) })
 	for at := uint64(0); at+8 <= uint64(len(b)); {
 		n := uint64(le.Uint32(b[at:]))
 		if n == 0 {
@@ -302,11 +304,10 @@ func (f *File) readEHFrame(b []byte, rs []Reloc) error {
 		}
 		end := at + 4 + n
 		rec := &Record{Data: bytes.Clone(b[at:end])}
-		for _, r := range rs {
-			if r.Off >= at && r.Off < end {
-				r.Off -= at
-				rec.Relocs = append(rec.Relocs, r)
-			}
+		for ; len(rs) > 0 && rs[0].Off < end; rs = rs[1:] {
+			r := rs[0]
+			r.Off -= at
+			rec.Relocs = append(rec.Relocs, r)
 		}
 		if id := uint64(le.Uint32(b[at+4:])); id == 0 {
 			cies[at] = rec
