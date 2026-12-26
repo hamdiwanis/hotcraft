@@ -1482,8 +1482,10 @@ nested function's jump to a label of the function around it went to the old copy
   thread is that runs: on a small stack of the program's own (a fiber) without
   `sigaltstack`, it can crash, or damage what lies below that stack. The same goes
   for a thread that waits on one in the middle of other memory, as from `malloc`.
-  A stack for signals that is too small for this (`MINSIGSTKSZ` is only 2 KB) ends
-  the program, as any other signal there would.
+  If the stack for signals is too small for this (`MINSIGSTKSZ` is only 2 KB), the
+  program ends. If the program gave its memory back without `SS_DISABLE`, the
+  program ends too, or the signal overwrites what is there now. Any other signal
+  that uses that stack does the same.
 - **Linux without `ptrace`, and a program that replaces itself with `exec`** in the
   same moment as a patch: the signal can come too late and end the new program. A
   process that the program forked is safe from that.
