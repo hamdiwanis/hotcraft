@@ -591,7 +591,7 @@ func (s *Session) move(f *replaced, v *body, stacks []pause.Stack) error {
 		pairs = append(pairs, [2]uint64{at, here})
 		is = append(is, [2]uint64{at, jumpCode(at, here, f.in.prog.JumpSize)})
 	}
-	if err := s.Conn.Write(room, code, true); err != nil {
+	if err := errors.Join(s.Conn.Write(flag, make([]byte, 8), false), s.Conn.Write(room, code, true)); err != nil {
 		return err
 	}
 	if err := s.mark(false, nil, false); err != nil {

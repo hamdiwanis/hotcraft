@@ -298,12 +298,12 @@ func TestAgain(t *testing.T) {
 		if err != nil {
 			t.Fatalf("time %d: %v", i, err)
 		}
-		pool := c.FirstPool
-		if b, err := c.Read(pool, 64); err != nil || !bytes.Equal(b, make([]byte, 64)) {
-			t.Fatalf("time %d: the memory for new code has %x, %v", i, b, err)
-		}
-		if err := c.Write(pool, []byte("new code"), true); err != nil { // of a patch that is refused in the end
+		pool := c.FirstPool + 64
+		if err := c.Write(pool, []byte("new code"), false); err != nil { // of a patch that is refused in the end
 			t.Fatal(err)
+		}
+		if b, err := c.Read(c.FirstPool, 64); err != nil || !bytes.Equal(b, make([]byte, 64)) {
+			t.Fatalf("time %d: the memory for new code has %x, %v", i, b, err)
 		}
 		changes := i == 30 || i == 60
 		if changes {
@@ -336,6 +336,8 @@ func TestFull(t *testing.T) {
 	cmd, _ := start(t, build(t, "testdata/spin.c"))
 	lib := library(t)
 	n := 0
+	const part = 4 << 20
+	left := map[uint64]byte{}
 	for ; n < 100; n++ {
 		target, c, err := attached(cmd.Process.Pid, lib)
 		if err != nil {
@@ -344,7 +346,22 @@ func TestFull(t *testing.T) {
 			}
 			break
 		}
+		for at := c.FirstPool; at < c.FirstPool+c.FirstSize; at += part {
+			if left[at] != 0 {
+				t.Fatalf("time %d: it gets %#x, which has code of time %d", n, at, left[at])
+			}
+			if left[at] = byte(n + 1); n%10 == 0 && at > c.FirstPool {
+				delete(left, at) // others may take what was never needed
+			} else if err := c.Write(at, []byte{left[at]}, true); err != nil {
+				t.Fatal(err)
+			}
+		}
 		patchAndBack(t, cmd.Path, c)
+		for at, is := range left {
+			if b, err := c.Read(at, 1); err != nil || b[0] != is {
+				t.Fatalf("time %d: %#x has %x instead of %d, %v", n, at, b, is, err)
+			}
+		}
 		leave(t, target, c)
 	}
 	if n == 100 {

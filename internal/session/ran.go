@@ -348,7 +348,7 @@ func (s *Session) stubs(m *module, list []*counted) ([]*counted, error) {
 		c.blind = c.blind[:blind]
 		return s.stubs(m, list)
 	}
-	if err := s.Conn.Write(base, code, true); err != nil {
+	if err := errors.Join(s.Conn.Write(counter, make([]byte, dataEnd-counter), false), s.Conn.Write(base, code, true)); err != nil {
 		return nil, err
 	}
 	p.Code, p.DataAt = end, dataEnd

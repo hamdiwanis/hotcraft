@@ -197,6 +197,19 @@ func TestSoakFull(t *testing.T) {
 	t.Error("the memory for new code never got full")
 }
 
+// TestSoakTaken has a program that takes the memory for new code first.
+func TestSoakTaken(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("only on Linux does the program take that memory")
+	}
+	t.Parallel()
+	a := build(t, "soak")
+	a.start("", nil, "all")
+	was := a.next()
+	a.refused(a.edit("tiny.c", "return 1;", "return 2;"), "the program uses the memory that new code should get")
+	a.want(a.next(), "value", "1", "pid", was["pid"])
+}
+
 // open starts a program without the hcc command. The channel has the latest
 // line that the program printed.
 func open(t *testing.T, a *app, args ...string) (*session.Session, chan string) {

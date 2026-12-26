@@ -304,6 +304,7 @@ func TestBackToOldCode(t *testing.T) {
 		t.Fatal(err)
 	}
 	g.replace(again[0], false)
+	g.exe.prog.DataAt = (g.exe.prog.DataAt + 1<<16) &^ (1<<16 - 1) // nothing was written there yet
 	r := &Result{}
 	if g.moveLoops(r, again); r.Stays != "" {
 		t.Fatalf("it stays: %v", r.Why)

@@ -1001,8 +1001,9 @@ static void which_file(struct knock *k) {
 	k->changed = (uint64_t)st.st_mtim.tv_sec * 1000000000u + (uint64_t)st.st_mtim.tv_nsec;
 }
 
+// ThreadSanitizer takes its own mmap for a write to all of that memory.
 static void *map(uint64_t at, uint64_t size) {
-	void *p = mmap((void *)at, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
+	void *p = (void *)syscall(SYS_mmap, at, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0L);
 	if (p == (void *)at) return p;
 	if (p != MAP_FAILED) munmap(p, size), errno = EEXIST; // an old kernel
 	return 0;
