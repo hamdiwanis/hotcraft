@@ -1,10 +1,14 @@
 package image
 
 import (
+	"bytes"
 	"debug/dwarf"
 	"debug/elf"
 	"encoding/binary"
+	"fmt"
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/hamdiwanis/hotcraft/internal/mac"
@@ -18,18 +22,29 @@ func (im *Image) Copies(header string, known map[string]bool) string {
 	for k := range known {
 		base[filepath.Base(k)] = true
 	}
-	strange := false
+	var strange []unit
 	for _, u := range im.units {
-		n := filepath.Base(u.path)
-		strange = strange || !base[n] && !strings.HasPrefix(n, "crt") && !strings.HasSuffix(n, ".o")
+		if n := filepath.Base(u.path); !base[n] && !strings.HasPrefix(n, "crt") && !strings.HasSuffix(n, ".o") {
+			strange = append(strange, u)
+		}
 	}
-	if !strange {
+	if len(strange) == 0 {
 		return ""
 	}
-	d, info, order := im.dwarf()
-	if d == nil {
-		return ""
+	if d, info, order := im.dwarf(); d != nil {
+		return copiesIn(d, info, order, header, known)
 	}
+	for _, u := range strange { // macOS leaves it in the object files
+		if d, info, order := objectDwarf(u.object); d != nil {
+			if n := copiesIn(d, info, order, header, known); n != "" {
+				return n
+			}
+		}
+	}
+	return ""
+}
+
+func copiesIn(d *dwarf.Data, info []byte, order binary.ByteOrder, header string, known map[string]bool) string {
 	for at := 0; at+12 <= len(info); {
 		size, head := int(order.Uint32(info[at:])), 11
 		if v := order.Uint16(info[at+4:]); size >= 0xfffffff0 {
@@ -56,15 +71,56 @@ func (im *Image) dwarf() (*dwarf.Data, []byte, binary.ByteOrder) {
 			d, _ := e.DWARF()
 			return d, b, e.ByteOrder
 		}
-	} else if m, err := mac.Open(im.Path); err == nil {
-		defer m.Close()
-		if s := m.Section("__debug_info"); s != nil {
-			b, _ := s.Data()
-			d, _ := m.DWARF()
-			return d, b, m.ByteOrder
-		}
 	}
 	return nil, nil, nil
+}
+
+func objectDwarf(path string) (*dwarf.Data, []byte, binary.ByteOrder) {
+	b, err := readObject(path)
+	if err != nil {
+		return nil, nil, nil
+	}
+	m, err := mac.NewFile(bytes.NewReader(b))
+	if err != nil {
+		return nil, nil, nil
+	}
+	s := m.Section("__debug_info")
+	if s == nil {
+		return nil, nil, nil
+	}
+	info, _ := s.Data()
+	d, _ := m.DWARF()
+	return d, info, m.ByteOrder
+}
+
+// readObject reads a file, or one in an archive: "libx.a(y.o)".
+func readObject(path string) ([]byte, error) {
+	archive, member, in := strings.Cut(strings.TrimSuffix(path, ")"), ".a(")
+	if !in {
+		return os.ReadFile(path)
+	}
+	b, err := os.ReadFile(archive + ".a")
+	if err != nil {
+		return nil, err
+	}
+	b, _ = bytes.CutPrefix(b, []byte("!<arch>\n"))
+	const head = 60
+	for len(b) >= head {
+		name := strings.TrimRight(string(b[:16]), " /")
+		size, err := strconv.Atoi(strings.TrimSpace(string(b[48:58])))
+		if b = b[head:]; err != nil || size < 0 || size > len(b) {
+			break
+		}
+		file := b[:size]
+		if n, err := strconv.Atoi(strings.TrimPrefix(name, "#1/")); err == nil && n >= 0 && n <= size { // the name comes first in the file
+			name, file = strings.TrimRight(string(file[:n]), "\x00"), file[n:]
+		}
+		if name == member {
+			return file, nil
+		}
+		b = b[min(size+size&1, len(b)):]
+	}
+	return nil, fmt.Errorf("%s has no %s", archive, member)
 }
 
 func copies(d *dwarf.Data, unit dwarf.Offset, header string, known map[string]bool) string {
