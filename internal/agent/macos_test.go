@@ -68,7 +68,7 @@ func TestMacOSStacks(t *testing.T) {
 	threads[4] = at(threads[4], 4, handler)
 	threads[4].Low = 0
 	want := slices.Concat(threads, []pause.Stack{last}, threads, []pause.Stack{{Cut: true, Lost: true}}, threads, []pause.Stack{{Cut: true, Lost: true}})
-	got, err := stacks(b[16 : len(b)-16])
+	got, err := new(Conn).stacks(b[16 : len(b)-16])
 	if err != nil || len(got) != len(want) {
 		t.Fatalf("%d threads, want %d, and %v", len(got), len(want), err)
 	}

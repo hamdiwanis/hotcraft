@@ -3,7 +3,6 @@ package agent
 import (
 	"bytes"
 	"encoding/binary"
-	"errors"
 	"runtime"
 	"slices"
 	"syscall"
@@ -57,8 +56,9 @@ func (a *Conn) addCrash(b []byte) error {
 	head := 8 * (7 + numRegs + maxMiddle)
 	size := 8*(3+numSaved) + nameLen
 	if len(b) < head || (len(b)-head)%size != 0 {
-		return errors.New("unexpected message from the agent")
+		return ErrDamaged
 	}
+	frames := uint64(len(b)-head) / uint64(size)
 	words := func(n int) []uint64 {
 		out := make([]uint64, n)
 		for i := range out {
@@ -68,6 +68,9 @@ func (a *Conn) addCrash(b []byte) error {
 		return out
 	}
 	h := words(7)
+	if frames != min(h[4], 2*halfFrames) {
+		return ErrDamaged
+	}
 	c := &Crash{slot: h[0], Signal: syscall.Signal(h[1]), Code: int(int64(h[2])), Addr: h[3], Depth: int(h[4]), applied: h[6]}
 	c.Regs = words(numRegs)
 	middle := words(maxMiddle)
@@ -92,6 +95,9 @@ func (a *Conn) addCrash(b []byte) error {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if len(a.crashes) >= 1<<10 { // the agent has room for 16
+		return ErrDamaged
+	}
 	a.crashes = append(a.crashes, c)
 	return nil
 }
@@ -112,11 +118,11 @@ func (a *Conn) Crashed() *Crash {
 // CrashedBefore returns the threads that crashed before code was replaced the
 // last time and that Crashed hasn't returned.
 func (a *Conn) CrashedBefore() ([]*Crash, error) {
-	b, err := a.request(21, le.AppendUint64(nil, 1))
+	v, err := a.ask(21, le.AppendUint64(nil, 1), 2)
 	if err != nil {
 		return nil, err
 	}
-	now := le.Uint64(b)
+	now := v[0]
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	var out []*Crash
@@ -132,8 +138,8 @@ func (a *Conn) CrashedBefore() ([]*Crash, error) {
 // anyCrashed reports whether some thread has crashed and waits. It works while
 // all are stopped.
 func (a *Conn) anyCrashed() (bool, error) {
-	b, err := a.request(21, le.AppendUint64(nil, 0))
-	return err == nil && le.Uint64(b[8:]) > 0, err
+	v, err := a.ask(21, le.AppendUint64(nil, 0), 2)
+	return err == nil && v[1] > 0, err
 }
 
 // Resume lets the thread go on with these registers and the first 16 vector

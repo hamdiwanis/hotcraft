@@ -33,7 +33,7 @@ func (a *Conn) Images() ([]Loaded, error) {
 		var l Loaded
 		var n uint64
 		if err := errors.Join(binary.Read(r, le, &l.Image), binary.Read(r, le, &n)); err != nil || n > uint64(r.Len()) {
-			return nil, errors.New("unexpected list of libraries from the agent")
+			return nil, a.damaged()
 		}
 		path := make([]byte, n)
 		r.Read(path)
@@ -68,18 +68,14 @@ func closed(err error) error {
 
 // DlsymIn looks in the library at an address, and in those it needs.
 func (a *Conn) DlsymIn(library uint64, name string) (uint64, error) {
-	b, err := a.request(61, append(le.AppendUint64(nil, library), exported(name)...))
-	if err != nil {
-		return 0, err
-	}
-	return le.Uint64(b), nil
+	return a.number(61, append(le.AppendUint64(nil, library), exported(name)...))
 }
 
 // Keep has the library at an address stay loaded. It reports false if there is
 // none any more.
 func (a *Conn) Keep(library uint64) (bool, error) {
-	b, err := a.request(65, le.AppendUint64(nil, library))
-	return err == nil && le.Uint64(b) == 1, err
+	v, err := a.number(65, le.AppendUint64(nil, library))
+	return v == 1, err
 }
 
 // NewPool returns memory that a jump in the given range reaches, and that
@@ -88,11 +84,10 @@ func (a *Conn) NewPool(from, to, size uint64) (uint64, error) {
 	body := func(from, to uint64) []byte {
 		return le.AppendUint64(le.AppendUint64(le.AppendUint64(nil, from), to), size)
 	}
-	b, err := a.request(62, body(from, to))
+	at, err := a.number(62, body(from, to))
 	if err != nil {
 		return 0, err
 	}
-	at := le.Uint64(b)
 	a.Forks.add(change{op: 62, body: body(at, 0)})
 	return at, nil
 }
@@ -124,8 +119,8 @@ func (a *Conn) Later(n uint32) {
 
 // Claim reports whether a thread still waits. If so, it does for 5 seconds more.
 func (a *Conn) Claim() (bool, error) {
-	b, err := a.request(66, nil)
-	return err == nil && le.Uint64(b) > 0, err
+	v, err := a.number(66, nil)
+	return v > 0, err
 }
 
 func (a *Conn) Go(n uint32) error {

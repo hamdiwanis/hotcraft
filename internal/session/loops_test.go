@@ -257,7 +257,8 @@ func partial(t *testing.T) *agent.Conn {
 			head := binary.LittleEndian.AppendUint32(binary.LittleEndian.AppendUint32(nil, failed), uint32(len(b)))
 			there.Write(append(head, b...))
 		}
-		say(0, make([]byte, binary.Size(agent.Hello{})))
+		hello, _ := binary.Append(nil, binary.LittleEndian, agent.Hello{Page: 4096})
+		say(0, hello)
 		var head [8]byte
 		for n := 0; ; n++ {
 			if _, err := io.ReadFull(there, head[:]); err != nil {

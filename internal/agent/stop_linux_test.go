@@ -99,7 +99,7 @@ func TestStopFork(t *testing.T) {
 				err = errors.New("it isn't a fork")
 			}
 			if err == nil {
-				k := listen(u)
+				k := listen(u, false)
 				k.Hello = *h
 				_, err = k.Threads()
 			}

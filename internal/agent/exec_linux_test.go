@@ -73,7 +73,7 @@ func aFork(t *testing.T, l *net.UnixListener) *Conn {
 	if err != nil || h == nil {
 		t.Fatalf("it isn't a fork: %v", err)
 	}
-	k := listen(u)
+	k := listen(u, false)
 	k.Hello = *h
 	return k
 }

@@ -144,6 +144,7 @@ type Conn struct {
 	unwinders map[uint64]*image.Unwinder // by ID of a library, nil for one without
 	latest    sync.Mutex                 // for sending to loads
 	partly    atomic.Bool
+	broken    atomic.Bool
 
 	mu      sync.Mutex
 	crashes []*Crash // not asked for yet
@@ -173,7 +174,7 @@ func FileOf(f os.FileInfo) File {
 // wait, and has more to say.
 func ReadKnock(c *net.UnixConn) (k Knock, fork *Hello, pid int, err error) {
 	c.SetDeadline(time.Now().Add(patience))
-	_, b, err := (&Conn{c: c}).message()
+	_, b, err := (&Conn{c: c}).message(false)
 	if err == nil && len(b) == binary.Size(Hello{}) {
 		fork = &Hello{}
 		err = decode(b, fork)
@@ -192,39 +193,49 @@ func ReadKnock(c *net.UnixConn) (k Knock, fork *Hello, pid int, err error) {
 func Welcome(c *net.UnixConn) (*Conn, error) {
 	c.SetDeadline(time.Now().Add(patience))
 	defer c.SetDeadline(time.Time{})
+	pid := peer(c)
 	if _, err := c.Write([]byte{1}); err != nil {
 		c.Close()
 		return nil, err
 	}
-	return Greet(c)
+	a, err := greet(listen(c, false))
+	if err == nil && a.PID != uint64(pid) { // hcc would look into another process
+		return nil, a.damaged()
+	}
+	return a, err
 }
 
 // patience is how long a process may take to answer when it starts.
 const patience = 5 * time.Second
 
-// Greet waits for the greeting of an agent that is in the program.
-func Greet(c net.Conn) (*Conn, error) {
-	a := listen(c)
+// Greet waits for the greeting of an agent that hcc attach loads. A program that
+// can't load it says why instead, and closes the connection.
+func Greet(c net.Conn) (*Conn, error) { return greet(listen(c, true)) }
+
+func greet(a *Conn) (*Conn, error) {
 	b, err := a.reply()
 	if err == nil {
 		err = decode(b, &a.Hello)
 	}
+	if err == nil && (a.Page < 4096 || a.Page > 65536 || a.Page&(a.Page-1) != 0 || a.FirstSize > 1<<30) {
+		err = ErrDamaged
+	}
 	if err != nil {
-		c.Close()
+		a.Close()
 		return nil, err
 	}
 	return a, nil
 }
 
-func listen(c net.Conn) *Conn {
+func listen(c net.Conn, attached bool) *Conn {
 	a := &Conn{c: toEnd{c}, over: make(chan struct{}), replies: make(chan answer, 1), loads: make(chan uint32, 1)}
-	go a.read()
+	go a.read(attached)
 	return a
 }
 
 func decode(b []byte, to any) error {
 	if len(b) != binary.Size(to) {
-		return errors.New("unexpected message from the agent")
+		return ErrDamaged
 	}
 	_, err := binary.Decode(b, le, to)
 	return err
@@ -275,12 +286,14 @@ const (
 	crashed
 )
 
-func (a *Conn) read() {
+func (a *Conn) read(text bool) {
 	defer close(a.over)
-	for {
-		kind, b, err := a.message()
+	for ; ; text = false {
+		kind, b, err := a.message(text)
 		switch {
 		case err != nil:
+		case kind == loaded && len(b) != 4:
+			err = ErrDamaged
 		case kind == loaded:
 			a.latest.Lock()
 			select { // only the latest counts
@@ -294,11 +307,21 @@ func (a *Conn) read() {
 			if err = a.addCrash(b); err == nil {
 				continue
 			}
-		case kind == failed:
-			a.replies <- answer{err: fmt.Errorf("%w: %s", ErrRefused, b)}
-			continue
 		}
-		a.replies <- answer{b, err}
+		r := answer{b, err}
+		if err == nil && kind == failed {
+			r.err = fmt.Errorf("%w: %s", ErrRefused, b)
+		}
+		if err == ErrDamaged {
+			a.damaged()
+		}
+		select {
+		case a.replies <- r:
+		default:
+			if err == nil { // nobody asked
+				err = a.damaged()
+			}
+		}
 		if err != nil {
 			close(a.replies)
 			return
@@ -306,18 +329,24 @@ func (a *Conn) read() {
 	}
 }
 
-func (a *Conn) message() (kind uint32, b []byte, err error) {
+const longest = 65 << 20 // more than all stacks that the agent sends
+
+func (a *Conn) message(text bool) (kind uint32, b []byte, err error) {
 	var head [8]byte
 	if _, err := io.ReadFull(a.c, head[:]); err != nil {
 		return 0, nil, err
 	}
-	if kind = le.Uint32(head[:]); kind > crashed { // instead of the agent, the reason why it couldn't be loaded
-		text, _ := io.ReadAll(a.c)
-		return 0, nil, fmt.Errorf("the program can't load the agent: %s%s", head, text)
+	kind, n := le.Uint32(head[:]), uint64(le.Uint32(head[4:]))
+	if kind > crashed && text {
+		more, _ := io.ReadAll(io.LimitReader(a.c, 4096))
+		return 0, nil, fmt.Errorf("the program can't load the agent: %s%s", head, more)
 	}
-	b = make([]byte, le.Uint32(head[4:]))
-	_, err = io.ReadFull(a.c, b)
-	return kind, b, err
+	if kind > crashed || n > longest {
+		return 0, nil, ErrDamaged
+	}
+	var buf bytes.Buffer // it only grows with what comes
+	_, err = io.CopyN(&buf, a.c, int64(n))
+	return kind, buf.Bytes(), err
 }
 
 func (a *Conn) reply() ([]byte, error) {
@@ -337,15 +366,49 @@ func (a *Conn) request(op uint32, body []byte) ([]byte, error) {
 		if _, why := a.reply(); errors.Is(why, ErrRefused) {
 			err = why // the last thing it said
 		}
-		return nil, gone(err)
+		return nil, a.gone(err)
 	}
 	b, err := a.reply()
-	return b, gone(err)
+	return b, a.gone(err)
 }
+
+// ask makes a request whose answer is n numbers.
+func (a *Conn) ask(op uint32, body []byte, n int) ([]uint64, error) {
+	b, err := a.request(op, body)
+	if err != nil {
+		return nil, err
+	}
+	if len(b) != 8*n {
+		return nil, a.damaged()
+	}
+	return registers(b), nil
+}
+
+func (a *Conn) number(op uint32, body []byte) (uint64, error) {
+	v, err := a.ask(op, body, 1)
+	if err != nil {
+		return 0, err
+	}
+	return v[0], nil
+}
+
+// damaged ends the connection, so that the agent lets go of the program.
+func (a *Conn) damaged() error {
+	a.broken.Store(true)
+	a.c.Close()
+	return ErrDamaged
+}
+
+// ErrDamaged means that the agent's memory was overwritten, or that something
+// else answers.
+var ErrDamaged = errors.New("the program's answer to hcc is damaged, so it can't be patched anymore; restart it")
 
 var ErrGone = pause.ErrGone
 
-func gone(err error) error {
+func (a *Conn) gone(err error) error {
+	if err != nil && a.broken.Load() {
+		return ErrDamaged
+	}
 	if errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) || errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET) {
 		return ErrGone
 	}
@@ -378,11 +441,7 @@ func exported(name string) string {
 
 // Dlsym returns the address of an exported symbol, or 0.
 func (a *Conn) Dlsym(name string) (uint64, error) {
-	b, err := a.request(2, []byte(exported(name)))
-	if err != nil {
-		return 0, err
-	}
-	return le.Uint64(b), nil
+	return a.number(2, []byte(exported(name)))
 }
 
 func (a *Conn) Write(addr uint64, b []byte, code bool) error {
@@ -404,11 +463,7 @@ func (a *Conn) File(addr, n, off uint64, path string) error {
 
 // Describe gives debuggers an object file. The result is for Forget.
 func (a *Conn) Describe(object []byte) (uint64, error) {
-	b, err := a.request(70, object)
-	if err != nil {
-		return 0, err
-	}
-	return le.Uint64(b), nil
+	return a.number(70, object)
 }
 
 func (a *Conn) Forget(object uint64) error {
@@ -435,11 +490,8 @@ func (a *Conn) ThreadLocal(offset, addr, n uint64) error {
 
 // Thread returns the id of the agent's thread (Linux).
 func (a *Conn) Thread() (int, error) {
-	b, err := a.request(9, nil)
-	if err != nil {
-		return 0, err
-	}
-	return int(le.Uint64(b)), nil
+	id, err := a.number(9, nil)
+	return int(id), err
 }
 
 // Stacks does what a Pauser does with what it has learnt.
@@ -449,7 +501,7 @@ func (a *Conn) Stacks(own [][2]uint64, learnt []pause.Frame) ([]pause.Stack, err
 		return nil, err
 	}
 	if runtime.GOOS == "darwin" {
-		return stacks(b)
+		return a.stacks(b)
 	}
 	walk, err := pause.Copy(int(a.PID), own, learnt, registers(b))
 	if _, e := a.request(35, nil); e != nil { // the threads go on
@@ -490,8 +542,8 @@ func (a *Conn) Threads() (out []pause.Thread, err error) {
 			Low, From, Size  uint64
 		}
 		n, err := binary.Decode(b, le, &t)
-		if err != nil {
-			return nil, err
+		if err != nil || t.Size > uint64(len(b)-n) {
+			return nil, a.damaged()
 		}
 		stack := b[n : n+int(t.Size)]
 		out = append(out, pause.Thread{PC: t.PC, SP: t.SP, FP: t.FP, Link: t.Link, Regs: t.Regs[:], Low: t.Low, From: t.From, Stack: stack})
@@ -502,10 +554,10 @@ func (a *Conn) Threads() (out []pause.Thread, err error) {
 
 // stacks reads a list of threads: id, CPU time, whether some calls are missing,
 // stack pointer, where the stack begins, how many addresses, and those.
-func stacks(b []byte) (out []pause.Stack, err error) {
+func (a *Conn) stacks(b []byte) (out []pause.Stack, err error) {
 	for len(b) > 0 {
 		if len(b) < 48 {
-			return nil, errors.New("unexpected list of threads from the agent")
+			return nil, a.damaged()
 		}
 		s := pause.Stack{Thread: le.Uint64(b), Ran: le.Uint64(b[8:]), Low: le.Uint64(b[32:])}
 		s.Cut = le.Uint64(b[16:]) != 0
@@ -513,7 +565,7 @@ func stacks(b []byte) (out []pause.Stack, err error) {
 		sp, n := le.Uint64(b[24:]), le.Uint64(b[40:])
 		b = b[48:]
 		if n > uint64(len(b)/8) {
-			return nil, errors.New("unexpected list of threads from the agent")
+			return nil, a.damaged()
 		}
 		for ; n > 0; n-- {
 			s.At, s.SP = append(s.At, le.Uint64(b)), append(s.SP, sp)
@@ -685,7 +737,7 @@ func (a *Conn) Redirect(c Code, jump uint64, p pause.Pauser, fallback *string, a
 			return 0, err
 		}
 	}
-	b, err := a.request(5, nil)
+	ns, err := a.number(5, nil)
 	if err = done(err); err != nil {
 		var i int
 		if _, no := fmt.Sscanf(err.Error(), "agent: in use: %d", &i); no != nil {
@@ -699,7 +751,7 @@ func (a *Conn) Redirect(c Code, jump uint64, p pause.Pauser, fallback *string, a
 		}
 		return 0, &pause.InUse{Code: pause.Code{Name: "an unknown function"}}
 	}
-	return time.Duration(le.Uint64(b)), nil
+	return time.Duration(ns), nil
 }
 
 // Moment says whether the program can be patched now.
@@ -718,22 +770,21 @@ func (a *Conn) Hold(want bool, timeout time.Duration) (Moment, error) {
 	if want {
 		w = 1
 	}
-	b, err := a.request(11, le.AppendUint64(le.AppendUint64(nil, w), uint64(timeout.Milliseconds())))
+	v, err := a.ask(11, le.AppendUint64(le.AppendUint64(nil, w), uint64(timeout.Milliseconds())), 4)
 	if err != nil {
 		return Moment{}, err
 	}
-	at := func(i int) uint64 { return le.Uint64(b[i*8:]) }
-	return Moment{at(0) == 1, at(1) == 1, int(at(2)), at(3)}, nil
+	return Moment{v[0] == 1, v[1] == 1, int(v[2]), v[3]}, nil
 }
 
 // Call runs a hook of the program, or of the library at an address. It reports
 // false if the hook hasn't returned after the timeout.
 func (a *Conn) Call(hook, arg uint64, timeout time.Duration, library uint64) (bool, error) {
-	b, err := a.request(12, le.AppendUint64(le.AppendUint64(le.AppendUint64(le.AppendUint64(nil, hook), arg), uint64(timeout.Milliseconds())), library))
+	v, err := a.number(12, le.AppendUint64(le.AppendUint64(le.AppendUint64(le.AppendUint64(nil, hook), arg), uint64(timeout.Milliseconds())), library))
 	if err != nil {
 		return false, closed(err)
 	}
-	return le.Uint64(b) == 1, nil
+	return v == 1, nil
 }
 
 // Release lets the held thread go on.
@@ -771,12 +822,11 @@ type Spare struct {
 }
 
 func (a *Conn) Spare() (s Spare, err error) {
-	b, err := a.request(51, nil)
+	v, err := a.ask(51, nil, 4)
 	if err != nil {
 		return s, err
 	}
-	_, err = binary.Decode(b, le, &s)
-	return s, err
+	return Spare{v[0], v[1], v[2], v[3]}, nil
 }
 
 // A Write is new content for memory with a protection as mprotect has it.
@@ -806,7 +856,18 @@ func (a *Conn) Begin(pairs [][2]uint64, writes []Write) error {
 	return err
 }
 
-func (a *Conn) Read(addr, n uint64) ([]byte, error) {
-	b, err := a.request(6, le.AppendUint64(le.AppendUint64(nil, addr), n))
-	return b, closed(err)
+func (a *Conn) Read(addr, n uint64) (all []byte, err error) {
+	for {
+		part := min(n-uint64(len(all)), 1<<26)
+		b, err := a.request(6, le.AppendUint64(le.AppendUint64(nil, addr+uint64(len(all))), part))
+		if err != nil {
+			return nil, closed(err)
+		}
+		if uint64(len(b)) != part {
+			return nil, a.damaged()
+		}
+		if all = append(all, b...); uint64(len(all)) == n {
+			return all, nil
+		}
+	}
 }

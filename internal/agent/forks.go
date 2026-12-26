@@ -209,7 +209,7 @@ func (k *fork) rouse() {
 func (f *Forks) Serve(c *net.UnixConn, h *Hello, pid int) {
 	defer c.Close()
 	c.SetDeadline(time.Time{})
-	k := &fork{Conn: listen(c), has: int(h.Changes), wake: make(chan struct{}, 1), named: map[string]bool{}}
+	k := &fork{Conn: listen(c, false), has: int(h.Changes), wake: make(chan struct{}, 1), named: map[string]bool{}}
 	if k.Hello = *h; pid != int(k.PID) {
 		k.err = errors.New("it is in a PID namespace of its own")
 		k.PID = uint64(pid)

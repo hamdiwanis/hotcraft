@@ -24,7 +24,7 @@ func TestEnd(t *testing.T) {
 		}
 		defer there.Close() // what the program started keeps it open
 		there.Write([]byte{done, 0, 0, 0, 2, 0, 0, 0, 'o', 'k'})
-		a := listen(c)
+		a := listen(c, false)
 		go a.End()
 		if b, err := a.reply(); err != nil || string(b) != "ok" {
 			t.Fatalf("%d: got %q, %v", i, b, err)
