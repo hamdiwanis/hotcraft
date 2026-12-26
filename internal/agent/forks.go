@@ -229,6 +229,7 @@ func (f *Forks) Serve(c *net.UnixConn, h *Hello, pid int) {
 	k.look = true // one that made it may have loaded some
 	f.all[k], f.met = true, true
 	f.mu.Unlock()
+	go k.untilAlone()
 	defer func() {
 		f.mu.Lock()
 		delete(f.all, k)

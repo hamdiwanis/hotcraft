@@ -190,3 +190,56 @@ func TestManyPatches(t *testing.T) {
 	slices.Sort(took)
 	t.Logf("%d saves: median %v, slowest %v", n, took[n/2], took[n-1])
 }
+
+const lastThread = `#include <cstdio>
+#include <cstdlib>
+#include <pthread.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#ifdef HOOKS
+#include <hotcraft.h>
+HOTCRAFT_AFTER_PATCH(told) {}
+#endif
+int scale(int n) { return n * 2; }
+static pid_t child;
+static void *work(void *stop) {
+  for (int n = 1; access((char *)stop, F_OK); n++) {
+    if (child) std::printf("n=%d scale=%d\n", n, scale(1));
+    std::fflush(stdout);
+    usleep(20000);
+  }
+  if (int how = 1; child) {
+    bool ended = waitpid(child, &how, 0) == child;
+    std::printf("fork=%d how=%d\n", ended, how);
+  }
+  return 0;
+}
+int main(int, char **argv) {
+  child = fork();
+  std::atexit([] { if (child) std::printf("over=1\n"); });
+  pthread_t t;
+  pthread_create(&t, 0, work, argv[1]);
+  pthread_exit(0);
+}
+`
+
+// TestLastThread has main leave its threads alone. A program ends with the last
+// of them, and so do its forks.
+func TestLastThread(t *testing.T) {
+	t.Parallel()
+	for _, hooks := range []string{"-UHOOKS", "-DHOOKS"} {
+		t.Run(hooks, func(t *testing.T) {
+			t.Parallel()
+			a := buildFiles(t, map[string]string{"main.cpp": lastThread}, framesOptions(t, hooks))
+			a.start("", nil, filepath.Join(a.dir, "stop"))
+			a.patched(a.edit("main.cpp", "n * 2", "n * 20"), "scale(int)")
+			a.want(a.next(), "scale", "20")
+			a.touch("stop")
+			a.ends(0)
+			out := a.snapshot(&a.out)
+			if got := out[len(out)-2:]; !slices.Equal(got, []string{"fork=1 how=0", "over=1"}) {
+				t.Errorf("it ends with %q", got)
+			}
+		})
+	}
+}

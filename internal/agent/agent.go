@@ -226,7 +226,21 @@ func greet(a *Conn) (*Conn, error) {
 		a.Close()
 		return nil, err
 	}
+	go a.untilAlone()
 	return a, nil
+}
+
+// untilAlone closes the connection when only the agent keeps the process from
+// ending. The agent's thread ends then, and as the last one it ends the process.
+func (a *Conn) untilAlone() {
+	for !alone(int(a.PID)) {
+		select {
+		case <-a.over:
+			return
+		case <-time.After(time.Second):
+		}
+	}
+	a.c.Close()
 }
 
 func listen(c net.Conn, attached bool) *Conn {

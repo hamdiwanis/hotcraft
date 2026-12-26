@@ -867,10 +867,10 @@ static FILE *maps;
 static int mem;
 
 static int memory_open(void) {
-	if ((mem = open("/proc/self/mem", O_RDONLY | O_CLOEXEC)) < 0) return FAIL("/proc/self/mem: %s", strerror(errno));
-	if ((maps = fopen("/proc/self/maps", "re"))) return 0;
+	if ((mem = open("/proc/thread-self/mem", O_RDONLY | O_CLOEXEC)) < 0) return FAIL("/proc/thread-self/mem: %s", strerror(errno));
+	if ((maps = fopen("/proc/thread-self/maps", "re"))) return 0;
 	close(mem);
-	return FAIL("/proc/self/maps: %s", strerror(errno));
+	return FAIL("/proc/thread-self/maps: %s", strerror(errno));
 }
 
 static void memory_close(void) {
@@ -2094,7 +2094,7 @@ static struct {
 
 // run_hooks runs what OP_CALL asks for, with the lock held in between.
 static void run_hooks(int held) {
-	while (!held || safe.want) {
+	while (held ? safe.want : safe.own) {
 		if (safe.state != ASKED || held != safe.held) {
 			pthread_cond_wait(&safe.wake, &safe.lock);
 			continue;
@@ -2161,6 +2161,8 @@ static void *own_thread(void *arg) {
 	if (f) ((void (*)(void))f)();
 	pthread_mutex_lock(&safe.lock);
 	run_hooks(0);
+	pthread_mutex_unlock(&safe.lock);
+	if (f && (f = dlsym(RTLD_DEFAULT, "__tsan_ignore_thread_end"))) ((void (*)(void))f)();
 	return 0;
 }
 
@@ -2225,6 +2227,9 @@ static void finish(void) {
 	hold(0, long_enough); // one may still be running
 	for (size_t i = 0; i < left.n; i++)
 		if (left.later[i].hook) call_in(left.later[i].in, left.later[i].hook, left.later[i].arg, long_enough);
+	pthread_mutex_lock(&safe.lock);
+	safe.own = 0;
+	pthread_mutex_unlock(&safe.lock);
 	release();
 }
 
@@ -2454,9 +2459,9 @@ static int read_memory(uint64_t at, unsigned char *to, uint64_t n) {
 	return memory_copy(at, to, n) != n;
 #else
 	struct iovec here = {to, n}, there = {(void *)(uintptr_t)at, n};
-	if (syscall(SYS_process_vm_readv, getpid(), &here, 1, &there, 1, 0) == (ssize_t)n) return 0;
+	if (syscall(SYS_process_vm_readv, (pid_t)syscall(SYS_gettid), &here, 1, &there, 1, 0) == (ssize_t)n) return 0;
 	uint64_t done = 0;
-	int file = open("/proc/self/mem", O_RDONLY | O_CLOEXEC); // also has what the program itself may not read
+	int file = open("/proc/thread-self/mem", O_RDONLY | O_CLOEXEC); // also has what the program itself may not read
 	for (ssize_t got; done < n && (got = pread(file, to + done, n - done, (off_t)(at + done))) > 0;) done += (uint64_t)got;
 	if (file >= 0) close(file);
 	return done != n;
@@ -2690,6 +2695,23 @@ static void hang_up(int fd) {
 	pthread_mutex_unlock(&changing);
 }
 
+#ifdef __APPLE__
+enum { OFTEN = 1000 };
+
+// alone reports whether only the agent's threads keep the program from ending.
+static int alone(void) {
+	thread_act_array_t list;
+	mach_msg_type_number_t n;
+	if (pthread_main_np() || task_threads(mach_task_self(), &list, &n)) return 0;
+	for (mach_msg_type_number_t i = 0; i < n; i++) mach_port_deallocate(mach_task_self(), list[i]);
+	mach_vm_deallocate(mach_task_self(), (mach_vm_address_t)list, n * sizeof *list);
+	return n == (safe.own ? 2 : 1);
+}
+#else
+enum { OFTEN = -1 };
+static int alone(void) { return 0; } // hotcraft looks from outside, and closes the connection
+#endif
+
 // requests carries them out until hotcraft is gone, or lets the program begin.
 static int requests(int fd) {
 	uint32_t head[2];
@@ -2702,11 +2724,11 @@ static int requests(int fd) {
 		int look = joined && !still && __atomic_load_n(&holding, __ATOMIC_SEQ_CST);
 		if (still) {
 			in[0].revents = POLLIN;
-		} else if (poll(in, 2, look || !called ? 100 : -1) < 0) {
+		} else if (poll(in, 2, look || !called ? 100 : OFTEN) < 0) {
 			if (errno == EINTR) continue;
 			break;
 		}
-		if (!is_ours(fd)) break;
+		if (!is_ours(fd) || alone()) break;
 		char c[64];
 		if (in[1].revents && ours(0)) (void)!read(wake[0], c, sizeof c);
 		uint64_t before = seen;
