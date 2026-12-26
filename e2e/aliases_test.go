@@ -64,3 +64,13 @@ func TestAliasOfAnotherType(t *testing.T) {
 	a.patched(a.edit("main.cpp", "Own = P2", "Own = P3", "->b;", "->b + 10;"), "inside()")
 	a.want(a.next(), "first", "5", "count", "7", "inside", "16")
 }
+
+// clang's 64-bit form is one that Go can't read.
+func TestDwarf64(t *testing.T) {
+	t.Parallel()
+	a := buildAliases(t, "-gdwarf64")
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+	a.patched(a.edit("main.cpp", "->b;", "->b + 10;"), "inside()")
+	a.want(a.next(), "first", "5", "count", "7", "inside", "16")
+	a.refused(a.edit("main.cpp", "struct P1 { int a, b; }", "struct P1 { int b, a; }"), "the layout of P1 changed")
+}

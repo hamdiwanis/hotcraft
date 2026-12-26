@@ -45,7 +45,7 @@ func TestOptimised(t *testing.T) {
 }
 
 func TestSplitTypes(t *testing.T) {
-	e := Entry{Dir: "/b", Source: "/b/a.c", Args: []string{"cc", "-gsplit-dwarf", "-gsplit-dwarf=single", "-fdebug-types-section", "-femit-struct-debug-baseonly", "-O2", "-c", "a.c"}}
+	e := Entry{Dir: "/b", Source: "/b/a.c", Args: []string{"cc", "-gsplit-dwarf", "-gsplit-dwarf=single", "-fdebug-types-section", "-gdwarf64", "-femit-struct-debug-baseonly", "-O2", "-c", "a.c"}}
 	if got := e.Command("a.o", "a.d"); !slices.Equal(got[:3], []string{"cc", "-O2", "-g"}) {
 		t.Errorf("%v", got)
 	}

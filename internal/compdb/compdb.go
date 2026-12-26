@@ -298,7 +298,8 @@ func (e *Entry) options() []string {
 			}
 		case "-c", "-M", "-MM":
 			continue
-		case "-fdebug-types-section": // hides types from hotcraft, like -gsplit-dwarf
+		case "-fdebug-types-section", // hides types from hotcraft, like -gsplit-dwarf
+			"-gdwarf64": // Go can't read it
 			continue
 		}
 		if !strings.HasPrefix(a, "-") && e.isSource(a) {

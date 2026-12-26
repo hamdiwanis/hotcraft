@@ -1459,6 +1459,8 @@ new code doesn't fit. If only the nested one changes, old code gets it too.
   - the name stands for a number (`typedef float Real`);
   - a file uses the struct only in `offsetof` or `sizeof`, and no other file uses it
     normally. Compilers leave it out of the debug information then.
+- **A program built with `-gdwarf64`** is patched like one without `-g`: hotcraft doesn't
+  read which source files its debug information has.
 - **A start script** (`-exe`) reaches the program only if the program inherits
   the environment: `sudo` and `env -i` don't pass it on. On macOS, neither do
   the system's own shells, so hotcraft refuses scripts for them.
