@@ -187,15 +187,16 @@ func (e *Entry) Command(out, deps string) []string {
 }
 
 // AllTypes makes a command describe also the classes whose constructors or first
-// virtual function are in another file. By default, only that one does.
-func (e *Entry) AllTypes(args []string, clang bool) []string {
+// virtual function are in another file. By default, only that one does. cxx says
+// that the compiler takes the source for C++, which a script may hide.
+func (e *Entry) AllTypes(args []string, clang, cxx bool) []string {
 	if e.Exact {
 		return args
 	}
 	if clang {
 		return append(args, "-fstandalone-debug")
 	}
-	if strings.Contains(e.language(), "++") {
+	if cxx || strings.Contains(e.language(), "++") {
 		return append(args, "-femit-class-debug-always")
 	}
 	return args
@@ -217,8 +218,9 @@ func (e *Entry) Alone(clang bool, more ...string) string {
 }
 
 // Macros returns the command that lists the macros that the compiler defines by
-// itself: with hotcraft's own options, or as in the build.
-func (e *Entry) Macros(own bool) []string {
+// itself: with hotcraft's own options, or as in the build. If only the compiler knows
+// what it takes a .c file for, it gets empty, which is one.
+func (e *Entry) Macros(own bool, empty string) []string {
 	args := e.flags()
 	if !own {
 		args = e.options()
@@ -229,7 +231,11 @@ func (e *Entry) Macros(own bool) []string {
 		}
 	}
 	args = slices.DeleteFunc(without(args, including(args)), func(a string) bool { return strings.Contains(a, "-prefix-map=") })
-	return append(args, "-x", e.language(), "-dM", "-E", os.DevNull)
+	args = append(args, "-dM", "-E")
+	if e.asked() == "" && filepath.Ext(e.Source) == ".c" {
+		return append(args, empty)
+	}
+	return append(args, "-x", e.language(), os.DevNull)
 }
 
 // List returns the command that only writes the header list.

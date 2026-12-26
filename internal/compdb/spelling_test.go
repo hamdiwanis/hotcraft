@@ -33,12 +33,12 @@ func TestLanguage(t *testing.T) {
 		if got := e.language(); got != want {
 			t.Errorf("%s: %s, want %s", args, got, want)
 		}
-		if got := slices.Contains(e.AllTypes(e.Command("o", "d"), false), "-femit-class-debug-always"); got != (want == "c++") {
+		if got := slices.Contains(e.AllTypes(e.Command("o", "d"), false, false), "-femit-class-debug-always"); got != (want == "c++") {
 			t.Errorf("%s: all types: %v", args, got)
 		}
-		m := e.Macros(true)
-		if got := m[len(m)-4]; got != want {
-			t.Errorf("%s: macros of %s", args, got)
+		m := strings.Join(e.Macros(true, "empty.c"), " ")
+		if end := map[bool]string{true: " -dM -E empty.c", false: " -dM -E -x " + want + " /dev/null"}[e.asked() == ""]; !strings.HasSuffix(m, end) {
+			t.Errorf("%s: macros with %s", args, m)
 		}
 		if got := e.Precompilable(); got != (e.asked() == "" && !strings.Contains(args, "-Xclang")) {
 			t.Errorf("%s: precompilable: %v", args, got)
@@ -73,7 +73,7 @@ func TestPlainly(t *testing.T) {
 	if !slices.Equal(folders[:2], []string{"/p/d", "/p/e"}) || !slices.Equal(names, []string{`"a.h`, `"b.h`}) {
 		t.Errorf("%q %q", folders, names)
 	}
-	if got := strings.Join(e.Macros(false), " "); got != "cc -DX -x c -dM -E /dev/null" {
+	if got := strings.Join(e.Macros(false, "empty.c"), " "); got != "cc -DX -dM -E empty.c" {
 		t.Error(got)
 	}
 }

@@ -27,7 +27,7 @@ int main() {
   }
 }
 `
-	all := map[string]string{"joined": "-xc++", "long": "--language=c++", "words": "-x c++", "compiler": ""}
+	all := map[string]string{"joined": "-xc++", "long": "--language=c++", "words": "-x c++", "compiler": "", "script": ""}
 	if !strings.Contains(env("CC", "cc"), "clang") && runtime.GOOS == "linux" {
 		all["reduced"] = "-xc++ -femit-struct-debug-baseonly"
 	}
@@ -37,8 +37,14 @@ int main() {
 			if options == "" {
 				cc = env("CXX", "c++")
 			}
-			t.Setenv("CC", cc)
 			dir := tempDir(t)
+			if name == "script" {
+				script := "#!/bin/sh\nexec " + cc + " \"$@\"\n"
+				if cc = filepath.Join(dir, "mycc"); os.WriteFile(cc, []byte(script), 0o755) != nil {
+					t.Fatal("no script")
+				}
+			}
+			t.Setenv("CC", cc)
 			for name, text := range map[string]string{"k.h": header, "k.cpp": "#include \"k.h\"\nint K::f() { return a; }\nK *make() { K *k = new K; k->a = 7; return k; }\n"} {
 				if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
 					t.Fatal(err)

@@ -136,7 +136,7 @@ func TestWritesNothing(t *testing.T) {
 		}
 		precompile, _ := e.Precompile(header, deps, clang)
 		out := filepath.Join(tmp, "out")
-		for _, c := range [][]string{precompile, e.List(deps), e.Preprocess(out), e.Assembly(out, nil), e.Macros(true), e.Macros(false),
+		for _, c := range [][]string{precompile, e.List(deps), e.Preprocess(out), e.Assembly(out, nil), e.Macros(true, e.Source), e.Macros(false, e.Source),
 			{"sh", "-c", e.Alone(clang)}, e.Command(out, deps)} {
 			if err := run(dir, c); err != nil {
 				t.Error(err)

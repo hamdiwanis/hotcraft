@@ -1255,7 +1255,11 @@ func (s *Session) compileIn(ctx context.Context, dir string, u *unit, f *fast, s
 	if err != nil {
 		return c, err
 	}
-	if err := s.compiler(ctx, &u.Entry, u.AllTypes(args, clang)); errors.Is(err, errSlow) {
+	m, err := s.macros(ctx, &u.Entry)
+	if err == nil {
+		err = s.compiler(ctx, &u.Entry, u.AllTypes(args, clang, m.cxx))
+	}
+	if errors.Is(err, errSlow) {
 		return c, s.tooSlow(u.Source, u.Dir)
 	} else if err != nil {
 		return c, err
