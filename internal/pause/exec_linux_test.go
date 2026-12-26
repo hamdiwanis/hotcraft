@@ -189,3 +189,23 @@ func TestExecOften(t *testing.T) {
 		cmd.Process.Kill()
 	}
 }
+
+// TestListDuringExec lists the threads of a program that replaces itself all
+// the time. It never ends.
+func TestListDuringExec(t *testing.T) {
+	cmd, out := compile(t, execs, "often")
+	go func() {
+		for out.Scan() {
+		}
+	}()
+	p := &tracer{pid: cmd.Process.Pid}
+	n, empty := 0, 0
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); n++ {
+		if _, err := p.tids(); errors.Is(err, errAgain) {
+			empty++
+		} else if err != nil {
+			t.Fatalf("list %d: %v", n, err)
+		}
+	}
+	t.Logf("%d lists, %d empty", n, empty)
+}

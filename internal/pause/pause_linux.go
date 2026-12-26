@@ -180,9 +180,10 @@ func (r retry) Error() string        { return string(r) }
 func (r retry) Is(target error) bool { return target == errAgain }
 
 const (
-	errWaits  = retry("a thread of the program doesn't stop: it waits in the kernel, for example for a program that it starts")
-	errStays  = retry("a thread stayed at the start of a function being replaced")
-	errHidden = retry("hcc can't see where a thread comes back to: nothing shows where its stack ends")
+	errWaits    = retry("a thread of the program doesn't stop: it waits in the kernel, for example for a program that it starts")
+	errStays    = retry("a thread stayed at the start of a function being replaced")
+	errReplaced = retry("the program replaces itself with another one (exec)")
+	errHidden   = retry("hcc can't see where a thread comes back to: nothing shows where its stack ends")
 )
 
 // stop stops every thread, including those that start meanwhile. It returns
@@ -547,13 +548,15 @@ func (t *tracer) settle() {
 }
 
 func (t *tracer) tids() ([]int, error) {
-	d, err := os.Open(fmt.Sprintf("/proc/%d/task", t.pid))
-	if err != nil {
-		return nil, errEnded
+	var names []string
+	if d, err := os.Open(fmt.Sprintf("/proc/%d/task", t.pid)); err == nil {
+		names, _ = d.Readdirnames(-1)
+		d.Close()
 	}
-	defer d.Close()
-	names, _ := d.Readdirnames(-1)
-	if len(names) == 0 {
+	// For a moment during an exec, the list of a living program is empty.
+	if len(names) == 0 && syscall.Kill(t.pid, 0) != syscall.ESRCH {
+		return nil, errReplaced
+	} else if len(names) == 0 {
 		return nil, errEnded
 	}
 	out := make([]int, 0, len(names))
