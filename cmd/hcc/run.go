@@ -990,6 +990,7 @@ func (r *runner) look() error {
 	r.control.Emit(control.Event{Event: "compiling", Files: slices.Sorted(maps.Keys(changed))})
 	if !r.alive {
 		r.seen, r.noticed = now, time.Time{}
+		r.s.Tell(changed)
 		return r.again(saved)
 	}
 	t0 = time.Now()
@@ -1009,6 +1010,7 @@ func (r *runner) look() error {
 		return nil
 	}
 	r.seen, r.brought, r.behind, r.stuck = now, "", false, nil
+	r.s.Tell(changed)
 	took := did.took
 	defer r.addNew()
 	if r.crashedUpTo(r.s.Early()); r.hopeless != nil {
@@ -1016,7 +1018,10 @@ func (r *runner) look() error {
 		return nil
 	}
 	if r.waiting = errors.Is(err, session.ErrWaiting); r.waiting {
-		r.hold.frame = append(r.hold.frame, slices.Collect(maps.Keys(changed))...)
+		if r.hold.frame == nil {
+			r.hold.frame = map[string]bool{}
+		}
+		maps.Copy(r.hold.frame, changed)
 		if !r.team.finish(r, did) {
 			r.untilFrame(did)
 		}

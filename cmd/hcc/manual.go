@@ -16,7 +16,7 @@ type hold struct {
 	now   bool            // the user asked
 	files []string        // that wait
 	texts map[string]text // of the files as they were last handled
-	frame []string        // files of the patch that waits for hotcraft_frame()
+	frame map[string]bool // files of the patch that waits for hotcraft_frame()
 	calls []*control.Call // that wait for the end of a build
 	loops bool            // old code that doesn't return would need a restart
 }
@@ -57,9 +57,8 @@ func (r *runner) collect(now map[string]string, changed map[string]bool) map[str
 	if len(changed) > 0 && r.waiting {
 		r.s.GiveUp()
 		r.waiting = false
-		for _, f := range h.frame {
-			r.seen[f], changed[f] = "", true
-		}
+		maps.Copy(changed, h.frame)
+		r.undone(h.frame)
 	}
 	saved := slices.Sorted(maps.Keys(changed))
 	if slices.Equal(saved, h.files) {
@@ -100,9 +99,7 @@ func (r *runner) kept() []string {
 		return same
 	})
 	if len(changed) > 0 && r.waiting {
-		for _, f := range h.frame {
-			changed[f] = true
-		}
+		maps.Copy(changed, h.frame)
 	}
 	return slices.Sorted(maps.Keys(changed))
 }

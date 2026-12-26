@@ -42,6 +42,7 @@ type unit struct {
 	edited bool // worth a faster compile: saved before, or likely to be
 
 	objects []string // what the project's own build makes from it
+	built   []string // those of them that have been there
 
 	last    compiled           // the latest result
 	was     compiled           // what the program has instead, if that one didn't get in
@@ -545,6 +546,7 @@ func (s *Session) use() {
 	s.basis = n.basis
 	s.units, s.entries, s.others, s.unread, s.foreign, s.exe, s.disk = n.units, n.entries, n.others, n.unread, n.foreign, n.exe, n.disk
 	s.next, s.untold = nil, nil
+	clear(s.gaps.lost)
 	for _, u := range s.units {
 		u.pending, u.waiting, u.news, u.with, u.was = false, false, false, nil, compiled{}
 	}
@@ -1401,6 +1403,7 @@ func (s *Session) compiled() []string {
 	add(s.all.of(s.units))
 	add(s.unread.files)
 	add(slices.Sorted(maps.Keys(s.around.arrived)))
+	add(slices.Sorted(maps.Keys(s.gaps.lost)))
 	return out
 }
 

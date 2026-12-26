@@ -52,6 +52,7 @@ func (r *runner) generate(now map[string]string, changed map[string]bool) (map[s
 	}
 	if err != nil {
 		r.seen, r.noticed, r.unmade = now, time.Time{}, changed
+		r.s.Tell(changed)
 		e := control.Event{Event: "error", Diagnostics: control.Diagnose(out, folder)}
 		if len(e.Errors) > 0 {
 			e.Event = "compile_error"
@@ -68,6 +69,7 @@ func (r *runner) generate(now map[string]string, changed map[string]bool) (map[s
 			delete(changed, f)
 		}
 	}
+	r.undone(r.unmade)
 	r.s.Inputs, r.unmade = set.Inputs(), nil
 	return now, changed, true
 }

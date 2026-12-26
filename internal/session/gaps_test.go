@@ -79,6 +79,8 @@ func TestGaps(t *testing.T) {
 			}
 		}
 		s.miss(stamps)
+		s.gaps.asked = time.Time{}
+		s.gaps.built(s.units)
 		if got := s.Removed(); !slices.Equal(got, want) {
 			t.Errorf("deleted %q, want %q", got, want)
 		}
@@ -92,7 +94,7 @@ func TestGaps(t *testing.T) {
 	removed()
 	put("a.o", "")
 	removed(path("inc/v.h"))
-	s.gaps.tell(map[string]bool{path("inc/v.h"): true})
+	s.Tell(map[string]bool{path("inc/v.h"): true})
 	removed()
 	put("inc/v.h", "")
 	removed()

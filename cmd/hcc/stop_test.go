@@ -363,7 +363,7 @@ func TestStatusOfSaves(t *testing.T) {
 	write("b.c", "one")
 	r.s.Inputs = []string{file("a.c"), file("b.c")}
 	r.seen = stamps(r.s.Inputs)
-	r.hold = hold{on: true, texts: map[string]text{}, frame: []string{file("b.c")}}
+	r.hold = hold{on: true, texts: map[string]text{}, frame: map[string]bool{file("b.c"): true}}
 	r.remember(r.seen)
 	ask := func(want ...string) {
 		t.Helper()

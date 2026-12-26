@@ -1,6 +1,7 @@
 package session
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,9 +19,17 @@ type gaps struct {
 	lists [][]string
 	of    map[string][]*unit // by place
 	dirs  map[string]*spot
-	full  map[string]int64     // places that filled returned, and the time of their file
-	lost  map[string]time.Time // headers that are missing, and since when
-	told  map[string]bool      // those of a save
+	full  map[string]int64 // places that filled returned, and the time of their file
+	lost  map[string]*loss
+	told  map[string]*loss // those that a save has had
+	asked time.Time        // when object files were looked for
+}
+
+// loss is a header that is missing. A compile without it doesn't name it anymore,
+// but the program may still lack what that made.
+type loss struct {
+	since time.Time
+	users map[string]bool // sources
 }
 
 type spot struct {
@@ -129,31 +138,82 @@ func (g *gaps) gained(files map[string]bool) map[*unit]bool {
 func (s *Session) miss(stamps map[string]string) {
 	g := &s.gaps
 	if g.lost == nil {
-		g.lost, g.told = map[string]time.Time{}, map[string]bool{}
+		g.lost, g.told = map[string]*loss{}, map[string]*loss{}
 	}
-	for _, f := range s.all.of(s.units) {
+	for _, f := range append(slices.Collect(maps.Keys(g.lost)), s.all.of(s.units)...) {
 		if st, ok := stamps[f]; !ok {
 			continue
 		} else if st != "" {
 			delete(g.lost, f)
 			delete(g.told, f)
-		} else if _, ok := g.lost[f]; !ok && !g.told[f] {
-			g.lost[f] = time.Now()
+		} else if g.lost[f] == nil && g.told[f] == nil {
+			g.lost[f] = &loss{time.Now(), map[string]bool{}}
 		}
 	}
+}
+
+// note takes note of who uses the missing headers, before they are compiled.
+func (g *gaps) note(units []*unit) {
+	for f, l := range g.lost {
+		for _, u := range units {
+			if u.Source != f && slices.Contains(u.deps, f) {
+				l.users[u.Source] = true
+			}
+		}
+	}
+}
+
+// lacks reports whether a unit has to do without one of these files now.
+func (g *gaps) lacks(u *unit, files map[string]bool) bool {
+	for f := range files {
+		for _, of := range []map[string]*loss{g.lost, g.told} {
+			if l := of[f]; l != nil && l.users[u.Source] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// done says that units were compiled for a save that is over.
+func (g *gaps) done(units map[*unit]bool) {
+	for _, l := range g.lost {
+		for u := range units {
+			delete(l.users, u.Source)
+		}
+	}
+}
+
+// built takes note of the object files that there are.
+func (g *gaps) built(units []*unit) {
+	if time.Since(g.asked) < 2*time.Second {
+		return
+	}
+	for _, u := range units {
+		for _, o := range u.objects {
+			if !slices.Contains(u.built, o) && !missing(o) {
+				u.built = append(u.built, o)
+			}
+		}
+	}
+	g.asked = time.Now()
+}
+
+// cleaned reports whether an object file is gone that was there.
+func (u *unit) cleaned() bool {
+	return slices.ContainsFunc(u.built, func(o string) bool { return slices.Contains(u.objects, o) && missing(o) })
 }
 
 // Removed returns the headers that were deleted, which no save has had yet.
 // Editors delete a file for a moment, so it takes a little. A build that is
 // cleaned deletes headers too, but also the object files.
 func (s *Session) Removed() (out []string) {
-	for f, since := range s.gaps.lost {
-		if time.Since(since) <= lookEvery || !missing(f) {
+	s.gaps.note(s.units)
+	for f, l := range s.gaps.lost {
+		if time.Since(l.since) <= lookEvery || !missing(f) {
 			continue
 		}
-		if slices.ContainsFunc(s.units, func(u *unit) bool {
-			return u.Source != f && slices.Contains(u.deps, f) && (len(u.objects) == 0 || !slices.ContainsFunc(u.objects, missing))
-		}) {
+		if slices.ContainsFunc(s.units, func(u *unit) bool { return l.users[u.Source] && !u.cleaned() }) {
 			out = append(out, f)
 		}
 	}
@@ -165,20 +225,25 @@ func (s *Session) Removed() (out []string) {
 // was deleted.
 func (s *Session) Late(stamps map[string]string) []string {
 	s.Miss(stamps)
-	for f, since := range s.gaps.lost {
+	for f, l := range s.gaps.lost {
 		if missing(f) {
-			time.Sleep(time.Until(since.Add(lookEvery + time.Millisecond)))
+			time.Sleep(time.Until(l.since.Add(lookEvery + time.Millisecond)))
 		}
 	}
 	s.around.looked = time.Time{}
 	return s.Arrived()
 }
 
-func (g *gaps) tell(files map[string]bool) {
+// Tell says that a save with these files is over, and Recall that it has to be
+// handled again.
+func (s *Session) Tell(files map[string]bool)   { pass(files, s.gaps.lost, s.gaps.told) }
+func (s *Session) Recall(files map[string]bool) { pass(files, s.gaps.told, s.gaps.lost) }
+
+func pass(files map[string]bool, from, to map[string]*loss) {
 	for f := range files {
-		if _, ok := g.lost[f]; ok {
-			delete(g.lost, f)
-			g.told[f] = true
+		if l := from[f]; l != nil {
+			delete(from, f)
+			to[f] = l
 		}
 	}
 }

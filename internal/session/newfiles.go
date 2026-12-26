@@ -214,6 +214,7 @@ func (s *Session) Arrived() []string {
 	if s.Lacks() {
 		out = append(out, s.survey()...)
 	}
+	s.gaps.built(s.units)
 	s.gaps.scan(s.units)
 	for _, f := range s.gaps.filled() {
 		if !s.ignored(f) && !slices.Contains(out, f) {
@@ -416,10 +417,9 @@ func (s *Session) reload() {
 // save: another file of the same save may have had a mistake.
 func (s *Session) Patch(ctx context.Context, files map[string]bool, current func() bool) (*Result, error) {
 	defer s.Until(ctx)()
-	var using []*unit // before a compile ahead, which doesn't name a deleted header anymore
+	s.gaps.note(s.units)
 	if s.basis != nil {
 		early := s.touches(files)
-		using = slices.DeleteFunc(slices.Clone(early), func(u *unit) bool { return !u.uses(files) })
 		s.learning.Store(len(early) != 1)
 		defer s.learning.Store(false)
 		began := time.Now()
@@ -436,6 +436,7 @@ func (s *Session) Patch(ctx context.Context, files map[string]bool, current func
 		}
 		if err == nil {
 			if err = s.Learn(); err == nil {
+				s.gaps.note(s.units)
 				for _, u := range early {
 					u.take(made)
 				}
@@ -457,7 +458,6 @@ func (s *Session) Patch(ctx context.Context, files map[string]bool, current func
 		s.relist()
 	}
 	s.reload()
-	s.gaps.tell(files)
 	gained := s.gaps.gained(files)
 	hit := map[*unit]bool{}
 	waiting := false
@@ -465,7 +465,7 @@ func (s *Session) Patch(ctx context.Context, files map[string]bool, current func
 		if gained[u] {
 			u.made = nil
 		}
-		if u.news || gained[u] || u.uses(files) || slices.Contains(using, u) {
+		if u.news || gained[u] || u.uses(files) || s.gaps.lacks(u, files) {
 			hit[u] = true
 			if files[u.Source] && s.exe.prog.Spare[u.Source] != nil && !u.lib {
 				s.exe.prog.Fresh[u.Source] = true
@@ -490,6 +490,7 @@ func (s *Session) Patch(ctx context.Context, files map[string]bool, current func
 	if s.cut(err) || errors.Is(err, ErrWaiting) {
 		return nil, err
 	}
+	s.gaps.done(hit)
 	last := n.refused - int64(coarse)
 	later := slices.ContainsFunc(slices.Collect(maps.Keys(n.arrived)), func(f string) bool { return !n.arrived[f] && touched(f) >= last })
 	clear(n.arrived)

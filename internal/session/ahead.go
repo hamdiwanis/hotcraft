@@ -13,7 +13,7 @@ import (
 func (s *Session) touches(files map[string]bool) (out []*unit) {
 	gained := s.gaps.gained(files)
 	for _, u := range s.units {
-		if u.pending || gained[u] || u.uses(files) {
+		if u.pending || gained[u] || u.uses(files) || s.gaps.lacks(u, files) {
 			out = append(out, u)
 		}
 	}

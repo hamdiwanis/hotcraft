@@ -1444,8 +1444,10 @@ new code doesn't fit. If only the nested one changes, old code gets it too.
   comes first, goes into all files that include that name, and so does one that
   `__has_include` asks for. If only a macro names it, hotcraft doesn't notice, and
   such a file keeps the old header until you save it.
-- **A deleted header** counts as a save after 0.2 s. If the object files of what
-  uses it are gone too, the build was only cleaned, and hotcraft waits.
+- **A deleted header** counts as a save after 0.2 s. If what uses it had an
+  object file that is gone too, the build was only cleaned, and hotcraft waits.
+  It looks every 2 s which object files there are. If nothing replaces the header
+  and it comes back in another folder, that goes in with the next save.
 - **Commands that aren't those of the build** show if they change a file's code, a
   variable's size or a struct that its debug information has. If a file looks
   the same either way, hotcraft can't tell. Its edits are refused if it has a

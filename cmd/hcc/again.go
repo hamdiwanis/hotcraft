@@ -36,6 +36,9 @@ func (r *runner) restart() error {
 // way, trying again waits for the next save.
 func (r *runner) trying() (done func()) {
 	seen, starts := maps.Clone(r.seen), r.starts
+	for f := range r.unmade {
+		seen[f] = ""
+	}
 	r.blamed = false
 	return func() {
 		if r.starts != starts {
@@ -65,10 +68,16 @@ func (r *runner) trying() (done func()) {
 
 // recall has the next look handle what a failed restart has left.
 func (r *runner) recall() {
-	for f := range r.owed {
+	r.undone(r.owed)
+	r.owed, r.quiet = nil, 0
+}
+
+// undone has the next look handle files that it took for handled.
+func (r *runner) undone(files map[string]bool) {
+	for f := range files {
 		r.seen[f] = ""
 	}
-	r.owed, r.quiet = nil, 0
+	r.s.Recall(files)
 }
 
 // refusal is why a save needs a restart. If another file is saved during the
