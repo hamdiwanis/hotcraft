@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"maps"
 	"net"
-	"os"
 	"path/filepath"
 	"syscall"
 	"time"
@@ -27,7 +26,7 @@ var ErrGone = errors.New("hcc ended")
 
 // Sessions finds what this user runs.
 func Sessions() []Session {
-	paths, _ := filepath.Glob(filepath.Join(os.TempDir(), "hotcraft-*-*", "control"))
+	paths, _ := filepath.Glob(filepath.Join(private.TempDir(), "hotcraft-*-*", "control"))
 	var out []Session
 	for _, p := range paths {
 		s := Session{path: p}

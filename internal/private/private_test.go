@@ -76,6 +76,23 @@ func TestClean(t *testing.T) {
 	}
 }
 
+func TestTempDir(t *testing.T) {
+	dir := temp(t)
+	for mode, want := range map[os.FileMode]string{0o700: dir, 0o777: "/tmp", 0o777 | os.ModeSticky: dir} {
+		if os.Chmod(dir, mode); TempDir() != want {
+			t.Errorf("mode %v: %s", mode, TempDir())
+		}
+	}
+	if os.Geteuid() == 0 {
+		if os.Chown(dir, 65534, -1); TempDir() != "/tmp" {
+			t.Errorf("another user's: %s", TempDir())
+		}
+	}
+	if os.RemoveAll(dir); TempDir() != dir {
+		t.Errorf("one that isn't there: %s", TempDir())
+	}
+}
+
 func TestKilled(t *testing.T) {
 	temp(t)
 	cmd := exec.Command(os.Args[0])

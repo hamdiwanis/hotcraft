@@ -25,7 +25,7 @@ var (
 // systemd deletes no old files from a locked folder.
 func Temporary() (string, error) {
 	for {
-		dir, err := os.MkdirTemp("", fmt.Sprintf("hotcraft-%d-", os.Getpid()))
+		dir, err := os.MkdirTemp(TempDir(), fmt.Sprintf("hotcraft-%d-", os.Getpid()))
 		if err != nil {
 			return "", err
 		}
@@ -41,6 +41,17 @@ func Temporary() (string, error) {
 		mu.Unlock()
 		return dir, nil
 	}
+}
+
+// TempDir is os.TempDir, unless somebody else could put a folder of their own in
+// the place of hcc's there, as when sudo keeps TMPDIR.
+func TempDir() string {
+	dir := os.TempDir()
+	fi, err := os.Stat(dir)
+	if err == nil && (Owner(fi) != 0 && Owner(fi) != os.Geteuid() || fi.Mode()&0o002 != 0 && fi.Mode()&os.ModeSticky == 0) {
+		return "/tmp"
+	}
+	return dir
 }
 
 func hold(dir string) (*os.File, error) {
@@ -110,7 +121,7 @@ func Held() (dirs []string) {
 
 // Clean deletes what this user's killed hccs have left, after a call of drop.
 func Clean(drop func(dir string)) {
-	dirs, _ := filepath.Glob(filepath.Join(os.TempDir(), "hotcraft-*-*"))
+	dirs, _ := filepath.Glob(filepath.Join(TempDir(), "hotcraft-*-*"))
 	for _, d := range dirs {
 		var pid, n int
 		if _, err := fmt.Sscanf(filepath.Base(d), "hotcraft-%d-%d", &pid, &n); err != nil || !Only(d) {
