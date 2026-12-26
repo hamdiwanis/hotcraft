@@ -165,6 +165,7 @@ func TestStopPatch(t *testing.T) {
 func TestStopLearn(t *testing.T) {
 	for _, behind := range []bool{false, true} {
 		s, dir := slowly(t, 0, "quick.c", "slow.c")
+		s.settings.Jobs = 2 // the slow file must not hold the only place
 		s.exe, s.disk = newModule("", &image.Image{}), &disk{}
 		s.Until(t.Context())
 		t.Cleanup(func() { s.Close() })
