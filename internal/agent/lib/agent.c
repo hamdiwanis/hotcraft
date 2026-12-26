@@ -70,6 +70,25 @@ static uint64_t page_size;
 
 static char errbuf[256];
 #define FAIL(...) (snprintf(errbuf, sizeof errbuf, __VA_ARGS__), -1)
+
+// fail_still is for when threads are stopped, one of them perhaps with a lock
+// that snprintf() or strerror() takes. It knows only %d, and that once.
+static int fail_still(const char *why, int number) {
+	char *to = errbuf, digits[12];
+	for (int n = 0; *why; why++) {
+		if (*why != '%') {
+			*to++ = *why;
+			continue;
+		}
+		do digits[n++] = (char)('0' + number % 10);
+		while (number /= 10);
+		while (n) *to++ = digits[--n];
+		why++;
+	}
+	*to = 0;
+	return -1;
+}
+
 static int no_memory(void) { return FAIL("the program can't get more memory: %s", strerror(errno)); }
 
 #ifdef __APPLE__
@@ -87,9 +106,44 @@ static int crash_owns(uint64_t at);
 static void crash_end(void);
 static void crash_forget(void); // in a fork
 
+static int still; // hotcraft may have stopped the threads
+
+#ifdef __linux__
+// One of them may have a lock of ThreadSanitizer, whose own functions take it.
+#define UNLOCKED(call, ...) (still ? syscall(SYS_##call, __VA_ARGS__) : call(__VA_ARGS__))
+#define HIDDEN __attribute__((visibility("hidden")))
+
+HIDDEN void *memcpy(void *restrict to, const void *restrict from, size_t n) {
+	for (size_t i = 0; i < n; i++) ((volatile char *)to)[i] = ((const char *)from)[i];
+	return to;
+}
+
+HIDDEN void *memset(void *to, int c, size_t n) {
+	for (size_t i = 0; i < n; i++) ((volatile char *)to)[i] = (char)c;
+	return to;
+}
+
+HIDDEN size_t strlen(const char *s) {
+	size_t n = 0;
+	while (((const volatile char *)s)[n]) n++;
+	return n;
+}
+
+HIDDEN int memcmp(const void *a, const void *b, size_t n) {
+	const volatile unsigned char *p = a, *q = b;
+	for (; n; n--, p++, q++)
+		if (*p != *q) return *p - *q;
+	return 0;
+}
+
+HIDDEN int bcmp(const void *a, const void *b, size_t n) { return memcmp(a, b, n); } // what clang makes of it
+#else
+#define UNLOCKED(call, ...) call(__VA_ARGS__)
+#endif
+
 static uint64_t now_ns(void) {
 	struct timespec ts;
-	clock_gettime(CLOCK_MONOTONIC, &ts);
+	UNLOCKED(clock_gettime, CLOCK_MONOTONIC, &ts);
 	return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
 }
 
@@ -119,33 +173,6 @@ static int make_jump(uint64_t at, uint64_t to, unsigned char *out) {
 }
 #else
 #error "hotcraft: unsupported CPU"
-#endif
-
-static int still; // hotcraft may have stopped the threads
-
-#ifdef __linux__
-// One of them may have a lock of ThreadSanitizer, whose own functions take it.
-#define UNLOCKED(call, ...) (still ? syscall(SYS_##call, __VA_ARGS__) : call(__VA_ARGS__))
-#define HIDDEN __attribute__((visibility("hidden")))
-
-HIDDEN void *memcpy(void *restrict to, const void *restrict from, size_t n) {
-	for (size_t i = 0; i < n; i++) ((volatile char *)to)[i] = ((const char *)from)[i];
-	return to;
-}
-
-HIDDEN void *memset(void *to, int c, size_t n) {
-	for (size_t i = 0; i < n; i++) ((volatile char *)to)[i] = (char)c;
-	return to;
-}
-
-HIDDEN int memcmp(const void *a, const void *b, size_t n) {
-	const volatile unsigned char *p = a, *q = b;
-	for (; n; n--, p++, q++)
-		if (*p != *q) return *p - *q;
-	return 0;
-}
-#else
-#define UNLOCKED(call, ...) call(__VA_ARGS__)
 #endif
 
 static int read_full(int fd, void *p, size_t n) {
@@ -568,12 +595,12 @@ static int write_plan(void) {
 			if (!(kr = copy_page(at & ~(page_size - 1), &p))) ((unsigned char *)p->now)[at & (page_size - 1)] = jumps[i][n];
 		}
 	for (size_t i = 0; i < npages && !kr; i++) kr = mach_vm_protect(mach_task_self(), pages[i].now, page_size, FALSE, pages[i].prot);
-	if (kr) rc = FAIL("no memory for the jumps: %d", kr);
+	if (kr) rc = fail_still("no memory for the jumps: %d", kr);
 	for (size_t i = 0; i < npages && !kr; i++) {
 		if (!(kr = put_page(pages[i].now, pages[i].at))) continue;
-		rc = FAIL("mach_vm_remap: %d", kr);
+		rc = fail_still("mach_vm_remap: %d", kr);
 		for (size_t k = i + 1; k--;)
-			if (put_page(pages[k].was, pages[k].at)) rc = FAIL("mach_vm_remap: %d, " PARTLY, kr);
+			if (put_page(pages[k].was, pages[k].at)) rc = fail_still("mach_vm_remap: %d, " PARTLY, kr);
 	}
 	for (size_t i = 0; i < npages; i++) {
 		if (pages[i].now) mach_vm_deallocate(mach_task_self(), pages[i].now, page_size);
@@ -1142,7 +1169,8 @@ static int write_plan(void) {
 	for (size_t i = 0; i < nplan; i++) {
 		uint64_t page = plan[i].at & ~(page_size - 1), last = (plan[i].at + jumps[i][7] - 1) & ~(page_size - 1);
 		if (!open_page(page) && !open_page(last)) continue;
-		(void)not_executable("mprotect rwx");
+		int why = errno;
+		(void)fail_still(why == EACCES || why == EPERM ? FORBIDDEN : why == ENOMEM ? "the program can't get more memory" : "mprotect rwx: error %d", why);
 		close_pages();
 		return -1;
 	}
@@ -2139,9 +2167,9 @@ static void leave(const struct mark *m) {
 // requests() may take a lock then: no malloc, no stdio, no strerror, nothing of
 // the loader.
 static int apply(void) {
-	if (!as_listed()) return FAIL("a library was closed");
+	if (!as_listed()) return fail_still("a library was closed", 0);
 	for (size_t i = 0; i < nexpected; i++)
-		if (memcmp((void *)expected[i].at, &expected[i].to, expected[i].to >> 56)) return FAIL("the code changed meanwhile");
+		if (memcmp((void *)expected[i].at, &expected[i].to, expected[i].to >> 56)) return fail_still("the code changed meanwhile", 0);
 	static struct mark before;
 	int marks = nplan && next.pending;
 	if (marks) before = left, leave(&next), next.pending = 0;
