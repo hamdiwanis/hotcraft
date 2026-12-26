@@ -183,6 +183,45 @@ func TestSaveOfOneThatEnds(t *testing.T) {
 	tm.finish(rs[0], nil)
 }
 
+// A change that had to wait doesn't go in by itself while newer ones wait for
+// hcc patch.
+func TestHeldWhilePaused(t *testing.T) {
+	tm, rs := testTeam("server", "client")
+	r := rs[0]
+	file := filepath.Join(t.TempDir(), "a.c")
+	if err := os.WriteFile(file, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r.s.Inputs, r.seat.waits = []string{file}, true
+	r.hold.on, r.hold.files, r.seen = true, []string{file}, map[string]string{file: "older"}
+	if tm.idle(r, time.Now()) {
+		t.Error("the server doesn't wait for hcc patch")
+	}
+	r.seen, _ = r.unsaved()
+	if !tm.idle(r, time.Now()) {
+		t.Error("the server doesn't get the change that had to wait")
+	}
+}
+
+// It was asked to pause and to patch again, before the server was done.
+func TestSaveOfOneThatLeaves(t *testing.T) {
+	tm, rs := testTeam("server", "client")
+	now := map[string]string{"a.h": "1"}
+	tm.join(rs[1], now, true)
+	if !tm.join(rs[0], now, true) {
+		t.Fatal("they don't start")
+	}
+	tm.idle(rs[1], time.Now())
+	if tm.join(rs[1], now, true) {
+		t.Error("the client takes part in what it has left")
+	}
+	tm.finish(rs[0], nil)
+	tm.join(rs[1], now, true)
+	if tm.idle(rs[0], time.Now()); !tm.join(rs[1], now, true) {
+		t.Error("the client can't begin another save")
+	}
+}
+
 // One that has something else to do doesn't wait for the others, nor they for it.
 func TestSaveOfOneThatStops(t *testing.T) {
 	tm, rs := testTeam("server", "client")

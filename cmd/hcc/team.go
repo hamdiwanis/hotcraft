@@ -556,6 +556,11 @@ func (t *team) due(s *seat) bool {
 	if !s.r.alive || !s.waits && !s.blocks {
 		return false
 	}
+	if h := &s.r.hold; h.on && !h.now && len(h.files) > 0 {
+		if _, changed := s.r.unsaved(); len(changed) > 0 {
+			return false // it comes together with those
+		}
+	}
 	if t.save != nil {
 		return t.save.part(s) != nil
 	}
@@ -580,7 +585,7 @@ func (t *team) join(r *runner, now map[string]string, fresh bool) bool {
 	s := r.seat
 	if t.save != nil {
 		p := t.save.part(s)
-		if p == nil || p.started {
+		if p == nil || p.started || p.finished {
 			return false
 		}
 		t.enter(p)
