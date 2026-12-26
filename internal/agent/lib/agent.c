@@ -71,6 +71,16 @@ extern void __register_frame(const void *);
 extern const void *_Unwind_Find_FDE(void *pc, void *bases);
 #endif
 
+static int one_by_one(void) {
+#ifdef __APPLE__
+	return 1;
+#else
+	Dl_info mine, llvm;
+	void *f = dlsym(RTLD_DEFAULT, "__unw_add_dynamic_fde");
+	return f && dladdr(f, &llvm) && dladdr((void *)__register_frame, &mine) && mine.dli_fbase == llvm.dli_fbase;
+#endif
+}
+
 // In crash.c, which is compiled together with this file.
 static void crash_init(const sigset_t *mask);
 static int crash_tell(int fd);
@@ -2095,9 +2105,8 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 	}
 	case OP_EHREG: // address, length of a list of CIEs and FDEs ending in a zero word, a pc
 		pthread_mutex_lock(&changing);
-#ifdef __APPLE__
-		// libunwind takes one FDE at a time.
-		for (uint64_t at = a; at < a + b;) {
+		// libunwind takes one FDE at a time, libgcc all of them.
+		for (uint64_t at = a; one_by_one() && at < a + b;) {
 			uint32_t len, id;
 			memcpy(&len, (void *)at, 4);
 			if (!len) break;
@@ -2105,8 +2114,8 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 			if (id) __register_frame((void *)at);
 			at += 4 + len;
 		}
-#else
-		__register_frame((void *)a);
+#ifndef __APPLE__
+		if (!one_by_one()) __register_frame((void *)a);
 		// The first search allocates memory. A crash may be in malloc.
 		uint64_t pc;
 		void *bases[3];
