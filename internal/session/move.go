@@ -28,6 +28,7 @@ import (
 type body struct {
 	span             // without the jump at its start, if there is one
 	at        uint64 // its start
+	parts     []span // what the compiler moved out of it
 	code      string // the fingerprint of the version it is from
 	of        *part
 	since     map[uint64]int // what link.Program.Renewed says
@@ -72,13 +73,36 @@ func (s *Session) newBody(p *part, f *obj.File, name, code string, renewed map[u
 		return nil, errors.New("its code is unknown")
 	})
 	v := &body{span: span{at, at + size}, at: at, code: code, of: p, since: renewed, run: get, like: get}
+	if a := find(f, name); a != nil {
+		v.optimised = a.Fitted
+	}
 	v.loose = sync.OnceValues(func() (loose, error) { return s.compileLoose(v, f, name) })
+	return v
+}
+
+func (v *body) in(at []uint64) bool { return v.last(at) >= 0 }
+
+func (v *body) last(at []uint64) int {
+	i := v.span.last(at)
+	for _, p := range v.parts {
+		i = max(i, p.last(at))
+	}
+	return i
+}
+
+func (v *body) add(parts []link.Span) *body {
+	for _, p := range parts {
+		v.parts = append(v.parts, span{p.From, p.To})
+	}
 	return v
 }
 
 // spans returns where calls of a copy can be.
 func (v *body) spans() [][2]uint64 {
 	out := [][2]uint64{{v.from, v.to}}
+	for _, p := range v.parts {
+		out = append(out, [2]uint64{p.from, p.to})
+	}
 	if v.way != nil {
 		for _, j := range v.way.jumps {
 			out = append(out, [2]uint64{j.from, j.to})
@@ -104,8 +128,8 @@ func find(f *obj.File, name string) *obj.Atom {
 
 // original is the program's own copy of a function.
 func (s *Session) original(p *part, r link.Redirect, code string) *body {
-	v := s.newBody(p, p.built, r.Name, code, nil, r.At, r.Size)
-	v.optimised = p.unit.Optimised() != "" || p.unit.optimised != nil
+	v := s.newBody(p, p.built, r.Name, code, nil, r.At, r.Size).add(p.in.prog.Parts(p.unit.Source, r.Name))
+	v.optimised = v.optimised || p.unit.Optimised() != "" || p.unit.optimised != nil
 	v.run = sync.OnceValues(func() (*move.Func, error) {
 		if runtime.GOOS != "linux" {
 			return s.fromBuild(p, r)
@@ -211,8 +235,9 @@ func (s *Session) prepare(m *module, p *link.Patch, units map[*part]*unit) {
 			now = of.next.file
 			now.Keep(of.next.debug)
 		}
-		f.next = s.newBody(of, now, r.Name, r.Is, r.Renewed, r.Body, r.ToSize)
-		f.next.optimised, f.next.stub, f.next.mark = units[of] != nil && units[of].Optimised() != "", r.Stub, r.Mark
+		f.next = s.newBody(of, now, r.Name, r.Is, r.Renewed, r.Body, r.ToSize).add(r.Parts)
+		f.next.optimised = f.next.optimised || units[of] != nil && units[of].Optimised() != ""
+		f.next.stub, f.next.mark = r.Stub, r.Mark
 		if was != nil {
 			f.next.way, f.next.stub, f.next.mark = was.way, was.stub, was.mark
 			*was = *f.next
@@ -228,8 +253,8 @@ func (s *Session) firstCopy(from *part, r link.Redirect) *body {
 	}
 	prog, source := from.in.prog, cmp.Or(r.From, r.Source)
 	was := prog.Objects[source]
-	v := s.newBody(from, was, r.Name, r.Was, prog.Renewed(source, find(was, r.Name)), r.At, r.Size)
-	v.optimised = prog.Optimised[source]
+	v := s.newBody(from, was, r.Name, r.Was, prog.Renewed(source, find(was, r.Name)), r.At, r.Size).add(prog.Parts(source, r.Name))
+	v.optimised = v.optimised || prog.Optimised[source]
 	return v
 }
 
@@ -400,7 +425,7 @@ func (l *lead) stays(at []int, certain bool) error {
 func (v *body) calls(stacks []pause.Stack) (at []int) {
 	for _, t := range stacks {
 		for _, pc := range t.At {
-			if v.in([]uint64{pc}) {
+			if v.span.in([]uint64{pc}) {
 				at = append(at, int(pc-v.at))
 			}
 		}

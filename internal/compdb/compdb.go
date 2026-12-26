@@ -283,6 +283,25 @@ func (e *Entry) flags() []string {
 	return args
 }
 
+// Alters reports whether hotcraft compiles an entry with -fPIC, and the build
+// doesn't. gcc then expects that another library has the file's functions too,
+// and so knows less about them than it did in the build.
+func (e *Entry) Alters() bool {
+	if runtime.GOOS != "linux" || e.Optimised() != "" {
+		return false
+	}
+	pic := false
+	for _, a := range e.Args {
+		switch a {
+		case "-fPIC", "-fpic":
+			pic = true
+		case "-fPIE", "-fpie", "-fno-PIC", "-fno-pic", "-fno-PIE", "-fno-pie":
+			pic = false
+		}
+	}
+	return !pic
+}
+
 // source is the file's name as the build gives it: __FILE__ has it.
 func (e *Entry) source() string {
 	for i, a := range e.Args {

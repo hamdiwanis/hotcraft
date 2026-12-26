@@ -378,6 +378,9 @@ func (s *Session) finish(stacks []pause.Stack) {
 			case !runs && c.at != f.at && time.Since(c.since) > soon && (!cut || !lost && c.missed >= enough) && (w == nil || w.taken || w.over):
 				c.done = true
 				c.drop()
+				if f.in != nil {
+					f.in.prog.Done(c.at)
+				}
 			case w != nil:
 				reached[w.to] = true
 			}

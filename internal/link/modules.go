@@ -93,7 +93,13 @@ func link(parts []Part) ([]*Patch, error) {
 	for _, l := range ls {
 		l.compareAll()
 	}
-	follow(ls)
+	for more := true; more; {
+		follow(ls)
+		more = false
+		for _, l := range ls {
+			more = l.refit() || more
+		}
+	}
 	changed := map[*Known]bool{}
 	for _, l := range ls {
 		for _, c := range l.funcs {
@@ -101,11 +107,15 @@ func link(parts []Part) ([]*Patch, error) {
 		}
 	}
 	for _, l := range ls {
+		l.stale(changed)
+	}
+	for _, l := range ls {
 		if len(l.order)+len(l.reasons) > 0 {
 			l.check(l.changes, l.funcs)
 		}
 		l.checkInits(changed)
 	}
+	promises(ls, changed)
 	return finish(ls)
 }
 

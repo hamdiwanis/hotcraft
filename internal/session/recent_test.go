@@ -203,12 +203,15 @@ func TestRecentFacts(t *testing.T) {
 	t.Parallel()
 	p := newTrial(t, "-g")
 	source := func(n int) string {
-		return fmt.Sprintf("extern \"C\" int getpid();\nstruct Set { int v; Set(int n) : v(n + getpid()) {} };\nstatic Set one(1), two(2);\nint value() { return %d; }\n__attribute__((always_inline)) inline int copied() { return one.v; }\nint lambda() { return [](int n) { return n + one.v + two.v; }(copied()); }\n", n)
+		return fmt.Sprintf("extern \"C\" int getpid();\n__attribute__((const)) int fixed();\nstruct Set { int v; Set(int n) : v(n + getpid()) {} };\nstatic Set one(1), two(2);\nint value() { return %d; }\n__attribute__((always_inline)) inline int copied() { return one.v; }\nint lambda() { return [](int n) { return n + one.v + two.v; }(copied()); }\n", n)
 	}
 	var first compiled
 	for i, again := range []bool{false, false, true} {
 		p.write("a.cpp", source(i%2))
 		p.compiles(!again, i%2)
+		if !p.last.file.Declared.Fixed()["fixed"] {
+			t.Errorf("%d: what it declares is unknown", i)
+		}
 		if c := p.last; len(c.file.Lambdas) != 1 || len(c.file.Places) < 3 || len(c.file.Inlined) != 1 {
 			t.Fatalf("%d: %d lambdas, %d places, copies in %d functions", i, len(c.file.Lambdas), len(c.file.Places), len(c.file.Inlined))
 		}

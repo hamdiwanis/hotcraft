@@ -302,7 +302,7 @@ func (a *result) open(u *unit) (c compiled, err error) {
 		return c, err
 	}
 	c.file.Root, c.file.Lambdas, c.file.Places, c.file.Inlined = a.root, a.lambdas, a.places, a.inlined
-	c.file.Copy = [2]string{c.copy, u.Name()}
+	c.file.Copy, c.file.Declared = [2]string{c.copy, u.Name()}, c.declared
 	if c.by != nil {
 		c.file.Equate(c.by.pairs)
 	}

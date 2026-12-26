@@ -777,11 +777,30 @@ program has the code that a new build would have. This needs four checks:
   register alone, never return, or give 0 to 3. hotcraft stops the threads,
   follows their stacks with the unwind tables, and waits up to a second until
   none is in such code. This needs `ptrace` on Linux.
+- What a compiler knows about a function in another file, it has from a header:
+  `noreturn`, `noexcept`, `const`, the types of its parameters. hotcraft reads
+  the declarations in the project's files itself. If one changes, old code that
+  still runs and calls that function gets the same wait. `noreturn` and `noexcept`
+  count at `-O0` too: there as well, the compiler leaves out what comes after a
+  call that never returns, or what catches an exception.
+- In its own file, a compiler sees without any declaration that a function throws
+  nothing, even at `-O0`. If such a function gets its first exception, its callers
+  get new code, and one that is running and couldn't catch it gets the wait. Calls
+  of C functions, `new` and the standard streams don't count as exceptions here.
 - If a function only computes a result, a compiler calls it once before a loop
   and keeps that result. A caller that is in such a loop would never see the new
-  code, so the same wait applies to it.
+  code, so the same wait applies to it. For a function in another file, that is so
+  if a header declares it `const` or `pure`.
 - A variable that the compiler left out, split or made a constant has no value to
   keep. An edit that needs one is refused.
+
+With gcc, a pragma or an attribute can optimise single functions of a file that
+is built with `-O0`; fmt's headers do so. hotcraft finds them by their code and
+their debug information, and does the same checks for them. It compiles such a file
+with `-fPIC`, which the build doesn't, so it can't see all that the program's own
+code of these functions relies on. That's why they get new code as soon as a
+function that they call does. If one of them runs forever, every change to what it
+calls is refused. The rest of the file stays as it was.
 
 These are refused too: functions too small for a jump, a pointer to a function
 that is now called in another way, one of two functions that share their code

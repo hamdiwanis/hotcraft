@@ -1,6 +1,9 @@
 package link
 
 import (
+	"slices"
+
+	"github.com/hamdiwanis/hotcraft/internal/decl"
 	"github.com/hamdiwanis/hotcraft/internal/obj"
 )
 
@@ -10,45 +13,72 @@ import (
 // code for that caller.
 
 // stale lists where no thread may be, in the callers of such functions that
-// change.
-func (l *linker) stale(source string, replaced map[*Known]bool) {
+// change. For one in another file, the compiler only knows what its declaration
+// says.
+func (l *linker) stale(replaced map[*Known]bool) {
+	for source, f := range l.Objects {
+		if f == nil || l.Foreign[source] != "" || !l.Optimised[source] && !slices.ContainsFunc(f.Atoms, func(a *obj.Atom) bool { return a.Fitted }) {
+			continue
+		}
+		if len(f.Declared.Fixed()) > 0 || slices.ContainsFunc(l.funcs, func(c swap) bool { return c.source == source }) {
+			l.staleIn(source, replaced)
+		}
+	}
+}
+
+func (l *linker) staleIn(source string, replaced map[*Known]bool) {
 	old := l.Objects[source]
+	fixed := old.Declared.Fixed()
+	varies := map[string]bool{}
+	other := func(s *obj.Sym) bool {
+		if s.Atom != nil || !decl.Has(fixed, s.Name) {
+			return false
+		}
+		if _, ok := varies[s.Name]; !ok {
+			varies[s.Name] = l.varies(s.Name, replaced)
+		}
+		return varies[s.Name]
+	}
+	calls := map[*obj.Atom]bool{} // one of those
 	var funcs []*obj.Atom
 	for _, a := range old.Atoms {
 		if a.Kind == obj.Text && a.Name() != "" && !obj.IsPart(a.Name()) {
-			funcs = append(funcs, a)
+			funcs, calls[a] = append(funcs, a), slices.ContainsFunc(outside(a), other)
 		}
 	}
 	changed := map[*obj.Atom]bool{} // results of these may be others now
 	for more := true; more; {
 		more = false
 		for _, a := range funcs {
-			is := replaced[l.named(source, a)]
+			is := calls[a] || replaced[l.named(source, a)]
 			for _, t := range obj.Calls(a) {
 				is = is || changed[t]
 			}
-			if is && !changed[a] && old.Returns(a) && l.pure(old, a, map[*obj.Atom]bool{}) {
+			if is && !changed[a] && old.Returns(a) && (decl.Has(fixed, a.Name()) || l.pure(old, a, map[*obj.Atom]bool{})) {
 				changed[a], more = true, true
 			}
 		}
 	}
-	if len(changed) == 0 {
-		return
-	}
 	for _, a := range funcs {
 		k := l.named(source, a)
-		if k == nil || replaced[k] {
+		if k == nil || replaced[k] || !l.Fitted(source, a.Name()) {
 			continue
 		}
 		of := ""
 		pieces, parts := old.Past(a, func(s *obj.Sym) bool {
-			if is := changed[s.Atom]; is {
-				of = s.Atom.Name()
-				return true
+			is := s.Atom != nil && changed[s.Atom] || other(s)
+			if is {
+				of = s.Name
+				if s.Atom != nil {
+					of = s.Atom.Name()
+				}
 			}
-			return false
+			return is
 		})
 		now := l.retire(swap{k, &place{atom: a}, source})
+		if of != "" && l.built(source, k) {
+			pieces, parts = [][2]uint64{{0, max(k.Size, 1) - 1}}, true
+		}
 		at := k.Addr
 		if k.jumps {
 			at = now.spans[0].From
@@ -63,6 +93,60 @@ func (l *linker) stale(source string, replaced map[*Known]bool) {
 			}
 		}
 	}
+}
+
+// outside lists what a function and its parts refer to in other files.
+func outside(a *obj.Atom) (out []*obj.Sym) {
+	for _, r := range a.Relocs {
+		if t := r.Sym.Atom; t == nil {
+			out = append(out, r.Sym)
+		} else if obj.IsPart(t.Name()) && !obj.IsPart(a.Name()) {
+			out = append(out, outside(t)...)
+		}
+	}
+	return out
+}
+
+// varies reports whether a function of another file changes, or one that it
+// calls, directly or through others.
+func (l *linker) varies(name string, replaced map[*Known]bool) bool {
+	type in struct {
+		*linker
+		source string
+		atom   *obj.Atom
+	}
+	names, atoms := map[string]bool{name: true}, map[*obj.Atom]bool{}
+	var todo []in
+	add := func(name string) {
+		for _, p := range append([]*linker{l}, l.peers...) {
+			for source, f := range p.Objects {
+				if d := f.Defs[name]; d != nil && d.Global && d.Atom != nil {
+					todo = append(todo, in{p, source, d.Atom})
+				}
+			}
+		}
+	}
+	for add(name); len(todo) > 0; {
+		f := todo[0]
+		todo = todo[1:]
+		if atoms[f.atom] {
+			continue
+		}
+		atoms[f.atom] = true
+		if k := f.named(f.source, f.atom); k != nil && replaced[k] {
+			return true
+		}
+		for _, t := range obj.Calls(f.atom) {
+			todo = append(todo, in{f.linker, f.source, t})
+		}
+		for _, s := range outside(f.atom) {
+			if !names[s.Name] {
+				names[s.Name] = true
+				add(s.Name)
+			}
+		}
+	}
+	return false
 }
 
 // pure reports whether a function may only compute a result, as far as its old
@@ -84,6 +168,9 @@ func (l *linker) pure(f *obj.File, a *obj.Atom, seen map[*obj.Atom]bool) bool {
 
 // pureCall is about all modules that have the function: the loader may have taken any.
 func (l *linker) pureCall(f *obj.File, s *obj.Sym, seen map[*obj.Atom]bool) bool {
+	if decl.Has(f.Declared.Fixed(), s.Name) {
+		return true
+	}
 	if s.Atom != nil {
 		return l.pure(f, s.Atom, seen)
 	}

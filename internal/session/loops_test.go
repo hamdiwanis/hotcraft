@@ -16,7 +16,7 @@ import (
 )
 
 func TestFind(t *testing.T) {
-	const loop, library, caller = 0x150, 0x250, 0x350
+	const loop, library, caller, part = 0x150, 0x250, 0x350, 0x550
 	standard := func(pc uint64) bool { return pc == library }
 	for _, c := range []struct {
 		name        string
@@ -33,9 +33,11 @@ func TestFind(t *testing.T) {
 		{"what the thread is for", pause.Stack{At: []uint64{loop}}, 1, true, false, false},
 		{"started by the library", pause.Stack{At: []uint64{loop, library}}, 1, true, false, false},
 		{"its caller isn't known", pause.Stack{At: []uint64{loop}, Cut: true}, 1, false, false, false},
+		{"in a part of it", pause.Stack{At: []uint64{part, caller}}, 1, false, false, false},
+		{"a part is what the thread is for", pause.Stack{At: []uint64{caller, part}}, 1, true, false, false},
 		{"not there yet", pause.Stack{At: []uint64{caller}}, 0, false, false, true},
 	} {
-		o := &old{body: &body{span: span{0x100, 0x200}}}
+		o := &old{body: (&body{span: span{0x100, 0x200}}).add([]link.Span{{From: 0x500, To: 0x600}})}
 		o.find([]pause.Stack{c.stack}, standard, c.reached)
 		if len(o.threads) != c.in || o.first != c.first || o.done != c.done {
 			t.Errorf("%s: %d threads, first %v, done %v", c.name, len(o.threads), o.first, o.done)

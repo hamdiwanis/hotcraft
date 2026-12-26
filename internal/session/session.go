@@ -22,6 +22,7 @@ import (
 	"github.com/hamdiwanis/hotcraft/internal/agent"
 	"github.com/hamdiwanis/hotcraft/internal/attach"
 	"github.com/hamdiwanis/hotcraft/internal/compdb"
+	"github.com/hamdiwanis/hotcraft/internal/decl"
 	"github.com/hamdiwanis/hotcraft/internal/image"
 	"github.com/hamdiwanis/hotcraft/internal/layout"
 	"github.com/hamdiwanis/hotcraft/internal/link"
@@ -179,6 +180,7 @@ type Session struct {
 	dated      map[string]*module // by path: libraries loaded later whose files have old initial values
 	joints     [][2]*module       // libraries loaded later that see each other
 	recent     recent
+	texts      readTexts
 	Notice     func(string) // told about faster compiles; may be called at any time
 	// Brought is told what a library got that was just loaded, also while Patch
 	// and others compile. The error can be a *Behind.
@@ -1023,7 +1025,8 @@ type compiled struct {
 	made  map[string]version // the files it was made from
 	debug []byte             // the whole object file, if it may be patched in
 
-	globals map[string]layout.Global // if one function sets them all up
+	globals  map[string]layout.Global // if one function sets them all up
+	declared *decl.View
 
 	all    []string // deps, and the system's headers
 	object []byte
@@ -1175,8 +1178,8 @@ func (s *Session) show(ctx context.Context, u *unit) {
 		return
 	}
 	clang, err := s.isClang(ctx, &u.Entry)
-	if m, merr := s.macros(ctx, &u.Entry); err == nil && merr == nil {
-		s.settings.Compiling(u.Alone(clang, m.options...))
+	if more, merr := s.more(ctx, &u.Entry); err == nil && merr == nil {
+		s.settings.Compiling(u.Alone(clang, more...))
 	}
 }
 
@@ -1281,6 +1284,8 @@ func (s *Session) read(c compiled, o string, u *unit, f *fast, keep string) (_ c
 	}
 	if err = errors.Join(err, terr); err == nil {
 		c.file.Lambdas, c.file.Places, c.file.Inlined = lambdas, places, inlined
+		c.declared = s.declared(u, c.deps)
+		c.file.Declared = c.declared
 	}
 	if err == nil && f != nil {
 		c.fast, c.by = true, f

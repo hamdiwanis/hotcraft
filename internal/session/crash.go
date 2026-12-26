@@ -509,7 +509,7 @@ func (s *Session) holds(f *function) string {
 	if f.atom == nil {
 		return "hcc doesn't know the source of " + name()
 	}
-	if f.in.prog.Optimised[f.source] {
+	if f.in.prog.Optimised[f.source] || f.atom.Fitted {
 		return name() + " is optimised, so hcc can't tell what it would leave behind"
 	}
 	for _, r := range f.atom.Relocs {

@@ -99,11 +99,24 @@ func defined(out string) map[string]string {
 
 // compiler runs the compiler for an entry, with the macros that the build has.
 func (s *Session) compiler(ctx context.Context, e *compdb.Entry, args []string) error {
-	m, err := s.macros(ctx, e)
+	more, err := s.more(ctx, e)
 	if err == nil {
-		_, err = s.exec(ctx, e.Dir, slices.Insert(slices.Clone(args), len(e.Compiler()), m.options...))
+		_, err = s.exec(ctx, e.Dir, slices.Insert(slices.Clone(args), len(e.Compiler()), more...))
 	}
 	return err
+}
+
+// more returns the options that depend on the compiler.
+func (s *Session) more(ctx context.Context, e *compdb.Entry) ([]string, error) {
+	m, err := s.macros(ctx, e)
+	if err != nil {
+		return nil, err
+	}
+	clang, err := s.isClang(ctx, e)
+	if err == nil && !clang && e.Alters() {
+		return append(slices.Clone(m.options), "-fno-semantic-interposition"), nil
+	}
+	return m.options, err
 }
 
 // sameMacros returns an error if one of the files names a macro that is

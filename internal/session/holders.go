@@ -395,6 +395,7 @@ func (s *Session) copies() (out []copied) {
 				if !s.added(k.Addr) { // the unit may have been optimised when the program was built
 					plain = frames(p) && p.unit.Optimised() == "" && p.unit.optimised == nil
 				}
+				plain = plain && !m.prog.Fitted(source, name)
 				out = append(out, copied{span{k.Addr, k.Addr + k.Size}, k.Addr, name, plain, false, sync.OnceValue(func() *body {
 					return s.firstCopy(p, link.Redirect{Name: name, Source: source, At: k.Addr, Size: k.Size})
 				})})

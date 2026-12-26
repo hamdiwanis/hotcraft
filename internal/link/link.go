@@ -136,6 +136,7 @@ type Redirect struct {
 	Size    uint64 // of the code at At, or 0
 	Body    uint64 // the new function, if To isn't it
 	ToSize  uint64 // its size
+	Parts   []Span // what the compiler moved out of it
 	Stub    uint64 // the code at To that sets the mark, or 0
 	Mark    uint64 // a byte that becomes 1 when To is called
 	Name    string
@@ -257,13 +258,14 @@ type linker struct {
 
 	changes []Change // of files that the program has; those of files that are gone have an empty one
 
-	index int                  // the loader looks into the first module first
-	peers []*linker            // for the other modules
-	seen  int                  // how many of order had their references looked at
-	pairs map[[2]uint64]uint64 // module and offset of a thread-local to the address of its slot
-	bound map[*Known]uint64    // where references to Known.Bind go
-	funcs []swap
-	whole *whole // set if the program hasn't begun
+	index   int                  // the loader looks into the first module first
+	peers   []*linker            // for the other modules
+	seen    int                  // how many of order had their references looked at
+	pairs   map[[2]uint64]uint64 // module and offset of a thread-local to the address of its slot
+	bound   map[*Known]uint64    // where references to Known.Bind go
+	funcs   []swap
+	retired []retired
+	whole   *whole // set if the program hasn't begun
 }
 
 func (p *Program) table(source string, global bool) map[string]*Known {
@@ -625,6 +627,7 @@ func (l *linker) relocate() error {
 	done := map[uint64]bool{}
 	for _, c := range l.funcs {
 		a, was := c.pl.atom, c.k.FP
+		spans := l.spans(c.pl)
 		if !done[c.k.Addr] {
 			done[c.k.Addr] = true
 			if old := l.Objects[c.source]; old != nil && old.Defs[a.Name()] != nil {
@@ -638,10 +641,9 @@ func (l *linker) relocate() error {
 				}
 				return 0
 			})
-			l.patch.Redirects = append(l.patch.Redirects, Redirect{At: c.k.Addr, To: l.guard(c.k, c.pl.addr), Size: c.k.Size, Body: c.pl.addr, ToSize: a.Size,
+			l.patch.Redirects = append(l.patch.Redirects, Redirect{At: c.k.Addr, To: l.guard(c.k, c.pl.addr), Size: c.k.Size, Body: c.pl.addr, ToSize: a.Size, Parts: spans[1:],
 				Name: a.Name(), Source: c.pl.source, From: c.source, Was: was, Is: Version(c.pl.file.Fingerprint(a), renewed), Old: l.compiled(c.source, a.Name()), Renewed: renewed})
 		}
-		spans := l.spans(c.pl)
 		l.patch.commit = append(l.patch.commit, func() { c.k.jumps, c.k.spans = true, spans })
 	}
 	if l.blocks > ThreadLocals {

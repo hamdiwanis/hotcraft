@@ -328,7 +328,7 @@ func (f *former) back(patch *Patch) {
 		}
 		again[k.Addr] = true
 		if k.jumps {
-			patch.Redirects = append(patch.Redirects, Redirect{At: k.Addr, To: k.spans[0].From, Size: k.Size, Body: k.spans[0].From, ToSize: k.spans[0].To - k.spans[0].From, Name: k.spans[0].Name, Source: f.source, Is: k.FP})
+			patch.Redirects = append(patch.Redirects, Redirect{At: k.Addr, To: k.spans[0].From, Size: k.Size, Body: k.spans[0].From, ToSize: k.spans[0].To - k.spans[0].From, Parts: k.spans[1:], Name: k.spans[0].Name, Source: f.source, Is: k.FP})
 		} else {
 			patch.Originals = append(patch.Originals, Redirect{At: k.Addr, Size: k.Size, Name: n, Source: f.source, Is: k.FP})
 		}

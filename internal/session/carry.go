@@ -307,14 +307,20 @@ func (s *Session) oldCode(patches []*link.Patch, c carry) (*oldCode, error) {
 			spans := [][2]uint64{{k.Addr, k.Addr + k.Size}}
 			if f := s.replaced[k.Addr]; f != nil {
 				spans = nil
+				copies := append([]*body{f.live}, f.moved...)
 				for _, o := range f.old {
-					spans = append(spans, o.spans()...)
+					copies = append(copies, o.body)
 				}
-				for _, v := range append([]*body{f.live}, f.moved...) {
+				for _, v := range copies {
 					spans = append(spans, v.spans()...)
+					if !v.optimised {
+						a.Frames = append(a.Frames, v.spans()...)
+					}
 				}
+			} else if !p.in.prog.Fitted(p.unit.Source, k.Names[0].Name) {
+				a.Frames = append(a.Frames, spans...)
 			}
-			if a.Frames = append(a.Frames, spans...); k.Addr == s.main() {
+			if k.Addr == s.main() {
 				a.Main = spans
 			}
 		}

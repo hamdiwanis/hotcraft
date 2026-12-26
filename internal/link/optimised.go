@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/hamdiwanis/hotcraft/internal/decl"
 	"github.com/hamdiwanis/hotcraft/internal/entry"
 	"github.com/hamdiwanis/hotcraft/internal/obj"
 	"github.com/hamdiwanis/hotcraft/internal/x86"
@@ -30,6 +31,18 @@ type retired struct {
 	spans  []Span
 	gone   bool // the new code doesn't have the function, but it may still be called
 	plain  bool // its file runs without optimisation since
+
+	uses     map[string]bool // what its own code refers to
+	pointer  bool            // it also calls what a pointer leads to
+	promised map[string]bool // functions that were declared in another way when it was compiled
+	declared *decl.View      // what it was compiled with
+	simple   bool            // it isn't optimised, so it only relies on what decl.Broken says, and on ways
+	ways     map[string]obj.Way
+}
+
+// waits reports whether old code may rely on something that has changed.
+func (o retired) waits() bool {
+	return !o.simple || o.pointer && len(o.promised) > 0 || slices.ContainsFunc(slices.Collect(maps.Keys(o.uses)), o.relies)
 }
 
 // Span is a piece of code in the program. The first instruction of the program's
@@ -150,6 +163,15 @@ func (p *Program) parts(source, name string) []*Known {
 	return out
 }
 
+// Parts returns where these copies are.
+func (p *Program) Parts(source, name string) []Span {
+	var out []Span
+	for _, k := range p.parts(source, name) {
+		out = append(out, Span{From: k.Addr, To: k.Addr + k.Size, Name: name})
+	}
+	return out
+}
+
 // check adds the reasons why these functions can't be replaced, and the old
 // code that must not be running meanwhile.
 func (l *linker) check(changes []Change, funcs []swap) {
@@ -173,15 +195,14 @@ func (l *linker) check(changes []Change, funcs []swap) {
 		}
 		l.variables(old, c.New)
 		l.pointers(c.Source, old, c.New, funcs)
-		l.stale(c.Source, replaced)
 	}
 	var olds []retired
 	for _, c := range funcs {
-		if !l.Optimised[c.source] {
+		n := c.pl.atom.Name()
+		if !l.Fitted(c.source, n) {
 			continue
 		}
-		n := c.pl.atom.Name()
-		if strings.TrimLeft(n, "_") == "main" {
+		if strings.TrimLeft(n, "_") == "main" && l.Optimised[c.source] {
 			l.reason("the change is also in main(), which is running and would go on with its old code")
 		}
 		if of, hidden := obj.Coroutine(n); hidden && l.objects[c.source].Defs[of+".resume"] != nil {
@@ -194,11 +215,11 @@ func (l *linker) check(changes []Change, funcs []swap) {
 		}
 	}
 	for _, c := range changes {
-		if old := l.Objects[c.Source]; old != nil && l.Optimised[c.Source] {
+		if old := l.Objects[c.Source]; old != nil {
 			olds = append(olds, l.gone(c, old)...)
 		}
 	}
-	l.patch.commit = append(l.patch.commit, func() { l.old = append(l.old, olds...) })
+	l.retired = olds
 	for _, o := range slices.Concat(l.old, olds) {
 		// The compiler may have relied on what the functions it calls did.
 		for n := range calls(l.Objects[o.source], o.calls) {
@@ -229,9 +250,17 @@ func (l *linker) again(c swap) bool {
 func (p *Program) Old() []Span {
 	var out []Span
 	for _, o := range p.old {
-		out = append(out, o.spans...)
+		if o.waits() {
+			out = append(out, o.spans...)
+		}
 	}
 	return out
+}
+
+// Done forgets the unoptimised code that a patch had put there: no call is left
+// in it.
+func (p *Program) Done(at uint64) {
+	p.old = slices.DeleteFunc(slices.Clone(p.old), func(o retired) bool { return o.simple && len(o.spans) > 0 && o.spans[0].From == at })
 }
 
 // Left forgets the replaced code, since no thread is in it any more except for
@@ -247,7 +276,7 @@ func (p *Program) Left(busy []Span) {
 		files[o.source] = files[o.source] || is(o)
 	}
 	p.old = slices.DeleteFunc(slices.Clone(p.old), func(o retired) bool {
-		return !o.gone && !is(o) && !(o.plain && files[o.source])
+		return o.waits() && !o.gone && !is(o) && !(o.plain && files[o.source])
 	})
 }
 
@@ -256,13 +285,13 @@ func (l *linker) retire(c swap) retired {
 	name := c.pl.atom.Name()
 	o := retired{source: c.source, name: name, spans: c.k.spans}
 	if f := l.Objects[c.source]; f != nil && f.Defs[name] != nil && f.Defs[name].Atom != nil {
-		o.calls = calledBy(f, f.Defs[name].Atom)
+		a := f.Defs[name].Atom
+		o.calls = calledBy(f, a)
+		o.uses, o.pointer = references(f, a)
+		o.declared = f.Declared
 	}
 	if !c.k.jumps {
-		o.spans = []Span{{From: c.k.Addr + 1, To: c.k.Addr + c.k.Size, Name: name}}
-		for _, p := range l.parts(c.source, name) {
-			o.spans = append(o.spans, Span{From: p.Addr, To: p.Addr + p.Size, Name: name})
-		}
+		o.spans = append([]Span{{From: c.k.Addr + 1, To: c.k.Addr + c.k.Size, Name: name}}, l.Parts(c.source, name)...)
 	}
 	return o
 }
@@ -279,9 +308,25 @@ func (l *linker) gone(c Change, old *obj.File) []retired {
 		if s := c.New.Defs[n.Name]; s != nil && s.Atom != nil || !n.Global && !l.taken[c.Source][n.Name] || l.known(c.Source, n.Name) == nil {
 			continue
 		}
-		out = append(out, retired{source: c.Source, name: n.Name, calls: calledBy(old, a), gone: true})
+		if !l.Fitted(c.Source, n.Name) {
+			continue
+		}
+		o := retired{source: c.Source, name: n.Name, calls: calledBy(old, a), gone: true}
+		o.uses, o.pointer = references(old, a)
+		o.declared = old.Declared
+		out = append(out, o)
 	}
 	return out
+}
+
+// Fitted reports whether the compiler may have fitted a function to those that
+// it calls.
+func (p *Program) Fitted(source, name string) bool {
+	if p.Optimised[source] || p.Objects[source] == nil {
+		return p.Optimised[source]
+	}
+	s := p.Objects[source].Defs[name]
+	return s != nil && s.Atom != nil && (s.Atom.Fitted || slices.ContainsFunc(obj.Calls(s.Atom), func(t *obj.Atom) bool { return t.Fitted && strings.Contains(t.Name(), ".") }))
 }
 
 func (p *Program) known(source, name string) *Known {
