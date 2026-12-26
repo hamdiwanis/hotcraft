@@ -797,14 +797,14 @@ func TestAttachRefused(t *testing.T) {
 	a.attach(cmd)
 	a.turnedAway("util.c is newer than the running program")
 
-	a.log = nil
+	a.log, a.noted = nil, nil
 	a.begin("", "attach", "-p", t.TempDir(), strconv.Itoa(cmd.Process.Pid))
 	a.turnedAway("Give it the folder with compile_commands.json with -p")
 	if said := strings.Join(a.snapshot(&a.log), "\n"); strings.Contains(said, "-build") {
 		t.Errorf("hcc attach has no -build, but says %s", said)
 	}
 
-	a.log = nil
+	a.log, a.noted = nil, nil
 	a.begin("", "attach", "1073741824")
 	a.turnedAway("there is no program with pid 1073741824")
 	a.want(a.next(), "label", "v1")

@@ -56,6 +56,7 @@ type app struct {
 	out   []string // the program's lines
 	log   []string // hotcraft's lines
 	notes []string // hotcraft's hints about functions that still run old code
+	noted []int    // how many notes there were before each line of log
 	idle  []string // about functions that didn't run, or did later
 	fast  []string // about compiling ahead
 	cc    []string // compile commands
@@ -269,6 +270,9 @@ func (a *app) begin(mode string, args ...string) {
 				a.cc = append(a.cc, sc.Text())
 			} else {
 				*to = append(*to, sc.Text())
+				if to == &a.log {
+					a.noted = append(a.noted, len(a.notes))
+				}
 			}
 			a.mu.Unlock()
 		}

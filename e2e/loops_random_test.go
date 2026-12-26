@@ -87,14 +87,17 @@ func randomLoop(t *testing.T, seed uint64) {
 			time.Sleep(20 * time.Millisecond)
 		}
 		from := len(a.snapshot(&a.log))
-		notes := len(a.snapshot(&a.notes))
 		a.save(filepath.Join(a.dir, name), text)
 		var said string
+		var notes int // that belong to earlier saves
 		a.poll("hotcraft to handle the save", func() bool {
 			log := a.snapshot(&a.log)[from:]
 			i := slices.IndexFunc(log, func(l string) bool { return strings.Contains(l, "hcc ") && !strings.Contains(l, "hcc ·") })
 			if i >= 0 {
 				said = log[i]
+				a.mu.Lock()
+				notes = a.noted[from+i]
+				a.mu.Unlock()
 			}
 			return i >= 0
 		})
