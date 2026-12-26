@@ -14,11 +14,7 @@ import (
 // tests has 40 files. shapes_test.cpp needs 5: nobody calls plugin.cpp, but it counts itself at startup.
 func tests(t *testing.T, generator string) *app {
 	t.Helper()
-	for _, tool := range []string{"cmake", generator} {
-		if _, err := exec.LookPath(tool); err != nil && os.Getenv("CI") == "" {
-			t.Skipf("%s is not installed", tool)
-		}
-	}
+	need(t, "cmake", generator)
 	dir := tempDir(t)
 	a := &app{t: t, dir: dir, done: make(chan error, 1), env: []string{"HOME=" + dir, "XDG_CACHE_HOME=" + dir + "/cache"}}
 	lib, tests := []string{"lib/area.cpp", "lib/scale.cpp", "lib/extra.cpp"}, []string{"tests/main.cpp", "tests/shapes_test.cpp", "tests/plugin.cpp"}
@@ -351,9 +347,7 @@ func TestPartialMistakes(t *testing.T) {
 // project's own build.
 func TestPartialEvents(t *testing.T) {
 	t.Parallel()
-	if _, err := exec.LookPath("ninja"); err != nil && os.Getenv("CI") == "" {
-		t.Skip("ninja is not installed")
-	}
+	need(t, "ninja")
 	dir := tempDir(t)
 	a := &app{t: t, dir: dir, done: make(chan error, 1), env: []string{"HOME=" + dir, "XDG_CACHE_HOME=" + dir + "/cache", "TMPDIR=" + temporary(t)}}
 	cxx := env("CXX", "c++")

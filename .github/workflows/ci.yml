@@ -40,7 +40,7 @@ jobs:
           p=libclang-rt-$(clang -dumpversion | cut -d. -f1)-dev
           dpkg -s $p > /dev/null || { sudo apt-get update && sudo apt-get install -y $p; }
       - run: lscpu | grep -E 'Model name|^CPU\(s\)' && $CXX --version | head -1 && ldd --version | head -1
-      - run: sudo apt-get update -qq && sudo apt-get install -yqq --no-install-recommends cmake pkg-config libsdl3-dev xvfb gdb lldb lld && sudo sysctl kernel.yama.ptrace_scope=0
+      - run: sudo apt-get update -qq && sudo apt-get install -yqq --no-install-recommends cmake ninja-build meson pkg-config libsdl3-dev xvfb gdb lldb lld && sudo sysctl kernel.yama.ptrace_scope=0
       - run: test -z "$(gofmt -l .)" && go vet ./... && GOARCH=arm64 go vet ./... && GOOS=darwin GOARCH=arm64 go vet ./...
       - run: go test ./internal/... ./cmd/... -count=1 -v
       - name: VS Code extension

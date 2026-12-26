@@ -90,7 +90,7 @@ func TestBuildSystems(t *testing.T) {
 		"Makefile":         {"make"},
 		"Meson":            {"meson", "ninja"},
 		"Your own script":  nil,
-		"Bazel":            {"bazel", "jq"},
+		"Bazel":            {"jq"},
 	}
 	for title, section := range page(t, "build-systems.md") {
 		if !strings.Contains(section, "```bash") {
@@ -98,15 +98,14 @@ func TestBuildSystems(t *testing.T) {
 		}
 		t.Run(title, func(t *testing.T) {
 			t.Parallel()
+			if _, err := exec.LookPath("bazel"); title == "Bazel" && err != nil {
+				t.Skip("bazel is not installed, and CI has none")
+			}
 			tools, ok := needs[title]
 			if !ok {
 				t.Fatal("no test for this section")
 			}
-			for _, tool := range tools {
-				if _, err := exec.LookPath(tool); err != nil {
-					t.Skip(err)
-				}
-			}
+			need(t, tools...)
 			a := project(t, "setup")
 			a.follows(section)
 			before := a.next()
@@ -147,7 +146,10 @@ func TestRecipes(t *testing.T) {
 		t.Run(folder, func(t *testing.T) {
 			needs := map[string]string{"sdl3": "sdl3", "imgui": "glfw3", "qt": "Qt6Widgets", "gtk": "gtk4"}[folder]
 			if needs != "" && exec.Command("pkg-config", "--exists", needs).Run() != nil {
-				t.Skipf("%s is not installed", needs)
+				if folder == "sdl3" {
+					missing(t, needs)
+				}
+				t.Skipf("%s is not installed, and CI has none", needs)
 			}
 			if (folder == "raylib" || folder == "imgui") && os.Getenv("HOTCRAFT_TRY") == "" {
 				t.Skip("HOTCRAFT_TRY is not set: it downloads the library")

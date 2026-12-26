@@ -262,7 +262,7 @@ func TestFolded(t *testing.T) {
 		}
 	}
 	if !folded {
-		t.Skip("no linker here can do it")
+		missing(t, "a linker that folds functions")
 	}
 	a.start(os.Getenv("HOTCRAFT_FAST"), nil)
 	said := a.edit("more.cpp", "same_a(int x) { return x * 31 + 7", "same_a(int x) { return x * 31 + 8")

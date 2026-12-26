@@ -19,6 +19,15 @@ func missing(t *testing.T, what string) {
 	t.Skip(what + " is not installed")
 }
 
+func need(t *testing.T, tools ...string) {
+	t.Helper()
+	for _, tool := range tools {
+		if _, err := exec.LookPath(tool); err != nil {
+			missing(t, tool)
+		}
+	}
+}
+
 // startGame starts a copy of examples/game, which plays itself.
 func startGame(t *testing.T) *app {
 	t.Helper()

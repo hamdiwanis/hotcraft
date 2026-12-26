@@ -318,11 +318,7 @@ func TestUnknownHeaderOfBuild(t *testing.T) {
 // The files name each other by absolute paths, as CMake makes them.
 func TestEarlyCMake(t *testing.T) {
 	t.Parallel()
-	for _, tool := range []string{"cmake", "make"} {
-		if _, err := exec.LookPath(tool); err != nil {
-			t.Skipf("no %s", tool)
-		}
-	}
+	need(t, "cmake", "make")
 	for name, more := range map[string]string{
 		"one by one":         "",
 		"unity build":        "set_target_properties(app PROPERTIES UNITY_BUILD ON)\n",

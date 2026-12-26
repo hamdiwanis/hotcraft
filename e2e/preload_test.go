@@ -2,7 +2,6 @@ package e2e
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -185,11 +184,7 @@ func TestPreloadScript(t *testing.T) {
 
 func TestPreloadTest(t *testing.T) {
 	t.Parallel()
-	for _, tool := range []string{"cmake", "ninja"} {
-		if _, err := exec.LookPath(tool); err != nil && os.Getenv("CI") == "" {
-			t.Skipf("%s is not installed", tool)
-		}
-	}
+	need(t, "cmake", "ninja")
 	_, is := startPreloads(t, "", func(a *app) {
 		a.sh("cmake", "-G", "Ninja", "-B", "cmake", "-DCMAKE_BUILD_TYPE=Debug")
 		a.begin(os.Getenv("HOTCRAFT_FAST"), "test", "-v", "-p", a.dir+"/cmake", a.dir+"/main.c")

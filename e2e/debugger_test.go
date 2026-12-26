@@ -31,9 +31,7 @@ func eachDebugger(t *testing.T, f func(t *testing.T, name string)) {
 	t.Parallel()
 	for _, name := range []string{"gdb", "lldb"} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := exec.LookPath(name); err != nil {
-				t.Skip(name + " isn't installed")
-			}
+			need(t, name)
 			t.Parallel()
 			f(t, name)
 		})

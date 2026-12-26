@@ -2,7 +2,6 @@ package e2e
 
 import (
 	"debug/elf"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -28,9 +27,7 @@ int main(int argc, char **argv) {
 // stack. lld puts the first constant there. The program may point to it, too.
 func TestFirstConst(t *testing.T) {
 	t.Parallel()
-	if _, err := exec.LookPath("ld.lld"); err != nil {
-		t.Skip("no lld")
-	}
+	need(t, "ld.lld")
 	for name, store := range map[string]string{"free": "", "in argv": "argv[0] = (char *)names"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
