@@ -208,6 +208,7 @@ running program.
 
 | Message | Why | What helps |
 |---|---|---|
+| `the compiler didn't list the headers of draw.c, so hcc can't tell when one of them changes` | hcc asks the compiler for that list with `-MD -MF`. A wrapper script may have dropped it | Let the script pass on all options |
 | `the program has 2 source files called util.c, and hcc can't tell them apart`<br>`the project has 2 source files called util.c, and hcc can't tell which of them is in the program (is it built without -g?)` | Without debug information, the program only has their names | Build with `-g` |
 | `util.c is built 2 times with different options, and hcc can't tell which of them is in the program` | For example for a program and for its tests | Build with `-g`, or give each program a build folder of its own |
 | `the variable count can't be found in the program, and its value would be lost`<br>`3 variables can't be found in the program, and their values would be lost: a, b, c` | The program and its sources don't fit | Build with `-O0`, and don't strip the program |

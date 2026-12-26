@@ -1,7 +1,9 @@
 package e2e
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -665,6 +667,53 @@ func TestSpaces(t *testing.T) {
 	}
 	if len(made) != 1 {
 		t.Errorf("libraries: %v, %v", made, err)
+	}
+}
+
+// TestFolderStaysAsItWas has commands with options that write files next to the
+// source, over those of the build. make goes by the list of headers.
+func TestFolderStaysAsItWas(t *testing.T) {
+	t.Parallel()
+	a := scratch(t, map[string]string{"part.h": "#define K 1\nint part();\n", "part.cpp": "#include \"part.h\"\nint part() { return K; }\n",
+		"main.cpp": "#include <cstdio>\n#include <unistd.h>\n#include \"part.h\"\nint main() {\n  for (int n = 1;; n++) {\n    std::printf(\"n=%d part=%d\\n\", n, part());\n    std::fflush(stdout);\n    usleep(20000);\n  }\n}\n"})
+	with := "CXX -g -O0 -save-temps=cwd -Wp,-MMD,%[1]s.d -fstack-usage"
+	if clang(t) {
+		with += " -MJ%[1]s.json -ftime-trace=%[1]s.trace --serialize-diagnostics %[1]s.dia -Xclang -header-include-file -Xclang %[1]s.headers -Xclang -H"
+	} else {
+		with += " -fdump-tree-original=%[1]s.dump -aux-info %[1]s.X -Wa,-aln=%[1]s.lst -da"
+	}
+	a.made("", fmt.Sprintf(with, "part")+" -o part.o -c part.cpp", fmt.Sprintf(with, "main")+" -o main.o -c main.cpp", "CXX -o app main.o part.o")
+	files := func() map[string]string {
+		out := map[string]string{}
+		found, err := os.ReadDir(a.dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range found {
+			b, err := os.ReadFile(filepath.Join(a.dir, f.Name()))
+			fi, serr := f.Info()
+			if err != nil || serr != nil {
+				t.Fatal(err, serr)
+			}
+			if name := f.Name(); name != "part.h" && name != "part.cpp" {
+				out[name] = fmt.Sprint(fi.ModTime(), sha256.Sum256(b))
+			}
+		}
+		return out
+	}
+	before := files()
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+	a.patched(a.edit("part.h", "K 1", "K 2"), "part()")
+	a.want(a.next(), "part", "2")
+	a.patched(a.edit("part.cpp", "return K", "return 10 * K"), "part()")
+	a.want(a.next(), "part", "20")
+	a.patched(a.edit("part.h", "K 2", "K 3"), "part()")
+	a.want(a.next(), "part", "30")
+	after := files()
+	for name := range after {
+		if after[name] != before[name] {
+			t.Errorf("hcc wrote %s", name)
+		}
 	}
 }
 

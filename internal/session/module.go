@@ -102,7 +102,9 @@ func (s *Session) compileModule(ctx context.Context, e *compdb.Entry, known []st
 	} else if err != nil {
 		return p, err
 	}
-	p.deps, p.all = s.deps(deps, e)
+	if p.deps, p.all, err = s.deps(deps, e); err != nil {
+		return p, err
+	}
 	p.deps, p.all = merge(p.deps, []string{e.Source}), merge(p.all, []string{e.Source})
 	for _, m := range p.uses {
 		p.deps, p.all = merge(p.deps, m.deps), merge(p.all, m.all)

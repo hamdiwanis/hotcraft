@@ -1213,7 +1213,9 @@ func (s *Session) compileWith(ctx context.Context, u *unit, f *fast, src, keep s
 	} else if err != nil {
 		return c, err
 	}
-	c.deps, c.all = s.deps(deps, &u.Entry)
+	if c.deps, c.all, err = s.deps(deps, &u.Entry); err != nil {
+		return c, err
+	}
 	if f != nil {
 		if why := cmp.Or(s.astray(&u.Entry, append(slices.Clone(c.all), u.Source)), s.vague(u, f, c.deps)); why != "" {
 			return c, astray(why)
@@ -1294,12 +1296,16 @@ func (u *unit) open(object string) (*obj.File, error) {
 
 // deps reads a header list, without hotcraft's own files. The first result is
 // without the system's headers too.
-func (s *Session) deps(path string, e *compdb.Entry) (watch, all []string) {
+func (s *Session) deps(path string, e *compdb.Entry) (watch, all []string, err error) {
+	listed := compdb.Deps(path, e.Dir)
+	if len(listed) == 0 {
+		return nil, nil, fmt.Errorf("the compiler didn't list the headers of %s, so hcc can't tell when one of them changes", filepath.Base(e.Source))
+	}
 	ours := filepath.Join(filepath.Dir(s.tmp), tmpName()) // of all programs in the group
-	all, binaries := slices.DeleteFunc(compdb.Deps(path, e.Dir), func(d string) bool {
+	all, binaries := slices.DeleteFunc(listed, func(d string) bool {
 		return (strings.HasPrefix(d, s.tmp+"/") || strings.HasPrefix(d, ours)) && (e.Root == "" || !strings.HasPrefix(d, e.Root+"/"))
 	}), e.Binaries()
-	return append(e.Watch(slices.Clone(all)), binaries...), append(all, binaries...)
+	return append(e.Watch(slices.Clone(all)), binaries...), append(all, binaries...), nil
 }
 
 // Files lists the files whose change matters.

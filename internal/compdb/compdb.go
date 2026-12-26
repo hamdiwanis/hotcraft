@@ -102,7 +102,7 @@ var level = regexp.MustCompile(`^-O(\d*|[sgz]|fast)$`) // not -ObjC
 
 // counts matches options that count calls, with code that runs at startup and
 // at exit. New code isn't counted.
-var counts = regexp.MustCompile(`^(--?coverage|-f(profile-arcs|(test|condition|path)-coverage|coverage-mapping|(cs-)?profile-(instr-)?generate(=.*)?))$`)
+var counts = regexp.MustCompile(`^(--?coverage|-f(profile-arcs|(test|condition|path)-coverage|coverage-(mapping|mcdc)|(cs-)?profile-(instr-)?generate(=.*)?))$`)
 
 // Optimised returns the option that has the compiler optimise the source, or
 // "" if it doesn't.
@@ -229,19 +229,20 @@ func (e *Entry) CommandFor(src, out string) []string {
 
 // options is the command without the source and what it writes.
 func (e *Entry) options() []string {
-	var args []string
-	for i := 0; i < len(e.Args); i++ {
-		a := e.Args[i]
+	args := slices.Clone(e.Args[:1])
+	all := Quiet(e.Args[1:])
+	for i := 0; i < len(all); i++ {
+		a := all[i]
 		switch a {
-		case "-o", "-MF", "-MT", "-MQ", "-MJ", "--serialize-diagnostics":
+		case "-o":
 			i++
 			continue
-		case "-c", "-MD", "-MMD", "-MP", "-M", "-MM", "-MG":
+		case "-c", "-M", "-MM":
 			continue
-		case "-gsplit-dwarf", "-gsplit-dwarf=split", "-gsplit-dwarf=single", "-fdebug-types-section": // hides types from hotcraft
+		case "-fdebug-types-section": // hides types from hotcraft, like -gsplit-dwarf
 			continue
 		}
-		if i > 0 && !strings.HasPrefix(a, "-") && e.isSource(a) || strings.HasPrefix(a, "-gsplit-dwarf") || counts.MatchString(a) {
+		if !strings.HasPrefix(a, "-") && e.isSource(a) || strings.HasPrefix(a, "-o") || strings.HasPrefix(a, "-gsplit-dwarf") || counts.MatchString(a) {
 			continue
 		}
 		args = append(args, a)
@@ -250,7 +251,7 @@ func (e *Entry) options() []string {
 }
 
 func (e *Entry) flags() []string {
-	args := append(e.options(), "-g", "-ffunction-sections", "-fdata-sections", "-fno-lto")
+	args := append(e.profiled(e.options()), "-g", "-ffunction-sections", "-fdata-sections", "-fno-lto")
 	if e.Optimised() != "" {
 		return args // anything else might change what the compiler inlines
 	}

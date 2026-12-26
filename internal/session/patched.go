@@ -2,6 +2,7 @@ package session
 
 import (
 	"errors"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -98,8 +99,12 @@ func (u *unit) judge(err error) {
 	errors.As(err, &u.mistake)
 }
 
-// plain returns an environment in which compilers write English, so that
-// editors can read their messages. Everything else about the language stays.
+// writers matches variables that have a compiler write another file.
+var writers = regexp.MustCompile(`^(DEPENDENCIES_OUTPUT|SUNPRO_DEPENDENCIES|CC_(PRINT|LOG)_\w+)=`)
+
+// plain returns an environment in which compilers only write their output, and
+// messages in English, so that editors can read them. Everything else about the
+// language stays.
 func plain(env []string) []string {
 	all := ""
 	env = slices.DeleteFunc(slices.Clone(env), func(v string) bool {
@@ -107,7 +112,7 @@ func plain(env []string) []string {
 			all = l
 			return true
 		}
-		return strings.HasPrefix(v, "LANGUAGE=")
+		return strings.HasPrefix(v, "LANGUAGE=") || writers.MatchString(v)
 	})
 	if all != "" {
 		env = append(env, "LANG="+all, "LC_CTYPE="+all)

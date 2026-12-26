@@ -279,7 +279,9 @@ func (s *Session) precompile(u *unit) (done bool, why string, err error) {
 	args, out := u.Precompile(f.header, deps, f.clang)
 	perr := s.compiler(q.ctx, &u.Entry, args)
 	wg.Wait()
-	f.deps, f.all = s.deps(deps, &u.Entry)
+	if perr == nil {
+		f.deps, f.all, perr = s.deps(deps, &u.Entry)
+	}
 	f.stamp = stamp(f.all)
 	changing := func() bool {
 		return stamp(f.all) != f.stamp || slices.ContainsFunc(f.all, func(d string) bool {

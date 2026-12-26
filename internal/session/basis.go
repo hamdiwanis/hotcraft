@@ -705,6 +705,9 @@ func (s *Session) headers(u *unit) []string {
 	if err := s.compiler(s.ctx, &u.Entry, args); err != nil {
 		return u.deps
 	}
-	deps, _ := s.deps(f.Name(), &u.Entry)
+	deps, _, err := s.deps(f.Name(), &u.Entry)
+	if err != nil {
+		return u.deps
+	}
 	return deps
 }

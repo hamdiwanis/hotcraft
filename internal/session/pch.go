@@ -216,7 +216,9 @@ func (s *Session) precompilePCH(ctx context.Context, u *unit, known []string) (p
 	} else if err != nil {
 		return nil, err
 	}
-	p.deps, p.all = s.deps(deps, &u.Entry)
+	if p.deps, p.all, err = s.deps(deps, &u.Entry); err != nil {
+		return nil, err
+	}
 	p.deps, p.all = merge(p.deps, []string{u.PCH}), merge(p.all, []string{u.PCH})
 	s.date(p, &u.Entry, before, began)
 	if fi, err := os.Stat(out); err == nil {
