@@ -3,10 +3,13 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"maps"
 	"os"
 	"os/signal"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -24,12 +27,47 @@ var errStopped = errors.New("stopped")
 func (r *runner) listen() {
 	r.intr, r.term, r.quit = make(chan os.Signal, 1), make(chan os.Signal, 1), make(chan os.Signal, 1)
 	signal.Notify(r.intr, os.Interrupt)
-	signal.Notify(r.term, syscall.SIGTERM)
-	if !signal.Ignored(syscall.SIGHUP) { // nohup
-		signal.Notify(r.term, syscall.SIGHUP)
-	}
+	signal.Notify(r.term, ends()...)
+	hearken()
 	signal.Notify(r.quit, syscall.SIGQUIT)
 	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE) // go on if nobody reads the output any more
+}
+
+// ends returns the signals that end hcc with its program.
+func ends() []os.Signal {
+	if signal.Ignored(syscall.SIGHUP) { // nohup
+		return []os.Signal{syscall.SIGTERM}
+	}
+	return []os.Signal{syscall.SIGTERM, syscall.SIGHUP}
+}
+
+var (
+	leaving = make(chan struct{}) // closed when one of them has come
+	unread  atomic.Bool           // and nobody read a message after that
+	hearken = sync.OnceFunc(func() {
+		sig := make(chan os.Signal, 1)
+		signal.Notify(sig, ends()...)
+		go func() { <-sig; close(leaving) }()
+	})
+)
+
+// utter writes a message. That waits as long as a pipe is full or a terminal is held with Ctrl-S, but not when hcc has to end.
+func utter(to io.Writer, line string) {
+	if unread.Load() {
+		return
+	}
+	done := make(chan struct{})
+	go func() { defer close(done); io.WriteString(to, line) }()
+	select {
+	case <-done:
+		return
+	case <-leaving:
+	}
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		unread.Store(true)
+	}
 }
 
 // home makes the session's folder again if it was deleted, as programs that
@@ -46,10 +84,7 @@ func (r *runner) home() error {
 // insist ends an attached hcc if a signal hasn't done that in time, such as when nobody reads what hcc says. The program goes on, as if hcc was killed.
 func (r *runner) insist() {
 	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
-	if !signal.Ignored(syscall.SIGHUP) {
-		signal.Notify(sig, syscall.SIGHUP)
-	}
+	signal.Notify(sig, append(ends(), os.Interrupt)...)
 	<-sig
 	time.Sleep(patience)
 	go r.say("·", "pid %d goes on with the code it has now", r.pid)

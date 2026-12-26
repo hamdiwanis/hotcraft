@@ -122,19 +122,11 @@ func TestStopAttachSlowLibrary(t *testing.T) {
 	}
 }
 
-// Nobody reads what hcc says, and the pipe is full.
 func TestStopAttachUnread(t *testing.T) {
 	t.Parallel()
 	a := build(t, "app")
 	cmd := a.alone(a.dir)
-	said := a.piped(func() { a.attach(cmd) })
-	full, err := os.OpenFile(said.Name(), os.O_WRONLY|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer full.Close()
-	full.SetWriteDeadline(time.Now().Add(time.Second))
-	full.Write(make([]byte, 1<<20))
+	a.unread(func() { a.attach(cmd) })
 	a.cmd.Process.Signal(syscall.SIGINT)
 	a.ends(0)
 	a.leavesNothing()

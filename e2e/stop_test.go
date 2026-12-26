@@ -631,6 +631,44 @@ func (a *app) piped(start func()) *os.File {
 	return said
 }
 
+// unread gives what hcc says to a pipe that is full once hcc watches the program, and that nobody reads any more.
+func (a *app) unread(start func()) {
+	a.t.Helper()
+	full, err := os.OpenFile(a.piped(start).Name(), os.O_WRONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	defer full.Close()
+	full.SetWriteDeadline(time.Now().Add(time.Second))
+	full.Write(make([]byte, 1<<20))
+}
+
+func TestStopUnread(t *testing.T) {
+	t.Parallel()
+	for name, stuck := range map[string]bool{"at the end": false, "before": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := build(t, "app")
+			a.unread(func() { a.launch(os.Getenv("HOTCRAFT_FAST"), []string{"-p", a.dir}, a.dir+"/app") })
+			pid := a.next().num("pid")
+			if stuck {
+				replaceAll(t, a.dir+"/main.cpp", `label() { return "`, `label() { return "v2"; "`)
+				time.Sleep(2 * time.Second) // hcc can't even say that it compiles
+			}
+			at := time.Now()
+			a.cmd.Process.Signal(syscall.SIGTERM)
+			a.ends(143)
+			if took := time.Since(at); took > wait()/3 {
+				t.Errorf("it took %v to end", took)
+			}
+			if alive(pid) {
+				t.Error("the program still runs")
+			}
+			a.leavesNothing()
+		})
+	}
+}
+
 // Another program read what hcc says, and has ended.
 func TestStopReader(t *testing.T) {
 	t.Parallel()
