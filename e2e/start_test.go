@@ -202,6 +202,7 @@ func TestUndoFirstEdit(t *testing.T) {
 	a.start("off", nil)
 	a.patched(a.early("main.cpp", `"v1"`, `"v2"`), "label()")
 	a.want(a.next(), "label", "v2")
+	a.waitLogNote("compiled every file once")
 	a.calls()
 	a.patched(a.edit("main.cpp", `"v2"`, `"v1"`), "label()")
 	if c := a.calls(); len(c) != 1 {
