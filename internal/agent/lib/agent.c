@@ -286,8 +286,9 @@ static struct redirect plan[3 * 8192];
 static unsigned char jumps[3 * 8192][8];
 static size_t nplan;
 
-// How the reason ends if a save is only partly in the program. hotcraft looks for it.
+// How the reason ends if a save is only partly in the program. hotcraft looks for these.
 #define PARTLY "and only some functions have their new code"
+#define FORBIDDEN "the program doesn't allow new code in its memory"
 
 // inside reports whether a thread stopped at pc would resume in the middle
 // of a jump, after its first byte.
@@ -1010,8 +1011,12 @@ static uint64_t adds(void) {
 	return n;
 }
 
+static int not_executable(const char *what) {
+	return errno == EACCES || errno == EPERM ? FAIL("%s", FORBIDDEN) : FAIL("%s: %s", what, strerror(errno));
+}
+
 static int make_exec(uint64_t addr, uint64_t len) {
-	if (mprotect((void *)addr, len, PROT_READ | PROT_EXEC)) return FAIL("mprotect rx: %s", strerror(errno));
+	if (mprotect((void *)addr, len, PROT_READ | PROT_EXEC)) return not_executable("mprotect rx");
 	__builtin___clear_cache((char *)addr, (char *)addr + len);
 	return 0;
 }
@@ -1091,7 +1096,7 @@ static int write_plan(void) {
 	for (size_t i = 0; i < nplan; i++) {
 		uint64_t page = plan[i].at & ~(page_size - 1), last = (plan[i].at + jumps[i][7] - 1) & ~(page_size - 1);
 		if (!open_page(page) && !open_page(last)) continue;
-		(void)FAIL("mprotect rwx: %d", errno);
+		(void)not_executable("mprotect rwx");
 		close_pages();
 		return -1;
 	}

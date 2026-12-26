@@ -1180,7 +1180,7 @@ func unlike(a, b *obj.File) bool {
 // update brings all modules up to date, or none.
 func (s *Session) update(units []*unit, saved map[string]bool, res *Result) error {
 	start := *res
-	return s.steady(func() error {
+	return forbidden(s.steady(func() error {
 		*res = start
 		err := s.started()
 		if err == nil {
@@ -1190,7 +1190,15 @@ func (s *Session) update(units []*unit, saved map[string]bool, res *Result) erro
 			err = s.patch(units, saved, res)
 		}
 		return err
-	})
+	}))
+}
+
+// forbidden asks for a restart if the program can't be patched as it runs.
+func forbidden(err error) error {
+	if errors.Is(err, agent.ErrForbidden) {
+		return &link.Restart{Reasons: []string{agent.ErrForbidden.Error()}}
+	}
+	return err
 }
 
 // steady does something again if the program closed a library meanwhile.
@@ -1462,6 +1470,7 @@ func (s *Session) change(mods []*module, patches []*link.Patch, units map[*part]
 		if errors.Is(err, agent.ErrPartly) {
 			err = s.partly()
 		}
+		err = forbidden(err)
 		for _, f := range s.replaced {
 			f.next = nil
 		}

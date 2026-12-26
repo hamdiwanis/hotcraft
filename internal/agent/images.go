@@ -51,6 +51,10 @@ var ErrClosed = errors.New("the program closed a library just now")
 // and not even take that back.
 var ErrPartly = errors.New("the system stopped hcc in the middle of a change, " + partly)
 
+// ErrForbidden means that the program, or what started it, has the system refuse
+// new code.
+var ErrForbidden = errors.New("the program doesn't allow new code in its memory") // as in agent.c
+
 // Partly says whether that has happened. Nothing can be patched any more.
 func (a *Conn) Partly() bool { return a.partly.Load() }
 
