@@ -62,6 +62,9 @@ type Stack struct {
 	Thread uint64
 	Ran    uint64 // the CPU time it has used, on macOS
 	At     []uint64
+	SP     []uint64 // the stack pointer in each of these calls (Linux)
+	Own    uint64   // where the thread keeps its own data, or 0
+	PID    int      // of its process (Linux)
 	Cut    bool     // some may be missing
 	Maybe  []uint64 // then: further ones, which may be left over from earlier calls
 	Fork   bool     // it's in a process that the program has forked

@@ -23,8 +23,9 @@ type frame struct {
 
 type region struct {
 	span
-	off  uint64
-	path string
+	off    uint64
+	path   string
+	closed bool // nothing may be read there
 }
 
 type unwinder struct {

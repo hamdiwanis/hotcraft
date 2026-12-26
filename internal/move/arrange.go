@@ -29,6 +29,9 @@ func (e *Edit) Arrange(base *Func) (*Plan, error) {
 		if s := base.ins[i].frame; s != nil && (!s.sp || base.bySP) && i >= base.setup && s.width != 4 || base.ins[i].flow == ret && !(i > 0 && base.is(i-1, 0xc9)) {
 			return nil, errFrame
 		}
+		if n := base.ins[i].def; !n.and(gpr(rbx).or(gpr(12)).or(gpr(13)).or(gpr(14)).or(gpr(15))).empty() {
+			return nil, errors.New("its assembly code changes a register that the function doesn't save here")
+		}
 	}
 	owners, err := e.owners(base, rows)
 	if err != nil {
@@ -46,6 +49,7 @@ func (e *Edit) Arrange(base *Func) (*Plan, error) {
 	if e.run.moved != nil {
 		if t, err := base.arrange(e.run.moved, owners, runs); err == nil {
 			if p, err := e.Direct(t); err == nil {
+				p.Deeper = e.deeper(t)
 				return p, nil
 			}
 		}
@@ -83,6 +87,7 @@ func (e *Edit) Arrange(base *Func) (*Plan, error) {
 	if err != nil {
 		return nil, err
 	}
+	plan.Deeper = e.deeper(t)
 	for _, s := range e.run.saved {
 		if s.reg == r10 {
 			continue
@@ -93,6 +98,10 @@ func (e *Edit) Arrange(base *Func) (*Plan, error) {
 		}{s.reg, s.off}))
 	}
 	return plan, nil
+}
+
+func (e *Edit) deeper(t *Func) Depth {
+	return Depth{More: e.run.body - t.body, Anyway: max(e.old.body-e.new.body, 0), Extra: e.new.body - t.body}
 }
 
 // pins adds the variables that keep their places if the call goes on at p.

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -350,6 +351,106 @@ int main() {
 		a.poll("all loops to move", func() bool { return a.next()["steps"] == want })
 		a.want(a.next(), "rest", "0123")
 	}
+	a.ticks()
+}
+
+// A thread that missed two saves gets into the code between them. No jump may
+// cover the place where it does.
+func TestLoopTwoBehind(t *testing.T) {
+	t.Parallel()
+	a := buildFiles(t, map[string]string{"main.c": `#include <pthread.h>
+#include <stdio.h>
+#include <unistd.h>
+static int retry;
+static void tick(int id) { (void)id; }
+static void rest(int id) {
+	while (id == 1 && access("hold", F_OK) == 0) usleep(1000);
+	usleep(2000);
+}
+static void loop(int id) {
+	int i = 0;
+	for (;;) {
+		i++;
+		do {
+			tick(id);
+		} while (retry);
+		rest(id);
+		printf("tick=%d id=%d v=1 pid=%d\n", i, id, (int)getpid());
+		fflush(stdout);
+	}
+}
+static void *second(void *x) { loop(1); return x; }
+int main(int argc, char **argv) {
+	pthread_t t;
+	if (chdir(argv[argc - 1])) return 1;
+	pthread_create(&t, 0, second, 0);
+	loop(0);
+}
+`}, func(string) []string { return []string{"-g", "-O0"} })
+	hold := filepath.Join(a.dir, "hold")
+	if err := os.WriteFile(hold, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.start("", nil, a.dir)
+	pid := a.next()["pid"]
+	a.patched(a.edit("main.c", "\t\tdo {\n\t\t\ttick(id);\n\t\t} while (retry);\n", "\t\ttick(id);\n"), "*")
+	a.patched(a.edit("main.c", "v=1", "v=2"), "*")
+	a.poll("the first thread to move", func() bool { return a.next()["v"] == "2" })
+	os.Remove(hold)
+	a.poll("the second thread to move", func() bool { s := a.next(); return s["id"] == "1" && s["v"] == "2" })
+	a.want(a.next(), "pid", pid)
+}
+
+// Each save that puts the variables elsewhere needs a further piece of the
+// stack, and this one is small.
+func TestLoopSmallStack(t *testing.T) {
+	t.Parallel()
+	a := buildFiles(t, map[string]string{"main.c": `#include <pthread.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+static void *work(void *x) {
+	char buffer[8000];
+	int i = 0;
+	memset(buffer, 0, sizeof buffer);
+	for (;;) {
+		i++;
+		printf("tick=%d v=0 pid=%d\n", i + buffer[i % 8000], (int)getpid());
+		fflush(stdout);
+		usleep(2000);
+	}
+	return x;
+}
+int main(void) {
+	pthread_t t;
+	pthread_attr_t a;
+	pthread_attr_init(&a);
+	pthread_attr_setstacksize(&a, 65536);
+	pthread_create(&t, &a, work, 0);
+	pthread_join(t, 0);
+}
+`}, func(string) []string { return []string{"-g", "-O0"} })
+	a.start("", nil)
+	pid := a.next()["pid"]
+	refused := 0
+	for v := 1; v < 10; v++ {
+		from := len(a.snapshot(&a.log))
+		notes := len(a.snapshot(&a.notes))
+		said := a.edit("main.c", "\t\ti++;", fmt.Sprintf("\t\ti++; long v%d = i; (void)v%[1]d;", v), fmt.Sprintf("v=%d ", v-1), fmt.Sprintf("v=%d ", v))
+		if strings.Contains(said, "moved") {
+			a.poll("the new code", func() bool { return a.next()["v"] == strconv.Itoa(v) })
+			continue
+		}
+		a.poll("a word about the old code", func() bool { return len(a.snapshot(&a.notes)) > notes })
+		if note := a.snapshot(&a.notes)[notes]; !strings.Contains(note, "too large for the stack of its thread") {
+			t.Fatalf("hotcraft said %q", strings.Join(append(a.snapshot(&a.log)[from:], note), "\n"))
+		}
+		refused++
+	}
+	if runtime.GOARCH == "amd64" && refused == 0 {
+		t.Error("every save got a piece of the stack")
+	}
+	a.want(a.next(), "pid", pid)
 	a.ticks()
 }
 

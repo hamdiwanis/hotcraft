@@ -18,7 +18,8 @@ type Edit struct {
 	whys     []error   // why other places in each loop are none
 	jump     int
 
-	Whole bool // allows only jumps that are
+	Whole   bool  // allows only jumps that are
+	Entered []int // where calls of older versions get into the code that runs
 }
 
 // point is a place where one version can go on for the other: the start of a
@@ -46,6 +47,14 @@ type Plan struct {
 	Jumps  []Jump
 	Back   []Register // to load before the jump
 	Why    error      // what is in the way of the first loop that has no jump
+	Deeper Depth
+}
+
+// Depth is how the stack of a running call grows, in bytes.
+type Depth struct {
+	More   int64 // in all
+	Anyway int64 // because the new version needs that, too, when it's called
+	Extra  int64 // how much deeper it is than such a call
 }
 
 // Register is one that the old code saved at its start. Off is its place from
@@ -323,7 +332,87 @@ func (e *Edit) same(i, r, j int) (point, error) {
 			return point{}, early(e.old, k)
 		}
 	}
+	if k := e.mixed(point{r, n}, beforeOld); k >= 0 {
+		return point{}, early(e.new, k)
+	}
 	return point{r, n}, nil
+}
+
+// mixed looks for an instruction that ran before a point and uses another
+// place in the new version, although it looks the same: two variables can have
+// one name, and temporary values have none. It returns -1 if each place of the
+// old version stands for one of the new one.
+func (e *Edit) mixed(p point, ran []bool) int {
+	type part struct { // of the frame
+		v   *variable
+		off int64 // if there is none
+	}
+	to, from := map[part]part{}, map[part]part{}
+	pair := func(a, b part) bool {
+		x, had := to[a]
+		y, has := from[b]
+		to[a], from[b] = b, a
+		return (a.v == nil) == (b.v == nil) && (!had || x == b) && (!has || y == a)
+	}
+	was, is := e.old.live(p.old, e.old.around(p.old, nil)), e.new.live(p.new, e.new.around(p.new, nil))
+	olds := count(was)
+	for name, vs := range count(is) {
+		if len(olds[name]) == len(vs) {
+			for i, v := range vs {
+				pair(part{v: olds[name][i]}, part{v: v})
+			}
+		}
+	}
+	whole := func(f *Func) (starts []int64) { // of temporary objects
+		for i := range f.ins {
+			if off, s, ok := f.slot(i); ok && (s.access&addr != 0 || s.index) && !f.setsUp(i) && f.at(f.ins[i].off, off) == nil {
+				starts = append(starts, off)
+			}
+		}
+		return starts
+	}
+	old, new := whole(e.old), whole(e.new)
+	// object returns the temporary object that a place may be in.
+	object := func(f *Func, starts []int64, off int64) int64 {
+		best := off
+		for _, s := range starts {
+			if s <= off && (best == off || s > best) && !slices.ContainsFunc(f.vars, func(v *variable) bool { return !v.lost && v.off > s && v.off <= off }) {
+				best = s
+			}
+		}
+		return best
+	}
+	for i, k := range e.to {
+		if k < 0 || !ran[i] || e.old.setsUp(i) {
+			continue
+		}
+		off, s, ok := e.old.slot(i)
+		off2, s2, ok2 := e.new.slot(k)
+		if !ok || !ok2 {
+			if ok != ok2 {
+				return k
+			}
+			continue
+		}
+		v, w := e.old.at(e.old.ins[i].off, off), e.new.at(e.new.ins[k].off, off2)
+		if v != nil || w != nil {
+			_, had := from[part{v: w}]
+			if !had && slices.Contains(is, w) || !pair(part{v: v}, part{v: w}) {
+				return k // or the old version had no such variable here
+			}
+			continue
+		}
+		a, b := object(e.old, old, off), object(e.new, new, off2)
+		if s.size != s2.size || off-a != off2-b {
+			return k
+		}
+		for n := range max(s.size, 1) {
+			if !pair(part{off: off + n}, part{off: off2 + n}) {
+				return k
+			}
+		}
+	}
+	return -1
 }
 
 // inside reports whether instruction j is as deep in the loops of the new
@@ -420,7 +509,7 @@ func (f *Func) live(r int, loops [][]int) []*variable {
 }
 
 // around returns the rows of the loops that a row is in, as another compile
-// numbers them.
+// numbers them if as isn't nil.
 func (f *Func) around(r int, as []int) [][]int {
 	var out [][]int
 	for _, l := range f.loops() {
@@ -430,7 +519,11 @@ func (f *Func) around(r int, as []int) [][]int {
 		var rows []int
 		for b := range l.blocks {
 			for i := f.blocks[b].from; i < f.blocks[b].to; i++ {
-				if n := as[f.rowAt(f.ins[i].off)]; n >= 0 && !slices.Contains(rows, n) {
+				n := f.rowAt(f.ins[i].off)
+				if as != nil {
+					n = as[n]
+				}
+				if n >= 0 && !slices.Contains(rows, n) {
 					rows = append(rows, n)
 				}
 			}
@@ -450,19 +543,21 @@ func (f *Func) start(r int) int {
 // maybe in another compile of it.
 var ErrMoved = errors.New("its variables would be in other places")
 
+// count sorts variables by their names.
+func count(vs []*variable) map[string][]*variable {
+	m := map[string][]*variable{}
+	for _, v := range vs {
+		m[v.name] = append(m[v.name], v)
+	}
+	return m
+}
+
 // partners pairs the variables that both versions have at a point. A variable
 // that is only in the new one has no value there, or something would have
 // changed that ran before.
 func (e *Edit) partners(t *Func, rows []int, p point) (map[*variable]*variable, error) {
 	was := e.run.live(e.rows[p.old], e.old.around(p.old, e.rows))
 	is := t.live(rows[p.new], e.new.around(p.new, rows))
-	count := func(vs []*variable) map[string][]*variable {
-		m := map[string][]*variable{}
-		for _, v := range vs {
-			m[v.name] = append(m[v.name], v)
-		}
-		return m
-	}
 	out := map[*variable]*variable{}
 	olds := count(was)
 	for name, vs := range count(is) {
@@ -594,21 +689,21 @@ func (e *Edit) at(t *Func, from, to int) (Jump, error) {
 	if j.Whole = r.ins[i].end() >= end; j.Whole {
 		return j, nil
 	}
-	if !r.room(i, end) {
+	if !e.room(i, end) {
 		return j, errRoom
 	}
-	j.Prefixes = r.prefixes(i, end)
+	j.Prefixes = e.prefixes(i, end)
 	return j, nil
 }
 
-func (f *Func) prefixes(i, end int) int {
+func (e *Edit) prefixes(i, end int) int {
 	for n := range 3 {
-		if f.room(i, end+n) && f.index(end+n-1) < 0 {
+		if e.room(i, end+n) && e.run.index(end+n-1) < 0 {
 			return n
 		}
 	}
 	for n := range 3 {
-		if f.room(i, end+n) && f.Line(end+n-1) == "" {
+		if e.room(i, end+n) && e.run.Line(end+n-1) == "" {
 			return n
 		}
 	}
@@ -619,8 +714,9 @@ func (f *Func) prefixes(i, end int) int {
 func (f *Func) Line(off int) string { return f.lines[off] }
 
 // room reports whether a jump can replace the code from an instruction to end.
-func (f *Func) room(i, end int) bool {
-	if end > len(f.Code) || f.wild {
+func (e *Edit) room(i, end int) bool {
+	f := e.run
+	if end > len(f.Code) || f.wild || slices.ContainsFunc(e.Entered, func(off int) bool { return off > f.ins[i].off && off < end }) {
 		return false
 	}
 	for n := i; n < len(f.ins) && f.ins[n].off < end; n++ {

@@ -168,7 +168,7 @@ func (s *Session) stays(r link.Redirect) error {
 	}
 	stacks, serr := s.stacks()
 	stacks = ownStacks(stacks)
-	l, err := s.lead(v, f.next, v.calls(stacks))
+	l, err := s.lead(f, v, f.next, stacks)
 	if err == nil {
 		err = l.stays(v.calls(stacks), true)
 	}
@@ -227,7 +227,9 @@ func (s *Session) Look() (o Old) {
 				open = append(open, copied{f, c})
 			}
 			if w := c.way; w != nil && !w.taken && !w.over && s.taken(w) && !slices.Contains(o.Moved, f.name) {
-				o.Moved = append(o.Moved, f.name)
+				if f.end(c).code == f.live.code {
+					o.Moved = append(o.Moved, f.name)
+				}
 				s.old.last, s.old.left = append(s.old.last, s.old.left...), nil
 			}
 		}
@@ -277,13 +279,19 @@ func (s *Session) Look() (o Old) {
 				now[t.Thread] = t.Ran
 			}
 		}
+		reached := map[*body]bool{}
+		if err == nil {
+			for _, f := range s.replaced {
+				f.reach(stacks, reached)
+			}
+		}
 		for _, c := range open {
 			if err != nil {
 				c.done, o.Why = true, err
 				if !c.told {
 					o.Unknown = append(o.Unknown, c.name)
 				}
-			} else if c.find(stacks, s.standard); (len(c.threads) > 0 || c.unsure >= enough) && !c.told {
+			} else if c.find(stacks, s.standard, reached[c.body]); (len(c.threads) > 0 || c.unsure >= enough) && !c.told {
 				c.told = true
 				if c.why == nil && c.way != nil {
 					c.why = c.way.plan.Why
@@ -291,7 +299,12 @@ func (s *Session) Look() (o Old) {
 				o.Running = append(o.Running, Running{c.name, c.why, c.can && c.way != nil})
 			} else if err == nil && c.waits && !c.told {
 				c.told, c.done = true, true
-				o.Waiting = append(o.Waiting, c.name)
+				if end := c.end(c.old); end.code == c.live.code {
+					o.Waiting = append(o.Waiting, c.name)
+				} else if !end.told { // a later save couldn't move that one
+					end.told = true
+					o.Running = append(o.Running, Running{c.name, end.why, false})
+				}
 			}
 			newer := slices.Clone(c.replaced.old)
 			for _, v := range append([]*body{c.live}, c.moved...) {
@@ -354,7 +367,7 @@ func (s *Session) Returned() bool {
 		for _, f := range s.replaced {
 			for _, c := range f.old {
 				if c.failed && !c.done {
-					c.find(stacks, s.standard)
+					c.find(stacks, s.standard, false)
 					left = left || !c.done && !c.waits
 				}
 			}
@@ -367,8 +380,32 @@ func (s *Session) Returned() bool {
 	return false
 }
 
-// find looks for old code on the threads' stacks.
-func (c *old) find(stacks []pause.Stack, standard func(pc uint64) bool) {
+// end returns the last copy that the calls in an old one get to.
+func (f *replaced) end(c *old) *old {
+	for c.way != nil {
+		i := slices.IndexFunc(f.old, func(o *old) bool { return o.body == c.way.to })
+		if i < 0 {
+			return &old{body: c.way.to} // it isn't old
+		}
+		c = f.old[i]
+	}
+	return c
+}
+
+// reach adds the copies that calls in older ones can still get to.
+func (f *replaced) reach(stacks []pause.Stack, reached map[*body]bool) {
+	for _, c := range f.old { // a way leads to a later one
+		if c.way != nil && (reached[c.body] || slices.ContainsFunc(stacks, func(t pause.Stack) bool {
+			return c.in(t.At) || c.in(t.Maybe) || c.way.in(t.At) || c.way.in(t.Maybe)
+		})) {
+			reached[c.way.to] = true
+		}
+	}
+}
+
+// find looks for old code on the threads' stacks. reached means that calls in
+// even older code can get there.
+func (c *old) find(stacks []pause.Stack, standard func(pc uint64) bool, reached bool) {
 	c.threads, c.first, c.can, c.waits = nil, false, true, false
 	maybe, sure := false, true
 	for _, t := range stacks {
@@ -392,6 +429,8 @@ func (c *old) find(stacks []pause.Stack, standard func(pc uint64) bool) {
 	case maybe:
 		c.missed = 0
 		c.unsure++
+	case reached:
+		c.missed, c.unsure = 0, 0
 	default:
 		c.unsure = 0
 		c.missed++
@@ -430,11 +469,12 @@ func (s *Session) stacks() (out []pause.Stack, err error) {
 	}
 	// One that waits after a crash is in a signal handler, maybe on another stack.
 	for c := range s.stopped {
-		t := pause.Stack{Cut: c.raw.Middle == nil}
+		t := pause.Stack{Cut: c.raw.Middle == nil, PID: int(s.Conn.PID)}
 		for _, f := range c.raw.Frames {
-			t.At = append(t.At, f.PC)
+			t.At, t.SP = append(t.At, f.PC), append(t.SP, f.SP)
 		}
 		t.At = slices.Insert(t.At, c.raw.Inner, c.raw.Middle...)
+		t.SP = slices.Insert(t.SP, c.raw.Inner, make([]uint64, len(c.raw.Middle))...)
 		out = append(out, t)
 	}
 	return append(out, s.Conn.Forks.Stacks(s.text(), s.frames)...), err

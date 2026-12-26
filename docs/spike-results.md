@@ -453,7 +453,9 @@ place it expects. It compares the machine code of the two versions, their line
 numbers and their variables:
 
 - Nothing that ran before that statement may have changed, and the loop has to
-  come to everything that did.
+  come to everything that did. Code that looks the same counts as changed if it
+  uses another variable, such as one with the same name in an inner block or a
+  parameter of an inlined function.
 - If the new version keeps its variables in other places, because one was
   added for example, the file is compiled a second time and hotcraft gives the
   variables the places they have in the running call. This works on x86-64
@@ -482,12 +484,21 @@ This is what can't move:
 - a new variable, if the frame of the call would grow beyond 128 KB, or if
   hotcraft can't tell a temporary C++ object from the end of the variable
   before it
+- a new variable, if the thread's stack is small. A moved call can need more stack
+  than a new one, and that may be at most a sixteenth of what is left. In a stack
+  that the program made by itself, such as a coroutine's, hotcraft can't see how much
+  is left, and doesn't move such a call
+- with clang, a new call of an `always_inline` function, or one less, if something in
+  the function is called with so many arguments that clang saves registers for it
+- with gcc, a new variable in a function whose assembly code changes registers that
+  belong to the caller (`rbx`, `r12` to `r15`)
 - if threads can only be paused with signals, loops where no such statement
   begins with an instruction as long as the jump (5 bytes on x86-64)
 
 `TestRandomLoops` writes programs with random loops, edits them at random
 places while they run, and compares every line they print with what the
-edited program should print.
+edited program should print. Some have threads that miss a few saves, small stacks,
+inlined functions, several variables with one name, or assembly code.
 
 If a call can't move, hotcraft says why:
 

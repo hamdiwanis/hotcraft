@@ -13,7 +13,7 @@ import (
 
 type span struct{ from, to uint64 }
 
-func (t *tracer) Stacks(own [][2]uint64) (out []Stack, err error) {
+func (t *tracer) Stacks(code [][2]uint64) (out []Stack, err error) {
 	var walk func() []Stack
 	_, err = t.Do(func(uint64) bool { return false }, func() error {
 		var threads []frame
@@ -21,11 +21,11 @@ func (t *tracer) Stacks(own [][2]uint64) (out []Stack, err error) {
 			var r syscall.PtraceRegs
 			if !th.gone && syscall.PtraceGetRegs(th.tid, &r) == nil {
 				f := registers(&r)
-				f.thread = uint64(th.tid)
+				f.thread, f.own = uint64(th.tid), own(th.tid, &r)
 				threads = append(threads, f)
 			}
 		}
-		walk, err = copyStacks(t.pid, own, t.loaded, threads)
+		walk, err = copyStacks(t.pid, code, t.loaded, threads)
 		return err
 	})
 	if err != nil {
@@ -75,8 +75,8 @@ func copyStacks(pid int, own [][2]uint64, loaded []Frame, threads []frame) (func
 		for _, w := range all {
 			w.mem = &then{mem, w.sp, w.stack} // code doesn't change
 			s := w.unwind(&unwinder{mem: w.mem, regions: regions, tables: tables, loaded: loaded})
-			other := func(pc uint64) bool { return !in(text, pc) }
-			s.At, s.Maybe = slices.DeleteFunc(s.At, other), slices.DeleteFunc(s.Maybe, other)
+			s.PID, s.Own = pid, w.start.own
+			s.Maybe = slices.DeleteFunc(s.Maybe, func(pc uint64) bool { return !in(text, pc) })
 			out = append(out, s)
 		}
 		return out
@@ -109,6 +109,7 @@ func maps(pid int, own [][2]uint64) (all []region, text, code, stacks []span) {
 		if i := strings.IndexAny(l, "/["); i >= 0 {
 			r.path = strings.TrimSpace(l[i:])
 		}
+		r.closed = strings.HasPrefix(perm, "---")
 		all = append(all, r)
 		switch {
 		case len(perm) < 4:
@@ -175,7 +176,8 @@ func (w *walker) chain(fp uint64, i int) (out []uint64) {
 // table, such as a compiler's output in memory, it has to guess.
 func (w *walker) unwind(u *unwinder) Stack {
 	s := Stack{Thread: w.start.thread}
-	for f := w.start; len(s.At) < 1<<16; {
+	calls := 0
+	for f := w.start; calls < 1<<16; calls++ {
 		up, ok, err := u.caller(&f)
 		if err != nil && in(w.text, f.pc) {
 			if w.returns(w.text, f.link()) {
@@ -192,7 +194,9 @@ func (w *walker) unwind(u *unwinder) Stack {
 			s.Cut, s.Maybe = true, append(s.Maybe, rest.walk(f.pc, f.reg[frameReg], f.link())...)
 			break
 		}
-		s.At = append(s.At, f.pc)
+		if in(w.text, f.pc) {
+			s.At, s.SP = append(s.At, f.pc), append(s.SP, f.reg[stackReg])
+		}
 		if !ok || !f.inner && up.reg[stackReg] <= f.reg[stackReg] {
 			break
 		}

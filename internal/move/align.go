@@ -28,13 +28,25 @@ func (f *Func) word(i int) string {
 
 // name returns the variable at a place in the frame, or "?".
 func (f *Func) name(pc int, off int64) string {
-	name := "?"
-	for _, v := range f.vars {
-		if v.holds(off) && (inside(v.scope, pc) || name == "?") {
-			name = fmt.Sprint(v.name, "+", off-v.off)
+	v := f.at(pc, off)
+	if v == nil {
+		i := slices.IndexFunc(f.vars, func(v *variable) bool { return v.holds(off) })
+		if i < 0 {
+			return "?"
+		}
+		v = f.vars[i]
+	}
+	return fmt.Sprint(v.name, "+", off-v.off)
+}
+
+// at returns the variable that code uses at a place in the frame, or nil.
+func (f *Func) at(pc int, off int64) *variable {
+	for _, v := range slices.Backward(f.vars) { // the innermost one
+		if v.holds(off) && inside(v.scope, pc) {
+			return v
 		}
 	}
-	return name
+	return nil
 }
 
 // setsUp reports whether an instruction belongs to the frame, not to a

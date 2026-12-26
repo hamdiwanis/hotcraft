@@ -579,7 +579,7 @@ func (f *Func) usesSP() error {
 	for i := f.setup; i < len(f.ins); i++ {
 		other = other || f.ins[i].spGet
 		switch s := f.ins[i].frame; {
-		case s == nil:
+		case s == nil, !s.sp && slices.ContainsFunc(f.saved, func(r saved) bool { return r.off == f.fp+s.off }):
 		case !s.sp && s.off < 0 && !f.ins[i].spSet:
 			f.bySP = false
 			return nil

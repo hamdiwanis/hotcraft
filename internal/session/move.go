@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -264,9 +265,9 @@ type lead struct {
 	loose   *loose // the copy that it leads to, if that is still to be made
 }
 
-// lead looks for a way from one version to another. at is where calls are, as
-// far as that is known.
-func (s *Session) lead(v, to *body, at []int) (*lead, error) {
+// lead looks for a way from one version of f to another. stacks is where calls
+// are, as far as that is known.
+func (s *Session) lead(f *replaced, v, to *body, stacks []pause.Stack) (*lead, error) {
 	if v.optimised || to.optimised {
 		return nil, errors.New("its file is built with optimisation")
 	}
@@ -287,16 +288,26 @@ func (s *Session) lead(v, to *body, at []int) (*lead, error) {
 		return nil, err
 	}
 	l.edit.Whole = !s.traces()
+	for _, o := range f.copies() {
+		if o.way != nil && o.way.to == v && o.way.plan != nil {
+			for _, j := range o.way.plan.Jumps {
+				l.edit.Entered = append(l.edit.Entered, j.To)
+			}
+		}
+	}
 	there, err := to.run()
 	if err != nil {
 		return nil, err
 	}
 	l.plan, err = l.edit.Direct(there)
-	if new.Loose() && (errors.Is(err, move.ErrMoved) || err == nil && errors.Is(l.stays(at, false), move.ErrMoved)) {
+	if new.Loose() && (errors.Is(err, move.ErrMoved) || err == nil && errors.Is(l.stays(v.calls(stacks), false), move.ErrMoved)) {
 		var p *move.Plan
 		c, lerr := to.loose()
 		if lerr == nil {
 			p, lerr = l.edit.Arrange(c.fn)
+		}
+		if lerr == nil && !f.fits(p.Deeper, to, stacks) {
+			lerr = errors.New("its stack frame would get too large for the stack of its thread")
 		}
 		if lerr == nil && (err != nil || len(p.Jumps) > len(l.plan.Jumps)) {
 			l.plan, l.loose, err = p, &c, nil
@@ -308,6 +319,58 @@ func (s *Session) lead(v, to *body, at []int) (*lead, error) {
 		return nil, err
 	}
 	return l, nil
+}
+
+// copies returns all copies of a function.
+func (f *replaced) copies() []*body {
+	out := append([]*body{f.live}, f.moved...)
+	for _, c := range f.old {
+		out = append(out, c.body)
+	}
+	return out
+}
+
+// fits reports whether the calls in old code can get frames that are deeper
+// than usual. What they call needs room below them, and so do signals.
+func (f *replaced) fits(d move.Depth, to *body, stacks []pause.Stack) bool {
+	if d.More <= 0 {
+		return true
+	}
+	if len(stacks) == 0 { // unknown
+		return false
+	}
+	old := slices.DeleteFunc(f.copies(), func(v *body) bool { return v == to })
+	in := func(pc uint64) bool {
+		return slices.ContainsFunc(old, func(v *body) bool { return v.in([]uint64{pc}) || v.way != nil && v.way.in([]uint64{pc}) })
+	}
+	var own []uint64
+	for _, t := range stacks {
+		own = append(own, t.Own)
+	}
+	rooms := map[uint64]uint64{} // below the last call; one that crashed is in two lists
+	for _, t := range stacks {
+		if slices.ContainsFunc(t.Maybe, in) {
+			return false
+		}
+		n, low := int64(0), uint64(math.MaxUint64)
+		for i, pc := range t.At {
+			if in(pc) && i < len(t.SP) {
+				n, low = n+1, min(low, t.SP[i])
+			} else if in(pc) {
+				return false
+			}
+		}
+		if n > 0 {
+			room := pause.Room(t.PID, low, t.Own, own)
+			rooms[low] = max(rooms[low], room/uint64(n))
+		}
+	}
+	for _, room := range rooms {
+		if int64(room)-d.Anyway < d.Extra*16 {
+			return false
+		}
+	}
+	return true
 }
 
 // traces reports whether hotcraft pauses the program from outside.
@@ -444,8 +507,7 @@ func (s *Session) taken(w *way) bool {
 // move leads the calls that run in v to the live code. It returns why some
 // can't get there.
 func (s *Session) move(f *replaced, v *body, stacks []pause.Stack) error {
-	at := v.calls(stacks)
-	l, err := s.lead(v, f.live, at)
+	l, err := s.lead(f, v, f.live, stacks)
 	if err != nil {
 		return err
 	}
@@ -531,7 +593,7 @@ func (s *Session) move(f *replaced, v *body, stacks []pause.Stack) error {
 		f.in.prog.Extend(f.at, link.Span{From: to.from, To: to.to, Name: f.name})
 		f.moved = append(f.moved, to)
 	}
-	return l.stays(at, false)
+	return l.stays(v.calls(stacks), false)
 }
 
 // only is for a plan that needs this way of pausing.

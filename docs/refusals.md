@@ -132,10 +132,10 @@ own. Then you can change all of that.
 | End of the message | Why |
 |---|---|
 | `line 12 changed`<br>`line 12 changed, and its loop doesn't come back there`<br>`too much of it changed`<br>`it has left its loop`<br>`it has no loop` | The change is in front of the loop or behind it. That ran already, or is only reached at the end |
-| `its variables would be in other places`<br>`the type of count changed`<br>`there is another count now`<br>`a temporary object has to live on, and it would be in another place`<br>`its stack frame would get too large` | The running call has its variables where the old code put them |
+| `its variables would be in other places`<br>`the type of count changed`<br>`there is another count now`<br>`a temporary object has to live on, and it would be in another place`<br>`its stack frame would get too large`<br>`its stack frame would get too large for the stack of its thread` | The running call has its variables where the old code put them |
 | `it was compiled in another way`<br>`its file is built with optimisation`<br>`it has no debug information`<br>`it has no line numbers`<br>`its code is unknown`<br>`it has no code` | hcc needs `-O0 -g` for this |
 | `there is no room for a jump in its loop`<br>`its loop is inside an expression`<br>`its loop is in another function's code`<br>`a register has a value there`<br>`a thread may be where the jump has to go`<br>`the new code is out of reach` | No place in the loop is safe to leave it |
-| `it does something that hotcraft can't follow, such as setjmp or a computed goto`<br>`its stack frame changes its size: alloca, an array of variable size, or a large alignment`<br>`its stack frame has an unusual form`<br>`it has a function inside`<br>`it has instructions that hotcraft doesn't know`<br>`hotcraft can't tell where its variables are`<br>`hotcraft can't tell which variables it uses` | The function is too unusual |
+| `it does something that hotcraft can't follow, such as setjmp or a computed goto`<br>`its stack frame changes its size: alloca, an array of variable size, or a large alignment`<br>`its stack frame has an unusual form`<br>`it has a function inside`<br>`it has instructions that hotcraft doesn't know`<br>`hotcraft can't tell where its variables are`<br>`hotcraft can't tell which variables it uses`<br>`its assembly code changes a register that the function doesn't save here` | The function is too unusual |
 
 And these:
 

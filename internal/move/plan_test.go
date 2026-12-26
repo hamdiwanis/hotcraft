@@ -331,6 +331,47 @@ func TestPlanSameStart(t *testing.T) {
 	}
 }
 
+// The code before the loop looks the same, but uses another variable that has
+// the same name or none.
+func TestPlanOther(t *testing.T) {
+	const text = `
+extern int rest(int);
+static inline __attribute__((always_inline)) int less(int a, int b) { return a - b; }
+int run(int seed) {
+	int kept = less(seed + 9, seed);
+	int x = seed + 10;
+	{ int x = seed + 20; x++; kept += x; }
+	{ int only = seed + 30; kept += only; }
+	for (;;) {
+		if (rest(kept)) break;
+	}
+	return kept;
+}
+`
+	for _, c := range []struct {
+		name string
+		edit []string
+		line int // that is in the way, or 0
+	}{
+		{"nothing before", []string{"rest(kept)", "rest(kept + 1)"}, 0},
+		{"inlined", []string{"return a - b", "return b - a"}, 3},
+		{"outer", []string{"x++; kept += x; }", "x++; } kept += x;"}, 7},
+		{"outlives its block", []string{"{ int only = seed + 30; kept += only; }", "int only = seed + 30; kept += only;", "rest(kept)", "rest(kept + only)"}, 8},
+	} {
+		for format, cc := range compilers(t) {
+			t.Run(c.name+"/"+format, func(t *testing.T) {
+				cc.t = t
+				p, _, err := cc.plan(text, change(t, text, c.edit))
+				if c.line == 0 && err != nil {
+					t.Fatal(err)
+				} else if want := fmt.Sprintf("line %d changed, and its loop doesn't come back there", c.line); c.line > 0 && (err == nil || err.Error() != want) {
+					t.Errorf("plan %v, error %v, want %q", p, err, want)
+				}
+			})
+		}
+	}
+}
+
 func TestReaches(t *testing.T) {
 	was := change(t, source, []string{"\treturn total", "\trest(100);\n\treturn total"})
 	for _, c := range []struct {
@@ -370,20 +411,23 @@ func TestReaches(t *testing.T) {
 
 func TestPrefixes(t *testing.T) {
 	for _, c := range []struct {
-		sizes []int
-		block int // begins with this instruction
-		lines map[int]string
-		want  int
+		sizes   []int
+		block   int // begins with this instruction
+		lines   map[int]string
+		entered []int // where older code gets into this one
+		want    int
 	}{
-		{[]int{3, 4, 3}, 0, nil, 0},
-		{[]int{4, 3, 3}, 0, nil, 1},
-		{[]int{4, 1, 3}, 0, nil, 2},
-		{[]int{4, 1, 3}, 2, nil, 0}, // something leads there
-		{[]int{4, 1, 1, 3}, 0, nil, 0},
-		{[]int{4, 1, 1, 3}, 0, map[int]string{4: "a.c:1"}, 1},
-		{[]int{4, 1, 1, 3}, 0, map[int]string{4: "a.c:1", 5: "a.c:2", 6: "a.c:3"}, 0},
-		{[]int{1, 1, 1, 1, 1, 7}, 0, nil, 2},
-		{[]int{4, 1}, 0, nil, 0},
+		{[]int{3, 4, 3}, 0, nil, nil, 0},
+		{[]int{4, 3, 3}, 0, nil, nil, 1},
+		{[]int{4, 1, 3}, 0, nil, nil, 2},
+		{[]int{4, 1, 3}, 2, nil, nil, 0}, // something leads there
+		{[]int{4, 1, 1, 3}, 0, nil, nil, 0},
+		{[]int{4, 1, 1, 3}, 0, map[int]string{4: "a.c:1"}, nil, 1},
+		{[]int{4, 1, 1, 3}, 0, map[int]string{4: "a.c:1", 5: "a.c:2", 6: "a.c:3"}, nil, 0},
+		{[]int{1, 1, 1, 1, 1, 7}, 0, nil, nil, 2},
+		{[]int{4, 1}, 0, nil, nil, 0},
+		{[]int{4, 1, 3}, 0, nil, []int{0}, 2},
+		{[]int{4, 1, 3}, 0, nil, []int{5}, 0},
 	} {
 		f := &Func{blocks: []block{{}, {from: c.block}}, lines: c.lines}
 		for i, n := range c.sizes {
@@ -394,7 +438,7 @@ func TestPrefixes(t *testing.T) {
 				f.of[i] = 1
 			}
 		}
-		if got := f.prefixes(0, 5); got != c.want {
+		if got := (&Edit{run: f, Entered: c.entered}).prefixes(0, 5); got != c.want {
 			t.Errorf("%+v: %d", c, got)
 		}
 	}
@@ -554,12 +598,39 @@ func testArrange(t *testing.T, cc compiler) {
 				t.Errorf("extra is at %d, in the old frame, which ends at %d", v.off, low)
 			}
 		}
+		if d := p.Deeper; d.More < 0 || n == 2 && d.More < 12 || d.Extra <= 0 {
+			t.Errorf("edit %d makes the frame deeper by %+v", n, d)
+		}
 		if len(p.Back) != len(run.saved) {
 			t.Errorf("edit %d gives back %v of %v", n, p.Back, run.saved)
 		}
 		run, was = p.Target, new
 		text = change(t, text, []string{fmt.Sprintf("total += %d", n), fmt.Sprintf("total += %d", n+1)})
 		new = must(cc.compile(text))
+	}
+}
+
+// The caller has values in registers, and the compile for Arrange doesn't save
+// those that assembly code changes.
+func TestArrangeRegisters(t *testing.T) { onHost(t, testArrangeRegisters) }
+
+func testArrangeRegisters(t *testing.T, cc compiler) {
+	old, err := cc.compile(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !old.Loose() {
+		t.Skip("only for x86-64")
+	}
+	for _, c := range []struct{ code, why string }{
+		{`"mov %0, %%r12; mov %%r12, %0" : "+r"(more[1])`, "changes a register"},
+		{`"vaddps %%zmm1, %%zmm2, %%zmm3" :`, "doesn't know"},
+	} {
+		is := change(t, source, []string{"\t\tcalls++;\n", "\t\tlong more[4] = {total};\n\t\t__asm__ volatile(" + c.code + ` : : "r12");` + "\n"})
+		p, _, err := cc.plan(source, is)
+		if err == nil || old.gcc && !strings.Contains(err.Error(), c.why) {
+			t.Errorf("%s: plan %v, error %v", c.code, p, err)
+		}
 	}
 }
 
