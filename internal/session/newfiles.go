@@ -1016,7 +1016,7 @@ func (q *search) strange(patches []*link.Patch) []string {
 			if v, ok := strings.CutPrefix(n, "blocks of "); ok && shared(n) {
 				out = append(out, mixed(v))
 			} else if shared(n) && !strings.HasPrefix(n, "function ") {
-				out = append(out, fmt.Sprintf("%s in %s isn't laid out as in the program", strings.TrimPrefix(n, "kind of "), filepath.Base(source)))
+				out = append(out, fmt.Sprintf("%s in %s isn't laid out as in the program", strings.TrimPrefix(strings.TrimPrefix(n, "kind of "), "alias "), filepath.Base(source)))
 			}
 		}
 	}
@@ -1060,7 +1060,7 @@ func (m *module) shared(name string) bool {
 	}
 	name = strings.TrimPrefix(strings.TrimPrefix(name, "kind of "), "enum ")
 	unnamed := strings.HasPrefix(name, "::") || strings.Contains(name, "::::")
-	return !unnamed && !layout.Nameless(name)
+	return !unnamed && !strings.HasPrefix(name, "alias ") && !layout.Nameless(name)
 }
 
 // known returns the files of a save that the build may have used already.

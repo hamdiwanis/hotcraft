@@ -1817,7 +1817,7 @@ func changedTypes(names []string, old, new layout.Types, carried map[string]bool
 			r = mixed(v)
 		} else if old[n] != "" && layout.Unclear(n, old[n], new[n]) {
 			v := n
-			for _, what := range []string{"variable ", "kind of ", "enum of ", "enum "} {
+			for _, what := range []string{"variable ", "kind of ", "enum of ", "enum ", "alias "} {
 				v = strings.TrimPrefix(v, what)
 			}
 			r = "there are several " + v + ", and one was added or removed"
@@ -1829,6 +1829,8 @@ func changedTypes(names []string, old, new layout.Types, carried map[string]bool
 			r = "the values of the enum of " + v + " changed" + moved(n)
 		} else if v, ok := strings.CutPrefix(n, "enum "); ok {
 			r = "the program has variables of enum " + v + ", and its values changed" + moved(n)
+		} else if v, ok := strings.CutPrefix(n, "alias "); ok {
+			r = v + " stands for another type now" + layout.Stands(old[n], new[n])
 		} else if v, ok := strings.CutPrefix(n, "lambda "); ok {
 			if runtime.GOOS == "darwin" && strings.HasPrefix(v, "_Z") {
 				v = "_" + v // c++filt expects the symbol, not the C++ name

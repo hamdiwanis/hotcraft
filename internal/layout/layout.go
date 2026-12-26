@@ -32,6 +32,9 @@ import (
 // "blocks of VARIABLE" says where a function declares its static variables of
 // this name, if there are several.
 //
+// "alias NAME" is the class that a typedef or using stands for, or a pointer to
+// one or an array, and how objects of that are laid out.
+//
 // Several can have the same name, in other blocks or in overloads of a function.
 // Then each is on a line of its own, in the order of the source, and what tells
 // the function follows after a tab.
@@ -439,6 +442,13 @@ func compare(name, old, new string) difference {
 	if strings.HasPrefix(name, "enum ") {
 		like = func(a, b string) bool { return Renumbered(a, b, true) == "" }
 	}
+	if strings.HasPrefix(name, "alias ") { // the class itself has an entry of its own
+		like = func(a, b string) bool {
+			was, old, _ := strings.Cut(a, means)
+			is, new, _ := strings.Cut(b, means)
+			return was == is || old == new
+		}
+	}
 	pairs := func(a, b []string) difference {
 		if len(a) == len(b) {
 			if slices.EqualFunc(a, b, like) {
@@ -578,6 +588,15 @@ func walk(d *data, r *dwarf.Reader, scope string, out Types, calls *operators) e
 				d.named[e.Offset] = scope + plain(name)
 				calls.passed[t.Offset] = true
 				calls.describe(d, t, out, scope+plain(name))
+			} else if n := scope + plain(name); !strings.HasPrefix(n, "std::") && !nameless.MatchString(n) {
+				in := calls.in
+				calls.later = append(calls.later, func() error {
+					l, err := alias(d, e)
+					if l != "" {
+						out.add("alias "+n, l, in)
+					}
+					return err
+				})
 			}
 			continue
 		case dwarf.TagTemplateTypeParameter:

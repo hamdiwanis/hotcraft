@@ -1448,6 +1448,17 @@ new code doesn't fit. If only the nested one changes, old code gets it too.
   isn't noticed there. Not compared: a function with `__TIME__` or `__DATE__` in its
   code, and files built with `-mbranches-within-32B-boundaries` or
   `-mtls-dialect=gnu2`. In an optimised file, these count as other code.
+- **Memory that only a `void*` or a pointer to a base class leads to:** hotcraft
+  compares types by their names. It sees that a struct changed, and that a `typedef`
+  or `using` stands for another class, if the two are laid out differently or have
+  virtual functions. It says "patched", and new code can read old memory in the wrong
+  way, if
+  - the code itself, or a macro, names another class than before;
+  - with gcc, the name is an alias template (`template <class T> using`), or is
+    declared in a class that the file doesn't use otherwise;
+  - the name stands for a number (`typedef float Real`);
+  - a file uses the struct only in `offsetof` or `sizeof`, and no other file uses it
+    normally. Compilers leave it out of the debug information then.
 - **A start script** (`-exe`) reaches the program only if the program inherits
   the environment: `sudo` and `env -i` don't pass it on. On macOS, neither do
   the system's own shells, so hotcraft refuses scripts for them.

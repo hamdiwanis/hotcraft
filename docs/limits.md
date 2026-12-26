@@ -10,6 +10,11 @@ it can't know, and what it can't do. The
 
 - **Memory with an old size.** After `#define SLOTS 4` becomes `8`, new code counts to
   8, but memory from `malloc(SLOTS)` is as small as before. Restart after such a change.
+- **Memory that gets another type.** If `new Cat` becomes `new Dog`, and only a
+  `void*` or a pointer to a base class leads to the object, new code reads the old
+  `Cat` as a `Dog`. hcc notices that if it is a name such as `using Pet = Cat` that
+  changed, mostly. The same goes for a struct that code only uses in `offsetof` or
+  `sizeof`.
 - **Writing to a string literal.** In patched code that works. The same code crashes
   once you build it and start it again.
 - **Objects that your [hooks](hooks.md) forgot,** if they carry a changed struct over.

@@ -249,7 +249,7 @@ func undescribed(is, now string) bool {
 func misfits(is, now layout.Types) (out []string) {
 	other := is[layout.Compiler] != now[layout.Compiler]
 	for _, n := range layout.Changed(is, now) {
-		if strings.HasPrefix(n, "function ") || strings.HasPrefix(n, "kind of ") || strings.Contains(n, "lambda") || layout.Nameless(n) || layout.Unclear(n, is[n], now[n]) {
+		if strings.HasPrefix(n, "function ") || strings.HasPrefix(n, "kind of ") || strings.HasPrefix(n, "alias ") || strings.Contains(n, "lambda") || layout.Nameless(n) || layout.Unclear(n, is[n], now[n]) {
 			continue
 		}
 		if misfit(is[n], now[n], strings.HasPrefix(n, "variable "), other && standard.MatchString(n)) {
