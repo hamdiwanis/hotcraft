@@ -175,6 +175,15 @@ func leftovers(t *testing.T, pid int) string {
 // patchAndBack has a function of the program run new code, and then its own again.
 func patchAndBack(t *testing.T, path string, c *agent.Conn) {
 	t.Helper()
+	tid, err := c.Thread()
+	if err != nil {
+		t.Fatal(err)
+	}
+	patchAndBackWith(t, path, c, pause.New(int(c.PID), tid))
+}
+
+func patchAndBackWith(t *testing.T, path string, c *agent.Conn, p pause.Pauser) {
+	t.Helper()
 	f, err := elf.Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -187,11 +196,7 @@ func patchAndBack(t *testing.T, path string, c *agent.Conn) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tid, err := c.Thread()
-	if err != nil {
-		t.Fatal(err)
-	}
-	p, why := pause.New(int(c.PID), tid), ""
+	why := ""
 	for _, code := range []agent.Code{
 		{Jumps: [][2]uint64{{at, c.FirstPool}}},
 		{Back: [][2]uint64{{at, le.Uint64(append(slices.Clone(was), 0, 0, 5))}}},
@@ -203,6 +208,53 @@ func patchAndBack(t *testing.T, path string, c *agent.Conn) {
 			t.Fatalf("the function begins with %x, %v", now, err)
 		}
 	}
+}
+
+// slow stops the threads for longer than the agent waits between two looks.
+type slow struct{ pause.Pauser }
+
+func (p slow) Do(busy func(uint64) bool, f func() error) (time.Duration, error) {
+	return p.Pauser.Do(busy, func() error {
+		time.Sleep(150 * time.Millisecond)
+		return f()
+	})
+}
+
+// Threads are nearly always stopped while they hold the locks of the loader,
+// malloc and stdio. The agent must not need one until they go on.
+func TestLocksOfStoppedThreads(t *testing.T) {
+	t.Parallel()
+	cmd, _ := start(t, build(t, "testdata/locks.c"))
+	target, c, err := attached(cmd.Process.Pid, library(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tid, err := c.Thread()
+	if err := errors.Join(err, c.HoldLoads()); err != nil {
+		t.Fatal(err)
+	}
+	cmd.Process.Signal(syscall.SIGUSR1)
+	p := pause.New(int(c.PID), tid)
+	hung := time.AfterFunc(40*time.Second, func() {
+		t.Error("the program stands still")
+		cmd.Process.Kill()
+	})
+	for range 10 {
+		patchAndBackWith(t, cmd.Path, c, p)
+		patchAndBackWith(t, cmd.Path, c, slow{p})
+		patchAndBackWith(t, cmd.Path, c, nil)
+		_, err := c.Stop(slow{p}, func(uint64) bool { return false }, func() error { return c.Outside(p, nil, time.Time{}) })
+		if err != nil && !errors.As(err, new(*pause.InUse)) {
+			t.Fatal(err)
+		}
+		if _, err := c.Threads(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hung.Stop()
+	cmd.Process.Signal(syscall.SIGUSR1)
+	leave(t, target, c)
+	finish(t, cmd)
 }
 
 // TestAgain attaches many times. An agent that has changed something stays as

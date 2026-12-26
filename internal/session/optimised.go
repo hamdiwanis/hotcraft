@@ -211,7 +211,7 @@ func (s *Session) settle() {
 		old = append(old, m.prog.Old()...)
 	}
 	for len(old) > 0 {
-		_, err := s.pauser.Do(func(uint64) bool { return false }, func() error {
+		_, err := s.Conn.Stop(s.pauser, func(uint64) bool { return false }, func() error {
 			return s.Conn.Outside(s.pauser, append(codes(old), s.counting()...), time.Time{})
 		})
 		var u *pause.InUse

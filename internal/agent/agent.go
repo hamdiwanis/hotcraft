@@ -575,6 +575,20 @@ func (a *Conn) Outside(p pause.Pauser, code []pause.Code, since time.Time) error
 	return p.Outside(code, since)
 }
 
+// Stop has p stop the threads for f. Until they go on, the agent takes no lock
+// that one of them may hold.
+func (a *Conn) Stop(p pause.Pauser, busy func(uint64) bool, f func() error) (time.Duration, error) {
+	still := func(yes uint64) error {
+		_, err := a.request(52, le.AppendUint64(nil, yes))
+		return err
+	}
+	if err := still(1); err != nil {
+		return 0, err
+	}
+	defer still(0)
+	return p.Do(busy, f)
+}
+
 // Redirect makes all these changes at once. It returns how long the program
 // was stopped. If p is nil or isn't allowed to stop the program's threads, the
 // agent stops them; then *fallback says why.
@@ -624,7 +638,7 @@ func (a *Conn) Redirect(c Code, jump uint64, p pause.Pauser, fallback *string, a
 			return false
 		}
 		since := time.Now()
-		d, err := p.Do(busy, func() error {
+		d, err := a.Stop(p, busy, func() error {
 			if avoid != nil {
 				if yes, err := a.anyCrashed(); err != nil || yes {
 					return errors.Join(&Busy{len(avoid.Old), true}, err)

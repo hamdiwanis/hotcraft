@@ -524,6 +524,44 @@ func TestAttachLibraryPaused(t *testing.T) {
 	}
 }
 
+const listing = `#define _GNU_SOURCE
+#include <link.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <unistd.h>
+static int part(void) { return 1; }
+static int in_loader(struct dl_phdr_info *i, size_t n, void *a) {
+	usleep(2000);
+	return (void)i, (void)n, (void)a, 1;
+}
+static void *lists(void *a) {
+	for (;; usleep(100)) dl_iterate_phdr(in_loader, 0);
+	return a;
+}
+int main(void) {
+	pthread_t t;
+	pthread_create(&t, 0, lists, 0);
+	for (int tick = 1;; tick++) {
+		printf("tick=%d part=%d\n", tick, part());
+		fflush(stdout);
+		usleep(10000);
+	}
+}
+`
+
+// A thread of the program nearly always has the loader's lock.
+func TestAttachLoaderBusy(t *testing.T) {
+	t.Parallel()
+	a := buildFiles(t, map[string]string{"main.c": listing}, func(string) []string { return []string{"-g", "-O0"} })
+	a.attach(a.alone())
+	a.waitLog("watching")
+	for i := 1; i < 6; i++ {
+		a.patched(a.edit("main.c", fmt.Sprintf("return %d;", i), fmt.Sprintf("return %d;", i+1)), "part")
+		time.Sleep(200 * time.Millisecond) // the agent looks every 100 ms
+	}
+	a.poll("the last one", func() bool { return a.next()["part"] == "6" })
+}
+
 // TestAttachLoop changes main while it runs, in a program that hotcraft didn't
 // start.
 func TestAttachLoop(t *testing.T) {

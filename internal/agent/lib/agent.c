@@ -38,7 +38,7 @@
 #define POOL_SIZE (32u << 20) // half code, half data
 #endif
 
-enum { OP_DLSYM = 2, OP_WRITE = 3, OP_EHREG = 4, OP_COMMIT = 5, OP_READ = 6, OP_PREPARE = 7, OP_APPLY = 8, OP_THREAD = 9, OP_STACKS = 10, OP_HOLD = 11, OP_CALL = 12, OP_RELEASE = 13, OP_AVOID = 14, OP_TLS = 15, OP_RESTORE = 16, OP_RESUME = 20, OP_SETTLE = 21, OP_MARK = 30, OP_THAW = 35, OP_ORIGINAL = 40, OP_POINTERS = 41, OP_THREADS = 42, OP_BEGIN = 50, OP_SPARE = 51 };
+enum { OP_DLSYM = 2, OP_WRITE = 3, OP_EHREG = 4, OP_COMMIT = 5, OP_READ = 6, OP_PREPARE = 7, OP_APPLY = 8, OP_THREAD = 9, OP_STACKS = 10, OP_HOLD = 11, OP_CALL = 12, OP_RELEASE = 13, OP_AVOID = 14, OP_TLS = 15, OP_RESTORE = 16, OP_RESUME = 20, OP_SETTLE = 21, OP_MARK = 30, OP_THAW = 35, OP_ORIGINAL = 40, OP_POINTERS = 41, OP_THREADS = 42, OP_BEGIN = 50, OP_SPARE = 51, OP_STILL = 52 };
 enum { OP_IMAGES = 60, OP_DLSYM_IN = 61, OP_POOL = 62, OP_HOLD_LOADS = 63, OP_GO = 64, OP_KEEP = 65, OP_CLAIM = 66, OP_DEBUG = 70, OP_FORGET = 71, OP_EXPECT = 72, OP_SIGNAL = 73, OP_MAP = 74, OP_FILE = 80 };
 
 struct hello {
@@ -1811,8 +1811,9 @@ static void leave(const struct mark *m) {
 	memcpy(hotcraft_note + sizeof NOTE - 1, left.note, sizeof left.note);
 }
 
-// apply writes the jumps. Every other thread is stopped, so it must not take
-// a lock: no malloc, no stdio.
+// apply writes the jumps. Every other thread is stopped, so neither this nor
+// requests() may take a lock then: no malloc, no stdio, no strerror, nothing of
+// the loader.
 static int apply(void) {
 	if (!as_listed()) return FAIL("a library was closed");
 	for (size_t i = 0; i < nexpected; i++)
@@ -2176,7 +2177,7 @@ static int uses(uint32_t op, const unsigned char *p, uint32_t n) {
 	case OP_DLSYM: case OP_DLSYM_IN: case OP_PREPARE: case OP_ORIGINAL: case OP_EXPECT: case OP_AVOID: case OP_SIGNAL:
 	case OP_THREAD: case OP_THREADS: case OP_STACKS: case OP_THAW: case OP_HOLD: case OP_RELEASE: case OP_READ:
 	case OP_IMAGES: case OP_KEEP: case OP_HOLD_LOADS: case OP_CLAIM: case OP_GO: case OP_POINTERS: case OP_RESUME:
-	case OP_SETTLE: case OP_SPARE:
+	case OP_SETTLE: case OP_SPARE: case OP_STILL:
 		return 0;
 	}
 	return 1;
@@ -2228,6 +2229,8 @@ static int teach(uint64_t at, uint64_t len, uint64_t pc, const unsigned char *li
 	return rc;
 }
 #endif
+
+static int still; // hotcraft may have stopped the threads, one of them with the loader's lock
 
 static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 	uint64_t a = 0, b = 0;
@@ -2312,6 +2315,9 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 #endif
 	case OP_APPLY: // hotcraft has stopped them
 		return reply(fd, apply(), 0, 0);
+	case OP_STILL:
+		still = a != 0;
+		return reply(fd, 0, 0, 0);
 	case OP_THREAD: { // the one thread hotcraft must not stop
 		uint64_t id = thread_id();
 		return reply(fd, 0, &id, 8);
@@ -2451,9 +2457,10 @@ static int requests(int fd) {
 	uint32_t head[2];
 	uint64_t seen = joined ? adds() : 0;
 	uint32_t told = 0;
+	still = 0;
 	for (;;) {
 		struct pollfd in[2] = {{fd, POLLIN, 0}, {wake[0], POLLIN, 0}};
-		int look = joined && __atomic_load_n(&holding, __ATOMIC_SEQ_CST);
+		int look = joined && !still && __atomic_load_n(&holding, __ATOMIC_SEQ_CST);
 		if (poll(in, 2, look ? 100 : -1) < 0) {
 			if (errno == EINTR) continue;
 			break;
