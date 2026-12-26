@@ -528,6 +528,7 @@ type Avoid struct {
 	Old    [][2]uint64
 	Frames [][2]uint64 // sorted: functions that keep frame pointers (Linux)
 	Own    [][2]uint64 // where the program and its libraries have code (Linux)
+	Main   [][2]uint64 // the copies of main (Linux)
 	Moment
 }
 
@@ -625,7 +626,7 @@ func (a *Conn) Redirect(c Code, jump uint64, p pause.Pauser, fallback *string, a
 				if yes, err := a.anyCrashed(); err != nil || yes {
 					return errors.Join(&Busy{len(avoid.Old), true}, err)
 				}
-				if n, held := p.Active(avoid.Old, avoid.Frames, avoid.Own, avoid.Thread, avoid.Stack); n >= 0 {
+				if n, held := p.Active(avoid.Old, avoid.Frames, avoid.Own, avoid.Main, avoid.Thread, avoid.Stack); n >= 0 {
 					return &Busy{n, held}
 				}
 			}

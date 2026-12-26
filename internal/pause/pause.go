@@ -27,8 +27,8 @@ type Pauser interface {
 	// -1 is none, and len(code) means that it can't tell. Do must be running it.
 	// The functions in frames, which are sorted, keep frame pointers. The thread
 	// held waits below the frame at stack, in code that doesn't matter; for it,
-	// the second result is true.
-	Active(code, frames, own [][2]uint64, held int, stack uint64) (int, bool)
+	// the second result is true. What called main is above it, and nothing else.
+	Active(code, frames, own, main [][2]uint64, held int, stack uint64) (int, bool)
 	// Learn tells where the unwind records of code are that was loaded later.
 	Learn([]Frame)
 	// Outside is for f: it fails if a thread is in one of these pieces of code,

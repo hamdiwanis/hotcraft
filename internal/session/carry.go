@@ -304,16 +304,18 @@ func (s *Session) oldCode(patches []*link.Patch, c carry) (*oldCode, error) {
 			continue
 		}
 		for _, k := range p.in.prog.Functions(p.unit.Source) {
-			f := s.replaced[k.Addr]
-			if f == nil {
-				a.Frames = append(a.Frames, [2]uint64{k.Addr, k.Addr + k.Size})
-				continue
+			spans := [][2]uint64{{k.Addr, k.Addr + k.Size}}
+			if f := s.replaced[k.Addr]; f != nil {
+				spans = nil
+				for _, o := range f.old {
+					spans = append(spans, o.spans()...)
+				}
+				for _, v := range append([]*body{f.live}, f.moved...) {
+					spans = append(spans, v.spans()...)
+				}
 			}
-			for _, o := range f.old {
-				a.Frames = append(a.Frames, o.spans()...)
-			}
-			for _, v := range append([]*body{f.live}, f.moved...) {
-				a.Frames = append(a.Frames, v.spans()...)
+			if a.Frames = append(a.Frames, spans...); k.Addr == s.main() {
+				a.Main = spans
 			}
 		}
 	}

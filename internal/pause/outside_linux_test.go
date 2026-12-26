@@ -153,7 +153,7 @@ func TestAtTheStart(t *testing.T) {
 		n := -1
 		_, err := p.Do(never, func() error {
 			out = p.Outside([]Code{{at, at + 2, "f"}}, time.Now())
-			n, _ = p.Active([][2]uint64{{at, at + 2}}, nil, nil, 0, 0)
+			n, _ = p.Active([][2]uint64{{at, at + 2}}, nil, nil, nil, 0, 0)
 			return nil
 		})
 		if err != nil {

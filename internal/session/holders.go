@@ -192,7 +192,7 @@ func (s *Session) calling(into, places [][2]uint64, code program) (out []held, e
 			out = append(out, held{at: f[1]})
 		}
 	}
-	fns := pause.Functions{Plain: code.plain, Other: code.other, Mem: code}
+	fns := pause.Functions{Plain: code.plain, Other: code.other, Mem: code, Main: code.main}
 	for _, t := range threads {
 		found := t.Pointers(into)
 		if len(found) == 0 {
@@ -205,7 +205,8 @@ func (s *Session) calling(into, places [][2]uint64, code program) (out []held, e
 		for _, f := range found {
 			i := slices.IndexFunc(calls, func(c pause.Call) bool { return f[0] < c.To })
 			if !ok || i < 0 {
-				out = append(out, held{at: f[1], Use: Use{runs: true}})
+				above := ok && len(calls) > 0 && code.above(calls[len(calls)-1], f[0])
+				out = append(out, held{at: f[1], Use: Use{runs: true, Ends: above, done: above}})
 				continue
 			}
 			in := func(c pause.Call) uint64 { return c.PC[len(c.PC)-1] }
@@ -273,6 +274,13 @@ func (p program) code(call pause.Call) (fn *move.Func, at int) {
 	return fn, int(call.PC[0] - c.at)
 }
 
+// above reports whether a place is above main, where what ran before it left
+// what nobody uses.
+func (p program) above(call pause.Call, place uint64) bool {
+	fn, _ := p.code(call)
+	return fn != nil && p.main(call.PC[0]) && fn.Above(place, call.To-16)
+}
+
 // needs reports whether a call may still use a pointer at a place in its frame.
 func (p program) needs(call pause.Call, place uint64) bool {
 	fn, at := p.code(call)
@@ -324,6 +332,11 @@ func (p program) plain(pc uint64) uint64 {
 		return c.at
 	}
 	return 0
+}
+
+func (p program) main(pc uint64) bool {
+	c := p.find(pc)
+	return c != nil && c.name == symbol("main")
 }
 
 // other reports whether an address is in any other code of the program and of

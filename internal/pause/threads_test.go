@@ -51,6 +51,7 @@ func TestCalls(t *testing.T) {
 		return 0
 	}
 	c.Other = func(pc uint64) bool { return pc&^0xff == other }
+	c.Main = func(pc uint64) bool { return names[pc&^0xff] == "main" }
 	at := func(i int) uint64 { return sp + uint64(i)*8 }
 	for _, v := range []struct {
 		name   string
@@ -61,6 +62,12 @@ func TestCalls(t *testing.T) {
 		{"in the program", inTick, at(1),
 			[]uint64{0, at(4), inRun, 0, at(7), inMain, 0, 0, lib, 0, 0},
 			"tick 0 0 3, run 3 3 6, main 6 6 9"},
+		{"with old addresses above main", inTick, at(1),
+			[]uint64{0, at(4), inMain, 0, 0x7777, lib, inRun, other + 8, 0},
+			"tick 0 0 3, main 3 3 6"},
+		{"main, of a program that calls it", inMain, at(1),
+			[]uint64{0, at(4), inRun, 0, at(7), inMain, 0, 0, lib, 0},
+			"main 0 0 3, run 3 3 6, main 6 6 9"},
 		{"in a library that main called", lib, at(5),
 			[]uint64{0, 0, inMain, 0, 0, 0, lib2, 0, 0},
 			"main 0 2 7"},

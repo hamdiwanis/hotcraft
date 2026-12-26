@@ -83,6 +83,9 @@ func TestNeeds(t *testing.T) {
 			if fn.Keeps(fn.ins[call+1].off) {
 				t.Error("no register has a value there")
 			}
+			if fn.Above(uint64(fp-8-fn.fp), fp) || !fn.Above(uint64(fp-fn.fp), fp) {
+				t.Error("the frame ends elsewhere")
+			}
 			if !needs(fn.body - 8) {
 				t.Error("what is below the frame isn't its own")
 			}

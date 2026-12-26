@@ -24,6 +24,7 @@ type Functions struct {
 	Plain func(pc uint64) uint64
 	Other func(pc uint64) bool // whether it's another of the program's
 	Mem   io.ReaderAt          // the program's memory
+	Main  func(pc uint64) bool // whether it's main: what called that has nothing of the program above
 }
 
 // Registers reports whether a function that keeps a frame pointer has variables
@@ -101,9 +102,10 @@ func (t *Thread) Calls(c Functions) (out []Call, ok bool) {
 
 	// Where there is a return address into the program. Old ones lie around, too.
 	var calls []uint64
+	other := end // the first one into code that can't be followed
 	for a := (t.SP + 7) &^ 7; a+8 <= end; a += 8 {
 		if v := at(a) & addressBits; c.Other(v) && returns(v) {
-			return nil, false
+			other = min(other, a)
 		} else if plain(v) && returns(v) {
 			calls = append(calls, a)
 		}
@@ -132,6 +134,11 @@ func (t *Thread) Calls(c Functions) (out []Call, ok bool) {
 		return 0
 	}
 
+	first := func(fp uint64, in ...uint64) bool {
+		by := at(fp+8) & addressBits
+		return !plain(by) && !c.Other(by) && c.Main != nil && !slices.ContainsFunc(in, func(pc uint64) bool { return !c.Main(pc) })
+	}
+
 	pc, fp := t.PC, t.FP
 	if plain(pc) && !settled(pc, c) { // the frame pointer is still the caller's, or again
 		pc = t.Link & addressBits
@@ -148,11 +155,13 @@ func (t *Thread) Calls(c Functions) (out []Call, ok bool) {
 				return nil, false
 			}
 			out = append(out, Call{Below: below, From: from, To: fp + 16, PC: []uint64{pc}})
-			below = fp + 16
+			if below = fp + 16; first(fp, pc) {
+				return out, other >= below
+			}
 			continue
 		}
 		if len(between(from, end)) == 0 {
-			return out, true
+			return out, other == end
 		}
 		if !frame(fp, from) {
 			if fp = saved(from); fp == 0 {
@@ -165,7 +174,9 @@ func (t *Thread) Calls(c Functions) (out []Call, ok bool) {
 				f.PC = append(f.PC, at(a)&addressBits)
 			}
 			out = append(out, f)
-			below = fp + 16
+			if below = fp + 16; first(fp, f.PC...) {
+				return out, other >= below
+			}
 		}
 	}
 }

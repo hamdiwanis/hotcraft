@@ -77,6 +77,9 @@ func (f *Func) Keeps(at int) bool {
 	return keeps
 }
 
+// Above reports whether a place is above the frame of a call.
+func (f *Func) Above(place, fp uint64) bool { return f.hasFP && int64(place-fp)+f.fp >= 0 }
+
 // Called reports whether a call that goes on at an offset can have its return
 // address at a place on the stack (x86-64).
 func (f *Func) Called(at int, place, fp uint64) bool {

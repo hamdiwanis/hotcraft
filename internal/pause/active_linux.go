@@ -7,7 +7,7 @@ import (
 	"syscall"
 )
 
-func (t *tracer) Active(code, frames, own [][2]uint64, held int, stack uint64) (int, bool) {
+func (t *tracer) Active(code, frames, own, main [][2]uint64, held int, stack uint64) (int, bool) {
 	mem, err := os.Open(fmt.Sprintf("/proc/%d/mem", t.pid))
 	if err != nil {
 		return len(code), true
@@ -38,7 +38,7 @@ func (t *tracer) Active(code, frames, own [][2]uint64, held int, stack uint64) (
 			return len(code), th.tid == held
 		}
 		w := walker{mem: mem, text: text, code: all, sp: sp, stack: b[:n&^7]}
-		if n := w.active(code, frames, fp, link, th.tid == held); n >= 0 {
+		if n := w.active(code, frames, main, fp, link, th.tid == held); n >= 0 {
 			return n, th.tid == held
 		}
 	}
@@ -49,7 +49,7 @@ func (t *tracer) Active(code, frames, own [][2]uint64, held int, stack uint64) (
 // frame pointers as long as they lead from one function that keeps them to the
 // next. Elsewhere, any address after a call counts, also an old one that lies
 // around. If exact is true, fp is certain to be a frame.
-func (w *walker) active(code, frames [][2]uint64, fp, link uint64, exact bool) int {
+func (w *walker) active(code, frames, main [][2]uint64, fp, link uint64, exact bool) int {
 	which := func(v uint64) int {
 		// A call at the very end of a function doesn't return.
 		n := slices.IndexFunc(code, func(s [2]uint64) bool { return v > s[0] && v < s[1] })
@@ -78,7 +78,7 @@ func (w *walker) active(code, frames [][2]uint64, fp, link uint64, exact bool) i
 	if n := which(link); n >= 0 {
 		return n
 	}
-	for i := 0; ; {
+	for i, was := 0, uint64(0); ; {
 		if !w.frame(fp, i-8) || !w.returns(w.code, w.address(int(fp-w.sp)+8)) {
 			return scan(i, len(w.stack))
 		}
@@ -92,6 +92,10 @@ func (w *walker) active(code, frames [][2]uint64, fp, link uint64, exact bool) i
 		if n := which(caller); n >= 0 {
 			return n
 		}
+		if !in(w.text, caller) && slices.ContainsFunc(main, func(s [2]uint64) bool { return was > s[0] && was <= s[1] }) {
+			return -1
+		}
+		was = caller
 		fp, i, exact = w.at(at), at+16, true
 		if !keeps(caller) {
 			return scan(i, len(w.stack))
