@@ -19,14 +19,15 @@ type replica struct {
 	folders map[string]bool // that are in it themselves
 	copies  map[string]bool // files that aren't links, or weren't there
 	changed []string
+	whole   bool // no file that is known is a link, so none can change
 }
 
 // reflect returns a replica without the changes since the program was read.
-func (t *basis) reflect(tmp string) (*replica, error) {
+func (t *basis) reflect(tmp string, whole bool) (*replica, error) {
 	t.reflecting.Lock()
 	defer t.reflecting.Unlock()
 	changed := t.changed(slices.Collect(maps.Keys(t.files)))
-	if n := len(t.replicas); n > 0 && slices.Equal(t.replicas[n-1].changed, changed) {
+	if n := len(t.replicas); n > 0 && slices.Equal(t.replicas[n-1].changed, changed) && (t.replicas[n-1].whole || !whole) {
 		return t.replicas[n-1], nil
 	}
 	root, err := os.MkdirTemp(tmp, "m")
@@ -35,7 +36,7 @@ func (t *basis) reflect(tmp string) (*replica, error) {
 	}
 	root = resolve(root)                                   // as the compiler may name it
 	root += "/" + strings.Repeat("m", 64-(len(root)+1)%64) // what comes after a string with it stays as aligned as it was
-	m := &replica{root: root, folders: map[string]bool{}, copies: map[string]bool{}, changed: changed}
+	m := &replica{root: root, folders: map[string]bool{}, copies: map[string]bool{}, changed: changed, whole: whole}
 	t.replicas = append(t.replicas, m)
 	links := map[string]string{}
 	var within func(dir string)
@@ -64,7 +65,7 @@ func (t *basis) reflect(tmp string) (*replica, error) {
 	texts := map[string][]byte{}
 	for f, text := range t.texts {
 		is := compdb.Redirect(text, m.path)
-		if len(is) != len(text) || slices.Contains(changed, f) {
+		if whole || len(is) != len(text) || slices.Contains(changed, f) {
 			texts[f], m.copies[f], m.copies[real(f)] = is, true, true
 		}
 	}

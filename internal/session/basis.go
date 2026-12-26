@@ -359,11 +359,11 @@ func (s *Session) compileFirst(ctx context.Context, t *basis, u *unit) (compiled
 			return compiled{deps: files}, err
 		}
 	}
-	for range 3 {
+	for try := range 3 {
 		if t.lost(u, files) {
 			break
 		}
-		m, err := t.reflect(s.tmp)
+		m, err := t.reflect(s.tmp, try > 0)
 		if err != nil {
 			return compiled{deps: files}, err
 		}
@@ -375,7 +375,10 @@ func (s *Session) compileFirst(ctx context.Context, t *basis, u *unit) (compiled
 		if hung(err) || errors.Is(err, child.ErrStarved) {
 			return compiled{deps: files}, err
 		} else if err != nil {
-			break
+			if try > 0 {
+				break
+			}
+			continue // a file may have been away for a moment
 		}
 		if len(t.changed(v.in.real(c.deps))) == 0 {
 			c.made = t.versions(append(c.deps, u.Source))

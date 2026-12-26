@@ -1,6 +1,7 @@
 package session
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -386,6 +387,45 @@ func TestReplicaUnsure(t *testing.T) {
 			})
 			if err == nil || !strings.Contains(err.Error(), "changed before hcc had compiled a.cpp") {
 				t.Errorf("%v, from %v", err, c.deps)
+			}
+		})
+	}
+}
+
+// Each compile sees another header change, or miss for a moment, as when a
+// branch is checked out.
+func TestReplicaManySaves(t *testing.T) {
+	t.Parallel()
+	for name, then := range map[string]string{
+		"changed": "",
+		"away":    "[ $n = 1 ] || { mv $h $h~; (sleep 0.3; mv $h~ $h) & sleep 0.1; }",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			write(t, filepath.Join(dir, "cc"), "#!/bin/sh\nfor f; do case $f in *a.c)\n\tcd "+dir+"\n\techo >> n; n=$(($(wc -l < n))); h=h$n.h\n\t"+
+				cmp.Or(then, ":")+"\n\t[ ! -e $h ] || echo '#define H 2' > $h\n\tcd - > /dev/null;;\nesac; done\nexec "+cmp.Or(os.Getenv("CC"), "cc")+" \"$@\"\n")
+			os.Chmod(filepath.Join(dir, "cc"), 0o755)
+			text := ""
+			for i := range 8 {
+				h := fmt.Sprintf("h%d.h", i+1)
+				write(t, filepath.Join(dir, h), fmt.Sprintf("static int h%d = 1;\n", i+1))
+				text += "#include \"" + h + "\"\n"
+			}
+			write(t, filepath.Join(dir, "a.c"), text+"int a(void) { return h1 + h2 + h3 + h4 + h5 + h6 + h7 + h8; }\n")
+			time.Sleep(2 * coarse)
+			s := &Session{tmp: t.TempDir(), basis: newBasis()}
+			s.Until(context.Background())
+			t.Cleanup(s.basis.close)
+			u := &unit{Entry: compdb.Entry{Dir: dir, Source: filepath.Join(dir, "a.c"), Args: []string{filepath.Join(dir, "cc"), "-g", "-c", "a.c"}}}
+			s.units = []*unit{u}
+			s.basis.add(s.units)
+			c, err := s.compileFirst(t.Context(), s.basis, u)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.file == nil || c.file.Defs["a"] == nil {
+				t.Error("no code")
 			}
 		})
 	}
