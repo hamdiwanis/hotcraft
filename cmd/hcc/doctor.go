@@ -20,6 +20,7 @@ import (
 	"github.com/hamdiwanis/hotcraft/internal/agent"
 	"github.com/hamdiwanis/hotcraft/internal/child"
 	"github.com/hamdiwanis/hotcraft/internal/image"
+	"github.com/hamdiwanis/hotcraft/internal/link"
 	"github.com/hamdiwanis/hotcraft/internal/session"
 )
 
@@ -254,16 +255,23 @@ func (d *doctor) commands(exe string) {
 	}
 	var ce *session.CompileError
 	var old *session.Outdated
+	var re *link.Restart
+	outdated := func(text string) {
+		tell, fix := d.wrong, "Build it again"
+		if d.command != "" {
+			tell, fix = d.doubt, "hcc run builds it first, with "+d.command+". Before that, the doctor can't check how the files compile"
+		}
+		tell(fix, "%s", text)
+	}
 	switch {
 	case errors.As(err, &ce):
 		d.wrong("hcc compiles in the same way as the build, except for a few options. -v shows them. Does the build itself work? Is compile_commands.json up to date?", "a file doesn't compile\n%s", ce.Output)
 		return
 	case errors.As(err, &old):
-		tell, fix := d.wrong, "Build it again"
-		if d.command != "" {
-			tell, fix = d.doubt, "hcc run builds it first, with "+d.command+". Before that, the doctor can't check how the files compile"
-		}
-		tell(fix, "%s was changed after %s was built", old.Files[0], old.Program)
+		outdated(fmt.Sprintf("%s was changed after %s was built", old.Files[0], old.Program))
+		return
+	case errors.As(err, &re):
+		outdated(re.Reasons[0])
 		return
 	case err != nil:
 		d.wrong("", "%v", d.advise(err))

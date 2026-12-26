@@ -163,6 +163,40 @@ func TestReplica(t *testing.T) {
 	}
 }
 
+// Nobody has what the header was, so more compiles wouldn't help.
+func TestLostHeader(t *testing.T) {
+	t.Parallel()
+	for _, also := range []bool{false, true} {
+		_, s, write := project(t)
+		b := newBasis()
+		defer b.close()
+		b.add(s.units)
+		if write("inc/named.h", "inline int named() { return 4; }\n"); also {
+			write("inc/pairs.h", "#include \"named.h\"\n")
+		}
+		_, err := s.compileFirst(t.Context(), b, s.units[0])
+		if err == nil || !strings.Contains(err.Error(), " changed before hcc had compiled a.cpp") {
+			t.Errorf("no doubt about it: %v", err)
+		}
+		if n := len(b.replicas); (n > 0) != also {
+			t.Errorf("%d replicas, although a known header changed: %v", n, also)
+		}
+	}
+}
+
+// A saved header may name one that is new, but the program has neither.
+func TestNewerHeaders(t *testing.T) {
+	t.Parallel()
+	_, s, write := project(t)
+	c, err := s.learn(t, func() {
+		write("inc/later.h", "")
+		write("inc/abs.h", "#pragma once\n#include \"later.h\"\nstatic const double half = 1.5;\n")
+	})
+	if err != nil || slices.ContainsFunc(c.deps, func(f string) bool { return strings.HasSuffix(f, "/later.h") }) {
+		t.Errorf("got %v, %v", c.deps, err)
+	}
+}
+
 // A build may have taken a header that wasn't there before.
 func TestReuse(t *testing.T) {
 	t.Parallel()

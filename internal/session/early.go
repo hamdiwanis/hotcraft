@@ -142,7 +142,7 @@ func (s *Session) admit(u *unit) bool {
 	} else if !ok || failed {
 		return false
 	}
-	if c.file == nil || t.outdated(m, u.Source, c.made) != "" {
+	if c.file == nil || t.outdated(m, in[0], c.made) != "" {
 		return false
 	}
 	if _, again := t.base[u]; !again && ok {

@@ -37,6 +37,7 @@ type basis struct {
 	units  []*unit // without a result that still holds
 	in     []*member
 	behind map[string][]string          // headers that are newer than a source's object file, but not than the program
+	made   map[string]time.Time         // when the build made something of a source
 	libs   []func(why map[*unit]string) // fit those that were loaded meanwhile
 
 	mu    sync.Mutex
@@ -67,7 +68,7 @@ type basis struct {
 const coarse = 20 * time.Millisecond
 
 func newBasis() *basis {
-	t := &basis{began: time.Now().Add(-coarse), files: map[string]version{}, texts: map[string][]byte{}, gaps: map[*unit]map[string][]string{}, dirs: map[string]int64{}, lacks: map[string]string{}, behind: map[string][]string{}, whole: map[string]bool{}, busy: map[*unit]*attempt{}, base: map[*unit]compiled{}, found: map[*unit]compiled{}, errs: map[*unit]error{}}
+	t := &basis{began: time.Now().Add(-coarse), files: map[string]version{}, texts: map[string][]byte{}, gaps: map[*unit]map[string][]string{}, dirs: map[string]int64{}, lacks: map[string]string{}, behind: map[string][]string{}, made: map[string]time.Time{}, whole: map[string]bool{}, busy: map[*unit]*attempt{}, base: map[*unit]compiled{}, found: map[*unit]compiled{}, errs: map[*unit]error{}}
 	t.ctx, t.stop = context.WithCancel(context.Background())
 	t.scan = &compdb.Scan{Read: t.read}
 	return t
@@ -359,6 +360,9 @@ func (s *Session) compileFirst(ctx context.Context, t *basis, u *unit) (compiled
 		}
 	}
 	for range 3 {
+		if t.lost(u, files) {
+			break
+		}
 		m, err := t.reflect(s.tmp)
 		if err != nil {
 			return compiled{deps: files}, err
@@ -378,12 +382,20 @@ func (s *Session) compileFirst(ctx context.Context, t *basis, u *unit) (compiled
 			s.store(u, c, c.object, t.began, true)
 			return c, nil
 		}
+		files = append(v.in.real(c.deps), u.Source)
 	}
 	what := "it"
 	if now := t.changed(files); len(now) > 0 {
 		what = filepath.Base(now[0])
 	}
 	return compiled{deps: files}, fmt.Errorf("%s changed before hcc had compiled %s", what, filepath.Base(u.Source))
+}
+
+// lost reports whether nobody knows anymore what a compile took: only the
+// compiler has named the files that changed since.
+func (t *basis) lost(u *unit, files []string) bool {
+	changed := t.changed(files)
+	return len(changed) > 0 && t.same(u, nil) && !slices.ContainsFunc(changed, t.known)
 }
 
 func (t *basis) versions(files []string) map[string]version {
@@ -449,13 +461,16 @@ func (s *Session) Learn() (err error) {
 	defer t.close()
 	s.accept(t, why)
 	left := s.exe.left()
-	s.learnProgram(t, why)
+	late := s.learnProgram(t, why)
 	for _, fit := range t.libs {
 		fit(why)
 	}
 	s.units = slices.DeleteFunc(s.units, func(u *unit) bool { return t.errs[u] != nil && u.mistake != nil && !s.part(u) })
 	if t.real != nil {
 		err = s.confirm(t, left)
+	}
+	if err == nil && len(late) > 0 {
+		err = &link.Restart{Reasons: late}
 	}
 	mark(s.units, s.modules())
 	if s.Conn != nil {
@@ -560,7 +575,8 @@ func (s *Session) postpone(m *module, in []*member, stale []*unit, why string) {
 	})
 }
 
-func (s *Session) learnProgram(t *basis, why map[*unit]string) {
+// learnProgram returns what the program lacks and Read couldn't know of.
+func (s *Session) learnProgram(t *basis, why map[*unit]string) (late []string) {
 	m, d := s.exe, s.disk
 	base := func(u *unit) compiled {
 		if c, ok := t.base[u]; ok {
@@ -574,7 +590,8 @@ func (s *Session) learnProgram(t *basis, why map[*unit]string) {
 	for i, e := range t.in {
 		u := e.of
 		if f := base(u).file; why[u] == "" && f != nil && (e.locals != nil || m.has(e.Source, f)) {
-			if why[u] = t.outdated(m, e.Source, base(u).made); why[u] == "" {
+			made := base(u).made
+			if why[u] = t.outdated(m, e, made); why[u] == "" {
 				wg.Add(1)
 				go func() {
 					defer wg.Done()
@@ -583,8 +600,14 @@ func (s *Session) learnProgram(t *basis, why map[*unit]string) {
 					<-sem
 				}()
 			}
+			for f, v := range made {
+				if text := m.newer(f); !t.known(f) && saved(map[string]version{f: v}, m.built) && !slices.Contains(late, text) {
+					late = append(late, text)
+				}
+			}
 		}
 	}
+	slices.Sort(late)
 	wg.Wait()
 	for i, e := range t.in {
 		why[e.of] = cmp.Or(why[e.of], misfits[i])
@@ -611,19 +634,49 @@ func (s *Session) learnProgram(t *basis, why map[*unit]string) {
 			d.built[e.Source] = base(e.of)
 		}
 	}
+	return late
+}
+
+func (m *module) newer(file string) string {
+	return fmt.Sprintf("%s was changed after %s was built", filepath.Base(file), m.name())
 }
 
 // outdated says why the program may not have these versions of a source and its
 // headers.
-func (t *basis) outdated(m *module, source string, made map[string]version) (why string) {
+func (t *basis) outdated(m *module, e *member, made map[string]version) (why string) {
+	then := t.made[e.Source]
 	for _, f := range slices.Sorted(maps.Keys(made)) {
-		if saved(map[string]version{f: made[f]}, m.built) {
-			why = fmt.Sprintf("%s was changed after %s was built", filepath.Base(f), m.name())
-		} else if slices.Contains(t.behind[source], f) {
-			why = fmt.Sprintf("%s was changed after %s was compiled, and the build didn't notice", filepath.Base(f), filepath.Base(source))
+		since := func(t time.Time) bool { return saved(map[string]version{f: made[f]}, t) }
+		if since(m.built) {
+			why = m.newer(f)
+		} else if slices.Contains(t.behind[e.Source], f) || !then.IsZero() && !t.known(f) && since(then) && t.from(m, e) {
+			why = fmt.Sprintf("%s was changed after %s was compiled, and the build didn't notice", filepath.Base(f), filepath.Base(e.Source))
 		}
 	}
 	return why
+}
+
+// when returns when the build made something of the source, and whether it is a
+// recorded one.
+func (e *member) when() (then time.Time, recorded bool) {
+	fi, err := os.Stat(e.Product)
+	if recorded = err == nil; !recorded {
+		fi, err = os.Stat(e.Object())
+	}
+	if err == nil {
+		then = fi.ModTime()
+	}
+	return then, recorded
+}
+
+// from reports whether the program may have been linked from the object file
+// that there was when it was read.
+func (t *basis) from(m *module, e *member) bool {
+	if now, recorded := e.when(); recorded || !now.Equal(t.made[e.Source]) {
+		return true
+	}
+	made, known := m.im.MadeFrom(e.Object(), e.unit)
+	return made || !known
 }
 
 // reuse takes the results of an earlier basis that still hold.
@@ -680,22 +733,29 @@ func (s *Session) late(b *build, in []*member, known []string) []string {
 			continue
 		}
 		add(u, newer(u.files(), b.exe.built))
-		if fi, err := os.Stat(cmp.Or(e.Product, e.Object())); err == nil {
+		then, recorded := e.when()
+		if b.basis != nil {
+			b.basis.made[e.Source] = then
+		}
+		if !then.IsZero() {
 			add(u, slices.DeleteFunc(u.files(), func(f string) bool {
-				return !slices.Contains(s.misplaced, f) || touched(f) <= fi.ModTime().UnixNano()
+				return !slices.Contains(s.misplaced, f) || touched(f) <= then.UnixNano()
 			}))
 		}
-		if fi, err := os.Stat(e.Product); err == nil {
-			add(u, newer(u.files(), fi.ModTime()))
-		} else if fi, err := os.Stat(e.Object()); err == nil {
-			files := newer(u.files(), fi.ModTime())
+		if recorded {
+			add(u, newer(u.files(), then))
+		} else if !then.IsZero() {
+			files := newer(u.files(), then)
 			if len(files) == 0 {
 				continue
 			}
 			made, known := b.exe.im.MadeFrom(e.Object(), e.unit)
-			if made && s.exe != nil {
+			if !made && known {
+				continue
+			}
+			if b.basis == nil || made && s.exe != nil {
 				add(u, files) // the caller can have the build make it again
-			} else if made || !known {
+			} else {
 				b.basis.behind[e.Source] = files
 			}
 		}

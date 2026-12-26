@@ -264,6 +264,56 @@ func TestEarlyUnknownHeader(t *testing.T) {
 	}
 }
 
+// It was changed after the build, but before hcc began.
+func TestUnknownHeaderBefore(t *testing.T) {
+	t.Parallel()
+	for name, touch := range map[string]bool{"newer than the program": false, "newer than the object file": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := build(t, "app")
+			a.write("hidden.h", "inline int hidden() { return 0; }\n")
+			replace(t, filepath.Join(a.dir, "main.cpp"), "// EXTRA", "#define HEADER \"hidden.h\"\n#include HEADER", "int extra() { return 0; }", "int extra() { return hidden(); }")
+			a.sh("sh", "build.sh")
+			time.Sleep(20 * time.Millisecond)
+			replace(t, filepath.Join(a.dir, "hidden.h"), "return 0", "return 5")
+			why := "hidden.h was changed after app was built"
+			if touch {
+				time.Sleep(20 * time.Millisecond)
+				os.Chtimes(filepath.Join(a.dir, "app"), time.Now(), time.Now())
+				why = "hidden.h was changed after main.cpp was compiled, and the build didn't notice"
+			}
+			if !touch {
+				a.doctor(0, "! "+why, "hcc run builds it first, with sh build.sh")
+			}
+			a.start("off", nil)
+			if touch {
+				a.waitLogNote("compiled every file once")
+			} else {
+				a.waitLog(why)
+			}
+			if said := a.edit("main.cpp", `"v1"`, `"v2"`); !strings.Contains(said, "not patched") || !strings.Contains(said, why) {
+				t.Errorf("not refused: %s", said)
+			}
+			a.want(a.next(), "extra", "0", "label", "v1")
+			a.patched(a.edit("other.cpp", "return scale(7);", "return scale(8);"), "other_scaled()")
+		})
+	}
+}
+
+// The build doesn't know either that the program needs it.
+func TestUnknownHeaderOfBuild(t *testing.T) {
+	t.Parallel()
+	a := build(t, "app")
+	a.write("hidden.h", "inline int hidden() { return 0; }\n")
+	replace(t, filepath.Join(a.dir, "main.cpp"), "// EXTRA", "#define HEADER \"hidden.h\"\n#include HEADER", "int extra() { return 0; }", "int extra() { return hidden(); }")
+	a.sh("sh", "build.sh")
+	time.Sleep(20 * time.Millisecond)
+	replace(t, filepath.Join(a.dir, "hidden.h"), "return 0", "return 5")
+	a.start("off", []string{"-build", "true"})
+	a.waitLog("the build command ended well but didn't bring " + filepath.Join(a.dir, "app") + " up to date: " + filepath.Join(a.dir, "hidden.h") + " is newer")
+	a.want(a.next(), "extra", "0")
+}
+
 // The files name each other by absolute paths, as CMake makes them.
 func TestEarlyCMake(t *testing.T) {
 	t.Parallel()

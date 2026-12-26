@@ -308,6 +308,9 @@ It does compare their age. If a header is newer than an object file that the
 program was linked from, the build has missed a change: hotcraft then refuses to
 patch that file, or has `-build` make it again.
 
+A header that only a macro names is known once its file is compiled. If it is
+newer than the program, hotcraft says so then, and restarts with `-build`.
+
 What it brought up: changing only what a function catches, such as `catch (A &)`
 to `catch (B &)`, ended in "no function changed". The code is the same at `-O0`;
 only the exception table differs. That counts now.
