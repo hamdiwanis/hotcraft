@@ -583,7 +583,7 @@ How it works:
   in place. One from before goes on with the save that was just compiled, one of
   the new code waits for the next.
 - **Other threads go on** while one waits. The waiting one runs no signal handlers
-  of the program. Any number of threads can wait.
+  of the program. Thousands of threads can wait.
 - **Exceptions:** one that nobody caught, or that the abandoned calls had caught, would
   stay the current one. The crashed thread ends those catches before it goes on. How
   many they are, hcc finds out from the exceptions that the C++ library has for the

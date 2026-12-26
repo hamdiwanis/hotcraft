@@ -97,7 +97,7 @@ func (a *Conn) addCrash(b []byte) error {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if len(a.crashes) >= 1<<10 { // the agent has room for 16
+	if len(a.crashes) >= 1<<13 { // no program has so many threads that crash
 		return ErrDamaged
 	}
 	a.crashes = append(a.crashes, c)

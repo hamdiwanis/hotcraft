@@ -204,10 +204,10 @@ func TestDamagedCrash(t *testing.T) {
 	}
 	a := new(Conn)
 	n := 0
-	for n < 1<<11 && a.addCrash(crash(0, 0)) == nil {
+	for n < 1<<14 && a.addCrash(crash(0, 0)) == nil {
 		n++
 	}
-	if n != 1<<10 {
+	if n != 1<<13 {
 		t.Errorf("%d crashes that nobody asked for", n)
 	}
 }
