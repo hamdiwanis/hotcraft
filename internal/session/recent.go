@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -55,6 +56,7 @@ type text struct {
 	is    [sha256.Size]byte
 	names []string // of the files that it includes or looks for
 	whole bool
+	own   string // a macro in it that depends on where the source is, or ""
 }
 
 // view is the files at one moment.
@@ -86,6 +88,11 @@ func (v *view) text(path string) *text {
 		b, _ := os.ReadFile(path)
 		t = &text{at: at, is: sha256.Sum256(b)}
 		t.names, t.whole = compdb.Named(b)
+		for _, m := range []string{"__BASE_FILE__", "__TIMESTAMP__", "__has_embed"} {
+			if bytes.Contains(b, []byte(m)) {
+				t.own = m
+			}
+		}
 		if time.Since(time.Unix(0, at[1].changed)) > 50*time.Millisecond { // or it may change again at the same time
 			r.mu.Lock()
 			if r.texts == nil {
@@ -201,6 +208,47 @@ func (v *view) places(h io.Writer, e *compdb.Entry, own map[string]bool, all []s
 			find(n)
 		}
 	}
+}
+
+// astray says why a compile in another folder may read these files in another
+// way than the normal one, or "".
+func (s *Session) astray(e *compdb.Entry, files []string) string {
+	v, dir, folders := s.view(), filepath.Dir(e.Source), e.HeaderFolders()
+	for _, f := range files {
+		t := v.text(f)
+		if t.own != "" {
+			return fmt.Sprintf("%s has %s", filepath.Base(f), t.own)
+		}
+		for _, n := range t.names {
+			near, here := filepath.Join(filepath.Dir(f), n[1:]), filepath.Join(dir, n[1:])
+			if n[0] != '"' || filepath.IsAbs(n[1:]) || near == here || near != f && v.has(near) || !v.has(here) {
+				continue
+			}
+			i := slices.IndexFunc(folders, func(d string) bool { return v.has(filepath.Join(d, n[1:])) })
+			if i < 0 || !sameFile(filepath.Join(folders[i], n[1:]), here) {
+				return fmt.Sprintf("with precompiled headers, %s could include another %s", filepath.Base(f), n[1:])
+			}
+		}
+	}
+	return ""
+}
+
+// vague is astray for headers that the source includes later. Nothing has
+// compared what they include, so it has to be plain.
+func (s *Session) vague(u *unit, f *fast, headers []string) string {
+	v := s.view()
+	for _, h := range headers {
+		if h != u.Source && filepath.Dir(h) != filepath.Dir(u.Source) && !slices.Contains(f.deps, h) && !v.text(h).whole {
+			return fmt.Sprintf("a macro names a header in %s", filepath.Base(h))
+		}
+	}
+	return ""
+}
+
+func sameFile(a, b string) bool {
+	is, err := os.Stat(a)
+	other, oerr := os.Stat(b)
+	return err == nil && oerr == nil && os.SameFile(is, other)
 }
 
 // recall returns the result of an earlier compile of the same. The object file

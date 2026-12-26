@@ -31,11 +31,49 @@ func TestPreamble(t *testing.T) {
 		"no last newline":          "#include <a>\n|#include <b>",
 		"one-line comment":         "/* c */\n#include <a>\n|int x;\n",
 		"unity build":              "|/* c */\n\n#include \"/p/a.cpp\"\n#include \"/p/b.cpp\"\n",
+		"packing":                  "#pragma once\n#pragma GCC diagnostic ignored \"-Wx\"\n#include <a>\n|#pragma pack(push, 1)\n#include <b>\n#pragma pack(pop)\n",
+		"hiding":                   "#include <a>\n|# pragma GCC visibility push(hidden)\n#include <b>\n",
 		"headers of a unity build": "#include <a.h>\n|#include \"b.c\"\n#include <c.h>\n",
 	} {
 		want, rest, _ := strings.Cut(src, "|")
 		if got := Preamble(want + rest); got != want {
 			t.Errorf("%s: %q, want %q", name, got, want)
+		}
+	}
+}
+
+func TestOpen(t *testing.T) {
+	for text, want := range map[string]string{
+		"int x;\n": "",
+		"#pragma once\n#pragma GCC diagnostic push\n#pragma GCC poison x\n": "",
+		"#pragma pack(push, 1)\nint x;\n # pragma pack (pop)\n":             "",
+		"#pragma pack(push, 1)\n#pragma pack(push, 2)\n#pragma pack(pop)\n": "#pragma pack(push, 1)",
+		"#pragma pack(push)\n#pragma pack(1)\n#pragma pack(pop)\n":          "",
+		"#pragma pack(4)\n":                                                                "#pragma pack(4)",
+		"#pragma pack(4)\n#pragma pack()\n":                                                "",
+		"#pragma pack(push, 1)\n#pragma pack()\n":                                          "#pragma pack(push, 1)",
+		"#pragma GCC visibility push(default)\n#pragma GCC visibility pop\n":               "",
+		"#pragma GCC visibility push(hidden)\n":                                            "#pragma GCC visibility push(hidden)",
+		"#pragma GCC push_options\n#pragma GCC target(\"avx\")\n#pragma GCC pop_options\n": "",
+		"#pragma GCC target(\"avx\")\n":                                                    "#pragma GCC target(\"avx\")",
+		"#pragma push_macro(\"A\")\n#pragma push_macro(\"B\")\n#pragma pop_macro(\"A\")\n": "#pragma push_macro(\"B\")",
+		"#pragma scalar_storage_order big-endian\n#pragma scalar_storage_order default\n":  "",
+		"#pragma redefine_extname a b\n":                                                   "#pragma redefine_extname a b",
+	} {
+		if got := Open([]byte(text)); got != want {
+			t.Errorf("%q: %q, want %q", text, got, want)
+		}
+	}
+}
+
+func TestSameTokens(t *testing.T) {
+	const text = "# 1 \"a.c\"\nint x = 1;\n#pragma pack(1)\n"
+	for other, want := range map[string]bool{
+		text: true, "# 1 \"/t/b.c\"\n\n\n  int\tx = 1;\n# 7 \"a.c\" 2\n#pragma pack(1)": true, "": false,
+		"int x = 2;\n#pragma pack(1)\n": false, "int x = 1;\n": false, text + "int y;\n": false,
+	} {
+		if SameTokens([]byte(text), []byte(other)) != want || SameTokens([]byte(other), []byte(text)) != want {
+			t.Errorf("%q: not %v", other, want)
 		}
 	}
 }

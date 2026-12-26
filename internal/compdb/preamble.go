@@ -1,6 +1,9 @@
 package compdb
 
 import (
+	"bytes"
+	"maps"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -56,6 +59,10 @@ func Preamble(src string) string {
 					depth++
 				case "endif":
 					depth--
+				case "pragma":
+					if !harmless.MatchString(s) {
+						return src[:end] // compilers may forget it at the end of a precompiled header
+					}
 				case "include":
 					if unity.MatchString(s) {
 						return src[:end] // a save of that source would make the header stale
@@ -77,6 +84,67 @@ func Preamble(src string) string {
 		}
 	}
 	return src[:end]
+}
+
+var harmless = regexp.MustCompile(`^#\s*pragma\s+(once|(GCC|clang)\s+diagnostic|mark|region|endregion|warning)\b`)
+
+var pragma = regexp.MustCompile(`(?m)^[ \t]*#[ \t]*pragma[ \t]+(.*)$`)
+
+// Open returns the pragmas in a preprocessed header that still count after its
+// end: a compiler may forget them there.
+func Open(text []byte) string {
+	open := map[string][]string{}
+	for _, m := range pragma.FindAllSubmatch(text, -1) {
+		line := strings.TrimSpace(string(m[1]))
+		word, rest, _ := strings.Cut(strings.ReplaceAll(line, "(", " ("), " ")
+		if word == "GCC" || word == "clang" {
+			word, rest, _ = strings.Cut(strings.TrimSpace(rest), " ")
+		}
+		push, pop := strings.Contains(rest, "push"), strings.Contains(rest, "pop")
+		kind := word
+		switch word {
+		case "pack":
+			if !push && !pop {
+				open[word] = slices.DeleteFunc(open[word], func(o string) bool { return !strings.Contains(o, "push") })
+				if strings.Trim(rest, "() \t") == "" {
+					continue
+				}
+			}
+		case "visibility":
+		case "attribute":
+		case "push_options", "pop_options":
+			push, pop, kind = word[1] == 'u', word[1] == 'o', "options"
+		case "push_macro", "pop_macro":
+			push, pop, kind = word[1] == 'u', word[1] == 'o', "macro"+rest
+		case "target", "optimize":
+			kind = "options"
+		case "scalar_storage_order":
+			if strings.Contains(rest, "default") {
+				delete(open, word)
+				continue
+			}
+		case "redefine_extname", "section":
+		default:
+			continue
+		}
+		if !pop {
+			open[kind] = append(open[kind], line)
+			continue
+		}
+		for n := len(open[kind]) - 1; n >= 0; n-- {
+			was := open[kind][n]
+			open[kind] = open[kind][:n]
+			if strings.Contains(was, "push") {
+				break
+			}
+		}
+	}
+	for _, k := range slices.Sorted(maps.Keys(open)) {
+		if n := len(open[k]); n > 0 {
+			return "#pragma " + open[k][n-1]
+		}
+	}
+	return ""
 }
 
 // Header returns the preamble as a header file.
@@ -117,6 +185,49 @@ func (e *Entry) HeaderName() string {
 // makes.
 func (e *Entry) Precompile(header, deps string, clang bool) (args []string, out string) {
 	return e.precompile(e.quote(e.flags(), clang), header, deps, clang)
+}
+
+// Expand returns the command that only preprocesses header.
+func (e *Entry) Expand(header, out string, clang bool) []string {
+	return append(e.quote(e.flags(), clang), "-E", "-x", e.headerLanguage(), header, "-o", out)
+}
+
+// ExpandWith is Expand for the whole file, as CommandWith compiles it.
+func (e *Entry) ExpandWith(header, src, out string, clang bool) []string {
+	args := e.CommandWith(header, src, out, os.DevNull, clang)
+	args[slices.Index(args, "-c")] = "-E"
+	return args
+}
+
+// SameTokens reports whether two preprocessed files give a compiler the same.
+func SameTokens(a, b []byte) bool {
+	next := func(text *[]byte) []byte {
+		for {
+			t := bytes.TrimLeft(*text, " \t\r\n\v\f")
+			if *text = t; len(t) == 0 {
+				return nil
+			}
+			if t[0] == '#' && len(t) > 2 && t[1] == ' ' && t[2] >= '0' && t[2] <= '9' {
+				_, *text, _ = bytes.Cut(t, []byte("\n"))
+				continue
+			}
+			n := bytes.IndexAny(t, " \t\r\n\v\f")
+			if n < 0 {
+				n = len(t)
+			}
+			*text = t[n:]
+			return t[:n]
+		}
+	}
+	for {
+		x, y := next(&a), next(&b)
+		if !bytes.Equal(x, y) {
+			return false
+		}
+		if x == nil {
+			return true
+		}
+	}
 }
 
 func (e *Entry) precompile(args []string, header, deps string, clang bool) ([]string, string) {

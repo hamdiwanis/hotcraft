@@ -33,6 +33,17 @@ func (e *Entry) Search() (folders, names []string) {
 	return append(folders, "/usr/local/include", "/usr/include"), names
 }
 
+// HeaderFolders returns the folders of the command, in the order in which a compiler
+// looks into them for a header in quotes.
+func (e *Entry) HeaderFolders() (out []string) {
+	for _, o := range []string{"-iquote", "-I", "-isystem", "-idirafter"} {
+		for _, d := range e.values(o) {
+			out = append(out, e.abs(d))
+		}
+	}
+	return out
+}
+
 // Plain reports whether the result only depends on the command and on what the
 // source includes.
 func (e *Entry) Plain() bool {

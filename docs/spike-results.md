@@ -203,11 +203,17 @@ How it works:
   the source that changed last, and for others after their first save. That
   takes 2 to 4 s per file in btop, and saves in the meantime take the normal
   compile.
-- **It is checked before it's used.** The file is compiled both ways, and all
-  functions, startup code and type layouts have to match. All 14 of btop's files
-  pass. clang orders functions differently this way, and may lay out a
-  function's stack differently or keep an exception handler that can't run;
-  those count as equal if they call and use the same things.
+- **It is checked before it's used.** The file is compiled both ways. Both have to
+  read the same headers and give the same functions, variables, startup code and
+  type layouts. With gcc every byte counts. clang orders functions differently
+  this way, and may lay out a function's stack differently or keep an exception
+  handler that can't run. Such functions count as equal if they call and use the
+  same things and the preprocessed text of the file is the same both ways.
+- It isn't used where the compiler could take something else than in the build: a
+  header of another folder would find a file next to the source, a pragma such as
+  `pack` goes on after the headers, or the text has `__BASE_FILE__`,
+  `__TIMESTAMP__` or `__has_embed`. `-v` says so.
+- Before each use, none of the headers may have changed, the system's included.
 - If the fast compile fails, the normal one runs too and has the last word. So
   a mistake is reported a little later than before, but it's always a real one.
 - When a header or the list of includes changes, that save takes the normal

@@ -102,10 +102,10 @@ func (s *Session) compileModule(ctx context.Context, e *compdb.Entry, known []st
 	} else if err != nil {
 		return p, err
 	}
-	p.deps, _ = s.deps(deps, e)
-	p.deps = merge(p.deps, []string{e.Source})
+	p.deps, p.all = s.deps(deps, e)
+	p.deps, p.all = merge(p.deps, []string{e.Source}), merge(p.all, []string{e.Source})
 	for _, m := range p.uses {
-		p.deps = merge(p.deps, m.deps)
+		p.deps, p.all = merge(p.deps, m.deps), merge(p.all, m.all)
 	}
 	s.date(p, e, before, began)
 	return p, s.sameMacros(ctx, e, p.deps)

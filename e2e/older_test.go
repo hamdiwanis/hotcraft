@@ -89,7 +89,7 @@ int main() {
 func TestNewHeaderAgain(t *testing.T) {
 	t.Parallel()
 	a := build(t, "versions")
-	a.wrap(`"$@"; code=$?; [ ! -e next ] || { cat next > late.h; rm next; }; exit $code`)
+	a.wrap(`"$@"; code=$?; ! mv next now.$$ 2> /dev/null || cat now.$$ > late.h; exit $code`)
 	tool, err := exec.LookPath("c++filt")
 	if err != nil {
 		t.Skip(err)

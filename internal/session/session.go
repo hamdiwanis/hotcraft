@@ -1198,6 +1198,9 @@ func (s *Session) compileWith(ctx context.Context, u *unit, f *fast, src, keep s
 	}
 	c.deps, c.all = s.deps(deps, &u.Entry)
 	if f != nil {
+		if why := cmp.Or(s.astray(&u.Entry, append(slices.Clone(c.all), u.Source)), s.vague(u, f, c.deps)); why != "" {
+			return c, astray(why)
+		}
 		c.deps, c.all = merge(c.deps, f.deps), append(append(c.all, u.Source), f.all...)
 	}
 	return s.read(c, o, u, f, keep)

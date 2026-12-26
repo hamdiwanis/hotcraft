@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/child"
@@ -149,8 +150,8 @@ func (s *Session) usable(u *unit) (*fast, string) {
 		return nil, ""
 	}
 	b, err := os.ReadFile(u.Source)
-	found, _ := s.found(&u.Entry, append([]string{u.Source}, f.deps...), time.Now())
-	if err != nil || compdb.Preamble(string(b)) != f.preamble || stamp(f.deps) != f.stamp || found != f.found {
+	found, _ := s.found(&u.Entry, append([]string{u.Source}, f.all...), time.Now())
+	if err != nil || compdb.Preamble(string(b)) != f.preamble || stamp(f.all) != f.stamp || found != f.found {
 		s.forget(u, f)
 		return nil, ""
 	}
@@ -186,7 +187,7 @@ func stamp(files []string) string {
 	var b strings.Builder
 	for _, f := range files {
 		if fi, err := os.Stat(f); err == nil {
-			fmt.Fprintln(&b, f, fi.Size(), fi.ModTime().UnixNano())
+			fmt.Fprintln(&b, f, fi.Size(), fi.ModTime().UnixNano(), inode(fi.Sys().(*syscall.Stat_t)))
 		}
 	}
 	return b.String()
@@ -214,7 +215,7 @@ func (s *Session) precompile(u *unit) (done bool, why string, err error) {
 	const changed = "its files changed meanwhile"
 	var normal compiled
 	refuse := func(format string, args ...any) (bool, string, error) {
-		h := slices.DeleteFunc(slices.Clone(normal.deps), func(d string) bool { return d == u.Source })
+		h := slices.DeleteFunc(slices.Clone(normal.all), func(d string) bool { return d == u.Source })
 		q.mu.Lock()
 		q.refused[u.key] = refusal{pre, h, stamp(h)}
 		q.mu.Unlock()
@@ -231,6 +232,9 @@ func (s *Session) precompile(u *unit) (done bool, why string, err error) {
 	}
 	if pre == "" {
 		return refuse("it doesn't start with headers")
+	}
+	if why := s.astray(&u.Entry, []string{u.Source}); why != "" {
+		return false, why, nil
 	}
 
 	dir, err := os.MkdirTemp(s.tmp, "p")
@@ -255,25 +259,36 @@ func (s *Session) precompile(u *unit) (done bool, why string, err error) {
 	}
 
 	// The normal compile, to compare with, runs at the same time.
-	var nerr error
+	var nerr, eerr error
+	var expanded []byte
 	var wg sync.WaitGroup
-	wg.Add(1)
+	wg.Add(2)
 	go func() {
 		defer wg.Done()
 		normal, nerr = s.compileWith(q.ctx, u, nil, "", "")
+	}()
+	go func() {
+		defer wg.Done()
+		out := filepath.Join(dir, "p.i")
+		if eerr = s.compiler(q.ctx, &u.Entry, u.Expand(f.header, out, f.clang)); eerr == nil {
+			expanded, eerr = os.ReadFile(out)
+			os.Remove(out)
+		}
 	}()
 	deps := filepath.Join(dir, "p.d")
 	args, out := u.Precompile(f.header, deps, f.clang)
 	perr := s.compiler(q.ctx, &u.Entry, args)
 	wg.Wait()
 	f.deps, f.all = s.deps(deps, &u.Entry)
-	f.stamp = stamp(f.deps)
+	f.stamp = stamp(f.all)
 	changing := func() bool {
-		return stamp(f.deps) != f.stamp || slices.ContainsFunc(f.deps, func(d string) bool {
+		return stamp(f.all) != f.stamp || slices.ContainsFunc(f.all, func(d string) bool {
 			fi, err := os.Stat(d)
 			return err != nil || fi.ModTime().After(began.Add(-50*time.Millisecond))
 		})
 	}
+	open := compdb.Open(expanded)
+	expanded = nil
 	for range 3 {
 		if nerr != nil {
 			return false, "it doesn't compile now", nil
@@ -281,9 +296,21 @@ func (s *Session) precompile(u *unit) (done bool, why string, err error) {
 		if perr != nil {
 			return refuse("its headers can't be precompiled: %s", first(perr))
 		}
+		if eerr != nil {
+			return refuse("its headers can't be preprocessed: %s", first(eerr))
+		}
+		if open != "" {
+			return refuse("%s goes on after its headers", open)
+		}
+		if why := s.astray(&u.Entry, f.all); why != "" {
+			return refuse("%s", why)
+		}
 		c, err := s.compileWith(q.ctx, u, f, string(src), "")
 		if changing() {
 			return false, changed, nil
+		}
+		if errors.As(err, new(astray)) {
+			return refuse("%v", err)
 		}
 		if err != nil {
 			return refuse("it doesn't compile with precompiled headers: %s", first(err))
@@ -298,7 +325,23 @@ func (s *Session) precompile(u *unit) (done bool, why string, err error) {
 			normal, nerr = s.compileWith(q.ctx, u, nil, "", "")
 			continue
 		}
+		if other := onlyOne(merge(normal.all, []string{u.Source}), c.all); other != "" {
+			return refuse("only one way of compiling it reads %s", other)
+		}
 		pairs, why := obj.Same(normal.file, c.file)
+		if why == "" && len(pairs) > 0 && !f.clang {
+			why = slices.Min(slices.Collect(maps.Keys(pairs))) + " differs"
+		}
+		if why == "" && f.clang {
+			var same bool
+			if same, err = s.sameTokens(u, f, src, dir); err != nil {
+				return refuse("it can't be preprocessed: %s", first(err))
+			} else if changing() || stamp([]string{u.Source}) != saved {
+				return false, changed, nil
+			} else if !same {
+				why = "the preprocessed text differs"
+			}
+		}
 		if why == "" && u.Optimised() != "" && (len(pairs) > 0 || !maps.Equal(normal.file.Vars, c.file.Vars)) {
 			why = "the optimised code differs"
 		}
@@ -317,7 +360,7 @@ func (s *Session) precompile(u *unit) (done bool, why string, err error) {
 			}
 		}
 		var ok bool
-		if f.found, ok = s.found(&u.Entry, append([]string{u.Source}, f.deps...), began); !ok {
+		if f.found, ok = s.found(&u.Entry, append([]string{u.Source}, f.all...), began); !ok {
 			return false, changed, nil
 		}
 		f.used = time.Now()
@@ -328,6 +371,42 @@ func (s *Session) precompile(u *unit) (done bool, why string, err error) {
 		return true, "", nil
 	}
 	return false, changed, nil
+}
+
+// sameTokens compares what the compiler reads both ways.
+func (s *Session) sameTokens(u *unit, f *fast, src []byte, dir string) (bool, error) {
+	rest, a, b := filepath.Join(dir, filepath.Base(u.Source)), filepath.Join(dir, "a.i"), filepath.Join(dir, "b.i")
+	defer func() {
+		for _, o := range []string{rest, a, b} {
+			os.Remove(o)
+		}
+	}()
+	if err := os.WriteFile(rest, []byte(u.Rest(string(src), f.preamble)), 0o600); err != nil {
+		return false, err
+	}
+	if err := errors.Join(s.compiler(s.quick().ctx, &u.Entry, u.Preprocess(a)), s.compiler(s.quick().ctx, &u.Entry, u.ExpandWith(f.header, rest, b, f.clang))); err != nil {
+		return false, err
+	}
+	was, err := os.ReadFile(a)
+	is, oerr := os.ReadFile(b)
+	return compdb.SameTokens(was, is), errors.Join(err, oerr)
+}
+
+// astray is why a compile with precompiled headers may be wrong.
+type astray string
+
+func (a astray) Error() string { return string(a) }
+
+// onlyOne returns a file that is only in one of the lists, or "".
+func onlyOne(a, b []string) string {
+	for _, l := range [2][2][]string{{a, b}, {b, a}} {
+		for _, f := range l[0] {
+			if !slices.Contains(l[1], f) {
+				return f
+			}
+		}
+	}
+	return ""
 }
 
 // keep makes room for a fast compile and offers it to the next save.

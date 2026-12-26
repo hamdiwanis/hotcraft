@@ -48,3 +48,28 @@ func TestSame(t *testing.T) {
 		}
 	}
 }
+
+// These don't show in the code.
+func TestSameKinds(t *testing.T) {
+	for name, change := range map[string]func(f *File, s *Sym){
+		"f differs":                  func(_ *File, s *Sym) { s.Hidden = true },
+		"f differs ":                 func(_ *File, s *Sym) { s.Weak = true },
+		"n differs":                  func(f *File, _ *Sym) { f.Defs["n"].Atom.Size = 8 },
+		"more than the code differs": func(f *File, _ *Sym) { f.ExecStack = true },
+	} {
+		var files [2]*File
+		for i := range files {
+			files[i] = file(map[string][2]string{"f": {"code", ""}})
+			n := &Sym{Name: "n", Atom: &Atom{Kind: BSS, Size: 4}}
+			n.Atom.Names = []*Sym{n}
+			files[i].Defs["n"] = n
+		}
+		if _, why := Same(files[0], files[1]); why != "" {
+			t.Fatal(why)
+		}
+		change(files[1], files[1].Defs["f"])
+		if _, why := Same(files[0], files[1]); why != strings.TrimSpace(name) {
+			t.Errorf("%q, want %q", why, name)
+		}
+	}
+}

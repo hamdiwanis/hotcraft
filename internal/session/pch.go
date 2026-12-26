@@ -34,7 +34,7 @@ type pch struct {
 	clang bool
 	deps  []string
 	all   []string           // also the system's
-	made  map[string]version // the versions of deps, or nil if they were changing
+	made  map[string]version // the versions of all, or nil if they were changing
 	found [sha256.Size]byte  // of the places for headers
 	uses  []used
 	size  int64
@@ -92,12 +92,12 @@ func (q *pchs) current(ctx context.Context, key string, found func([]string) [sh
 	}
 	defer h.leave()
 	old := q.take(h)
-	if old != nil && old.made != nil && maps.Equal(old.made, versions(old.deps)) && found(old.deps) == old.found {
+	if old != nil && old.made != nil && maps.Equal(old.made, versions(old.all)) && found(old.all) == old.found {
 		return old, nil
 	}
 	var known []string
 	if old != nil {
-		known = old.deps
+		known = old.all
 		defer q.release(old)
 	}
 	if h.err != nil && h.failed == round {
@@ -185,8 +185,8 @@ func (s *Session) finds(e *compdb.Entry) func([]string) [sha256.Size]byte {
 // date notes what a compile that began then was made from.
 func (s *Session) date(p *pch, e *compdb.Entry, before map[string]version, began time.Time) {
 	var ok bool
-	if p.found, ok = s.found(e, p.deps, began); ok {
-		p.made = unchanged(p.deps, before, began)
+	if p.found, ok = s.found(e, p.all, began); ok {
+		p.made = unchanged(p.all, before, began)
 	}
 }
 
@@ -217,7 +217,7 @@ func (s *Session) precompilePCH(ctx context.Context, u *unit, known []string) (p
 		return nil, err
 	}
 	p.deps, p.all = s.deps(deps, &u.Entry)
-	p.deps = merge(p.deps, []string{u.PCH})
+	p.deps, p.all = merge(p.deps, []string{u.PCH}), merge(p.all, []string{u.PCH})
 	s.date(p, &u.Entry, before, began)
 	if fi, err := os.Stat(out); err == nil {
 		p.size = fi.Size()

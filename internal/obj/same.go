@@ -25,10 +25,17 @@ func Same(a, b *File) (pairs map[string]Pair, why string) {
 			}
 		}
 	}
+	if a.ExecStack != b.ExecStack || !slices.Equal(a.Notes, b.Notes) || !slices.Equal(a.Exits(), b.Exits()) || !slices.Equal(a.Elsewhere(), b.Elsewhere()) {
+		return nil, "more than the code differs"
+	}
 	for n, s := range b.Defs {
 		o := a.Defs[n]
 		if s.Atom == nil || o == nil || o.Atom == nil || numberedByOrder(n) {
 			continue
+		}
+		if s.Global != o.Global || s.Weak != o.Weak || s.Picks != o.Picks || s.Hidden != o.Hidden || s.Off != o.Off ||
+			!b.MachO && s.Atom.Kind != Text && s.Atom.Size != o.Atom.Size {
+			return nil, n + " differs"
 		}
 		is, as := b.Fingerprint(s.Atom), a.Fingerprint(o.Atom)
 		if is == as {

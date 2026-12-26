@@ -240,6 +240,26 @@ func TestRecentPCH(t *testing.T) {
 	p.compiles(false, 1)
 }
 
+// The project's precompiled header may have one from a folder of the system.
+func TestSystemPCH(t *testing.T) {
+	t.Parallel()
+	ext := t.TempDir()
+	set := func(n string) {
+		if err := os.WriteFile(filepath.Join(ext, "lib.h"), []byte("#define VALUE "+n+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set("1")
+	p := newTrial(t, "-isystem", ext)
+	p.write("all.h", "#include <lib.h>\n")
+	p.write("a.cpp", "int value() { return VALUE; }\n")
+	p.u.PCH = filepath.Join(p.dir, "all.h")
+	p.compiles(true, 1)
+	set("2")
+	p.write("a.cpp", "int value() { return 0 + VALUE; }\n")
+	p.compiles(true, 2)
+}
+
 func TestRecentLimit(t *testing.T) {
 	t.Parallel()
 	p := newTrial(t)
