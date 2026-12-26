@@ -492,5 +492,5 @@ func TestDocsMessages(t *testing.T) {
 	say, _, _ = strings.Cut(say, "\n}")
 	covered("docs/refusals.md", said(say))
 	covered("docs/restart.md", errorsIn(t, "internal/session", "crash.go", "exceptions.go"))
-	covered("docs/troubleshooting.md", errorsIn(t, "internal/attach", "attach.go", "attach_other.go", "target_linux_amd64.go"))
+	covered("docs/troubleshooting.md", errorsIn(t, "internal/attach", "attach.go", "attach_other.go", "target_linux_amd64.go", "load_linux_amd64.go", "process_linux_amd64.go"))
 }

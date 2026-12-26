@@ -103,8 +103,15 @@ write it only when something in it is different.
 | `the memory near the program is full: 61 times, hcc attach has left something there that may still be in use. Start the program again` | Do that. These were times with a patched library or `hcc ran` |
 | `the program runs in a PID namespace of its own, most likely a container. Run hcc in there`<br>`the program sees other files than hcc (it has a mount namespace of its own), most likely in a container. Run hcc in there` | See [containers](containers.md#attach) |
 | `the program doesn't load the agent: it may still be loading another library` | Try again |
+| `the program's C library can't load another library: hcc needs glibc 2.34 or newer, or a program that is linked with -pthread and -ldl` | Do one of the two, or start the program with `hcc run` |
+| `the program's C library isn't known, or its file was replaced since the program started. Start the program again` | Do that. An update of the system can replace the file. A C library other than glibc needs `hcc run` |
+| `found no moment when the program could safely load the agent (thread 43: it is in malloc)` | Try again, best while the program waits for something. The end says what the first thread did: `it is in malloc`, `it was called by the C library`, or `the program has its own malloc, and the thread may be in it`. If it stays like that, start the program with `hcc run` |
+| `the program's threads can't be stopped: operation not permitted` | See [containers](containers.md#ptrace) |
+| `the program can't open the agent: too many open files`<br>`the program can't open a socket: too many open files`<br>`the program can't start another thread: resource temporarily unavailable` | The program has reached a limit of the system, here for open files (`ulimit -n`) or threads (`ulimit -u`), or forbids itself the call. Raise the limit, or start the program with `hcc run` |
+| `hcc can't take the program's socket (this needs Linux 5.6): operation not permitted` | Start the program with `hcc run` |
+| `the program has no room for a few more instructions`<br>`the program can't be found in its own memory` | Start the program with `hcc run` |
 | `hcc attach needs Linux 5.6 or newer` | Start the program with `hcc run` |
-| `the program's main thread has ended, and hcc attach needs Linux 6.9 for such a program` | Start the program with `hcc run` |
+| `the program's main thread has ended, and hcc attach needs Linux 6.9 for such a program: invalid argument` | Start the program with `hcc run` |
 | `hcc attach doesn't work on this kind of machine yet; start the program with hcc run` | Do that |
 
 ## Report a problem
