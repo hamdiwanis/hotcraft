@@ -35,6 +35,7 @@ type Call struct {
 	Below    uint64 // a library that it called has what is between this and From
 	From, To uint64
 	PC       []uint64 // where it is. More than one if old addresses lie around
+	At       []uint64 // where on the stack those are, if a library was called
 }
 
 func (t *Thread) at(i int) uint64 { return binary.LittleEndian.Uint64(t.Stack[i:]) }
@@ -159,7 +160,7 @@ func (t *Thread) Calls(c Functions) (out []Call, ok bool) {
 			}
 		}
 		if in := between(from, fp); len(in) > 0 {
-			f := Call{Below: below, From: in[0], To: fp + 16}
+			f := Call{Below: below, From: in[0], To: fp + 16, At: in}
 			for _, a := range in {
 				f.PC = append(f.PC, at(a)&addressBits)
 			}

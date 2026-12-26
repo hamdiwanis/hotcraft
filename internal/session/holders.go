@@ -9,10 +9,12 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/agent"
 	"github.com/hamdiwanis/hotcraft/internal/link"
+	"github.com/hamdiwanis/hotcraft/internal/move"
 	"github.com/hamdiwanis/hotcraft/internal/obj"
 	"github.com/hamdiwanis/hotcraft/internal/pause"
 )
@@ -20,13 +22,17 @@ import (
 // olds are the old copies of constants that moved.
 type olds struct {
 	all  []link.Moved
-	last []string // the names of those that StillUsing has to look for
-	left []string // of those that calls in old code use
+	last []string     // the names of those that StillUsing has to look for
+	left []string     // of those that calls in old code use
+	vars []link.Moved // what variables had before they got new memory
 }
 
 func (o *olds) add(patches []*link.Patch) {
 	for _, m := range moved(patches) {
 		o.all, o.last = append(o.all, m), append(o.last, m.Name)
+	}
+	for _, p := range patches {
+		o.vars = append(o.vars, p.Behind...)
 	}
 }
 
@@ -53,6 +59,8 @@ type Use struct {
 	Ends bool   // it gets the new copy when it is called again
 	in   string // the variable that has it, if that is known
 	old  bool   // the call is of a function that was replaced, which Look tells
+	runs bool   // on a stack, or in a register
+	done bool   // the call doesn't use it anymore, or only a library that it went to has it
 }
 
 // holders returns the reasons why constants can't move: something would use
@@ -133,7 +141,8 @@ func (s *Session) uses(old []link.Moved) (out []Use, err error) {
 				name, known = m.prog.Variable(f[0])
 			}
 		}
-		if slices.ContainsFunc(into, func(m [2]uint64) bool { return f[0] >= m[0] && f[0] < m[1] }) || !known && (s.placed(f[0]) || s.describes(f[0])) {
+		in := func(m link.Moved) bool { return f[0] >= m.From && f[0] < m.To }
+		if !known && (slices.ContainsFunc(s.old.vars, in) || s.placed(f[0]) || s.describes(f[0]) || s.atExit(f[0])) {
 			continue
 		} else if known {
 			out = append(out, Use{What: what(f[1]), in: name})
@@ -156,7 +165,7 @@ func (s *Session) uses(old []link.Moved) (out []Use, err error) {
 		for i := range more {
 			more[i].What = what(more[i].at)
 		}
-		if n == 5 || err == nil && !slices.ContainsFunc(more, func(u held) bool { return !u.Ends }) {
+		if n == 5 || err == nil && !slices.ContainsFunc(more, func(u held) bool { return !u.Ends && !u.done }) {
 			for _, u := range more {
 				out = append(out, u.Use)
 			}
@@ -190,21 +199,29 @@ func (s *Session) calling(into, places [][2]uint64, code program) (out []held, e
 			continue
 		}
 		calls, ok := t.Calls(fns)
+		for i := range calls {
+			calls[i] = code.settle(calls[i])
+		}
 		for _, f := range found {
 			i := slices.IndexFunc(calls, func(c pause.Call) bool { return f[0] < c.To })
 			if !ok || i < 0 {
-				out = append(out, held{at: f[1]})
+				out = append(out, held{at: f[1], Use: Use{runs: true}})
 				continue
 			}
 			in := func(c pause.Call) uint64 { return c.PC[len(c.PC)-1] }
 			brief := f[0] < calls[i].From
 			for n := len(calls) - 1; n >= i && brief; n-- {
-				if fns.Registers(in(calls[n])) {
+				if fns.Registers(in(calls[n])) && code.keeps(calls[n]) {
 					i, brief = n, false
 				}
 			}
 			c := code.find(in(calls[i]))
-			u := held{at: f[1], Use: Use{Func: c.name, old: c.old}}
+			u := held{at: f[1], Use: Use{Func: c.name, old: c.old, runs: true}}
+			if brief {
+				u.done = f[0] != 0 || t.PC != calls[0].PC[0]
+			} else if f[0] != 0 {
+				u.done = !code.needs(calls[i], f[0])
+			}
 			// Nothing calls main again, nor what a thread was started for.
 			first := !slices.ContainsFunc(calls[i+1:], func(c pause.Call) bool { return !s.standard(in(c)) })
 			u.Ends = brief || !first && u.Func != symbol("main")
@@ -239,6 +256,54 @@ type copied struct {
 	name  string
 	plain bool // built without optimising, with a frame pointer
 	old   bool // it isn't what a call runs now
+	body  func() *body
+}
+
+// code describes the function that a call is in, and where, if that is certain.
+func (p program) code(call pause.Call) (fn *move.Func, at int) {
+	if len(call.PC) > 1 {
+		return nil, 0
+	}
+	c := p.find(call.PC[0])
+	v := c.body()
+	fn, err := v.run()
+	if like, lerr := v.like(); err != nil || lerr != nil || like.Reenters() {
+		return nil, 0
+	}
+	return fn, int(call.PC[0] - c.at)
+}
+
+// needs reports whether a call may still use a pointer at a place in its frame.
+func (p program) needs(call pause.Call, place uint64) bool {
+	fn, at := p.code(call)
+	return fn == nil || fn.Needs(at, place, call.To-16)
+}
+
+// keeps reports whether a call may have a pointer in a register while it calls
+// something else.
+func (p program) keeps(call pause.Call) bool {
+	fn, at := p.code(call)
+	return fn == nil || fn.Keeps(at)
+}
+
+// settle finds out which return address is a call's own, if there are several.
+func (p program) settle(call pause.Call) pause.Call {
+	own := call
+	for n, at := range call.At {
+		if len(call.At) < 2 {
+			break
+		}
+		c := p.find(call.PC[n])
+		if fn, err := c.body().run(); err != nil {
+			return call
+		} else if fn.Called(int(call.PC[n]-c.at), at, call.To-16) {
+			if len(own.PC) == 1 {
+				return call
+			}
+			own.PC, own.From = call.PC[n:n+1], at
+		}
+	}
+	return own
 }
 
 func (p program) find(pc uint64) *copied {
@@ -297,7 +362,7 @@ func (s *Session) copies() (out []copied) {
 	frames := func(p *part) bool { return p != nil && !slices.Contains(p.unit.Args, "-fomit-frame-pointer") }
 	for _, f := range s.replaced {
 		add := func(v *body, old bool) {
-			out = append(out, copied{v.span, v.at, f.name, !v.optimised && frames(v.of), old})
+			out = append(out, copied{v.span, v.at, f.name, !v.optimised && frames(v.of), old, func() *body { return v }})
 		}
 		for _, v := range append(slices.Clone(f.moved), f.live) {
 			add(v, false)
@@ -317,7 +382,9 @@ func (s *Session) copies() (out []copied) {
 				if !s.added(k.Addr) { // the unit may have been optimised when the program was built
 					plain = frames(p) && p.unit.Optimised() == "" && p.unit.optimised == nil
 				}
-				out = append(out, copied{span{k.Addr, k.Addr + k.Size}, k.Addr, name, plain, false})
+				out = append(out, copied{span{k.Addr, k.Addr + k.Size}, k.Addr, name, plain, false, sync.OnceValue(func() *body {
+					return s.firstCopy(p, link.Redirect{Name: name, Source: source, At: k.Addr, Size: k.Size})
+				})})
 			}
 			for _, f := range m.prog.Functions(source) {
 				add(f.Names[0].Name, f.Known)

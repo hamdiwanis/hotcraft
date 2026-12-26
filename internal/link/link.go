@@ -156,6 +156,7 @@ type Patch struct {
 	Fresh              []string   // new variables that are set up
 	Kept               []string   // variables whose new initial value was not applied
 	Moved              []Moved    // constants with a new address
+	Behind             []Moved    // variables with new memory, which start anew
 	Avoid              []Span     // old code that no thread may be in, or return to, meanwhile
 	Frames             []Frame
 	Originals          []Redirect // functions that get their first bytes from the program's file back
@@ -1029,13 +1030,20 @@ func (l *linker) lookup(name string) (uint64, error) {
 // belongs to that is destroyed at exit. macOS's linker makes it up: it is the
 // start of the program. On Linux a startup file has it.
 func (l *linker) dsoHandle() (uint64, error) {
-	if k := l.Globals["__mh_execute_header"]; k != nil {
-		return k.Addr, nil
-	}
-	if l.Header != 0 {
-		return l.Header, nil
+	if at := l.DSOHandle(); at != 0 {
+		return at, nil
 	}
 	return 0, errors.New("the program has no __dso_handle")
+}
+
+// DSOHandle is that address, or 0.
+func (p *Program) DSOHandle() uint64 {
+	for _, n := range []string{"__dso_handle", "__mh_execute_header"} {
+		if k := p.Globals[n]; k != nil {
+			return k.Addr
+		}
+	}
+	return p.Header
 }
 
 func (l *linker) apply(pl *place, r obj.Reloc, base uint64, unwind bool) error {

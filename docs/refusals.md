@@ -296,6 +296,9 @@ to a new layout sees these:
 | `Hero changed, but its HOTCRAFT_CARRIES is new: add that first, in a save of its own` | Undo the change to the struct, save, and make it again |
 | `Hero changed, and to carry it over the program needs a call of hotcraft_frame()` | Add the call, as [here](hooks.md#choose-the-moment), and start the program again |
 | `Hero changed, and to carry it over the program needs a HOTCRAFT_AFTER_PATCH` | Write the hook that makes the objects again |
+| `main is running and has a pointer to hero, which would get new memory`<br>`a running function may have a pointer to hero, which would get new memory` | Hooks can't change the variables of a running function. Get the pointer in the loop, after `hotcraft_frame()`. [More](hooks.md#pointers-to-variables-with-new-memory) |
+| `current still has a pointer to hero, which would get new memory`<br>`the program has stored a pointer to hero, which would get new memory` | Set it to null in a HOTCRAFT_BEFORE_PATCH, and again in a HOTCRAFT_AFTER_PATCH |
+| `hero would get new memory, and hcc can't tell what has a pointer to it: the stacks of the program's threads can't be read` | Restart |
 | `Hero is not the same type in a.cpp and b.cpp` | Two types share the name. Rename one |
 | `Hero would not be the same type in a.cpp and b.cpp` | Often an `#ifdef` that is set in one file only |
 | `Hero changed, and hero can't be moved` | A thread-local variable of the type. Use a global one |

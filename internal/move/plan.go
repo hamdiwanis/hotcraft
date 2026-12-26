@@ -182,9 +182,12 @@ func callee(ref string) string {
 // special reports whether the function can be entered again in ways that its
 // code doesn't show, or keeps track of its frame elsewhere.
 func (f *Func) special() bool {
-	if slices.ContainsFunc(f.ins, func(n ins) bool { return n.flow == computed }) {
-		return true
-	}
+	return slices.ContainsFunc(f.ins, func(n ins) bool { return n.flow == computed }) || f.Reenters()
+}
+
+// Reenters is special but for computed jumps. A function that was read from the
+// program doesn't tell.
+func (f *Func) Reenters() bool {
 	for _, r := range f.refs {
 		switch n := callee(r); {
 		case n == "setjmp", n == "sigsetjmp", n == "savectx", n == "vfork", n == "getcontext", n == "swapcontext":

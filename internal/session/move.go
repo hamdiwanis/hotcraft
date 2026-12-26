@@ -189,16 +189,8 @@ func (s *Session) prepare(m *module, p *link.Patch, units map[*part]*unit) {
 		of := s.partOf(m, r.Source, units)
 		f := s.replaced[r.At]
 		if f == nil {
-			source := cmp.Or(r.From, r.Source)
-			from := cmp.Or(s.partOf(m, source, nil), of)
 			f = &replaced{in: m, at: r.At, name: r.Name, source: r.Source, to: r.At}
-			if s.added(r.At) { // an earlier save added it
-				was := m.prog.Objects[source]
-				f.live = s.newBody(from, was, r.Name, r.Was, m.prog.Renewed(source, find(was, r.Name)), r.At, r.Size)
-				f.live.optimised = m.prog.Optimised[source]
-			} else {
-				f.live = s.original(from, r, r.Was)
-			}
+			f.live = s.firstCopy(cmp.Or(s.partOf(m, cmp.Or(r.From, r.Source), nil), of), r)
 			s.replaced[r.At] = f
 		}
 		at := cmp.Or(r.Body, r.At)
@@ -226,6 +218,18 @@ func (s *Session) prepare(m *module, p *link.Patch, units map[*part]*unit) {
 			f.next = was
 		}
 	}
+}
+
+// firstCopy is the copy of a function that the program has before a patch replaces it.
+func (s *Session) firstCopy(from *part, r link.Redirect) *body {
+	if !s.added(r.At) {
+		return s.original(from, r, r.Was)
+	}
+	prog, source := from.in.prog, cmp.Or(r.From, r.Source)
+	was := prog.Objects[source]
+	v := s.newBody(from, was, r.Name, r.Was, prog.Renewed(source, find(was, r.Name)), r.At, r.Size)
+	v.optimised = prog.Optimised[source]
+	return v
 }
 
 // drop frees the object file that a copy was made from.

@@ -22,6 +22,9 @@ func (l *linker) move() (carry bool) {
 			}
 			if old := l.Objects[c.Source]; old != nil && a.Kind != obj.ROData {
 				l.abandon(c.Source, old, a.Name(), k)
+				if d := old.Defs[a.Name()]; d != nil && d.Atom != nil {
+					l.patch.Behind = append(l.patch.Behind, Moved{a.Name(), k.Addr, k.Addr + max(d.Atom.Size, 1)})
+				}
 			}
 			if !l.own(k) && !obj.IsVTable(a.Name()) {
 				l.reason("%s can't be moved: another part of the program has it", a.Name())
@@ -266,7 +269,7 @@ func (l *linker) guard(k *Known, to uint64) uint64 {
 	return at
 }
 
-// Moved is where the program has the old copy of a constant.
+// Moved is where the program has the old copy of a constant or variable.
 type Moved struct {
 	Name     string
 	From, To uint64

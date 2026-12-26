@@ -1947,7 +1947,7 @@ static struct {
 } found[4096];
 
 // pointers finds what in writable memory looks like a pointer into one of the
-// pieces. It returns how many it found, and stops when found is full.
+// pieces from outside of them. It returns how many it found, and stops when found is full.
 static ssize_t pointers(const struct piece *in, size_t nin) {
 	static unsigned char copy[1 << 20];
 	uint64_t mine[][2] = {
@@ -1971,6 +1971,7 @@ static ssize_t pointers(const struct piece *in, size_t nin) {
 					if (v - in[j].from >= in[j].to - in[j].from) continue;
 					int own = crash_owns(at + i);
 					for (size_t k = 0; k < sizeof mine / sizeof *mine; k++) own |= at + i >= mine[k][0] && at + i < mine[k][1];
+					for (size_t k = 0; k < nin; k++) own |= at + i >= in[k].from && at + i < in[k].to;
 					if (own) continue;
 					found[n].at = at + i;
 					found[n].value = v;

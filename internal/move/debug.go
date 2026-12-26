@@ -27,6 +27,7 @@ type variable struct {
 	file      int    // in the line table
 	elsewhere bool   // declared in another file than the function
 	loc       []byte // where the debug information says so
+	text      bool
 }
 
 type span struct{ from, to int }
@@ -378,6 +379,7 @@ func (f *Func) variable(d *dwarf.Data, e *dwarf.Entry, base int64) (*variable, e
 	if v.typ, err = layout.TypeOf(d, e); err != nil {
 		return nil, err
 	}
+	v.text = isText(d, e)
 	off, n := int64(0), 0
 	if len(loc) > 1 {
 		if at, ok := f.register(loc[0] - breg0); ok {

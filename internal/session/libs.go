@@ -320,7 +320,8 @@ func (s *Session) gone(m *module) {
 	s.calls.code = slices.DeleteFunc(s.calls.code, loaded)
 	s.vacate(m)
 	s.gates.forget(inside, s.Conn.Forks.None())
-	s.old.all = slices.DeleteFunc(s.old.all, func(o link.Moved) bool { return inside(o.From) })
+	moved := func(o link.Moved) bool { return inside(o.From) }
+	s.old.all, s.old.vars = slices.DeleteFunc(s.old.all, moved), slices.DeleteFunc(s.old.vars, moved)
 	maps.DeleteFunc(s.replaced, func(at uint64, _ *replaced) bool { return inside(at) })
 	s.patched = slices.DeleteFunc(s.patched, func(f Function) bool { return f.of.in == m })
 	maps.DeleteFunc(s.calls.stubs, func(at [2]uint64, _ stub) bool { return inside(at[0]) })
@@ -1315,6 +1316,9 @@ func (s *Session) change(mods []*module, patches []*link.Patch, units map[*part]
 		if about.old, err = s.oldCode(patches, carried); err != nil {
 			return err
 		}
+		if err := s.leavesBehind(patches, false); err != nil {
+			return err
+		}
 	}
 	if err := s.agree(2); err != nil {
 		return err
@@ -1327,14 +1331,17 @@ func (s *Session) change(mods []*module, patches []*link.Patch, units map[*part]
 		if err := errors.Join(s.tell(about), s.mark(true, was, true)); err != nil {
 			return err
 		}
-		err = s.runHooks(before, was, false)
+		if err = s.runHooks(before, was, false); err != nil && !errors.Is(err, agent.ErrClosed) {
+			return err
+		}
 		s.hooks.later = was
+	}
+	if err == nil {
+		err = s.leavesBehind(patches, true)
 	}
 	if err == nil {
 		s.only = alone(patches, about.old != nil)
 		err = s.load(mods, patches, res, about.old)
-	} else if !errors.Is(err, agent.ErrClosed) {
-		return err
 	}
 	if err != nil {
 		if hooked {

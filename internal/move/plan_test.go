@@ -141,6 +141,12 @@ func (c compiler) compile(text string, args ...string) (*Func, error) {
 
 func (c compiler) program(text string, args ...string) (*Func, error) {
 	c.t.Helper()
+	_, fn, err := c.built(text, args...)
+	return fn, err
+}
+
+func (c compiler) built(text string, args ...string) (string, *Func, error) {
+	c.t.Helper()
 	p := filepath.Join(c.t.TempDir(), "x")
 	if out, err := exec.Command(c.args[0], slices.Concat(c.args[1:], []string{"-w", "-g", "-O0", "-o", p, c.source(text)}, args)...).CombinedOutput(); err != nil {
 		c.t.Fatalf("%v\n%s", err, out)
@@ -155,7 +161,8 @@ func (c compiler) program(text string, args ...string) (*Func, error) {
 		c.t.Fatal(err)
 	}
 	s := syms[slices.IndexFunc(syms, func(s elf.Symbol) bool { return s.Name == c.name })]
-	return FromProgram(p, c.name, s.Value, s.Size)
+	fn, err := FromProgram(p, c.name, s.Value, s.Size)
+	return p, fn, err
 }
 
 // loose compiles for Arrange.

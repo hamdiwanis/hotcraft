@@ -114,7 +114,8 @@ What the hooks have to do:
 - **Construct variables first.** Global and static variables of the type get new
   memory, which holds their constant initial value or zeros. hotcraft lists them.
   A static variable in a function is constructed when the function runs next.
-- **Set pointers again.** A pointer to such a variable still points to the old one.
+- **Clear pointers to such variables, and set them again.** They would lead to the
+  old memory. Set them to null before the patch, and to the new address after it.
 - **Delete objects on the heap before the patch**, and create them after it.
   Replace a `std::vector` of them by an empty one, so that its old memory is
   gone too.
@@ -128,6 +129,46 @@ What the hooks have to do:
   and variables are where they were. The example does the right thing.
 
 At exit, neither the old nor the new copy of a moved variable is destroyed.
+
+### Pointers to variables with new memory
+
+Before anything changes, hotcraft looks for pointers to the old memory. If it
+finds one, it doesn't patch and says who has it:
+
+- **A function that is running**, in any thread. No hook can change its
+  variables. This is refused, before your hooks run:
+
+  ```cpp
+  int main() {
+  	Hero &h = get_hero();
+  	for (;;) {
+  		hotcraft_frame();
+  		update(h);
+  	}
+  }
+  ```
+
+  Call `get_hero()` in the loop instead, after `hotcraft_frame()`. Pointers that
+  get a new value there are fine.
+- **Anything else in memory**: globals, `static` references in functions, objects
+  on the heap, thread-local variables. It looks once your "before" hooks have
+  run, so what they set to null doesn't count. If it refuses, the "after" hooks
+  run with `patch->failed` set.
+
+If hotcraft isn't sure, it refuses. So it may name a pointer that nobody uses
+anymore: in memory that the program has freed, or in an object that a running
+function made for one line. Set pointers to null before you free what holds them.
+
+The rest is up to you. hotcraft doesn't find:
+
+- pointers to objects on the heap that your hooks make again. `main` can't keep
+  one of those either
+- pointers in another form: compressed, with a tag in the upper bits, not at a
+  multiple of 8, or as bytes in a local array of `char`
+- pointers to the end of an array
+- pointers in files, in other processes, or that the system keeps, for example
+  with `epoll`
+- what another thread reads while the patch goes in, if you don't keep it away
 
 hotcraft patches such a change only during `hotcraft_frame()`, and only if no
 thread waits after a crash or is in a function that it replaces. So `main` can't have a local `Hero`

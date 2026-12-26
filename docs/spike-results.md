@@ -1425,6 +1425,12 @@ nested function's jump to a label of the function around it went to the old copy
   in a thread with an optimised function, or in a coroutine or fiber with a
   stack of its own, it refuses as well. Other calls that are running go on with
   the old constant, and hcc names them a second after the patch.
+- **A variable can't get new memory while something still needs a pointer to the
+  old one**, for a struct that the program [carries over](hooks.md#pointers-to-variables-with-new-memory).
+  For a call that runs, hcc works out from its code and debug information whether
+  what lies in its frame is used again. That matters: a constructor that ran before
+  `main` leaves the address of its object where `main` has its variables later.
+  Where hcc can't be sure, it refuses.
 - **The code that a library runs while it is loaded,** the constructors of its
   globals, is that of its last build. Later saves of it go live afterwards.
 - A library that was changed after its build, replaced on disk after it was
