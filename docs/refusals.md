@@ -116,7 +116,8 @@ This works, except here:
 
 | Message | Why | What helps |
 |---|---|---|
-| `the layout of table changed, and whether it is static, in the same save`<br>`a layout changed, and functions moved to another file in the same save` | Too much at once | Two saves |
+| `the layout of table changed, and whether it is static, in the same save`<br>`a layout changed, and functions or variables moved to another file in the same save` | Too much at once | Two saves |
+| `count in a.cpp may be the new count in b.cpp, and its value would be lost`<br>`draw(int)::count in a.cpp may be the new draw(int, int)::count in a.cpp, and its value would be lost` | Several files or functions lost or got a variable with this name, or it is in another namespace, class or function now, or in a lambda, or the file is optimised. hcc can't tell whether it's the same one | One change at a time, or another name for the new one |
 | `draw is in part.cpp now, and main.cpp is optimised`<br>`draw is in part.cpp now, and main.cpp runs without optimisation only for now` | Works at `-O0` only. The second is after [`hcc deoptimize`](restart.md#optimised-code-in-a-debugger) | |
 | `draw is in the section commands now, with others` | Only the linker can put it there | |
 | `draw has moved, and another part of the program uses it too` | hcc can't change that part, for example a library | |

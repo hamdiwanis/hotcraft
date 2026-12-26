@@ -88,7 +88,7 @@ func TestMovedAndChanged(t *testing.T) {
 	a := startProgram(t, "files")
 	said := a.both(map[string]string{"main.cpp": a.read("main.cpp", step, ""), "other.cpp": a.read("other.cpp") + stepElse})
 	a.patched(said, "step(int)", "*")
-	contains(t, said, "other.cpp has functions that were in main.cpp")
+	contains(t, said, "other.cpp has functions or variables that were in main.cpp")
 	a.stepped()
 	a.patched(a.edit("other.cpp", "calls + 1000000", "calls + 2000000"), "step(int)")
 }

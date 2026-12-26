@@ -297,7 +297,7 @@ func TestNewFileRestart(t *testing.T) {
 	a.patched(a.edit("main.cpp", oldExtra, newExtra), "extra()", "*")
 	contains(t, a.hears(func() {
 		os.Rename(filepath.Join(a.dir, "other.cpp"), filepath.Join(a.dir, "renamed.cpp"))
-	}), "renamed.cpp has functions that were in other.cpp")
+	}), "renamed.cpp has functions or variables that were in other.cpp")
 	a.patched(a.edit("renamed.cpp", "scale(shape.side)", "scale(8)"), "other_scaled()")
 
 	contains(t, a.notRestarted("new.cpp is new, and the build doesn't have it"), "build the program again", "other.cpp is gone, and the build still has it")
@@ -660,7 +660,7 @@ int from_new_file() {
 		if err := os.Rename(filepath.Join(a.dir, "new.cpp"), filepath.Join(a.dir, "renamed.cpp")); err != nil {
 			t.Fatal(err)
 		}
-	}), "renamed.cpp has functions that were in new.cpp")
+	}), "renamed.cpp has functions or variables that were in new.cpp")
 	a.patched(a.edit("renamed.cpp", "return n + 1;", "return n + 2;"), "*")
 	a.want(a.next(), "value", "71321", "pid", pid)
 	if got := a.builtAndDestroyed(); !slices.Equal(got, []string{"built made", "built more"}) {
@@ -713,7 +713,7 @@ func TestRenamedFile(t *testing.T) {
 					})
 				}
 			})
-			contains(t, said, "better.cpp has functions that were in other.cpp")
+			contains(t, said, "better.cpp has functions or variables that were in other.cpp")
 			a.patched(a.edit("better.cpp", "counter += 1;", "counter += 1; counter += 1000000;"), "other_bump()")
 			st := a.next()
 			if o := st.num("other"); o < 1000000 || o%1000000 != 500+st.num("tick") {
@@ -738,7 +738,7 @@ func TestMovedFunction(t *testing.T) {
 	a.write("step.cpp", "#include \"app.h\"\n"+now)
 	said := a.edit("main.cpp", was, "int step(int x);\n")
 	a.patched(said, "step(int)", "*")
-	contains(t, said, "step.cpp has functions that were in main.cpp")
+	contains(t, said, "step.cpp has functions or variables that were in main.cpp")
 	st := a.next()
 	if st.num("calls") != st.num("tick") || st.num("total") != 1000+st.num("tick") || st.num("tls") != st.num("tick") {
 		t.Errorf("a variable lost its value: %v", st)

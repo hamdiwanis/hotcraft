@@ -423,7 +423,7 @@ func (l *linker) compareAll() {
 		}
 	}
 	if l.carry && len(l.patch.Moves) > 0 {
-		l.reason("a layout changed, and functions moved to another file in the same save")
+		l.reason("a layout changed, and functions or variables moved to another file in the same save")
 	}
 	for _, c := range l.changes {
 		old := l.Objects[c.Source]

@@ -655,6 +655,11 @@ and its variables keep their values.
   If both files have a static variable or function of the same name, the moved
   function uses that of its new file, as in a new build.
   Functions of optimised files can't move.
+- **Variables that move** without a function that uses them keep their values too,
+  if one file loses the variable and exactly one gets it in the same save. If
+  there are more, hcc refuses. The same goes for a C++ function that gets other
+  parameters, or is `const` now: its static variables go to the new one if it's
+  the only one with that name.
 - **A file that is gone** can leave functions that others still call. They go on
   as they were, until something changes that the file was made from. That is
   refused then, and so is a restart: a build couldn't link it either.

@@ -22,6 +22,10 @@ it can't know, and what it can't do. The
 ## What hcc doesn't notice
 
 - **Code that ran once.** A change in it is patched, but it doesn't run again.
+- **Another name.** A variable that you rename starts at its initial value, and so do
+  the static variables of a function that you rename, or of a template for another
+  type. That is also so if a variable leaves one file, and another file gets it with
+  a later save.
 - **Pointers in another form.** A changed constant gets a new place. An offset or a
   compressed pointer still leads to the old one.
 - **Some wrong options.** If `compile_commands.json` has another `-D` than your build,

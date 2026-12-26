@@ -235,7 +235,7 @@ func TestCrashNewFile(t *testing.T) {
 
 	const moved = "int from_new_file(int x) { " + good + " }\n"
 	said := a.both(map[string]string{"new.cpp": a.read("new.cpp", moved, "", "static int calls = 0;\n", ""), "other.cpp": a.read("other.cpp") + "#include \"new.h\"\nstatic int calls = 0;\n" + moved})
-	contains(t, said, "other.cpp has functions that were in new.cpp")
+	contains(t, said, "other.cpp has functions or variables that were in new.cpp")
 	a.matches(a.saves("It waits", "other.cpp", good, bad), `segmentation fault\) in from_new_file\(int\) at other\.cpp:\d+, called by extra\(\) at main\.cpp`)
 	a.matches(a.saves("the program goes on", "other.cpp", bad, good), `from_new_file\(int\) runs again`)
 	now := a.counts("extra", 2)

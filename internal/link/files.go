@@ -389,14 +389,8 @@ func (l *linker) moves() []transfer {
 			return
 		}
 		done[k] = true
-		for _, src := range []string{from, to} {
-			if l.plain[src] != nil {
-				l.reason("%s is in %s now, and %s runs without optimisation only for now", a.Name(), filepath.Base(to), filepath.Base(src))
-				return
-			} else if l.Optimised[src] {
-				l.reason("%s is in %s now, and %s is optimised", a.Name(), filepath.Base(to), filepath.Base(src))
-				return
-			}
+		if !l.movable(from, to, a.Name()) {
+			return
 		}
 		l.checkNames(k, to, a)
 		out = append(out, transfer{k, from, to, a})
@@ -423,6 +417,7 @@ func (l *linker) moves() []transfer {
 			l.reason("%s is in %s now, and only one of them can be part of the program", n, tell(to))
 		}
 	}
+	l.values()
 	for _, m := range l.patch.Moves {
 		for _, a := range l.ranIn(m) {
 			for _, b := range parts(a) {
@@ -436,7 +431,24 @@ func (l *linker) moves() []transfer {
 	for _, t := range out {
 		l.join(t.source)
 	}
+	for _, m := range l.patch.Moves {
+		l.join(m.To)
+	}
 	return out
+}
+
+// movable refuses what moves from or to an optimised file.
+func (l *linker) movable(from, to, name string) bool {
+	for _, src := range []string{from, to} {
+		if l.plain[src] != nil {
+			l.reason("%s is in %s now, and %s runs without optimisation only for now", name, filepath.Base(to), filepath.Base(src))
+			return false
+		} else if l.Optimised[src] {
+			l.reason("%s is in %s now, and %s is optimised", name, filepath.Base(to), filepath.Base(src))
+			return false
+		}
+	}
+	return true
 }
 
 // others reports whether a function that moved uses something of its new file
@@ -614,7 +626,7 @@ func (l *linker) copied(source string, a *obj.Atom) bool {
 // inherit gives a file the function or variable that another one had, or had
 // itself as a static one, or as one that wasn't.
 func (l *linker) inherit(from, to string, a *obj.Atom) *Known {
-	name, global := a.Name(), a.Names[0].Global
+	name := a.Name()
 	if a.Names[0].Weak || a.Kind == obj.ROData && !obj.IsVTable(name) && !obj.IsTypeInfo(name) || a.Kind == obj.Text && l.Optimised[from] || from != to && !l.matchedIn(Move{from, to}, l.file(to).Mentions(name)) {
 		return nil
 	}
@@ -627,35 +639,8 @@ func (l *linker) inherit(from, to string, a *obj.Atom) *Known {
 			l.bare[from][Bare(n)] = n
 		}
 	}
-	take := func(table map[string]*Known, n string) *Known {
-		k := table[n]
-		if k == nil || !k.fits(a) {
-			return nil
-		}
-		if l.reset[a] {
-			l.reason("the layout of %s changed, and whether it is static, in the same save", name)
-			return nil
-		}
-		l.checkNames(k, to, a)
-		l.given[to] = with(l.given[to], name, k)
-		if global {
-			l.given[""] = with(l.given[""], name, k)
-		}
-		l.patch.commit = append(l.patch.commit, func() {
-			delete(table, n)
-			l.table(to, global)[name] = k
-			for _, s := range a.Names[1:] {
-				if o := table[s.Name]; o != nil && o.Addr == k.Addr {
-					delete(table, s.Name)
-					l.table(to, s.Global)[s.Name] = o
-				}
-			}
-			l.past.went = with(l.past.went, Gone{n, from}, k)
-		})
-		return k
-	}
 	if n := l.bare[from][Bare(name)]; !has(l.objects[from], n, false) {
-		if k := take(l.Locals[from], n); k != nil {
+		if k := l.take(l.Locals[from], n, from, to, a); k != nil {
 			return k
 		}
 	}
@@ -664,10 +649,39 @@ func (l *linker) inherit(from, to string, a *obj.Atom) *Known {
 			continue
 		}
 		if !slices.ContainsFunc(slices.Collect(maps.Values(l.objects)), func(f *obj.File) bool { return has(f, n, true) }) {
-			return take(l.Globals, n)
+			return l.take(l.Globals, n, from, to, a)
 		}
 	}
 	return nil
+}
+
+// take gives a file what is under the name n in a table of the program.
+func (l *linker) take(table map[string]*Known, n, from, to string, a *obj.Atom) *Known {
+	name, global, k := a.Name(), a.Names[0].Global, table[n]
+	if k == nil || !k.fits(a) {
+		return nil
+	}
+	if l.reset[a] {
+		l.reason("the layout of %s changed, and whether it is static, in the same save", name)
+		return nil
+	}
+	l.checkNames(k, to, a)
+	l.given[to] = with(l.given[to], name, k)
+	if global {
+		l.given[""] = with(l.given[""], name, k)
+	}
+	l.patch.commit = append(l.patch.commit, func() {
+		delete(table, n)
+		l.table(to, global)[name] = k
+		for _, s := range a.Names[1:] {
+			if o := table[s.Name]; o != nil && o.Addr == k.Addr {
+				delete(table, s.Name)
+				l.table(to, s.Global)[s.Name] = o
+			}
+		}
+		l.past.went = with(l.past.went, Gone{n, from}, k)
+	})
+	return k
 }
 
 // HasGlobal reports whether the program has a variable or function that isn't

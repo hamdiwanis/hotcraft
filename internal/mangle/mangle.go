@@ -162,9 +162,11 @@ var numbered = regexp.MustCompile(`^(\$_|\._anon_|\._)(\d+)$`)
 
 // node is a part of a name without back references.
 type node struct {
-	text string
-	kids []*node
-	num  *Unnamed
+	text  string
+	kids  []*node
+	num   *Unnamed
+	loose bool // Path leaves it out
+	step  bool // and this is a part of its own there
 }
 
 func (n *node) write(b *strings.Builder, f Numbers) {
@@ -189,8 +191,9 @@ func (n *node) string(f Numbers) string {
 	return b.String()
 }
 
-func leaf(s string) *node      { return &node{text: s} }
-func list(kids ...*node) *node { return &node{kids: kids} }
+func leaf(s string) *node       { return &node{text: s} }
+func list(kids ...*node) *node  { return &node{kids: kids} }
+func loose(kids ...*node) *node { return &node{kids: kids, loose: true} }
 
 // named is a name in parts. Written out as a type, two parts or more are
 // between N and E; as the start of a longer name they aren't.
@@ -203,7 +206,7 @@ type named struct {
 
 func (n named) whole() *node {
 	if n.parts > 1 {
-		return list(leaf("N"), n.node, leaf("E"))
+		return list(loose(leaf("N")), n.node, loose(leaf("E")))
 	}
 	return n.node
 }
@@ -328,7 +331,7 @@ func (p *parser) encoding() *node {
 	if top {
 		p.out.Body, p.out.Generic = n.body, n.generic
 	}
-	return list(n.whole(), p.params("E.@#"), p.constraint())
+	return list(n.whole(), loose(p.params("E.@#"), p.constraint()))
 }
 
 func (p *parser) params(end string) *node {
@@ -432,7 +435,7 @@ func (p *parser) nested(scope *node) named {
 		p.subs = p.subs[:len(p.subs)-1]
 	}
 	if quals.text != "" {
-		cur = named{node: list(leaf("N"), quals, cur.node, leaf("E"))}
+		cur = named{node: list(loose(leaf("N"), quals), cur.node, loose(leaf("E")))}
 	}
 	cur.body, cur.generic = body, body != nil && generic
 	return cur
@@ -522,7 +525,7 @@ func (p *parser) unqualified(n named) (named, *Unnamed) {
 		p.own = true
 	}
 	for p.at(0) == 'L' || p.at(0) == 'F' {
-		n = n.add(p.take(1), 0)
+		n = n.add(loose(p.take(1)), 0)
 	}
 	var k *node
 	var u *Unnamed
@@ -578,7 +581,7 @@ func (p *parser) unqualified(n named) (named, *Unnamed) {
 			k.text, k.kids = u.Kind, []*node{u.params}
 		}
 	}
-	return n.add(list(k, p.tags()), 1), u
+	return n.add(&node{kids: []*node{k, loose(p.tags())}, step: true}, 1), u
 }
 
 func (p *parser) operator() *node {

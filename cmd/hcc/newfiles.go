@@ -25,7 +25,7 @@ func (h *runner) newFiles(r *session.Result) []string {
 		add("%s is new in the program, compiled like %s. %s", filepath.Base(f.Source), filepath.Base(f.Like), who)
 	}
 	for _, m := range r.Taken {
-		add("%s has functions that were in %s. Their variables keep their values", filepath.Base(m.To), filepath.Base(m.From))
+		add("%s has functions or variables that were in %s. The variables keep their values", filepath.Base(m.To), filepath.Base(m.From))
 	}
 	if len(r.Idle) > 0 {
 		add("nothing in the program uses %s yet", list(r.Idle, h.verbose))

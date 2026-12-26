@@ -1,0 +1,122 @@
+package e2e
+
+import (
+	"os"
+	"testing"
+)
+
+const (
+	valuesHeader = `#pragma once
+extern int made;
+struct V { long n; V(long n) : n(n) { ++made; } ~V() { n = 0; } };
+long one(); long two();
+template<class T> long shaped(T by) { static long n = 500; return n += by; }
+struct Counter { long up(int by) { static long n = 600; return n += by; } };
+`
+	valuesMain = `#include "values.h"
+#include <stdio.h>
+#include <unistd.h>
+int made;
+static long hits(int by) { static long n = 100; n += by; return n; }
+long whole(int by) { static V v(200); return v.n += by; }
+long own(int by) { static thread_local V v(300); return v.n += by; }
+struct Member { long up(int by); };
+long Member::up(int by) { static long n = 400; return n += by; }
+void show(long tick) {
+	long header = Counter().up(1);
+	printf("tick=%ld hits=%ld whole=%ld own=%ld member=%ld shaped=%ld header=%ld one=%ld two=%ld made=%d\n", tick, hits(1) - tick, whole(1) - tick, own(1) - tick,
+		Member().up(1) - tick, shaped(1) - tick, header - tick, one() - tick, two() - tick, made);
+	fflush(stdout);
+}
+int main() { for (long tick = 1;; tick++) { show(tick); usleep(20000); } }
+`
+	valuesOne   = "#include \"values.h\"\nstatic long n = 700;\nstatic V none(0);\nlong one() { return ++n + none.n; }\n"
+	valuesTwo   = "#include \"values.h\"\nlong two() { return Counter().up(0) + 200; }\n"
+	valuesThere = "#include \"values.h\"\nlong n = 700;\nstatic V none(0);\nlong two() { return Counter().up(0) + 200 + none.n; }\n"
+)
+
+func startValues(t *testing.T, optimise string) *app {
+	t.Helper()
+	a := buildFiles(t, map[string]string{"main.cpp": valuesMain, "one.cpp": valuesOne, "two.cpp": valuesTwo, "values.h": valuesHeader}, func(string) []string { return []string{"-g", optimise} })
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+	a.holds()
+	return a
+}
+
+// holds checks that no variable has begun again.
+func (a *app) holds() {
+	a.t.Helper()
+	a.want(a.next(), "hits", "100", "whole", "200", "own", "300", "member", "400", "shaped", "500", "header", "600", "one", "700", "two", "800", "made", "3")
+}
+
+// A function with other parameters keeps its static variables, and so does the
+// old one when the edit is undone.
+func TestValuesOfParameters(t *testing.T) {
+	t.Parallel()
+	a := startValues(t, "-O0")
+	for _, c := range [][]string{
+		{"static long hits(int by)", "static long hits(int by, int)", "hits(1)", "hits(1, 0)"},
+		{"long whole(int by)", "long whole(int by, int)", "whole(1)", "whole(1, 0)"},
+		{"long own(int by)", "long own(int by, int)", "own(1)", "own(1, 0)"},
+		{"long up(int by); }", "long up(int by) const; }", "Member::up(int by)", "Member::up(int by) const"},
+	} {
+		said := a.edit("main.cpp", c...)
+		if a.blind(said) {
+			a.holds()
+			return
+		}
+		a.patched(said, "show(long)", "*")
+		a.holds()
+		var back []string
+		for i := 0; i < len(c); i += 2 {
+			back = append(back, c[i+1], c[i])
+		}
+		a.patched(a.edit("main.cpp", back...), "show(long)", "*")
+		a.holds()
+	}
+	const why = "its value would be lost"
+	contains(t, a.edit("main.cpp", "static long hits(int by) { static long n = 100; n += by; return n; }", "namespace ns { long hits(int by) { static long n = 100; n += by; return n; } }", " hits(1)", " ns::hits(1)"), "not patched", why)
+	a.holds()
+}
+
+func TestValuesInHeader(t *testing.T) {
+	t.Parallel()
+	a := startValues(t, "-O0")
+	files := map[string]string{"values.h": a.read("values.h", "shaped(T by)", "shaped(T by, int)", "up(int by)", "up(int by, int)"),
+		"main.cpp": a.read("main.cpp", "shaped(1)", "shaped(1, 0)", "Counter().up(1)", "Counter().up(1, 0)"), "two.cpp": a.read("two.cpp", "up(0)", "up(0, 0)")}
+	back := map[string]string{"values.h": a.read("values.h"), "main.cpp": a.read("main.cpp"), "two.cpp": a.read("two.cpp")}
+	said := a.both(files)
+	if a.blind(said) {
+		a.holds()
+		return
+	}
+	a.patched(said, "show(long)", "*")
+	a.holds()
+	a.patched(a.both(back), "show(long)", "*")
+	a.holds()
+}
+
+// Variables go to another file, without a function that uses them.
+func TestValuesOfOtherFile(t *testing.T) {
+	t.Parallel()
+	a := startValues(t, "-O0")
+	was := map[string]string{"one.cpp": a.read("one.cpp"), "two.cpp": a.read("two.cpp")}
+	files := map[string]string{"one.cpp": a.read("one.cpp", "static long n = 700;\nstatic V none(0);", "extern long n;", "++n + none.n", "n += 1"), "two.cpp": valuesThere}
+	said := a.both(files)
+	a.patched(said, "one()", "*")
+	contains(t, said, "two.cpp has functions or variables that were in one.cpp")
+	a.holds()
+	a.patched(a.both(was), "one()", "*")
+	a.holds()
+}
+
+// The compiler may keep an optimised file's variable in another form.
+func TestValuesOptimised(t *testing.T) {
+	t.Parallel()
+	a := startValues(t, "-O2")
+	contains(t, a.both(map[string]string{"one.cpp": a.read("one.cpp", "static long n = 700;\nstatic V none(0);", "extern long n;", "++n + none.n", "n += 1"), "two.cpp": valuesThere}), "not patched", "is optimised")
+	a.holds()
+	a.both(map[string]string{"one.cpp": valuesOne, "two.cpp": valuesTwo})
+	contains(t, a.edit("main.cpp", "static long hits(int by)", "static long hits(int by, int)", "hits(1)", "hits(1, 0)"), "not patched", "its value would be lost")
+	a.holds()
+}
