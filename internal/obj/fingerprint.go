@@ -53,6 +53,13 @@ func (f *File) Fingerprint(a *Atom) string {
 	if a.Kind == Text {
 		f.handlers(h, a)
 	}
+	if a.NoUnwind { // what it catches is unknown, too
+		for _, t := range f.Atoms {
+			if t.Section == "__gcc_except_tab" {
+				io.WriteString(h, f.Fingerprint(t))
+			}
+		}
+	}
 	s := h.sum()
 	f.fps[a] = s
 	return s

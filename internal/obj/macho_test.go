@@ -1,6 +1,8 @@
 package obj
 
 import (
+	"bytes"
+	"encoding/binary"
 	"os/exec"
 	"strings"
 	"testing"
@@ -32,5 +34,58 @@ int walk(void) { static int count = 5; return count++; }
 		if !found && f.Defs[strings.TrimSuffix(n, "@")] == nil {
 			t.Errorf("no %s in %v", n, f.Defs)
 		}
+	}
+}
+
+// With these flags, or in an unusual frame, clang describes how to unwind a
+// function in __eh_frame only.
+func TestMachOUnwind(t *testing.T) {
+	const code = `
+int g(int);
+struct S { ~S(); };
+int plain(int x) { char b[64]; for (int i = 0; i < 64; i++) b[i] = x; return g(b[x]) + 1; }
+int cleans(int x) { S s; return g(x); }
+int catches(int x) { try { return g(x); } catch (int) { return 1; } }
+int leaf(int x) { return x + 1; }
+`
+	le := binary.LittleEndian
+	for _, level := range []string{"-O0", "-O2"} {
+		for _, flag := range []string{"-fno-omit-frame-pointer", "-fomit-frame-pointer", "-fasynchronous-unwind-tables", "-mbranch-protection=standard"} {
+			f := forMac(t, ".cpp", code, level, flag)
+			for name, table := range map[string]bool{"__Z5plaini": false, "__Z6cleansi": true, "__Z7catchesi": true} {
+				a := f.Defs[name].Atom
+				if len(f.Frames[a]) != 1 || a.NoUnwind {
+					t.Errorf("%s %s: %d entries for %s", level, flag, len(f.Frames[a]), name)
+					continue
+				}
+				fr := f.Frames[a][0]
+				catch, handler := false, false
+				for _, r := range fr.FDE.Relocs {
+					catch = catch || r.Off == 25 && r.Sym.Atom != nil && r.Sym.Atom.Section == "__gcc_except_tab"
+				}
+				for _, r := range fr.CIE.Relocs {
+					handler = handler || r.Sym.Name == "___gxx_personality_v0"
+				}
+				if size := le.Uint64(fr.FDE.Data[16:]); size != a.Size || fr.FDE.Relocs[0].Sym.Atom != a || catch != table || handler != table {
+					t.Errorf("%s %s: %s has %d of %d bytes, table %v, handler %v", level, flag, name, size, a.Size, catch, handler)
+				}
+				if int(le.Uint32(fr.FDE.Data))+4 != len(fr.FDE.Data) || !bytes.Contains(fr.FDE.Data[25:], []byte{0x80 | 30, 1}) { // where the return address is
+					t.Errorf("%s %s: %s has the record %x", level, flag, name, fr.FDE.Data)
+				}
+			}
+			long := forMac(t, ".cpp", strings.Replace(code, "catch (int)", "catch (long)", 1), level, flag)
+			for name, same := range map[string]bool{"__Z7catchesi": false, "__Z6cleansi": true, "__Z4leafi": true} {
+				if got := f.Fingerprint(f.Defs[name].Atom) == long.Fingerprint(long.Defs[name].Atom); got != same {
+					t.Errorf("%s %s: %s catches another type, the same is %v", level, flag, name, got)
+				}
+			}
+		}
+	}
+	// This one signs with the other key, which its CIE says.
+	const other = "-mbranch-protection=pac-ret+b-key"
+	f, long := forMac(t, ".cpp", code, "-O0", other), forMac(t, ".cpp", strings.Replace(code, "catch (int)", "catch (long)", 1), "-O0", other)
+	a := f.Defs["__Z7catchesi"].Atom
+	if !a.NoUnwind || len(f.Frames[a]) > 0 || f.Fingerprint(a) == long.Fingerprint(long.Defs["__Z7catchesi"].Atom) {
+		t.Errorf("unknown unwind information: %v, %v", a.NoUnwind, f.Frames[a])
 	}
 }

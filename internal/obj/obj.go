@@ -32,18 +32,19 @@ const Tentative = "COMMON"
 
 // An Atom is a piece of an object file that is linked as a whole.
 type Atom struct {
-	Section string
-	Kind    Kind
-	Align   uint64
-	Lead    []byte // what a function has before it, and finds from its address
-	Data    []byte // nil for BSS
-	Size    uint64
-	Relocs  []Reloc
-	Names   []*Sym // named symbols at offset 0
-	EntSize uint64 // of a mergeable constant section
-	Group   string // of all files' sections with this name, a linker takes one file's
-	Index   int
-	Addr    uint64 // in the debug information
+	Section  string
+	Kind     Kind
+	Align    uint64
+	Lead     []byte // what a function has before it, and finds from its address
+	Data     []byte // nil for BSS
+	Size     uint64
+	Relocs   []Reloc
+	Names    []*Sym // named symbols at offset 0
+	EntSize  uint64 // of a mergeable constant section
+	Group    string // of all files' sections with this name, a linker takes one file's
+	Index    int
+	Addr     uint64 // in the debug information
+	NoUnwind bool   // an exception can't pass this code: its unwind information has an unknown form
 
 	at func(off uint64) (*Atom, uint64) // what is off bytes after its start
 }
@@ -127,7 +128,6 @@ type File struct {
 	Atoms  []*Atom
 	Defs   map[string]*Sym // named definitions
 	Frames map[*Atom][]*Frame
-	Notes  []string // things the reader could not represent
 	MachO  bool
 
 	// Sections has the debug information. It fails with fs.ErrNotExist if the file at Path is gone or another one.

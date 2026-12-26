@@ -258,6 +258,7 @@ func (f *File) readMachO(b []byte) error {
 				out.Kind = GOTPageOff12
 			case 7:
 				out.Kind = GOTPCRel32
+				clear(a.Data[off : off+4]) // how far the place is from the start of its section
 			default:
 				return fmt.Errorf("unsupported relocation type %d in %s", r.Type, s.Name)
 			}
@@ -272,7 +273,66 @@ func (f *File) readMachO(b []byte) error {
 			}
 		}
 	}
-	return f.readCompactUnwind(m, secs, refs)
+	if err := f.readCompactUnwind(m, secs, refs); err != nil {
+		return err
+	}
+	for a, fr := range f.readUnwind(m, refs) {
+		if fr != nil && len(f.Frames[a]) == 0 {
+			f.Frames[a] = []*Frame{fr}
+		}
+		a.NoUnwind = len(f.Frames[a]) == 0
+	}
+	return nil
+}
+
+// readUnwind reads the DWARF unwind information that a file has for functions
+// with an unusual frame, or that sign return addresses. What it can't read is
+// nil.
+func (f *File) readUnwind(m *macho.File, refs []*Sym) map[*Atom]*Frame {
+	s := m.Section("__eh_frame")
+	if s == nil {
+		return nil
+	}
+	b, err := s.Data()
+	if err != nil {
+		return nil
+	}
+	at := map[uint64]*Sym{}
+	for i, r := range s.Relocs {
+		if r.Extern && r.Type == 7 { // POINTER_TO_GOT
+			at[uint64(r.Addr)] = refs[r.Value]
+		} else if r.Extern && r.Type == 0 && r.Len == 3 && i > 0 && s.Relocs[i-1].Extern && s.Relocs[i-1].Type == 1 { // UNSIGNED after SUBTRACTOR
+			from, to := m.Symtab.Syms[s.Relocs[i-1].Value], m.Symtab.Syms[r.Value]
+			add := s.Addr + uint64(r.Addr) + le.Uint64(b[r.Addr:]) - from.Value
+			if a, off := f.places.find(to.Value + add); a != nil {
+				at[uint64(r.Addr)] = &Sym{Atom: a, Off: off}
+			}
+		}
+	}
+	const plain, handled = "\x01zR\x00\x01\x78\x1e\x01\x10\x0c\x1f", "\x01zPLR\x00\x01\x78\x1e\x07\x9b....\x10\x10\x0c\x1f"
+	out, personality, cies := map[*Atom]*Frame{}, map[uint64]*Sym{}, map[*Sym]*Record{}
+	for o := uint64(0); o+8 <= uint64(len(b)); {
+		end := o + 4 + uint64(le.Uint32(b[o:]))
+		if end < o+20 || end > uint64(len(b)) {
+			break
+		}
+		rec, id := b[o:end], uint64(le.Uint32(b[o+4:]))
+		if id == 0 {
+			head := string(bytes.TrimRight(rec[8:], "\x00"))
+			if head == plain {
+				personality[o] = nil
+			} else if p := at[o+19]; p != nil && len(head) == len(handled) && head[:11]+"...."+head[15:] == handled {
+				personality[o] = p
+			}
+		} else if fn := at[o+8]; fn != nil {
+			out[fn.Atom] = nil
+			if p, ok := personality[o+4-id]; ok && fn.Off == 0 && len(rec) > 24 && 25+int(rec[24]) <= len(rec) {
+				out[fn.Atom] = makeFrame(fn, le.Uint64(rec[16:]), p, at[o+25], rec[25+int(rec[24]):], cies)
+			}
+		}
+		o = end
+	}
+	return out
 }
 
 // readCompactUnwind turns Apple's compact unwind entries into DWARF ones,
@@ -316,30 +376,36 @@ func (f *File) readCompactUnwind(m *macho.File, secs []*machoSection, refs []*Sy
 		pers, lsda := at[o+16], at[o+24]
 		cfi, ok := arm64CFI(enc)
 		if !ok {
-			f.Notes = append(f.Notes, fmt.Sprintf("no unwind information for %s (encoding %#x)", fn.Atom.Name(), enc))
+			fn.Atom.NoUnwind = true // unless there is another entry
 			continue
 		}
-		cie := cies[pers]
-		if cie == nil {
-			cie = makeCIE(pers)
-			cies[pers] = cie
-		}
-		fde := &Record{Data: make([]byte, 24)}
-		le.PutUint64(fde.Data[16:], uint64(size))
-		fde.Relocs = []Reloc{{Off: 8, Kind: Abs64, Sym: fn}}
-		if pers != nil {
-			fde.Data = append(fde.Data, 8)
-			if lsda != nil {
-				fde.Relocs = append(fde.Relocs, Reloc{Off: 25, Kind: Abs64, Sym: lsda})
-			}
-			fde.Data = append(fde.Data, make([]byte, 8)...)
-		} else {
-			fde.Data = append(fde.Data, 0)
-		}
-		fde.Data = finish(append(fde.Data, cfi...))
-		f.Frames[fn.Atom] = append(f.Frames[fn.Atom], &Frame{Func: fn.Atom, CIE: cie, FDE: fde})
+		f.Frames[fn.Atom] = append(f.Frames[fn.Atom], makeFrame(fn, uint64(size), pers, lsda, cfi, cies))
 	}
 	return nil
+}
+
+// makeFrame writes the unwind information of a function whose CIE is one of
+// makeCIE.
+func makeFrame(fn *Sym, size uint64, pers, lsda *Sym, cfi []byte, cies map[*Sym]*Record) *Frame {
+	cie := cies[pers]
+	if cie == nil {
+		cie = makeCIE(pers)
+		cies[pers] = cie
+	}
+	fde := &Record{Data: make([]byte, 24)}
+	le.PutUint64(fde.Data[16:], size)
+	fde.Relocs = []Reloc{{Off: 8, Kind: Abs64, Sym: fn}}
+	if pers != nil {
+		fde.Data = append(fde.Data, 8)
+		if lsda != nil {
+			fde.Relocs = append(fde.Relocs, Reloc{Off: 25, Kind: Abs64, Sym: lsda})
+		}
+		fde.Data = append(fde.Data, make([]byte, 8)...)
+	} else {
+		fde.Data = append(fde.Data, 0)
+	}
+	fde.Data = finish(append(fde.Data, cfi...))
+	return &Frame{Func: fn.Atom, CIE: cie, FDE: fde}
 }
 
 // finish pads a record and fills in its length.

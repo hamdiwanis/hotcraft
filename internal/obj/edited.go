@@ -11,7 +11,7 @@ import (
 // their code is all that does. Each has one body, which only this source can
 // have, and refers to nothing that known doesn't tell and the old file had not.
 func Edited(a, b *File, known func(name string) bool) (names []string, ok bool) {
-	if a.ExecStack != b.ExecStack || !slices.Equal(a.Notes, b.Notes) || !slices.Equal(a.Startup(), b.Startup()) ||
+	if a.ExecStack != b.ExecStack || !slices.Equal(a.Startup(), b.Startup()) ||
 		!slices.Equal(a.Exits(), b.Exits()) || !slices.Equal(a.Elsewhere(), b.Elsewhere()) || !maps.EqualFunc(a.Lambdas, b.Lambdas, sameLambda) {
 		return nil, false
 	}

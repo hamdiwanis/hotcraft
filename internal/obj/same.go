@@ -25,7 +25,7 @@ func Same(a, b *File) (pairs map[string]Pair, why string) {
 			}
 		}
 	}
-	if a.ExecStack != b.ExecStack || !slices.Equal(a.Notes, b.Notes) || !slices.Equal(a.Exits(), b.Exits()) || !slices.Equal(a.Elsewhere(), b.Elsewhere()) {
+	if a.ExecStack != b.ExecStack || !slices.Equal(a.Exits(), b.Exits()) || !slices.Equal(a.Elsewhere(), b.Elsewhere()) {
 		return nil, "more than the code differs"
 	}
 	for n, s := range b.Defs {

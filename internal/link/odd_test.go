@@ -520,3 +520,15 @@ func TestStaticsOnMacOS(t *testing.T) {
 		t.Errorf("f has %d parts", n)
 	}
 }
+
+func TestUnknownUnwindInformation(t *testing.T) {
+	cc := compilers()["darwin"]
+	if cc == nil {
+		t.Skip("no clang")
+	}
+	const text = "int g(void); int f(void) { return g() + 1; }"
+	for flag, refused := range map[string]string{"-fomit-frame-pointer": "", "-mbranch-protection=pac-ret+b-key": "can't read the unwind information of _f"} {
+		e := edit{a: text, b: "int g(void) { return 2; }", file: "a.c", text: strings.Replace(text, "1", "2", 1), refused: refused, patched: []string{"f"}}
+		e.check(t, "darwin", append(slices.Clone(cc[0]), flag))
+	}
+}

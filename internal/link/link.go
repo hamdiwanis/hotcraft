@@ -533,6 +533,9 @@ func (l *linker) follow() {
 	for ; l.seen < len(l.order); l.seen++ {
 		pl := l.order[l.seen]
 		l.checkFirstUse(pl)
+		if pl.atom.NoUnwind {
+			l.reason("hotcraft can't read the unwind information of %s, so an exception couldn't pass it", pl.atom.Name())
+		}
 		for _, r := range pl.atom.Relocs {
 			l.visit(pl, r, false)
 		}
