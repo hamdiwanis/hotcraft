@@ -158,7 +158,7 @@ static int make_jump(uint64_t at, uint64_t to, unsigned char *out) {
 	out[7] = 4;
 	return 0;
 }
-#elif defined(__x86_64__)
+#elif defined(__x86_64__) && defined(__linux__)
 enum { JUMP_SIZE = 5 };
 static int make_jump(uint64_t at, uint64_t to, unsigned char *out) {
 	unsigned char before = to >> 62; // how many prefixes, which change nothing
@@ -172,7 +172,7 @@ static int make_jump(uint64_t at, uint64_t to, unsigned char *out) {
 	return 0;
 }
 #else
-#error "hotcraft: unsupported CPU"
+#error "hotcraft works on Linux x86-64 and on Macs with Apple silicon"
 #endif
 
 static int read_full(int fd, void *p, size_t n) {
@@ -627,6 +627,27 @@ static void resume_threads(void) {
 	nstopped = 0;
 }
 
+// A thread that was stopped, and a copy of the part of its stack that is in
+// use, which follows this. Without a program counter, it's a stack that no
+// thread is on at the moment.
+struct thread {
+	uint64_t pc, sp, fp, link, regs[31];
+	uint64_t low, from, size; // where the stack's memory begins; what is copied
+};
+
+// state fills in what is known of a stopped thread.
+static int state(size_t i, struct thread *t) {
+	arm_thread_state64_t st;
+	mach_msg_type_number_t c = ARM_THREAD_STATE64_COUNT;
+	if (thread_get_state(stopped[i], ARM_THREAD_STATE64, (thread_state_t)&st, &c)) return -1;
+	t->pc = arm_thread_state64_get_pc(st);
+	t->sp = arm_thread_state64_get_sp(st);
+	t->fp = arm_thread_state64_get_fp(st);
+	t->link = arm_thread_state64_get_lr(st);
+	memcpy(t->regs, st.__x, sizeof st.__x);
+	return 0;
+}
+
 // stop_threads suspends every other thread. Until resume_threads, nothing
 // may take a lock (malloc, stdio): a stopped thread could hold it.
 static int stop_threads(const struct redirect *r, size_t n) {
@@ -653,18 +674,8 @@ static int stop_threads(const struct redirect *r, size_t n) {
 			stopped[nstopped++] = list[i];
 			found = 1;
 			// Reading the state waits until the thread has really stopped.
-#if defined(__aarch64__)
-			arm_thread_state64_t st;
-			mach_msg_type_number_t c = ARM_THREAD_STATE64_COUNT;
-			if (!thread_get_state(list[i], ARM_THREAD_STATE64, (thread_state_t)&st, &c) &&
-			    inside(arm_thread_state64_get_pc(st), r, n))
-				bad = bad ? bad : 1;
-#else
-			x86_thread_state64_t st;
-			mach_msg_type_number_t c = x86_THREAD_STATE64_COUNT;
-			if (!thread_get_state(list[i], x86_THREAD_STATE64, (thread_state_t)&st, &c) && inside(st.__rip, r, n))
-				bad = bad ? bad : 1;
-#endif
+			struct thread t;
+			if (!state(nstopped - 1, &t) && inside(t.pc, r, n)) bad = bad ? bad : 1;
 		}
 		mach_vm_deallocate(self, (mach_vm_address_t)list, count * sizeof *list);
 		if (running && !found) usleep(100); // it may just be ending
@@ -714,28 +725,15 @@ static size_t walk(void) {
 		head[0] = id.thread_id;
 		head[1] = (uint64_t)(used.user_time.seconds + used.system_time.seconds) * 1000000u +
 			  (uint64_t)(used.user_time.microseconds + used.system_time.microseconds);
-#if defined(__aarch64__)
-		arm_thread_state64_t st;
-		c = ARM_THREAD_STATE64_COUNT;
-		if (thread_get_state(stopped[i], ARM_THREAD_STATE64, (thread_state_t)&st, &c)) {
+		struct thread t;
+		if (state(i, &t)) {
 			unseen = 1;
 			continue;
 		}
 		n += 6;
-		frames[n++] = arm_thread_state64_get_pc(st);
-		frames[n++] = arm_thread_state64_get_lr(st);
-		uint64_t fp = arm_thread_state64_get_fp(st), first = arm_thread_state64_get_sp(st);
-#else
-		x86_thread_state64_t st;
-		c = x86_THREAD_STATE64_COUNT;
-		if (thread_get_state(stopped[i], x86_THREAD_STATE64, (thread_state_t)&st, &c)) {
-			unseen = 1;
-			continue;
-		}
-		n += 6;
-		frames[n++] = st.__rip;
-		uint64_t fp = st.__rbp, first = st.__rsp;
-#endif
+		frames[n++] = t.pc;
+		frames[n++] = t.link;
+		uint64_t fp = t.fp, first = t.sp;
 		int cut = interrupts(head[6]);
 		head[3] = first;
 		for (int depth = 0; fp; depth++) {
@@ -775,37 +773,6 @@ static size_t stacks(void) {
 	return n;
 }
 
-// A thread that was stopped, and a copy of the part of its stack that is in
-// use, which follows this. Without a program counter, it's a stack that no
-// thread is on at the moment.
-struct thread {
-	uint64_t pc, sp, fp, link, regs[31];
-	uint64_t low, from, size; // where the stack's memory begins; what is copied
-};
-
-// state fills in what is known of a stopped thread.
-static int state(size_t i, struct thread *t) {
-#if defined(__aarch64__)
-	arm_thread_state64_t st;
-	mach_msg_type_number_t c = ARM_THREAD_STATE64_COUNT;
-	if (thread_get_state(stopped[i], ARM_THREAD_STATE64, (thread_state_t)&st, &c)) return -1;
-	t->pc = arm_thread_state64_get_pc(st);
-	t->sp = arm_thread_state64_get_sp(st);
-	t->fp = arm_thread_state64_get_fp(st);
-	t->link = arm_thread_state64_get_lr(st);
-	memcpy(t->regs, st.__x, sizeof st.__x);
-#else
-	x86_thread_state64_t st;
-	mach_msg_type_number_t c = x86_THREAD_STATE64_COUNT;
-	if (thread_get_state(stopped[i], x86_THREAD_STATE64, (thread_state_t)&st, &c)) return -1;
-	t->pc = st.__rip;
-	t->sp = st.__rsp;
-	t->fp = st.__rbp;
-	memcpy(t->regs, &st, sizeof st < sizeof t->regs ? sizeof st : sizeof t->regs);
-#endif
-	return 0;
-}
-
 enum { MOST = 64 << 20 };
 
 static struct area {
@@ -836,7 +803,7 @@ static ssize_t threads(unsigned char *out) {
 		while (k < nareas && (t.sp < areas[k].from || t.sp >= areas[k].to)) k++;
 		if ((bad = k == nareas)) break;
 		areas[k].used = 1;
-		uint64_t from = t.sp - 128 < areas[k].from ? areas[k].from : t.sp - 128; // x86-64's red zone
+		uint64_t from = t.sp - 128 < areas[k].from ? areas[k].from : t.sp - 128; // the red zone
 		t.low = from & ~7ull;
 		bad = !(n = add_stack(out, n, t, from, areas[k].to));
 	}
@@ -1599,7 +1566,7 @@ static void agent_init(void) {
 // The loader can't add to the thread-locals of threads that run. Those that a
 // patch adds are in a block of memory that each thread gets when it first uses
 // one. Blocks stay in the list when their thread ends, for the next one.
-#if (defined(__linux__) && defined(__x86_64__)) || (defined(__APPLE__) && defined(__aarch64__))
+#if (defined(__linux__) && defined(__x86_64__)) || defined(__APPLE__)
 #define TLS_SIZE (256u << 10)
 #define TLS_HEAD 4096
 
@@ -1672,7 +1639,7 @@ static uint64_t hotcraft_tls(const uint64_t *var) {
 static uint64_t thread_local_function(void) { return (uint64_t)(uintptr_t)hotcraft_tls; }
 #endif
 
-#if defined(__APPLE__) && defined(__aarch64__)
+#ifdef __APPLE__
 extern char hotcraft_tls[];
 static pthread_key_t tls_key;
 __attribute__((visibility("hidden"))) uint64_t hotcraft_tls_slot;

@@ -118,7 +118,6 @@ static void climb(struct crash *c, ucontext_t *uc) {
 	unw_context_t ctx;
 	unw_cursor_t cur;
 	unw_getcontext(&ctx);
-#if defined(__aarch64__)
 	uint64_t *w = (uint64_t *)&ctx;
 	memcpy(w, registers(uc), 33 * 8);
 	for (int i = 0; i < 32; i++) memcpy(&w[34 + i], &uc->uc_mcontext->__ns.__v[i], 8);
@@ -141,17 +140,10 @@ static void climb(struct crash *c, ucontext_t *uc) {
 		}
 		exact = 0;
 	} while (unw_step(&cur) > 0);
-#else
-	(void)c, (void)uc, (void)ctx, (void)cur;
-#endif
 }
 
 static void set_vectors(ucontext_t *uc, const uint64_t *vec) {
-#if defined(__aarch64__)
 	memcpy(&uc->uc_mcontext->__ns.__v, vec, 256);
-#else
-	(void)uc, (void)vec;
-#endif
 }
 
 static int foreign(const siginfo_t *si) { return si->si_pid && si->si_pid != home; }
