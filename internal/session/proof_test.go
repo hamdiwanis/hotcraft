@@ -61,6 +61,7 @@ int picks(int n) {
 	}
 	return -1;
 }
+std::string last;
 int plain(int n) {
 	Both both;
 	Own o;

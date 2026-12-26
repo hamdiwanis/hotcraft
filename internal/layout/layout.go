@@ -782,7 +782,7 @@ func unnamed(d *data, e *dwarf.Entry) (*dwarf.Entry, error) {
 	r := d.Reader()
 	r.Seek(off)
 	t, err := r.Next()
-	if err != nil || t == nil || t.Val(dwarf.AttrName) != nil || t.Tag != dwarf.TagStructType && t.Tag != dwarf.TagClassType && t.Tag != dwarf.TagUnionType {
+	if err != nil || t == nil || t.Val(dwarf.AttrName) != nil || t.Val(dwarf.AttrSignature) != nil || t.Tag != dwarf.TagStructType && t.Tag != dwarf.TagClassType && t.Tag != dwarf.TagUnionType {
 		return nil, err
 	}
 	for t.Children {
