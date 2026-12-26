@@ -31,6 +31,25 @@ extern "C" int alias(int) __attribute__((alias("_Z4twini")));
 int main() { return step(1); }
 `
 
+// gcc has a file call its own functions by another name.
+func TestEditedCalled(t *testing.T) {
+	const text = "int f(int x) { return x + 1; }\nint g(int x) { return x * 5; }\n"
+	in := func(text string) *File {
+		return compile(t, ".cpp", text, "-O0", "-fPIC", "-fno-semantic-interposition")
+	}
+	calls := strings.Replace(text, "x * 5", "f(x) * 5", 1)
+	for _, c := range []struct{ was, is, names string }{
+		{calls, strings.Replace(calls, "x + 1", "x + 2", 1), "_Z1fi"},
+		{text, calls, "_Z1gi"},
+		{calls, text, "_Z1gi"},
+	} {
+		names, ok := Edited(in(c.was), in(c.is), func(string) bool { return false })
+		if !ok || len(names) != 1 || !strings.HasSuffix(names[0], c.names) {
+			t.Errorf("%q: %q %v", c.is, names, ok)
+		}
+	}
+}
+
 func TestEdited(t *testing.T) {
 	edited := edited
 	if runtime.GOOS == "darwin" { // it has no aliases

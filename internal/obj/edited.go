@@ -17,7 +17,7 @@ func Edited(a, b *File, known func(name string) bool) (names []string, ok bool) 
 	}
 	for _, f := range [2][2]*File{{a, b}, {b, a}} {
 		for n, s := range f[0].Defs {
-			if o := f[1].Defs[n]; s.Atom != nil && !numberedByOrder(n) && (o == nil || o.Atom == nil || o.Global != s.Global || o.Weak != s.Weak || o.Hidden != s.Hidden) {
+			if o := f[1].Defs[n]; s.Atom != nil && !numberedByOrder(n) && !f[0].again(n) && (o == nil || o.Atom == nil || o.Global != s.Global || o.Weak != s.Weak || o.Hidden != s.Hidden) {
 				return nil, false
 			}
 		}
@@ -29,7 +29,7 @@ func Edited(a, b *File, known func(name string) bool) (names []string, ok bool) 
 		}
 	}
 	for n, s := range b.Defs {
-		if s.Atom == nil || numberedByOrder(n) || a.Fingerprint(a.Defs[n].Atom) == b.Fingerprint(s.Atom) {
+		if s.Atom == nil || numberedByOrder(n) || b.again(n) || a.Fingerprint(a.Defs[n].Atom) == b.Fingerprint(s.Atom) {
 			continue
 		}
 		is, was := s.Atom, a.Defs[n].Atom
@@ -50,11 +50,20 @@ func Edited(a, b *File, known func(name string) bool) (names []string, ok bool) 
 // sameLambda leaves out where a lambda is.
 func sameLambda(a, b Lambda) bool { return a.Captures == b.Captures && a.Text == b.Text }
 
+// again reports whether a name is gcc's second one for a function that others
+// can use, by which its own file calls it.
+func (f *File) again(name string) bool {
+	first, _, ok := strings.Cut(name, ".localalias")
+	is, of := f.Defs[name], f.Defs[first]
+	return ok && of != nil && is != nil && is.Atom != nil && is.Atom == of.Atom && is.Off == of.Off
+}
+
 // simple reports whether a function has nothing to do with others.
 func (f *File) simple(s *Sym) bool {
 	of, _ := Coroutine(s.Name)
 	_, lambda := f.Lambdas[s.Name]
-	return !s.Weak && !s.Picks && s.Off == 0 && len(s.Atom.Names) == 1 && s.Atom.Group == "" && len(f.Parts(s.Atom)) <= 1 &&
+	others := slices.ContainsFunc(s.Atom.Names, func(o *Sym) bool { return o != s && !f.again(o.Name) })
+	return !s.Weak && !s.Picks && s.Off == 0 && !others && s.Atom.Group == "" && len(f.Parts(s.Atom)) <= 1 &&
 		strings.TrimPrefix(s.Name, "_") != "main" && !IsPart(s.Name) && !IsCoroutine(s.Name) && of == "" && !lambda && len(f.Mentions(s.Name)) == 0
 }
 
