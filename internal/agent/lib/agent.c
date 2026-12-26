@@ -258,7 +258,7 @@ static void call_agent(void) {
 }
 
 // What stop_threads returns if it fails.
-enum { HERE = 1, SLOW = -1, DEAF = -2, UNLISTED = -3, CROWDED = -4, SMALL = -5 };
+enum { HERE = 1, SLOW = -1, DEAF = -2, UNLISTED = -3, CROWDED = -4, SMALL = -5, FILTERED = -6 };
 enum { MANY = 4096 }; // threads that can be stopped, as the messages say
 static uint64_t stopped_since;
 
@@ -268,6 +268,7 @@ static int say(int why) {
 	case DEAF: return FAIL("a thread of the program blocks signals, so it can't be stopped safely");
 	case UNLISTED: return FAIL("the program's threads can't be listed: it has no free file descriptor, or can't see /proc");
 	case SMALL: return FAIL("a thread of the program has no room for a signal on its stack, so it can't be stopped safely");
+	case FILTERED: return FAIL("a thread of the program restricts its own system calls (seccomp) and could be killed by a signal");
 	case CROWDED: return FAIL("the program has more than 4096 threads, so they can't all be stopped");
 	}
 	return FAIL("the program's threads didn't stop in time");
@@ -1217,6 +1218,14 @@ static void see_main(void) {
 	main_safe = !sigaltstack(0, &st) && !(st.ss_flags & SS_DISABLE);
 }
 
+// filters tells how the thread's system calls are restricted, from its status:
+// the mode and the number of filters. Some may be there from the start.
+static uint64_t filters(void) {
+	const char *mode = strstr(about, "\nSeccomp:\t"), *n = strstr(about, "\nSeccomp_filters:\t");
+	return (mode ? strtoull(mode + 10, 0, 10) << 32 : 0) + (n ? strtoull(n + 18, 0, 10) : 0);
+}
+
+static uint64_t our_filters; // of the agent's thread
 static int active; // whether that thread goes on by itself, as soon as there is a CPU for it
 
 // check_thread tells whether a signal stops a thread at once.
@@ -1238,6 +1247,7 @@ static int check_thread(pid_t tid, const struct redirect *r, size_t n) {
 		for (int field = 2; at && field < 9; field++) at = strchr(at + 1, ' ');
 		return at && strtoull(at, 0, 10) & 0x10 ? WORKER : DEAF; // PF_IO_WORKER: the kernel's own, for io_uring
 	}
+	if (filters() > our_filters) return FILTERED; // on_stop makes calls too
 	char *last = read_about(tid, "syscall") > 0 ? strrchr(about, ' ') : 0;
 	if (!last) return READY; // it runs, so its stack isn't known
 	uint64_t pc = strtoull(last, 0, 16);
@@ -1281,6 +1291,7 @@ static int each_thread(int stop, const struct redirect *r, size_t n) {
 	static char buf[32768];
 	int fd = open_tasks(), rc = 0;
 	if (fd < 0) return UNLISTED;
+	our_filters = read_about(me, "status") > 0 ? filters() : 0;
 	nworkers = 0;
 	for (long got; !rc && (got = syscall(SYS_getdents64, fd, buf, sizeof buf)) > 0;)
 		for (long o = 0; !rc && o < got;) {
@@ -1371,7 +1382,7 @@ static uint64_t exposed[MANY][2 + REGS];
 static int expose(int fd) {
 	int busy;
 	uint64_t give_up = now_ns() + 1000000000u;
-	for (useconds_t t = 1000; (busy = stop_threads(0, 0)) && busy != CROWDED && now_ns() < give_up; usleep(t), t = longer(t)) resume_threads();
+	for (useconds_t t = 1000; (busy = stop_threads(0, 0)) && busy != CROWDED && busy != FILTERED && now_ns() < give_up; usleep(t), t = longer(t)) resume_threads();
 	int failed = busy ? say(busy) : 0;
 	size_t n = failed ? 0 : __atomic_load_n(&parked, __ATOMIC_SEQ_CST) & 0xffff;
 	if (n > MANY) n = MANY;
@@ -2018,7 +2029,7 @@ static int commit(uint64_t *ns) {
 		if (used >= 0 && t0 - start > 1000000000u) return FAIL("in use: %ld", used);
 		*ns = now_ns() - stopped_since;
 		if (!busy) return rc;
-		if (busy == CROWDED) break;
+		if (busy == CROWDED || busy == FILTERED) break;
 		// Signals are also blocked for a moment while a thread leaves a signal
 		// handler or starts another thread. Only one that keeps it up can't be stopped.
 		if (busy != DEAF && busy != SMALL) stuck_since = 0;

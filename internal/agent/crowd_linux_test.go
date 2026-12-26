@@ -360,6 +360,52 @@ func TestSmallStacks(t *testing.T) {
 	}
 }
 
+const filtered = `
+#include <linux/filter.h>
+#include <linux/seccomp.h>
+#include <poll.h>
+#include <pthread.h>
+#include <stddef.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+volatile unsigned rounds;
+static void *thread(void *p) {
+	struct sock_filter all[] = {BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_gettid, 0, 1), BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS),
+		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW)};
+	struct sock_fprog prog = {sizeof all / sizeof *all, all};
+	if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) || prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog)) return p;
+	for (;; rounds++) poll(0, 0, 10);
+}
+int main(void) {
+	pthread_t t;
+	pthread_create(&t, 0, thread, 0);
+	for (;;) pause();
+}
+`
+
+// The signal that stops a thread has it make system calls, and it may have
+// forbidden them. hotcraft's own thread has the filters from the start too.
+func TestFilteredThread(t *testing.T) {
+	c, at := variables(t, filtered, []string{"rounds"})
+	for i, end := uint32(1), time.Now().Add(time.Minute); i < 4; i++ {
+		for {
+			b, err := c.Read(at[0], 4)
+			if err != nil || time.Now().After(end) {
+				t.Fatalf("the thread doesn't go on: %v", err)
+			}
+			if le.Uint32(b) >= 10*i {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if stacks, err := c.Stacks(nil, nil); err == nil || !strings.Contains(err.Error(), "restricts its own system calls") {
+			t.Fatalf("%d threads, %v", len(stacks), err)
+		}
+	}
+}
+
 const ring = `
 #include <linux/io_uring.h>
 #include <pthread.h>
