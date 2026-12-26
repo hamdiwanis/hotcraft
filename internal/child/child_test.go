@@ -94,7 +94,7 @@ func TestTimeToCleanUp(t *testing.T) {
 		if err := os.WriteFile(half, nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		pids, stop := begin(t, alone, `sh -c 'trap "sleep 0.3; rm `+half+`; exit 1" TERM; echo $$ > new; mv new pids; while :; do sleep 0.01; done'; true`)
+		pids, stop := begin(t, alone, `sh -c 'trap "sh -c \"sleep 0.3; rm `+half+`\"; exit 1" TERM; echo $$ > new; mv new pids; while :; do sleep 0.01; done'; true`)
 		if err := stop(); err != errStop {
 			t.Errorf("Run returned %v", err)
 		}

@@ -1473,6 +1473,9 @@ nested function's jump to a label of the function around it went to the old copy
   stack, so hotcraft can't see it. If the signal came in the first bytes of a
   function and that function is patched before the coroutine goes on, the program
   crashes.
+- **Linux without `ptrace`:** a program that gave a thread an alternate stack for
+  signals and has freed that memory since can crash at a save, because hotcraft's
+  signal runs there too.
 - **Linux without `ptrace`:** if a debugger is attached, or a container forbids
   `ptrace`, hotcraft pauses threads with a signal and says so. Waiting
   calls then return early, a thread that blocks all signals makes the patch

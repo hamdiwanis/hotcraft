@@ -127,18 +127,20 @@ type id struct {
 }
 
 func stop(pid int) {
-	asked := map[id]bool{}
+	known := map[id]bool{} // whether it was asked
 	for t := time.Now(); time.Since(t) < 2*Grace; time.Sleep(10 * time.Millisecond) {
-		left := family(processes(), pid, asked)
+		left, first := family(processes(), pid, known), len(known) == 0
 		if len(left) == 0 {
 			return
 		}
 		for _, p := range left {
 			if time.Since(t) > Grace {
 				syscall.Kill(p.pid, syscall.SIGKILL)
-			} else if !asked[p] {
-				asked[p] = true
-				syscall.Kill(p.pid, syscall.SIGTERM)
+			} else if !known[p] {
+				// One that comes later may be cleaning up.
+				if known[p] = first || time.Since(t) > Grace/2; known[p] {
+					syscall.Kill(p.pid, syscall.SIGTERM)
+				}
 			}
 		}
 	}
@@ -152,7 +154,7 @@ func family(all []process, pid int, known map[id]bool) (out []id) {
 		grown = false
 		for _, p := range all {
 			i := id{p.pid, p.began}
-			if !in[p.pid] && (p.pid == pid || p.group == pid || in[p.parent] || known[i]) {
+			if _, ok := known[i]; !in[p.pid] && (ok || p.pid == pid || p.group == pid || in[p.parent]) {
 				in[p.pid], grown = true, true
 				out = append(out, i)
 			}
