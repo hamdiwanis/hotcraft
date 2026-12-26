@@ -364,6 +364,15 @@ func TestThunks(t *testing.T) {
 		if k := p.Globals["_ZTv0_n24_N1V1bEv"]; k.Addr != thunk.Addr {
 			t.Errorf("%s: the thunk went from %#x to %#x", cc, thunk.Addr, k.Addr)
 		}
+		if runtime.GOARCH == "amd64" && !strings.Contains(cc[0], "clang") {
+			with := func(option string) *obj.File {
+				return object(t, slices.Concat(cc, []string{"-x", "c++", "-fno-stack-protector", "-fcf-protection=" + option}), strings.NewReplacer("CODE", "1", "V v; ", "", "return f(&v);", "V v; return f(&v);").Replace(text))
+			}
+			p := started("linux", map[string]*obj.File{"a.c": with("none"), "b.c": p.Objects["b.c"]})
+			if _, err := p.Link([]Change{{Source: "a.c", New: with("full")}}); err == nil || !strings.Contains(err.Error(), "has several functions, and one of them changed") {
+				t.Errorf("%s: the thunk starts with another instruction: %v", cc, err)
+			}
+		}
 		l, err := p.Link([]Change{{Source: "a.c", New: make("1", "return f(&v);", "struct W : V { int w; } w; return f(&w);")}})
 		if err != nil {
 			t.Fatalf("%s: a new class: %v", cc, err)
