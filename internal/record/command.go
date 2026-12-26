@@ -16,10 +16,13 @@ type command struct {
 	path string
 	dir  string
 	args []string
+	env  []string
 }
 
-// marks the contents of the response file that the argument before names
-const text = 1 << 31
+const (
+	text     = 1 << 31 // marks the contents of the response file that the argument before names
+	variable = 1 << 30
+)
 
 // lib/record.c writes the same format.
 func (c *command) encode() []byte {
@@ -30,6 +33,9 @@ func (c *command) encode() []byte {
 	}
 	add(c.path, 0)
 	add(c.dir, 0)
+	for _, v := range c.env {
+		add(v, variable)
+	}
 	for _, a := range c.args {
 		add(a, 0)
 		if file, ok := strings.CutPrefix(a, "@"); ok {
@@ -50,8 +56,8 @@ func commands(log []byte) []*command {
 			return "", 0, false
 		}
 		n := binary.NativeEndian.Uint32(*b)
-		mark := n & text
-		if n &^= text; int64(n) > int64(len(*b)-4) {
+		mark := n & (text | variable)
+		if n &^= mark; int64(n) > int64(len(*b)-4) {
 			return "", 0, false
 		}
 		s := string((*b)[4 : 4+n])
@@ -65,13 +71,17 @@ func commands(log []byte) []*command {
 			return out
 		}
 		b := []byte(one)
-		c := &command{}
+		c := &command{env: []string{}}
 		c.path, _, _ = next(&b)
 		c.dir, _, _ = next(&b)
 		for {
 			s, mark, ok := next(&b)
 			if !ok {
 				break
+			}
+			if mark == variable {
+				c.env = append(c.env, s)
+				continue
 			}
 			if n := len(c.args); mark != 0 && n > 0 {
 				c.args = append(c.args[:n-1], expand(s, c.dir, 0)...)
@@ -166,6 +176,7 @@ type compile struct {
 	Dir    string
 	Source string
 	Args   []string
+	Env    []string // of the variables that count
 }
 
 const (
@@ -176,6 +187,19 @@ const (
 
 // own are the names of compilers that can't be recognised.
 func (c *command) products(own []string) []*product {
+	all := c.made(own)
+	for _, p := range all {
+		for i := range p.Compiles {
+			p.Compiles[i].Env = relevant(c.env)
+			if p.rank == direct {
+				p.Compiles[i].Env = slices.DeleteFunc(p.Compiles[i].Env, func(v string) bool { return strings.HasPrefix(v, inPath) })
+			}
+		}
+	}
+	return all
+}
+
+func (c *command) made(own []string) []*product {
 	args := slices.Clone(c.args)
 	name := filepath.Base(args[0])
 	if name == filepath.Base(c.path) {
@@ -252,11 +276,10 @@ func init() {
 		keepValue: `-A -B -D -F -I -U -Xassembler -Xclang -Xpreprocessor --param --sysroot -arch -idirafter -iframework
 			-imacros -imultilib -include -include-pch -iprefix -iquote -isysroot -isystem -ivfsoverlay -iwithprefix
 			-iwithprefixbefore -mllvm -target`,
-		dropValue: `-MF -MJ -MQ -MT --serialize-diagnostics -aux-info -dumpbase -dumpbase-ext -dumpdir -index-store-path
-			-wrapper -L -T -Xlinker -bundle_loader -compatibility_version -current_version -e -exported_symbols_list
+		dropValue: `-wrapper -L -T -Xlinker -bundle_loader -compatibility_version -current_version -e -exported_symbols_list
 			-force_load -framework -install_name -l -rpath -u -undefined -unexported_symbols_list -weak_framework
 			-weak_library -z`,
-		drop: `-MD -MG -MMD -MP -bundle -dynamiclib -no-pie -nodefaultlibs -nostartfiles -nostdlib -pie -r -rdynamic
+		drop: `-bundle -dynamiclib -no-pie -nodefaultlibs -nostartfiles -nostdlib -pie -r -rdynamic
 			-s -shared -static -static-libgcc -static-libstdc++ -static-pie -c`,
 	} {
 		for _, o := range strings.Fields(list) {
@@ -271,6 +294,7 @@ func compiled(dir string, compiler, args []string, rank int) []*product {
 	var flags, in, dirs, libs []string
 	out, lang, header := "", "", ""
 	only, shared := false, false
+	args = compdb.Quiet(args)
 	for i := 0; i < len(args); i++ {
 		a, value := args[i], ""
 		if i+1 < len(args) {
@@ -319,8 +343,7 @@ func compiled(dir string, compiler, args []string, rank int) []*product {
 					in = append(in, abs(dir, l))
 				}
 			}
-		case strings.HasPrefix(a, "-MF"), strings.HasPrefix(a, "-MT"), strings.HasPrefix(a, "-MQ"), strings.HasPrefix(a, "-MJ"),
-			strings.HasPrefix(a, "-Wp,-M"), strings.HasPrefix(a, "-save-temps"), strings.HasPrefix(a, "-T"):
+		case strings.HasPrefix(a, "-T"):
 		case strings.HasPrefix(a, "-") || strings.HasPrefix(a, "@"):
 			flags = append(flags, a)
 		case strings.HasSuffix(lang, "-header") || lang == "" && compdb.IsHeader(a):

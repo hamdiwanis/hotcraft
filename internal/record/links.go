@@ -109,9 +109,11 @@ func Compile() {
 		os.Exit(127)
 	}
 	args := append([]string{compiler}, os.Args[1:]...)
+	env := slices.DeleteFunc(relevant(os.Environ()), func(v string) bool { return strings.HasPrefix(v, inPath) })
+	env = append(env, inPath+strings.Join(path, string(filepath.ListSeparator)))
 	if f, err := os.OpenFile(os.Getenv(logVar), os.O_WRONLY|os.O_APPEND, 0); err == nil {
 		if cwd, err := os.Getwd(); err == nil {
-			f.Write((&command{compiler, cwd, args}).encode())
+			f.Write((&command{compiler, cwd, args, env}).encode())
 		}
 		f.Close()
 	}

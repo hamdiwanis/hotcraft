@@ -115,6 +115,28 @@ func TestMakefile(t *testing.T) {
 	}
 }
 
+// TestVariablesOfBuild has a Makefile say in CPATH where a header is.
+func TestVariablesOfBuild(t *testing.T) {
+	t.Parallel()
+	for _, with := range []string{"library", "links"} {
+		t.Run(with, func(t *testing.T) {
+			t.Parallel()
+			a := scratch(t, map[string]string{
+				"small/conf.h": "struct S { char pad[4]; int v; };\n", "big/conf.h": "struct S { char pad[64]; int v; };\n",
+				"part.h":   "#include <conf.h>\nextern struct S s; int size(void); int other(void);\n",
+				"part.c":   "#include \"part.h\"\nstruct S s = {{0}, 7};\nint size(void) { return s.v; }\n",
+				"other.c":  "#include \"part.h\"\nint other(void) { return s.v; }\n",
+				"main.c":   "#include \"part.h\"\n#include <stdio.h>\n#include <unistd.h>\nint main(void) {\n\tfor (int n = 1;; n++) {\n\t\tprintf(\"n=%d size=%d other=%d\\n\", n, size(), other());\n\t\tfflush(stdout);\n\t\tusleep(20000);\n\t}\n}\n",
+				"Makefile": "export CPATH = big\nCFLAGS = -g -O0 -idirafter small\napp: part.o other.o main.o\n\t$(CC) -o $@ $^\n",
+			})
+			a.cwd, a.env = a.dir, []string{"HOTCRAFT_RECORD_WITH=" + with, "XDG_CACHE_HOME=" + filepath.Join(t.TempDir(), "cache")}
+			a.want(a.running("make"), "size", "7", "other", "7")
+			a.patched(a.edit("part.c", "return s.v", "return 1000 + s.v"), "size")
+			a.want(a.next(), "size", "1007", "other", "7")
+		})
+	}
+}
+
 func TestOneCommand(t *testing.T) {
 	t.Parallel()
 	a := project(t, "make")

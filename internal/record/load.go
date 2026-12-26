@@ -162,11 +162,12 @@ func Libraries(path string) (out []string) {
 
 func (m made) ways(of map[string]bool, exe string) map[string][]*way {
 	whole := m[exe] != nil && m[exe].unchanged(exe)
-	out := map[string][]*way{}
+	out, own := map[string][]*way{}, os.Environ()
 	for path := range of {
 		p := m[path]
 		for _, c := range p.Compiles {
 			if s := real(c.Source); exists(s) {
+				c.Args = c.within(own)
 				out[s] = append(out[s], &way{c, path, p, p.unchanged(path) || whole && !exists(path)})
 			}
 		}

@@ -58,7 +58,7 @@ func Open(ctx context.Context, folder string) (*Recorder, error) {
 	r := &Recorder{Path: filepath.Join(dir, fileName)}
 	// macOS lets no library into its make and cc.
 	if runtime.GOOS == "linux" && os.Getenv("HOTCRAFT_RECORD_WITH") != "links" {
-		if r.lib, err = agent.Compile(ctx, "recorder", library); err != nil {
+		if r.lib, err = agent.Compile(ctx, "recorder", recorder()); err != nil {
 			return nil, err
 		}
 	}
@@ -179,7 +179,7 @@ func read(path string) (made, error) {
 	if json.Unmarshal(b, &all) != nil {
 		return made{}, nil // from another version: as good as none
 	}
-	return all, nil
+	return all.usable(), nil
 }
 
 func change(path string, edit func(made)) error {

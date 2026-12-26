@@ -17,6 +17,7 @@ func TestProducts(t *testing.T) {
 		"x86_64-linux-gnu-g++-13 -ox/a.o -c -Iinc -I inc a.C":             "/b/x/a.o <- /b/a.C (/bin/x86_64-linux-gnu-g++-13 -Iinc -I inc -c a.C -o x/a.o)",
 		"cc -c a.c b.c -DX":                                               "/b/a.o <- /b/a.c (/bin/cc -DX -c a.c -o a.o); /b/b.o <- /b/b.c (/bin/cc -DX -c b.c -o b.o)",
 		"cc -O0 -Wp,-MMD,x.d -MTx -save-temps -c a.c":                     "/b/a.o <- /b/a.c (/bin/cc -O0 -c a.c -o a.o)",
+		"cc -Wp,-DX=1,-MMD,x.d,-DY -MT b.c -MJx -da -c a.c":               "/b/a.o <- /b/a.c (/bin/cc -Wp,-DX=1,-DY -c a.c -o a.o)",
 		"cc -g a.c b.c x.o -Ll -L m -lz -Wl,-rpath,x,y.a -shared -o l.so": "/b/l.so <- /b/a.c (/bin/cc -g -c a.c), /b/b.c (/bin/cc -g -c b.c) + /b/x.o /b/y.a /b/l/libz.a /b/l/libz.so /b/l/libz.dylib /b/m/libz.a /b/m/libz.so /b/m/libz.dylib shared",
 		"cc a.c":                                  "/b/a.out <- /b/a.c (/bin/cc -c a.c)",
 		"cc a.o -o prog":                          "/b/prog <-  + /b/a.o",
@@ -83,9 +84,20 @@ func TestWhichCompiler(t *testing.T) {
 		{"./bin/gcc", "./bin/gcc", "/b/bin/gcc"},
 		{"/opt/x/bin/gcc", "/bin/sh", "/bin/sh"},
 	} {
-		p := (&command{c.path, "/b", []string{c.arg, "-c", "a.c", "-o", "a.o"}}).products(nil)
+		p := (&command{c.path, "/b", []string{c.arg, "-c", "a.c", "-o", "a.o"}, nil}).products(nil)
 		if len(p) != 1 || p[0].Compiles[0].Args[0] != c.want {
 			t.Errorf("%v: %+v", c, p)
+		}
+	}
+}
+
+// A wrapper looks for the compiler in PATH.
+func TestPathOfWrapper(t *testing.T) {
+	for line, want := range map[string]string{"gcc -c a.c": "CPATH=x", "ccache gcc -c a.c": "CPATH=x PATH=/new"} {
+		args := strings.Fields(line)
+		p := (&command{"/bin/" + args[0], "/b", args, []string{"PATH=/new", "HOME=/", "CPATH=x"}}).products(nil)
+		if len(p) != 1 || strings.Join(p[0].Compiles[0].Env, " ") != want {
+			t.Errorf("%s: %+v, want %s", line, p, want)
 		}
 	}
 }
@@ -101,14 +113,17 @@ func TestCommands(t *testing.T) {
 	}
 	t.Chdir(dir)
 	all := []*command{
-		{"/bin/cc", dir, []string{"cc", "@some flags", "", "-c", "a b.c", "@missing"}},
-		{"/bin/true", "/", []string{"true"}},
+		{"/bin/cc", dir, []string{"cc", "@some flags", "", "-c", "a b.c", "@missing"}, []string{"CPATH=x y", "PATH=/bin"}},
+		{"/bin/true", "/", []string{"true"}, nil},
 	}
 	log := append(all[0].encode(), all[1].encode()...)
 	os.Remove(flags)
 	got := commands(append(log, all[0].encode()[:20]...))
 	if len(got) != 2 || got[1].path != "/bin/true" || got[1].dir != "/" {
 		t.Fatalf("%+v", got)
+	}
+	if !slices.Equal(got[0].env, all[0].env) || got[1].env == nil {
+		t.Errorf("variables %q and %q", got[0].env, got[1].env)
 	}
 	want := []string{"cc", "-DA=b c", `-DB="d"`, "-I", "e f", "-O0", "", "-c", "a b.c", "@missing"}
 	if !slices.Equal(got[0].args, want) {

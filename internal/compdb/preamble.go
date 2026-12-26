@@ -166,11 +166,17 @@ func (e *Entry) Precompilable() bool {
 	})
 }
 
-// Compiler returns the start of the command: the compiler, after a wrapper
-// such as ccache if there is one.
+// Compiler returns the start of the command: the compiler, after env and a
+// wrapper such as ccache if there is one.
 func (e *Entry) Compiler() []string {
-	i := slices.IndexFunc(e.Args, func(a string) bool { return strings.HasPrefix(a, "-") || e.isSource(a) })
-	return e.Args[:max(i, 1)]
+	from := 1
+	if filepath.Base(e.Args[0]) == "env" {
+		for from+1 < len(e.Args) && e.Args[from] == "-u" {
+			from += 2
+		}
+	}
+	i := slices.IndexFunc(e.Args[from:], func(a string) bool { return strings.HasPrefix(a, "-") || e.isSource(a) })
+	return e.Args[:from+max(i, 0)]
 }
 
 // HeaderName is what the preamble's file has to be called.

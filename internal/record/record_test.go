@@ -3,9 +3,11 @@ package record
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -264,6 +266,53 @@ func TestParallel(t *testing.T) {
 		}
 		f.builds(script + "wait; $CC *.o -o p")
 		f.wants("p", want, "")
+	})
+}
+
+// TestVariables compiles files again that only compile the same way with a
+// variable that the build had set or removed.
+func TestVariables(t *testing.T) {
+	both(t, func(f *folder) {
+		f.write("a/conf.h", "#define F 1\n", "b/conf.h", "#define F 2\n", "main.c", mainFile, "f.c", "#include <conf.h>\nint f(void) { return F; }\n",
+			"g.c", "#if __has_include(<conf.h>)\n#error\n#endif\nint g;\n")
+		starts := func(source, want string) {
+			f.Helper()
+			entries, _, err := Load(f.r.Path, filepath.Join(f.dir, "p"), nil, 2, run)
+			if err != nil {
+				f.Fatal(err)
+			}
+			i := slices.IndexFunc(entries, func(e compdb.Entry) bool { return filepath.Base(e.Source) == source })
+			if i < 0 {
+				f.Fatalf("no command for %s in %v", source, entries)
+			}
+			f.compiles(entries[i])
+			if got := strings.Join(entries[i].Args, " "); !strings.HasPrefix(got, want+" ") {
+				f.Errorf("%s: %q, want it to start with %q", source, got, want)
+			}
+		}
+		cc := f.which("CC")
+		f.Setenv("CPATH", "a")
+		f.builds(`$CC -g -c main.c; CPATH=b $CC -g -c f.c; (unset CPATH; $CC -g -c g.c); $CC main.o f.o g.o -o p`)
+		starts("main.c", cc+" -g")
+		starts("f.c", "env CPATH=b "+cc+" -g")
+		starts("g.c", "env -u CPATH "+cc+" -g")
+		f.Setenv("CPATH", "b")
+		starts("f.c", cc+" -g")
+		starts("main.c", "env CPATH=a "+cc+" -g")
+		os.Unsetenv("CPATH")
+		starts("g.c", cc+" -g")
+
+		b, err := os.ReadFile(f.r.Path)
+		if err != nil {
+			f.Fatal(err)
+		}
+		old := regexp.MustCompile(`,"Env":(\[[^]]*\]|null)`).ReplaceAll(b, nil)
+		if err := os.WriteFile(f.r.Path, old, 0o600); err != nil || len(old) == len(b) {
+			f.Fatal(err)
+		}
+		if all, err := read(f.r.Path); err != nil || slices.ContainsFunc(slices.Collect(maps.Values(all)), func(p *product) bool { return len(p.Compiles) > 0 }) {
+			f.Errorf("%v %v: a recording without the variables counts", all, err)
+		}
 	})
 }
 

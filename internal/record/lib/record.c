@@ -12,7 +12,8 @@
 #include <unistd.h>
 
 enum { ROOM = 16 << 20 }; // the kernel allows 6 MiB of arguments
-static const uint32_t TEXT = 1u << 31;
+static const uint32_t TEXT = 1u << 31, VARIABLE = 1u << 30;
+static const char *const kept[] = {KEPT}; // starts of variables
 
 struct buffer {
 	char *data;
@@ -28,8 +29,8 @@ static void add(struct buffer *b, const void *from, size_t n) {
 	b->used += n;
 }
 
-static void field(struct buffer *b, const char *from, size_t n) {
-	uint32_t size = (uint32_t)n;
+static void field(struct buffer *b, const char *from, size_t n, uint32_t mark) {
+	uint32_t size = (uint32_t)n | mark;
 	add(b, &size, sizeof size);
 	add(b, from, n);
 }
@@ -67,12 +68,15 @@ static void record(int log, struct buffer *args, struct buffer *out) {
 	if (!program || !getcwd(cwd, sizeof cwd)) return;
 	uint32_t size = 0;
 	add(out, &size, sizeof size);
-	field(out, program, strlen(program));
-	field(out, cwd, strlen(cwd));
+	field(out, program, strlen(program), 0);
+	field(out, cwd, strlen(cwd), 0);
+	for (char **v = environ; *v; v++)
+		for (size_t i = 0; i < sizeof kept / sizeof *kept; i++)
+			if (!strncmp(*v, kept[i], strlen(kept[i]))) field(out, *v, strlen(*v), VARIABLE);
 	for (size_t i = 0, n; i < args->used; i += n + 1) {
 		const char *arg = args->data + i;
 		n = strnlen(arg, args->used - i);
-		field(out, arg, n);
+		field(out, arg, n, 0);
 		if (n > 1 && arg[0] == '@') text(out, arg + 1);
 	}
 	if (out->used == ROOM) return;

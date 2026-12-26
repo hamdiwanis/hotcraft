@@ -822,9 +822,18 @@ the build compiles each file:
   one. This hasn't run on a Mac yet. On Linux it passes the same tests as the
   library.
 
-hotcraft reads the compiles, the archives and the links out of that. The files
-of the program are those that its link leads to, so the checks of a `configure`
-script and other programs of the same build are left out. If a file is compiled
+It also keeps the variables that change what a compiler does, such as `CPATH`,
+`SDKROOT`, `CCC_OVERRIDE_OPTIONS` and those that start with `NIX_`, and `PATH` for a
+wrapper such as `ccache`. Where they differ from its own, hcc's commands start with
+`env CPATH=…`.
+
+With or without that file, hcc leaves out the options that have a compiler write
+more than its output, such as `-Wp,-MD`, `-save-temps` or `-ftime-trace`. The
+build's own files stay as they are.
+
+hotcraft reads the compiles, the archives and the links out of the recording. The
+files of the program are those that its link leads to, so the checks of a
+`configure` script and other programs of the same build are left out. If a file is compiled
 twice, the command whose object file went into the program counts. The shared
 libraries that the build links are read in the same way.
 
