@@ -61,72 +61,24 @@ func (f *File) readVars(b []byte) error {
 	}
 	var vars []found
 	f.Funcs, f.Void = map[string]bool{}, map[string]bool{}
-	r := d.Reader()
-	var scopes []string
-	base := uint64(8)
-	for {
-		e, err := r.Next()
-		if err != nil {
-			return err
+	if err := eachVariable(d, func(e *dwarf.Entry, n string) {
+		f.Funcs[n] = true
+		if e.Val(dwarf.AttrType) == nil && !typed(d, e) {
+			f.Void[n] = true
 		}
-		if e == nil {
-			break
+	}, func(e *dwarf.Entry, scope, n string, base uint64) {
+		v := found{scope: scope, name: n, place: func() string { return Gone }}
+		if loc, ok := e.Val(dwarf.AttrLocation).([]byte); ok {
+			if boolean(d, e) {
+				loc = bytes.TrimSuffix(loc, sameBit)
+			}
+			v.place, v.atom = f.places.location(loc, uint64(e.Offset), base)
+		} else if e.Val(dwarf.AttrConstValue) != nil {
+			v.place = func() string { return Constant }
 		}
-		if e.Tag == 0 {
-			if len(scopes) > 0 {
-				scopes = scopes[:len(scopes)-1]
-			}
-			continue
-		}
-		scope := ""
-		if len(scopes) > 0 {
-			scope = scopes[len(scopes)-1]
-		}
-		switch e.Tag {
-		case dwarf.TagCompileUnit:
-			if v, ok := e.Val(dwarf.AttrAddrBase).(int64); ok {
-				base = uint64(v)
-			}
-		case dwarf.TagNamespace, dwarf.TagLexDwarfBlock:
-			if n := named(d, e); n != "" {
-				scope += n + "::"
-			}
-		case dwarf.TagSubprogram:
-			n := named(d, e)
-			if decl, _ := e.Val(dwarf.AttrDeclaration).(bool); decl || n == "" {
-				r.SkipChildren()
-				continue
-			}
-			f.Funcs[n] = true
-			if e.Val(dwarf.AttrType) == nil && !typed(d, e) {
-				f.Void[n] = true
-			}
-			scope += n + "::"
-		case dwarf.TagVariable:
-			n := named(d, e)
-			loc, isBlock := e.Val(dwarf.AttrLocation).([]byte)
-			decl, _ := e.Val(dwarf.AttrDeclaration).(bool)
-			if n != "" && !decl {
-				v := found{scope: scope, name: n, place: func() string { return Gone }}
-				if isBlock {
-					if boolean(d, e) {
-						loc = bytes.TrimSuffix(loc, sameBit)
-					}
-					v.place, v.atom = f.places.location(loc, uint64(e.Offset), base)
-				} else if e.Val(dwarf.AttrConstValue) != nil {
-					v.place = func() string { return Constant }
-				}
-				vars = append(vars, v)
-			}
-			r.SkipChildren()
-			continue
-		default:
-			r.SkipChildren()
-			continue
-		}
-		if e.Children {
-			scopes = append(scopes, scope)
-		}
+		vars = append(vars, v)
+	}); err != nil {
+		return err
 	}
 	seen := map[string]int{}
 	f.Vars = map[string]string{}
@@ -153,6 +105,87 @@ func (f *File) readVars(b []byte) error {
 	}
 	f.places = places{}
 	return nil
+}
+
+// eachVariable calls function for each function that is defined, and variable for
+// each variable, with the functions and namespaces it is in. Blocks don't count.
+// base is where the file's addresses begin in .debug_addr.
+func eachVariable(d *dwarf.Data, function func(e *dwarf.Entry, name string), variable func(e *dwarf.Entry, scope, name string, base uint64)) error {
+	r := d.Reader()
+	var scopes []string
+	base := uint64(8)
+	for {
+		e, err := r.Next()
+		if e == nil || err != nil {
+			return err
+		}
+		if e.Tag == 0 {
+			if len(scopes) > 0 {
+				scopes = scopes[:len(scopes)-1]
+			}
+			continue
+		}
+		scope := ""
+		if len(scopes) > 0 {
+			scope = scopes[len(scopes)-1]
+		}
+		switch e.Tag {
+		case dwarf.TagCompileUnit:
+			if v, ok := e.Val(dwarf.AttrAddrBase).(int64); ok {
+				base = uint64(v)
+			}
+		case dwarf.TagNamespace, dwarf.TagLexDwarfBlock:
+			if n := named(d, e); n != "" {
+				scope += n + "::"
+			}
+		case dwarf.TagSubprogram:
+			n := named(d, e)
+			if decl, _ := e.Val(dwarf.AttrDeclaration).(bool); decl || n == "" {
+				r.SkipChildren()
+				continue
+			}
+			function(e, n)
+			scope += n + "::"
+		case dwarf.TagVariable:
+			if decl, _ := e.Val(dwarf.AttrDeclaration).(bool); !decl {
+				if n := named(d, e); n != "" {
+					variable(e, scope, n, base)
+				}
+			}
+			r.SkipChildren()
+			continue
+		default:
+			r.SkipChildren()
+			continue
+		}
+		if e.Children {
+			scopes = append(scopes, scope)
+		}
+	}
+}
+
+// owners returns the function that each numbered static is in. Others may have a
+// copy of that function's code, or be inside of it.
+func (f *File) owners(b []byte) map[*Atom]string {
+	d, err := debugInfo(b)
+	if err != nil {
+		return nil
+	}
+	out, prefix := map[*Atom]string{}, ""
+	if f.MachO {
+		prefix = "_"
+	}
+	err = eachVariable(d, func(*dwarf.Entry, string) {}, func(e *dwarf.Entry, scope, _ string, base uint64) {
+		if loc, _ := e.Val(dwarf.AttrLocation).([]byte); scope != "" && len(loc) > 0 {
+			if _, a := f.places.location(loc, uint64(e.Offset), base); a != nil {
+				out[a] = prefix + strings.TrimSuffix(scope, "::")
+			}
+		}
+	})
+	if err != nil {
+		return nil
+	}
+	return out
 }
 
 // sameBit is how clang describes a variable that it keeps as a byte with 0 or

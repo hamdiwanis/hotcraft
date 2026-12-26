@@ -220,7 +220,7 @@ func open(path string, optimised bool) (*File, error) {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
 	} else {
-		f.nameStatics()
+		f.nameStatics(b)
 	}
 	read := f.Sections
 	f.Sections = func() ([]DebugSection, error) {
@@ -246,7 +246,13 @@ var numbered = regexp.MustCompile(`^(.+)\.\d+$`)
 // nameStatics gives the statics inside C functions names that don't depend
 // on the rest of the file. gcc calls them n.0, n.1 and so on, in an order
 // that any edit can change; here they become n@function.
-func (f *File) nameStatics() {
+func (f *File) nameStatics(b []byte) {
+	if !slices.ContainsFunc(f.Atoms, func(a *Atom) bool {
+		return a.Kind != Text && slices.ContainsFunc(a.Names, func(n *Sym) bool { return !n.Global && numbered.MatchString(n.Name) })
+	}) {
+		return
+	}
+	owners := f.owners(b)
 	users := map[*Atom][]*Atom{}
 	for _, a := range f.Atoms {
 		if a.Kind != Text {
@@ -263,14 +269,17 @@ func (f *File) nameStatics() {
 		if a.Kind == Text {
 			continue
 		}
-		in := "" // an always_inline function's have several users
-		if len(users[a]) == 1 {
-			in = users[a][0].Name()
-		}
 		for _, n := range a.Names {
 			m := numbered.FindStringSubmatch(n.Name)
 			if n.Global || m == nil {
 				continue
+			}
+			in := owners[a]
+			if fn, _, ok := strings.Cut(m[1], "."); in == "" && ok { // clang's names have it
+				in = fn
+			}
+			if in == "" && len(users[a]) == 1 {
+				in = users[a][0].Name()
 			}
 			name := m[1] + "@" + in
 			if seen[name]++; seen[name] > 1 { // two of the same name, in different blocks

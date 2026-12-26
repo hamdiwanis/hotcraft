@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"runtime"
@@ -530,5 +531,28 @@ func TestUnknownUnwindInformation(t *testing.T) {
 	for flag, refused := range map[string]string{"-fomit-frame-pointer": "", "-mbranch-protection=pac-ret+b-key": "can't read the unwind information of _f"} {
 		e := edit{a: text, b: "int g(void) { return 2; }", file: "a.c", text: strings.Replace(text, "1", "2", 1), refused: refused, patched: []string{"f"}}
 		e.check(t, "darwin", append(slices.Clone(cc[0]), flag))
+	}
+}
+
+// Which functions use a static changes with an edit; the one that it is in
+// doesn't.
+func TestStaticsOfOtherFunctions(t *testing.T) {
+	const inline = "static inline __attribute__((always_inline)) int next(void) { static int n = 5; { static int n = 1; ++n; } return ++n; }\n"
+	const one, two = inline + "int f(void) { return next(); } int g(void) { return 7; }\n", inline + "int f(void) { return next(); } int g(void) { return next(); }\n"
+	const nested = "int f(void) { static int n = 5; int in(int k) { return k + 1; } n = in(n); return n; }\n"
+	for goos, all := range compilers() {
+		for _, cc := range all {
+			for _, c := range [][2]string{{one, two}, {two, one}, {nested, strings.Replace(nested, "return k", "n++; return k", 1)}} {
+				if _, err := compiled("a.c", c[0], cc...); err != nil && c[0] == nested {
+					continue // only gcc has such functions
+				}
+				p := started(goos, map[string]*obj.File{"a.c": object(t, cc, c[0])})
+				had := slices.Sorted(maps.Keys(p.Locals["a.c"]))
+				l := p.live(t, Change{Source: "a.c", New: object(t, cc, c[1])})
+				if got := slices.Sorted(maps.Keys(p.Locals["a.c"])); len(l.Fresh) > 0 || !slices.Equal(got, had) || !strings.Contains(strings.Join(had, " "), "n") {
+					t.Errorf("%s: new variables %q, %q and then %q", cc, l.Fresh, had, got)
+				}
+			}
+		}
 	}
 }
