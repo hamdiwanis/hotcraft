@@ -90,7 +90,6 @@ func TestQuickNot(t *testing.T) {
 func TestQuickForks(t *testing.T) {
 	t.Parallel()
 	a := build(t, "forks")
-	a.killForks()
 	a.stalledBut("work.cpp")
 	a.start("off", nil, "workers")
 	a.from("inner")

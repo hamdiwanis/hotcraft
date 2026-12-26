@@ -606,7 +606,6 @@ func TestAttachKilled(t *testing.T) {
 	b := build(t, "app")
 	b.start(os.Getenv("HOTCRAFT_FAST"), nil)
 	pid = b.next().num("pid")
-	t.Cleanup(func() { syscall.Kill(pid, syscall.SIGKILL) })
 	b.patched(b.edit("main.cpp", `return "v1"`, `return "v2"`), "label()", "*")
 	b.kill()
 	killed := b.cmd.Process.Pid

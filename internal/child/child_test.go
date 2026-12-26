@@ -45,11 +45,8 @@ func begin(t *testing.T, alone bool, script string) (pids []int, stop func() err
 			for _, f := range strings.Fields(string(b)) {
 				n, _ := strconv.Atoi(f)
 				pids = append(pids, n)
-				t.Cleanup(func() {
-					if running(n) {
-						syscall.Kill(n, syscall.SIGKILL)
-					}
-				})
+				p, _ := os.FindProcess(n) // another program may have the number later
+				t.Cleanup(func() { p.Kill() })
 			}
 			return pids, stop
 		}

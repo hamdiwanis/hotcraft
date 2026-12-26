@@ -200,7 +200,6 @@ func TestKilledHolding(t *testing.T) {
 	t.Parallel()
 	a := startFrames(t)
 	pid := a.next().num("pid")
-	defer syscall.Kill(pid, syscall.SIGKILL)
 	a.touch("pause")
 	a.next()
 	a.edit("main.cpp", "return 1;", "return 2;")
@@ -221,8 +220,6 @@ func TestKilledInHook(t *testing.T) {
 			"after":  "b_main:1:" + place + ",k,b_main:2:1:first(),c_other:1:" + place + ";k:0:2,l:0:2;",
 		} {
 			a := startFrames(t, option, "-DSLOW")
-			pid := a.next().num("pid")
-			t.Cleanup(func() { syscall.Kill(pid, syscall.SIGKILL) })
 			a.touch(hook)
 			b, _ := os.ReadFile(filepath.Join(a.dir, "main.cpp"))
 			a.save(filepath.Join(a.dir, "main.cpp"), strings.Replace(string(b), "return 1;", "return 2;", 1))

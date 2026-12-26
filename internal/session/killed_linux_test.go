@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -212,8 +211,9 @@ func patchUntil(moment, dir string) error {
 
 // orphan is a program that another hotcraft has started.
 type orphan struct {
-	t   *testing.T
-	pid int
+	t       *testing.T
+	pid     int
+	process *os.Process // another program may have its number once it has ended
 
 	mu   sync.Mutex
 	last []string // what it printed
@@ -273,6 +273,7 @@ func killedAt(t *testing.T, dir, moment string, later time.Duration) *orphan {
 			o.mu.Unlock()
 			if o.pid == 0 {
 				o.pid, _ = strconv.Atoi(o.last[0])
+				o.process, _ = os.FindProcess(o.pid)
 				close(begun)
 			}
 		}
@@ -280,7 +281,7 @@ func killedAt(t *testing.T, dir, moment string, later time.Duration) *orphan {
 	line, _ := bufio.NewReader(said).ReadString('\n')
 	if line == "now\n" {
 		<-begun
-		t.Cleanup(func() { syscall.Kill(o.pid, syscall.SIGKILL) })
+		t.Cleanup(func() { o.process.Kill() })
 		time.Sleep(later)
 	}
 	other.Process.Kill()
@@ -367,7 +368,7 @@ func TestKilledAnywhere(t *testing.T) {
 			for range 10 {
 				o := killedAt(t, dir, how, time.Duration(rand.IntN(50000))*time.Microsecond)
 				o.goesOn("", "")
-				syscall.Kill(o.pid, syscall.SIGKILL)
+				o.process.Kill()
 			}
 		})
 	}

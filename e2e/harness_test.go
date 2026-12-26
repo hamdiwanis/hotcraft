@@ -62,11 +62,12 @@ type app struct {
 	fast  []string  // about compiling ahead
 	cc    []string  // compile commands
 	mode  string
-	env   []string // more of it for hotcraft
-	group bool     // hotcraft and the program get a process group, as in a terminal
-	done  chan error
-	cwd   string // where hotcraft runs; empty for here
-	bin   string // what to run in hotcraft's place, if not empty
+	env   []string      // more of it for hotcraft
+	group bool          // hotcraft and the program get a process group, as in a terminal
+	done  chan error    // gets hotcraft's exit status, once nothing holds its output open
+	over  chan struct{} // closed when hotcraft ended; the program may go on
+	cwd   string        // where hotcraft runs; empty for here
+	bin   string        // what to run in hotcraft's place, if not empty
 
 	wrote map[string]bool // files that the program may not have
 }
@@ -249,14 +250,18 @@ func (a *app) begin(mode string, args ...string) {
 	a.cmd.Env = append(append(os.Environ(), "HOTCRAFT_FAST="+mode), a.env...)
 	a.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: a.group}
 	a.cmd.Dir = a.cwd
-	stdout, _ := a.cmd.StdoutPipe()
-	stderr, _ := a.cmd.StderrPipe()
-	if err := a.cmd.Start(); err != nil {
+	stdout, out, err1 := os.Pipe()
+	stderr, log, err2 := os.Pipe()
+	a.cmd.Stdout, a.cmd.Stderr = out, log
+	if err := errors.Join(err1, err2, a.cmd.Start()); err != nil {
 		t.Fatal(err)
 	}
+	out.Close()
+	log.Close()
 	var wg sync.WaitGroup
-	collect := func(r io.Reader, to *[]string) {
+	collect := func(r io.ReadCloser, to *[]string) {
 		defer wg.Done()
+		defer r.Close()
 		sc := bufio.NewScanner(r)
 		for sc.Scan() {
 			a.mu.Lock()
@@ -284,17 +289,25 @@ func (a *app) begin(mode string, args ...string) {
 	wg.Add(2)
 	go collect(stdout, &a.out)
 	go collect(stderr, &a.log)
-	cmd, done := a.cmd, a.done
+	a.over = make(chan struct{})
+	cmd, done, over := a.cmd, a.done, a.over
 	go func() {
+		err := cmd.Wait()
+		close(over)
 		wg.Wait()
-		done <- cmd.Wait()
+		done <- err
 	}()
 	t.Cleanup(func() {
 		cmd.Process.Signal(os.Signal(sigterm))
 		select {
-		case <-done:
+		case <-over:
 		case <-time.After(5 * time.Second):
+			t.Log("hotcraft didn't end when it was asked to")
 			cmd.Process.Kill()
+		}
+		select {
+		case <-done:
+		case <-time.After(time.Second):
 		}
 		if t.Failed() || testing.Verbose() {
 			a.mu.Lock()
@@ -338,7 +351,12 @@ func (a *app) poll(what string, f func() bool) {
 		}
 		was := idle
 		if idle = !a.compiling(); was && idle || time.Now().After(latest) {
-			a.t.Fatalf("timed out waiting for %s", what)
+			select {
+			case <-a.over:
+				a.t.Fatalf("hotcraft ended (%v), but not the program, while waiting for %s", a.cmd.ProcessState, what)
+			default:
+				a.t.Fatalf("timed out waiting for %s", what)
+			}
 		} else if idle {
 			end = time.Now().Add(wait() / 3)
 		}

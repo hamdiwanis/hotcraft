@@ -444,7 +444,6 @@ func TestStubborn(t *testing.T) {
 	a.restarted(before, "app.h", "int a, b;", "int a, b, c;")
 	a.waitLog("the program didn't end within 3s, so it was killed")
 	pid, _ := strconv.Atoi(a.next()["pid"])
-	t.Cleanup(func() { syscall.Kill(pid, syscall.SIGKILL) })
 	syscall.Kill(pid, syscall.SIGKILL)
 	a.ends(137)
 }

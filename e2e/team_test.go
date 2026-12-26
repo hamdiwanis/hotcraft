@@ -577,7 +577,6 @@ func TestPairWatched(t *testing.T) {
 	t.Parallel()
 	a := buildPair(t)
 	a.startPair(os.Getenv("HOTCRAFT_FAST"), nil, "client")
-	a.killForks()
 	w := a.follow(a.dir)
 	both := func(kind string) {
 		t.Helper()

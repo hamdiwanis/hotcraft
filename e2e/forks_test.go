@@ -52,20 +52,10 @@ func (a *app) pids() (pids []int) {
 	return pids
 }
 
-// killForks ends the forks that a program leaves behind.
-func (a *app) killForks() {
-	a.t.Cleanup(func() {
-		for _, pid := range a.pids() {
-			syscall.Kill(pid, syscall.SIGKILL)
-		}
-	})
-}
-
 func startForks(t *testing.T, mode string, env ...string) *app {
 	t.Helper()
 	a := build(t, "forks")
 	a.env = env
-	a.killForks()
 	a.start(os.Getenv("HOTCRAFT_FAST"), nil, mode)
 	return a
 }
@@ -212,7 +202,6 @@ func TestForksBehind(t *testing.T) {
 func TestForkKeepsLayout(t *testing.T) {
 	t.Parallel()
 	a := buildWith(t, "carry", framesOptions(t))
-	a.killForks()
 	a.start(os.Getenv("HOTCRAFT_FAST"), nil, a.dir, "fork")
 	a.poll("two processes", func() bool { return len(a.pids()) == 2 })
 	_, program, _ := strings.Cut(a.waitLog("watching"), "pid ")

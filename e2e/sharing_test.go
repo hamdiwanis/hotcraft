@@ -47,7 +47,6 @@ func (a *app) lonerOld(from int, pid string) {
 func TestForksLibraries(t *testing.T) {
 	t.Parallel()
 	a := buildSharing(t, "app")
-	a.killForks()
 	a.touch("forks")
 	a.launch(os.Getenv("HOTCRAFT_FAST"), []string{"-p", a.dir}, filepath.Join(a.dir, "app"), a.dir, "main")
 	a.waitLog("watching")
@@ -128,7 +127,6 @@ func TestForksLibraries(t *testing.T) {
 func TestForksOwnLibrary(t *testing.T) {
 	t.Parallel()
 	a := buildSharing(t, "app")
-	a.killForks()
 	a.touch("forks")
 	a.rewrite("shared.h", "int power();", "int power();\n#define STEP 1")
 	a.rewrite("engine.cpp", "return 1;", "return STEP;")
@@ -190,7 +188,6 @@ func TestForksOwnLibrary(t *testing.T) {
 func TestForksOwnLibraryBuild(t *testing.T) {
 	t.Parallel()
 	a := buildSharing(t, "app")
-	a.killForks()
 	a.touch("forks")
 	a.rewrite("shared.h", "int power();", "int power();\n#define STEP 1")
 	a.rewrite("engine.cpp", "return 1;", "return STEP;")

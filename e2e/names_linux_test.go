@@ -442,7 +442,6 @@ func TestNamesOfForks(t *testing.T) {
 		t.Run(flags, func(t *testing.T) {
 			t.Parallel()
 			a, _ := startNamed(t, named, flags, "forks")
-			a.killForks()
 			forked := func(n int) {
 				t.Helper()
 				a.poll(itoa(n)+" processes", func() bool { return len(a.pids()) == n })

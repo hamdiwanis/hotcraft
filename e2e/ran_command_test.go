@@ -207,11 +207,10 @@ func TestRanKilled(t *testing.T) {
 	t.Parallel()
 	a := startProgram(t, "ran")
 	pid := a.next().num("pid")
-	t.Cleanup(func() { syscall.Kill(pid, syscall.SIGKILL) })
 	a.ran()
 	a.button()
 	a.cmd.Process.Kill()
-	a.cmd.Process.Wait()
+	<-a.over
 	a.want(a.button(), "result", "2000"+pressResult, "points", "20", "lives", "3", "pid", itoa(pid))
 }
 

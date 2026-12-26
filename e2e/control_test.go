@@ -286,7 +286,8 @@ func TestWatchEndsWithParent(t *testing.T) {
 	}
 	var pid int
 	fmt.Fscan(out, &pid)
-	t.Cleanup(func() { syscall.Kill(pid, syscall.SIGKILL) })
+	watch, _ := os.FindProcess(pid)
+	t.Cleanup(func() { watch.Kill() })
 	time.Sleep(time.Second)
 	c.Process.Kill()
 	c.Process.Wait()

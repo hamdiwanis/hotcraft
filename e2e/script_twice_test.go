@@ -23,7 +23,6 @@ func (a *app) instances(from int) (first, second string) {
 func TestScriptTwice(t *testing.T) {
 	t.Parallel()
 	a := startScript(t, nil, later)
-	a.killForks()
 	first := a.watched(0, "watching")
 	a.want(a.of(first), "label", "v1")
 	a.patched(a.edit("main.cpp", `"v1"`, `"v2"`), "label()")
@@ -63,7 +62,6 @@ func TestScriptTwice(t *testing.T) {
 func TestScriptTwiceFirstEnds(t *testing.T) {
 	t.Parallel()
 	a := startScript(t, nil, "./app &\nsleep 0.5\n./app &\nwait\nexit 5")
-	a.killForks()
 	first, second := a.instances(0)
 	syscall.Kill(a.of(first).num("pid"), syscall.SIGTERM)
 	a.waitLog("app: the program ended")
@@ -79,7 +77,6 @@ func TestScriptTwiceFirstEnds(t *testing.T) {
 func TestScriptTwiceBuild(t *testing.T) {
 	t.Parallel()
 	a := build(t, "app")
-	a.killForks()
 	a.launch(os.Getenv("HOTCRAFT_FAST"), []string{"-p", a.dir, "-exe", filepath.Join(a.dir, "app"), "-build", "sh '" + a.dir + "/build.sh'"}, a.script("./app &\nsleep 0.2\n./app &\nwait"))
 	first, second := a.instances(0)
 	one, two := a.of(first).num("pid"), a.of(second).num("pid")
@@ -104,7 +101,6 @@ func TestScriptTwiceBuild(t *testing.T) {
 func TestShortInstances(t *testing.T) {
 	t.Parallel()
 	a := startScript(t, nil, "./app &\nwhile [ ! -e go ]; do sleep 0.05; done\nfor i in 1 2 3 4 5 6 7 8 9 10 11 12; do TICKS=1 ./app > /dev/null || touch bad; done\ntouch over\nwait")
-	a.killForks()
 	first := a.watched(0, "watching")
 	a.patched(a.edit("main.cpp", `"v1"`, `"v2"`), "label()")
 	from := len(a.snapshot(&a.log))

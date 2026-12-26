@@ -714,11 +714,9 @@ func TestLibraryAlone(t *testing.T) {
 	t.Parallel()
 	a := startLibs(t)
 	a.edit("plugin.cpp", "counter * 10 + 1", "counter * 10 + 2")
-	pid := a.next().num("pid")
 	if err := a.cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
-	defer syscall.Kill(pid, syscall.SIGKILL)
 	t0 := time.Now()
 	a.want(a.loads(true), "plugin", "9011")
 	if d := time.Since(t0); d > 3*time.Second {
@@ -947,8 +945,6 @@ func TestLibraryHooks(t *testing.T) {
 func TestLibraryHooksKilled(t *testing.T) {
 	t.Parallel()
 	a := startHeroes(t)
-	pid := a.next().num("pid")
-	t.Cleanup(func() { syscall.Kill(pid, syscall.SIGKILL) })
 	hang, running := filepath.Join(a.dir, "hang"), filepath.Join(a.dir, "running")
 	a.patched(a.edit("shared.h", "#include <cstdio>", "#include <cstdio>\n#include <unistd.h>",
 		"	hooks++;", fmt.Sprintf("	hooks++;\n	if (!access(%q, F_OK)) fclose(fopen(%q, \"w\"));\n	while (!access(%q, F_OK)) usleep(1000);", hang, running, hang)), "*")

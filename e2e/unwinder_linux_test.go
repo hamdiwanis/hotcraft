@@ -60,7 +60,6 @@ func TestOwnUnwinders(t *testing.T) {
 				target{"libengine.so", []string{"engine.cpp"}, []string{"-fPIC"}, with[1]},
 				target{"libplug.so", []string{"plug.cpp"}, []string{"-fPIC"}, with[2]},
 				target{"app", []string{"main.cpp"}, nil, append([]string{"-lengine"}, with[0]...)})
-			a.killForks()
 			a.start(os.Getenv("HOTCRAFT_FAST"), nil, a.dir)
 			version := map[string]int{}
 			check := func(who string, modules ...string) {
@@ -155,7 +154,6 @@ func TestHiddenUnwinderLoadedLater(t *testing.T) {
 		target{"libengine.so", []string{"engine.cpp"}, []string{"-fPIC"}, nil},
 		target{"app", []string{"main.cpp"}, nil, []string{"-lengine"}})
 	a.sh(env("CXX", "c++"), "-shared", "-fPIC", "-s", "-static-libgcc", "plug.cpp", "-o", "libplug.so")
-	a.killForks()
 	a.start(os.Getenv("HOTCRAFT_FAST"), nil, a.dir)
 	a.patched(a.edit("main.cpp", "throw Error{1}", "throw Error{2}"), "app_throws")
 	from := len(a.snapshot(&a.log))
