@@ -38,6 +38,7 @@ type runner struct {
 	verbose bool
 	exe     string           // the program; empty if that is the command
 	args    []string         // the command and its arguments
+	given   []string         // the arguments, if no -- was before them
 	and     [][]string       // the same of the other programs
 	ready   func()           // called once the program runs; may be nil
 	rec     *record.Recorder // of the build, if there is no compile_commands.json
@@ -537,7 +538,7 @@ func (r *runner) prepare() error {
 			return fmt.Errorf("the build failed: %w", err)
 		}
 	}
-	command, err := exec.LookPath(r.args[0])
+	command, err := r.locate()
 	if err != nil {
 		return err
 	}

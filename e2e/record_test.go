@@ -352,3 +352,16 @@ func TestDatabaseWins(t *testing.T) {
 		return nil
 	})
 }
+
+// A folder without a compile_commands.json is no reason not to learn from the build.
+func TestNoDatabase(t *testing.T) {
+	t.Parallel()
+	a := project(t, "make")
+	a.done = make(chan error, 1)
+	a.launch(os.Getenv("HOTCRAFT_FAST"), []string{"-p", ".", "-build", "make"}, "./app")
+	a.waitLog("there is no compile_commands.json, so hcc learns the commands from the build")
+	a.waitLog("watching")
+	a.mode = ""
+	a.patched(a.edit("main.cpp", `"v1"`, `"v2"`), "label()")
+	a.want(a.next(), "label", "v2")
+}

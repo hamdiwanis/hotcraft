@@ -107,6 +107,9 @@ func main() {
 	}
 	readFlags(fs, args)
 	r := &runner{db: *db, command: *build, verbose: *verbose, exe: *exe, args: fs.Args(), informer: informer{command: *onPatch, notify: *notify}, hold: hold{on: *manual}, and: and}
+	if n := len(args) - fs.NArg(); fs.NArg() > 0 && (n == 0 || args[n-1] != "--") {
+		r.given = fs.Args()[1:]
+	}
 	if attaching {
 		pid, err := strconv.Atoi(fs.Arg(0))
 		if fs.NArg() == 0 {

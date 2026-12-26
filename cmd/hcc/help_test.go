@@ -116,3 +116,34 @@ func TestMistakes(t *testing.T) {
 		t.Errorf("settings without a program: status %d, %q", code, bad)
 	}
 }
+
+func TestNoProgram(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, text string, mode os.FileMode) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("app", "#!/bin/sh\n", 0o700)
+	write("main.c", "", 0o600)
+	fails := func(want string, args ...string) {
+		t.Helper()
+		if _, bad, code := hccIn(t, dir, append([]string{"run"}, args...)...); code != 1 || !strings.HasSuffix(bad, "hcc ✗ "+want+"\n") {
+			t.Errorf("%q: status %d, want %q: %s", args, code, want, bad)
+		}
+	}
+	fails("there is no command app; did you mean ./app?", "app")
+	fails("there is no program ./nope. Build it first, or give hcc the command for that with -build", "./nope")
+	fails("there is no program ./nope; does the build make it under another name?", "-build", "true", "./nope")
+	fails("main.c is a source file. Give hcc the program that is built from it", "main.c")
+	fails("./main.c is a source file. Give hcc the program that is built from it", "./main.c")
+
+	fails("./app is a script. Name the program that it starts with -exe", "--", "./app", "-exe", "x")
+	fails("./app is a script. Name the program that it starts with -exe.\n      -exe comes after ./app here, so that got it. Put it before", "./app", "-exe", "x")
+	fails("there is no program ./nope. Build it first, or give hcc the command for that with -build.\n      -build comes after ./nope here, so that got it. Put it before", "./nope", "-build=make")
+	fails("there is no program ./nope. Build it first, or give hcc the command for that with -build", "./nope", "--", "-build", "make")
+
+	write("hotcraft.json", `{"program": "./calc 1 2"}`, 0o600)
+	fails(`there is no program ./calc 1 2. In hotcraft.json, its arguments go into "args"`)
+}

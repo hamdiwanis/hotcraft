@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -48,12 +49,12 @@ func (r *runner) read(ctx context.Context) (int, error) {
 }
 
 func (r *runner) hasDatabase() bool {
-	_, err := os.Stat(filepath.Join(r.folder(), "compile_commands.json"))
-	return err == nil
+	_, err := os.Stat(compdb.Path(r.folder()))
+	return !errors.Is(err, fs.ErrNotExist)
 }
 
 func (r *runner) record() error {
-	if r.db != "" || r.hasDatabase() {
+	if r.rec != nil || r.hasDatabase() {
 		return nil
 	}
 	var rec *record.Recorder
@@ -72,9 +73,14 @@ func (r *runner) findCommands() {
 		trust.Named(r.exe)
 	}
 	switch {
-	case r.db != "":
 	case r.rec != nil && !r.hasDatabase():
+		if r.db != "" && !record.Is(r.db) {
+			r.say("·", "there is no %s, so hcc learns the commands from the build", here(compdb.Path(r.db)))
+		}
 		r.db = r.rec.Path
+	case record.Is(r.db):
+	case r.db != "":
+		r.rec = nil
 	default:
 		found := ""
 		if r.pid != 0 && !r.hasDatabase() {
@@ -89,7 +95,7 @@ func (r *runner) advise(err error) error {
 	case errors.As(err, new(*trust.Foreign)):
 		return distrust(err, r.folder(), r.pid)
 	case r.pid == 0 && runs(r.exe) != "":
-		return fmt.Errorf("%s is a script. Name the program that it starts with -exe", r.exe)
+		return r.astray(fmt.Errorf("%s is a script. Name the program that it starts with -exe", r.exe), "-exe")
 	case errors.Is(err, session.ErrUnknown):
 		if r.pid != 0 {
 			return fmt.Errorf("hcc doesn't know how %s is compiled now: it was built again since hcc watched its build.\n%s", filepath.Base(r.exe), r.needsDatabase())
@@ -100,9 +106,46 @@ func (r *runner) advise(err error) error {
 		if r.pid != 0 {
 			or = ""
 		}
-		return fmt.Errorf("%w\nhcc needs to know how the program is compiled. Give it the folder with compile_commands.json with -p%s", err, or)
+		return r.astray(fmt.Errorf("%w\nhcc needs to know how the program is compiled. Give it the folder with compile_commands.json with -p%s", err, or), "-p", "-build")
 	}
 	return err
+}
+
+// astray says so if one of these options of hcc went to the program instead.
+func (r *runner) astray(err error, options ...string) error {
+	for _, a := range r.given {
+		if a == "--" {
+			break
+		}
+		name, _, _ := strings.Cut(strings.Replace(a, "--", "-", 1), "=")
+		if slices.Contains(options, name) {
+			return fmt.Errorf("%w.\n%s comes after %s here, so that got it. Put it before", err, name, r.args[0])
+		}
+	}
+	return err
+}
+
+// locate finds the command to start.
+func (r *runner) locate() (string, error) {
+	name := r.args[0]
+	path, err := exec.LookPath(name)
+	if err == nil {
+		return path, nil
+	}
+	fi, missing := os.Stat(name)
+	switch {
+	case missing == nil && compdb.Dialect(name) != "":
+		return "", fmt.Errorf("%s is a source file. Give hcc the program that is built from it", name)
+	case missing == nil && fi.Mode().IsRegular() && !strings.Contains(name, "/"):
+		return "", fmt.Errorf("there is no command %s; did you mean ./%[1]s?", name)
+	case missing == nil:
+		return "", err
+	case name == r.settings.Program && strings.Contains(name, " "):
+		return "", fmt.Errorf(`there is no program %s. In hotcraft.json, its arguments go into "args"`, name)
+	case r.command != "":
+		return "", fmt.Errorf("there is no program %s; does the build make it under another name?", name)
+	}
+	return "", r.astray(fmt.Errorf("there is no program %s. Build it first, or give hcc the command for that with -build", name), "-build")
 }
 
 func (r *runner) warnMissing() {
