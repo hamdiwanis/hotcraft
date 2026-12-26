@@ -32,7 +32,9 @@ type Func struct {
 	Stack      int64 // how many bytes of arguments it reads that are on the stack
 	StackDirty bool  // it may change those
 
-	Writes bool // it may change memory outside its frame
+	Writes  bool // it may change memory outside its frame
+	Aligned bool // it may rely on where the stack begins: it calls something, or moves 16 bytes at once
+	Loose   bool // it calls something without aligning the stack
 }
 
 type memory int
@@ -246,6 +248,7 @@ func (r *reader) step(in insn, pc uint64) error {
 			return err
 		}
 	}
+	r.fn.Aligned = r.fn.Aligned || in.flow == call || in.mem != none && framed && in.n >= 16
 	switch {
 	case in.mem == none:
 	case !framed:
@@ -346,6 +349,7 @@ func (r *reader) step(in insn, pc uint64) error {
 	}
 	switch {
 	case in.flow == call:
+		r.fn.Loose = r.fn.Loose || (r.sp+r.stackArgs)%16 != 0 // what hasSP doesn't know about is a multiple
 		r.passes(pc + uint64(in.size))
 	case in.flow == jump && !in.ret:
 		for g := range r.addrs {

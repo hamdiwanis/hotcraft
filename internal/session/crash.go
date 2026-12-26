@@ -564,6 +564,7 @@ type Way struct {
 	catches int // to end first
 }
 
+var errDamaged = errors.New("its stack is damaged")
 var errArguments = errors.New("its arguments may have changed since it was called")
 
 // Plan says how a thread can go on after a save. The function that the save
@@ -638,8 +639,8 @@ func (s *Session) unwind(c *Crash, i int) (*Way, uint64, error) {
 		}
 		w.regs[17] = 0x202 // flags
 		start -= 8
-		if start%16 != 8 {
-			return nil, 0, errors.New("its stack is damaged")
+		if start%8 != 0 {
+			return nil, 0, errDamaged
 		}
 	} else {
 		copy(w.regs[19:30], up.Saved[:11])
@@ -663,14 +664,18 @@ func (s *Session) rerun(c *Crash, i int) (*Way, error) {
 	case c.calls[i].Exact && pc < f.from+f.code.End, f.debug == nil, f.debug.Copies, f.code.Lost(), f.entered:
 		return nil, errArguments
 	}
+	now := f.code
 	if r := s.replaced[f.at]; r != nil && r.live.at != f.from {
 		b, err := s.Conn.Read(r.live.at, r.live.to-r.live.at)
 		if err != nil {
 			return nil, err
 		}
-		if now, err := code.Read(runtime.GOARCH, b, nil); err != nil || !now.Fits(f.code) {
+		if now, err = code.Read(runtime.GOARCH, b, nil); err != nil || !now.Fits(f.code) {
 			return nil, fmt.Errorf("%s has other parameters now", w.Func)
 		}
+	}
+	if runtime.GOARCH == "amd64" && start%16 != 8 && now.Aligned {
+		return nil, errDamaged
 	}
 	for reg, at := range f.code.Saved {
 		if f.code.Used[reg] == 0 {

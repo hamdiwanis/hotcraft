@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -116,6 +117,44 @@ int main(int argc, char **) {
 		t.Errorf("not refused: %s", said)
 	}
 	a.want(a.next(), "once", "-1", "wide", "5")
+}
+
+// gcc doesn't align the stack for functions that need no aligned one, and
+// snprintf crashes without.
+func TestAligned(t *testing.T) {
+	t.Parallel()
+	a := buildFiles(t, map[string]string{"main.c": `#include <pthread.h>
+#include <stdio.h>
+#include <unistd.h>
+
+static volatile long rounds;
+static volatile int digit;
+static void leaf(void) { rounds++; digit = '0'; }
+static void loop(void) { for (;;) leaf(); }
+static void *run(void *arg) { loop(); return arg; }
+
+int main(void) {
+	pthread_t t;
+	pthread_create(&t, 0, run, 0);
+	for (int tick = 1;; tick++) {
+		printf("tick=%d digit=%c\n", tick, digit);
+		fflush(stdout);
+		usleep(5000);
+	}
+}
+`}, func(string) []string { return []string{"-g", "-O0"} })
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+	a.shows("digit", "0")
+	said := a.edit("main.c", "digit = '0';", `char b[64]; snprintf(b, sizeof b, "%f", 1.0 + rounds * 0); digit = b[0];`)
+	if runtime.GOARCH != "amd64" || clang(t) {
+		a.patched(said, "leaf")
+		a.shows("digit", "1")
+		return
+	}
+	if !a.blind(said) && !strings.Contains(said, "run is running, and its old code doesn't go with the new") {
+		t.Errorf("not refused: %s", said)
+	}
+	a.want(a.next(), "digit", "0")
 }
 
 // gcc can optimise only some functions of a file.

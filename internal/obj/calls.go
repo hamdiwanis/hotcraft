@@ -102,6 +102,12 @@ func Calls(a *Atom) []*Atom {
 	return out
 }
 
+// Outside reports whether a function calls one of another file, or what a
+// pointer leads to.
+func (f *File) Outside(a *Atom) bool {
+	return f.Leads(a) || slices.ContainsFunc(a.Relocs, func(r Reloc) bool { return r.Sym.Atom == nil && a.direct(r) })
+}
+
 // Pointed returns the functions whose address the file uses for something
 // else than calling them.
 func (f *File) Pointed() map[string]bool {

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/hamdiwanis/hotcraft/internal/code"
 	"github.com/hamdiwanis/hotcraft/internal/decl"
 	"github.com/hamdiwanis/hotcraft/internal/obj"
 )
@@ -28,10 +29,15 @@ func promises(ls []*linker, replaced map[*Known]bool) {
 			for _, f := range l.funcs {
 				if f.source == c.Source && !l.Fitted(c.Source, f.pl.atom.Name()) {
 					o := l.retire(f)
-					o.calls, o.declared, o.simple = nil, nil, true
-					if s := was.Defs[o.name]; s != nil && s.Atom != nil && throws(was) {
-						o.ways = was.Ways(s.Atom)
+					if s := was.Defs[o.name]; s != nil && s.Atom != nil {
+						if throws(was) {
+							o.ways = was.Ways(s.Atom)
+						}
+						if l.unaligned(was, s.Atom, true) {
+							o.unaligned = o.calls
+						}
 					}
+					o.calls, o.declared, o.simple = nil, nil, true
 					olds = append(olds, o)
 				}
 			}
@@ -54,7 +60,7 @@ func promises(ls []*linker, replaced map[*Known]bool) {
 			}
 		}
 		olds = slices.DeleteFunc(olds, func(o retired) bool {
-			return !o.waits() && len(o.ways) == 0
+			return !o.waits() && len(o.ways)+len(o.unaligned) == 0
 		})
 		l.patch.commit = append(l.patch.commit, func() { l.old = olds })
 		for _, o := range olds {
@@ -90,8 +96,9 @@ func throws(f *obj.File) bool {
 }
 
 // open has unoptimised code leave that isn't prepared for an exception, or for
-// a return, of a function in its own file. The compiler sees there without any
-// declaration that a function does neither.
+// a return, of a function in its own file, or doesn't align the stack for it.
+// The compiler sees there without any declaration that a function does neither,
+// and needs no aligned stack.
 func (l *linker) open(c Change, was *obj.File, olds []retired) {
 	returns := func(n string) bool {
 		s, is := was.Defs[n], c.New.Defs[n]
@@ -115,6 +122,12 @@ func (l *linker) open(c Change, was *obj.File, olds []retired) {
 		if s != nil && s.Atom != nil {
 			now = c.New.Ways(s.Atom)
 		}
+		if slices.ContainsFunc(l.funcs, func(f swap) bool {
+			return f.source == o.source && slices.ContainsFunc(f.pl.atom.Names, func(n *obj.Sym) bool { return o.unaligned[n.Name] })
+		}) && (s == nil || s.Atom == nil || !l.unaligned(c.New, s.Atom, false)) {
+			l.patch.Avoid = append(l.patch.Avoid, o.spans...)
+			continue
+		}
 		for n, w := range o.ways {
 			if returns(n) || lacks(o.name, w, now[n]) && throws(n) {
 				l.patch.Avoid = append(l.patch.Avoid, o.spans...)
@@ -122,6 +135,20 @@ func (l *linker) open(c Change, was *obj.File, olds []retired) {
 			}
 		}
 	}
+}
+
+// unaligned reports whether unoptimised code calls something without aligning
+// the stack. gcc does that if nothing that it calls needs an aligned one. The
+// answer is unknown for code that nobody can read.
+func (l *linker) unaligned(f *obj.File, a *obj.Atom, unknown bool) bool {
+	if l.JumpSize == 4 || f.Outside(a) {
+		return false
+	}
+	c, err := code.Read("amd64", a.Data, nil)
+	if err != nil {
+		return unknown
+	}
+	return c.Loose
 }
 
 // lacks reports whether code can do less about an exception than its new form.

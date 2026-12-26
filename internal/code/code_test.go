@@ -117,6 +117,9 @@ func TestRead(t *testing.T) {
 			if c.arch == "amd64" && !read("spoil").Lost() {
 				t.Error("spoil changes its argument")
 			}
+			if !read("none").Aligned || !read("early").Aligned || read("plain").Aligned || read("store").Aligned {
+				t.Error("wrong about what relies on the stack's alignment")
+			}
 			if !read("store").Writes {
 				t.Error("store writes nothing")
 			}
@@ -182,6 +185,23 @@ func TestVectors(t *testing.T) {
 			t.Errorf("%s: %+v", c.name, f)
 		case f.Used[Vec] != c.used || f.Stack != int64(c.stack):
 			t.Errorf("%s: uses %d bytes of xmm0 and %d of the stack, want %d and %d", c.name, f.Used[Vec], f.Stack, c.used, c.stack)
+		}
+	}
+}
+
+func TestLoose(t *testing.T) {
+	for _, c := range []struct {
+		name, code string
+		loose      bool
+	}{
+		{"aligned", "\x55\x48\x89\xe5\xe8\x00\x00\x00\x00\x5d\xc3", false},
+		{"sub $0x8,%rsp", "\x55\x48\x89\xe5\x48\x83\xec\x08\xe8\x00\x00\x00\x00\xc9\xc3", true},
+		{"sub $0x10,%rsp", "\x55\x48\x89\xe5\x48\x83\xec\x10\xe8\x00\x00\x00\x00\xc9\xc3", false},
+		{"after a loop", "\x55\x48\x89\xe5\x48\x81\xec\x00\x10\x00\x00\x4c\x39\xdc\x75\xf4\x48\x83\xec\x08\xe8\x00\x00\x00\x00\xc9\xc3", true},
+		{"no call", "\x55\x48\x89\xe5\x48\x83\xec\x08\xc9\xc3", false},
+	} {
+		if f, err := Read("amd64", []byte(c.code), nil); err != nil || f.Loose != c.loose {
+			t.Errorf("%s: %+v, %v", c.name, f, err)
 		}
 	}
 }

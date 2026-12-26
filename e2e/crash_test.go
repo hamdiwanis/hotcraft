@@ -232,6 +232,39 @@ func TestCrashCrowd(t *testing.T) {
 	a.want(a.next(), "pid", before["pid"])
 }
 
+const leaves = `#include <stdio.h>
+#include <unistd.h>
+
+static int *from;
+static int leaf(int n) { return *from + n; }
+int step(int n) { return leaf(n); }
+
+int main(int argc, char **argv) {
+	for (int tick = 1;; tick++) {
+		printf("tick=%d pid=%d got=%d\n", tick, getpid(), access(argv[1], F_OK) ? 0 : step(7));
+		fflush(stdout);
+		usleep(4000);
+	}
+}
+`
+
+// gcc doesn't align the stack for a function that needs no aligned one.
+func TestCrashLeaf(t *testing.T) {
+	t.Parallel()
+	a := buildFiles(t, map[string]string{"main.c": leaves}, func(string) []string { return []string{"-g", "-O0"} })
+	a.start("", nil, filepath.Join(a.dir, "begin"))
+	before := a.next()
+	a.touch("begin")
+	a.waitLog("It waits")
+	if runtime.GOARCH == "amd64" && !clang(t) {
+		a.matches(a.saves("the program still waits", "main.c", "*from + n", `printf("%f\n", 1.0 * n)`),
+			`not patched: .*\n.*a function that crashed is running, and its old code doesn't go with the new`)
+		a.edit("main.c", `printf("%f\n", 1.0 * n)`, "*from + n")
+	}
+	a.matches(a.saves("the program goes on", "main.c", "*from + n", "n"), `leaf runs again`)
+	a.want(a.next(), "pid", before["pid"], "got", "7")
+}
+
 // The program crashes while the save that fixes it is compiled.
 func TestCrashDuringCompile(t *testing.T) {
 	t.Parallel()

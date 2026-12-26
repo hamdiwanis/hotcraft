@@ -1,6 +1,7 @@
 package link
 
 import (
+	"runtime"
 	"strings"
 	"testing"
 
@@ -254,14 +255,20 @@ func TestNewThrow(t *testing.T) {
 			}
 			return builtBy(t, cxx, head+src)
 		}
+		aligned := "" // what doesn't align the stack for step yet
+		if cxx == "g++" && runtime.GOARCH == "amd64" {
+			aligned = "_Z4loopi"
+		}
 		for _, c := range []struct{ name, loop, step, avoid string }{
 			{"throw", loops, "static int step(int a) { if (a > 9) throw a; return a * 3; }\n", "_Z4loopi"},
 			{"through another", loops, "static int more(int a) { if (a > 9) throw a; return a; }\nstatic int step(int a) { return more(a) * 3; }\n", "_Z4loopi"},
 			{"another file", loops, "static int step(int a) { return out(a); }\n", "_Z4loopi"},
 			{"a pointer", loops, "int (*to)(int);\nstatic int step(int a) { return to(a); }\n", "_Z4loopi"},
-			{"a C function", loops, "static int step(int a) { return plain(a); }\n", ""},
+			{"a C function", loops, "static int step(int a) { return plain(a); }\n", aligned},
+			{"beside another file", "void loop(int n) { for (;;) n = step(out(n)); }\n", "static int step(int a) { return plain(a); }\n", ""},
+			{"large", "void loop(int n) { char b[20000]; for (;;) { b[n] = 1; n = step(b[n + 1]); } }\n", "static int step(int a) { return plain(a); }\n", ""},
 			{"nothing new", loops, "static int step(int a) { return a * 4; }\n", ""},
-			{"nothing catches", "void loop(int n) { for (;;) n += step(n); }\n", "static int step(int a) { throw a; }\n", ""},
+			{"nothing catches", "void loop(int n) { for (;;) n += step(n); }\n", "static int step(int a) { throw a; }\n", aligned},
 			{"a destructor", "void loop(int n) { " + lock + " }\n", "static int step(int a) { throw a; }\n", "_Z4loopi"},
 			{"a destructor in main", "int main() { int n = 1; " + lock + " }\n", "static int step(int a) { throw a; }\n", ""},
 		} {

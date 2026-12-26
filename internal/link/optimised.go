@@ -38,6 +38,8 @@ type retired struct {
 	declared *decl.View      // what it was compiled with
 	simple   bool            // it isn't optimised, so it only relies on what decl.Broken says, and on ways
 	ways     map[string]obj.Way
+
+	unaligned map[string]bool // functions that it calls without aligning the stack, also through others
 }
 
 // waits reports whether old code may rely on something that has changed.
