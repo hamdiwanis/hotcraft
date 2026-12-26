@@ -1504,6 +1504,12 @@ nested function's jump to a label of the function around it went to the old copy
   in a thread with an optimised function, or in a coroutine or fiber with a
   stack of its own, it refuses as well. Other calls that are running go on with
   the old constant, and hcc names them a second after the patch.
+- **What that search can't find:** a pointer that is stored as something else,
+  such as an offset, a number with fewer than 48 bits or in encrypted form, and
+  one that only points to the end of the constant. It would lead to the old
+  constant, and hotcraft doesn't say so. It does find a pointer in a packed
+  struct, and one with a tag in its upper 16 bits. The program runs on during the
+  search, which took 0.8 s of processor time for a heap of 1 GB.
 - **A variable can't get new memory while something still needs a pointer to the
   old one**, for a struct that the program [carries over](hooks.md#pointers-to-variables-with-new-memory).
   For a call that runs, hcc works out from its code and debug information whether

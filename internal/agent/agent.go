@@ -732,8 +732,9 @@ func (a *Conn) Release() error {
 }
 
 // Pointers finds what in the program's writable memory looks like a pointer
-// into one of these pieces: where it is, and its value. That includes the
-// stacks of other threads than the main one on Linux.
+// into one of these pieces: where it is, and its value without a tag in the
+// upper 16 bits. That includes the stacks of other threads than the main one on
+// Linux.
 func (a *Conn) Pointers(into [][2]uint64) ([][2]uint64, error) {
 	var body []byte
 	for _, p := range into {

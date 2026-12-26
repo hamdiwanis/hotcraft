@@ -39,21 +39,30 @@ type Call struct {
 	At       []uint64 // where on the stack those are, if a library was called
 }
 
+// Kept is what a call does with the registers that it has to leave as they were.
+type Kept struct {
+	Values []uint64 // what those hold that it uses itself
+	Slots  []uint64 // where it has saved what its caller had in them
+}
+
+const untagged = 1<<48 - 1
+
 func (t *Thread) at(i int) uint64 { return binary.LittleEndian.Uint64(t.Stack[i:]) }
 
 // Pointers lists the places on the stack that hold a pointer into a piece of
-// memory, and those pointers. The place of one in a register is 0.
+// memory, and those pointers without a tag in the upper 16 bits. They can be at
+// any address, as in a packed struct. The place of one in a register is 0.
 func (t *Thread) Pointers(into [][2]uint64) (out [][2]uint64) {
 	hit := func(v uint64) bool {
 		return slices.ContainsFunc(into, func(p [2]uint64) bool { return v >= p[0] && v < p[1] })
 	}
 	for _, v := range t.Regs {
-		if hit(v) {
+		if v &= untagged; hit(v) {
 			out = append(out, [2]uint64{0, v})
 		}
 	}
-	for i := 0; i+8 <= len(t.Stack); i += 8 {
-		if v := t.at(i); hit(v) {
+	for i := 0; i+8 <= len(t.Stack); i++ {
+		if v := t.at(i) & untagged; hit(v) {
 			out = append(out, [2]uint64{t.From + uint64(i), v})
 		}
 	}

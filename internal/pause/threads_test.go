@@ -126,6 +126,12 @@ func TestThreadPointers(t *testing.T) {
 	if got := th.Pointers([][2]uint64{{0x5000, 0x5010}}); !slices.Equal(got, want) {
 		t.Errorf("%x, want %x", got, want)
 	}
+	th = Thread{Regs: []uint64{0xfffb<<48 | 0x5008}, From: 0x1000, Stack: append([]byte{1, 2, 3}, words(0x5001, 1<<63|0x5002)...)}
+	want = [][2]uint64{{0, 0x5008}, {0x1003, 0x5001}, {0x100b, 0x5002}}
+	if got := th.Pointers([][2]uint64{{0x5000, 0x5010}}); !slices.Equal(got, want) {
+		t.Errorf("packed or tagged: %x, want %x", got, want)
+	}
+	th = Thread{From: 0x1000, Low: 0x800, Stack: words(1, 1, 1, 1)}
 	mem := memory{0x900: make([]byte, 0x700)}
 	for at, want := range map[uint64]bool{0x1000: true, 0x101f: true, 0x1020: false, 0x900: true, 0x850: false, 0x700: false} {
 		if got := th.Has(at, mem); got != want {

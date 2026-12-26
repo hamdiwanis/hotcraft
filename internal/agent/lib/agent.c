@@ -2066,7 +2066,9 @@ static struct {
 } found[4096];
 
 // pointers finds what in writable memory looks like a pointer into one of the
-// pieces from outside of them. It returns how many it found, and stops when found is full.
+// pieces from outside of them, at any address, as a packed struct can have one.
+// The upper 16 bits may be a tag. It returns how many it found, and stops when
+// found is full.
 static ssize_t pointers(const struct piece *in, size_t nin) {
 	static unsigned char copy[1 << 20];
 	uint64_t mine[][2] = {
@@ -2079,13 +2081,20 @@ static ssize_t pointers(const struct piece *in, size_t nin) {
 #endif
 	};
 	size_t n = 0;
+	uint64_t low = ~0ull, high = 0;
+	for (size_t j = 0; j < nin; j++) {
+		if (in[j].from < low) low = in[j].from;
+		if (in[j].to > high) high = in[j].to;
+	}
 	if (memory_open()) return -1;
 	for (uint64_t from = 0, to = 0; memory_next(&from, &to);)
 		for (uint64_t at = from, got; at < to; at += got) {
-			got = memory_copy(at, copy, to - at < sizeof copy ? to - at : sizeof copy) & ~7ull;
-			for (uint64_t i = 0; i < got; i += 8) {
+			got = memory_copy(at, copy, to - at < sizeof copy ? to - at : sizeof copy);
+			for (uint64_t i = 0; i + 8 <= got; i++) {
 				uint64_t v;
 				memcpy(&v, copy + i, 8);
+				v &= ~0ull >> 16;
+				if (v - low >= high - low) continue;
 				for (size_t j = 0; j < nin; j++) {
 					if (v - in[j].from >= in[j].to - in[j].from) continue;
 					int own = crash_owns(at + i);
@@ -2097,7 +2106,8 @@ static ssize_t pointers(const struct piece *in, size_t nin) {
 					if (++n == sizeof found / sizeof *found) return memory_close(), (ssize_t)n;
 				}
 			}
-			if (!got) got = page_size - at % page_size;
+			if (got < 8) got = page_size - at % page_size;
+			else if (at + got < to) got -= 7; // one may begin at the end of this copy
 		}
 	memory_close();
 	return (ssize_t)n;

@@ -25,7 +25,7 @@ Objects in memory have the old layout, and new code would read them wrongly.
 | `Item got or lost a destructor or copy constructor, which changes how functions pass its objects` | Old and new functions would hand each other objects in different ways | Give the type a destructor from the start, even an empty one |
 | `the virtual functions of a class changed: Shape` | One was added, removed or moved. Objects point to the old table | A function that isn't virtual can be added at any time |
 | `the base classes of a class changed: Circle` | Casts would go wrong | |
-| `limits points to steps, which changed`<br>`the program has stored a pointer to steps, which changed`<br>`main keeps a pointer to steps, which changed` | A changed constant gets a new place, and the pointer still leads to the old one | |
+| `limits points to steps, which changed`<br>`the program has stored a pointer to steps, which changed`<br>`main keeps a pointer to steps, which changed` | A changed constant gets a new place, and the pointer still leads to the old one. A pointer that is stored in another form, such as an offset, [isn't found](spike-results.md#known-limits) | |
 
 ## Code that ran at the start
 

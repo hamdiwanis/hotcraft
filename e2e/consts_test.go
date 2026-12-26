@@ -37,11 +37,13 @@ func TestStoredPointersToConsts(t *testing.T) {
 		{"table = {twice, 1}", "table = {twice, 2}", "registered points to table, which changed"},
 		{"boxed[2] = {1, 1}", "boxed[2] = {1, 2}", "the program has stored a pointer to boxed, which changed"},
 		{"own = 1", "own = 2", "the program has stored a pointer to own, which changed"},
+		{"packed[2] = {1, 1}", "packed[2] = {1, 2}", "the program has stored a pointer to packed, which changed"},
+		{"tagged[2] = {1, 1}", "tagged[2] = {1, 2}", "the program has stored a pointer to tagged, which changed"},
 	} {
 		if said := a.edit("main.c", c.old, c.new); !strings.Contains(said, "not patched") || !strings.Contains(said, c.why) {
 			t.Errorf("want %q, got %q", c.why, said)
 		}
-		a.want(a.next(), "use", "2", "box", "1", "own", "1", "pid", pid)
+		a.want(a.next(), "use", "2", "box", "1", "own", "1", "packed", "1", "tagged", "1", "pid", pid)
 		a.edit("main.c", c.new, c.old)
 	}
 	for i := 1; i < 6; i++ {
