@@ -2013,8 +2013,21 @@ static int apply(void) {
 	return rc;
 }
 
+#ifdef __linux__
+// allowed asks hotcraft whether to go on, now that the threads stand still.
+static int allowed(int fd) {
+	uint32_t head[2];
+	return reply(fd, 0, 0, 0) || read_full(fd, head, sizeof head) ? -1 : head[0] == OP_APPLY;
+}
+#else
+static int allowed(int fd) {
+	(void)fd;
+	return 1;
+}
+#endif
+
 // commit redirects all functions in one stop, so no thread sees half a save.
-static int commit(uint64_t *ns) {
+static int commit(int fd, uint64_t *ns) {
 	int busy = 0;
 	uint64_t stuck_since = 0, start = now_ns();
 	useconds_t t = 1000;
@@ -2024,7 +2037,7 @@ static int commit(uint64_t *ns) {
 		long used = -1;
 		busy = stop_threads(plan, nplan);
 		if (!busy && (used = in_use()) >= 0) busy = 1;
-		if (!busy) rc = apply();
+		if (!busy && (rc = allowed(fd)) > 0) rc = apply();
 		resume_threads();
 		if (used >= 0 && t0 - start > 1000000000u) return FAIL("in use: %ld", used);
 		*ns = now_ns() - stopped_since;
@@ -2504,7 +2517,7 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 		return reply(fd, use_signal((int)a), 0, 0);
 	case OP_COMMIT: { // stop the threads from in here
 		uint64_t ns = 0;
-		int rc = commit(&ns);
+		int rc = commit(fd, &ns);
 		navoid = 0;
 		return reply(fd, rc, &ns, 8);
 	}

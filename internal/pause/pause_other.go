@@ -68,3 +68,9 @@ func WaitFD(kq int) {
 		}
 	}
 }
+
+// Only Linux has other processes that use a program's memory.
+
+func Sharing(pid int, except map[int]bool) int { return 0 }
+func Shares(pid, other int) (is, sure bool)    { return false, true }
+func Latest() int                              { return 0 }

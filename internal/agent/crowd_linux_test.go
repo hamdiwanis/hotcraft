@@ -243,7 +243,7 @@ func TestRefusedQuietly(t *testing.T) {
 		most     uint32
 	}{
 		{"blocks", "blocks signals", 0},
-		{"vfork", "didn't stop in time", 0},
+		{"vfork", "shares the program's memory", 0},
 		{"certain", "stayed at the start of a function", 0},
 		{"unsure", "stayed at the start of a function", 100},
 	} {

@@ -3,6 +3,7 @@ package agent
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	_ "embed"
@@ -140,6 +141,7 @@ type Conn struct {
 	over      chan struct{} // closed when nothing more is read
 	loads     chan uint32
 	Forks     *Forks                     // of the program, or nil
+	family    *Forks                     // the program and its forks
 	images    []Loaded                   // the latest list
 	unwinders map[uint64]*image.Unwinder // by ID of a library, nil for one without
 	latest    sync.Mutex                 // for sending to loads
@@ -599,6 +601,26 @@ func (b *Busy) Error() string { return "a thread is still in old code" }
 // ErrBlind means that the program's stacks can't be read.
 var ErrBlind = errors.New("hcc can't see which functions are running (ptrace is not available)")
 
+// Sharing means that another process runs the same code in the same memory,
+// and doesn't stand still with the program's threads.
+type Sharing struct{ PID int }
+
+func (e *Sharing) Error() string {
+	return fmt.Sprintf("process %d shares the program's memory, and hcc can't stop it", e.PID)
+}
+
+func (a *Conn) sharing() error {
+	var forks map[int]bool // they have memory of their own
+	if a.family != nil {
+		forks = a.family.PIDs()
+		forks[int(a.family.program.PID)] = true
+	}
+	if pid := pause.Sharing(int(a.PID), forks); pid != 0 {
+		return &Sharing{pid}
+	}
+	return nil
+}
+
 // Code is what a patch does to code that the program has. Each pair is an
 // address and something about it.
 type Code struct {
@@ -650,8 +672,22 @@ func (a *Conn) Stop(p pause.Pauser, busy func(uint64) bool, f func() error) (tim
 //
 // With avoid, it does nothing and returns a *Busy if a thread is in that code.
 // It waits for up to a second until no thread is in what empty lists, or
-// returns to it.
+// returns to it, and until no other process shares the program's memory.
 func (a *Conn) Redirect(c Code, jump uint64, p pause.Pauser, fallback *string, avoid *Avoid, empty ...pause.Code) (time.Duration, error) {
+	for end := time.Now().Add(time.Second); ; {
+		d, err := a.redirect(c, jump, p, fallback, avoid, empty...)
+		var with *Sharing
+		if !errors.As(err, &with) || time.Now().After(end) {
+			return d, err
+		}
+		// One that starts another program shares it for a moment.
+		for is := true; is && time.Now().Before(end); is, _ = pause.Shares(int(a.PID), with.PID) {
+			time.Sleep(200 * time.Microsecond)
+		}
+	}
+}
+
+func (a *Conn) redirect(c Code, jump uint64, p pause.Pauser, fallback *string, avoid *Avoid, empty ...pause.Code) (time.Duration, error) {
 	if a.Partly() {
 		return 0, ErrPartly
 	}
@@ -682,6 +718,17 @@ func (a *Conn) Redirect(c Code, jump uint64, p pause.Pauser, fallback *string, a
 			return 0, err
 		}
 	}
+	made := pause.Latest()
+	if err := a.sharing(); err != nil {
+		return 0, err
+	}
+	// alone looks again once the threads stand still, and can't make another one.
+	alone := func() error {
+		if now := pause.Latest(); now != 0 && now == made {
+			return nil
+		}
+		return a.sharing()
+	}
 	if p != nil {
 		// A thread in the middle of a jump's bytes would go on in garbage.
 		busy := func(pc uint64) bool {
@@ -694,6 +741,9 @@ func (a *Conn) Redirect(c Code, jump uint64, p pause.Pauser, fallback *string, a
 		}
 		since := time.Now()
 		d, err := a.Stop(p, busy, func() error {
+			if err := alone(); err != nil {
+				return err
+			}
 			if avoid != nil {
 				if yes, err := a.anyCrashed(); err != nil || yes {
 					return errors.Join(&Busy{len(avoid.Old), true}, err)
@@ -737,7 +787,17 @@ func (a *Conn) Redirect(c Code, jump uint64, p pause.Pauser, fallback *string, a
 			return 0, err
 		}
 	}
-	ns, err := a.number(5, nil)
+	var ns uint64
+	var err error
+	if runtime.GOOS != "linux" {
+		ns, err = a.number(5, nil)
+	} else if _, err = a.request(5, nil); err == nil { // the threads stand still
+		if shared := alone(); shared != nil {
+			_, err = a.request(35, nil)
+			return 0, cmp.Or(err, shared)
+		}
+		ns, err = a.number(8, nil)
+	}
 	if err = done(err); err != nil {
 		var i int
 		if _, no := fmt.Sscanf(err.Error(), "agent: in use: %d", &i); no != nil {

@@ -1651,6 +1651,10 @@ nested function's jump to a label of the function around it went to the old copy
   about four seconds. hotcraft compares the times of the build and the sources
   for that, so it misses a build that began before the save and ended after it.
   On Linux it only sees processes of the same user.
+- **A process that shares the program's memory** (`clone` with `CLONE_VM`, but not a
+  thread) makes every patch refused for as long as it runs. In a container that
+  forbids the system call `kcmp`, hotcraft goes by the amount of memory, and can
+  take a process for one that was forked just now without the C library's `fork`.
 - **Some forks can't be followed,** and are named after each patch: one that is
   in a PID namespace of its own, one made without the C library's `fork`, and
   those of a program with ThreadSanitizer. A fork has a second thread, so it

@@ -422,7 +422,11 @@ func (s *Session) rewrite(c agent.Code, old *agent.Avoid, empty ...pause.Code) (
 	} else if why != "" && len(empty) > 0 {
 		return 0, &link.Restart{Reasons: []string{"the change needs a moment when none of the changed functions run, and hcc can't see which ones do: " + why}}
 	}
-	return s.Conn.Redirect(c, s.exe.prog.JumpSize, s.pauser, &s.fallback, old, empty...)
+	d, err := s.Conn.Redirect(c, s.exe.prog.JumpSize, s.pauser, &s.fallback, old, empty...)
+	if shared := new(agent.Sharing); errors.As(err, &shared) {
+		return 0, &link.Restart{Reasons: []string{shared.Error()}}
+	}
+	return d, err
 }
 
 // jumps returns the jumps to write, and what must still be there when they are.

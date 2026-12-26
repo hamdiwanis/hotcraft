@@ -73,6 +73,7 @@ type Behind struct {
 // Follow gets ready for the forks of a program that has just connected.
 func (a *Conn) Follow(signals bool) *Forks {
 	a.Forks = &Forks{program: a, signals: signals, all: map[*fork]bool{}}
+	a.family = a.Forks
 	return a.Forks
 }
 
@@ -210,6 +211,7 @@ func (f *Forks) Serve(c *net.UnixConn, h *Hello, pid int) {
 	defer c.Close()
 	c.SetDeadline(time.Time{})
 	k := &fork{Conn: listen(c, false), has: int(h.Changes), wake: make(chan struct{}, 1), named: map[string]bool{}}
+	k.family = f
 	if k.Hello = *h; pid != int(k.PID) {
 		k.err = errors.New("it is in a PID namespace of its own")
 		k.PID = uint64(pid)

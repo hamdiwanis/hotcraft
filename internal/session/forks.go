@@ -2,6 +2,7 @@ package session
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"github.com/hamdiwanis/hotcraft/internal/agent"
 	"github.com/hamdiwanis/hotcraft/internal/attach"
 	"github.com/hamdiwanis/hotcraft/internal/compdb"
+	"github.com/hamdiwanis/hotcraft/internal/pause"
 )
 
 // brought has the sources of the libraries that forks loaded themselves.
@@ -156,12 +158,22 @@ func (s *Session) forked() (n int, behind []agent.Behind) {
 		n, behind = forks.Settle(s.since)
 		met := forks.PIDs()
 		lost, _ := s.siblings(look())
-		return slices.DeleteFunc(lost, func(pid int) bool { return met[pid] })
+		return slices.DeleteFunc(lost, func(pid int) bool { return met[pid] || s.shares(pid, met) })
 	})
 	for _, pid := range lost {
 		behind = append(behind, agent.Behind{PID: pid, Why: "it isn't connected to hcc"})
 	}
 	return n, behind
+}
+
+// shares reports whether a process has the memory of the program or of one of its
+// forks, and so the patch.
+func (s *Session) shares(pid int, forks map[int]bool) bool {
+	is := func(with int) bool {
+		is, sure := pause.Shares(with, pid)
+		return is && sure
+	}
+	return is(int(s.Conn.PID)) || slices.ContainsFunc(slices.Collect(maps.Keys(forks)), is)
 }
 
 // lasting returns the processes that every look finds. Forks connect in a
