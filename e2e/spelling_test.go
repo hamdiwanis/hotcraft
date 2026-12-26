@@ -3,6 +3,7 @@ package e2e
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -26,7 +27,11 @@ int main() {
   }
 }
 `
-	for name, options := range map[string]string{"joined": "-xc++", "long": "--language=c++", "words": "-x c++", "compiler": ""} {
+	all := map[string]string{"joined": "-xc++", "long": "--language=c++", "words": "-x c++", "compiler": ""}
+	if !strings.Contains(env("CC", "cc"), "clang") && runtime.GOOS == "linux" {
+		all["reduced"] = "-xc++ -femit-struct-debug-baseonly"
+	}
+	for name, options := range all {
 		t.Run(name, func(t *testing.T) {
 			cc := env("CC", "cc")
 			if options == "" {

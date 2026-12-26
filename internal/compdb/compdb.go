@@ -304,7 +304,7 @@ func (e *Entry) options() []string {
 			source = true
 			continue
 		}
-		if strings.HasPrefix(a, "-o") || strings.HasPrefix(a, "-gsplit-dwarf") || counts.MatchString(a) {
+		if strings.HasPrefix(a, "-o") || strings.HasPrefix(a, "-gsplit-dwarf") || strings.HasPrefix(a, "-femit-struct-debug-") || counts.MatchString(a) {
 			continue
 		}
 		args = append(args, a)
