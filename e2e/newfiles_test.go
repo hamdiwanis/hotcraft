@@ -300,11 +300,7 @@ func TestNewFileRestart(t *testing.T) {
 	}), "renamed.cpp has functions that were in other.cpp")
 	a.patched(a.edit("renamed.cpp", "scale(shape.side)", "scale(8)"), "other_scaled()")
 
-	out, err := a.hcc("restart")
-	if err == nil {
-		t.Error("hcc restart started the old build")
-	}
-	contains(t, out, "build the program again", "new.cpp is new, and the build doesn't have it", "other.cpp is gone, and the build still has it")
+	contains(t, a.notRestarted("new.cpp is new, and the build doesn't have it"), "build the program again", "other.cpp is gone, and the build still has it")
 	a.patched(a.edit("new.cpp", "add(x)", "add(x) + 1"), "from_new_file(int)")
 	st := a.counts("extra", 3)
 	a.want(st, "scaled", "8", "pid", first["pid"])

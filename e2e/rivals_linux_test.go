@@ -44,9 +44,7 @@ func TestSameNameAtStart(t *testing.T) {
 	}
 	a.refuses(a.edit("main.cpp", "static int answer() { return 1; }", "int who() { return 3; }\n"+usesWho), why)
 	a.want(a.next(), "main", "1", "first", "1", "pid", first["pid"])
-	if out, err := a.hcc("restart"); err == nil || !strings.Contains(out, "who() is in") {
-		t.Errorf("hcc restart: %v %s", err, out)
-	}
+	a.notRestarted("who() is in")
 	a.want(a.next(), "pid", first["pid"])
 	a.patched(a.edit("main.cpp", "int who() { return 3; }", "static int who() { return 3; }"), "answer()", "*")
 	a.restart()
@@ -88,9 +86,7 @@ func TestSameNameInPlugins(t *testing.T) {
 			if c.shared {
 				a.refuses(said, "who() is in two.cpp now, and libone.so has one too, which the loader may take")
 				a.want(a.next(), "one", "51", "two", "1")
-				if out, err := a.hcc("restart"); err == nil || !strings.Contains(out, "who() is in two.cpp now") {
-					t.Errorf("hcc restart: %v %s", err, out)
-				}
+				a.notRestarted("who() is in two.cpp now")
 				a.edit("two.cpp", "return who()", "return own()", "int who()", "int own()")
 				a.want(a.next(), "one", "51", "two", "70")
 				a.restart()
@@ -144,9 +140,7 @@ func TestPluginInitialValue(t *testing.T) {
 	a.waitLog("kept the current value of count; the new initial value applies after a build and a restart")
 	a.poll("the plugin", func() bool { return a.next()["one"] == "12" })
 	pid := a.next()["pid"]
-	if out, err := a.hcc("restart"); err == nil || !strings.Contains(out, "libone.so has the old initial value of count") {
-		t.Errorf("hcc restart: %v %s", err, out)
-	}
+	a.notRestarted("libone.so has the old initial value of count")
 	a.want(a.next(), "pid", pid)
 	a.sh("sh", "build.sh")
 	a.restart()

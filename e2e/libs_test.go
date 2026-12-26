@@ -808,9 +808,7 @@ func TestLibraryRestartOnDemand(t *testing.T) {
 	a.want(st, "area", "11", "scaled", "7/7")
 
 	a.edit("engine.cpp", "static int counter = 500;", "static int counter = 5;")
-	if out, err := a.hcc("restart"); err == nil || !strings.Contains(out, library("engine")+" has the old initial value of counter") {
-		t.Errorf("hcc restart: %v %s", err, out)
-	}
+	a.notRestarted(library("engine") + " has the old initial value of counter")
 	a.want(a.next(), "pid", st["pid"], "area", "11")
 }
 
@@ -823,9 +821,7 @@ func TestLibraryRestartStartup(t *testing.T) {
 	a.start(os.Getenv("HOTCRAFT_FAST"), nil, a.dir)
 	first := a.next()
 	a.patched(a.edit("engine.cpp", "engine_total * 1", "engine_total * 2"), "engine_total_seen()")
-	if out, err := a.hcc("restart"); err == nil || !strings.Contains(out, library("engine")+" runs code while it is loaded") {
-		t.Errorf("hcc restart: %v %s", err, out)
-	}
+	a.notRestarted(library("engine") + " runs code while it is loaded")
 	a.want(a.next(), "pid", first["pid"])
 	a.patched(a.edit("engine.cpp", "engine_total * 2", "engine_total * 1"), "engine_total_seen()")
 	a.restart()

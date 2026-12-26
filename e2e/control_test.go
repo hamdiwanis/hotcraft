@@ -32,6 +32,19 @@ func (a *app) hccArgs(args ...string) (string, error) {
 	return string(b), err
 }
 
+// notRestarted asks for a restart that needs a build. It waits for the log too,
+// as the next edit would take that for its own.
+func (a *app) notRestarted(text string) string {
+	a.t.Helper()
+	from := len(a.snapshot(&a.log))
+	out, err := a.hcc("restart")
+	if err == nil || !strings.Contains(out, text) {
+		a.t.Fatalf("hcc restart: %v %s", err, out)
+	}
+	a.waitLogFrom(from, text)
+	return out
+}
+
 func (a *app) says(cmd string, texts ...string) {
 	a.t.Helper()
 	out, err := a.hcc(cmd)
