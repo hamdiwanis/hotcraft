@@ -563,7 +563,7 @@ func (w *whole) stale(it *item) {
 		if it.a.Kind == obj.TLS && w.held.Threads.Size == 0 {
 			w.reason("new thread-local variable: %s", it.names[0].Name)
 		}
-		if custom(it.a.Section) {
+		if custom(w.units[it.unit].Latest, it.a.Section) {
 			w.reason("%s can't stay in its section", it.names[0].Name)
 		}
 		for _, n := range it.names {

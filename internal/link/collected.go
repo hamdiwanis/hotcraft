@@ -2,14 +2,19 @@ package link
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/hamdiwanis/hotcraft/internal/obj"
 )
 
-func custom(section string) bool {
-	return section != "" && section != "asan_globals" && section != "COMMON" && section[0] != '.' && !strings.HasPrefix(section, "__")
+// tools matches the sections that compilers fill, with -fprofile for example.
+var tools = regexp.MustCompile(`^(COMMON|asan_globals|__(llvm|sancov)_.*|__patchable_function_entries|__mcount_loc)$`)
+
+// custom reports whether the source names a section. All of Mach-O's own begin with __.
+func custom(f *obj.File, section string) bool {
+	return section != "" && section[0] != '.' && !tools.MatchString(section) && !(f.MachO && strings.HasPrefix(section, "__"))
 }
 
 // checkCollected finds changes in the sections that a program can walk
@@ -25,9 +30,12 @@ func collected(f *obj.File) []string {
 	var out []string
 	order := map[*obj.Atom]int{}
 	for _, a := range f.Atoms {
-		if custom(a.Section) {
+		if custom(f, a.Section) {
 			order[a] = len(order)
 			out = append(out, fmt.Sprint(order[a], a.Section, a.Size))
+			if a.Kind == obj.ROData { // hcc says that variables keep their value
+				out = append(out, fmt.Sprint(order[a], f.Fingerprint(a)))
+			}
 		}
 	}
 	for _, s := range f.Defs {

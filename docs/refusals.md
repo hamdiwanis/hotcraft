@@ -38,7 +38,7 @@ It won't run again, so the change would do nothing.
 | `setup ran at startup (a constructor function), and changed`<br>`a function that runs at startup was added: setup` | A function with `__attribute__((constructor))` | Have it call another function, and change that one |
 | `pick ran at startup, to pick a function (ifunc or target_clones)`<br>`copy is one of several functions, picked at startup (ifunc or target_clones)` | The choice was made at the start | |
 | `the parameters or the result of main changed, and nothing calls it again` | | |
-| `src/part.cpp changes what the linker collects in a section` | Your program goes through a list that the linker makes, such as one of commands or tests. Only a build can add to it | |
+| `src/part.cpp changes what the linker collects in a section` | Your program goes through a list that the linker makes, such as one of commands or tests. Only a build can add to it, or change a constant in it | |
 
 ## New globals
 
