@@ -1462,6 +1462,9 @@ nested function's jump to a label of the function around it went to the old copy
   `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON`. A folder that `cmake` or `configure` sets
   up during `-build` on macOS remembers hotcraft's link as its compiler; it goes
   on working as long as `hcc` and the cache folder are there.
+- **Recording a build with a compiler whose name hotcraft doesn't know:** backslashes in
+  quotes in a response file (`@file`) are read as clang and gcc up to 14 do. If it is
+  gcc 15 under another name, a constant from such a file can get a wrong value.
 - **"What ran?" lists calls.** A function that was already running, such as `main`,
   isn't in it. In an optimised build, neither are functions that the compiler copied
   into their callers. In patched code, a function that calls itself may count only
