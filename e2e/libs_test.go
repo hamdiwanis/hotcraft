@@ -326,6 +326,20 @@ func TestPlugin(t *testing.T) {
 	}
 }
 
+// The program doesn't ask before it uses the lowest file numbers.
+func TestPluginTakenFiles(t *testing.T) {
+	t.Parallel()
+	a := buildLibs(t)
+	a.env = []string{"TAKE FILES=1"}
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil, a.dir)
+	before := a.next()
+	a.edit("plugin.cpp", "counter * 10 + 1", "counter * 10 + 2")
+	a.want(a.loadsPatched("plugin_tick"), "plugin", "9012")
+	a.matches(a.saves("It waits", "engine.cpp", "side * side", "side * *(volatile int *)8"), `Square::area\(\) const`)
+	a.saves("the program goes on", "engine.cpp", "side * *(volatile int *)8", "side * side + 1")
+	a.want(a.next(), "area", "10", "pid", before["pid"])
+}
+
 // TestPluginAgain loads a library where the one before was, with none of its jumps.
 func TestPluginAgain(t *testing.T) {
 	t.Parallel()

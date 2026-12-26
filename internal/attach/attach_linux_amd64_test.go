@@ -257,6 +257,34 @@ func TestLocksOfStoppedThreads(t *testing.T) {
 	finish(t, cmd)
 }
 
+// The program's own files get the numbers that they would get without hotcraft.
+func TestFileNumbers(t *testing.T) {
+	t.Parallel()
+	cmd, _ := start(t, build(t, "testdata/spin.c"))
+	low := func() (n []string) {
+		files, err := os.ReadDir(fmt.Sprintf("/proc/%d/fd", cmd.Process.Pid))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range files {
+			if len(f.Name()) < 3 {
+				n = append(n, f.Name())
+			}
+		}
+		return n
+	}
+	was := low()
+	target, c, err := attached(cmd.Process.Pid, library(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if is := low(); !slices.Equal(is, was) {
+		t.Errorf("open files: %q, before %q", is, was)
+	}
+	leave(t, target, c)
+	finish(t, cmd)
+}
+
 // TestAgain attaches many times. An agent that has changed something stays as
 // it is, and any other is used again.
 func TestAgain(t *testing.T) {

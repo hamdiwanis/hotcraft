@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <stdexcept>
 #include <sys/mman.h>
 #include <thread>
@@ -117,6 +118,8 @@ static void on_term(int) { asked = 1; }
 int main(int argc, char **argv) {
 	dir = argv[1];
 	if (getenv("LAST")) signal(SIGTERM, on_term);
+	if (getenv("TAKE FILES"))
+		for (int fd = 3, null = open("/dev/null", O_WRONLY); fd < 64; fd++) dup2(null, fd);
 	Shape *shape = engine_shape();
 	Plugin plugin;
 	const long *place = nullptr;

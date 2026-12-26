@@ -230,6 +230,15 @@ func (p *process) start(pidfd int, b *pause.Borrowed, lib []byte) (_ net.Conn, e
 			b.Syscall(syscall.SYS_CLOSE, fd)
 		}
 	}()
+	aside := func(fd uint64) uint64 { // the program's own files keep their numbers
+		for high := uint64(1000); high > 5; high /= 2 { // it may have a lower limit
+			if at, err := b.Syscall(syscall.SYS_FCNTL, fd, syscall.F_DUPFD_CLOEXEC, high); err == nil {
+				b.Syscall(syscall.SYS_CLOSE, fd)
+				return at
+			}
+		}
+		return fd
+	}
 	begin, idle := p.idle(lib)
 	if p.stay = len(p.agents); begin != 0 {
 		p.stay--
@@ -244,6 +253,7 @@ func (p *process) start(pidfd int, b *pause.Borrowed, lib []byte) (_ net.Conn, e
 		if err != nil {
 			return nil, fmt.Errorf("the program can't open the agent: %w", err)
 		}
+		fd = aside(fd)
 		fds = append(fds, fd)
 		if err := os.WriteFile(p.proc(fmt.Sprintf("fd/%d", fd)), lib, 0); err != nil {
 			return nil, err
@@ -256,10 +266,11 @@ func (p *process) start(pidfd int, b *pause.Borrowed, lib []byte) (_ net.Conn, e
 	if err := b.Read(name, pair[:]); err != nil {
 		return nil, err
 	}
-	theirs, ours := le.Uint32(pair[:]), le.Uint32(pair[4:])
-	fds = append(fds, uint64(theirs))
+	theirs, ours := uint64(le.Uint32(pair[:])), uint64(le.Uint32(pair[4:]))
 	here, _, e := syscall.Syscall(sysPidfdGetfd, uintptr(pidfd), uintptr(ours), 0)
-	b.Syscall(syscall.SYS_CLOSE, uint64(ours))
+	b.Syscall(syscall.SYS_CLOSE, ours)
+	theirs = aside(theirs)
+	fds = append(fds, theirs)
 	if e != 0 {
 		return nil, fmt.Errorf("hcc can't take the program's socket (this needs Linux 5.6): %w", e)
 	}

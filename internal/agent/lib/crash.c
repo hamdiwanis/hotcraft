@@ -271,7 +271,7 @@ static void on_crash(int sig, siginfo_t *si, void *arg) {
 		if (__atomic_load_n(&slots[i].state, __ATOMIC_SEQ_CST) == LOOKING && pthread_equal(slots[i].thread, pthread_self()))
 			siglongjmp(slots[i].out, 1);
 	struct slot *s = 0;
-	if (connected && getpid() == home && !foreign(si) && !in_hook() && ours(1) && large_stack())
+	if (connected && getpid() == home && !foreign(si) && !in_hook() && large_stack())
 		for (int i = 0; i < NSLOTS && !s; i++) {
 			int none = FREE;
 			if (__atomic_compare_exchange_n(&slots[i].state, &none, TAKEN, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) s = &slots[i];
@@ -285,7 +285,7 @@ static void on_crash(int sig, siginfo_t *si, void *arg) {
 	s->crash.applied = version;
 	wait_mask();
 	__atomic_store_n(&s->state, WAITING, __ATOMIC_SEQ_CST);
-	if (write(wake[1], "", 1) != 1) connected = 0;
+	call_agent();
 	int state;
 	while ((state = __atomic_load_n(&s->state, __ATOMIC_SEQ_CST)) == WAITING || state == TOLD) {
 		if (!connected) break;

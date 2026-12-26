@@ -126,11 +126,20 @@ static int read_full(int fd, void *p, size_t n) {
 	return 0;
 }
 
-// send_parts sends without the signal for a reader who is gone.
+// quiet turns the signal off for a reader who is gone.
+static void quiet(int fd) {
+#ifdef __APPLE__
+	int on = 1;
+	setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
+#else
+	(void)fd; // send_parts does that
+#endif
+}
+
 static ssize_t send_parts(int fd, struct iovec *v, size_t n) {
 	struct msghdr m = {.msg_iov = v, .msg_iovlen = n};
 #ifdef __APPLE__
-	return sendmsg(fd, &m, 0); // dial has turned the signal off
+	return sendmsg(fd, &m, 0);
 #else
 	return syscall(SYS_sendmsg, fd, &m, MSG_NOSIGNAL); // the memory sanitizer's sendmsg() takes what the agent made for uninitialised
 #endif
@@ -168,26 +177,47 @@ static int reply(int fd, int failed, const void *p, uint32_t n) {
 	return write_full(fd, failed ? errbuf : p, head[1]);
 }
 
-// Threads of the program write into this pipe when the agent has to look.
+// aside gives a file a high number, so the program's own files keep theirs.
+// What the program runs with exec doesn't have it.
+static int aside(int fd) {
+	long most = sysconf(_SC_OPEN_MAX);
+	int high = fcntl(fd, F_DUPFD_CLOEXEC, most > 0 && most < 1024 ? (int)most * 3 / 4 : 1000);
+	if (high < 0) {
+		fcntl(fd, F_SETFD, FD_CLOEXEC);
+		return fd;
+	}
+	close(fd);
+	return high;
+}
+
+// Threads of the program send something to wake[0] when the agent has to look.
 static int wake[2] = {-1, -1};
 static ino_t wake_ino[2];
 
 static int open_wake(void) {
 	if (wake[0] >= 0) return 0;
-	if (pipe(wake)) return -1;
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, wake)) return -1;
 	for (int i = 0; i < 2; i++) {
 		struct stat st;
-		fcntl(wake[i], F_SETFD, FD_CLOEXEC);
+		wake[i] = aside(wake[i]);
+		quiet(wake[i]);
+		fcntl(wake[i], F_SETFL, O_NONBLOCK);
 		if (!fstat(wake[i], &st)) wake_ino[i] = st.st_ino;
 	}
 	return 0;
 }
 
-// ours reports whether an end of the pipe is still there. The program may have
-// closed files it doesn't know and opened others.
+// ours reports whether an end is still there. The program may have closed files
+// it doesn't know and opened others.
 static int ours(int end) {
 	struct stat st;
-	return !fstat(wake[end], &st) && st.st_ino == wake_ino[end] && S_ISFIFO(st.st_mode);
+	return !fstat(wake[end], &st) && st.st_ino == wake_ino[end] && S_ISSOCK(st.st_mode);
+}
+
+// call_agent has it look now. If that fails, it looks soon by itself.
+static void call_agent(void) {
+	struct iovec v = {"", 1};
+	if (ours(1)) send_parts(wake[1], &v, 1);
 }
 
 // What stop_threads returns when it can't stop a thread.
@@ -1591,7 +1621,8 @@ static void wait_patched(void) {
 	pthread_mutex_lock(&waiting_lock);
 	waiting++;
 	pthread_mutex_unlock(&waiting_lock);
-	int done = !ours(1) || write(wake[1], "", 1) != 1;
+	int done = 0;
+	call_agent();
 	while (waits(since, done)) {
 		usleep(200);
 		done = (int32_t)(__atomic_load_n(&answered, __ATOMIC_SEQ_CST) - mine) >= 0 || !__atomic_load_n(&holding, __ATOMIC_SEQ_CST);
@@ -2459,15 +2490,16 @@ static int requests(int fd) {
 	uint32_t told = 0;
 	still = 0;
 	for (;;) {
-		struct pollfd in[2] = {{fd, POLLIN, 0}, {wake[0], POLLIN, 0}};
+		int called = ours(0) && ours(1);
+		struct pollfd in[2] = {{fd, POLLIN, 0}, {called ? wake[0] : -1, POLLIN, 0}};
 		int look = joined && !still && __atomic_load_n(&holding, __ATOMIC_SEQ_CST);
-		if (poll(in, 2, look ? 100 : -1) < 0) {
+		if (poll(in, 2, look || !called ? 100 : -1) < 0) {
 			if (errno == EINTR) continue;
 			break;
 		}
 		if (!is_ours(fd)) break;
 		char c[64];
-		if (in[1].revents && (!(in[1].revents & POLLIN) || !ours(0) || read(wake[0], c, sizeof c) <= 0)) wake[0] = -1;
+		if (in[1].revents && ours(0)) (void)!read(wake[0], c, sizeof c);
 		uint64_t before = seen;
 		if (look) seen = adds();
 		// A library was loaded. Unless joined, a thread waits in dlopen.
@@ -2538,19 +2570,6 @@ static int greet(int fd) {
 
 static int held; // the program has to wait until hotcraft has changed it
 
-// aside gives a file a high number, so the program's own files keep theirs.
-// What the program runs with exec doesn't have it.
-static int aside(int fd) {
-	long most = sysconf(_SC_OPEN_MAX);
-	int high = fcntl(fd, F_DUPFD_CLOEXEC, most > 0 && most < 1024 ? (int)most * 3 / 4 : 1000);
-	if (high < 0) {
-		fcntl(fd, F_SETFD, FD_CLOEXEC);
-		return fd;
-	}
-	close(fd);
-	return high;
-}
-
 static int on_link(int fd) {
 	struct stat st;
 	link_to.ino = fstat(fd, &st) ? 0 : st.st_ino;
@@ -2564,10 +2583,7 @@ static int dial(int mode) {
 	int fd = socket(AF_UNIX, SOCK_STREAM, 0);
 	if (fd < 0) return -1;
 	fd = aside(fd);
-#ifdef __APPLE__
-	int on = 1;
-	setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
-#endif
+	quiet(fd);
 	int was = fcntl(fd, F_GETFL);
 	if (!fcntl(fd, F_SETFL, was | mode) && !connect(fd, (struct sockaddr *)&sa, sizeof sa) && !fcntl(fd, F_SETFL, was)) return on_link(fd);
 	close(fd);
