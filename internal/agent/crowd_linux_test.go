@@ -272,6 +272,11 @@ func TestRefusedQuietly(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), k.why) {
 				t.Error(err)
 			}
+			if k.how == "vfork" { // hcc may have found its child, so ask the agent too
+				if _, err := c.request(5, nil); err == nil || !strings.Contains(err.Error(), "didn't stop in time") {
+					t.Error(err)
+				}
+			}
 			if n := le.Uint32(read(0, 4)); n > k.most {
 				t.Errorf("%d calls returned early", n)
 			}
