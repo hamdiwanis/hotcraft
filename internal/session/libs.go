@@ -1406,17 +1406,11 @@ func (s *Session) patch(units []*unit, saved map[string]bool, res *Result) error
 	if err := s.change(q.mods, patches, by, res, q.carried, run, func() { q.live(patches, by, res) }); err != nil {
 		return err
 	}
-	s.around.lone = nil
 	for i, m := range q.mods {
+		was := m.lone
 		m.lone = lone[i]
-		for _, l := range m.lone {
-			if len(l.of) > 0 {
-				s.around.lone = append(s.around.lone, slices.DeleteFunc(slices.Clone(l.files), func(f string) bool { return f == l.unit.Source })...)
-			}
-		}
+		res.Left = append(res.Left, s.leftovers(m, was)...)
 	}
-	slices.Sort(s.around.lone)
-	s.around.lone = slices.Compact(s.around.lone)
 	s.Conn.Forks.Check(old)
 	if note != "" {
 		res.Notes = append(res.Notes, note)

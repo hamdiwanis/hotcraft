@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strings"
 
 	"github.com/hamdiwanis/hotcraft/internal/agent"
 	"github.com/hamdiwanis/hotcraft/internal/link"
@@ -22,13 +21,10 @@ type lone struct {
 	global   bool
 	weak     bool
 	code     bool
+	ours     bool // it isn't from a header of a library
 	from, to uint64
 	uses     map[string]bool    // names
 	made     map[string]version // the headers that it is from
-	files    []string           // those, and its source
-	text     string             // the function in the source that it is, or is in
-	of       map[string]string  // the macros and constants that it is from
-	told     map[string]string  // those that hcc has said to be something else
 }
 
 func (l *lone) key() string {
@@ -99,9 +95,8 @@ func (q *search) lost(units []*unit, patches []*link.Patch) (all []map[string]*l
 
 // left returns what a source had and doesn't have now.
 func left(m *module, u *unit, old, new *obj.File) (out []*lone) {
-	var files []string
-	var names []string
 	made := maps.Clone(u.live().made)
+	delete(made, u.Source)
 	for _, a := range old.Atoms {
 		n := a.Name()
 		if n == "" || a.Kind == obj.TLS || obj.IsPart(n) || obj.IsStartup(n) || new != nil && new.Defs[n] != nil && new.Defs[n].Atom != nil {
@@ -114,27 +109,11 @@ func left(m *module, u *unit, old, new *obj.File) (out []*lone) {
 		if k == nil || k.TLS {
 			continue
 		}
-		if files == nil {
-			files = u.live().deps
-			delete(made, u.Source)
-		}
-		l := &lone{unit: u, name: n, global: a.Names[0].Global, weak: a.Names[0].Weak, code: a.Kind == obj.Text, from: k.Addr, to: k.Addr + max(k.Size, 1), uses: map[string]bool{}, made: made, files: files}
+		l := &lone{unit: u, name: n, global: a.Names[0].Global, weak: a.Names[0].Weak, code: a.Kind == obj.Text, from: k.Addr, to: k.Addr + max(k.Size, 1), uses: map[string]bool{}, made: made}
+		at := old.Places[n].File
+		l.ours = at == "" || slices.Contains(u.live().deps, at) || at == u.Source
 		l.refers(a, map[*obj.Atom]bool{a: true})
-		out, names = append(out, l), append(names, n)
-	}
-	for i, n := range demangle(names) {
-		l := out[i]
-		if !l.code || old.Declared == nil {
-			continue
-		}
-		l.text = written(n, old.Declared.Has)
-		if at := old.Places[l.name].File; at != "" && !slices.Contains(files, at) || at == "" && l.text == "" {
-			continue // not of the project
-		}
-		if passes.MatchString(n) && slices.ContainsFunc(out, func(o *lone) bool { return o != l && l.uses[o.name] }) {
-			continue
-		}
-		l.of = old.Declared.From(l.text, u.Optimised() != "" || len(old.Inlined[l.name]) > 0)
+		out = append(out, l)
 	}
 	return out
 }
@@ -161,46 +140,6 @@ func (l *lone) refers(a *obj.Atom, seen map[*obj.Atom]bool) {
 	}
 }
 
-var (
-	within = regexp.MustCompile(`::(\{lambda|'lambda|\$_).*`)
-	extra  = regexp.MustCompile(`\(anonymous namespace\)::|\[abi:\w+\]`)
-)
-
-// passes matches what a pointer to a lambda leads to, which only calls it.
-var passes = regexp.MustCompile(`::(_FUN|__invoke)\(`)
-
-// written returns the name that a function has in its source, or that of the one
-// that a lambda is in. has says which there are.
-func written(name string, has func(string) bool) string {
-	name = extra.ReplaceAllString(within.ReplaceAllString(name, ""), "")
-	depth := 0
-	words := []string{""}
-	for _, c := range name {
-		switch last := &words[len(words)-1]; {
-		case c == '<':
-			depth++
-		case c == '>':
-			depth--
-		case depth > 0:
-		case c == '(' && *last != "":
-			depth = len(name) // only parameters follow
-		case strings.ContainsRune(" :*&~", c):
-			words = append(words, "")
-		default:
-			*last += string(c)
-		}
-	}
-	for _, w := range slices.Backward(words) {
-		if strings.HasPrefix(w, "operator") {
-			w = "operator"
-		}
-		if has(w) {
-			return w
-		}
-	}
-	return ""
-}
-
 // leadTo returns what these lead to, and them. in has the pointers in variables.
 func leadTo(all map[string]*lone, todo []*lone, in map[*lone][]*lone) map[*lone]bool {
 	out := map[*lone]bool{}
@@ -218,64 +157,36 @@ func leadTo(all map[string]*lone, todo []*lone, in map[*lone][]*lone) map[*lone]
 	return out
 }
 
-// Left says that functions which their file doesn't have any more may still run
-// with old values of macros and constants.
+// Left has functions that a source has no code for any more, and that may still
+// run.
 type Left struct {
 	Source string
-	Unused bool // it has them, but doesn't use them
 	Funcs  []string
-	Of     []string
 }
 
-// leftovers looks for them after a save. It tells each change once.
-func (s *Session) leftovers() (out []Left) {
-	for _, m := range s.modules() {
-		stale, unused := map[*lone][]string{}, map[*lone]bool{}
-		files := map[*unit][]string{}
-		for _, l := range m.lone {
-			if len(l.of) > 0 {
-				files[l.unit] = append(files[l.unit], l.files...)
-			}
+// others matches functions that the compiler makes.
+var others = regexp.MustCompile(`(^|::)~|::(_FUN|__invoke)\(|^(non-)?virtual thunk `)
+
+// leftovers looks for them among those that a module didn't have before.
+func (s *Session) leftovers(m *module, before map[string]*lone) (out []Left) {
+	added := map[string]*lone{}
+	for key, l := range m.lone {
+		if before[key] == nil && l.code && l.ours {
+			added[key] = l
 		}
-		for u, list := range files {
-			if !missing(u.Source) {
-				list = append(list, u.files()...)
-			}
-			slices.Sort(list)
-			now := s.declared(u, slices.Compact(list))
-			for _, l := range m.lone {
-				if l.unit != u {
-					continue
-				}
-				is := now.Differ(l.of)
-				for _, n := range slices.Sorted(maps.Keys(is)) {
-					if was, ok := l.told[n]; !ok || was != is[n] {
-						stale[l] = append(stale[l], n)
-					}
-				}
-				l.told, unused[l] = is, now.Has(l.text)
-			}
+	}
+	if len(added) == 0 {
+		return nil
+	}
+	reached, by := s.reached(m), map[string][]string{}
+	for _, l := range added {
+		if n := demangle([]string{l.name})[0]; reached[l] && !others.MatchString(n) {
+			by[l.unit.Source] = append(by[l.unit.Source], n)
 		}
-		if len(stale) == 0 {
-			continue
-		}
-		reached := s.reached(m)
-		by := map[string]*Left{}
-		for _, key := range slices.Sorted(maps.Keys(m.lone)) {
-			l := m.lone[key]
-			if stale[l] == nil || !reached[l] {
-				continue
-			}
-			g := fmt.Sprint(l.unit.Source, unused[l], stale[l])
-			if by[g] == nil {
-				by[g] = &Left{Source: l.unit.Source, Unused: unused[l], Of: stale[l]}
-			}
-			by[g].Funcs = append(by[g].Funcs, l.name)
-		}
-		for _, g := range slices.Sorted(maps.Keys(by)) {
-			by[g].Funcs = demangle(by[g].Funcs)
-			out = append(out, *by[g])
-		}
+	}
+	for _, src := range slices.Sorted(maps.Keys(by)) {
+		slices.Sort(by[src])
+		out = append(out, Left{src, by[src]})
 	}
 	return out
 }

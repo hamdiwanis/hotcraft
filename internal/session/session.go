@@ -223,7 +223,7 @@ type Result struct {
 	Libraries []string // that something was patched in
 	Without   []string // libraries loaded just now that lack changes, as the program does
 	Late      bool     // the program didn't wait for a library's patches
-	Left      []Left   // code that no file has any more, but may still run
+	Left      []Left   // functions that no file has any more, but may still run
 	Ahead     bool     // a library has changes that the program lacks
 	Away      []string // saved sources of libraries that the program hasn't loaded
 	Later     []string // variables in them with another initial value now
@@ -1382,7 +1382,6 @@ func (s *Session) compiled() []string {
 	add(slices.Sorted(maps.Keys(s.foreign)))
 	add(s.all.of(s.units))
 	add(s.unread.files)
-	add(s.around.lone)
 	add(slices.Sorted(maps.Keys(s.around.arrived)))
 	return out
 }

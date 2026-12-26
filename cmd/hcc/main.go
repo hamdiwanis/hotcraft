@@ -404,22 +404,15 @@ func unsure(r *session.Result) string {
 	return text
 }
 
-// left says which functions of older saves may go on with old values.
+// left says which removed functions may go on.
 func left(all []session.Left) string {
 	var lines []string
 	for _, l := range all {
-		is, value := "is", "value"
+		may := "it may still run as it was"
 		if len(l.Funcs) > 1 {
-			is = "are"
+			may = "they may still run as they were"
 		}
-		if len(l.Of) > 1 {
-			value = "values"
-		}
-		away := is + " gone from"
-		if l.Unused {
-			away = is + "n't used any more in"
-		}
-		lines = append(lines, fmt.Sprintf("%s %s %s, but may still run with the old %s of %s", list(l.Funcs, false), away, filepath.Base(l.Source), value, list(l.Of, false)))
+		lines = append(lines, fmt.Sprintf("%s has no code for %s any more, but %s", filepath.Base(l.Source), list(l.Funcs, false), may))
 	}
 	return strings.Join(lines, "\n")
 }

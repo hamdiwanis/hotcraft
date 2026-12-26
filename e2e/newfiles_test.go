@@ -478,15 +478,15 @@ func TestGoneFunction(t *testing.T) {
 	})
 }
 
-// What a removed function was made from changes, and something may still call it.
+// The save that removes a function says so if something may still call it.
 func TestGoneButRuns(t *testing.T) {
 	t.Parallel()
-	const head = "#include \"app.h\"\n#include \"k.h\"\n#define OWN 10\nint base() { return OWN + K; }\n"
+	const head = "#include \"app.h\"\n#include \"k.h\"\n#ifndef D\n#define D 0\n#endif\nint base() { return 10 + K; }\n"
 	start := func(t *testing.T, other, more string) *app {
 		t.Parallel()
 		files := sources(t, "files")
 		files["k.h"], files["other.cpp"] = "#define K 100\n", head+other
-		files["more.cpp"] = "#include \"k.h\"\n#define MORE 5\n" + more
+		files["more.cpp"] = "#include \"k.h\"\n" + more
 		a := buildFiles(t, files, func(string) []string { return []string{"-g", "-O0"} })
 		a.start(os.Getenv("HOTCRAFT_FAST"), nil)
 		a.next()
@@ -503,66 +503,70 @@ func TestGoneButRuns(t *testing.T) {
 		}
 	}
 	t.Run("called", func(t *testing.T) {
-		const scaled = "int other_scaled() { return OWN; }\n"
+		const scaled = "int other_scaled() { return 10; }\n"
 		a := start(t, "int other_bump() { return base(); }\n"+scaled, "")
 		events := a.follow(a.dir)
-		silent(a, save(a, "other.cpp", scaled, ""))
-		silent(a, save(a, "other.cpp", "return OWN + K;", "return K + OWN + 0;"))
-		note := "other_scaled() is gone from other.cpp, but may still run with the old value of OWN"
-		contains(t, save(a, "other.cpp", "OWN 10", "OWN 20"), "patched base()", "hcc ! "+note)
-		a.want(a.next(), "other", "120", "scaled", "10")
-		a.poll("the event", func() bool { return events.next("patched").Unsure == note })
-		silent(a, save(a, "main.cpp", "int extra() { return 0; }", "int extra() { return 1; }"))
-		silent(a, save(a, "other.cpp", "OWN 20", "OWN 10"))
-		contains(t, save(a, "other.cpp", "OWN 10", "OWN 30"), note)
-		a.patched(a.hears(func() { a.write("other.cpp", a.text("other.cpp")+scaled) }), "other_scaled()")
-		silent(a, save(a, "other.cpp", "OWN 30", "OWN 40"))
-		a.want(a.next(), "other", "140", "scaled", "40")
+		note := "other.cpp has no code for other_scaled() any more, but it may still run as it was"
+		contains(t, save(a, "other.cpp", scaled, ""), "no function changed", "hcc ! "+note)
+		a.poll("the event", func() bool { return events.next("unchanged").Unsure == note })
+		silent(a, save(a, "other.cpp", "10 + K", "20 + K"))
+		a.patched(a.hears(func() { a.write("other.cpp", a.text("other.cpp")+strings.Replace(scaled, "10", "11", 1)) }), "other_scaled()")
+		a.want(a.next(), "other", "120", "scaled", "11")
 	})
 	t.Run("by a removed one", func(t *testing.T) {
-		const scaled, more = "int other_scaled() { return more(); }\n", "int more() { return MORE + K; }\n"
+		const scaled, more = "int other_scaled() { return more(); }\n", "int more() { return 5 + K; }\n"
 		a := start(t, "int more();\nint other_bump() { return base(); }\n"+scaled, more)
-		silent(a, save(a, "other.cpp", scaled, ""))
-		silent(a, save(a, "more.cpp", more, ""))
-		contains(t, save(a, "more.cpp", "MORE 5", "MORE 6"), "no function changed", "more() is gone from more.cpp, but may still run with the old value of MORE")
+		contains(t, save(a, "other.cpp", scaled, ""), "no code for other_scaled() any more")
+		contains(t, save(a, "more.cpp", more, ""), "more.cpp has no code for more() any more")
 		a.refused(save(a, "k.h", "K 100", "K 200"), "other_scaled() is gone, but main.cpp still uses it")
 		a.want(a.next(), "scaled", "105")
 	})
+	const holds = "static int (*hold)();\nint other_bump() { return base() + 0 * never(); }\nint other_scaled() { if (!hold) hold = cb; return hold(); }\n"
 	t.Run("pointer", func(t *testing.T) {
-		const gone = "static int cb() { return OWN + K; }\nstatic int never() { return OWN + K; }\n"
-		a := start(t, gone+"static int (*hold)();\nint other_bump() { return base() + 0 * never(); }\nint other_scaled() { if (!hold) hold = cb; return hold(); }\n", "")
-		silent(a, save(a, "other.cpp", gone, "", " + 0 * never()", "", "if (!hold) hold = cb; ", ""))
-		contains(t, save(a, "other.cpp", "OWN 10", "OWN 20"), "! cb() is gone from other.cpp, but may still run with the old value of OWN")
-		contains(t, save(a, "k.h", "K 100", "K 200"), "! cb() is gone from other.cpp, but may still run with the old value of K")
-		a.want(a.next(), "other", "220", "scaled", "110")
+		const gone = "static int cb() { return D + K; }\nstatic int never() { return D + K; }\n"
+		a := start(t, gone+holds, "")
+		contains(t, save(a, "other.cpp", gone, "", " + 0 * never()", "", "if (!hold) hold = cb; ", ""), "patched ", "! other.cpp has no code for cb() any more, but it may still run")
+		silent(a, save(a, "k.h", "K 100", "K 200"))
+		a.want(a.next(), "other", "210", "scaled", "100")
+	})
+	t.Run("renamed, then another option", func(t *testing.T) {
+		a := start(t, "static int cb() { return D + K; }\nstatic int never() { return 0; }\n"+holds, "")
+		contains(t, save(a, "other.cpp", "int cb()", "int cb2()", "hold = cb;", "hold = cb2;"), "no code for cb() any more")
+		a.hears(func() {
+			a.commands(func(db []command) []command {
+				for i := range db {
+					if filepath.Base(db[i].File) == "other.cpp" {
+						db[i].Arguments = slices.Insert(db[i].Arguments, 1, "-DD=1")
+					}
+				}
+				return db
+			})
+		})
+		a.want(a.next(), "scaled", "100")
 	})
 	t.Run("object", func(t *testing.T) {
-		const gone = "namespace {\nstruct D : B { int go() override { return K; } };\n}\nstruct U : B { int go() override { return K; } };\n"
-		a := start(t, "struct B { virtual int go() = 0; };\n"+gone+"static B *hold;\nint other_bump() { U u; return u.go() + base(); }\nint other_scaled() { if (!hold) hold = new D; return hold->go(); }\n", "")
-		silent(a, save(a, "other.cpp", gone, "", "U u; return u.go() + ", "return ", "if (!hold) hold = new D; ", ""))
-		contains(t, save(a, "k.h", "K 100", "K 200"), "D::go() is gone from other.cpp, but may still run with the old value of K")
-		a.want(a.next(), "other", "210", "scaled", "100")
+		const gone = "namespace {\nstruct X : B { ~X() {} int go() override { return K; } };\n}\nstruct U : B { int go() override { return K; } };\n"
+		a := start(t, "struct B { virtual ~B() {} virtual int go() = 0; };\n"+gone+"static B *hold;\nint other_bump() { U u; return u.go() + base(); }\nint other_scaled() { if (!hold) hold = new X; return hold->go(); }\n", "")
+		contains(t, save(a, "other.cpp", gone, "", "U u; return u.go() + ", "return ", "if (!hold) hold = new X; ", ""), "has no code for (anonymous namespace)::X::go() any more, but it may")
+		a.want(a.next(), "other", "110", "scaled", "100")
 	})
 	t.Run("lambda", func(t *testing.T) {
 		const gone = "void fill() { int n = 1; hold = [n] { return K + n; }; }\n"
 		a := start(t, "#include <functional>\nstatic std::function<int()> hold;\n"+gone+"int other_bump() { return base(); }\nint other_scaled() { if (!hold) fill(); return hold(); }\n", "")
-		silent(a, save(a, "other.cpp", gone, "", "if (!hold) fill(); ", ""))
-		contains(t, save(a, "k.h", "K 100", "K 200"), "::operator() is gone from other.cpp, but may still run with the old value of K")
-		a.want(a.next(), "other", "210", "scaled", "101")
+		contains(t, save(a, "other.cpp", gone, "", "if (!hold) fill(); ", ""), "has no code for fill()::", "::operator()", "any more, but it may")
+		a.want(a.next(), "scaled", "101")
 	})
 	t.Run("file", func(t *testing.T) {
 		a := start(t, "int other_bump() { return base(); }\nint other_scaled() { return 1; }\n", "")
-		a.write("new.h", "enum { N = 5 };\n")
-		a.write("new.cpp", "#include \"app.h\"\n#include \"k.h\"\n#include \"new.h\"\nstatic int cb() { return K + N; }\nint from_new_file(int) { hold = cb; return 0; }\n")
+		a.write("new.cpp", "#include \"app.h\"\n#include \"k.h\"\nstatic int cb() { return K; }\nint from_new_file(int) { hold = cb; return 0; }\n")
 		a.change("app.h", "int step(int x);", "int step(int x);\nextern int (*hold)();")
 		a.patched(save(a, "main.cpp", "int extra() { return 0; }", "int (*hold)();\nint extra() { if (!hold) from_new_file(1); return hold(); }"), "extra()", "*")
-		a.want(a.next(), "extra", "105")
+		a.want(a.next(), "extra", "100")
 		silent(a, save(a, "main.cpp", "if (!hold) from_new_file(1); ", ""))
 		os.Remove(filepath.Join(a.dir, "new.cpp"))
 		a.settled()
-		contains(t, save(a, "k.h", "K 100", "K 200"), "patched base()", "! cb() is gone from new.cpp, but may still run with the old value of K")
-		contains(t, save(a, "new.h", "N = 5", "N = 6"), "no function changed", "! cb() is gone from new.cpp, but may still run with the old value of N")
-		a.want(a.next(), "extra", "105")
+		contains(t, save(a, "k.h", "K 100", "K 200"), "patched base()", "! new.cpp has no code for cb() any more, but it may still run")
+		a.want(a.next(), "extra", "100")
 	})
 }
 

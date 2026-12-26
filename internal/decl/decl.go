@@ -17,10 +17,6 @@ type File struct {
 	funcs map[string][]string // the declarations, by the function's name
 	words map[string][]string // macros and names of types
 	tests []string            // what #if and its like look at
-
-	text []byte
-	once sync.Once
-	made *made
 }
 
 // View is all that a compiler read for one source.
@@ -32,14 +28,8 @@ type View struct {
 }
 
 func Read(text []byte) *File {
-	p := &File{funcs: map[string][]string{}, words: map[string][]string{}, text: text}
-	p.scan(nil)
-	return p
-}
-
-func (p *File) scan(m *made) {
-	s := scanner{File: p, made: m}
-	s.read(string(p.text))
+	p := &File{funcs: map[string][]string{}, words: map[string][]string{}}
+	s := scanner{tokens: p.tokens(string(text)), File: p}
 	for s.at < len(s.tokens) {
 		s.scope()
 		s.at++
@@ -52,6 +42,7 @@ func (p *File) scan(m *made) {
 			}
 		}
 	}
+	return p
 }
 
 func NewView(files []*File) *View { return &View{files: files} }
@@ -113,67 +104,54 @@ func letter(c byte) bool {
 	return c == '_' || c == '$' || c|0x20 >= 'a' && c|0x20 <= 'z' || c >= '0' && c <= '9' || c >= 0x80
 }
 
-// read cuts a text up. It keeps the preprocessor's lines to itself.
-func (s *scanner) read(text string) {
+// tokens cuts a text up. It keeps the preprocessor's lines to itself.
+func (p *File) tokens(text string) (out []string) {
 	text = strings.ReplaceAll(strings.ReplaceAll(text, "\\\r\n", " "), "\\\n", " ")
 	fresh := true // nothing else is on this line yet
-	var line, whole []string
+	var line []string
 	inside := false
-	end := func() {
-		if inside && len(line) > 1 {
-			s.directive(line, whole)
-		}
-	}
 	for text != "" {
 		t, n := next(text)
-		is := text[:n]
 		text = text[n:]
 		switch {
 		case t == "\n":
-			end()
-			fresh, inside, line, whole = true, false, nil, nil
+			if inside {
+				p.directive(line)
+			}
+			fresh, inside, line = true, false, nil
 		case t == " ":
 		case t == "#" && fresh:
 			inside = true
 		case inside:
-			line, whole = append(line, t), append(whole, is)
+			line = append(line, t)
 		default:
-			s.tokens, fresh = append(s.tokens, t), false
-			if s.made != nil {
-				s.whole = append(s.whole, is)
-			}
+			out, fresh = append(out, t), false
 		}
 	}
-	end()
+	if inside {
+		p.directive(line)
+	}
+	return out
 }
 
-func (s *scanner) directive(line, whole []string) {
+func (p *File) directive(line []string) {
+	if len(line) < 2 {
+		return
+	}
 	switch line[0] {
 	case "define", "undef":
 		n := strings.Clone(line[1])
-		s.words[n] = append(s.words[n], strings.Join(line, " "))
-		if line[0] == "define" {
-			s.value(n, whole)
-		}
+		p.words[n] = append(p.words[n], strings.Join(line, " "))
 	case "if", "ifdef", "ifndef", "elif", "elifdef", "elifndef":
-		s.tests = append(s.tests, strings.Join(line, " "))
-		s.ifs = append(s.ifs, test{len(s.tokens), line})
+		p.tests = append(p.tests, strings.Join(line, " "))
 	}
 }
 
 type scanner struct {
 	*File
-	*made
 	tokens []string
-	whole  []string // the same with what is in strings, for made
-	ifs    []test
 	at     int
 	open   bool // braces that nothing closes
-}
-
-type test struct {
-	at   int // the token that comes next
-	line []string
 }
 
 // skip goes to the end of a group in brackets.
@@ -200,16 +178,12 @@ func (s *scanner) inner() {
 // scope reads declarations up to the end of the braces that they are in.
 func (s *scanner) scope() {
 	var now []string
-	for from := s.at; s.at < len(s.tokens); s.at++ {
-		if len(now) == 0 {
-			from = s.at
-		}
+	for ; s.at < len(s.tokens); s.at++ {
 		switch t := s.tokens[s.at]; t {
 		case "}":
 			s.add(now)
 			return
 		case ";":
-			s.variables(now, from)
 			s.add(now)
 			now = nil
 		case ":":
@@ -230,17 +204,12 @@ func (s *scanner) scope() {
 			case has("namespace"), n > 1 && now[n-2] == "extern" && now[n-1] == `""`:
 				s.inner()
 				now = nil
-			case has("class", "struct", "union") && !has("enum") && (!function(now) || isName(now[n-1]) && !ends[now[n-1]]):
+			case has("class", "struct", "union") && (!function(now) || isName(now[n-1]) && !ends[now[n-1]]):
 				s.inner()
-			case !function(now) || n > 0 && now[n-1] == "=":
-				open := s.at
+			case has("enum") || !function(now) || n > 0 && now[n-1] == "=":
 				s.skip()
-				if has("enum") {
-					s.enumerators(open+1, s.at)
-				}
 			default:
 				s.skip()
-				s.function(now, from)
 				s.add(now)
 				now = nil
 			}
