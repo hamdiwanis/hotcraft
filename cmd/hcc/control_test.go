@@ -4,8 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -74,15 +76,16 @@ func TestStatusAttaching(t *testing.T) {
 	}
 }
 
-// An hcc that is stuck doesn't answer.
-func TestChooseBusy(t *testing.T) {
+// sockets returns a function that opens the socket of an hcc with this pid. There are no others.
+func sockets(t *testing.T) func(pid int) *control.Server {
+	t.Helper()
 	tmp, err := os.MkdirTemp("", "hcc")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(tmp) })
 	t.Setenv("TMPDIR", tmp)
-	listen := func(pid int) *control.Server {
+	return func(pid int) *control.Server {
 		dir := filepath.Join(tmp, fmt.Sprintf("hotcraft-%d-x", pid))
 		if err := os.Mkdir(dir, 0o700); err != nil {
 			t.Fatal(err)
@@ -94,6 +97,11 @@ func TestChooseBusy(t *testing.T) {
 		t.Cleanup(s.Close)
 		return s
 	}
+}
+
+// An hcc that is stuck doesn't answer.
+func TestChooseBusy(t *testing.T) {
+	listen := sockets(t)
 	busy, other := os.Getpid(), os.Getppid()
 	is := func(pid, want int) {
 		t.Helper()
@@ -121,6 +129,60 @@ func TestChooseBusy(t *testing.T) {
 	}()
 	is(busy, busy)
 	is(4711, other)
+}
+
+// An hcc that was stopped with Ctrl-Z never answers. It may have the program that is asked for.
+func TestChooseStopped(t *testing.T) {
+	listen := sockets(t)
+	cmd := exec.Command("sleep", "1000")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
+	other, asleep := os.Getpid(), cmd.Process.Pid
+	cmd.Process.Signal(syscall.SIGSTOP)
+	for end := time.Now().Add(5 * time.Second); !session.Suspended(asleep); time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("it didn't stop")
+		}
+	}
+	is := func(choose func(int) (control.Session, error), pid, want int) {
+		t.Helper()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			s, err := choose(pid)
+			if want != 0 && (err != nil || s.PID != want) {
+				t.Errorf("%d: %v %v, want %d", pid, s.PID, err, want)
+			} else if want == 0 && (err == nil || !strings.Contains(err.Error(), fmt.Sprintf("hcc (pid %d) is stopped", asleep))) {
+				t.Errorf("%d: %v %v", pid, s.PID, err)
+			}
+		}()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Errorf("%d: it waits", pid)
+		}
+	}
+	listen(asleep)
+	is(choose, 0, 0)
+	is(chooseAny, 0, 0)
+	s := listen(other)
+	go func() {
+		for c := range s.Calls() {
+			time.Sleep(time.Second) // as during a compile
+			c.Answer(control.Status{HCC: other, PID: 4711}, nil)
+		}
+	}()
+	for _, f := range []func(int) (control.Session, error){choose, chooseAny} {
+		is(f, asleep, 0)
+		is(f, 4711, other)
+		is(f, 4712, 0)
+		is(f, other, other)
+	}
+	if found, _, err := sessions(0, statusWait); len(found) != 1 || found[0].PID != other || err == nil {
+		t.Errorf("found %v, %v", found, err)
+	}
 }
 
 // Whichever hcc comes first in the list, its programs can be asked together.

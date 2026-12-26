@@ -371,7 +371,7 @@ func sessions(pid int, wait time.Duration) (found []control.Session, states []co
 	for i, s := range all {
 		go func() {
 			a := answer{i: i}
-			a.error = s.Call("status", nil, &a.st, wait)
+			a.st, a.error = ask(s, wait)
 			answers <- a
 		}()
 	}
@@ -400,6 +400,34 @@ func sessions(pid int, wait time.Duration) (found []control.Session, states []co
 	return found, states, err
 }
 
+// ask gets the status of one that isn't stopped, or an error.
+func ask(s control.Session, wait time.Duration) (control.Status, error) {
+	var st control.Status
+	done := make(chan error, 1)
+	go func() { done <- s.Call("status", nil, &st, wait) }()
+	for {
+		select {
+		case err := <-done:
+			return st, err
+		case <-time.After(100 * time.Millisecond):
+			if _, err := awake(s); err != nil {
+				return control.Status{}, err
+			}
+		}
+	}
+}
+
+// awake gives an error for an hcc that is stopped, such as with Ctrl-Z: it doesn't answer.
+func awake(s control.Session) (control.Session, error) {
+	for range 3 { // strace stops it for a moment
+		if !session.Suspended(s.PID) {
+			return s, nil
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return control.Session{}, fmt.Errorf("hcc (pid %d) is stopped and doesn't answer; let it go on first, with fg or kill -CONT %d", s.PID, s.PID)
+}
+
 // with returns the programs of one hcc.
 func with(all []control.Session, hcc int) []control.Session {
 	return slices.DeleteFunc(slices.Clone(all), func(s control.Session) bool { return s.PID != hcc })
@@ -412,7 +440,7 @@ func chooseAny(pid int) (control.Session, error) {
 		all = with(all, pid)
 	}
 	if len(all) > 0 && len(with(all, all[0].PID)) == len(all) {
-		return all[0], nil
+		return awake(all[0])
 	}
 	return choose(pid)
 }
@@ -425,7 +453,7 @@ func choose(pid int) (control.Session, error) {
 		all = with(all, pid)
 	}
 	if len(all) == 1 {
-		return all[0], nil
+		return awake(all[0])
 	}
 	wait := statusWait
 	if pid != 0 {
