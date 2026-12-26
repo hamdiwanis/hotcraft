@@ -105,6 +105,9 @@ func (t *tracer) borrow(room uint64, pick func([]Stopped) (int, uint64, error), 
 		s := Stopped{TID: th.tid}
 		if !th.gone && th.signal == 0 && syscall.PtraceGetRegs(th.tid, &s.Regs) == nil {
 			at = append(at, s)
+			if th.tid == t.pid { // the best one, if it can be used
+				at[0], at[len(at)-1] = at[len(at)-1], at[0]
+			}
 		}
 	}
 	i, unused, err := pick(at)
