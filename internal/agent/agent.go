@@ -340,8 +340,7 @@ func (a *Conn) request(op uint32, body []byte) ([]byte, error) {
 	return b, gone(err)
 }
 
-// ErrGone means that nothing in the process listens to hotcraft anymore.
-var ErrGone = errors.New("the program closed its connection to hotcraft, or replaced itself with exec, and can't be patched anymore; restart it")
+var ErrGone = pause.ErrGone
 
 func gone(err error) error {
 	if errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) || errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET) {

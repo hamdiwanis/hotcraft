@@ -29,7 +29,7 @@ const (
 )
 
 // ErrBusy means that no thread is at a point where it can be borrowed.
-var ErrBusy = fmt.Errorf("%w: every thread is busy", errAgain)
+var ErrBusy = error(retry("every thread is busy"))
 
 // A Stopped thread and its registers.
 type Stopped struct {
@@ -72,7 +72,7 @@ func Borrow(pid int, room uint64, pick func([]Stopped) (int, uint64, error), use
 		defer close(done)
 		for end := time.Now().Add(10 * time.Second); ; time.Sleep(time.Duration(1+rand.IntN(5)) * time.Millisecond) {
 			if t.settle(); len(t.late) > 0 {
-				err = fmt.Errorf("%w: a thread of the program doesn't stop: it waits in the kernel", errAgain)
+				err = errWaits
 			} else {
 				start := time.Now()
 				err = t.borrow(room, pick, use)

@@ -38,10 +38,12 @@ type tracer struct {
 	calls       chan func()
 	// late are threads that didn't stop in time, or ended while stopped.
 	// They still have to be let go, or collected.
-	late   []*thread
-	now    []*thread // stopped at the moment
-	child  bool
-	loaded []Frame
+	late     []*thread
+	now      []*thread // stopped at the moment
+	child    bool
+	loaded   []Frame
+	patience time.Duration // for a thread that waits in the kernel
+	over     bool          // the program ended or replaced itself
 }
 
 type thread struct {
@@ -67,8 +69,11 @@ func New(pid, except int) Pauser {
 	return newTracer(pid, except)
 }
 
+// stuck is how long the kernel takes at most for something that isn't waiting.
+var stuck = 20 * time.Millisecond
+
 func newTracer(pid, except int) *tracer {
-	t := &tracer{pid: pid, except: except, main: os.Getpid(), calls: make(chan func()), child: parent(pid) == os.Getpid()}
+	t := &tracer{pid: pid, except: except, main: os.Getpid(), calls: make(chan func()), child: parent(pid) == os.Getpid(), patience: stuck}
 	go t.run(0)
 	return t
 }
@@ -99,9 +104,10 @@ func (t *tracer) run(before int) {
 		case <-tick:
 			t.settle()
 		}
-		if len(t.late) > 0 && !slices.ContainsFunc(t.late, func(th *thread) bool { return !th.inside() }) {
-			// Ending is the only way to let go of a thread without waking it.
-			t.late = nil
+		if t.over || len(t.late) > 0 && !slices.ContainsFunc(t.late, func(th *thread) bool { return !th.inside() }) {
+			// Ending is the only way to let go of a thread without waking it, or
+			// of one that has another number since an exec.
+			t.late, t.over = nil, false
 			go t.run(me)
 			return
 		}
@@ -111,11 +117,14 @@ func (t *tracer) run(before int) {
 func (t *tracer) Close() { close(t.calls) }
 
 func (t *tracer) Do(busy func(pc uint64) bool, f func() error) (d time.Duration, err error) {
+	patience := stuck
 	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
 		done := make(chan struct{})
 		t.calls <- func() {
 			defer close(done)
+			t.patience = patience
 			d, err = t.do(busy, f)
+			patience = t.patience
 		}
 		<-done
 		if !errors.Is(err, errAgain) {
@@ -127,7 +136,7 @@ func (t *tracer) Do(busy func(pc uint64) bool, f func() error) (d time.Duration,
 
 func (t *tracer) do(busy func(pc uint64) bool, f func() error) (time.Duration, error) {
 	if t.settle(); len(t.late) > 0 {
-		return 0, fmt.Errorf("%w: a thread of the program doesn't stop: it waits in the kernel", errAgain)
+		return 0, errWaits
 	}
 	start := time.Now()
 	threads, err := t.stop()
@@ -147,12 +156,20 @@ func (t *tracer) do(busy func(pc uint64) bool, f func() error) (time.Duration, e
 
 var errAgain = errors.New("try again")
 
+// retry is a reason why something can't be done at the moment.
+type retry string
+
+func (r retry) Error() string        { return string(r) }
+func (r retry) Is(target error) bool { return target == errAgain }
+
+const errWaits = retry("a thread of the program doesn't stop: it waits in the kernel, for example for a program that it starts")
+
 // stop stops every thread, including those that start meanwhile. It returns
 // the ones it attached to, also when it fails.
 func (t *tracer) stop() ([]*thread, error) {
 	var all []*thread
-	seen := map[int]bool{t.except: true}
-	deadline := time.Now().Add(time.Second)
+	seen, refused := map[int]bool{t.except: true}, 0
+	var deadline time.Time // for those that start while the others are stopped
 	for {
 		tids, err := t.tids()
 		if err != nil {
@@ -163,11 +180,18 @@ func (t *tracer) stop() ([]*thread, error) {
 			if seen[tid] {
 				continue
 			}
-			if e := ptrace(ptraceSeize, tid, syscall.PTRACE_O_TRACESYSGOOD); e != 0 {
-				if e == syscall.ESRCH || ended(t.pid, tid) {
-					continue // it ended just now; not seen, as the number may come back
+			e := t.seize(tid, all)
+			if t.over {
+				return all, ErrGone
+			}
+			if e != 0 {
+				// If it ended just now, another one may have its number, as after an exec.
+				if e != syscall.ESRCH && !ended(t.pid, tid) {
+					if refused++; refused > 3 {
+						return all, fmt.Errorf("%w: %v", ErrUnavailable, e)
+					}
 				}
-				return all, fmt.Errorf("%w: %v", ErrUnavailable, e)
+				continue
 			}
 			seen[tid] = true
 			th := &thread{tid: tid}
@@ -176,32 +200,104 @@ func (t *tracer) stop() ([]*thread, error) {
 			all = append(all, th)
 			fresh = append(fresh, th)
 		}
-		if len(fresh) == 0 {
-			return all, nil
-		}
 		for _, th := range fresh {
-			for n := 0; !th.stopped && !th.gone; n++ {
-				if err := t.poll(th); err != nil {
-					return all, err
-				}
-				if th.stopped || th.gone {
-					break
-				}
-				if n%100 == 99 && th.tid == t.pid && ended(t.pid, th.tid) {
-					th.gone = true
-					break
-				}
-				if time.Now().After(deadline) {
-					return all, fmt.Errorf("%w: a thread of the program doesn't stop", errAgain)
-				}
-				if n < 100 {
-					runtime.Gosched()
-				} else {
-					time.Sleep(20 * time.Microsecond)
-				}
+			if err := t.wait(th); err != nil {
+				return all, err
+			}
+			if th.gone {
+				delete(seen, th.tid)
 			}
 		}
+		if len(fresh) == 0 && t.complete(tids, seen) {
+			if t.except != 0 && ended(t.pid, t.except) {
+				return all, ErrGone
+			}
+			return all, nil
+		}
+		if deadline.IsZero() {
+			deadline = time.Now().Add(time.Second)
+		} else if time.Now().After(deadline) {
+			return all, retry("the program starts threads faster than they can be stopped")
+		}
 	}
+}
+
+// seize attaches to a thread. The kernel lets this wait while the program
+// replaces itself, which in turn waits until the stopped threads are collected.
+func (t *tracer) seize(tid int, others []*thread) syscall.Errno {
+	back, done := make(chan struct{}), make(chan struct{})
+	timer := time.AfterFunc(stuck, func() {
+		defer close(done)
+		for {
+			t.collect(others)
+			select {
+			case <-back:
+				return
+			case <-time.After(time.Millisecond):
+			}
+		}
+	})
+	_, _, e := syscall.Syscall6(syscall.SYS_PTRACE, ptraceSeize, uintptr(tid), 0, syscall.PTRACE_O_TRACESYSGOOD, 0, 0)
+	close(back)
+	if !timer.Stop() {
+		<-done
+	}
+	return e
+}
+
+// collect takes note of threads that have ended. The main thread's end is the
+// program's, and for Wait.
+func (t *tracer) collect(threads []*thread) {
+	for _, th := range threads {
+		if th.gone || th.tid == t.pid {
+			continue
+		}
+		if code, e := waitid(th.tid, wExited|wNoWait); over(code) || e == syscall.ECHILD {
+			waitid(th.tid, wExited)
+			th.gone, t.over = true, t.over || th.stopped || code == 0
+		}
+	}
+}
+
+// wait waits until a thread has stopped or ended.
+func (t *tracer) wait(th *thread) error {
+	start := time.Now()
+	for n := 0; !th.gone; n++ {
+		if err := t.poll(th); err != nil {
+			return err
+		}
+		switch {
+		case t.over:
+			return ErrGone
+		case th.stopped:
+			return nil
+		case time.Since(start) > time.Second:
+			return retry("a thread of the program doesn't stop")
+		case n < 100:
+			runtime.Gosched()
+			continue
+		}
+		switch state(t.pid, th.tid) {
+		case "Z":
+			th.gone = th.tid == t.pid
+		case "D":
+			if time.Since(start) > t.patience {
+				t.patience *= 2 // it may only be a slow disk
+				return errWaits
+			}
+		}
+		time.Sleep(20 * time.Microsecond)
+	}
+	return nil
+}
+
+// complete reports whether a list has all threads of the program. If one ends
+// meanwhile, the kernel leaves others out. Those in stopped can't end.
+func (t *tracer) complete(tids []int, stopped map[int]bool) bool {
+	const threads = 17
+	f := stat(fmt.Sprintf("/proc/%d/stat", t.pid))
+	return len(f) > threads && f[threads] == strconv.Itoa(len(tids)) &&
+		!slices.ContainsFunc(tids, func(tid int) bool { return !stopped[tid] && state(t.pid, tid) != "Z" })
 }
 
 var errEnded = errors.New("the program ended")
@@ -228,21 +324,20 @@ const nothing = syscall.WaitStatus(0xffff) // neither stopped nor ended
 func (t *tracer) report(th *thread) (syscall.WaitStatus, error) {
 	// Look before taking: if this is the whole program ending, its exit
 	// status is for Wait.
-	var info [128]byte
-	_, _, e := syscall.RawSyscall6(syscall.SYS_WAITID, pPID, uintptr(th.tid), uintptr(unsafe.Pointer(&info)),
-		wExited|wStopped|wNoWait|wAll|syscall.WNOHANG, 0, 0)
+	code, e := waitid(th.tid, wExited|wStopped|wNoWait)
 	if e == syscall.EINTR {
 		return nothing, nil
 	}
 	if e != 0 {
-		th.gone = true
+		// Exec gives the thread that calls it the main thread's number.
+		th.gone, t.over = true, t.over || th.tid != t.pid
 		return nothing, nil
 	}
-	if *(*int32)(unsafe.Pointer(&info[0])) == 0 {
+	if code == 0 {
 		return nothing, nil // nothing yet
 	}
 	var ws syscall.WaitStatus
-	if code := *(*int32)(unsafe.Pointer(&info[8])); code >= cldExited && code <= cldDumped && th.tid == t.pid {
+	if over(code) && th.tid == t.pid {
 		th.gone = true
 		if !t.child {
 			syscall.Wait4(th.tid, &ws, wAll|syscall.WNOHANG, nil) // its parent hears of it only now
@@ -256,6 +351,16 @@ func (t *tracer) report(th *thread) (syscall.WaitStatus, error) {
 	return ws, nil
 }
 
+// waitid asks what became of a thread. It returns 0 if there is nothing new. The
+// kernel also tells of stops that nobody asked for.
+func waitid(tid, what int) (code int32, e syscall.Errno) {
+	var info [128]byte
+	_, _, e = syscall.RawSyscall6(syscall.SYS_WAITID, pPID, uintptr(tid), uintptr(unsafe.Pointer(&info)), uintptr(what|wAll|syscall.WNOHANG), 0, 0)
+	return *(*int32)(unsafe.Pointer(&info[8])), e
+}
+
+func over(code int32) bool { return code >= cldExited && code <= cldDumped }
+
 // check looks at where each thread is.
 func (t *tracer) check(threads []*thread, busy func(pc uint64) bool) error {
 	for _, th := range threads {
@@ -265,7 +370,7 @@ func (t *tracer) check(threads []*thread, busy func(pc uint64) bool) error {
 		var r syscall.PtraceRegs
 		if err := syscall.PtraceGetRegs(th.tid, &r); err != nil {
 			if err == syscall.ESRCH {
-				continue // killed while it was stopped
+				return ErrGone // killed while it was stopped
 			}
 			return fmt.Errorf("%w: %v", ErrUnavailable, err)
 		}
@@ -359,8 +464,16 @@ func ptrace(req, tid int, data uintptr) syscall.Errno {
 // ended reports whether a thread is over. A main thread that ended stays in
 // the list until the others have too, and never reports a stop.
 func ended(pid, tid int) bool {
-	f := stat(fmt.Sprintf("/proc/%d/task/%d/stat", pid, tid))
-	return len(f) == 0 || f[0] == "Z" || f[0] == "X"
+	s := state(pid, tid)
+	return s == "" || s == "Z" || s == "X"
+}
+
+// state returns "" if there is no such thread.
+func state(pid, tid int) string {
+	if f := stat(fmt.Sprintf("/proc/%d/task/%d/stat", pid, tid)); len(f) > 0 {
+		return f[0]
+	}
+	return ""
 }
 
 // stat returns the state of a process or thread, its parent and so on: what

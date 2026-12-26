@@ -11,6 +11,9 @@ import (
 // Nothing was changed, and another way can be tried.
 var ErrUnavailable = errors.New("ptrace is not available")
 
+// ErrGone means that nothing in the process listens to hotcraft anymore.
+var ErrGone = errors.New("the program closed its connection to hotcraft, or replaced itself with exec, and can't be patched anymore; restart it")
+
 // ErrHeld means that a program was killed while a debugger had it stopped.
 var ErrHeld = errors.New("the program was killed, but a debugger still holds what is left of it")
 

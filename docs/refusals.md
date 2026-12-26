@@ -229,6 +229,9 @@ hcc stops all threads for a moment to put a patch in.
 |---|---|---|
 | `agent: the program's threads didn't stop in time` | A thread blocks all signals, or no more can be sent (`ulimit -i`) | [Allow ptrace](containers.md#ptrace) |
 | `agent: the program has more than 4096 threads, so they can't all be stopped` | Without ptrace, and on macOS, hcc stops no more than that | On Linux, [allow ptrace](containers.md#ptrace) |
+| `a thread of the program doesn't stop: it waits in the kernel, for example for a program that it starts`<br>`a thread of the program doesn't stop` | In some calls, the kernel stops a thread only when they end. hcc tried for 5 seconds | Save again |
+| `the program starts threads faster than they can be stopped` | There was no moment when all of them stood still | Save again |
+| `the program closed its connection to hotcraft, or replaced itself with exec, and can't be patched anymore; restart it` | `exec` puts another program in its place, which hcc has no part in | `hcc restart` |
 | `agent: a thread stayed at the start of a function being replaced` | It was about to run the code where the jump has to go | Save again |
 | `a debugger has a breakpoint at the start of draw; delete it and save again`<br>`a debugger has a breakpoint in the loop of main; delete it and save again`<br>`a debugger may have a breakpoint at the start of draw; detach it and save again`<br>`a debugger may have a breakpoint in the loop of main; detach it and save again` | The breakpoint is where the jump has to go. Nothing is lost, and hcc doesn't restart the program for this | Do that |
 | `the change needs a moment when none of the changed functions run, and hcc can't see which ones do while a debugger is attached; detach it and save again` | The same, for an optimised file | Do that |

@@ -3,6 +3,7 @@ package pause
 import (
 	"bufio"
 	"cmp"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +13,13 @@ import (
 
 // compile starts a program written in C, and returns what it prints.
 func compile(t *testing.T, src string, args ...string) (*exec.Cmd, *bufio.Scanner) {
+	t.Helper()
+	cmd, out, _ := compileWith(t, src, args...)
+	return cmd, out
+}
+
+// compileWith also returns what the program reads from.
+func compileWith(t *testing.T, src string, args ...string) (*exec.Cmd, *bufio.Scanner, io.Writer) {
 	t.Helper()
 	dir := t.TempDir()
 	file, exe := filepath.Join(dir, "a.c"), filepath.Join(dir, "a")
@@ -23,6 +31,10 @@ func compile(t *testing.T, src string, args ...string) (*exec.Cmd, *bufio.Scanne
 	}
 	cmd := exec.Command(exe, args...)
 	cmd.Dir, cmd.Stderr = dir, os.Stderr
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
 	out, err := cmd.StdoutPipe()
 	if err == nil {
 		err = cmd.Start()
@@ -34,7 +46,7 @@ func compile(t *testing.T, src string, args ...string) (*exec.Cmd, *bufio.Scanne
 		cmd.Process.Kill()
 		Wait(cmd)
 	})
-	return cmd, bufio.NewScanner(out)
+	return cmd, bufio.NewScanner(out), in
 }
 
 const filtered = `
