@@ -118,7 +118,7 @@ func TestEmptySource(t *testing.T) {
 // type would go unnoticed. On arm64, neither compiler says where a
 // thread-local is, and gcc describes a namespace's variables in two places.
 func TestVariables(t *testing.T) {
-	want := Types{"variable calls": "int/4", "variable deep::own": "long/8", "variable deep::plain": "int/4", "variable Box::size": "float/4", "variable f::n": "char/1"}
+	want := Types{"variable calls": "int/4", "variable deep::own": "long/8", "variable deep::plain": "int/4", "variable Box::size": "float/4", "variable f::n": "char/1\t_Z1fv"}
 	for _, f := range []string{"arm64-gcc", "arm64-clang", "x86-gcc", "x86-clang"} {
 		types, _, err := Read("testdata/"+f+".elf", os.ReadFile)
 		if err != nil {

@@ -50,6 +50,9 @@ func (o *objects) add(d *data, out Types) error {
 			return err
 		}
 		if t != "" {
+			for out["object "+v.symbol] != "" && out["object "+v.symbol] != t {
+				v.symbol += "#" // it can't be told from another one
+			}
 			out["object "+v.symbol] = t
 		}
 	}

@@ -119,12 +119,13 @@ func (d *data) class(e *dwarf.Entry) *dwarf.Entry {
 
 // store notes the values of an enum that something in memory has the type of.
 func (d *data) store(e, user *dwarf.Entry) error {
-	name := d.enums[e.Offset]
+	name, in := d.enums[e.Offset], d.places[e.Offset]
 	if name == "" {
 		of, _ := user.Val(dwarf.AttrName).(string)
-		name = "of " + cmp.Or(of, "an array")
+		name, in = "of "+cmp.Or(of, "an array"), d.owner
 	}
-	if d.stored["enum "+name] != "" {
+	key := fmt.Sprint(name, e.Offset)
+	if d.has[key] {
 		return nil
 	}
 	var sb strings.Builder
@@ -146,7 +147,8 @@ func (d *data) store(e, user *dwarf.Entry) error {
 	if d.found != nil {
 		*d.found = append(*d.found, sb.String())
 	} else {
-		d.stored["enum "+name] = sb.String()
+		d.stored.add("enum "+name, sb.String(), in)
+		d.has[key] = true
 	}
 	return nil
 }

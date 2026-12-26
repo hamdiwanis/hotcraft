@@ -1520,7 +1520,7 @@ func (s *Session) writeOne(p *link.Patch) error {
 func changedTypes(names []string, old, new layout.Types, carried map[string]bool) []string {
 	var out []string
 	moved := func(n string) string {
-		if why := layout.Renumbered(old[n], new[n], true); why != "" {
+		if why := layout.Renumbered(old[n], new[n], true); why != "" && !strings.Contains(old[n]+new[n], "\n") {
 			return ": " + why
 		}
 		return ""
@@ -1530,7 +1530,13 @@ func changedTypes(names []string, old, new layout.Types, carried map[string]bool
 			continue
 		}
 		r := "the layout of " + n + " changed"
-		if v, ok := strings.CutPrefix(n, "variable "); ok {
+		if old[n] != "" && layout.Unclear(n, old[n], new[n]) {
+			v := n
+			for _, what := range []string{"variable ", "kind of ", "enum of ", "enum "} {
+				v = strings.TrimPrefix(v, what)
+			}
+			r = "there are several " + v + ", and one was added or removed"
+		} else if v, ok := strings.CutPrefix(n, "variable "); ok {
 			r = "the type of " + v + " changed"
 		} else if v, ok := strings.CutPrefix(n, "kind of "); ok {
 			r = v + " got or lost a destructor or copy constructor, which changes how functions pass its objects"

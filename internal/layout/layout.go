@@ -28,6 +28,10 @@ import (
 //
 // "kind of TYPE" says how objects of a class are copied and destroyed, and
 // "enum NAME" has the values of an enum that a variable or a member has.
+//
+// Several can have the same name, in other blocks or in overloads of a function.
+// Then each is on a line of its own, in the order of the source, and what tells
+// the function follows after a tab.
 type Types map[string]string
 
 // Lambdas has what the debug information says about each lambda, by the symbol
@@ -44,9 +48,9 @@ func Read(path string, source func(string) ([]byte, error)) (Types, Lambdas, err
 	if file == nil {
 		return Types{}, nil, nil // the source is empty
 	}
-	d := &data{Data: file, named: map[dwarf.Offset]string{}, enums: map[dwarf.Offset]string{}, stored: map[string]string{}}
+	d := &data{Data: file, named: map[dwarf.Offset]string{}, enums: map[dwarf.Offset]string{}, stored: Types{}, has: map[string]bool{}, places: map[dwarf.Offset]string{}}
 	out, lambdas := Types{}, Lambdas{}
-	calls := &operators{declared: map[dwarf.Offset]declaration{}, class: map[dwarf.Offset]*dwarf.Entry{}, body: map[dwarf.Offset][]string{}, passed: map[dwarf.Offset]bool{}, source: source, lines: map[string][]string{}, inlined: map[string]int{},
+	calls := &operators{declared: map[dwarf.Offset]declaration{}, class: map[dwarf.Offset]*dwarf.Entry{}, body: map[dwarf.Offset][]string{}, passed: map[dwarf.Offset]bool{}, source: source, lines: map[string][]string{}, inlined: map[string]int{}, functions: map[string]string{},
 		objects: objects{symbols: syms}}
 	if err := walk(d, d.Reader(), "", out, calls); err != nil {
 		return nil, nil, err
@@ -55,6 +59,9 @@ func Read(path string, source func(string) ([]byte, error)) (Types, Lambdas, err
 		if err := f(); err != nil {
 			return nil, nil, err
 		}
+	}
+	if err := calls.strays(d, out); err != nil {
+		return nil, nil, err
 	}
 	for decl, symbols := range calls.body {
 		e := calls.class[decl]
@@ -86,8 +93,11 @@ type data struct {
 	*dwarf.Data
 	named  map[dwarf.Offset]string
 	enums  map[dwarf.Offset]string
-	stored map[string]string
-	found  *[]string // gets the values of enums instead of stored
+	places map[dwarf.Offset]string // the functions that enums are in
+	stored Types
+	has    map[string]bool // by the name and the place of the enum
+	owner  string          // what is being described
+	found  *[]string       // gets the values of enums instead of stored
 }
 
 // operators collects the operator() of unnamed classes, which is what a
@@ -103,7 +113,12 @@ type operators struct {
 
 	inlined map[string]int // by function: lambdas whose bodies have no symbol
 
+	member    bool              // a class is being read
+	in        string            // the symbol of the function that is being read
+	functions map[string]string // by symbol: the scope of what is in them
+
 	passed map[dwarf.Offset]bool // structs without a name that have an entry
+	bare   []*dwarf.Entry        // others, outside of classes
 
 	objects objects
 	later   []func() error // descriptions, which need the names of all types
@@ -118,7 +133,7 @@ type declaration struct {
 	entry *dwarf.Entry
 }
 
-func (o *operators) variable(d *data, e *dwarf.Entry, scope, name string, out Types) (err error) {
+func (o *operators) variable(d *data, e *dwarf.Entry, scope, name, in string, out Types) error {
 	typed := e
 	of, _ := e.Val(dwarf.AttrSpecification).(dwarf.Offset)
 	if decl, ok := o.declared[of]; ok {
@@ -130,16 +145,81 @@ func (o *operators) variable(d *data, e *dwarf.Entry, scope, name string, out Ty
 	}
 	loc, _ := e.Val(dwarf.AttrLocation).([]byte)
 	// On arm64, compilers don't say where a thread-local is.
-	if (static(loc) || e.Val(dwarf.AttrLocation) == nil && o.objects.threadLocal(name)) && o.objects.see(e, scope+name, loc) {
-		out["variable "+scope+name], err = typeName(d, typed, false, 0)
+	if in == nowhere {
+		scope, in = o.function(o.objects.find(loc))
 	}
-	return err
+	if (static(loc) || e.Val(dwarf.AttrLocation) == nil && o.objects.threadLocal(name)) && o.objects.see(e, scope+name, loc) {
+		d.owner = scope + name
+		t, err := typeName(d, typed, false, 0)
+		out.add("variable "+scope+name, t, in)
+		return err
+	}
+	return nil
+}
+
+// strays adds structs without a name that nothing refers to. gcc leaves out their
+// typedef if the code only casts to it.
+func (o *operators) strays(d *data, out Types) error {
+	bare := slices.DeleteFunc(o.bare, func(e *dwarf.Entry) bool { return o.passed[e.Offset] })
+	if len(bare) == 0 {
+		return nil
+	}
+	used := map[dwarf.Offset]bool{}
+	for r := d.Reader(); ; {
+		e, err := r.Next()
+		if err != nil {
+			return err
+		}
+		if e == nil {
+			break
+		}
+		if at, ok := e.Val(dwarf.AttrType).(dwarf.Offset); ok {
+			used[at] = true
+		}
+	}
+	for _, e := range bare {
+		if used[e.Offset] {
+			continue
+		}
+		l, err := describe(d, e)
+		if err != nil {
+			return err
+		}
+		out.add("an (unnamed struct)", l, "")
+	}
+	return nil
+}
+
+// clang gives a function that it inlines everywhere a second entry, without a
+// name, for its static variables.
+const nowhere = "?"
+
+// function returns the scope and the symbol of the function that a static
+// variable is in, from its own symbol.
+func (o *operators) function(symbol string) (scope, in string) {
+	if fn, _, ok := strings.Cut(symbol, "."); ok && !strings.Contains(symbol, "_ZZ") {
+		if s := o.functions[fn]; s != "" {
+			return s, fn
+		}
+		fn = strings.TrimPrefix(fn, "_") // Mach-O
+		return fn + "::", fn
+	}
+	if rest, ok := strings.CutPrefix("_"+strings.TrimLeft(symbol, "_"), "_ZZ"); ok {
+		for i := len(rest); i > 0; i = strings.LastIndex(rest[:i], "E") {
+			if s := o.functions["_Z"+rest[:i]]; s != "" {
+				return s, "_Z" + rest[:i]
+			}
+		}
+	}
+	return "::", ""
 }
 
 func (o *operators) describe(d *data, e *dwarf.Entry, out Types, name string) {
+	in := o.in
 	o.later = append(o.later, func() error {
+		d.owner = name
 		l, err := describe(d, e)
-		out.add(name, l)
+		out.add(name, l, in)
 		return err
 	})
 }
@@ -224,13 +304,19 @@ var nameless = regexp.MustCompile(`[(<](lambda|unnamed|anonymous (struct|class|u
 // no name. Others can have the same name.
 func Nameless(name string) bool { return nameless.MatchString(name) || mangled.MatchString(name) }
 
-// add adds a layout. Templates used with several unnamed types can have the
-// same name; then each layout is on a line of its own. Lambdas' captures are
+// add adds what is in a function, or in "". Templates used with several unnamed
+// types can have the same name; their order says nothing. Lambdas' captures are
 // compared apart, so there it's enough to know which layouts there are.
-func (t Types) add(name, layout string) {
-	if was, ok := t[name]; ok && nameless.MatchString(name) {
+func (t Types) add(name, layout, in string) {
+	apart := nameless.MatchString(name)
+	if in != "" && !apart {
+		layout += "\t" + in
+	}
+	if was, ok := t[name]; ok {
 		all := append(strings.Split(was, "\n"), layout)
-		slices.Sort(all)
+		if apart {
+			slices.Sort(all)
+		}
 		if strings.Contains(name, "lambda") {
 			all = slices.Compact(all)
 		}
@@ -277,12 +363,85 @@ func same(old, new string) bool {
 func Changed(old, new Types) []string {
 	var out []string
 	for n, l := range new {
-		if o, ok := old[n]; ok && !same(o, l) && !strings.HasPrefix(n, "object ") && (!strings.HasPrefix(n, "enum ") || Renumbered(o, l, true) != "") {
+		if o, ok := old[n]; ok && !strings.HasPrefix(n, "object ") && compare(n, o, l) != alike {
 			out = append(out, n)
 		}
 	}
 	sort.Strings(out)
 	return out
+}
+
+// Unclear reports whether one of several with the same name was added or
+// removed, so nobody can tell which of the others is which.
+func Unclear(name, old, new string) bool { return compare(name, old, new) == unclear }
+
+type difference int
+
+const (
+	alike difference = iota
+	unclear
+	differs
+)
+
+func compare(name, old, new string) difference {
+	if old == new {
+		return alike
+	}
+	if nameless.MatchString(name) {
+		if same(old, new) {
+			return alike
+		}
+		return differs
+	}
+	like := func(a, b string) bool { return a == b }
+	if strings.HasPrefix(name, "enum ") {
+		like = func(a, b string) bool { return Renumbered(a, b, true) == "" }
+	}
+	pairs := func(a, b []string) difference {
+		if len(a) == len(b) {
+			if slices.EqualFunc(a, b, like) {
+				return alike
+			}
+			return differs
+		}
+		all := append(slices.Clone(a), b...)
+		if !slices.ContainsFunc(all, func(l string) bool { return l != all[0] }) {
+			return alike
+		}
+		return unclear
+	}
+	was, order := byFunction(old)
+	is, others := byFunction(new)
+	var gone, came []string
+	out := alike
+	for _, in := range order {
+		if is[in] == nil {
+			gone = append(gone, was[in]...)
+		} else {
+			out = max(out, pairs(was[in], is[in]))
+		}
+	}
+	for _, in := range others {
+		if was[in] == nil {
+			came = append(came, is[in]...)
+		}
+	}
+	if len(gone) > 0 && len(came) > 0 { // maybe a function with other parameters
+		out = max(out, pairs(gone, came))
+	}
+	return out
+}
+
+func byFunction(all string) (map[string][]string, []string) {
+	out, order := map[string][]string{}, []string{}
+	for l := range strings.SplitSeq(all, "\n") {
+		l, in, _ := strings.Cut(l, "\t")
+		if out[in] == nil {
+			order = append(order, in)
+		}
+		out[in] = append(out[in], l)
+	}
+	return out, order
 }
 
 // After returns the types that a program may have objects of after a patch: also
@@ -297,7 +456,14 @@ func After(old, new Types) Types {
 		case ok && nameless.MatchString(n) && !strings.Contains(n, "lambda"): // several structs without a name
 			for _, l := range strings.Split(l, "\n") {
 				if !slices.Contains(strings.Split(now, "\n"), l) {
-					out.add(n, l)
+					out.add(n, l, "")
+				}
+			}
+		case ok && now != l && !strings.HasPrefix(n, "object "): // also those in functions that are gone
+			is, _ := byFunction(now)
+			for _, l := range strings.Split(l, "\n") {
+				if l, in, _ := strings.Cut(l, "\t"); is[in] == nil {
+					out.add(n, l, in)
 				}
 			}
 		}
@@ -315,7 +481,7 @@ func walk(d *data, r *dwarf.Reader, scope string, out Types, calls *operators) e
 			return nil
 		}
 		name, _ := e.Val(dwarf.AttrName).(string)
-		inner := scope
+		inner, in, member := scope, calls.in, calls.member
 		switch e.Tag {
 		case dwarf.TagStructType, dwarf.TagClassType, dwarf.TagUnionType:
 			decl, _ := e.Val(dwarf.AttrDeclaration).(bool)
@@ -324,10 +490,10 @@ func walk(d *data, r *dwarf.Reader, scope string, out Types, calls *operators) e
 			}
 			if name != "" && !decl {
 				calls.describe(d, e, out, scope+plain(name))
-				out.add("kind of "+scope+plain(name), d.kind(e))
+				out.add("kind of "+scope+plain(name), d.kind(e), calls.in)
 			}
 			if name == "" && !decl && e.Children {
-				m := d.Reader()
+				m, lambda := d.Reader(), false
 				m.Seek(e.Offset)
 				m.Next()
 				for {
@@ -339,7 +505,7 @@ func walk(d *data, r *dwarf.Reader, scope string, out Types, calls *operators) e
 						break
 					}
 					if n, _ := c.Val(dwarf.AttrName).(string); c.Tag == dwarf.TagSubprogram && isCall(n) {
-						calls.class[c.Offset] = e
+						calls.class[c.Offset], lambda = e, true
 						if s := calls.symbol(c); s != "" {
 							calls.body[c.Offset] = append(calls.body[c.Offset], s)
 						} else if c.Val(dwarf.AttrInline) != nil {
@@ -352,17 +518,21 @@ func walk(d *data, r *dwarf.Reader, scope string, out Types, calls *operators) e
 						m.SkipChildren()
 					}
 				}
+				if !lambda && !calls.member {
+					calls.bare = append(calls.bare, e)
+				}
 			}
 			inner += plain(name) + "::"
+			calls.member = true
 		case dwarf.TagTypedef:
 			if off, ok := e.Val(dwarf.AttrType).(dwarf.Offset); ok && d.enums[off] == "" {
-				d.enums[off] = scope + name
+				d.enums[off], d.places[off] = scope+name, calls.in
 			}
 			t, err := unnamed(d, e)
 			if err != nil {
 				return err
 			}
-			if t != nil && !strings.HasPrefix(scope, "::") {
+			if t != nil {
 				d.named[e.Offset] = scope + plain(name)
 				calls.passed[t.Offset] = true
 				calls.describe(d, t, out, scope+plain(name))
@@ -380,14 +550,14 @@ func walk(d *data, r *dwarf.Reader, scope string, out Types, calls *operators) e
 					}
 					calls.passed[t.Offset] = true
 					l, err := describe(d, t)
-					out.add("an (unnamed struct)", l)
+					out.add("an (unnamed struct)", l, "")
 					return err
 				})
 			}
 			continue
 		case dwarf.TagEnumerationType:
 			if name != "" {
-				d.enums[e.Offset] = scope + name
+				d.enums[e.Offset], d.places[e.Offset] = scope+name, calls.in
 			}
 			if e.Children {
 				r.SkipChildren()
@@ -396,10 +566,11 @@ func walk(d *data, r *dwarf.Reader, scope string, out Types, calls *operators) e
 		case dwarf.TagNamespace:
 			inner += name + "::"
 		case dwarf.TagSubprogram:
+			calls.member = false
 			spec, ok := e.Val(dwarf.AttrSpecification).(dwarf.Offset)
 			symbol := calls.symbol(e)
 			if e.Val(dwarf.AttrLowpc) != nil {
-				calls.later = append(calls.later, func() error { return function(d, e, symbol, out) })
+				calls.later = append(calls.later, func() error { return function(d, e, symbol, in, out) })
 			}
 			if ok && symbol != "" {
 				calls.body[spec] = append(calls.body[spec], symbol)
@@ -419,6 +590,14 @@ func walk(d *data, r *dwarf.Reader, scope string, out Types, calls *operators) e
 			} else {
 				inner += plain(name) + "::"
 			}
+			switch {
+			case symbol == "" && name == "" && e.Val(dwarf.AttrAbstractOrigin) == nil:
+				calls.in = nowhere
+			case symbol == "":
+				calls.in = strings.TrimSuffix(inner, "::")
+			default:
+				calls.in, calls.functions[symbol] = symbol, inner
+			}
 		case dwarf.TagCompileUnit:
 			calls.dir, _ = e.Val(dwarf.AttrCompDir).(string)
 			calls.files = files(d.Data, e)
@@ -427,7 +606,7 @@ func walk(d *data, r *dwarf.Reader, scope string, out Types, calls *operators) e
 			if e.Tag == dwarf.TagMember || e.Val(dwarf.AttrDeclaration) != nil {
 				calls.declared[e.Offset] = declaration{scope, e}
 			} else {
-				calls.later = append(calls.later, func() error { return calls.variable(d, e, scope, name, out) })
+				calls.later = append(calls.later, func() error { return calls.variable(d, e, scope, name, in, out) })
 			}
 			if e.Children {
 				r.SkipChildren()
@@ -444,11 +623,12 @@ func walk(d *data, r *dwarf.Reader, scope string, out Types, calls *operators) e
 				return err
 			}
 		}
+		calls.in, calls.member = in, member
 	}
 }
 
 // function describes how a function is called.
-func function(d *data, e *dwarf.Entry, symbol string, out Types) error {
+func function(d *data, e *dwarf.Entry, symbol, in string, out Types) error {
 	decl, r := e, d.Reader()
 	if at, ok := e.Val(dwarf.AttrSpecification).(dwarf.Offset); ok {
 		r.Seek(at)
@@ -473,7 +653,7 @@ func function(d *data, e *dwarf.Entry, symbol string, out Types) error {
 	if err != nil {
 		return err
 	}
-	out["function "+name] = how
+	out.add("function "+name, how, in)
 	return nil
 }
 
@@ -482,7 +662,7 @@ func function(d *data, e *dwarf.Entry, symbol string, out Types) error {
 func signature(d *data, decl, e *dwarf.Entry, depth int) (string, error) {
 	// An enum that is only passed on isn't in memory.
 	quiet := *d
-	d, quiet.stored, quiet.found = &quiet, map[string]string{}, nil
+	d, quiet.stored, quiet.has, quiet.found = &quiet, Types{}, map[string]bool{}, nil
 	how, err := passed(d, decl, depth)
 	if err != nil {
 		return "", err
