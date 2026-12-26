@@ -133,6 +133,9 @@ func (s *Session) comparing(from []origin) (fits, old func(agent.Loaded) error) 
 // had reports whether a file had the text of a version at a time.
 func (v *view) had(path string, at int64, is version) bool {
 	sum, ok := v.sum(path, is)
+	if was, known := texts.at(path, at); known {
+		return ok && was == sum
+	}
 	r := &v.s.recent
 	r.mu.Lock()
 	defer r.mu.Unlock()

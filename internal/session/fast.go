@@ -285,8 +285,8 @@ func (s *Session) precompile(u *unit) (done bool, why string, err error) {
 	f.stamp = stamp(f.all)
 	changing := func() bool {
 		return stamp(f.all) != f.stamp || slices.ContainsFunc(f.all, func(d string) bool {
-			fi, err := os.Stat(d)
-			return err != nil || fi.ModTime().After(began.Add(-50*time.Millisecond))
+			t := max(at(d).changed, touched(d))
+			return t == 0 || t > began.Add(-50*time.Millisecond).UnixNano()
 		})
 	}
 	open := compdb.Open(expanded)

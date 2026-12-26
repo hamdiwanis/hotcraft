@@ -4,6 +4,7 @@ import (
 	"debug/elf"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/hamdiwanis/hotcraft/internal/agent"
 	"github.com/hamdiwanis/hotcraft/internal/image"
+	"github.com/hamdiwanis/hotcraft/internal/layout"
 	"github.com/hamdiwanis/hotcraft/internal/link"
 	"github.com/hamdiwanis/hotcraft/internal/obj"
 	"github.com/hamdiwanis/hotcraft/internal/pause"
@@ -29,23 +31,16 @@ func (s *Session) differs(p *part, c compiled) string {
 		}
 	}
 	differs := func(f *obj.File) string {
-		for _, a := range f.Atoms {
-			if a.Kind != obj.Text || a.Name() == "" || a.Names[0].Weak {
-				continue // the program may have another file's copy of a weak one
-			}
-			n := a.Names[0]
+		return m.other(f, func(n *obj.Sym) (uint64, uint64) {
 			k := m.prog.Locals[u.Source][n.Name]
 			if n.Global {
 				k = m.prog.Globals[n.Name]
 			}
-			if k == nil || k.Size == 0 {
-				continue
+			if k == nil {
+				return 0, 0
 			}
-			if !a.Matches(m.im.Code(k.Addr, k.Size), m.im.Machine == elf.EM_AARCH64 || runtime.GOOS == "darwin") {
-				return a.Name()
-			}
-		}
-		return ""
+			return k.Addr, k.Size
+		})
 	}
 	n := differs(c.file)
 	if n != "" && c.fast && c.file == u.last.file && u.current() {
@@ -60,6 +55,61 @@ func (s *Session) differs(p *part, c compiled) string {
 		return ""
 	}
 	return fmt.Sprintf("the program's code of %s isn't what the command for %s in compile_commands.json gives", n, name)
+}
+
+// other returns a function of a file that the module has other code of, or "".
+func (m *module) other(f *obj.File, find func(*obj.Sym) (at, size uint64)) string {
+	for _, a := range f.Atoms {
+		if a.Kind != obj.Text || a.Name() == "" || a.Names[0].Weak {
+			continue // the module may have another file's copy of a weak one
+		}
+		if at, size := find(a.Names[0]); size > 0 && !a.Matches(m.im.Code(at, size), m.im.Machine == elf.EM_AARCH64 || runtime.GOOS == "darwin") {
+			return a.Name()
+		}
+	}
+	return ""
+}
+
+// misfits says why the module has other code than this result, or "". That is
+// only looked at if something was done to its files since the module was built.
+// They may still be the same: a project that was copied, for example.
+func (s *Session) misfits(m *module, e *member, c compiled) string {
+	u, built := e.of, m.builtFrom(e.of).UnixNano()
+	files := slices.Sorted(maps.Keys(c.made))
+	moved := slices.DeleteFunc(slices.Clone(files), func(f string) bool { return touched(f) <= built })
+	differs := func(c compiled) bool {
+		return m.other(c.file, func(n *obj.Sym) (uint64, uint64) {
+			y := e.locals[n.Name]
+			if n.Global {
+				y = m.im.Globals[n.Name]
+			}
+			return y.Addr, y.Size
+		}) != ""
+	}
+	if len(moved) == 0 || !maps.Equal(c.made, versions(files)) {
+		return ""
+	}
+	// The code of a function doesn't show which part of a global it uses.
+	var changed []string
+	if made, _ := m.im.MadeFrom(e.Made(), e.unit); made {
+		if was, _, err := layout.Read(e.Made(), u.text); err == nil {
+			changed = layout.Changed(was, c.types)
+		}
+	}
+	if len(changed) == 0 {
+		if !differs(c) {
+			return ""
+		}
+		as := u.as(*u.usual(), nil)
+		as.Exact = true
+		if c, err := s.compileWith(s.ctx, as, nil, "", ""); err == nil && !differs(c) {
+			return ""
+		}
+	}
+	s.moves.Lock()
+	defer s.moves.Unlock()
+	s.misplaced = append(s.misplaced, moved...)
+	return fmt.Sprintf("%s wasn't built from %s as it is now", m.name(), filepath.Base(e.Source))
 }
 
 // elsewhere says why a change to these headers can't get into the whole

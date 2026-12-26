@@ -235,13 +235,6 @@ func (m *module) late() []string {
 	return slices.Compact(out)
 }
 
-func newer(files []string, than time.Time) []string {
-	return slices.DeleteFunc(slices.Clone(files), func(f string) bool {
-		fi, err := os.Stat(f)
-		return err != nil || !fi.ModTime().After(than)
-	})
-}
-
 // asOf returns the latest result from before then.
 func (u *unit) asOf(t time.Time) (compiled, bool) {
 	for i, c := range slices.Backward(u.past) {
@@ -253,8 +246,8 @@ func (u *unit) asOf(t time.Time) (compiled, bool) {
 }
 
 func saved(files map[string]version, t time.Time) bool {
-	for _, v := range files {
-		if time.Unix(0, v.changed).After(t) {
+	for f, v := range files {
+		if !texts.had(f, v, t.UnixNano()) {
 			return true
 		}
 	}
@@ -616,6 +609,11 @@ func (s *Session) fit(m *module, in []*member, why func(*unit) string) bool {
 			return compiled{}, filepath.Base(u.Source) + " doesn't compile"
 		case !ok || u.made == nil && len(newer(u.files(), t)) == 0:
 			return compiled{}, fmt.Sprintf("%s was changed after %s was built", filepath.Base(u.Source), m.name())
+		}
+		if i := slices.IndexFunc(in, func(e *member) bool { return e.of == u }); !c.fast {
+			if why := s.misfits(m, in[i], c); why != "" {
+				return compiled{}, why
+			}
 		}
 		return c, ""
 	})

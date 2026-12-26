@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/agent"
 	"github.com/hamdiwanis/hotcraft/internal/image"
@@ -48,7 +49,7 @@ func (d *disk) watch(b *build, ignored func(string) bool) {
 	}
 	d.rest = versions(slices.DeleteFunc(files, ignored))
 	for f, v := range d.rest {
-		if v.changed > d.version.changed {
+		if saved(map[string]version{f: v}, time.Unix(0, d.version.changed)) {
 			d.rest[f] = version{}
 		}
 	}

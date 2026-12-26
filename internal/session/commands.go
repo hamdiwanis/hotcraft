@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/compdb"
 	"github.com/hamdiwanis/hotcraft/internal/image"
@@ -80,8 +81,11 @@ func (r *unread) saved(files map[string]bool, units []*unit) {
 
 // Some builds link the program every time, so being newer proves nothing.
 func (s *Session) leftOut(db string, missing []string) (out []string) {
-	for f, v := range versions(missing) {
-		if s.disk != nil && v.changed > s.disk.version.changed && !record.Compiled(db, f) {
+	if s.disk == nil {
+		return nil
+	}
+	for _, f := range newer(missing, time.Unix(0, s.disk.version.changed)) {
+		if !record.Compiled(db, f) {
 			out = append(out, f)
 		}
 	}

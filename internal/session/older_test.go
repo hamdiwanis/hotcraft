@@ -15,7 +15,7 @@ import (
 
 // The program is newer than a header, but its object files are older. That says
 // nothing about another build's object file, or if the program has nothing of
-// it.
+// it. The program's code still shows that other.cpp lacks the change.
 func TestOlderObjects(t *testing.T) {
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -91,7 +91,7 @@ func TestOlderObjects(t *testing.T) {
 		unsure = append(unsure, filepath.Base(source))
 	}
 	slices.Sort(unsure)
-	if !slices.Equal(unsure, lacks) {
-		t.Errorf("can't patch %q, want %q", unsure, lacks)
+	if want := []string{"first.cpp", "main.cpp", "other.cpp", "table.cpp"}; !slices.Equal(unsure, want) {
+		t.Errorf("can't patch %q, want %q", unsure, want)
 	}
 }

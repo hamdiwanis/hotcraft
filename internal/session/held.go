@@ -100,6 +100,11 @@ func (v *view) same(path string, a, b version) bool {
 
 // since reports whether a file has had the text of a version since then.
 func (v *view) since(path string, then int64, is version) bool {
+	if was, known := texts.at(path, then); known {
+		if now, ok := v.sum(path, is); ok {
+			return now == was
+		}
+	}
 	if is.changed <= then {
 		return true
 	}

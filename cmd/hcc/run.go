@@ -1290,6 +1290,7 @@ func (r *runner) settle(now map[string]string, changed map[string]bool) (map[str
 		time.Sleep(10 * time.Millisecond)
 		again := stamps(r.s.Files())
 		if len(diff(now, again)) == 0 && (!emptied(changed, again) || time.Since(t0) > time.Second) || r.signalled() {
+			r.s.Note(changed)
 			return now, changed
 		}
 		now = again

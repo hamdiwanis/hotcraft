@@ -108,8 +108,12 @@ type Session struct {
 	next    *build
 	disk    *disk
 	tmp     string
-	door    *door
-	visit   *Visit // of the program that is or was edited; an empty one before
+
+	moves     sync.Mutex
+	misplaced []string // files that got an older text back before hotcraft came, after the build
+
+	door  *door
+	visit *Visit // of the program that is or was edited; an empty one before
 
 	stopped map[*Crash]bool // threads that wait after a crash
 	early   []*Crash        // those that crashed before the last patch, until Crashed returns them
@@ -242,9 +246,13 @@ func (e *CompileError) Error() string { return e.Output }
 type Outdated struct {
 	Files   []string
 	Program string
+	hidden  bool // the first one has a time from before that
 }
 
 func (e *Outdated) Error() string {
+	if e.hidden {
+		return fmt.Sprintf("%s was replaced after %s was built, but it has an older time, which the build may not notice; touch it and build again first", e.Files[0], e.Program)
+	}
 	return fmt.Sprintf("%s was changed after %s was built; build it again first", e.Files[0], e.Program)
 }
 
@@ -445,6 +453,8 @@ func (s *Session) Read(ctx context.Context, db, exe string) (int, error) {
 		add(m.path, m.late())
 	}
 	if len(old.Files) > 0 {
+		f, built := old.Files[0], at(old.Program).changed
+		old.hidden = at(f).changed <= built && touched(f) > built
 		return 0, old
 	}
 	if ctx.Err() != nil {
@@ -467,7 +477,7 @@ func (s *Session) program(d *disk) *module {
 func (s *Session) Saved(after time.Time) []string {
 	var out []string
 	add := func(f string) {
-		if fi, err := os.Stat(f); err == nil && fi.ModTime().After(after) && !slices.Contains(out, f) && !s.ignored(f) {
+		if max(at(f).changed, touched(f)) > after.UnixNano() && !slices.Contains(out, f) && !s.ignored(f) {
 			out = append(out, f)
 		}
 	}
@@ -552,7 +562,7 @@ func unchanged(files []string, before map[string]version, began time.Time) map[s
 	made := versions(files)
 	for f, v := range made {
 		// A header that is new here must be older than the compile.
-		if was, ok := before[f]; ok && was != v || !ok && v.changed > began.Add(-50*time.Millisecond).UnixNano() {
+		if was, ok := before[f]; ok && was != v || !ok && max(v.changed, touched(f)) > began.Add(-50*time.Millisecond).UnixNano() {
 			return nil
 		}
 	}
@@ -1287,7 +1297,7 @@ func merge(a, b []string) []string {
 }
 
 func (u *unit) open(object string) (*obj.File, error) {
-	if u.Optimised() != "" || u.optimised != nil {
+	if u.Optimised() != "" || u.optimised != nil || u.Exact {
 		return obj.OpenOptimised(object)
 	}
 	return obj.Open(object)

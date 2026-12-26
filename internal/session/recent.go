@@ -93,6 +93,7 @@ func (v *view) text(path string) *text {
 				t.own = m
 			}
 		}
+		texts.note(path, at[0], at[1].changed, t.is)
 		if time.Since(time.Unix(0, at[1].changed)) > 50*time.Millisecond { // or it may change again at the same time
 			r.mu.Lock()
 			if r.texts == nil {

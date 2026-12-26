@@ -1112,9 +1112,9 @@ func TestLibraryRooms(t *testing.T) {
 	a.ends(0)
 }
 
-// TestLibraryMakefile has no compile_commands.json.
-func TestLibraryMakefile(t *testing.T) {
-	t.Parallel()
+// startMake has no compile_commands.json.
+func startMake(t *testing.T) *app {
+	t.Helper()
 	a := project(t, "libs")
 	shared, rpath := "-shared -o $@", "-Wl,-rpath,'$$ORIGIN'"
 	if runtime.GOOS == "darwin" {
@@ -1138,6 +1138,47 @@ PLUGIN: plugin.o plugin-common.o ENGINE
 	a.launch(os.Getenv("HOTCRAFT_FAST"), []string{"-build", "make"}, "./app", a.dir)
 	a.mode = ""
 	a.waitLog("watching")
+	return a
+}
+
+// These get their old time back too, so make would leave it at the old objects.
+func TestOldFilesBack(t *testing.T) {
+	t.Parallel()
+	a := startMake(t)
+	first := a.next()
+	for _, f := range []string{"engine", "plugin", "shared"} {
+		a.sh("sh", "-c", "cp -p "+f+".[ch]* "+f+".bak")
+	}
+	back := func(f string) string {
+		return a.hears(func() { a.sh("mv", strings.TrimSuffix(f, filepath.Ext(f))+".bak", f) })
+	}
+	a.patched(a.edit("engine.cpp", "side * side", "side * side + 1"), "Square::area() const")
+	a.edit("plugin.cpp", "counter * 10 + 1", "counter * 10 + 2")
+	second := a.restarted(first, "shared.h", "int side = 3;", "long side = 5;")
+	a.want(second, "area", "26")
+
+	a.patched(back("engine.cpp"), "Square::area() const")
+	back("plugin.cpp")
+	a.want(a.loadsPatched("plugin_tick"), "area", "25", "plugin", "9011", "pid", second["pid"])
+	a.restart()
+	now := func(area string) {
+		t.Helper()
+		st := a.loads(true)
+		if a.want(st, "area", area); st.num("plugin")%10 != 1 {
+			t.Errorf("not the old plugin: %v", st)
+		}
+	}
+	now("25")
+
+	from := len(a.snapshot(&a.log))
+	contains(t, back("shared.h"), "a restart is needed")
+	a.waitLogFrom(from, "● restarted")
+	now("9")
+}
+
+func TestLibraryMakefile(t *testing.T) {
+	t.Parallel()
+	a := startMake(t)
 	first := a.next()
 	a.patched(a.edit("engine.cpp", "side * side", "side * side + 1"), "Square::area() const")
 	a.patched(a.edit("main.cpp", "int extra() { return 0; }", "int extra() { return 1; }"), "extra()")

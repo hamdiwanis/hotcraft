@@ -75,10 +75,12 @@ func newBasis() *basis {
 
 func (t *basis) read(path string) []byte {
 	for range 5 {
-		v := at(path)
+		v, since := at(path), touched(path)
 		b, err := os.ReadFile(path)
 		if t.files[path], t.texts[path] = v, b; err != nil {
 			delete(t.texts, path)
+		} else {
+			texts.note(path, v, since, sha256.Sum256(b))
 		}
 		if v == at(path) && !just(v.changed) {
 			break
@@ -566,11 +568,26 @@ func (s *Session) learnProgram(t *basis, why map[*unit]string) {
 		}
 		return u.last
 	}
-	for _, e := range t.in {
+	misfits := make([]string, len(t.in))
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, s.settings.jobs())
+	for i, e := range t.in {
 		u := e.of
 		if f := base(u).file; why[u] == "" && f != nil && (e.locals != nil || m.has(e.Source, f)) {
-			why[u] = t.outdated(m, e.Source, base(u).made)
+			if why[u] = t.outdated(m, e.Source, base(u).made); why[u] == "" {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					sem <- struct{}{}
+					misfits[i] = s.misfits(m, e, base(u))
+					<-sem
+				}()
+			}
 		}
+	}
+	wg.Wait()
+	for i, e := range t.in {
+		why[e.of] = cmp.Or(why[e.of], misfits[i])
 	}
 	early := m.parts
 	m.linked(func() {
@@ -600,7 +617,7 @@ func (s *Session) learnProgram(t *basis, why map[*unit]string) {
 // headers.
 func (t *basis) outdated(m *module, source string, made map[string]version) (why string) {
 	for _, f := range slices.Sorted(maps.Keys(made)) {
-		if v := made[f]; v.changed > m.built.UnixNano() {
+		if saved(map[string]version{f: made[f]}, m.built) {
 			why = fmt.Sprintf("%s was changed after %s was built", filepath.Base(f), m.name())
 		} else if slices.Contains(t.behind[source], f) {
 			why = fmt.Sprintf("%s was changed after %s was compiled, and the build didn't notice", filepath.Base(f), filepath.Base(source))
@@ -663,6 +680,11 @@ func (s *Session) late(b *build, in []*member, known []string) []string {
 			continue
 		}
 		add(u, newer(u.files(), b.exe.built))
+		if fi, err := os.Stat(cmp.Or(e.Product, e.Object())); err == nil {
+			add(u, slices.DeleteFunc(u.files(), func(f string) bool {
+				return !slices.Contains(s.misplaced, f) || touched(f) <= fi.ModTime().UnixNano()
+			}))
+		}
 		if fi, err := os.Stat(e.Product); err == nil {
 			add(u, newer(u.files(), fi.ModTime()))
 		} else if fi, err := os.Stat(e.Object()); err == nil {

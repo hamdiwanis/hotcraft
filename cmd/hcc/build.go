@@ -34,7 +34,7 @@ func (t *team) share(r *runner, asked, since time.Time) (m *making, mine bool) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if m := t.built; m != nil && last.Before(m.began) && (m.ended.IsZero() || m.ended.After(asked)) && !m.cut() {
+	if m := t.built; m != nil && last.Before(m.began) && len(r.s.Since(m.began)) == 0 && (m.ended.IsZero() || m.ended.After(asked)) && !m.cut() {
 		return m, false
 	}
 	t.built = &making{began: time.Now(), done: make(chan struct{})}
