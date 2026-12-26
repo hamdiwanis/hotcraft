@@ -1,7 +1,9 @@
 package pause
 
 import (
+	"bytes"
 	"debug/elf"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -202,6 +204,23 @@ func kept(t *testing.T, linker string) {
 	for _, k := range all[:min(3, len(all))] { // up to main
 		if slices.Contains(k.Values, 0x5678) {
 			t.Errorf("a call keeps a register that it hasn't saved: %x", all)
+		}
+	}
+}
+
+func TestDamagedRecord(t *testing.T) {
+	for n, fine := range map[int]bool{2: true, 1 << 17: false} {
+		mem := make([]byte, 0x100, 0x100+2*n)
+		copy(mem[0x28:], []byte{0x14, 0, 0, 0, 0, 0, 0, 0, 1, 'z', 'R', 0, 1, 0x78, 16, 1, 0x1b, 0x0c, 7, 8, 0x90, 1, 0, 0})
+		binary.LittleEndian.PutUint32(mem[0x40:], uint32(13+2*n))
+		copy(mem[0x44:], []byte{0x1c, 0, 0, 0, 0x48, 0, 0, 0, 0x20, 0, 0, 0, 0})
+		mem = append(append(mem[:0x51], bytes.Repeat([]byte{0x0a}, n)...), bytes.Repeat([]byte{0x0b}, n)...)
+		mem = append(mem, make([]byte, 0x100)...)
+		u := &unwinder{mem: bytes.NewReader(mem), loaded: []Frame{{From: 0x90, To: 0xb0, Record: 0x40}}}
+		f := frame{pc: 0x90, inner: true}
+		f.reg[7] = 0x60
+		if _, _, err := u.caller(&f); (err == nil) != fine {
+			t.Errorf("%d rows put aside: %v", n, err)
 		}
 	}
 }

@@ -34,7 +34,11 @@ func readTable(mem io.ReaderAt, addr uint64) (t table) {
 	if _, err := mem.ReadAt(h[:], int64(addr)); err != nil || h[0] != 1 || h[1]&0xf != 0xb || h[2] != 3 || h[3] != 0x3b {
 		return t
 	}
-	list := make([]byte, 8*int64(le.Uint32(h[8:])))
+	n := int64(le.Uint32(h[8:]))
+	if n > 1<<23 { // the largest programs have less than a million
+		return t
+	}
+	list := make([]byte, 8*n)
 	if _, err := mem.ReadAt(list, int64(addr)+12); err != nil {
 		return t
 	}
@@ -128,6 +132,9 @@ func record(mem io.ReaderAt, addr uint64) *cursor {
 	}
 	return &cursor{b: b, addr: addr + 4}
 }
+
+// deepest is how many rules a record may put aside. Compilers need one or two.
+const deepest = 64
 
 // A rule says where the caller's value of a register is.
 type rule struct {
@@ -253,6 +260,9 @@ func caller(mem io.ReaderAt, t table, r *registers, pc uint64) (bool, error) {
 				set(p.uleb(), rule{kind: other})
 				p.uleb()
 			case 0x0a:
+				if len(stack) == deepest {
+					return false, errLost
+				}
 				stack = append(stack, now)
 			case 0x0b:
 				if len(stack) == 0 {

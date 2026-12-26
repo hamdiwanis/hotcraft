@@ -362,6 +362,9 @@ func (u *unwinder) caller(f *frame) (up frame, ok bool, err error) {
 	return up, now.regs[ra].kind != undefined && up.pc != 0, nil
 }
 
+// deepest is how many rows a record may put aside. Compilers need one or two.
+const deepest = 64
+
 // run follows the instructions that describe a function's frame, up to pc.
 func (w *row) run(c *cursor, first *row, at, pc, code uint64, data int64, encoding byte) error {
 	var kept []row
@@ -410,6 +413,9 @@ func (w *row) run(c *cursor, first *row, at, pc, code uint64, data int64, encodi
 		case 9:
 			set(c.uleb(), rule{kind: inRegister, reg: c.uleb() % 33})
 		case 0xa:
+			if len(kept) == deepest {
+				return errNoTable
+			}
 			kept = append(kept, *w)
 		case 0xb:
 			if len(kept) == 0 {
