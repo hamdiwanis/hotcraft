@@ -192,7 +192,7 @@ func (r *runner) status(q control.Request, st control.Status) (any, error) {
 	if r.building {
 		st.State = "building"
 	}
-	st.Paused, st.Changed = r.hold.on, r.hold.files
+	st.Paused, st.Changed = r.hold.on, r.kept()
 	if r.latest.Event != "" {
 		st.Last = &r.latest
 	}

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -297,6 +298,23 @@ func TestManualFrame(t *testing.T) {
 	a.waits("main.cpp")
 	a.says("patch", "patched first()")
 	a.want(a.next(), "first", "3", "second", "1", "torn", "0")
+	a.waits()
+}
+
+func TestManualFrameStopped(t *testing.T) {
+	t.Parallel()
+	a := buildWith(t, "frames", framesOptions(t))
+	a.start(os.Getenv("HOTCRAFT_FAST"), []string{"-manual"}, a.dir)
+	a.touch("pause")
+	pid := a.next().num("pid")
+	a.change("main.cpp", "return 1;", "return 2;")
+	a.says("patch", "waiting for hotcraft_frame()")
+	syscall.Kill(pid, syscall.SIGSTOP)
+	defer syscall.Kill(pid, syscall.SIGCONT)
+	time.Sleep(200 * time.Millisecond)
+	a.change("other.cpp", "return 1;", "return 2;")
+	a.waits("main.cpp", "other.cpp")
+	a.change("other.cpp", "return 2;", "return 1;")
 	a.waits()
 }
 

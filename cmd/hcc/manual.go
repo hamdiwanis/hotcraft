@@ -50,10 +50,9 @@ func (r *runner) collect(now map[string]string, changed map[string]bool) map[str
 		now, changed = r.settle(now, changed)
 	}
 	for f := range changed {
-		t := h.texts[f]
-		if sum, err := sumOf(f); err == nil && t.stamp == r.seen[f] && t.sum == sum {
+		if sum, same := r.asBefore(f); same {
 			r.seen[f], h.texts[f] = now[f], text{now[f], sum}
-			delete(changed, f) // it is as before
+			delete(changed, f)
 		}
 	}
 	if len(changed) > 0 && r.waiting {
@@ -77,6 +76,36 @@ func (r *runner) collect(now map[string]string, changed map[string]bool) map[str
 	h.files = saved
 	r.control.Emit(e)
 	return nil
+}
+
+// asBefore reports whether a file has the text in it that was last handled.
+func (r *runner) asBefore(file string) (sum [sha256.Size]byte, same bool) {
+	t := r.hold.texts[file]
+	sum, err := sumOf(file)
+	return sum, err == nil && t.stamp == r.seen[file] && t.sum == sum
+}
+
+// kept returns the files that wait for hcc patch now. It is for while hcc is at
+// work, and changes nothing.
+func (r *runner) kept() []string {
+	h := &r.hold
+	if !h.on {
+		return h.files
+	}
+	changed := diff(r.seen, stamps(slices.Collect(maps.Keys(r.seen))))
+	for _, f := range h.files {
+		changed[f] = true
+	}
+	maps.DeleteFunc(changed, func(f string, _ bool) bool {
+		_, same := r.asBefore(f)
+		return same
+	})
+	if len(changed) > 0 && r.waiting {
+		for _, f := range h.frame {
+			changed[f] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(changed))
 }
 
 // remember keeps the texts of files that are still as they were handled.

@@ -306,8 +306,8 @@ func TestOrdersWithSignal(t *testing.T) {
 	}
 }
 
-// Others can always ask how it is.
-func TestStatusWhileBusy(t *testing.T) {
+func (r *runner) listens(t *testing.T) control.Session {
+	t.Helper()
 	tmp, err := os.MkdirTemp("", "hcc")
 	if err != nil {
 		t.Fatal(err)
@@ -318,14 +318,19 @@ func TestStatusWhileBusy(t *testing.T) {
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	r := quietRunner(t, true)
 	r.up, r.args, r.exe = true, []string{"app"}, "app"
 	if r.control, err = control.Listen(dir); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(r.control.Close)
+	return control.Sessions()[0]
+}
+
+// Others can always ask how it is.
+func TestStatusWhileBusy(t *testing.T) {
+	r := quietRunner(t, true)
+	s := r.listens(t)
 	ask := func() {
-		s := control.Sessions()[0]
 		for _, cmd := range slices.Repeat([]string{"status", "watch"}, 10) {
 			var st control.Status
 			if err := s.Call(cmd, nil, &st, 5*time.Second); err != nil || st.HCC != os.Getpid() {
@@ -340,6 +345,40 @@ func TestStatusWhileBusy(t *testing.T) {
 	if err := r.during(nil, func(context.Context) error { ask(); return nil }); err != nil {
 		t.Error(err)
 	}
+}
+
+// While hcc is at work, it tells of the saves that it hasn't looked at yet.
+func TestStatusOfSaves(t *testing.T) {
+	r, dir := quietRunner(t, true), t.TempDir()
+	s := r.listens(t)
+	r.waiting = true
+	file := func(name string) string { return filepath.Join(dir, name) }
+	write := func(name, text string) {
+		t.Helper()
+		if err := os.WriteFile(file(name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("a.c", "one")
+	write("b.c", "one")
+	r.s.Inputs = []string{file("a.c"), file("b.c")}
+	r.seen = stamps(r.s.Inputs)
+	r.hold = hold{on: true, texts: map[string]text{}, frame: []string{file("b.c")}}
+	r.remember(r.seen)
+	ask := func(want ...string) {
+		t.Helper()
+		var st control.Status
+		if err := s.Call("status", nil, &st, 5*time.Second); err != nil || !slices.Equal(st.Changed, want) {
+			t.Errorf("%v waits, want %v (%v)", st.Changed, want, err)
+		}
+	}
+	r.wait(func() {
+		ask()
+		write("a.c", "a longer one")
+		ask(file("a.c"), file("b.c"))
+		write("a.c", "one")
+		ask()
+	})
 }
 
 // Something can keep a program that crashed from ending, such as a large core file.
