@@ -111,8 +111,8 @@ func Compile() {
 	args := append([]string{compiler}, os.Args[1:]...)
 	env := slices.DeleteFunc(relevant(os.Environ()), func(v string) bool { return strings.HasPrefix(v, inPath) })
 	env = append(env, inPath+strings.Join(path, string(filepath.ListSeparator)))
-	if f, err := os.OpenFile(os.Getenv(logVar), os.O_WRONLY|os.O_APPEND, 0); err == nil {
-		if cwd, err := os.Getwd(); err == nil {
+	if f, err := os.OpenFile(os.Getenv(logVar), os.O_WRONLY|os.O_APPEND|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0); err == nil {
+		if cwd, err := os.Getwd(); err == nil && ours(f) {
 			f.Write((&command{compiler, cwd, args, env}).encode())
 		}
 		f.Close()
@@ -125,4 +125,14 @@ func Compile() {
 	}
 	fmt.Fprintf(os.Stderr, "%s: %v\n", compiler, err)
 	os.Exit(126)
+}
+
+// ours is false if somebody else has taken the path since hcc ended.
+func ours(f *os.File) bool {
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() {
+		return false
+	}
+	st := fi.Sys().(*syscall.Stat_t)
+	return int(st.Uid) == os.Geteuid() && st.Nlink == 1
 }

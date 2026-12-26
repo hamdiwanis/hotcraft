@@ -2,6 +2,7 @@ package record
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -453,6 +455,61 @@ func TestCcache(t *testing.T) {
 		for range 2 { // the second time, the compiler doesn't run
 			f.builds(`rm -f *.o; ccache $CC -g -c main.c; ccache $CC -g -DF=1 -c f.c; $CC main.o f.o -o p`)
 			f.wants("p", map[string]string{"main.c": "", "f.c": "-DF=1"}, "")
+		}
+	})
+}
+
+// After hcc has ended, a stranger can put something else where its log was.
+func TestPathOfAnother(t *testing.T) {
+	both(t, func(f *folder) {
+		f.write("main.c", "int main(void) { return 0; }\n")
+		mine := filepath.Join(f.dir, "log")
+		for how, put := range map[string]func(log string) error{
+			"nothing": func(string) error { return nil },
+			"link":    func(log string) error { return errors.Join(os.Remove(log), os.Symlink(mine, log)) },
+			"name":    func(log string) error { return errors.Join(os.Remove(log), os.Link(mine, log)) },
+			"pipe":    func(log string) error { return errors.Join(os.Remove(log), syscall.Mkfifo(log, 0o600)) },
+			"owner":   func(log string) error { return os.Chown(log, 65534, 65534) },
+			"folder": func(log string) error {
+				return errors.Join(os.RemoveAll(filepath.Dir(log)), os.Symlink(f.dir, filepath.Dir(log)))
+			},
+		} {
+			if how == "owner" && os.Geteuid() != 0 {
+				continue // only root can give files away
+			}
+			f.write("log", "")
+			env, err := f.r.Begin()
+			log := f.r.log
+			if err = errors.Join(err, put(log)); err != nil {
+				t.Fatal(err)
+			}
+			var pipe *os.File
+			if how == "pipe" { // with a reader, a write would work
+				if pipe, err = os.OpenFile(log, os.O_RDONLY|syscall.O_NONBLOCK, 0); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			cmd := exec.CommandContext(ctx, "sh", "-c", "exec $CC -g main.c -o p")
+			cmd.Dir, cmd.Env = f.dir, env
+			out, err := cmd.CombinedOutput()
+			cancel()
+			if err != nil {
+				t.Errorf("%s: %v\n%s", how, err, out)
+			}
+			n := 0
+			if pipe != nil {
+				n, _ = pipe.Read(make([]byte, 1))
+				pipe.Close()
+			} else if b, err := os.ReadFile(log); err == nil {
+				n = len(b)
+			} else if how != "folder" {
+				t.Error(err)
+			}
+			if b, err := os.ReadFile(mine); err != nil || len(b) > 0 || (n > 0) != (how == "nothing") {
+				t.Errorf("%s: the build wrote %d bytes there and %d into another file, %v", how, n, len(b), err)
+			}
+			os.RemoveAll(filepath.Dir(log))
 		}
 	})
 }

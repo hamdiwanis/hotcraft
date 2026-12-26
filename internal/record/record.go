@@ -76,7 +76,7 @@ func (r *Recorder) Begin() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	r.log = filepath.Join(tmp, "log")
+	r.log = filepath.Join(tmp, "hotcraft-log")
 	if err := os.WriteFile(r.log, nil, 0o600); err != nil {
 		return nil, err
 	}

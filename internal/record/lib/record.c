@@ -87,11 +87,17 @@ static void record(int log, struct buffer *args, struct buffer *out) {
 	(void)n;
 }
 
+// ours is false if somebody else has taken the path since hcc ended.
+static int ours(int log) {
+	struct stat st;
+	return !fstat(log, &st) && S_ISREG(st.st_mode) && st.st_uid == geteuid() && st.st_nlink == 1;
+}
+
 __attribute__((constructor)) static void start(void) {
 	const char *path = getenv("HOTCRAFT_RECORD");
-	int log = path ? open(path, O_WRONLY | O_APPEND | O_CLOEXEC) : -1;
+	int log = path ? open(path, O_WRONLY | O_APPEND | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK) : -1;
 	if (log < 0) return;
-	char *room = mmap(NULL, 2 * ROOM, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+	char *room = ours(log) ? mmap(NULL, 2 * ROOM, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0) : MAP_FAILED;
 	if (room != MAP_FAILED) {
 		struct buffer args = {room, 0}, out = {room + ROOM, 0};
 		record(log, &args, &out);
