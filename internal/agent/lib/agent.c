@@ -1715,6 +1715,15 @@ __attribute__((used, section("__DATA,__interpose"))) static const struct {
 	const void *ours, *theirs;
 } interpose[] = {{(const void *)our_dlopen, (const void *)dlopen}, {(const void *)close_library, (const void *)dlclose}};
 #else
+// folders lists where the loader looks for what an image loads.
+static Dl_serinfo *folders(struct link_map *map) {
+	Dl_serinfo size, *all;
+	if (dlinfo(map, RTLD_DI_SERINFOSIZE, &size) || !(all = malloc(size.dls_size))) return 0;
+	if (!dlinfo(map, RTLD_DI_SERINFOSIZE, all) && !dlinfo(map, RTLD_DI_SERINFO, all)) return all;
+	free(all);
+	return 0;
+}
+
 // The loader would look in the agent's folders, not in those of the image that asks.
 static int find_near(const char *file, void *caller, char *out, size_t n) {
 	Dl_info info;
@@ -1725,23 +1734,22 @@ static int find_near(const char *file, void *caller, char *out, size_t n) {
 		if (dlinfo(map, RTLD_DI_ORIGIN, origin)) return 0;
 		return snprintf(out, n, "%s%s", origin, file + (file[1] == '{' ? 9 : 7)) < (int)n;
 	}
-	int own = 0;
-	for (const ElfW(Dyn) *d = map->l_ld; d && d->d_tag != DT_NULL; d++) own |= d->d_tag == DT_RUNPATH || d->d_tag == DT_RPATH;
-	Dl_serinfo size;
-	if (strchr(file, '/') || !own || dlinfo(map, RTLD_DI_SERINFOSIZE, &size)) return 0;
-	Dl_serinfo *dirs = malloc(size.dls_size);
+	struct link_map *us = 0;
+	if (strchr(file, '/') || !dladdr1(&link_to, &info, (void **)&us, RTLD_DL_LINKMAP) || !us) return 0;
+	Dl_serinfo *theirs = folders(map), *ours = folders(us);
+	unsigned most = theirs ? theirs->dls_cnt : 0;
+	// The last ones are the same. The loader looks there itself, and in its cache first.
+	for (unsigned k = ours ? ours->dls_cnt : 0; most && k && !strcmp(theirs->dls_serpath[most - 1].dls_name, ours->dls_serpath[k - 1].dls_name); k--) most--;
 	int found = 0;
-	if (dirs && !dlinfo(map, RTLD_DI_SERINFOSIZE, dirs) && !dlinfo(map, RTLD_DI_SERINFO, dirs)) {
-		for (unsigned i = 0; i < dirs->dls_cnt && !found; i++) {
-			if (dirs->dls_serpath[i].dls_flags & (LA_SER_DEFAULT | LA_SER_CONFIG)) continue;
-			ElfW(Ehdr) head;
-			int fd = snprintf(out, n, "%s/%s", dirs->dls_serpath[i].dls_name, file) < (int)n ? open(out, O_RDONLY | O_CLOEXEC) : -1;
-			found = fd >= 0 && read(fd, &head, sizeof head) == sizeof head && !memcmp(head.e_ident, ELFMAG "\2", 5) &&
-				head.e_machine == (JUMP_SIZE == 4 ? EM_AARCH64 : EM_X86_64);
-			if (fd >= 0) close(fd);
-		}
+	for (unsigned i = 0; i < most && !found; i++) {
+		ElfW(Ehdr) head;
+		int fd = snprintf(out, n, "%s/%s", theirs->dls_serpath[i].dls_name, file) < (int)n ? open(out, O_RDONLY | O_CLOEXEC) : -1;
+		found = fd >= 0 && read(fd, &head, sizeof head) == sizeof head && !memcmp(head.e_ident, ELFMAG "\2", 5) &&
+			head.e_machine == (JUMP_SIZE == 4 ? EM_AARCH64 : EM_X86_64);
+		if (fd >= 0) close(fd);
 	}
-	free(dirs);
+	free(theirs);
+	free(ours);
 	return found;
 }
 

@@ -1,7 +1,11 @@
 package agent
 
 import (
+	"cmp"
 	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -81,5 +85,36 @@ func TestNoThread(t *testing.T) {
 	}
 	if _, err := c.Thread(); err == nil || !strings.Contains(err.Error(), "can't start a thread") {
 		t.Error(err)
+	}
+}
+
+// The library that asks has no path. The one that loaded it has, and the
+// loader looks there.
+func TestFoldersOfLoader(t *testing.T) {
+	dir := t.TempDir()
+	libs := filepath.Join(dir, "libs")
+	if err := os.Mkdir(libs, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range []struct {
+		name, text string
+		flags      []string
+	}{
+		{"plug", "int plug(void) { return 5; }", nil},
+		{"b", "#include <dlfcn.h>\n#include <stdio.h>\nvoid load(void) { puts(dlopen(\"libplug.so\", RTLD_NOW) ? \"found\" : dlerror()); }", nil},
+		{"a", "void load(void); void ask(void) { load(); }", []string{"-L" + libs, "-lb", "-Wl,--disable-new-dtags,-rpath,$ORIGIN"}},
+	} {
+		src := filepath.Join(dir, l.name+".c")
+		if err := os.WriteFile(src, []byte(l.text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := exec.Command(cmp.Or(os.Getenv("CC"), "cc"), append([]string{"-shared", "-fPIC", "-o", filepath.Join(libs, "lib"+l.name+".so"), src}, l.flags...)...).CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+	}
+	_, exe, end := start(t, door(t), "void ask(void); int main(void) { ask(); return 0; }", []string{"-L" + libs, "-la", "-Wl,--enable-new-dtags,-rpath," + libs + ",-rpath-link," + libs})
+	is := end()
+	if alone, err := exec.Command(exe).CombinedOutput(); err != nil || is != string(alone) || is != "found\n" {
+		t.Errorf("%q, and alone %q, %v", is, alone, err)
 	}
 }
