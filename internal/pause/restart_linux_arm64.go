@@ -91,7 +91,7 @@ func (t *tracer) restart(th *thread) bool {
 		return false
 	}
 	x := r.Regs
-	if th.resumes && restricted(t.pid, th.tid) {
+	if th.resumes && Restricted(t.pid, th.tid) {
 		if th.signal != 0 {
 			r.Pc, r.Regs[0] = r.Pc+4, eintr
 			syscall.PtraceSetRegs(th.tid, &r)

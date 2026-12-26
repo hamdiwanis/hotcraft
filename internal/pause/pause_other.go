@@ -26,6 +26,12 @@ func MainEnded(pid int) bool { return false }
 // Proc is only for Linux.
 func Proc(pid int, name string) string { return "" }
 
+// Filters is only for Linux.
+func Filters(pid, tid int) int { return 0 }
+
+// Restricted is only for Linux.
+func Restricted(pid, tid int) bool { return false }
+
 // Ended reports whether nothing of a process runs any more.
 func Ended(pid int) bool { return syscall.Kill(pid, 0) == syscall.ESRCH }
 

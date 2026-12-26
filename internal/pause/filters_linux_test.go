@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"cmp"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -89,12 +90,45 @@ func TestFilters(t *testing.T) {
 		t.Fatal("no thread with a filter")
 	}
 	pid := cmd.Process.Pid
-	_, mine := Filters(os.Getpid(), os.Getpid())
-	if _, n := Filters(pid, pid); n != mine {
+	mine := Filters(os.Getpid(), os.Getpid())
+	if n := Filters(pid, pid); n != mine || Restricted(pid, pid) {
 		t.Errorf("the first thread has %d filters, want %d", n, mine)
 	}
-	if mode, n := Filters(pid, num(out.Text())); mode != 2 || n != mine+1 {
-		t.Errorf("mode %d with %d filters, want 2 with %d", mode, n, mine+1)
+	tid := num(out.Text())
+	if n := Filters(pid, tid); mine < math.MaxInt && n != mine+1 || !Restricted(pid, tid) {
+		t.Errorf("the other one has %d filters, want %d", n, mine+1)
+	}
+}
+
+// TestFiltersTold uses what kernels write: before 5.9 they don't tell the number,
+// and before 3.8, or without seccomp, nothing.
+func TestFiltersTold(t *testing.T) {
+	const name = "Name:\tSeccomp:\t2\nNoNewPrivs:\t1\n"
+	old := func(mode string) string {
+		return name + "Seccomp:\t" + mode + "\nSpeculation_Store_Bypass:\tvulnerable\n"
+	}
+	told := func(mode, n string) string { return name + "Seccomp:\t" + mode + "\nSeccomp_filters:\t" + n + "\n" }
+	for _, c := range []struct {
+		thread, hcc string
+		n           int
+		restricted  bool
+	}{
+		{"", "", 0, false},
+		{name, name, 0, false},
+		{told("0", "0"), told("0", "0"), 0, false},
+		{told("2", "1"), told("0", "0"), 1, true},
+		{told("2", "1"), told("2", "1"), 1, false},
+		{told("2", "2"), told("2", "1"), 2, true},
+		{told("0", "0"), told("2", "1"), 0, false},
+		{told("1", "0"), told("0", "0"), math.MaxInt, true},
+		{old("0"), old("0"), 0, false},
+		{old("2"), old("0"), math.MaxInt, true},
+		{old("2"), old("2"), math.MaxInt, true}, // one of its own may be among them
+		{old("1"), old("0"), math.MaxInt, true},
+	} {
+		if n := filters(c.thread); n != c.n || beyond(n, filters(c.hcc)) != c.restricted {
+			t.Errorf("%q for a thread, %q for hcc: %d filters", c.thread, c.hcc, n)
+		}
 	}
 }
 

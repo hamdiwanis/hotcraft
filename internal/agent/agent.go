@@ -242,7 +242,7 @@ func greet(a *Conn) (*Conn, error) {
 		a.Close()
 		return nil, err
 	}
-	a.filters = filters(int(a.PID), int(a.PID))
+	a.filters = pause.Filters(int(a.PID), int(a.PID))
 	go a.untilAlone()
 	return a, nil
 }
@@ -411,7 +411,7 @@ func (a *Conn) request(op uint32, body []byte) ([]byte, error) {
 		return nil, ErrRestricted
 	}
 	// The agent sends signals for these. A fork's first thread gets one before the agent can look at it.
-	if (op == 5 || op == 10) && filters(int(a.PID), int(a.PID)) > a.filters {
+	if (op == 5 || op == 10) && pause.Filters(int(a.PID), int(a.PID)) > a.filters {
 		return nil, errFiltered
 	}
 	msg := le.AppendUint32(nil, op)

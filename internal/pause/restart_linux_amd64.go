@@ -46,7 +46,7 @@ const (
 // filters allow it. The call is repeated with its whole timeout instead.
 func (t *tracer) restart(th *thread) bool {
 	var r syscall.PtraceRegs
-	if th.resumes && restricted(t.pid, th.tid) && syscall.PtraceGetRegs(th.tid, &r) == nil {
+	if th.resumes && Restricted(t.pid, th.tid) && syscall.PtraceGetRegs(th.tid, &r) == nil {
 		r.Rax = ^uint64(restartNoHand - 1)
 		syscall.PtraceSetRegs(th.tid, &r)
 	}

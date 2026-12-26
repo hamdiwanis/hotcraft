@@ -49,16 +49,6 @@ func alone(pid int) bool {
 	return own[serving]
 }
 
-// filters returns how many filters a thread has for its system calls (seccomp).
-// An old kernel only says whether it has some.
-func filters(pid, tid int) int {
-	mode, n := pause.Filters(pid, tid)
-	if mode == 0 {
-		return 0
-	}
-	return max(n, 1)
-}
-
 // met notes which thread answers. Before the agent has its own, another does.
 func (a *Conn) met(tid int) {
 	if threadName(int(a.PID), tid) == serving {
@@ -71,10 +61,10 @@ func (a *Conn) met(tid int) {
 func (a *Conn) restricted() bool {
 	pid := int(a.PID)
 	if a.tid != 0 {
-		return filters(pid, a.tid) > a.filters
+		return pause.Filters(pid, a.tid) > a.filters
 	}
 	for tid, name := range threads(pid) {
-		if name == serving && filters(pid, tid) > a.filters {
+		if name == serving && pause.Filters(pid, tid) > a.filters {
 			return true
 		}
 	}

@@ -176,7 +176,7 @@ func (t *Target) Load(ctx context.Context, lib string) (*agent.Conn, error) {
 		for i, th := range threads {
 			err := p.ready(&th.Regs)
 			if err == nil {
-				if err := borrowable(fmt.Sprintf("/proc/%d/task/%d/status", t.PID, th.TID)); err != nil {
+				if err := borrowable(t.PID, th.TID); err != nil {
 					return 0, 0, err
 				}
 				at := p.unused()

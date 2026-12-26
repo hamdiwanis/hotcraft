@@ -892,13 +892,13 @@ func TestShadowStack(t *testing.T) {
 		}
 	}
 	path := filepath.Join(t.TempDir(), "status")
-	for features, want := range map[string]string{"": "", "shstk ": "shadow stack", "shstk wrss ": "shadow stack"} {
+	for features, want := range map[string]bool{"": false, "shstk ": true, "shstk wrss ": true} {
 		text := strings.Join(rest, "") + "x86_Thread_features:\t" + features + "\nx86_Thread_features_locked:\tshstk wrss \n"
 		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := borrowable(path); (err != nil) != (want != "") || err != nil && !strings.Contains(err.Error(), want) {
-			t.Errorf("%q: %v, want %q", features, err, want)
+		if got := shadowed(path); got != want {
+			t.Errorf("%q: %v", features, got)
 		}
 	}
 }

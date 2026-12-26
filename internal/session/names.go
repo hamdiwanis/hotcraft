@@ -8,13 +8,13 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"syscall"
 
 	"github.com/hamdiwanis/hotcraft/internal/agent"
 	"github.com/hamdiwanis/hotcraft/internal/debug"
 	"github.com/hamdiwanis/hotcraft/internal/link"
+	"github.com/hamdiwanis/hotcraft/internal/pause"
 	"github.com/hamdiwanis/hotcraft/internal/private"
 )
 
@@ -47,7 +47,7 @@ func (s *Session) Untold() []string {
 // fromFile takes the memory for a patch from a file with the names of its
 // functions.
 func (s *Session) fromFile(p *link.Patch) error {
-	if filters("self") != filters(strconv.FormatUint(s.Conn.PID, 10)) {
+	if pid := int(s.Conn.PID); pause.Restricted(pid, pid) { // some filters end a program that opens a file
 		return errors.New("the program restricts its own system calls (seccomp)")
 	}
 	dir, err := os.MkdirTemp(s.tmp, "c")
@@ -59,15 +59,6 @@ func (s *Session) fromFile(p *link.Patch) error {
 		return err
 	}
 	return s.Conn.File(p.CodeAddr, uint64(len(p.Code)), s.Conn.Page, path)
-}
-
-// filters describes the system calls that a process has forbidden itself.
-// Some filters end a program that opens a file.
-func filters(pid string) string {
-	b, _ := os.ReadFile("/proc/" + pid + "/status")
-	_, s, _ := strings.Cut(string(b), "\nSeccomp")
-	s, _, _ = strings.Cut(s, "\nSpec")
-	return s
 }
 
 // label is all that gcc's sanitizers show of a patched function.

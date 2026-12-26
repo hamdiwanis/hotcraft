@@ -192,24 +192,18 @@ func (t *Target) edited() bool {
 	})
 }
 
-// borrowable fails if a thread may be killed for running the loader. path is
-// the thread's status. Filters that hcc has too are the container's.
-func borrowable(path string) error {
-	count := func(path string) int {
-		if status(path, "Seccomp") == "0" {
-			return 0
-		}
-		n, err := strconv.Atoi(status(path, "Seccomp_filters"))
-		if err != nil {
-			return 1
-		}
-		return n
-	}
-	if count(path) > count("/proc/self/status") {
+// borrowable fails if a thread may be killed for running the loader.
+func borrowable(pid, tid int) error {
+	if pause.Restricted(pid, tid) {
 		return errors.New("the program restricts its own system calls (seccomp) and could be killed for loading the agent")
 	}
-	if strings.Contains(status(path, "x86_Thread_features"), "shstk") {
+	if shadowed(fmt.Sprintf("/proc/%d/task/%d/status", pid, tid)) {
 		return errors.New("the program runs with a shadow stack (CET), which could end it for loading the agent. Start it with hcc run")
 	}
 	return nil
+}
+
+// shadowed looks at a thread's status.
+func shadowed(path string) bool {
+	return strings.Contains(status(path, "x86_Thread_features"), "shstk")
 }
