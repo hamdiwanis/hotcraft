@@ -583,7 +583,7 @@ How it works:
   in place. One from before goes on with the save that was just compiled, one of
   the new code waits for the next.
 - **Other threads go on** while one waits. The waiting one runs no signal handlers
-  of the program.
+  of the program. Any number of threads can wait.
 - `hcc skip` leaves the function, which then returns 0. `hcc retry` runs it again
   without a save.
 - If hcc ends or is killed, the program dies of its crash, with the exit status

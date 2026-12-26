@@ -988,11 +988,9 @@ func (r *runner) look() error {
 	r.seen, r.brought, r.behind, r.stuck = now, "", false, nil
 	took := did.took
 	defer r.addNew()
-	for range r.s.Early() {
-		if r.crashed(); r.hopeless != nil {
-			r.team.finish(r, nil)
-			return nil
-		}
+	if r.crashedUpTo(r.s.Early()); r.hopeless != nil {
+		r.team.finish(r, nil)
+		return nil
 	}
 	if r.waiting = errors.Is(err, session.ErrWaiting); r.waiting {
 		r.hold.frame = append(r.hold.frame, slices.Collect(maps.Keys(changed))...)

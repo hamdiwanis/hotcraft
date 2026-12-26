@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -168,6 +169,67 @@ func TestCrashThread(t *testing.T) {
 	said := a.saves(`ratio(int, int) runs again`, "main.cpp", "a / (b - 2)", "a / b", null+" side_runs++;", "\tside_runs++;")
 	a.matches(said, `side\(int\) runs again`)
 	a.kept(before)
+}
+
+const crowd = `#include <pthread.h>
+#include <stdio.h>
+#include <unistd.h>
+
+enum { N = 40 };
+static pthread_barrier_t all;
+static int done;
+
+int work(int i) {
+	return 10 / (i - i);
+}
+
+static void *worker(void *arg) {
+	pthread_barrier_wait(&all);
+	work((int)(long)arg);
+	__atomic_add_fetch(&done, 1, __ATOMIC_SEQ_CST);
+	return 0;
+}
+
+int main(int argc, char **argv) {
+	pthread_barrier_init(&all, 0, N);
+	for (int tick = 1, begun = 0;; tick++) {
+		pthread_t t;
+		if (!begun && !access(argv[1], F_OK))
+			for (; begun < N; begun++) pthread_create(&t, 0, worker, (void *)(long)begun);
+		printf("tick=%d pid=%d done=%d\n", tick, getpid(), __atomic_load_n(&done, __ATOMIC_SEQ_CST));
+		fflush(stdout);
+		usleep(4000);
+	}
+}
+`
+
+// Many threads crash at the same place at once.
+func TestCrashCrowd(t *testing.T) {
+	t.Parallel()
+	a := buildFiles(t, map[string]string{"main.c": crowd}, func(string) []string { return []string{"-g", "-O0"} })
+	a.start("", nil, filepath.Join(a.dir, "begin"))
+	before := a.next()
+	a.touch("begin")
+	line := regexp.MustCompile(`^hcc ✗ (?:the program|(\d+) threads) crashed \(floating point exception\) in work at main\.c:\d+, called by worker at main\.c`)
+	messages := 0
+	a.poll("all threads to wait", func() bool {
+		messages = 0
+		threads := 0
+		for _, l := range a.snapshot(&a.log) {
+			if m := line.FindStringSubmatch(l); m != nil {
+				n, _ := strconv.Atoi(m[1])
+				threads += max(n, 1)
+				messages++
+			}
+		}
+		return threads == 40
+	})
+	if messages > 20 {
+		t.Errorf("%d messages about the same", messages)
+	}
+	a.matches(a.saves("the program goes on", "main.c", "(i - i)", "(i - i + 1)"), `the program goes on: work runs again in 40 threads`)
+	a.poll("all threads to go on", func() bool { return a.next()["done"] == "40" })
+	a.want(a.next(), "pid", before["pid"])
 }
 
 // The program crashes while the save that fixes it is compiled.

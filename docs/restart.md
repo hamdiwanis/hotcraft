@@ -33,7 +33,8 @@ hcc never restarts a program that it didn't start itself, see
 When the program crashes, it waits, and hcc says where it was. Save the fix, and
 the program goes on with everything it had in memory: the function that you
 corrected runs again, with the same arguments. An exception that nobody catches
-and a failed `assert` count as a crash.
+and a failed `assert` count as a crash. If several threads crash, all of them wait,
+and go on together.
 
 In another terminal, there are two more ways to go on:
 

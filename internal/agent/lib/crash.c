@@ -11,7 +11,6 @@
 #include <unwind.h>
 #endif
 
-#define NSLOTS 16
 #define HALF 128
 
 #if defined(__x86_64__)
@@ -39,13 +38,16 @@ struct target {
 
 enum { FREE, TAKEN, LOOKING, WAITING, TOLD, GOING, DYING };
 
+// The memory of a slot stays for the next crash.
 static struct slot {
+	struct slot *next;
+	uint64_t n;
 	volatile int state;
 	pthread_t thread;
 	sigjmp_buf out;
 	struct crash crash;
 	struct target to;
-} slots[NSLOTS];
+} *slots;
 
 static const int crash_signals[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT, SIGTRAP, SIGSYS};
 #define NSIGNALS (sizeof crash_signals / sizeof *crash_signals)
@@ -209,7 +211,7 @@ static void look(struct slot *s, int sig, siginfo_t *si, ucontext_t *uc) {
 	struct crash *c = &s->crash;
 	uint64_t *regs = registers(uc);
 	memset(c, 0, offsetof(struct crash, frames));
-	c->slot = (uint64_t)(s - slots);
+	c->slot = s->n;
 	c->sig = (uint64_t)sig;
 	c->code = (uint64_t)(int64_t)si->si_code;
 	c->addr = sig == SIGABRT ? 0 : (uint64_t)(uintptr_t)si->si_addr;
@@ -263,19 +265,31 @@ static void wait_mask(void) {
 // patch would wait for it, so it can't wait for the next patch.
 static int in_hook(void) { return safe.state == RUNNING && pthread_equal(safe.runner, pthread_self()); }
 
+static struct slot *first_slot(void) { return __atomic_load_n(&slots, __ATOMIC_SEQ_CST); }
+
+// take_slot returns 0 if there is no memory.
+static struct slot *take_slot(void) {
+	for (struct slot *s = first_slot(); s; s = s->next) {
+		int none = FREE;
+		if (__atomic_compare_exchange_n(&s->state, &none, TAKEN, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) return s;
+	}
+	struct slot *s = mmap(0, sizeof *s, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+	if (s == MAP_FAILED) return 0;
+	s->state = TAKEN;
+	s->next = first_slot();
+	do s->n = s->next ? s->next->n + 1 : 0;
+	while (!__atomic_compare_exchange_n(&slots, &s->next, s, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST));
+	return s;
+}
+
 static void on_crash(int sig, siginfo_t *si, void *arg) {
 	int saved = errno;
 	uint64_t version = applied;
 	ucontext_t *uc = arg;
-	for (int i = 0; i < NSLOTS; i++)
-		if (__atomic_load_n(&slots[i].state, __ATOMIC_SEQ_CST) == LOOKING && pthread_equal(slots[i].thread, pthread_self()))
-			siglongjmp(slots[i].out, 1);
+	for (struct slot *s = first_slot(); s; s = s->next)
+		if (__atomic_load_n(&s->state, __ATOMIC_SEQ_CST) == LOOKING && pthread_equal(s->thread, pthread_self())) siglongjmp(s->out, 1);
 	struct slot *s = 0;
-	if (connected && getpid() == home && !foreign(si) && !in_hook() && large_stack())
-		for (int i = 0; i < NSLOTS && !s; i++) {
-			int none = FREE;
-			if (__atomic_compare_exchange_n(&slots[i].state, &none, TAKEN, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) s = &slots[i];
-		}
+	if (connected && getpid() == home && !foreign(si) && !in_hook() && large_stack()) s = take_slot();
 	if (!s) {
 		die(sig, si);
 		return;
@@ -342,22 +356,24 @@ static void crash_init(const sigset_t *mask) {
 // crashes counts the threads that crashed and still exist.
 static int crashes(void) {
 	int n = 0;
-	for (int i = 0; i < NSLOTS; i++) n += __atomic_load_n(&slots[i].state, __ATOMIC_SEQ_CST) != FREE;
+	for (struct slot *s = first_slot(); s; s = s->next) n += __atomic_load_n(&s->state, __ATOMIC_SEQ_CST) != FREE;
 	return n;
 }
 
 // crash_owns reports whether an address is where registers of a crash lie
 // around.
 static int crash_owns(uint64_t at) {
-	return at - (uintptr_t)slots < sizeof slots || (spare_stack && at - spare_stack < SPARE_SIZE);
+	for (struct slot *s = first_slot(); s; s = s->next)
+		if (at - (uintptr_t)s < sizeof *s) return 1;
+	return spare_stack && at - spare_stack < SPARE_SIZE;
 }
 
 // crash_tell passes on crashes that hotcraft hasn't heard of.
 static int crash_tell(int fd) {
-	for (int i = 0; i < NSLOTS; i++) {
-		struct crash *c = &slots[i].crash;
+	for (struct slot *s = first_slot(); s; s = s->next) {
+		struct crash *c = &s->crash;
 		int waiting = WAITING;
-		if (!__atomic_compare_exchange_n(&slots[i].state, &waiting, TOLD, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) continue;
+		if (!__atomic_compare_exchange_n(&s->state, &waiting, TOLD, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) continue;
 		uint64_t n = c->depth < 2 * HALF ? c->depth : 2 * HALF;
 		uint32_t head[2] = {3, (uint32_t)(offsetof(struct crash, frames) + n * sizeof *c->frames)};
 		if (write_full(fd, head, sizeof head) || write_full(fd, c, head[1])) return -1;
@@ -370,8 +386,8 @@ static int crash_tell(int fd) {
 static int crash_settle(int fd, int wait) {
 	for (uint64_t give_up = now_ns() + 1000000000u; wait && now_ns() < give_up;) {
 		int busy = 0;
-		for (int i = 0; i < NSLOTS; i++) {
-			int state = __atomic_load_n(&slots[i].state, __ATOMIC_SEQ_CST);
+		for (struct slot *s = first_slot(); s; s = s->next) {
+			int state = __atomic_load_n(&s->state, __ATOMIC_SEQ_CST);
 			busy |= state == TAKEN || state == LOOKING;
 		}
 		if (!busy) break;
@@ -384,10 +400,12 @@ static int crash_settle(int fd, int wait) {
 static int crash_release(const void *p, uint32_t n) {
 	uint64_t i;
 	memcpy(&i, p, 8);
-	if (i >= NSLOTS || slots[i].state != TOLD) return FAIL("no thread waits in slot %d", (int)i);
-	int go = n == sizeof slots[i].to;
-	if (go) memcpy(&slots[i].to, p, n);
-	__atomic_store_n(&slots[i].state, go ? GOING : DYING, __ATOMIC_SEQ_CST);
+	struct slot *s = first_slot();
+	while (s && s->n != i) s = s->next;
+	if (!s || s->state != TOLD) return FAIL("no thread waits in slot %d", (int)i);
+	int go = n == sizeof s->to;
+	if (go) memcpy(&s->to, p, n);
+	__atomic_store_n(&s->state, go ? GOING : DYING, __ATOMIC_SEQ_CST);
 	return 0;
 }
 
@@ -395,5 +413,5 @@ static void crash_end(void) { connected = 0; }
 
 static void crash_forget(void) {
 	connected = 0;
-	for (int i = 0; i < NSLOTS; i++) slots[i].state = FREE;
+	for (struct slot *s = first_slot(); s; s = s->next) s->state = FREE;
 }
