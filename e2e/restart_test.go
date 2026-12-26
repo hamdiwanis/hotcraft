@@ -206,7 +206,7 @@ func TestSaveDuringBuild(t *testing.T) {
 	a.edit("app.h", "int a, b;", "int a, b, c;")
 	a.waitLogFrom(from, "building")
 	tick := a.next().num("tick") // it goes on during the build
-	a.edit("main.cpp", `"v1"`, `"v2"`)
+	replace(t, a.dir+"/main.cpp", `"v1"`, `"v2"`)
 	os.Remove(filepath.Join(a.dir, "slow"))
 	a.waitLogFrom(from, "● restarted")
 	after := a.next()
@@ -214,14 +214,49 @@ func TestSaveDuringBuild(t *testing.T) {
 	if after["pid"] == before["pid"] || tick <= before.num("tick") {
 		t.Errorf("before %v, tick %d during the build, then %v", before, tick, after)
 	}
-	n := 0
-	for _, l := range a.snapshot(&a.log)[from:] {
-		if strings.Contains(l, "● restarted") {
-			n++
+	said := strings.Join(a.snapshot(&a.log)[from:], "\n")
+	for _, once := range []string{"● restarted", "a restart is needed", "a file was saved during the build"} {
+		if n := strings.Count(said, once); n != 1 {
+			t.Errorf("%q %d times: %s", once, n, said)
 		}
 	}
-	if n != 1 {
-		t.Errorf("restarted %d times", n)
+}
+
+// An editor saves a call first and the function a moment later, when the build
+// for the restart is under way: before it compiles, or after.
+func TestSaveAllDuringBuild(t *testing.T) {
+	t.Parallel()
+	for _, when := range []string{"slow", "late"} {
+		t.Run(when, func(t *testing.T) {
+			t.Parallel()
+			a := build(t, "app")
+			a.startBuild()
+			before := a.next()
+			a.touch(when)
+			object := filepath.Join(a.dir, "other.cpp.o")
+			was, _ := os.Stat(object)
+			from := len(a.snapshot(&a.log))
+			a.edit("other.cpp", "int other_scaled() { return scale(7);", "int more();\nint other_scaled() { return scale(7) + more();")
+			a.waitLogFrom(from, "building")
+			if when == "late" {
+				a.poll("the compile", func() bool {
+					now, err := os.Stat(object)
+					return err == nil && now.ModTime().After(was.ModTime())
+				})
+			}
+			replace(t, a.dir+"/main.cpp", "int main(", "int more() { return 100; }\nint main(")
+			os.Remove(filepath.Join(a.dir, when))
+			a.waitLogFrom(from, "✓ patched")
+			after := a.next()
+			a.want(after, "pid", before["pid"], "scaled", strconv.Itoa(before.num("scaled")+100))
+			said := strings.Join(a.snapshot(&a.log)[from:], "\n")
+			if strings.Count(said, "a restart is needed") != 1 || strings.Count(said, "building") != 1 {
+				t.Error(said)
+			}
+			a.edit("app.h", "int a, b;", "int a, b, c;")
+			a.waitLogFrom(from, "● restarted")
+			a.want(a.next(), "scaled", after["scaled"])
+		})
 	}
 }
 

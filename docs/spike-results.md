@@ -409,7 +409,10 @@ with `ninja -C build`, before restarts could do without:
   put back: btop doesn't handle SIGTERM and would leave it without echo.
   The same goes when hcc itself gets SIGTERM, or SIGHUP because its terminal or
   editor is gone. A second signal doesn't wait.
-- If a file is saved during the build, hotcraft builds again.
+- If a file is saved during the build, hotcraft tries once more to patch the program
+  that runs, because the two saves may only work together: a call, and then the
+  function. If that is refused too, it builds again. With several programs under one
+  hcc, it builds again at once.
 - After a crash (SIGSEGV, SIGABRT and the like) that the program can't go on
   from, hotcraft waits for the next save, then starts the program again. If the
   program ends in any other way, so does hotcraft.

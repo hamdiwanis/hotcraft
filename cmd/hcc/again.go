@@ -71,6 +71,22 @@ func (r *runner) recall() {
 	r.owed, r.quiet = nil, 0
 }
 
+// refusal is why a save needs a restart. If another file is saved during the
+// build for it, as when an editor saves several files, the program may take both.
+// So the restart is put off once, and the next look tries that.
+type refusal struct {
+	reasons []string
+	late    []string // what was saved then
+}
+
+func (r *runner) putOff(late []string) bool {
+	if r.refusal == nil || r.refusal.late != nil || !r.alive {
+		return false
+	}
+	r.refusal.late = late
+	return true
+}
+
 // accept takes note of what was saved until now. It returns false if the
 // generate command failed.
 func (r *runner) accept() bool {

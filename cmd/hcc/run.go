@@ -132,7 +132,8 @@ type launch struct {
 // visit is what belongs to one start of the program. A script may start it more
 // than once.
 type visit struct {
-	waiting bool // for the program to call hotcraft_frame()
+	waiting bool     // for the program to call hotcraft_frame()
+	refusal *refusal // of the last save, while its restart is under way or put off
 	after
 	without without // the patches
 }
@@ -1022,6 +1023,8 @@ func (r *runner) look() error {
 		return nil
 	}
 	r.hold.frame = nil
+	last := r.refusal
+	r.refusal = nil
 	if err == nil && !r.s.Behind() {
 		r.unfit = 0
 	}
@@ -1033,6 +1036,8 @@ func (r *runner) look() error {
 	} else if errors.As(err, &again) && r.team != nil {
 		err = again.Unwrap()
 		did.err, did.repeated = err, true
+	} else if again != nil && last != nil {
+		err = again.Unwrap() // the restart still has to come
 	} else if again != nil {
 		r.control.Emit(r.outcome(nil, again.Unwrap(), changed, took))
 		return nil
@@ -1049,13 +1054,21 @@ func (r *runner) look() error {
 		return nil
 	}
 	if r.refused(err) {
-		if !told {
+		why := reasons(err)
+		if !told && (last == nil || !slices.Equal(last.reasons, why)) {
 			r.refuse(did)
 		}
 		if r.addNew(); did.follows {
 			return nil
 		}
-		return r.again(saved)
+		if r.refusal = last; last == nil && r.team == nil {
+			r.refusal = &refusal{reasons: why}
+		}
+		err := r.again(saved)
+		if last != nil || r.refusal != nil && r.refusal.late == nil {
+			r.refusal = nil
+		}
+		return err
 	}
 	if !told {
 		r.report(res, err, changed, waited, took)
@@ -1410,9 +1423,12 @@ func (r *runner) rebuild(saved time.Time) error {
 		r.team.back(r)
 	}()
 	defer r.s.Built()
+	var before []string
+	if r.refusal != nil {
+		before = r.refusal.late
+	}
 	var built, read time.Duration
 	var compiled int
-	var before []string
 	var texts [][sha256.Size]byte // of those
 	var doubted map[string]bool
 	inEach := 0 // builds that failed while the same files were saved
@@ -1484,6 +1500,9 @@ func (r *runner) rebuild(saved time.Time) error {
 			if !repeated || err != nil && (!again || inEach < 5 && !slices.Equal(texts, textsOf(before))) {
 				inEach++
 				r.say("·", "a file was saved during the build")
+				if r.putOff(late) {
+					return nil
+				}
 				r.loop, since, before, texts, again = false, time.Now(), late, textsOf(late), again || repeated
 				saved = lastSave(late, saved)
 				continue
