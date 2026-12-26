@@ -205,9 +205,22 @@ func Damaged(path string, err *error) {
 	}
 }
 
+// Regular fails for what isn't a file: opening a pipe would wait for its other
+// end.
+func Regular(path string) error {
+	fi, err := os.Stat(path)
+	if err == nil && !fi.Mode().IsRegular() {
+		err = fmt.Errorf("%s isn't a regular file", path)
+	}
+	return err
+}
+
 func open(path string, optimised bool) (_ *File, err error) {
 	defer Damaged(path, &err)
 	was, err := os.Stat(path)
+	if err == nil {
+		err = Regular(path)
+	}
 	if err != nil {
 		return nil, err
 	}

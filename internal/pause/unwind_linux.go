@@ -5,12 +5,19 @@ import (
 	"errors"
 	"io"
 	"slices"
+	"time"
 )
 
 // Libraries don't keep frame pointers, but the tables for C++ exceptions say
 // where each function's caller is (DWARF's call frame information).
 
 var errNoTable = errors.New("no unwind table")
+
+// Longest is how long hcc follows the calls of a program that stands still.
+// Real programs take milliseconds. Damaged tables could take minutes.
+const Longest = 2 * time.Second
+
+var ErrLong = errors.New("it takes too long to follow the program's calls: its unwind tables are damaged or very large")
 
 // frame is what is known about one call: registers by their DWARF number.
 type frame struct {
@@ -40,6 +47,7 @@ type unwinder struct {
 	regions []region
 	tables  map[uint64]span // by the start of a program or library: its search table
 	loaded  []Frame
+	until   time.Time // when to give up. The first step sets it
 }
 
 func (u *unwinder) u64(at uint64) (uint64, error) {
@@ -301,6 +309,11 @@ func (u *unwinder) callerAt(f *frame, pc uint64) (up frame, ok bool, err error) 
 
 // step follows one call by the record of the function at pc.
 func (u *unwinder) step(f *frame, pc, record uint64) (up frame, ok bool, err error) {
+	if now := time.Now(); u.until.IsZero() {
+		u.until = now.Add(Longest)
+	} else if now.After(u.until) {
+		return up, false, ErrLong
+	}
 	d := u.open(record)
 	general := d.at
 	c := u.open(general - d.int(4))

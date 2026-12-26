@@ -11,7 +11,11 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
+
+	"github.com/hamdiwanis/hotcraft/internal/obj"
 )
 
 func compileTo(t *testing.T, src string, command ...string) (string, []byte) {
@@ -46,6 +50,34 @@ func TestDamagedProgram(t *testing.T) {
 	os.WriteFile(path, b, 0o700)
 	if im, err := Open(path); err != nil || im.TPOff == 0 {
 		t.Errorf("thread-locals without an alignment: %v", err)
+	}
+}
+
+// Opening a pipe waits until something writes to it.
+func TestPipe(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lib.so")
+	if err := syscall.Mkfifo(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, read := range map[string]func(){
+		"Open":       func() { Open(path) },
+		"Look":       func() { Look(path) },
+		"Stripped":   func() { Stripped(path) },
+		"Imports":    func() { Imports(path, "f") },
+		"Needs":      func() { Needs(path) },
+		"Same":       func() { Same(path, nil) },
+		"UnwinderOf": func() { UnwinderOf(path) },
+		"splitOf":    func() { splitOf(path) },
+		"readObject": func() { readObject(path) },
+		"obj.Open":   func() { obj.Open(path) },
+	} {
+		done := make(chan struct{})
+		go func() { defer close(done); read() }()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Errorf("%s waits for the pipe", name)
+		}
 	}
 }
 

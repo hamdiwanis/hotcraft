@@ -10,6 +10,7 @@ import (
 	"slices"
 
 	"github.com/hamdiwanis/hotcraft/internal/mac"
+	"github.com/hamdiwanis/hotcraft/internal/obj"
 )
 
 type Library struct {
@@ -26,6 +27,9 @@ func empty(path string) *Image {
 }
 
 func Stripped(path string) *Image {
+	if obj.Regular(path) != nil {
+		return nil
+	}
 	e, err := elf.Open(path)
 	if err != nil {
 		return nil
@@ -87,6 +91,9 @@ func (im *Image) readDynamic(e *elf.File) error {
 
 // Imports reports whether a library may use something from another file by name.
 func Imports(library, name string) bool {
+	if obj.Regular(library) != nil {
+		return true
+	}
 	if e, err := elf.Open(library); err == nil {
 		defer e.Close()
 		syms, err := e.DynamicSymbols()
@@ -107,6 +114,9 @@ func Imports(library, name string) bool {
 // Same reports whether what a library can't change in memory is what its file
 // has. read gets addresses as they are in the file.
 func Same(path string, read func(at, n uint64) ([]byte, error)) (bool, error) {
+	if obj.Regular(path) != nil {
+		return false, nil
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return false, nil
@@ -145,6 +155,9 @@ func Same(path string, read func(at, n uint64) ([]byte, error)) (bool, error) {
 // Needs returns the libraries that a program or library was linked with, as it
 // names them, and the name that others know it by.
 func Needs(path string) (names []string, own string) {
+	if obj.Regular(path) != nil {
+		return nil, ""
+	}
 	if e, err := elf.Open(path); err == nil {
 		defer e.Close()
 		names, _ = e.ImportedLibraries()

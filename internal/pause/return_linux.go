@@ -61,8 +61,10 @@ func (t *tracer) returns(threads []frame, busy Busy) error {
 				return errHidden
 			}
 		}
-		if !known && !u.leaves(f, busy) {
-			return errHidden
+		if !known {
+			if err := u.leaves(f, busy); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -108,21 +110,23 @@ func (u *unwinder) top(i int, own uint64) uint64 {
 	return u.regions[i].to
 }
 
-// leaves reports whether the unwind tables lead from f to the thread's first
-// call, and not by where busy says.
-func (u *unwinder) leaves(f frame, busy Busy) bool {
+// leaves fails unless the unwind tables lead from f to the thread's first call,
+// and not by where busy says.
+func (u *unwinder) leaves(f frame, busy Busy) error {
 	for range 1 << 16 {
 		if busy(f.pc, 0) {
-			return false
+			return errHidden
 		}
 		up, ok, err := u.caller(&f)
-		if err != nil || ok && !f.inner && up.reg[stackReg] <= f.reg[stackReg] {
-			return false
+		if err == ErrLong {
+			return err // another try would take as long
+		} else if err != nil || ok && !f.inner && up.reg[stackReg] <= f.reg[stackReg] {
+			return errHidden
 		}
 		if !ok {
-			return true
+			return nil
 		}
 		f = up
 	}
-	return false
+	return errHidden
 }

@@ -701,7 +701,7 @@ func mentioned(pid int, exe string) (map[string]bool, error) {
 		}
 		path := sc.Text()[i:]
 		seen[path] = true
-		if fi, err := os.Stat(path); err != nil || os.SameFile(fi, main) {
+		if fi, err := os.Stat(path); err != nil || !fi.Mode().IsRegular() || os.SameFile(fi, main) {
 			continue
 		}
 		e, err := elf.Open(path)

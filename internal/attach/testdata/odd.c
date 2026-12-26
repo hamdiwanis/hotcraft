@@ -24,6 +24,14 @@ int main(int argc, char **argv) {
 	} else if (argc > 1 && !strcmp(argv[1], "handler")) {
 		signal(SIGUSR1, forever);
 		raise(SIGUSR1);
+	} else if (argc > 1 && !strcmp(argv[1], "vfork")) {
+		pid_t me = getpid();
+		puts("ready");
+		fflush(stdout);
+		if (!vfork()) {
+			while (getppid() == me) usleep(1000);
+			_exit(0);
+		}
 	}
 	forever(0);
 }

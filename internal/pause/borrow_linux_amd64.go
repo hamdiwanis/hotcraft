@@ -2,6 +2,7 @@ package pause
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -62,9 +63,9 @@ func stub() []byte { return unsafe.Slice((*byte)(address()), StubRoom) }
 // Borrow stops a program, lets pick choose one of its threads, and use work
 // with it. If pick returns ErrBusy it tries again a little later. The other
 // threads stand still too, unless the borrowed one has to wait for one of them.
-// pick also returns the address of StubRoom bytes that can run as code and that
+// If ctx ends, so does the search. pick also returns the address of StubRoom bytes that can run as code and that
 // nothing uses. room is how much memory use needs.
-func Borrow(pid int, room uint64, pick func([]Stopped) (int, uint64, error), use func(*Borrowed) error) (d time.Duration, err error) {
+func Borrow(ctx context.Context, pid int, room uint64, pick func([]Stopped) (int, uint64, error), use func(*Borrowed) error) (d time.Duration, err error) {
 	t := newTracer(pid, 0)
 	defer t.Close()
 	done := make(chan struct{})
@@ -79,6 +80,9 @@ func Borrow(pid int, room uint64, pick func([]Stopped) (int, uint64, error), use
 				d = time.Since(start)
 			}
 			if !errors.Is(err, errAgain) || time.Now().After(end) {
+				return
+			} else if ctx.Err() != nil {
+				err = context.Cause(ctx)
 				return
 			}
 		}

@@ -77,6 +77,9 @@ type unit struct {
 func Open(path string) (_ *Image, err error) {
 	defer obj.Damaged(path, &err)
 	im := empty(path)
+	if err := obj.Regular(path); err != nil {
+		return nil, err
+	}
 	magic := make([]byte, 4)
 	f, err := os.Open(path)
 	if err != nil {

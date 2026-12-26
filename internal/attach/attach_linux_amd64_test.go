@@ -455,18 +455,18 @@ func TestEveryThread(t *testing.T) {
 		for _, task := range tasks {
 			gone := errors.New("it has ended")
 			fn, busy := "", error(nil)
-			_, err := pause.Borrow(cmd.Process.Pid, 0, func(threads []pause.Stopped) (int, uint64, error) {
-				if err := p.look(); err != nil {
+			_, err := pause.Borrow(context.Background(), cmd.Process.Pid, 0, func(threads []pause.Stopped) (int, uint64, error) {
+				if err := p.look(true); err != nil {
 					return 0, 0, err
 				}
 				i := slices.IndexFunc(threads, func(s pause.Stopped) bool { return fmt.Sprint(s.TID) == task.Name() })
 				if i < 0 {
 					return 0, 0, gone
 				}
-				if busy = p.ready(&threads[i].Regs); busy != nil {
+				if busy = p.ready(&threads[i].Regs, time.Now().Add(pause.Longest)); busy != nil {
 					return 0, 0, pause.ErrBusy // hcc attach tries for as long as this too
 				}
-				calls, _ := p.calls(&threads[i].Regs)
+				calls, _ := p.calls(&threads[i].Regs, time.Now().Add(pause.Longest))
 				for n := 0; n < len(calls) && fn == ""; n++ {
 					fn = strings.Join(calls[n].mod.names(calls[n].pc), "/") // glibc 2.43 enters the kernel from a function without a name
 				}
@@ -849,12 +849,12 @@ func attacher(mode string) {
 		if target, err = Open(n); err != nil {
 			break
 		}
-		_, err = pause.Borrow(n, 0, func(threads []pause.Stopped) (int, uint64, error) {
-			if err := target.p.look(); err != nil {
+		_, err = pause.Borrow(context.Background(), n, 0, func(threads []pause.Stopped) (int, uint64, error) {
+			if err := target.p.look(true); err != nil {
 				return 0, 0, err
 			}
 			for i, th := range threads {
-				if target.p.ready(&th.Regs) == nil {
+				if target.p.ready(&th.Regs, time.Now().Add(pause.Longest)) == nil {
 					return i, target.p.unused(), nil
 				}
 			}

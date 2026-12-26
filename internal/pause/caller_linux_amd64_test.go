@@ -5,7 +5,9 @@ import (
 	"encoding/binary"
 	"math/rand"
 	"runtime"
+	"strings"
 	"testing"
+	"time"
 )
 
 // tables is the memory of a program: the search table, the general record with
@@ -32,7 +34,7 @@ const plain = "\x01zR\x00"
 
 func climb(b []byte, pc uint64) (r Registers, ok bool, err error) {
 	r = Registers{stackReg: 0x100, pcReg: pc, 10: 0x1010}
-	ok, err = r.Caller(bytes.NewReader(b), 0, pc)
+	ok, err = r.Caller(bytes.NewReader(b), 0, pc, time.Now().Add(Longest))
 	return r, ok, err
 }
 
@@ -91,11 +93,41 @@ func TestDamagedTable(t *testing.T) {
 
 	r := rand.New(rand.NewSource(1))
 	good := tables(plain, "\x41\x0e\x10\x0a\x0b\x10\x03\x02\x77\x08\x0f\x03\x77\x08\x06\x00")
+	var longest time.Duration
 	for range 200000 {
 		b := bytes.Clone(good)
 		for range 1 + r.Intn(4) {
 			b[0x10+r.Intn(len(b)-0x10)] = byte(r.Intn(256))
 		}
+		begun := time.Now()
 		climb(b, 0x90)
+		longest = max(longest, time.Since(begun))
+	}
+	if longest > time.Second {
+		t.Errorf("one took %v", longest)
+	}
+}
+
+// TestLongTable has a call for each word of a stack, all by one long record.
+func TestLongTable(t *testing.T) {
+	b := tables(plain, strings.Repeat("\x2e\x00", 500000))
+	stack := uint64(len(b)+15) &^ 15
+	b = append(b, make([]byte, stack-uint64(len(b)))...)
+	for range 1 << 16 {
+		b = binary.LittleEndian.AppendUint64(b, 0x91)
+	}
+	u := &unwinder{mem: bytes.NewReader(b), loaded: []Frame{{From: 0x90, To: 0xb0, Record: 0x40}}}
+	f := frame{pc: 0x90, inner: true}
+	f.reg[stackReg] = stack
+	done := make(chan error, 1)
+	begun := time.Now()
+	go func() { done <- u.leaves(f, func(_, _ uint64) bool { return false }) }()
+	select {
+	case err := <-done:
+		if err != ErrLong {
+			t.Errorf("got %v after %v, want %v", err, time.Since(begun), ErrLong)
+		}
+	case <-time.After(Longest + 10*time.Second):
+		t.Error("it goes on and on")
 	}
 }

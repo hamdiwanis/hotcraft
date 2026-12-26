@@ -54,8 +54,8 @@ var locks = strings.Fields(`pthread_mutex_lock pthread_mutex_timedlock pthread_c
 // ready returns nil if a thread is where the program could start another thread
 // itself: not inside the C library's or an allocator's code, whose data may be
 // half changed, nor in a signal handler that may have interrupted it.
-func (p *process) ready(r *syscall.PtraceRegs) error {
-	calls, err := p.calls(r)
+func (p *process) ready(r *syscall.PtraceRegs, until time.Time) error {
+	calls, err := p.calls(r, until)
 	if err != nil {
 		return err
 	}
@@ -118,8 +118,8 @@ type call struct {
 	mod *module
 }
 
-// calls returns where a thread is, from the inside out.
-func (p *process) calls(r *syscall.PtraceRegs) (out []call, err error) {
+// calls returns where a thread is, from the inside out. It gives up at until.
+func (p *process) calls(r *syscall.PtraceRegs, until time.Time) (out []call, err error) {
 	at := pause.Registers{r.Rax, r.Rdx, r.Rcx, r.Rbx, r.Rsi, r.Rdi, r.Rbp, r.Rsp, r.R8, r.R9, r.R10, r.R11, r.R12, r.R13, r.R14, r.R15, r.Rip}
 	for more := true; more; {
 		pc := at[len(at)-1]
@@ -131,7 +131,7 @@ func (p *process) calls(r *syscall.PtraceRegs) (out []call, err error) {
 		if len(out) > 1 {
 			pc-- // a return address may belong to the next function
 		}
-		if more, err = at.Caller(p.mem, m.unwind, pc); err != nil {
+		if more, err = at.Caller(p.mem, m.unwind, pc, until); err != nil {
 			return nil, err
 		}
 	}
@@ -167,14 +167,18 @@ func (t *Target) Load(ctx context.Context, lib string) (*agent.Conn, error) {
 		if t.edited() {
 			return 0, 0, edited(p.note())
 		}
-		if err := p.look(); err == errNoLibrary && time.Since(begun) < 2*time.Second {
+		if err := p.look(false); err == errNoLibrary && time.Since(begun) < 2*time.Second {
 			return 0, 0, pause.ErrBusy // the program is still loading it
 		} else if err != nil {
 			return 0, 0, err
 		}
 		why = ""
+		until := time.Now().Add(pause.Longest)
 		for i, th := range threads {
-			err := p.ready(&th.Regs)
+			err := p.ready(&th.Regs, until)
+			if errors.Is(err, pause.ErrLong) {
+				return 0, 0, err
+			}
 			if err == nil {
 				if err := borrowable(t.PID, th.TID); err != nil {
 					return 0, 0, err
@@ -198,10 +202,18 @@ func (t *Target) Load(ctx context.Context, lib string) (*agent.Conn, error) {
 		}
 		return 0, 0, pause.ErrBusy
 	}
-	t.Stopped, err = pause.Borrow(t.PID, uint64(binary.Size(loader{}))+1024, pick, func(b *pause.Borrowed) error {
-		conn, err = p.start(files, b, code)
-		return err
-	})
+	for {
+		if err := p.learn(ctx); err != nil {
+			return nil, err
+		}
+		t.Stopped, err = pause.Borrow(ctx, t.PID, uint64(binary.Size(loader{}))+1024, pick, func(b *pause.Borrowed) error {
+			conn, err = p.start(files, b, code)
+			return err
+		})
+		if !errors.Is(err, errUnread) || time.Since(begun) > 10*time.Second {
+			break
+		}
+	}
 	switch {
 	case errors.Is(err, pause.ErrBusy):
 		return nil, fmt.Errorf("found no moment when the program could safely load the agent (%s)", why)

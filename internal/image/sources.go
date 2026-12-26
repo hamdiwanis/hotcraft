@@ -203,6 +203,9 @@ func (im *Image) Without(objects map[string]bool) map[string]bool {
 
 // splitOf returns the files with the debug information of an object file.
 func splitOf(object string) (out []string) {
+	if obj.Regular(object) != nil {
+		return nil
+	}
 	e, err := elf.Open(object)
 	if err != nil {
 		return nil

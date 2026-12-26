@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"debug/elf"
 	"strings"
+
+	"github.com/hamdiwanis/hotcraft/internal/obj"
 )
 
 // Unwinder is a copy of the code that finds the callers of a function when it
@@ -17,6 +19,9 @@ type Unwinder struct {
 
 // UnwinderOf returns a module's own unwinder, or nil if it has none.
 func UnwinderOf(path string) *Unwinder {
+	if obj.Regular(path) != nil {
+		return nil
+	}
 	e, err := elf.Open(path)
 	if err != nil {
 		return nil

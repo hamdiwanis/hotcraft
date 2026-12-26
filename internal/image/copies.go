@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/hamdiwanis/hotcraft/internal/mac"
+	"github.com/hamdiwanis/hotcraft/internal/obj"
 )
 
 // Copies returns a source file that isn't among the known ones and has its own
@@ -96,10 +97,17 @@ func objectDwarf(path string) (*dwarf.Data, []byte, binary.ByteOrder) {
 // readObject reads a file, or one in an archive: "libx.a(y.o)".
 func readObject(path string) ([]byte, error) {
 	archive, member, in := strings.Cut(strings.TrimSuffix(path, ")"), ".a(")
-	if !in {
-		return os.ReadFile(path)
+	file := path
+	if in {
+		file = archive + ".a"
 	}
-	b, err := os.ReadFile(archive + ".a")
+	if err := obj.Regular(file); err != nil {
+		return nil, err
+	}
+	b, err := os.ReadFile(file)
+	if !in {
+		return b, err
+	}
 	if err != nil {
 		return nil, err
 	}

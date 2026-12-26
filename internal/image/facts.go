@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/hamdiwanis/hotcraft/internal/mac"
+	"github.com/hamdiwanis/hotcraft/internal/obj"
 )
 
 type Facts struct {
@@ -26,6 +27,9 @@ type Facts struct {
 }
 
 func Look(path string) (*Facts, error) {
+	if err := obj.Regular(path); err != nil {
+		return nil, err
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err

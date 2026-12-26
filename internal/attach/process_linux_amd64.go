@@ -3,6 +3,7 @@ package attach
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"debug/elf"
 	"encoding/binary"
 	"errors"
@@ -12,8 +13,10 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
+	"github.com/hamdiwanis/hotcraft/internal/obj"
 	"github.com/hamdiwanis/hotcraft/internal/pause"
 )
 
@@ -23,13 +26,19 @@ var le = binary.LittleEndian
 type process struct {
 	pid    int
 	mem    *os.File
-	entry  uint64    // where the program begins
-	known  []*module // all that were ever seen, to read their files only once
-	mods   []*module // that are loaded now
+	entry  uint64             // where the program begins
+	known  map[mapped]*module // all that were ever seen, to read their files only once
+	files  int64              // how many bytes of them may still be read
+	mods   []*module          // that are loaded now
 	exe    *module
 	libc   *module
 	agents []*module // copies of hotcraft's agent that were loaded before
 	stay   int       // how many of them aren't used again
+}
+
+type mapped struct {
+	from uint64
+	path string
 }
 
 // idle returns where an agent begins that is this library and that no hcc has
@@ -96,10 +105,13 @@ type function struct {
 	old      bool // kept for programs that were built long ago
 }
 
+// errUnread means that something was loaded whose file hcc hasn't read yet.
+var errUnread = errors.New("the program is loading a library")
+
 var errNoLibrary = errors.New("the program's C library isn't known, or its file was replaced since the program started. Start the program again")
 
 func openProcess(pid int) (*process, error) {
-	p := &process{pid: pid}
+	p := &process{pid: pid, known: map[mapped]*module{}, files: 256 << 20}
 	for end := time.Now().Add(time.Second); p.entry == 0; time.Sleep(time.Millisecond) {
 		aux, err := os.ReadFile(p.proc("auxv"))
 		if err != nil {
@@ -121,8 +133,25 @@ func openProcess(pid int) (*process, error) {
 
 func (p *process) proc(name string) string { return pause.Proc(p.pid, name) }
 
-// look finds out what is loaded.
-func (p *process) look() error {
+// learn reads the files of what is loaded. That can take any time: a file can
+// be on a network, or come from the program itself. So the program may not
+// stand still meanwhile, and ctx can end the wait.
+func (p *process) learn(ctx context.Context) error {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		p.look(true) // what is missing shows when the program stands still
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	}
+}
+
+// look finds out what is loaded. It opens no files unless read is set.
+func (p *process) look(read bool) error {
 	b, err := os.ReadFile(p.proc("maps"))
 	if err != nil {
 		return err
@@ -139,15 +168,17 @@ func (p *process) look() error {
 		if path == "" || path[0] == '[' && path != "[vdso]" || len(p.mods) > 0 && from < p.mods[len(p.mods)-1].to {
 			continue
 		}
-		i := slices.IndexFunc(p.known, func(m *module) bool { return m.from == from && m.path == path })
-		if i < 0 {
-			m := p.read(from, path)
-			if m == nil {
+		m := p.known[mapped{from, path}]
+		if m == nil {
+			var page []byte
+			if m, page = p.read(from, path); m == nil {
 				continue
+			} else if !read {
+				return errUnread
 			}
-			i, p.known = len(p.known), append(p.known, m)
+			p.names(m, page)
+			p.known[mapped{from, path}] = m
 		}
-		m := p.known[i]
 		p.mods = append(p.mods, m)
 		if strings.HasPrefix(path, "/memfd:"+agentName) {
 			p.agents = append(p.agents, m)
@@ -168,21 +199,22 @@ func (p *process) look() error {
 	return nil
 }
 
-// read reads a module's tables, or returns nil if there is none at an address.
-func (p *process) read(from uint64, path string) *module {
-	page := make([]byte, 4096)
+// read reads what a module has at its beginning, or returns nil if there is
+// none at an address.
+func (p *process) read(from uint64, path string) (m *module, page []byte) {
+	page = make([]byte, 4096)
 	var h elf.Header64
 	if _, err := p.mem.ReadAt(page, int64(from)); err != nil || string(page[:4]) != elf.ELFMAG {
-		return nil
+		return nil, nil
 	}
 	if _, err := binary.Decode(page, le, &h); err != nil || h.Ident[elf.EI_CLASS] != byte(elf.ELFCLASS64) {
-		return nil
+		return nil, nil
 	}
 	progs := make([]elf.Prog64, h.Phnum)
 	if binary.Read(io.NewSectionReader(p.mem, int64(from+h.Phoff), 1<<16), le, progs) != nil {
-		return nil
+		return nil, nil
 	}
-	m := &module{path: path, from: from, base: from}
+	m = &module{path: path, from: from, base: from}
 	first := true
 	for _, s := range progs {
 		if elf.ProgType(s.Type) == elf.PT_LOAD {
@@ -201,17 +233,25 @@ func (p *process) read(from uint64, path string) *module {
 			m.unwind = m.base + s.Vaddr
 		}
 	}
-	m.core = !p.exports(m, page) && path != "[vdso]"
+	return m, page
+}
+
+// names finds out what a module has, by its functions' names.
+func (p *process) names(m *module, page []byte) {
+	m.core = !p.exports(m, page) && m.path != "[vdso]"
 	for _, n := range []string{"malloc", "pthread_create", "dlopen", "__tls_get_addr", "__libc_start_main"} {
 		m.core = m.core || m.find(n) != 0
 	}
-	return m
 }
 
 // exports reads the names of a module's functions, if its file is still the one
 // that was loaded.
 func (p *process) exports(m *module, page []byte) bool {
-	f, err := os.Open(p.proc("root") + m.path)
+	path := p.proc("root") + m.path
+	if obj.Regular(path) != nil {
+		return false
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0) // it may be a pipe by now
 	if err != nil {
 		return false
 	}
@@ -220,7 +260,7 @@ func (p *process) exports(m *module, page []byte) bool {
 	if n, _ := io.ReadFull(f, b); !bytes.Equal(b[:n], page[:n]) {
 		return false
 	}
-	e, err := elf.NewFile(f)
+	e, err := elf.NewFile(&limited{f, &p.files})
 	if err != nil {
 		return false
 	}
@@ -233,6 +273,20 @@ func (p *process) exports(m *module, page []byte) bool {
 	}
 	sort.Slice(m.funcs, func(i, j int) bool { return m.funcs[i].from < m.funcs[j].from })
 	return true
+}
+
+// limited is a file that ends when too much was read: it may say that it is
+// larger than all memory.
+type limited struct {
+	io.ReaderAt
+	left *int64
+}
+
+func (l *limited) ReadAt(b []byte, at int64) (int, error) {
+	if *l.left -= int64(len(b)); *l.left < 0 {
+		return 0, io.ErrUnexpectedEOF
+	}
+	return l.ReaderAt.ReadAt(b, at)
 }
 
 // find returns the address of a function, or 0.

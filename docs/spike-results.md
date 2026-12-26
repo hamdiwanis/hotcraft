@@ -1528,6 +1528,13 @@ nested function's jump to a label of the function around it went to the old copy
   program's main thread has ended) and glibc 2.34. With an older glibc, a
   program linked with `-pthread -ldl` should do too, but that hasn't been tried.
   Linux arm64 is refused.
+- **What an attached program can do to hcc:** hcc reads the files of its libraries
+  before the program stands still, and only regular ones. If such a file is on a
+  network that doesn't answer, hcc waits, the program doesn't, and Ctrl-C ends it.
+  The program stands still for about 3 seconds at most while hcc follows its calls,
+  also if its tables are damaged. For a compiler with 32 MB of code it was 0.5 ms
+  (7 ms at most), and 0.17 seconds (0.4 at most) with 6,400 nested calls, measured
+  on a busy machine.
 - **Attaching leaves a little behind:** one open file and one copy of the agent
   stay in the program, and `dlclose` doesn't unload your libraries any more. The
   next `hcc attach` uses that copy again, unless new code ran from it: a patched
