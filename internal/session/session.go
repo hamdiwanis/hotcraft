@@ -1305,7 +1305,11 @@ func (s *Session) read(c compiled, o string, u *unit, f *fast, keep string) (_ c
 	}
 	if err = errors.Join(err, terr); err == nil {
 		c.file.Lambdas, c.file.Places, c.file.Inlined = lambdas, places, inlined
-		c.declared = s.declared(u, c.deps)
+		files := c.deps
+		if !slices.Contains(files, u.Source) { // with a precompiled header
+			files = append(slices.Clone(files), u.Source)
+		}
+		c.declared = s.declared(u, files)
 		c.file.Declared = c.declared
 	}
 	if err == nil && f != nil {

@@ -88,6 +88,43 @@ func TestPromises(t *testing.T) {
 	}
 }
 
+// The same with a declaration in the source itself, after a save that was
+// compiled with a precompiled header.
+func TestPromiseInSource(t *testing.T) {
+	t.Parallel()
+	a := buildFiles(t, map[string]string{
+		"lib.cpp": "void quiet(int i) noexcept { (void)i; }\n",
+		"main.cpp": `#include <cstdio>
+#include <unistd.h>
+void quiet(int i) noexcept;
+int sides;
+__attribute__((noinline)) void side(int n) { sides = n > 0 ? 5 : 6; }
+__attribute__((noinline)) void loop() {
+	int caught = 0;
+	for (int i = 1; i > 0; i++) {
+		try { quiet(i); } catch (int) { caught++; }
+		printf("tick=%d caught=%d side=%d\n", i, caught, sides);
+		side(i);
+		fflush(stdout);
+		usleep(5000);
+	}
+}
+int main(int argc, char **) {
+	try { if (argc > 9) throw argc; } catch (int) { return 1; }
+	loop();
+}
+`}, func(string) []string { return []string{"-g", "-O2"} })
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+	a.shows("side", "5")
+	a.patched(a.edit("main.cpp", "? 5", "? 2"), "side(int)")
+	a.patched(a.edit("main.cpp", "quiet(int i) noexcept;", "quiet(int i);"), "loop()", "*")
+	said := a.edit("lib.cpp", "noexcept { (void)i; }", "{ if (i) throw i; }")
+	if !a.blind(said) && !strings.Contains(said, "loop() is running, and its old code doesn't go with the new") {
+		t.Errorf("not refused: %s", said)
+	}
+	a.want(a.next(), "caught", "0")
+}
+
 // The first exception that a function throws. A compiler saw that there was
 // none, and left out what catches it.
 func TestNewThrow(t *testing.T) {
