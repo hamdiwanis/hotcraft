@@ -36,10 +36,10 @@ func TestNoMemory(t *testing.T) {
 		if err := c.Write(c.FirstPool, code, true); err == nil || !strings.Contains(err.Error(), "can't get more memory") {
 			t.Errorf("a request: %v", err)
 		}
-		if _, err := c.Read(c.FirstPool, 100000); err == nil || !strings.Contains(err.Error(), "can't get more memory") {
+		if _, err := c.Read(c.Exe, 100000); err == nil || !strings.Contains(err.Error(), "can't get more memory") {
 			t.Errorf("an answer: %v", err)
 		}
-		if _, err := c.Read(c.FirstPool, 8); err != nil {
+		if _, err := c.Read(c.Exe, 8); err != nil {
 			t.Errorf("a small one: %v", err)
 		}
 	}
@@ -50,29 +50,48 @@ func TestNoMemory(t *testing.T) {
 }
 
 const without = `
+#include <dlfcn.h>
 #include <stdlib.h>
 #include <unistd.h>
 void *__libc_malloc(size_t);
-volatile int none = 0;
-void *malloc(size_t n) { return none ? 0 : __libc_malloc(n); }
-int main(void) { for (;;) pause(); }
+volatile int none = 0, load = 0;
+void *malloc(size_t n) { return none && n > 5000 ? 0 : __libc_malloc(n); }
+int main(void) {
+  while (!load) usleep(1000);
+  load = dlopen("libresolv.so.2", RTLD_NOW) ? 2 : 3;
+  for (;;) pause();
+}
 `
 
 // The libraries are still the same when there is memory again.
 func TestNoMemoryForList(t *testing.T) {
-	c, exe, _ := start(t, door(t), without, nil)
+	c, exe, _ := start(t, door(t), without, []string{"-ldl"})
 	im, err := image.Open(exe)
 	if err != nil {
 		t.Fatal(err)
 	}
 	was, err := c.Images()
-	for _, none := range []byte{1, 0} {
-		if err := errors.Join(err, c.Write(im.Globals["none"].Addr+c.Slide, []byte{none}, false)); err != nil {
+	set := func(name string, to byte) {
+		t.Helper()
+		if err := errors.Join(err, c.Write(im.Globals[name].Addr+c.Slide, []byte{to}, false)); err != nil {
 			t.Fatal(err)
 		}
-		if is, err := c.Images(); none == 1 && (err == nil || !strings.Contains(err.Error(), "can't get more memory")) || none == 0 && !slices.Equal(is, was) {
-			t.Errorf("%v\n%v, before\n%v", err, is, was)
+	}
+	set("none", 1) // the loader needs less than the list
+	set("load", 1)
+	for loaded := byte(1); loaded != 2; {
+		b, err := c.Read(im.Globals["load"].Addr+c.Slide, 1)
+		if err != nil || b[0] == 3 {
+			t.Fatal(b, err)
 		}
+		loaded = b[0]
+	}
+	if _, err := c.Images(); err == nil || !strings.Contains(err.Error(), "can't get more memory") {
+		t.Error(err)
+	}
+	set("none", 0)
+	if is, err := c.Images(); err != nil || len(is) != len(was)+1 || !slices.Equal(is[:len(was)], was) {
+		t.Errorf("%v\n%v, before\n%v", err, is, was)
 	}
 }
 

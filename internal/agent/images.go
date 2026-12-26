@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"strings"
 )
 
@@ -54,6 +55,18 @@ var ErrPartly = errors.New("the system stopped hcc in the middle of a change, " 
 // ErrForbidden means that the program, or what started it, has the system refuse
 // new code.
 var ErrForbidden = errors.New("the program doesn't allow new code in its memory") // as in agent.c
+
+// ErrTaken means that the first pool isn't free any more.
+var ErrTaken = errors.New("the program uses the memory that new code should get") // as in agent.c
+
+func refused(why string) error {
+	for _, e := range []error{ErrForbidden, ErrTaken} {
+		if why == e.Error() {
+			return e
+		}
+	}
+	return fmt.Errorf("%w: %s", ErrRefused, why)
+}
 
 // Partly says whether that has happened. Nothing can be patched any more.
 func (a *Conn) Partly() bool { return a.partly.Load() }

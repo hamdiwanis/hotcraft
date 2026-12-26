@@ -65,6 +65,7 @@ struct spare {
 	uint64_t offset, image, here, size; // from the thread pointer; what new threads start with; this thread's
 };
 
+static struct hello self;
 static uint64_t page_size;
 
 static char errbuf[256];
@@ -291,6 +292,7 @@ static size_t nplan;
 // How the reason ends if a save is only partly in the program. hotcraft looks for these.
 #define PARTLY "and only some functions have their new code"
 #define FORBIDDEN "the program doesn't allow new code in its memory"
+#define OCCUPIED "the program uses the memory that new code should get"
 
 // inside reports whether a thread stopped at pc would resume in the middle
 // of a jump, after its first byte.
@@ -341,7 +343,8 @@ struct image {
 
 typedef void each_image(const struct image *im, const char *name);
 static void each_loaded(each_image *f);
-static uint64_t adds(void); // how many images were ever loaded
+static uint64_t adds(void);  // how many images were ever loaded
+static uint64_t moves(void); // that, and how many were closed
 
 // ---------------------------------------------------------------- macOS
 #ifdef __APPLE__
@@ -386,6 +389,9 @@ static int make_pool(struct hello *h) {
 	return 0;
 }
 
+static int fill_pool(uint64_t at, uint64_t n) { return (void)at, (void)n, 0; }
+static void drop_pool(void) {}
+
 static void *map_at(uint64_t at, uint64_t size) {
 	mach_vm_address_t a = at;
 	return mach_vm_allocate(mach_task_self(), &a, size, VM_FLAGS_FIXED) ? 0 : (void *)a;
@@ -408,9 +414,10 @@ static void image_of(const struct mach_header *mh, intptr_t slide, struct image 
 static pthread_mutex_t loaded_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct image *loaded;
 static size_t nloaded;
-static uint64_t nadded;
+static uint64_t nadded, nremoved;
 
 static uint64_t adds(void) { return __atomic_load_n(&nadded, __ATOMIC_SEQ_CST); }
+static uint64_t moves(void) { return adds() + __atomic_load_n(&nremoved, __ATOMIC_SEQ_CST); }
 
 static void image_added(const struct mach_header *mh, intptr_t slide) {
 	struct image im = {0};
@@ -434,6 +441,7 @@ static void image_removed(const struct mach_header *mh, intptr_t slide) {
 		break;
 	}
 	pthread_mutex_unlock(&loaded_lock);
+	__atomic_add_fetch(&nremoved, 1, __ATOMIC_SEQ_CST);
 }
 
 static void each_loaded(each_image *f) {
@@ -965,16 +973,45 @@ static void which_file(struct knock *k) {
 	k->changed = (uint64_t)st.st_mtim.tv_sec * 1000000000u + (uint64_t)st.st_mtim.tv_nsec;
 }
 
-static void *map_at(uint64_t at, uint64_t size) {
+static void *map(uint64_t at, uint64_t size) {
 	void *p = mmap((void *)at, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
 	if (p == (void *)at) return p;
-	if (p != MAP_FAILED) munmap(p, size);
+	if (p != MAP_FAILED) munmap(p, size), errno = EEXIST; // an old kernel
 	return 0;
 }
 
+static void *map_at(uint64_t at, uint64_t size) {
+	return self.pool && at < self.pool + POOL_SIZE && self.pool < at + size ? 0 : map(at, size);
+}
+
 // make_pool gives a program that is too large for a jump a pool near its start.
+// The pool gets its memory when something is written there: the program may lock
+// all that it has, or have a limit.
 static int make_pool(struct hello *h) {
-	return pool_near(prog.lo, prog.hi, POOL_SIZE, &h->pool) && pool_near(prog.lo, prog.lo, POOL_SIZE, &h->pool);
+	uint64_t at;
+	if (pool_near(prog.lo, prog.hi, POOL_SIZE, &at) && pool_near(prog.lo, prog.lo, POOL_SIZE, &at)) return -1;
+	munmap((void *)at, POOL_SIZE);
+	h->pool = at;
+	return 0;
+}
+
+enum { PIECE = PAGE_MAX_SIZE };
+static unsigned char mapped_piece[POOL_SIZE / PIECE];
+
+static int fill_pool(uint64_t at, uint64_t n) {
+	if (at - self.pool >= POOL_SIZE || !n) return 0;
+	for (uint64_t i = (at - self.pool) / PIECE; i <= (at + n - 1 - self.pool) / PIECE; i++) {
+		if (mapped_piece[i]) continue;
+		if (!map(self.pool + i * PIECE, PIECE)) return errno == EEXIST ? FAIL(OCCUPIED) : no_memory();
+		mapped_piece[i] = 1;
+	}
+	return 0;
+}
+
+static void drop_pool(void) {
+	for (uint64_t i = 0; i < sizeof mapped_piece; i++)
+		if (mapped_piece[i]) munmap((void *)(self.pool + i * PIECE), PIECE);
+	memset(mapped_piece, 0, sizeof mapped_piece);
 }
 
 static uint64_t thread_pointer(void) {
@@ -1002,15 +1039,21 @@ static int add_image(struct dl_phdr_info *info, size_t size, void *arg) {
 
 static void each_loaded(each_image *f) { iterate(add_image, &f); }
 
-static int read_adds(struct dl_phdr_info *info, size_t size, void *arg) {
-	if (size >= offsetof(struct dl_phdr_info, dlpi_adds) + sizeof info->dlpi_adds) *(uint64_t *)arg = info->dlpi_adds;
+static int read_counts(struct dl_phdr_info *info, size_t size, void *arg) {
+	if (size >= offsetof(struct dl_phdr_info, dlpi_subs) + sizeof info->dlpi_subs) memcpy(arg, &info->dlpi_adds, 2 * sizeof(uint64_t));
 	return 1;
 }
 
 static uint64_t adds(void) {
-	uint64_t n = 0;
-	iterate(read_adds, &n);
-	return n;
+	uint64_t n[2] = {0};
+	iterate(read_counts, n);
+	return n[0];
+}
+
+static uint64_t moves(void) {
+	uint64_t n[2] = {0};
+	iterate(read_counts, n);
+	return n[0] + n[1];
 }
 
 static int not_executable(const char *what) {
@@ -1726,7 +1769,13 @@ static int missed; // refresh failed after the program had loaded or closed one
 // refresh keeps the list if there is no memory for a new one.
 // again: a library may have been closed and another loaded to the same place.
 static int refresh(int again) {
+	static uint64_t whole; // moves() when the list was made, or 0 if some weren't ready
 	pthread_mutex_lock(&images_lock);
+	uint64_t now = moves();
+	if (!again && nimages && now == whole) { // the C library reserves 64 MB for a thread that calls malloc
+		pthread_mutex_unlock(&images_lock);
+		return 0;
+	}
 	size_t most = nimages + 64;
 	struct image *list = malloc(most * sizeof *list);
 	if (!list) {
@@ -1755,6 +1804,7 @@ static int refresh(int again) {
 		if (!images[i].id || (again && images[i].id > first_ids)) images[i].id = ++last_id;
 		images[kept++] = images[i];
 	}
+	whole = kept == nimages ? now : 0;
 	nimages = kept;
 	if (!first_ids) first_ids = last_id;
 	pthread_mutex_unlock(&images_lock);
@@ -2362,16 +2412,17 @@ static int list_images(int fd) {
 	if (!failed) listed = __atomic_load_n(&lost, __ATOMIC_SEQ_CST);
 	size_t n = 0;
 	for (size_t i = 0; i < nimages; i++) n += offsetof(struct image, name) + images[i].name_len;
-	char *out = failed ? 0 : malloc(n + 1), *at = out;
-	for (size_t i = 0; out && i < nimages; i++) {
+	char *out = failed ? MAP_FAILED : mmap(0, n + 1, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0), *at = out;
+	for (size_t i = 0; out != MAP_FAILED && i < nimages; i++) {
 		memcpy(at, &images[i], offsetof(struct image, name));
 		at += offsetof(struct image, name);
 		if (images[i].name) memcpy(at, images[i].name, images[i].name_len);
 		at += images[i].name_len;
 	}
 	pthread_mutex_unlock(&images_lock);
-	int rc = reply(fd, out ? 0 : no_memory(), out, (uint32_t)n);
-	free(out);
+	if (out == MAP_FAILED) return reply(fd, no_memory(), 0, 0);
+	int rc = reply(fd, 0, out, (uint32_t)n);
+	munmap(out, n + 1);
 	return rc;
 }
 
@@ -2380,8 +2431,6 @@ static void put(void *to, const void *from, size_t n) {
 	volatile unsigned char *t = to;
 	for (const unsigned char *f = from; n--;) *t++ = *f++;
 }
-
-static struct hello self;
 
 // The next hcc that attaches reads this from outside, and uses this copy of the
 // agent again if it is 1.
@@ -2504,14 +2553,16 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 			return reply(fd, same ? 0 : FAIL("a library was closed"), 0, 0);
 		}
 		pthread_mutex_lock(&changing);
-		put((void *)a, p + 16, n - 16);
-		return reply(fd, changed(b ? make_exec(a, (n - 16 + page_size - 1) & ~(page_size - 1)) : 0), 0, 0);
+		int rc = fill_pool(a, n - 16);
+		if (!rc) put((void *)a, p + 16, n - 16);
+		if (!rc && b) rc = make_exec(a, (n - 16 + page_size - 1) & ~(page_size - 1));
+		return reply(fd, changed(rc), 0, 0);
 	}
 	case OP_FILE: { // address, length, offset in the file, its path
 #ifdef __linux__
 		uint64_t off;
 		memcpy(&off, p + 16, 8);
-		int rc = from_file(a, b, off, (char *)p + 24);
+		int rc = fill_pool(a, b) ? -1 : from_file(a, b, off, (char *)p + 24);
 		return rc > 0 ? rc : reply(fd, rc, 0, 0);
 #else
 		return reply(fd, FAIL("not on macOS"), 0, 0);
@@ -2781,9 +2832,7 @@ static int requests(int fd) {
 // rest makes the agent ready for another hcc.
 static void rest(void) {
 	if (!joined || used) return;
-#ifdef __linux__
-	if (self.pool) munmap((void *)self.pool, POOL_SIZE);
-#endif
+	drop_pool();
 	self.pool = 0;
 	for (size_t i = 0; i < nimages; i++) free(images[i].name); // their files may be others by then
 	free(images);

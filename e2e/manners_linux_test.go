@@ -12,7 +12,9 @@ const manners = `#include <cstdint>
 #include <string>
 #include <sys/mman.h>
 #include <sys/prctl.h>
+#include <sys/resource.h>
 #include <unistd.h>
+#include <vector>
 int scale(int n) { return n * 2; }
 int shift(int n) { return n + 1; }
 int main(int argc, char **argv) {
@@ -20,6 +22,9 @@ int main(int argc, char **argv) {
   uintptr_t page = uintptr_t(shift) & -4096;
   if (how == "writable" && mprotect((void *)page, 8192, PROT_READ | PROT_WRITE | PROT_EXEC)) return 1;
   if (how == "no new code" && prctl(65 /* PR_SET_MDWE */, 1, 0, 0, 0)) return 1;
+  rlimit little = {64 << 20, 64 << 20};
+  if (how == "little memory" && setrlimit(RLIMIT_AS, &little)) return 1;
+  std::vector<char> own(16 << 20);
   for (int n = 1;; n++) {
     if (how == "writable") *(volatile char *)shift = *(volatile char *)shift;
     std::printf("n=%d pid=%d scale=%d shift=%d\n", n, getpid(), scale(1), shift(1));
@@ -46,6 +51,14 @@ func TestWritableCode(t *testing.T) {
 	a, first := startManners(t, "writable")
 	a.patched(a.edit("main.cpp", "n * 2", "n * 20"), "scale(int)")
 	a.want(a.next(), "scale", "20", "shift", "2", "pid", first["pid"])
+	a.patched(a.edit("main.cpp", "n + 1", "n + 2"), "shift(int)")
+	a.want(a.next(), "scale", "20", "shift", "3", "pid", first["pid"])
+}
+
+func TestLittleMemory(t *testing.T) {
+	t.Parallel()
+	a, first := startManners(t, "little memory")
+	a.patched(a.edit("main.cpp", "n * 2", "n * 20"), "scale(int)")
 	a.patched(a.edit("main.cpp", "n + 1", "n + 2"), "shift(int)")
 	a.want(a.next(), "scale", "20", "shift", "3", "pid", first["pid"])
 }

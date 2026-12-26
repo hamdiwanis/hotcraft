@@ -349,10 +349,7 @@ func (a *Conn) read(text bool) {
 		}
 		r := answer{b, err}
 		if err == nil && kind == failed {
-			r.err = fmt.Errorf("%w: %s", ErrRefused, b)
-			if string(b) == ErrForbidden.Error() {
-				r.err = ErrForbidden
-			}
+			r.err = refused(string(b))
 		}
 		if err == ErrDamaged {
 			a.damaged()

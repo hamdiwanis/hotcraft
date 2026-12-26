@@ -228,6 +228,7 @@ running program.
 | `the memory for new code is full, and no more is free near the program`<br>`the memory for new code of libgame.so is full, and no more is free near it`<br>`the memory for the jumps to new code is full` | Old patches are never removed. hcc takes more memory when it needs some, but a jump doesn't reach everywhere. It says so at 80%, and `hcc status` shows how much is used | |
 | `agent: the program's memory at 0x404040 can't be read` | The program gave back a part of its own memory | |
 | `agent: the program can't get more memory: Cannot allocate memory`<br>`agent: the program can't start a thread: Resource temporarily unavailable` | The program is at a limit that was set for it. hcc needs some memory and a thread in it | Raise the limit, for example with `ulimit -v` |
+| `the program uses the memory that new code should get` | A jump doesn't reach everywhere, and hcc only takes memory near the program when it needs some. The program had it first | |
 | `the program doesn't allow new code in its memory` | It has asked the system for that (`PR_SET_MDWE` or seccomp), or what started it has, such as `MemoryDenyWriteExecute` of systemd | Turn that off in the debug build |
 | `the program restricts its own system calls (seccomp) and could be killed for a patch` | It has done that since it started, for all its threads, so also for the one that hcc has in it. hcc can't see which calls are left | Turn that off in the debug build |
 
