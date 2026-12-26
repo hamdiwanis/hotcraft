@@ -164,24 +164,29 @@ func includes(text []byte) (out []include, whole bool) {
 		}
 		whole = whole && ok
 	}
-	for at := 0; ; {
-		i := bytes.IndexByte(text[at:], '#')
-		if i < 0 {
-			break
-		}
-		at += i + 1
-		before := bytes.TrimRight(text[:at-1], " \t")
-		if len(before) > 0 && !bytes.HasSuffix(before, []byte("\n")) && !bytes.HasSuffix(before, []byte("*/")) {
-			continue
-		}
-		start := len(text) - len(bytes.TrimLeft(text[at:], " \t"))
-		n := bytes.IndexFunc(text[start:], func(r rune) bool { return (r < 'a' || r > 'z') && r != '_' })
-		if n < 0 {
-			break
-		}
-		switch word := string(text[start : start+n]); word {
-		case "include", "include_next", "import", "embed":
-			add(start+n, word == "include_next")
+	for _, mark := range []string{"#", "%:", "??="} {
+		for at := 0; ; {
+			i := bytes.Index(text[at:], []byte(mark))
+			if i < 0 {
+				break
+			}
+			at += i + len(mark)
+			before := bytes.TrimRight(text[:at-len(mark)], " \t\v\f")
+			if len(before) > 0 && !bytes.HasSuffix(before, []byte("\n")) && !bytes.HasSuffix(before, []byte("*/")) {
+				continue
+			}
+			start := at + blank(text[at:])
+			n := bytes.IndexFunc(text[start:], func(r rune) bool { return (r < 'a' || r > 'z') && r != '_' })
+			if n < 0 {
+				break
+			}
+			switch word := string(text[start : start+n]); word {
+			case "include", "include_next", "import", "embed":
+				add(start+n, word == "include_next")
+			default:
+				half := strings.HasPrefix("include_next", word) || strings.HasPrefix("import", word) || strings.HasPrefix("embed", word)
+				whole = whole && (!half || text[start+n] != '\\')
+			}
 		}
 	}
 	for at := 0; ; {
@@ -192,7 +197,7 @@ func includes(text []byte) (out []include, whole bool) {
 		at += i + len("__has_")
 		for _, w := range []string{"include_next", "include", "embed"} {
 			if rest, ok := bytes.CutPrefix(text[at:], []byte(w)); ok {
-				if rest = bytes.TrimLeft(rest, " \t"); len(rest) > 0 && rest[0] == '(' {
+				if rest = rest[blank(rest):]; len(rest) > 0 && rest[0] == '(' {
 					add(len(text)-len(rest)+1, w == "include_next")
 				}
 				break
@@ -201,6 +206,30 @@ func includes(text []byte) (out []include, whole bool) {
 	}
 	slices.SortFunc(out, func(a, b include) int { return a.at - b.at })
 	return out, whole
+}
+
+// blank returns how long the white space and the comments are at the start of a text.
+func blank(text []byte) int {
+	for at := 0; ; {
+		rest := text[at:]
+		i := 0
+		switch {
+		case len(rest) > 0 && bytes.IndexByte([]byte(" \t\v\f"), rest[0]) >= 0:
+			i = 1
+		case bytes.HasPrefix(rest, []byte("\\\n")):
+			i = 2
+		case bytes.HasPrefix(rest, []byte("\\\r\n")):
+			i = 3
+		case bytes.HasPrefix(rest, []byte("/*")):
+			if i = bytes.Index(rest[2:], []byte("*/")); i >= 0 {
+				i += 4
+			}
+		}
+		if i <= 0 {
+			return at
+		}
+		at += i
+	}
 }
 
 // lineEnd returns where a line ends that may go on after a backslash.
@@ -219,7 +248,7 @@ func lineEnd(text []byte) int {
 
 // named returns the path in quotes or angle brackets that is next in a text.
 func named(text []byte, at int) (i include, ok bool) {
-	rest := bytes.TrimLeft(text[at:], " \t")
+	rest := text[at+blank(text[at:]):]
 	if len(rest) == 0 || rest[0] != '"' && rest[0] != '<' {
 		return i, false
 	}

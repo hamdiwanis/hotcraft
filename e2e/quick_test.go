@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -229,17 +230,18 @@ func TestQuickSanitizers(t *testing.T) {
 	}
 }
 
-// Without debug information, only the compiler knows that spare.c includes
-// util.c too.
-func TestQuickWrong(t *testing.T) {
+const twiceMain = "#include <stdio.h>\n#include <unistd.h>\nint one(void); int two(void);\nint main(void) {\n\tfor (int tick = 1;; tick++) {\n\t\tprintf(\"tick=%d one=%d two=%d pid=%d\\n\", tick, one(), two(), getpid());\n\t\tfflush(stdout);\n\t\tusleep(20000);\n\t}\n}\n"
+
+// hcc finds the includes itself, in all ways of writing them.
+func TestQuickOddInclude(t *testing.T) {
 	t.Parallel()
-	for _, how := range []string{"refused", "restart"} {
-		t.Run(how, func(t *testing.T) {
+	for name, line := range map[string]string{"digraph": "%:include", "comment": "#/**/include", "lines": "#inclu\\\nde"} {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			a := buildFiles(t, map[string]string{
 				"twice.c": "#ifndef NAME\n#define NAME one\n#endif\nint NAME(void) { return 1; }\n",
-				"spare.c": "#define NAME two\n%:include \"twice.c\"\n",
-				"main.c":  "#include <stdio.h>\n#include <unistd.h>\nint one(void); int two(void);\nint main(void) {\n\tfor (int tick = 1;; tick++) {\n\t\tprintf(\"tick=%d one=%d two=%d pid=%d\\n\", tick, one(), two(), getpid());\n\t\tfflush(stdout);\n\t\tusleep(20000);\n\t}\n}\n",
+				"spare.c": "#define NAME two\n" + line + " \"twice.c\"\n",
+				"main.c":  twiceMain,
 			}, func(name string) []string {
 				if name == "spare.c" {
 					return []string{"-O0"}
@@ -247,6 +249,43 @@ func TestQuickWrong(t *testing.T) {
 				return []string{"-g", "-O0"}
 			})
 			a.stalledBut("twice.c")
+			a.start("off", nil)
+			said := make(chan string)
+			go func() { said <- a.edit("twice.c", "return 1", "return 2") }()
+			a.waitLogNote(waits)
+			a.release()
+			a.patched(<-said, "one", "two")
+			a.want(a.next(), "one", "2", "two", "2")
+		})
+	}
+}
+
+// Without debug information, only the compiler knows that spare.c includes
+// twice.c too.
+func TestQuickWrong(t *testing.T) {
+	t.Parallel()
+	for _, how := range []string{"refused", "restart"} {
+		t.Run(how, func(t *testing.T) {
+			t.Parallel()
+			a := buildFiles(t, map[string]string{
+				"early.h": "#define NAME two\n#include \"twice.c\"\n",
+				"twice.c": "#ifndef NAME\n#define NAME one\n#endif\nint NAME(void) { return 1; }\n",
+				"spare.c": "int spare;\n",
+				"main.c":  twiceMain,
+			}, func(name string) []string {
+				if name == "spare.c" {
+					return []string{"-O0", "-include", "early.h"}
+				}
+				return []string{"-g", "-O0"}
+			})
+			a.commands(func(db []command) []command {
+				for i := range db {
+					db[i].Arguments = slices.DeleteFunc(db[i].Arguments, func(o string) bool { return o == "-include" || o == "early.h" })
+				}
+				return db
+			})
+			a.touch("hold")
+			a.wrap(`case "$*" in *twice.c*) ;; *) ` + a.hold() + `;; esac; case "$*" in *spare.c*) set -- "$@" -include early.h ;; esac`)
 			if how == "restart" {
 				a.start("off", []string{"-build", "sh '" + a.dir + "/build.sh'"})
 			} else {

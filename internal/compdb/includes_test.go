@@ -99,3 +99,30 @@ func TestUnder(t *testing.T) {
 		t.Errorf("%s", got)
 	}
 }
+
+func TestOddIncludes(t *testing.T) {
+	for text, want := range map[string]string{
+		"%:include \"a.h\"\n":                          `"a.h`,
+		"int x;\n %: include <a.h>\n":                  `<a.h`,
+		"??=include \"a.h\"\n":                         `"a.h`,
+		"#/**/include \"a.h\"\n":                       `"a.h`,
+		"# /* one */ /* two\n */ include/**/\"a.h\"\n": `"a.h`,
+		"#\\\ninclude \\\r\n <a.h>\n":                  `<a.h`,
+		"\f#\vinclude \"a.h\"\n":                       `"a.h`,
+		"#if __has_include /**/ ( \"a.h\" )\n":         `"a.h`,
+		"#incl\\\nude \"a.h\"\n":                       "not whole",
+		"#include /* one\n */ \"a.h\"\n":               "not whole",
+		"#include /* no end":                           "not whole",
+		"#define S(x) #x\\\n#x\n":                      "",
+		"int a = b %:include;\n":                       "",
+	} {
+		names, whole := Named([]byte(text))
+		got := strings.Join(names, " ")
+		if !whole {
+			got = "not whole"
+		}
+		if got != want {
+			t.Errorf("%q: %q, want %q", text, got, want)
+		}
+	}
+}
