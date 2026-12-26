@@ -44,7 +44,7 @@ Without a program, it only checks the computer.
 | `hcc doesn't know how app is compiled, because the build had no reason to do it now.` | Make a clean build once. See [Makefile](build-systems.md#makefile) |
 | `the program ended at once` | Does it run without hcc, from the same folder? |
 | `run.sh is a script. Name the program that it starts with -exe` | [Do that](commands.md#a-script-that-starts-the-program) |
-| `./run.sh hasn't started build/app yet, or it did so without LD_PRELOAD and HOTCRAFT_SOCKET, which hcc has set for it` | The script has to pass on the environment. `sudo` and `env -i` don't |
+| `./run.sh hasn't started build/app yet, or it did so without LD_PRELOAD and HOTCRAFT_SOCKET, which hcc has set for it` | The script has to pass on the environment. `sudo` and `env -i` don't. If it preloads a library itself, it has to keep hcc's: `LD_PRELOAD="$LD_PRELOAD:libjemalloc.so"` |
 | `macOS doesn't let /bin/sh pass hotcraft on to what it starts. Use a shell from another place, such as Homebrew's, or start the program itself` | Do that |
 | `app is statically linked, so it can't load hotcraft's agent. Link it without -static` | Do that |
 | `the program didn't load hotcraft's agent (is it signed with the hardened runtime?)` | On a Mac, sign your debug build without it |

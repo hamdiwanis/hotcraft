@@ -649,6 +649,15 @@ func Preload() string {
 	return "LD_PRELOAD"
 }
 
+// preloaded adds the agent to what the person preloads. Its constructor has to
+// run after theirs: Linux begins at the end of the list, macOS at the start.
+func preloaded(agent string) string {
+	if own := os.Getenv(Preload()); own != "" && runtime.GOOS == "darwin" {
+		return Preload() + "=" + own + ":" + agent
+	}
+	return record.Join(Preload(), agent)
+}
+
 // ErrEnded means that the program ended before hotcraft could connect to it.
 // Done has the reason.
 var ErrEnded = errors.New("the program ended at once")
@@ -713,7 +722,7 @@ func (s *Session) launch(args []string, held bool) error {
 		s.Cmd.Stdin = nil
 	}
 	// AddressSanitizer insists on being first, but the agent replaces nothing.
-	s.Cmd.Env = append(os.Environ(), "HOTCRAFT_SOCKET="+path, Preload()+"="+lib, record.Join("ASAN_OPTIONS", "verify_asan_link_order=0"))
+	s.Cmd.Env = append(os.Environ(), "HOTCRAFT_SOCKET="+path, preloaded(lib), record.Join("ASAN_OPTIONS", "verify_asan_link_order=0"))
 	if held {
 		s.Cmd.Env = append(s.Cmd.Env, "HOTCRAFT_HOLD=1")
 	}

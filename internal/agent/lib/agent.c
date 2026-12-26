@@ -2521,6 +2521,30 @@ __attribute__((visibility("default"))) void *hotcraft_attach(const struct attach
 }
 #endif
 
+// leave_list takes this library out of a list of those to preload.
+static void leave_list(const char *var, const char *separators) {
+	const char *now = getenv(var), *us;
+	Dl_info info;
+	if (!now || !dladdr(&link_to, &info) || !info.dli_fname) return;
+	us = strrchr(info.dli_fname, '/');
+	us = us ? us + 1 : info.dli_fname;
+	size_t n = strlen(us);
+	char *list = strdup(now), *p = list;
+	while (list && *p) {
+		size_t len = strcspn(p, separators);
+		int more = p[len] != 0;
+		if (len < n || memcmp(p + len - n, us, n) || (len > n && p[len - n - 1] != '/')) {
+			p += len + more;
+			continue;
+		}
+		if (!more && p > list) p[-1] = 0;
+		memmove(p, p + len + more, strlen(p + len + more) + 1);
+	}
+	if (list && *list) setenv(var, list, 1);
+	else unsetenv(var);
+	free(list);
+}
+
 __attribute__((constructor)) static void start(void) {
 	const char *path = getenv("HOTCRAFT_SOCKET");
 	if (!path) return;
@@ -2538,8 +2562,8 @@ __attribute__((constructor)) static void start(void) {
 	// Programs this one starts are not being edited.
 	unsetenv("HOTCRAFT_SOCKET");
 	unsetenv("HOTCRAFT_HOLD");
-	unsetenv("DYLD_INSERT_LIBRARIES");
-	unsetenv("LD_PRELOAD");
+	leave_list("DYLD_INSERT_LIBRARIES", ":");
+	leave_list("LD_PRELOAD", ": ");
 	joined = 0;
 	if (!enter(fd)) follow_forks();
 }
