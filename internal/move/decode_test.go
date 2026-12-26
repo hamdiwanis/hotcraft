@@ -6,6 +6,8 @@ import (
 	"math/bits"
 	"strings"
 	"testing"
+
+	"github.com/hamdiwanis/hotcraft/internal/x86/against"
 )
 
 // tell writes down what an instruction does.
@@ -182,6 +184,17 @@ c3 | ret | 1 ret
 f30f1efa | endbr64 | 4
 660f1f0400 | nopw (%rax,%rax,1) | 5
 `, false, decodeX86)
+}
+
+func TestDecodeLengths(t *testing.T) {
+	length := func(b []byte) (int, bool) {
+		in, err := decodeX86(b, 0)
+		return in.n, err == nil
+	}
+	if n, ok := length([]byte{0xca, 8, 0}); !ok || n != 3 { // no C library has a far return
+		t.Errorf("lret $8 has %d bytes, %v", n, ok)
+	}
+	against.Libc(t, length)
 }
 
 func TestDecodeScaled(t *testing.T) {

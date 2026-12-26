@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/hamdiwanis/hotcraft/internal/obj"
+	"github.com/hamdiwanis/hotcraft/internal/x86/against"
 )
 
 // compile returns the functions of testdata/args.cpp by name.
@@ -151,6 +152,13 @@ func TestUnusual(t *testing.T) {
 			t.Errorf("read % x: %+v", c.code, f)
 		}
 	}
+}
+
+func TestLengths(t *testing.T) {
+	against.Libc(t, func(b []byte) (int, bool) {
+		in, err := x86(b)
+		return in.size, err == nil
+	})
 }
 
 func TestVectors(t *testing.T) {
