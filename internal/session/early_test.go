@@ -98,7 +98,7 @@ func startEarly(t *testing.T) (g *game, release func()) {
 	g.write("compile_commands.json", string(b))
 	g.write("held", "")
 	release = func() { os.Remove(held) }
-	if g.Session, err = Prepare(context.Background(), filepath.Join(dir, "compile_commands.json"), exe, Settings{}); err != nil {
+	if g.Session, err = Prepare(context.Background(), filepath.Join(dir, "compile_commands.json"), exe, Settings{Jobs: 3}); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(g.Close)
