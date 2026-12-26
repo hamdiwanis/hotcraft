@@ -12,8 +12,6 @@ import (
 	"github.com/hamdiwanis/hotcraft/internal/pause"
 )
 
-const opUnwind = 4
-
 // unwind is what unwinders have to know about one patch.
 type unwind struct {
 	by   int    // the number of the change that told those which were there, or -1
@@ -46,10 +44,10 @@ func (a *Conn) RegisterUnwind(addr, n, pc uint64) error {
 	a.findUnwinders(0)
 	code := le.AppendUint64(le.AppendUint64(le.AppendUint64(nil, addr), n), pc)
 	body := aboutUnwind(code, true, a.unwindersAfter(0))
-	if _, err := a.request(opUnwind, body); err != nil {
+	if _, err := a.request(opEhreg, body); err != nil {
 		return closed(err)
 	}
-	a.Forks.add(change{op: opUnwind, body: body, fresh: true})
+	a.Forks.add(change{op: opEhreg, body: body, fresh: true})
 	return nil
 }
 
@@ -70,14 +68,14 @@ func (a *Conn) meet(known [][]byte, after uint64, changes bool) error {
 			break
 		}
 		body := aboutUnwind(code, changes, to)
-		if _, err := a.request(opUnwind, body); err != nil {
+		if _, err := a.request(opEhreg, body); err != nil {
 			for _, u := range to {
 				delete(a.unwinders, u.id)
 			}
 			return closed(err)
 		}
 		if changes {
-			a.Forks.add(change{op: opUnwind, body: body})
+			a.Forks.add(change{op: opEhreg, body: body})
 		}
 	}
 	return nil
@@ -99,7 +97,7 @@ func (k *fork) repeatUnwind(c *change) error {
 		if c.fresh {
 			body = append(body, aboutUnwind(nil, false, k.unwindersAfter(k.LastImage))[8:]...)
 		}
-		if _, err := k.request(opUnwind, body); err == nil || !errors.Is(closed(err), ErrClosed) || try == 5 {
+		if _, err := k.request(opEhreg, body); err == nil || !errors.Is(closed(err), ErrClosed) || try == 5 {
 			return err
 		}
 		time.Sleep(time.Millisecond << (2 * try))

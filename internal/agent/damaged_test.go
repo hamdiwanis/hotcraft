@@ -49,7 +49,7 @@ var asks = map[string]func(a *Conn) error{
 	"Read":          func(a *Conn) error { _, err := a.Read(0, 8); return err },
 	"Images":        func(a *Conn) error { _, err := a.Images(); return err },
 	"stacks": func(a *Conn) error {
-		b, err := a.request(10, nil)
+		b, err := a.request(opStacks, nil)
 		if err == nil {
 			_, err = a.stacks(b)
 		}

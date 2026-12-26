@@ -120,7 +120,7 @@ func (a *Conn) Crashed() *Crash {
 // CrashedBefore returns the threads that crashed before code was replaced the
 // last time and that Crashed hasn't returned.
 func (a *Conn) CrashedBefore() ([]*Crash, error) {
-	v, err := a.ask(21, le.AppendUint64(nil, 1), 2)
+	v, err := a.ask(opSettle, le.AppendUint64(nil, 1), 2)
 	if err != nil {
 		return nil, err
 	}
@@ -140,14 +140,14 @@ func (a *Conn) CrashedBefore() ([]*Crash, error) {
 // anyCrashed reports whether some thread has crashed and waits. It works while
 // all are stopped.
 func (a *Conn) anyCrashed() (bool, error) {
-	v, err := a.ask(21, le.AppendUint64(nil, 0), 2)
+	v, err := a.ask(opSettle, le.AppendUint64(nil, 0), 2)
 	return err == nil && v[1] > 0, err
 }
 
 // crashedAt reports whether an address is in what the kernel wrote about a crash:
 // the thread doesn't go on where it says. It works while all are stopped.
 func (a *Conn) crashedAt(at uint64) bool {
-	yes, err := a.number(22, le.AppendUint64(nil, at))
+	yes, err := a.number(opCrashed, le.AppendUint64(nil, at))
 	return err == nil && yes != 0
 }
 
@@ -158,12 +158,12 @@ func (a *Conn) Resume(c *Crash, regs []uint64, vec [32]uint64, catches int) erro
 	body, _ = binary.Append(body, le, regs)
 	body, _ = binary.Append(body, le, vec[:])
 	body = le.AppendUint64(body, uint64(catches))
-	_, err := a.request(20, body)
+	_, err := a.request(opResume, body)
 	return err
 }
 
 // Drop lets the thread die of its signal, and the program with it.
 func (a *Conn) Drop(c *Crash) error {
-	_, err := a.request(20, le.AppendUint64(nil, c.slot))
+	_, err := a.request(opResume, le.AppendUint64(nil, c.slot))
 	return err
 }

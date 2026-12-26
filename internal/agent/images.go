@@ -25,7 +25,7 @@ type Loaded struct {
 }
 
 func (a *Conn) Images() ([]Loaded, error) {
-	b, err := a.request(60, nil)
+	b, err := a.request(opImages, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -54,10 +54,10 @@ var ErrPartly = errors.New("the system stopped hcc in the middle of a change, " 
 
 // ErrForbidden means that the program, or what started it, has the system refuse
 // new code.
-var ErrForbidden = errors.New("the program doesn't allow new code in its memory") // as in agent.c
+var ErrForbidden = errors.New(forbidden)
 
 // ErrTaken means that the first pool isn't free any more.
-var ErrTaken = errors.New("the program uses the memory that new code should get") // as in agent.c
+var ErrTaken = errors.New(taken)
 
 func refused(why string) error {
 	for _, e := range []error{ErrForbidden, ErrTaken} {
@@ -71,13 +71,11 @@ func refused(why string) error {
 // Partly says whether that has happened. Nothing can be patched any more.
 func (a *Conn) Partly() bool { return a.partly.Load() }
 
-const partly = "and only some functions have their new code" // as in agent.c
-
 func closed(err error) error {
 	if err != nil && strings.HasSuffix(err.Error(), partly) {
 		return ErrPartly
 	}
-	if err != nil && strings.HasSuffix(err.Error(), "a library was closed") {
+	if err != nil && strings.HasSuffix(err.Error(), unloaded) {
 		return ErrClosed
 	}
 	return err
@@ -85,13 +83,13 @@ func closed(err error) error {
 
 // DlsymIn looks in the library at an address, and in those it needs.
 func (a *Conn) DlsymIn(library uint64, name string) (uint64, error) {
-	return a.number(61, append(le.AppendUint64(nil, library), exported(name)...))
+	return a.number(opDlsymIn, append(le.AppendUint64(nil, library), exported(name)...))
 }
 
 // Keep has the library at an address stay loaded. It reports false if there is
 // none any more.
 func (a *Conn) Keep(library uint64) (bool, error) {
-	v, err := a.number(65, le.AppendUint64(nil, library))
+	v, err := a.number(opKeep, le.AppendUint64(nil, library))
 	return v == 1, err
 }
 
@@ -101,23 +99,23 @@ func (a *Conn) NewPool(from, to, size uint64) (uint64, error) {
 	body := func(from, to uint64) []byte {
 		return le.AppendUint64(le.AppendUint64(le.AppendUint64(nil, from), to), size)
 	}
-	at, err := a.number(62, body(from, to))
+	at, err := a.number(opPool, body(from, to))
 	if err != nil {
 		return 0, err
 	}
-	a.Forks.add(change{op: 62, body: body(at, 0)})
+	a.Forks.add(change{op: opPool, body: body(at, 0)})
 	return at, nil
 }
 
 // WriteIn is Write for the data of a library.
 func (a *Conn) WriteIn(addr uint64, b []byte) error {
-	_, err := a.request(3, append(le.AppendUint64(le.AppendUint64(nil, addr), 2), b...))
+	_, err := a.request(opWrite, append(le.AppendUint64(le.AppendUint64(nil, addr), 2), b...))
 	return closed(err)
 }
 
 // HoldLoads has threads that load a library wait for Go, 5 seconds at most.
 func (a *Conn) HoldLoads() error {
-	return a.change(63, le.AppendUint64(nil, 1))
+	return a.change(opHoldLoads, le.AppendUint64(nil, 1))
 }
 
 // Loads gets a number when a thread waits, or when a library was loaded in a
@@ -136,12 +134,12 @@ func (a *Conn) Later(n uint32) {
 
 // Claim reports whether a thread still waits. If so, it does for 5 seconds more.
 func (a *Conn) Claim() (bool, error) {
-	v, err := a.number(66, nil)
+	v, err := a.number(opClaim, nil)
 	return v > 0, err
 }
 
 func (a *Conn) Go(n uint32) error {
-	_, err := a.request(64, le.AppendUint64(nil, uint64(n)))
+	_, err := a.request(opGo, le.AppendUint64(nil, uint64(n)))
 	return err
 }
 

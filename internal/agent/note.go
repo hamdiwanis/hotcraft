@@ -90,9 +90,9 @@ func (a *Conn) Mark(now bool, hooks [][3]uint64, n Note) error {
 	for _, h := range hooks {
 		b = le.AppendUint64(le.AppendUint64(le.AppendUint64(b, h[0]), h[1]), h[2])
 	}
-	_, err := a.request(30, append(b, text...))
+	_, err := a.request(opMark, append(b, text...))
 	if err == nil { // its forks run no hooks
-		a.Forks.add(change{op: 30, body: append(le.AppendUint64(le.AppendUint64(nil, next), 0), text...)})
+		a.Forks.add(change{op: opMark, body: append(le.AppendUint64(le.AppendUint64(nil, next), 0), text...)})
 	}
 	return err
 }

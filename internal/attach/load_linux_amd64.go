@@ -212,7 +212,7 @@ func (t *Target) Load(ctx context.Context, lib string) (*agent.Conn, error) {
 		return nil, err
 	}
 	c, err := greet(ctx, conn, t.PID)
-	if err != nil && strings.HasSuffix(err.Error(), "no free memory near the program") && p.stay > 0 {
+	if err != nil && strings.HasSuffix(err.Error(), agent.NoRoom) && p.stay > 0 {
 		return nil, fmt.Errorf("the memory near the program is full: %d times, hcc attach has left something there that may still be in use. Start the program again", p.stay)
 	}
 	return c, err

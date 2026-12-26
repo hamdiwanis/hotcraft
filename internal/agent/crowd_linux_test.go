@@ -170,7 +170,7 @@ func TestStopsNewThreads(t *testing.T) {
 			t.Fatal(err)
 		}
 		for i := range 300 {
-			b, err := c.request(10, nil)
+			b, err := c.request(opStacks, nil)
 			if err != nil {
 				t.Fatalf("stop %d: %v", i, err)
 			}
@@ -185,7 +185,7 @@ func TestStopsNewThreads(t *testing.T) {
 					t.Errorf("stop %d missed a thread: %s", i, stat)
 				}
 			}
-			if _, err := c.request(35, nil); err != nil {
+			if _, err := c.request(opThaw, nil); err != nil {
 				t.Fatal(err)
 			}
 			time.Sleep(200 * time.Microsecond)
@@ -273,7 +273,7 @@ func TestRefusedQuietly(t *testing.T) {
 				t.Error(err)
 			}
 			if k.how == "vfork" { // hcc may have found its child, so ask the agent too
-				if _, err := c.request(5, nil); err == nil || !strings.Contains(err.Error(), "didn't stop in time") {
+				if _, err := c.request(opCommit, nil); err == nil || !strings.Contains(err.Error(), "didn't stop in time") {
 					t.Error(err)
 				}
 			}

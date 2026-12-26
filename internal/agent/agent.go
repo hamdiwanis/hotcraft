@@ -219,7 +219,7 @@ func Welcome(c *net.UnixConn, wait bool) (*Conn, error) {
 
 // Begun lets a program begin that waits for that.
 func (a *Conn) Begun() error {
-	_, err := a.request(53, nil)
+	_, err := a.request(opBegun, nil)
 	return err
 }
 
@@ -401,17 +401,17 @@ func (a *Conn) reply() ([]byte, error) {
 // ErrRestricted means that the program could be killed for what a request does.
 var ErrRestricted = errors.New("the program restricts its own system calls (seccomp) and could be killed for a patch")
 
-var errFiltered = fmt.Errorf("%w: a thread of the program restricts its own system calls (seccomp) and could be killed by a signal", ErrRefused) // as in agent.c
+var errFiltered = fmt.Errorf("%w: %s", ErrRefused, seccomp)
 
 // goesOn is what lets threads go on that wait for hcc.
-func goesOn(op uint32) bool { return op == 13 || op == 20 || op == 35 || op == 64 }
+func goesOn(op uint32) bool { return op == opRelease || op == opResume || op == opThaw || op == opGo }
 
 func (a *Conn) request(op uint32, body []byte) ([]byte, error) {
 	if !goesOn(op) && a.restricted() {
 		return nil, ErrRestricted
 	}
 	// The agent sends signals for these. A fork's first thread gets one before the agent can look at it.
-	if (op == 5 || op == 10) && pause.Filters(int(a.PID), int(a.PID)) > a.filters {
+	if (op == opCommit || op == opStacks) && pause.Filters(int(a.PID), int(a.PID)) > a.filters {
 		return nil, errFiltered
 	}
 	msg := le.AppendUint32(nil, op)
@@ -484,7 +484,9 @@ func (a *Conn) Waiting() time.Duration {
 }
 
 // Loading reports whether the unanswered request needs the loader's lock. The program holds that while it loads a library.
-func (a *Conn) Loading() bool { return slices.Contains([]uint32{2, 51, 60, 61, 65}, a.asked.Load()) }
+func (a *Conn) Loading() bool {
+	return slices.Contains([]uint32{opDlsym, opSpare, opImages, opDlsymIn, opKeep}, a.asked.Load())
+}
 
 // change makes a request that changes the program, and its forks after it.
 func (a *Conn) change(op uint32, body []byte) error {
@@ -504,7 +506,7 @@ func exported(name string) string {
 
 // Dlsym returns the address of an exported symbol, or 0.
 func (a *Conn) Dlsym(name string) (uint64, error) {
-	return a.number(2, []byte(exported(name)))
+	return a.number(opDlsym, []byte(exported(name)))
 }
 
 func (a *Conn) Write(addr uint64, b []byte, code bool) error {
@@ -513,47 +515,47 @@ func (a *Conn) Write(addr uint64, b []byte, code bool) error {
 	if code {
 		kind = 1
 	}
-	return a.change(3, append(le.AppendUint64(body, kind), b...))
+	return a.change(opWrite, append(le.AppendUint64(body, kind), b...))
 }
 
 // File takes the memory for code from a file at an offset (Linux). What Write
 // puts there doesn't change the file. If it fails, the memory is as before.
 func (a *Conn) File(addr, n, off uint64, path string) error {
 	body := le.AppendUint64(le.AppendUint64(le.AppendUint64(nil, addr), n), off)
-	_, err := a.request(80, append(body, path...))
+	_, err := a.request(opFile, append(body, path...))
 	return err
 }
 
 // Describe gives debuggers an object file. The result is for Forget.
 func (a *Conn) Describe(object []byte) (uint64, error) {
-	return a.number(70, object)
+	return a.number(opDebug, object)
 }
 
 func (a *Conn) Forget(object uint64) error {
-	_, err := a.request(71, le.AppendUint64(nil, object))
+	_, err := a.request(opForget, le.AppendUint64(nil, object))
 	return err
 }
 
 // Map gives the program memory at an address where it has none (Linux).
 func (a *Conn) Map(addr, n uint64) error {
-	return a.change(74, le.AppendUint64(le.AppendUint64(nil, addr), n))
+	return a.change(opMap, le.AppendUint64(le.AppendUint64(nil, addr), n))
 }
 
 // Signal chooses the signal that stops threads (Linux), 0 for the usual one.
 func (a *Conn) Signal(sig int) error {
-	_, err := a.request(73, le.AppendUint64(nil, uint64(sig)))
+	_, err := a.request(opSignal, le.AppendUint64(nil, uint64(sig)))
 	return err
 }
 
 // ThreadLocal gives a thread-local that a patch adds its place in the memory
 // that each thread has for them. Its initial value is at addr.
 func (a *Conn) ThreadLocal(offset, addr, n uint64) error {
-	return a.change(15, le.AppendUint64(le.AppendUint64(le.AppendUint64(nil, offset), addr), n))
+	return a.change(opTls, le.AppendUint64(le.AppendUint64(le.AppendUint64(nil, offset), addr), n))
 }
 
 // Thread returns the id of the agent's thread (Linux).
 func (a *Conn) Thread() (int, error) {
-	id, err := a.number(9, nil)
+	id, err := a.number(opThread, nil)
 	if err == nil {
 		a.met(int(id))
 	}
@@ -562,7 +564,7 @@ func (a *Conn) Thread() (int, error) {
 
 // Stacks does what a Pauser does with what it has learnt.
 func (a *Conn) Stacks(own [][2]uint64, learnt []pause.Frame) ([]pause.Stack, error) {
-	b, err := a.request(10, nil)
+	b, err := a.request(opStacks, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -570,7 +572,7 @@ func (a *Conn) Stacks(own [][2]uint64, learnt []pause.Frame) ([]pause.Stack, err
 		return a.stacks(b)
 	}
 	walk, err := pause.Copy(int(a.PID), own, learnt, registers(b))
-	if _, e := a.request(35, nil); e != nil { // the threads go on
+	if _, e := a.request(opThaw, nil); e != nil { // the threads go on
 		return nil, e
 	}
 	if err != nil {
@@ -590,17 +592,17 @@ func registers(b []byte) []uint64 {
 // Threads does what a Pauser does.
 func (a *Conn) Threads() (out []pause.Thread, err error) {
 	if runtime.GOOS != "darwin" {
-		b, err := a.request(10, nil)
+		b, err := a.request(opStacks, nil)
 		if err != nil {
 			return nil, err
 		}
 		out, err = pause.CopyThreads(int(a.PID), registers(b))
-		if _, e := a.request(35, nil); e != nil {
+		if _, e := a.request(opThaw, nil); e != nil {
 			return nil, e
 		}
 		return out, err
 	}
-	b, err := a.request(42, nil)
+	b, err := a.request(opThreads, nil)
 	for err == nil && len(b) > 0 {
 		var t struct {
 			PC, SP, FP, Link uint64
@@ -720,7 +722,7 @@ func (a *Conn) Outside(p pause.Pauser, code []pause.Code, since time.Time) error
 // that one of them may hold.
 func (a *Conn) Stop(p pause.Pauser, busy pause.Busy, f func() error) (time.Duration, error) {
 	still := func(yes uint64) error {
-		_, err := a.request(52, le.AppendUint64(nil, yes))
+		_, err := a.request(opStill, le.AppendUint64(nil, yes))
 		return err
 	}
 	if err := still(1); err != nil {
@@ -788,10 +790,10 @@ func (a *Conn) redirect(c Code, jump uint64, p pause.Pauser, fallback *string, a
 	for _, r := range c.Jumps {
 		body = le.AppendUint64(le.AppendUint64(body, r[0]), r[1])
 	}
-	if _, err := a.request(7, body); err != nil {
+	if _, err := a.request(opPrepare, body); err != nil {
 		return 0, err
 	}
-	for op, code := range map[uint32][][2]uint64{72: c.Was, 40: c.Back} {
+	for op, code := range map[uint32][][2]uint64{opExpect: c.Was, opOriginal: c.Back} {
 		if len(code) == 0 {
 			continue
 		}
@@ -833,7 +835,7 @@ func (a *Conn) redirect(c Code, jump uint64, p pause.Pauser, fallback *string, a
 					return err
 				}
 			}
-			_, err := a.request(8, nil)
+			_, err := a.request(opApply, nil)
 			return done(err)
 		})
 		if !errors.Is(err, pause.ErrUnavailable) {
@@ -859,24 +861,24 @@ func (a *Conn) redirect(c Code, jump uint64, p pause.Pauser, fallback *string, a
 		for _, e := range empty {
 			body = le.AppendUint64(le.AppendUint64(body, e.From), e.To)
 		}
-		if _, err := a.request(14, body); err != nil {
+		if _, err := a.request(opAvoid, body); err != nil {
 			return 0, err
 		}
 	}
 	var ns uint64
 	var err error
 	if runtime.GOOS != "linux" {
-		ns, err = a.number(5, nil)
-	} else if _, err = a.request(5, nil); err == nil { // the threads stand still
+		ns, err = a.number(opCommit, nil)
+	} else if _, err = a.request(opCommit, nil); err == nil { // the threads stand still
 		if shared := alone(); shared != nil {
-			_, err = a.request(35, nil)
+			_, err = a.request(opThaw, nil)
 			return 0, cmp.Or(err, shared)
 		}
-		ns, err = a.number(8, nil)
+		ns, err = a.number(opApply, nil)
 	}
 	if err = done(err); err != nil {
 		var i int
-		if _, no := fmt.Sscanf(err.Error(), "agent: in use: %d", &i); no != nil {
+		if _, no := fmt.Sscanf(err.Error(), "agent: "+inUse+"%d", &i); no != nil {
 			return 0, err
 		} else if i < len(old) {
 			return 0, &Busy{i, false}
@@ -906,7 +908,7 @@ func (a *Conn) Hold(want bool, timeout time.Duration) (Moment, error) {
 	if want {
 		w = 1
 	}
-	v, err := a.ask(11, le.AppendUint64(le.AppendUint64(nil, w), uint64(timeout.Milliseconds())), 4)
+	v, err := a.ask(opHold, le.AppendUint64(le.AppendUint64(nil, w), uint64(timeout.Milliseconds())), 4)
 	if err != nil {
 		return Moment{}, err
 	}
@@ -916,7 +918,7 @@ func (a *Conn) Hold(want bool, timeout time.Duration) (Moment, error) {
 // Call runs a hook of the program, or of the library at an address. It reports
 // false if the hook hasn't returned after the timeout.
 func (a *Conn) Call(hook, arg uint64, timeout time.Duration, library uint64) (bool, error) {
-	v, err := a.number(12, le.AppendUint64(le.AppendUint64(le.AppendUint64(le.AppendUint64(nil, hook), arg), uint64(timeout.Milliseconds())), library))
+	v, err := a.number(opCall, le.AppendUint64(le.AppendUint64(le.AppendUint64(le.AppendUint64(nil, hook), arg), uint64(timeout.Milliseconds())), library))
 	if err != nil {
 		return false, closed(err)
 	}
@@ -925,7 +927,7 @@ func (a *Conn) Call(hook, arg uint64, timeout time.Duration, library uint64) (bo
 
 // Release lets the held thread go on.
 func (a *Conn) Release() error {
-	_, err := a.request(13, nil)
+	_, err := a.request(opRelease, nil)
 	return err
 }
 
@@ -938,7 +940,7 @@ func (a *Conn) Pointers(into [][2]uint64) ([][2]uint64, error) {
 	for _, p := range into {
 		body = le.AppendUint64(le.AppendUint64(body, p[0]), p[1])
 	}
-	b, err := a.request(41, body)
+	b, err := a.request(opPointers, body)
 	if err != nil {
 		return nil, err
 	}
@@ -958,7 +960,7 @@ type Spare struct {
 }
 
 func (a *Conn) Spare() (s Spare, err error) {
-	v, err := a.ask(51, nil, 4)
+	v, err := a.ask(opSpare, nil, 4)
 	if err != nil {
 		return s, err
 	}
@@ -979,7 +981,7 @@ func (a *Conn) Begin(pairs [][2]uint64, writes []Write) error {
 	for _, r := range pairs {
 		body = le.AppendUint64(le.AppendUint64(body, r[0]), r[1])
 	}
-	if _, err := a.request(7, body); err != nil {
+	if _, err := a.request(opPrepare, body); err != nil {
 		return err
 	}
 	body = nil
@@ -988,14 +990,14 @@ func (a *Conn) Begin(pairs [][2]uint64, writes []Write) error {
 		body = append(body, w.Data...)
 	}
 	a.Forks.begin()
-	_, err := a.request(50, body)
+	_, err := a.request(opBegin, body)
 	return err
 }
 
 func (a *Conn) Read(addr, n uint64) (all []byte, err error) {
 	for {
 		part := min(n-uint64(len(all)), 1<<26)
-		b, err := a.request(6, le.AppendUint64(le.AppendUint64(nil, addr+uint64(len(all))), part))
+		b, err := a.request(opRead, le.AppendUint64(le.AppendUint64(nil, addr+uint64(len(all))), part))
 		if err != nil {
 			return nil, closed(err)
 		}

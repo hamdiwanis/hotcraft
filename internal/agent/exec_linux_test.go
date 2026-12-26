@@ -176,7 +176,7 @@ func TestPoolOfForks(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := k.request(62, le.AppendUint64(le.AppendUint64(le.AppendUint64(nil, at), 0), size)); err != nil {
+		if _, err := k.request(opPool, le.AppendUint64(le.AppendUint64(le.AppendUint64(nil, at), 0), size)); err != nil {
 			t.Errorf("%s: %v", im.Path, err)
 		}
 	}

@@ -16,7 +16,7 @@ func TestUnwinderGone(t *testing.T) {
 	code := make([]byte, 24)
 	le.PutUint64(code, c.FirstPool)
 	gone := unwinder{image.Unwinder{Register: 16, Search: 16}, images[len(images)-1].ID + 100}
-	if _, err := c.request(opUnwind, aboutUnwind(code, true, []unwinder{gone})); err != nil {
+	if _, err := c.request(opEhreg, aboutUnwind(code, true, []unwinder{gone})); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := c.Images(); err != nil {

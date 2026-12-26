@@ -171,7 +171,7 @@ func (f *Forks) Fit(fits func(Loaded) error) {
 // Own notes that something was done to the program or to the library at an
 // address that its forks can't repeat.
 func (a *Conn) Own(at uint64, why string) error {
-	if _, err := a.request(3, le.AppendUint64(le.AppendUint64(nil, a.FirstPool), 0)); err != nil {
+	if _, err := a.request(opWrite, le.AppendUint64(le.AppendUint64(nil, a.FirstPool), 0)); err != nil {
 		return err
 	}
 	a.Forks.add(change{code: &Code{Jumps: [][2]uint64{{at}}, Uses: map[uint64][]uint64{at: {at}}, Alone: why}})
@@ -350,7 +350,7 @@ func (k *fork) gone(late <-chan time.Time) bool {
 // repeat makes a change that the program got. It reports whether the fork runs
 // other code now. It doesn't if it has none of the libraries that this is about.
 func (f *Forks) repeat(k *fork, c *change) (got bool, err error) {
-	if c.op == opUnwind {
+	if c.op == opEhreg {
 		return false, k.repeatUnwind(c)
 	} else if c.code == nil {
 		_, err := k.request(c.op, c.body)
