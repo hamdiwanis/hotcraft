@@ -388,10 +388,19 @@ func TestEarlyLayoutOfLambdas(t *testing.T) {
 	a.start("off", nil, a.dir)
 	first := a.next()
 	a.want(first, "extra", "11")
-	if runtime.GOOS == "linux" && a.signals() {
+	const was, moved = "int x = 1;", "int x = 1;\n\tint lives = 3;\n\tint armour = 4;"
+	said := a.early("carry.h", "\tint lives = 3;\n", "", was, moved)
+	if runtime.GOOS == "linux" && strings.Contains(said, "the stacks of the threads can't be read") {
+		a.refused(said, "a layout changed")
+		a.edit("carry.h", "\t// NEW", "\tint lives = 3;\n\t// NEW", moved, was)
+		a.patched(a.edit("main.cpp", "10 * (first", "20 * (first"), "*")
+		a.want(a.next(), "extra", "21", "lives", first["lives"], "pid", first["pid"])
+		if !a.signals() {
+			t.Error("hotcraft could have read the stacks")
+		}
 		return
 	}
-	a.patched(a.early("carry.h", "\tint lives = 3;\n", "", "int x = 1;", "int x = 1;\n\tint lives = 3;\n\tint armour = 4;"), "round(int)", "*")
+	a.patched(said, "round(int)", "*")
 	a.want(a.next(), "extra", "11", "lives", first["lives"], "pid", first["pid"])
 }
 
