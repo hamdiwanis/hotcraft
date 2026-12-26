@@ -21,6 +21,7 @@ import (
 
 	"github.com/hamdiwanis/hotcraft/internal/agent"
 	"github.com/hamdiwanis/hotcraft/internal/private"
+	"github.com/hamdiwanis/hotcraft/internal/trust"
 )
 
 //go:embed lib/record.c
@@ -169,7 +170,7 @@ func (m made) add(commands []*command, own []string, began time.Time) {
 type made map[string]*product
 
 func read(path string) (made, error) {
-	b, err := os.ReadFile(path)
+	b, err := trust.Read(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return made{}, nil
 	} else if err != nil {

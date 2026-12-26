@@ -244,7 +244,7 @@ func TestDocsVariables(t *testing.T) {
 	internal := []string{
 		"HOTCRAFT_SOCKET", "HOTCRAFT_RECORD", "HOTCRAFT_RECORD_WITH", "HOTCRAFT_ATTACH_LIB", "HOTCRAFT_ATTACH_SOCKET", "HOTCRAFT_ATTACH_SCRIPT",
 		"PATH", "PWD", "HOMEBREW_PREFIX", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
-		"LANG", "LC_ALL", "LC_CTYPE", "PRETTY_NAME", "SUDO_USER",
+		"LANG", "LC_ALL", "LC_CTYPE", "PRETTY_NAME", "SUDO_USER", "SUDO_UID",
 		"L_Z",                             // in names
 		"ASAN_OPTIONS",                    // the doctor explains it
 		"HOTCRAFT_POOL", "HOTCRAFT_SETUP", // for tests

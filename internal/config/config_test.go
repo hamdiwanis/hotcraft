@@ -7,6 +7,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/hamdiwanis/hotcraft/internal/trust"
 )
 
 func write(t *testing.T, path, text string) {
@@ -95,17 +97,7 @@ func TestMistakes(t *testing.T) {
 }
 
 func TestOwner(t *testing.T) {
-	const me, evil, friend = 1000, 1001, 1002
-	for _, c := range []struct {
-		file, folder uint32
-		want         bool
-	}{
-		{me, me, true}, {0, me, true}, {friend, friend, true}, {evil, me, false}, {evil, 0, false},
-	} {
-		if got := trusted(c.file, c.folder, me); got != c.want {
-			t.Errorf("a file of %d in a folder of %d: %v", c.file, c.folder, got)
-		}
-	}
+	const evil = 1001
 	if os.Getuid() != 0 {
 		return // only root can give files away
 	}
@@ -116,7 +108,7 @@ func TestOwner(t *testing.T) {
 	planted := filepath.Join(dir, Name)
 	check := func(what string) {
 		t.Helper()
-		if s, err := Find(mine); !errors.Is(err, ErrForeign) {
+		if s, err := Find(mine); !errors.As(err, new(*trust.Foreign)) {
 			t.Errorf("%s: %+v %v", what, s, err)
 		}
 		os.Remove(planted)

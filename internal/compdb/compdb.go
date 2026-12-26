@@ -12,6 +12,8 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+
+	"github.com/hamdiwanis/hotcraft/internal/trust"
 )
 
 type Entry struct {
@@ -61,7 +63,7 @@ func Load(dir string) ([]Entry, error) {
 // All returns the commands as the project has them.
 func All(dir string) ([]Entry, error) {
 	path := Path(dir)
-	b, err := os.ReadFile(path)
+	b, err := trust.Read(path)
 	if err != nil {
 		return nil, err
 	}

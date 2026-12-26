@@ -585,3 +585,19 @@ func (a *app) tryEdit(file, old, new string) {
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }
+
+// turnedAway checks that hotcraft doesn't start, and says why.
+func (a *app) turnedAway(want ...string) {
+	a.t.Helper()
+	select {
+	case err := <-a.done:
+		a.done <- err
+		said := strings.Join(a.snapshot(&a.log), "\n")
+		if err == nil || slices.ContainsFunc(want, func(w string) bool { return !strings.Contains(said, w) }) {
+			a.t.Errorf("hotcraft ended with %v and said %q, want %q", err, said, want)
+		}
+		a.done = make(chan error, 1) // the program goes on
+	case <-time.After(wait()):
+		a.t.Fatal("hotcraft doesn't end")
+	}
+}

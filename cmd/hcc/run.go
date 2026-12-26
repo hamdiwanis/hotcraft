@@ -731,7 +731,7 @@ func (r *runner) enter(v *session.Visit) error {
 	plain := r.s.Deoptimized()
 	if v.New {
 		err := r.during(nil, func(ctx context.Context) error {
-			_, err := r.s.Read(ctx, r.db, r.exe)
+			_, err := r.read(ctx)
 			return err
 		})
 		if err != nil {
@@ -1417,7 +1417,7 @@ func (r *runner) rebuild(saved time.Time) error {
 		}
 		if err == nil {
 			err = r.during(seen, func(ctx context.Context) (err error) {
-				compiled, err = r.s.Read(ctx, r.db, r.exe)
+				compiled, err = r.read(ctx)
 				return err
 			})
 			out = ""

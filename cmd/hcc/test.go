@@ -10,6 +10,7 @@ import (
 
 	"github.com/hamdiwanis/hotcraft/internal/compdb"
 	"github.com/hamdiwanis/hotcraft/internal/partial"
+	"github.com/hamdiwanis/hotcraft/internal/trust"
 )
 
 func prepareTest(args []string) (*runner, error) {
@@ -30,7 +31,10 @@ func prepareTest(args []string) (*runner, error) {
 	if err != nil {
 		return nil, err
 	}
-	if *db == "" {
+	trust.Named(".") // the test runs anyway
+	trust.Named(src)
+	named := *db != ""
+	if !named {
 		if *db, err = database(src); err != nil {
 			return nil, err
 		}
@@ -38,13 +42,16 @@ func prepareTest(args []string) (*runner, error) {
 	if *db, err = filepath.Abs(*db); err != nil {
 		return nil, err
 	}
+	if named {
+		trust.Named(compdb.Path(*db))
+	}
 	logTo(*log)
 	o := partial.Options{DB: *db, Source: src, Target: *target, All: *verbose, Say: func(text string) { say("·", "%s", text) }}
 	began := time.Now()
 	r := &runner{began: began, verbose: *verbose, ahead: true} // the next hcc test builds what has changed
 	r.listen()
 	if err := r.during(nil, func(ctx context.Context) error { return partial.Build(ctx, o) }); err != nil {
-		return nil, err
+		return nil, distrust(err, folder(*db), 0)
 	}
 	dir, exe, err := o.Dir()
 	if err != nil {

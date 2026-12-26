@@ -87,7 +87,10 @@ hcc attach -p build PID
 This edits a program that is already running, without a restart. `PID` is its
 process number. Without `-p`, hcc looks for `compile_commands.json` next to the
 program, and otherwise uses the commands that it learned from an earlier `-build`.
-The sources must be the ones the program was built from.
+If that file belongs to somebody else, for example because you are root, hcc wants
+`-p`: it [runs no commands of other users](../SECURITY.md#whose-files-it-trusts) that
+you didn't name. With `sudo`, your own files are fine. The sources must be the ones
+the program was built from.
 
 When hcc ends, or is killed, the program goes on with the code it has. Another hcc
 can attach if nothing was patched. After a patch it refuses, and says which

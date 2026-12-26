@@ -18,6 +18,7 @@ import (
 
 	"github.com/hamdiwanis/hotcraft/internal/compdb"
 	"github.com/hamdiwanis/hotcraft/internal/image"
+	"github.com/hamdiwanis/hotcraft/internal/trust"
 )
 
 func TestMain(m *testing.M) {
@@ -341,6 +342,24 @@ func TestSecrets(t *testing.T) {
 		f.builds(`touch p.c`)
 		if b, err := os.ReadFile(f.r.Path); err != nil || strings.Contains(string(b), "hunter2") {
 			f.Errorf("the next build keeps it: %v %s", err, b)
+		}
+	})
+}
+
+func TestRecordingOfOthers(t *testing.T) {
+	both(t, func(f *folder) {
+		f.write("p.c", "int main(void) { return 0; }\n")
+		f.builds(`$CC -g p.c -o p`)
+		p, cache := filepath.Join(f.dir, "p"), filepath.Dir(filepath.Dir(filepath.Dir(f.r.Path)))
+		if got := find(p, cache, ""); got != f.r.Path {
+			f.Errorf("found %q", got)
+		}
+		os.Chmod(f.r.Path, 0o666)
+		if got := find(p, cache, ""); got != "" {
+			f.Errorf("found %q", got)
+		}
+		if _, _, err := Load(f.r.Path, p, nil, 2, run); !errors.As(err, new(*trust.Foreign)) {
+			f.Errorf("read what everybody can write to: %v", err)
 		}
 	})
 }

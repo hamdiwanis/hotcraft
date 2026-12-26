@@ -19,6 +19,11 @@ another user than root, with `--cap-drop ALL` and with
 `--security-opt no-new-privileges`. Podman hasn't been tried, and neither has a
 folder that Docker shares from a Mac.
 
+- **As root, with your own project:** with `-v`, the files belong to you, and in the
+  container you are somebody else. `hcc run` and `hcc test` work all the same: they
+  trust who owns the folder where you start them. `hcc attach` wants you to name the
+  folder of `compile_commands.json` with `-p`.
+  [Why](../SECURITY.md#whose-files-it-trusts).
 - **Read-only containers** need one place to write, for hcc's files:
   `--tmpfs /tmp:exec -e XDG_CACHE_HOME=/tmp/cache`. Without `:exec`, Docker lets no
   library load from there.

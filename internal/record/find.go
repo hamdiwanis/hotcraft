@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/private"
+	"github.com/hamdiwanis/hotcraft/internal/trust"
 )
 
 // Find returns the last recording of a build that made the program, or nothing.
@@ -35,7 +36,7 @@ func find(exe, own, other string) string {
 		return at
 	}
 	// The other user must be able to go on with theirs.
-	b, err := os.ReadFile(at)
+	b, err := trust.Read(at)
 	rel, _ := filepath.Rel(from, at)
 	at = filepath.Join(own, rel)
 	if err != nil || os.MkdirAll(filepath.Dir(at), 0o700) != nil || os.WriteFile(at, b, 0o600) != nil {

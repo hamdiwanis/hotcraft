@@ -6,13 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
-	"syscall"
+
+	"github.com/hamdiwanis/hotcraft/internal/trust"
 )
 
 const Name = "hotcraft.json"
@@ -70,17 +70,14 @@ func (s *Settings) keys() []key {
 	}
 }
 
-// Somebody else could have put the file there, to have their commands run.
-var ErrForeign = errors.New("it belongs to another user")
-
 // It returns nil if there is no file in dir or above it.
 func Find(dir string) (*Settings, error) {
 	for at := dir; ; at = filepath.Dir(at) {
 		path := filepath.Join(at, Name)
-		if link, err := os.Lstat(path); err == nil {
-			b, err := read(path, link, dir)
+		if _, err := os.Lstat(path); err == nil {
+			b, err := trust.Read(path)
 			if err != nil {
-				return nil, fmt.Errorf("%s: %w", path, err)
+				return nil, err
 			}
 			return parse(path, b)
 		}
@@ -89,34 +86,6 @@ func Find(dir string) (*Settings, error) {
 		}
 	}
 }
-
-func read(path string, link os.FileInfo, start string) ([]byte, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	file, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	folder, err := os.Stat(start)
-	if err != nil {
-		return nil, err
-	}
-	for _, fi := range []os.FileInfo{link, file} {
-		if !trusted(owner(fi), owner(folder), uint32(os.Getuid())) {
-			return nil, ErrForeign
-		}
-	}
-	return io.ReadAll(f)
-}
-
-func trusted(file, folder, me uint32) bool {
-	return file == me || file == 0 || file == folder
-}
-
-func owner(fi os.FileInfo) uint32 { return fi.Sys().(*syscall.Stat_t).Uid }
 
 func parse(path string, b []byte) (*Settings, error) {
 	line := func(at int64) int { return 1 + bytes.Count(b[:at], []byte("\n")) }

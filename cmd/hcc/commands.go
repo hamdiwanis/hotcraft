@@ -11,8 +11,10 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/hamdiwanis/hotcraft/internal/compdb"
 	"github.com/hamdiwanis/hotcraft/internal/record"
 	"github.com/hamdiwanis/hotcraft/internal/session"
+	"github.com/hamdiwanis/hotcraft/internal/trust"
 )
 
 func (r *runner) folder() string {
@@ -20,6 +22,29 @@ func (r *runner) folder() string {
 		return filepath.Dir(r.exe)
 	}
 	return r.db
+}
+
+// distrust says what to do about a file that somebody else can change. dir has
+// the compile commands.
+func distrust(err error, dir string, pid int) error {
+	var f *trust.Foreign
+	if !errors.As(err, &f) {
+		return err
+	}
+	const refused = "hcc doesn't run the commands in it"
+	if f.UID < 0 {
+		return fmt.Errorf("%w, so %s. Change that with chmod o-w, or, if you trust all of them, name the folder with -p %s", err, refused, compdb.Quote(here(dir)))
+	}
+	text := ""
+	if pid != 0 && os.Geteuid() == 0 {
+		text = fmt.Sprintf(". If the program is theirs too, you can also run hcc as %s", f.Owner())
+	}
+	return fmt.Errorf("%w, so %s. If you trust %s, name the folder with -p %s%s", err, refused, f.Owner(), compdb.Quote(here(dir)), text)
+}
+
+func (r *runner) read(ctx context.Context) (int, error) {
+	compiled, err := r.s.Read(ctx, r.db, r.exe)
+	return compiled, distrust(err, r.folder(), r.pid)
 }
 
 func (r *runner) hasDatabase() bool {
@@ -43,6 +68,9 @@ func (r *runner) record() error {
 }
 
 func (r *runner) findCommands() {
+	if r.pid == 0 {
+		trust.Named(r.exe)
+	}
 	switch {
 	case r.db != "":
 	case r.rec != nil && !r.hasDatabase():
@@ -58,6 +86,8 @@ func (r *runner) findCommands() {
 
 func (r *runner) advise(err error) error {
 	switch {
+	case errors.As(err, new(*trust.Foreign)):
+		return distrust(err, r.folder(), r.pid)
 	case r.pid == 0 && runs(r.exe) != "":
 		return fmt.Errorf("%s is a script. Name the program that it starts with -exe", r.exe)
 	case errors.Is(err, session.ErrUnknown):

@@ -162,7 +162,7 @@ func (r *runner) again(saved time.Time) error {
 		return r.rebuild(saved)
 	case errors.Is(err, session.ErrRebuilt):
 		err = r.lately(&saved, func(ctx context.Context) error {
-			_, err := r.s.Read(ctx, r.db, r.exe)
+			_, err := r.read(ctx)
 			return err
 		})
 		if err == nil {

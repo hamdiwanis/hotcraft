@@ -43,6 +43,9 @@ Without a program, it only checks the computer.
 |---|---|
 | `main.c was changed after app was built; build it again first` | Give hcc the build command with `-build`, or build first. Some builds don't link again if only a comment changed; add `&& touch app` to the command |
 | `hcc doesn't know how app is compiled, because the build had no reason to do it now.` | Make a clean build once. See [Makefile](build-systems.md#makefile) |
+| `build/compile_commands.json belongs to ann, so hcc doesn't run the commands in it. If you trust ann, name the folder with -p build` | hcc would run ann's commands as you. If that is fine, do it. [Whose files hcc trusts](../SECURITY.md#whose-files-it-trusts) |
+| `every user can write to build, so hcc doesn't run the commands in it. Change that with chmod o-w, or, if you trust all of them, name the folder with -p build` | One of the two: `chmod o-w build` |
+| `hotcraft.json belongs to ann, so hcc doesn't use it. If you trust ann, start hcc in the folder of the file` | hcc goes on without its settings. In that folder it uses them |
 | `the program ended at once` | Does it run without hcc, from the same folder? |
 | `run.sh is a script. Name the program that it starts with -exe` | [Do that](commands.md#a-script-that-starts-the-program) |
 | `./run.sh hasn't started build/app yet, or it did so without LD_PRELOAD and HOTCRAFT_SOCKET, which hcc has set for it` | The script has to pass on the environment. `sudo` and `env -i` don't. If it preloads a library itself, it has to keep hcc's: `LD_PRELOAD="$LD_PRELOAD:libjemalloc.so"` |
@@ -79,6 +82,7 @@ write it only when something in it is different.
 | `this system lets nobody look into a running program (kernel.yama.ptrace_scope is 3)` | Start the program with `hcc run` |
 | `the system doesn't let hcc look into pid 42 (ptrace); a container needs the capability SYS_PTRACE for that` | See [containers](containers.md#ptrace) |
 | `pid 42 belongs to root: run hcc as that user or with sudo` | Do that |
+| `app/compile_commands.json belongs to ann, so hcc doesn't run the commands in it. If you trust ann, name the folder with -p app. If the program is theirs too, you can also run hcc as ann` | As root, hcc would run ann's commands as root. Better run hcc as ann, or let ann start `sudo hcc attach`. In a container with your own project, use `-p`. [Whose files hcc trusts](../SECURITY.md#whose-files-it-trusts) |
 | `another program looks into this one: gdb, pid 43. End that first` | Often a debugger |
 | `the program is stopped; let it go on first, with fg or kill -CONT 42` | Do that |
 | `there is no program with pid 42` | It has ended, or the number is wrong |

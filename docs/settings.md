@@ -81,6 +81,6 @@ ended. What it prints appears among hcc's own messages.
 
 A `hotcraft.json` is as trusted as a Makefile: hcc runs what is in it. Read it
 before you start hcc in a project from somebody else. `hcc run` prints the
-program and the commands that it takes from the file. A file that belongs to
-another user is left alone, unless the folder where you start hcc is theirs
-too.
+program and the commands that it takes from the file. If another user could have
+written it, hcc doesn't use it, unless the folder where you start hcc is theirs too:
+[whose files hcc trusts](../SECURITY.md#whose-files-it-trusts).

@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +18,7 @@ import (
 	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/child"
+	"github.com/hamdiwanis/hotcraft/internal/trust"
 )
 
 // A project leaves all compiles to its own build tool, so files come out as in a full build.
@@ -27,11 +30,13 @@ type project interface {
 
 func open(ctx context.Context, dir string, say func(string)) (project, error) {
 	for d := dir; ; d = filepath.Dir(d) {
-		if exists(filepath.Join(d, "build.ninja")) {
-			return &ninja{ctx: ctx, dir: d, tool: tool(d, "ninja"), say: say}, nil
+		if file := filepath.Join(d, "build.ninja"); exists(file) {
+			t, err := tool(file, d, "ninja")
+			return &ninja{ctx: ctx, dir: d, tool: t, say: say}, err
 		}
-		if exists(filepath.Join(d, "CMakeFiles", "Makefile2")) {
-			return &makefiles{ctx: ctx, dir: d, tool: tool(d, "make"), say: say}, nil
+		if file := filepath.Join(d, "CMakeFiles", "Makefile2"); exists(file) {
+			t, err := tool(file, d, "make")
+			return &makefiles{ctx: ctx, dir: d, tool: t, say: say}, err
 		}
 		if d == filepath.Dir(d) {
 			return nil, fmt.Errorf("%s isn't built by Ninja or by Makefiles from CMake; start the test with hcc run -build CMD", dir)
@@ -46,12 +51,19 @@ func exists(path string) bool {
 
 var makeProgram = regexp.MustCompile(`(?m)^CMAKE_MAKE_PROGRAM:\w+=(.+)$`)
 
-func tool(dir, name string) string {
-	b, _ := os.ReadFile(filepath.Join(dir, "CMakeCache.txt"))
-	if m := makeProgram.FindSubmatch(b); m != nil {
-		return string(m[1])
+// tool returns the program that builds what the file says.
+func tool(file, dir, name string) (string, error) {
+	if err := trust.Check(file); err != nil {
+		return "", err
 	}
-	return name
+	b, err := trust.Read(filepath.Join(dir, "CMakeCache.txt"))
+	if m := makeProgram.FindSubmatch(b); m != nil {
+		return string(m[1]), nil
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		err = nil
+	}
+	return name, err
 }
 
 type ninja struct {

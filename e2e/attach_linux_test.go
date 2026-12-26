@@ -74,22 +74,6 @@ func (a *app) attach(cmd *exec.Cmd) {
 	a.begin(os.Getenv("HOTCRAFT_FAST"), "attach", "-v", "-p", a.dir, strconv.Itoa(cmd.Process.Pid))
 }
 
-// turnedAway checks that hotcraft doesn't start, and says why.
-func (a *app) turnedAway(want ...string) {
-	a.t.Helper()
-	select {
-	case err := <-a.done:
-		a.done <- err
-		said := strings.Join(a.snapshot(&a.log), "\n")
-		if err == nil || slices.ContainsFunc(want, func(w string) bool { return !strings.Contains(said, w) }) {
-			a.t.Errorf("hotcraft ended with %v and said %q, want %q", err, said, want)
-		}
-		a.done = make(chan error, 1) // the program goes on
-	case <-time.After(wait()):
-		a.t.Fatal("hotcraft doesn't end")
-	}
-}
-
 // detach ends hotcraft the way Ctrl-C does.
 func (a *app) detach() {
 	a.t.Helper()
@@ -953,4 +937,34 @@ func TestStopAttach(t *testing.T) {
 		t.Errorf("state was lost: %v", st)
 	}
 	a.detach()
+}
+
+func TestAttachAsRoot(t *testing.T) {
+	t.Parallel()
+	a, cmd := alone(t, "app", "4")
+	a.write("hotcraft.json", `{"compile_commands": "."}`)
+	ran := a.marked()
+	a.give(54321)
+	a.cwd = a.dir
+	pid := strconv.Itoa(cmd.Process.Pid)
+	a.starts("attach", pid)
+	a.turnedAway("hotcraft.json belongs to user 54321, so hcc doesn't use it. If you trust user 54321, name the folder of their compile_commands.json with -p",
+		"compile_commands.json belongs to user 54321, so hcc doesn't run the commands in it. If you trust user 54321, name the folder with -p .", "run hcc as user 54321")
+	a.env = []string{"SUDO_UID=54322"}
+	a.starts("attach", pid)
+	a.turnedAway("compile_commands.json belongs to user 54321")
+	if ran() {
+		t.Fatal("hcc ran another user's command as root")
+	}
+	a.env = []string{"SUDO_UID=54321"}
+	a.starts("attach", pid)
+	a.waitLog("watching")
+	a.detach()
+	a.env = nil
+	a.starts("attach", "-v", "-p", ".", pid)
+	a.waitLog("watching")
+	a.patched(a.edit("main.cpp", `return "v1"`, `return "v2"`), "label()")
+	if a.want(a.next(), "label", "v2"); !ran() {
+		t.Error("this doesn't tell what ran")
+	}
 }

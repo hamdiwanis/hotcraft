@@ -13,6 +13,7 @@ import (
 	"github.com/hamdiwanis/hotcraft/internal/compdb"
 	"github.com/hamdiwanis/hotcraft/internal/config"
 	"github.com/hamdiwanis/hotcraft/internal/session"
+	"github.com/hamdiwanis/hotcraft/internal/trust"
 )
 
 // compileLimit is long enough for the slowest file that compiles at all.
@@ -24,9 +25,16 @@ func (r *runner) configure(fs *flag.FlagSet, log *string) error {
 	if err != nil {
 		return err
 	}
+	if r.pid == 0 { // what is there runs anyway
+		trust.Named(here)
+	}
+	if r.db != "" {
+		trust.Named(compdb.Path(r.db))
+	}
 	set, err := config.Find(here)
-	if errors.Is(err, config.ErrForeign) {
-		say("!", "%v, so hcc doesn't use it", err)
+	var f *trust.Foreign
+	if errors.As(err, &f) {
+		say("!", "%v, so hcc doesn't use it. %s", err, r.toUse(f))
 		return nil
 	}
 	if set == nil || err != nil {
@@ -49,6 +57,9 @@ func (r *runner) configure(fs *flag.FlagSet, log *string) error {
 		}
 	}
 	path("p", &r.db, set.CompileCommands)
+	if r.db != "" {
+		trust.Named(compdb.Path(r.db))
+	}
 	path("log", log, set.Log)
 	path("exe", &r.exe, set.Exe)
 
@@ -92,6 +103,17 @@ func (r *runner) configure(fs *flag.FlagSet, log *string) error {
 		say("›", "from %s\n%s", set.Path, strings.Join(taken, "\n"))
 	}
 	return nil
+}
+
+// toUse says how to use the settings of somebody else all the same.
+func (r *runner) toUse(f *trust.Foreign) string {
+	switch {
+	case f.UID < 0:
+		return "Change that with chmod o-w"
+	case r.pid != 0:
+		return "If you trust " + f.Owner() + ", name the folder of their compile_commands.json with -p"
+	}
+	return "If you trust " + f.Owner() + ", start hcc in the folder of the file"
 }
 
 func (r *runner) choices() session.Settings {
