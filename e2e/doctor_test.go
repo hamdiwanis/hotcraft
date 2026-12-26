@@ -69,7 +69,12 @@ func TestDoctor(t *testing.T) {
 	a.write("app", "#!/bin/sh\n")
 	a.doctor(1, "✗ ./app is a script", "Name the program that it starts with -exe")
 	os.Remove(filepath.Join(a.dir, "app"))
-	a.doctor(1, "✗ ", "Build it first: sh build.sh")
+	a.doctor(0, "! there is no ./app", "hcc run builds it first, with sh build.sh")
+	for program, want := range map[string]string{"./app": "Build it first", "app": "If it is in this folder, write ./app", "./main.cpp": "Give hcc the program itself"} {
+		if said, code := a.in("doctor", "--", program); code != 1 || !strings.Contains(said, want) {
+			t.Errorf("%s: %d %s", program, code, said)
+		}
+	}
 }
 
 func TestDoctorOld(t *testing.T) {
@@ -119,13 +124,15 @@ func TestDoctorBuilds(t *testing.T) {
 		t.Parallel()
 		a := buildWith(t, "app", options("-O0"))
 		a.sh(env("CXX", "c++"), "-o", "app", "-pthread", "main.cpp.o", "other.cpp.o", "hot.cpp.o", "util.c.o")
-		a.doctor(0, "! ./app has no debug information", "Compile and link it with -g")
+		a.doctor(0, "! ./app has no debug information", "Build with -g, and without -flto\n")
+		a.write("CMakeCache.txt", "# cache\nCMAKE_BUILD_TYPE:STRING=\n")
+		a.doctor(0, "Switch to a debug build with cmake -DCMAKE_BUILD_TYPE=Debug")
 	})
 	t.Run("stripped", func(t *testing.T) {
 		t.Parallel()
 		a := build(t, "app")
 		a.sh("strip", "app")
-		a.doctor(1, "✗ ./app has no symbols")
+		a.doctor(1, "✗ ./app has no symbols", "Take -s and strip out of the build")
 	})
 	if runtime.GOOS != "linux" {
 		return

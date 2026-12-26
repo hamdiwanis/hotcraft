@@ -177,8 +177,16 @@ func (d *doctor) program() string {
 		name, exe = d.exe, d.exe
 		_, err = os.Stat(exe)
 	}
-	if err != nil {
-		d.wrong(d.again("Build it first"), "%v", err)
+	switch {
+	case err == nil:
+	case errors.Is(err, exec.ErrNotFound):
+		d.wrong("If it is in this folder, write ./"+name, "there is no program %s in the folders of PATH", name)
+		return ""
+	case errors.Is(err, fs.ErrNotExist):
+		d.unbuilt("Build it first", "there is no "+name)
+		return ""
+	default:
+		d.wrong("Give hcc the program itself", "%v", err)
 		return ""
 	}
 	f, err := image.Look(exe)
@@ -194,12 +202,13 @@ func (d *doctor) program() string {
 	case f.Setuid:
 		d.wrong("Take that away from the debug build with chmod ug-s, and start it as the user it needs", "%s runs as another user than the one who starts it, and the system loads no library into such a program", name)
 	case f.Stripped:
-		d.wrong(d.again("Link it without -s, don't run strip on it, and build it again"), "%s has no symbols, so hcc can't find its functions", name)
+		d.wrong("Take -s and strip out of the build, and link it again", "%s has no symbols, so hcc can't find its functions", name)
 	case locked(exe):
 		d.wrong("Sign the debug build without it, for example with codesign -f -s - "+name+". In Xcode, turn Hardened Runtime off for Debug", "%s is signed with the hardened runtime, and macOS then keeps hcc's library out", name)
 	default:
 		if f.Bare {
-			d.doubt(d.again("Compile and link it with -g"), "%s has no debug information. hcc then can't tell files with the same name apart, and debuggers show little", name)
+			db := cmp.Or(d.db, filepath.Dir(exe))
+			d.doubt(debugBuild(db, &session.Unfit{Lost: []string{name}}), "%s has no debug information. hcc then can't tell files with the same name apart, and debuggers show little", name)
 		} else {
 			d.good("%s is a program that hcc can load its library into", name)
 		}
@@ -256,22 +265,15 @@ func (d *doctor) commands(exe string) {
 	var ce *session.CompileError
 	var old *session.Outdated
 	var re *link.Restart
-	outdated := func(text string) {
-		tell, fix := d.wrong, "Build it again"
-		if d.command != "" {
-			tell, fix = d.doubt, "hcc run builds it first, with "+d.command+". Before that, the doctor can't check how the files compile"
-		}
-		tell(fix, "%s", text)
-	}
 	switch {
 	case errors.As(err, &ce):
 		d.wrong("hcc compiles in the same way as the build, except for a few options. -v shows them. Does the build itself work? Is compile_commands.json up to date?", "a file doesn't compile\n%s", ce.Output)
 		return
 	case errors.As(err, &old):
-		outdated(fmt.Sprintf("%s was changed after %s was built", old.Files[0], old.Program))
+		d.unbuilt("Build it again", fmt.Sprintf("%s was changed after %s was built", old.Files[0], old.Program))
 		return
 	case errors.As(err, &re):
-		outdated(re.Reasons[0])
+		d.unbuilt("Build it again", re.Reasons[0])
 		return
 	case err != nil:
 		d.wrong("", "%v", d.advise(err))
@@ -298,7 +300,7 @@ func (d *doctor) commands(exe string) {
 	for _, f := range slices.Sorted(maps.Keys(unsure)) {
 		fix := "Build with -g. If that doesn't help, give the files different names, or build each only once"
 		if strings.HasSuffix(unsure[f], "in compile_commands.json gives") {
-			fix = d.again("Build the program again. If that doesn't help, compile_commands.json has other options than the build")
+			fix = "Build the program again. If that doesn't help, compile_commands.json has other options than the build"
 		} else if strings.HasSuffix(unsure[f], " at all") {
 			fix = "Build with -g, and without -gsplit-dwarf. Then hcc can tell"
 		}
@@ -306,11 +308,12 @@ func (d *doctor) commands(exe string) {
 	}
 }
 
-func (d *doctor) again(fix string) string {
-	if d.command != "" {
-		fix += ": " + d.command
+func (d *doctor) unbuilt(fix, text string) {
+	if d.command == "" {
+		d.wrong(fix, "%s", text)
+	} else {
+		d.doubt("hcc run builds it first, with "+d.command+". Before that, the doctor can't check how the files compile", "%s", text)
 	}
-	return fix
 }
 
 func says(name string, args ...string) string {

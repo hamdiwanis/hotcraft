@@ -72,7 +72,7 @@ step in CI, after the build, can check that hcc still works for a project as a w
 hcc doctor -p build -build "cmake --build build" -- build/app
 ```
 
-It doesn't start your program. If a source is newer than the program, the doctor
+It doesn't start your program. If that isn't there, or a source is newer, the doctor
 can't check how the files compile. With a build command that is only a note, because
 `hcc run` builds first, so let the step come after the build.
 
