@@ -60,26 +60,21 @@ func TestFolderOfAnotherContainer(t *testing.T) {
 	tmp := temporary(t)
 	a.env = append(a.env, "TMPDIR="+tmp)
 	a.running("make")
-	folder := func() os.FileInfo {
-		t.Helper()
-		all, _ := filepath.Glob(filepath.Join(tmp, fmt.Sprintf("hotcraft-%d-*", a.cmd.Process.Pid)))
-		if len(all) != 1 {
-			t.Fatalf("hcc's folder: %v", all)
-		}
-		fi, err := os.Stat(all[0])
-		if err != nil {
-			t.Fatal(err)
-		}
-		return fi
+	all, _ := filepath.Glob(filepath.Join(tmp, fmt.Sprintf("hotcraft-%d-*", a.cmd.Process.Pid)))
+	if len(all) != 1 {
+		t.Fatalf("hcc's folder: %v", all)
 	}
-	was := folder()
+	mark := filepath.Join(all[0], "mark") // hcc would make the folder again, but not this
+	if err := os.WriteFile(mark, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	cmd := exec.Command("unshare", "--pid", "--fork", "--mount-proc", bin, "doctor")
 	cmd.Dir, cmd.Env = t.TempDir(), append(os.Environ(), "TMPDIR="+tmp)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	if !os.SameFile(was, folder()) {
-		t.Error("it is another folder")
+	if _, err := os.Stat(mark); err != nil {
+		t.Error("the folder was deleted")
 	}
 	a.patched(a.edit("main.cpp", `"v1"`, `"v2"`), "label()")
 }
