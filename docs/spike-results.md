@@ -1397,9 +1397,11 @@ nested function's jump to a label of the function around it went to the old copy
   compiled a file that uses it, and only the compiler can tell that it does: the
   name comes from a macro. The old text is gone then. `-build` helps.
 - **A new header that hides another one** of the same name, because its folder
-  comes first, goes into all files that include that name. If only a macro names
-  it, hotcraft doesn't notice, and such a file keeps the old header until you save
-  it.
+  comes first, goes into all files that include that name, and so does one that
+  `__has_include` asks for. If only a macro names it, hotcraft doesn't notice, and
+  such a file keeps the old header until you save it.
+- **A deleted header** counts as a save after 0.2 s. If the object files of what
+  uses it are gone too, the build was only cleaned, and hotcraft waits.
 - **Commands that aren't those of the build** show if they change a file's code, a
   variable's size or a struct that its debug information has. If a file looks
   the same either way, hotcraft can't tell. Its edits are refused if it has a

@@ -135,6 +135,7 @@ func (s *Session) Miss(stamps map[string]string) {
 			s.vanished(u)
 		}
 	}
+	s.miss(stamps)
 }
 
 func objects(list []compdb.Entry) []string {
@@ -212,6 +213,12 @@ func (s *Session) Arrived() []string {
 	}
 	if s.Lacks() {
 		out = append(out, s.survey()...)
+	}
+	s.gaps.scan(s.units)
+	for _, f := range s.gaps.filled() {
+		if !s.ignored(f) && !slices.Contains(out, f) {
+			out = append(out, f)
+		}
 	}
 	for _, f := range out {
 		n.arrived[f] = false
@@ -441,10 +448,15 @@ func (s *Session) Patch(ctx context.Context, files map[string]bool, current func
 		s.relist()
 	}
 	s.reload()
+	s.gaps.tell(files)
+	gained := s.gaps.gained(files)
 	hit := map[*unit]bool{}
 	waiting := false
 	for _, u := range s.units {
-		if u.news || u.uses(files) {
+		if gained[u] {
+			u.made = nil
+		}
+		if u.news || gained[u] || u.uses(files) {
 			hit[u] = true
 			if files[u.Source] && s.exe.prog.Spare[u.Source] != nil && !u.lib {
 				s.exe.prog.Fresh[u.Source] = true

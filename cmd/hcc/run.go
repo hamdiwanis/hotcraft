@@ -918,13 +918,13 @@ func (r *runner) look() error {
 	}
 	now, changed := r.seen, map[string]bool{}
 	news := watched().News()
-	if news != r.quiet {
+	if news != r.quiet || len(r.s.Removed()) > 0 {
 		r.quiet = 0
 		now = stamps(r.s.Files())
 		r.s.Miss(now)
-		if changed = diff(r.seen, now); len(changed) > 0 && len(r.owed) > 0 {
+		if changed = r.changes(now); len(changed) > 0 && len(r.owed) > 0 {
 			r.recall()
-			changed = diff(r.seen, now)
+			changed = r.changes(now)
 		}
 		changed = r.collect(now, changed)
 	}
@@ -1320,8 +1320,20 @@ func (r *runner) settle(now map[string]string, changed map[string]bool) (map[str
 			return now, changed
 		}
 		now = again
-		changed = diff(r.seen, now)
+		changed = r.changes(now)
 	}
+}
+
+// changes returns what was saved since r.seen, and the headers that were
+// deleted.
+func (r *runner) changes(now map[string]string) map[string]bool {
+	out := diff(r.seen, now)
+	for _, f := range r.s.Removed() {
+		if st, ok := now[f]; ok && st == "" {
+			out[f] = true
+		}
+	}
+	return out
 }
 
 // lastSave returns when the last of some files was saved: after a time at least.

@@ -75,7 +75,7 @@ func (r *runner) recall() {
 // generate command failed.
 func (r *runner) accept() bool {
 	now := fresh(r.s.Files())
-	now, changed := r.settle(now, diff(r.seen, now))
+	now, changed := r.settle(now, r.changes(now))
 	now, _, made := r.generate(now, changed)
 	if made {
 		r.seen, r.noticed, r.quiet = now, time.Time{}, 0

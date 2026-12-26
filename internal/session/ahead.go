@@ -11,8 +11,9 @@ import (
 
 // touches returns the units that may use one of the files.
 func (s *Session) touches(files map[string]bool) (out []*unit) {
+	gained := s.gaps.gained(files)
 	for _, u := range s.units {
-		if u.pending || u.uses(files) {
+		if u.pending || gained[u] || u.uses(files) {
 			out = append(out, u)
 		}
 	}

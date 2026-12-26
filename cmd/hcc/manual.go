@@ -133,7 +133,7 @@ func sumOf(file string) (sum [sha256.Size]byte, err error) {
 
 func (r *runner) unsaved() (now map[string]string, changed map[string]bool) {
 	now = fresh(r.s.Files())
-	return now, diff(r.seen, now)
+	return now, r.changes(now)
 }
 
 // catchUp handles all that was saved, also while hcc is paused.

@@ -155,6 +155,7 @@ func (t *basis) same(u *unit, files []string) bool {
 func (t *basis) add(units []*unit) {
 	for _, u := range units {
 		files, absent := t.scan.Headers(&u.Entry)
+		u.absent = absent
 		u.deps, t.gaps[u] = append(files, u.Binaries()...), map[string][]string{}
 		for _, f := range absent {
 			f = t.lack(f)
@@ -481,6 +482,9 @@ func (s *Session) Learn() (err error) {
 	}
 	if err == nil && len(late) > 0 {
 		err = &link.Restart{Reasons: late}
+	}
+	for _, u := range t.units {
+		u.scanned = t.found[u].file
 	}
 	mark(s.units, s.modules())
 	if s.Conn != nil {

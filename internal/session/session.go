@@ -46,6 +46,8 @@ type unit struct {
 	last    compiled           // the latest result
 	was     compiled           // what the program has instead, if that one didn't get in
 	made    map[string]version // the files it was made from, or nil if they were changing
+	absent  []string           // where the compiler would take a new file
+	scanned *obj.File          // the result that is about
 	pending bool               // the program lacks a change in it
 	waiting bool               // that uses something the program doesn't have yet; other saves don't wait for it
 	with    []*unit            // what was refused together with it last
@@ -141,6 +143,7 @@ type Session struct {
 	hookAt   uint64 // memory for what they are told
 	roomSize uint64 // of the program's
 	around   around
+	gaps     gaps
 	proved   sync.Map   // by provedKey
 	memo     agent.Note // what the program knows about it
 
