@@ -147,9 +147,8 @@ func (r *runner) again(saved time.Time) error {
 			r.say("·", "started with the changes in %v, without a build", time.Since(t).Round(time.Millisecond))
 		}
 		r.usual(plain)
-		if r.s.Ahead && !r.ahead {
-			r.ahead = true
-			r.say("·", "%s on disk is still the old build: build it yourself before you run it without hcc", r.exe)
+		if r.s.Ahead {
+			r.unbuilt()
 		}
 		r.wait(r.s.Describe)
 		return nil

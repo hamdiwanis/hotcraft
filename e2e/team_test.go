@@ -418,7 +418,7 @@ func TestPairEnds(t *testing.T) {
 	first := a.from("client").num("pid")
 	from := len(a.snapshot(&a.log))
 	syscall.Kill(first, syscall.SIGSEGV)
-	a.waitLogFrom(from, "client: the program was stopped by segmentation fault")
+	a.waitLogFrom(from, "client: the program crashed (segmentation fault)")
 	a.waitLogFrom(from, "client: ended with status 139; server, client 2 and client 3 go on")
 	syscall.Kill(a.from("second").num("pid"), syscall.SIGUSR2)
 	a.waitLogFrom(from, "client 2: ended with status 0; server and client 3 go on")

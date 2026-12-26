@@ -6,11 +6,9 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
-	"strconv"
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 )
 
 // signals reports whether hotcraft had to pause threads with signals, which
@@ -101,15 +99,19 @@ func TestExitStatus(t *testing.T) {
 // inherit hotcraft's own handling of it.
 func TestInterrupt(t *testing.T) {
 	t.Parallel()
-	a := start(t)
-	pid, _ := strconv.Atoi(a.next()["pid"])
-	if err := syscall.Kill(pid, syscall.SIGINT); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case err := <-a.done:
-		a.done <- err
-	case <-time.After(5 * time.Second):
-		t.Error("the program ignores SIGINT")
+	for _, patched := range []bool{false, true} {
+		a := start(t)
+		if patched {
+			a.patched(a.edit("main.cpp", `return "v1"`, `return "v2"`), "label()")
+		}
+		pid := a.next().num("pid")
+		if err := syscall.Kill(pid, syscall.SIGINT); err != nil {
+			t.Fatal(err)
+		}
+		a.ends(130)
+		said := strings.Join(a.snapshot(&a.log), "\n")
+		if strings.Contains(said, "✗") || strings.Contains(said, "app on disk is still the old build") != patched {
+			t.Errorf("patched is %v: %s", patched, said)
+		}
 	}
 }

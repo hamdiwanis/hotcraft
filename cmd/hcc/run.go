@@ -162,6 +162,9 @@ func (r *runner) close() {
 
 // closed tells watchers that the run is over, and returns the exit status.
 func (r *runner) closed(err error) (int, error) {
+	if r.s != nil && r.pid == 0 && r.first == nil && len(r.s.Patched()) > 0 && !r.s.Rebuilt() {
+		r.unbuilt()
+	}
 	var e ended
 	over := control.Event{Event: "exited", Code: &e.code}
 	if !errors.As(err, &e) && err != nil {
@@ -173,6 +176,14 @@ func (r *runner) closed(err error) (int, error) {
 		return e.code, nil
 	}
 	return 0, err
+}
+
+// unbuilt says once that the program's file lacks changes.
+func (r *runner) unbuilt() {
+	if !r.ahead {
+		r.ahead = true
+		r.say("·", "%s on disk is still the old build: build it yourself before you run it without hcc", r.exe)
+	}
 }
 
 func (r *runner) watch() error {
@@ -880,9 +891,9 @@ func (r *runner) over(err error) error {
 	case len(waited) > 0 && !starts:
 		sig = waited[0].Signal
 	case crash(sig):
-		r.tell(e, "✗", "the program was stopped by %v", sig)
-	default:
-		r.say("✗", "the program was stopped by %v", sig)
+		r.tell(e, "✗", "the program crashed (%v)", sig)
+	case sig != syscall.SIGINT && !r.ordered:
+		r.say("✗", "a signal ended the program (%v)", sig)
 	}
 	return ended{128 + int(sig)}
 }

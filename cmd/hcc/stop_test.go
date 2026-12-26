@@ -394,6 +394,27 @@ func TestCrashThenKilled(t *testing.T) {
 	}
 }
 
+// Ctrl-C is the normal end.
+func TestEndedBySignal(t *testing.T) {
+	for _, c := range []struct {
+		sig     syscall.Signal
+		ordered bool
+		want    string
+	}{
+		{syscall.SIGINT, false, ""},
+		{syscall.SIGTERM, true, ""},
+		{syscall.SIGTERM, false, "hcc ✗ a signal ended the program (terminated)\n"},
+		{syscall.SIGSEGV, false, "hcc ✗ the program crashed (segmentation fault)\n"},
+	} {
+		said, r := said(t), quietRunner(t, true)
+		r.args, r.ordered = []string{""}, c.ordered
+		r.s.Cmd.Process.Signal(c.sig)
+		if err := r.over(r.s.Cmd.Wait()); err != (ended{128 + int(c.sig)}) || said() != c.want {
+			t.Errorf("%v: %v, said %q", c.sig, err, said())
+		}
+	}
+}
+
 func TestDebuggerLetsGo(t *testing.T) {
 	r := quietRunner(t, true)
 	r.held = true
