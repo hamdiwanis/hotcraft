@@ -137,7 +137,7 @@ func (l *linker) settled(g holder, gone, came []holder, inside bool) bool {
 	}
 	came = slices.DeleteFunc(slices.Clone(came), func(h holder) bool { return l.find(h.source, h.atom) != nil })
 	homes, clear := like(came, g, func(a, b string) bool { return a == b }), true
-	if len(homes) == 0 && inside {
+	if len(homes) == 0 {
 		homes, clear = like(came, g, wraps), false
 	}
 	if len(homes) == 0 {

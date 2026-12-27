@@ -91,6 +91,9 @@ func TestValues(t *testing.T) {
 		{name: "two old ones", was: in("a.cpp", n+uses, "b.cpp", other, "c.cpp", n+"long fc() { return ++n; }\n"), now: in("a.cpp", "long fa() { return 1; }\n", "b.cpp", n+"long fb() { return ++n; }\n", "c.cpp", "long fc() { return 1; }\n"), why: refused},
 		{name: "another size", was: in("a.cpp", n+uses, "b.cpp", other), now: in("a.cpp", "long fa() { return 1; }\n", "b.cpp", "static short n = 100;\nlong fb() { return ++n; }\n"), why: "the size of"},
 		{name: "in a static function", was: in("a.cpp", "static long next() { static long n = 100; return ++n; }\nlong fa() { return next(); }\n", "b.cpp", other), now: in("a.cpp", "long fa() { return 1; }\n", "b.cpp", "static long next() { static long n = 100; return ++n; }\nlong fb() { return next(); }\n"), in: "b.cpp"},
+		{name: "out of a namespace", was: in("a.cpp", "namespace app { long n = 100; }\nlong fa() { return ++app::n; }\n", "b.cpp", other), now: in("a.cpp", "long fa() { return 1; }\n", "b.cpp", "long n = 100;\nlong fb() { return ++n; }\n"), why: refused},
+		{name: "into one", was: in("a.cpp", "long n = 100;\n"+uses, "b.cpp", other), now: in("a.cpp", "long fa() { return 1; }\n", "b.cpp", "namespace app { long n = 100; }\nlong fb() { return ++app::n; }\n"), why: refused},
+		{name: "out of a class", was: in("a.cpp", "struct A { static long n; };\nlong A::n = 100;\nlong fa() { return ++A::n; }\n", "b.cpp", other), now: in("a.cpp", "long fa() { return 1; }\n", "b.cpp", "long n = 100;\nlong fb() { return ++n; }\n"), why: refused},
 		{name: "of a thread", was: in("a.cpp", "static thread_local long n = 100;\n"+uses, "b.cpp", other), now: in("a.cpp", "long fa() { return 1; }\n", "b.cpp", "static thread_local long n = 100;\nlong fb() { return ++n; }\n"), in: "b.cpp"},
 
 		{name: "more parameters", was: one(counter), now: one(replaced(counter, "hits(int by)", more, "hits(1)", "hits(1, 0)")), in: "a.cpp"},

@@ -185,6 +185,16 @@ func TestValuesComeBack(t *testing.T) {
 	}
 }
 
+// A variable in another file, and out of its namespace too, may be the same one.
+func TestValuesOutOfNamespace(t *testing.T) {
+	t.Parallel()
+	const main = "#include <stdio.h>\n#include <unistd.h>\nlong f(); long other();\nint main() { for (long tick = 1;; tick++) { printf(\"tick=%ld f=%ld other=%ld\\n\", tick, f() - tick, other()); fflush(stdout); usleep(20000); } }\n"
+	a := buildFiles(t, map[string]string{"main.cpp": main, "a.cpp": "namespace app { long n = 1000; }\nlong f() { return ++app::n; }\n", "b.cpp": "long other() { return 1; }\n"}, func(string) []string { return []string{"-g", "-O0"} })
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+	a.refused(a.both(map[string]string{"a.cpp": "extern long n;\nlong f() { return ++n; }\n", "b.cpp": "long n = 1000;\nlong other() { return 1; }\n"}), "its value would be lost")
+	a.want(a.next(), "f", "1000")
+}
+
 // Lambdas with the same code are told apart by where they are.
 func TestValuesOfLambdas(t *testing.T) {
 	t.Parallel()
