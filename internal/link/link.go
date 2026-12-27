@@ -415,6 +415,7 @@ func (l *linker) refuseUnsure() {
 
 // compareAll finds out what the program needs new versions of.
 func (l *linker) compareAll() {
+	l.checkRows()
 	moves, saved := l.moves(), map[string]bool{}
 	for _, c := range l.changes {
 		saved[c.Source] = true

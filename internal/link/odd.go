@@ -17,6 +17,7 @@ func (l *linker) checkOdd(source string, old, new *obj.File) {
 	l.checkSections(old, new)
 	l.checkAliases(old, new)
 	l.checkStatics(source, old, new)
+	l.checkLiterals(source, old, new)
 	l.checkNew(source, old, new)
 	l.checkGone(source, old, new)
 }

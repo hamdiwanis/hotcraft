@@ -32,6 +32,8 @@ it can't know, and what it can't do. The
   the static variables of a function that you rename, or of a template for another
   type. That is also so if a variable leaves one file, and another file gets it with
   a later save.
+- **Equal rows.** If the rows of a C table only have the same unnamed array, as in
+  `{ (int[1]){0}, (int[1]){0} }`, a new one at the start looks like one at the end.
 - **Pointers in another form.** A changed constant gets a new place. An offset or a
   compressed pointer still leads to the old one.
 - **Some wrong options.** If `compile_commands.json` has another `-D` than your build,

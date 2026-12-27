@@ -158,6 +158,9 @@ var nested = regexp.MustCompile(`E\d`)
 // Static returns the name that a function's static variable shares with others
 // of the function, in other blocks of it. They only differ in a number.
 func Static(name string) (shared string, ok bool) {
+	if IsLiteral(name) {
+		return "", false
+	}
 	if v, fn, ok := strings.Cut(name, "@"); ok { // from nameStatics
 		fn, _, _ = strings.Cut(fn, "#")
 		for _, f := range []string{fn, strings.TrimPrefix(fn, "_")} { // macOS has the _ only in one of them

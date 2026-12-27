@@ -163,6 +163,10 @@ func (l *linker) deoptimize(c Change) (show func()) {
 // exposed looks at the variables that the optimised file has no copy of, or
 // has in another form.
 func (l *linker) exposed(old, f *obj.File, was *plain) {
+	if slices.ContainsFunc(append(slices.Clone(old.Atoms), f.Atoms...), hidden) {
+		l.reason("%s", nameless)
+	}
+	l.patch.commit = append(l.patch.commit, func() { f.Remember(old) })
 	for _, n := range slices.Sorted(maps.Keys(f.Vars)) {
 		is, before := f.Vars[n], old.Vars[n]
 		s := f.Memory(n)
@@ -277,7 +281,7 @@ func (p *Program) former(source string) *former {
 	was, now := p.plain[source], p.Objects[source]
 	locals, globals := maps.Clone(was.locals), map[string]*Known{}
 	object := *was.object
-	object.Vars = maps.Clone(now.Vars)
+	object.Vars, object.Rows = maps.Clone(now.Vars), now.Rows
 	maps.Copy(object.Vars, was.object.Vars)
 	for n, s := range now.Defs { // what was added since
 		if k := p.Locals[source][n]; k != nil && locals[n] == nil && s.Atom != nil && s.Atom.Kind != obj.Text {

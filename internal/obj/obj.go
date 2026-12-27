@@ -164,6 +164,8 @@ type File struct {
 
 	Nested map[string]Nested // by symbol
 
+	Rows map[string]*Rows // of arrays that lead to compound literals, by their path in the source
+
 	Declared *decl.View // what the compiler read about functions, or nil
 
 	arm64     bool
@@ -264,7 +266,7 @@ func open(path string, optimised bool) (_ *File, err error) {
 		}
 	} else {
 		f.nameStatics(b)
-		if err := errors.Join(f.fit(b), f.nest(b)); err != nil {
+		if err := errors.Join(f.literals(b), f.fit(b), f.nest(b)); err != nil {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
 	}
@@ -320,7 +322,7 @@ func (f *File) nameStatics(b []byte) {
 		}
 		for _, n := range a.Names {
 			m := numbered.FindStringSubmatch(n.Name)
-			if n.Global || m == nil {
+			if n.Global || m == nil || compound.MatchString(n.Name) {
 				continue
 			}
 			in := owners[a]

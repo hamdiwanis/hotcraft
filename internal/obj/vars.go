@@ -99,6 +99,9 @@ func (f *File) readVars(b []byte) error {
 		}
 		vars[i].name = k
 	}
+	if err := f.nameLiterals(d); err != nil {
+		return err
+	}
 	f.memory, f.Const = map[string]*Sym{}, map[string]bool{}
 	for _, v := range vars {
 		f.Vars[v.name] = v.place()

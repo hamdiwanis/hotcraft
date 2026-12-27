@@ -113,6 +113,8 @@ use.
 | `draw stands for something else now (an alias)` | Old code goes on using the function that it stood for | |
 | `there are several static variables like count, and it isn't clear which is which now`<br>`there are several draw::Row, and it isn't clear which is which now` | One function has several variables or classes with this name, and their blocks changed places, or more than one of the blocks changed. If the variables aren't in one file that hcc can read, as with an `#include` in the function, any change of the function is refused | Change one block at a time, or give them different names |
 | `there are several static variables like count, and one was added or removed`<br>`there are several draw::Row, and one was added or removed` | One function has several variables or types with this name, and hcc can't tell which is which | Give them different names |
+| `elements of devs changed places or were replaced, and what they have in unnamed arrays or structs would go to another one`<br>`an unnamed array or struct in devs may have another place now, and its value would be lost` | In C, a constant table can have `(int[1]){0}` in its rows. hcc tells these apart by the row, and a row by its texts, or without any by its other values | Add rows at the end, or give the arrays names |
+| `nothing says which variable leads to an unnamed array or struct, and code that uses one changed` | The same, but an optimising compiler left the table out of the program | Give the arrays names |
 
 ## Code that moved to another file
 
