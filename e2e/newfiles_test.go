@@ -545,9 +545,11 @@ func TestGoneButRuns(t *testing.T) {
 		a.want(a.next(), "scaled", "100")
 	})
 	t.Run("object", func(t *testing.T) {
-		const gone = "namespace {\nstruct X : B { ~X() {} int go() override { return K; } };\n}\nstruct U : B { int go() override { return K; } };\n"
-		a := start(t, "struct B { virtual ~B() {} virtual int go() = 0; };\n"+gone+"static B *hold;\nint other_bump() { U u; return u.go() + base(); }\nint other_scaled() { if (!hold) hold = new X; return hold->go(); }\n", "")
-		contains(t, save(a, "other.cpp", gone, "", "U u; return u.go() + ", "return ", "if (!hold) hold = new X; ", ""), "has no code for (anonymous namespace)::X::go() any more, but it may")
+		const gone = "namespace {\nstruct X : B { ~X() {} int go() override { return K; } };\n}\nstruct U : B { int go() override { return K; } };\nstatic int used() { U u; return u.go(); }\n"
+		// What used() leaves on the stack could still be a call for all that hcc knows.
+		const clear = "static void clear() { volatile char over[1000]; for (volatile char &c : over) c = 0; }\n"
+		a := start(t, "struct B { virtual ~B() {} virtual int go() = 0; };\n"+gone+clear+"static B *hold;\nint other_bump() { int n = used(); clear(); return n + base(); }\nint other_scaled() { if (!hold) hold = new X; return hold->go(); }\n", "")
+		contains(t, save(a, "other.cpp", gone, "", "int n = used();", "int n = 0;", "if (!hold) hold = new X; ", ""), "has no code for (anonymous namespace)::X::go() any more, but it may")
 		a.want(a.next(), "other", "110", "scaled", "100")
 	})
 	t.Run("lambda", func(t *testing.T) {
