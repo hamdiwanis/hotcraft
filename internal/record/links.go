@@ -115,7 +115,7 @@ func Compile() {
 	env = append(env, inPath+strings.Join(path, string(filepath.ListSeparator)))
 	if f, err := os.OpenFile(os.Getenv(logVar), os.O_WRONLY|os.O_APPEND|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0); err == nil {
 		if cwd, err := os.Getwd(); err == nil && ours(f) {
-			f.Write((&command{compiler, cwd, args, env}).encode())
+			f.Write((&command{path: compiler, dir: cwd, args: args, env: env}).encode())
 		}
 		f.Close()
 	}

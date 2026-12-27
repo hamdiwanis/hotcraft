@@ -23,7 +23,7 @@ type way struct {
 
 // sources are what the program says it was made from, some without their folder.
 // run runs a command in a folder, jobs of them at once.
-func Load(path, exe string, sources []string, jobs int, run func(dir string, args []string) error) (entries []compdb.Entry, missing []string, err error) {
+func Load(path, exe string, sources []string, jobs int, files compdb.Files, run func(dir string, args []string) error) (entries []compdb.Entry, missing []string, err error) {
 	all, err := read(path)
 	if err != nil {
 		return nil, nil, err
@@ -118,7 +118,7 @@ func Load(path, exe string, sources []string, jobs int, run func(dir string, arg
 		}
 	}
 	for i := range entries {
-		entries[i].Respond()
+		entries[i].Freeze(files, good[entries[i].Source].Files)
 	}
 	compdb.Resolve(entries, headers)
 	return entries, slices.Sorted(maps.Keys(lost)), nil

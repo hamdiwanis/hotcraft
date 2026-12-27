@@ -105,7 +105,7 @@ func (r *runner) writeReport() error {
 		if r.s != nil {
 			commands = append(commands, r.s.Commands()...)
 		} else if r.db != "" && r.rec == nil {
-			more, _ := compdb.Load(r.db)
+			more, _ := compdb.Load(r.db, nil)
 			commands = append(commands, more...)
 		}
 	}

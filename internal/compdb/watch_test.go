@@ -32,7 +32,7 @@ func TestResponseFiles(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "build/compile_commands.json"), []byte(strings.ReplaceAll(db, "DIR", dir)), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	es, err := Load(filepath.Join(dir, "build"))
+	es, err := Load(filepath.Join(dir, "build"), nil)
 	if err != nil || len(es) != 2 {
 		t.Fatal(es, err)
 	}

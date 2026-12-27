@@ -84,7 +84,7 @@ func TestWhichCompiler(t *testing.T) {
 		{"./bin/gcc", "./bin/gcc", "/b/bin/gcc"},
 		{"/opt/x/bin/gcc", "/bin/sh", "/bin/sh"},
 	} {
-		p := (&command{c.path, "/b", []string{c.arg, "-c", "a.c", "-o", "a.o"}, nil}).products(nil)
+		p := (&command{path: c.path, dir: "/b", args: []string{c.arg, "-c", "a.c", "-o", "a.o"}}).products(nil)
 		if len(p) != 1 || p[0].Compiles[0].Args[0] != c.want {
 			t.Errorf("%v: %+v", c, p)
 		}
@@ -95,7 +95,7 @@ func TestWhichCompiler(t *testing.T) {
 func TestPathOfWrapper(t *testing.T) {
 	for line, want := range map[string]string{"gcc -c a.c": "CPATH=x", "ccache gcc -c a.c": "CPATH=x PATH=/new"} {
 		args := strings.Fields(line)
-		p := (&command{"/bin/" + args[0], "/b", args, []string{"PATH=/new", "HOME=/", "CPATH=x"}}).products(nil)
+		p := (&command{path: "/bin/" + args[0], dir: "/b", args: args, env: []string{"PATH=/new", "HOME=/", "CPATH=x"}}).products(nil)
 		if len(p) != 1 || strings.Join(p[0].Compiles[0].Env, " ") != want {
 			t.Errorf("%s: %+v, want %s", line, p, want)
 		}
@@ -113,8 +113,8 @@ func TestCommands(t *testing.T) {
 	}
 	t.Chdir(dir)
 	all := []*command{
-		{"/bin/cc", dir, []string{"cc", "@some flags", "", "-c", "a b.c", "@missing"}, []string{"CPATH=x y", "PATH=/bin"}},
-		{"/bin/true", "/", []string{"true"}, nil},
+		{path: "/bin/cc", dir: dir, args: []string{"cc", "@some flags", "", "-c", "a b.c", "@missing"}, env: []string{"CPATH=x y", "PATH=/bin"}},
+		{path: "/bin/true", dir: "/", args: []string{"true"}},
 	}
 	log := append(all[0].encode(), all[1].encode()...)
 	os.Remove(flags)

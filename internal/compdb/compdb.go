@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -26,6 +27,8 @@ type Entry struct {
 	Root    string // set for a copy of the project's folders
 	Exact   bool   // compile it as the build does, which can't be patched in
 	Unsplit bool   // also without a section for each function
+
+	sums map[string]string // of files that have options which Args doesn't follow, by path
 
 	modules
 }
@@ -52,8 +55,8 @@ func Path(dir string) string {
 	return filepath.Join(dir, "compile_commands.json")
 }
 
-func Load(dir string) ([]Entry, error) {
-	all, err := All(dir)
+func Load(dir string, files Files) ([]Entry, error) {
+	all, err := All(dir, files)
 	headers := Headers{}
 	all = slices.DeleteFunc(all, func(e Entry) bool { return headers.add(e) || Language(e.Source) != "" })
 	Resolve(all, headers)
@@ -61,7 +64,7 @@ func Load(dir string) ([]Entry, error) {
 }
 
 // All returns the commands as the project has them.
-func All(dir string) ([]Entry, error) {
+func All(dir string, files Files) ([]Entry, error) {
 	path := Path(dir)
 	b, err := trust.Read(path)
 	if err != nil {
@@ -89,7 +92,7 @@ func All(dir string) ([]Entry, error) {
 			return nil, fmt.Errorf("%s: no command for %s", path, r.File)
 		}
 		e.Source = l.path(e.Dir, e.Source)
-		e.Respond()
+		e.Respond(files)
 		out = append(out, e)
 	}
 	return out, nil
@@ -162,12 +165,12 @@ func (e *Entry) Optimised() string {
 }
 
 func (e *Entry) Key() string {
-	return fmt.Sprintf("%q", append([]string{e.Dir, e.Source, e.Product, e.PCH, e.hash}, e.Args...))
+	return fmt.Sprintf("%q", append([]string{e.Dir, e.Source, e.Product, e.PCH, e.hash, fmt.Sprint(e.sums)}, e.Args...))
 }
 
 // Alike reports whether two entries compile the same file in the same way.
 func (e *Entry) Alike(o Entry) bool {
-	return e.Source == o.Source && e.Dir == o.Dir && e.PCH == o.PCH && e.hash == o.hash && slices.Equal(e.flags(), o.flags())
+	return e.Source == o.Source && e.Dir == o.Dir && e.PCH == o.PCH && e.hash == o.hash && maps.Equal(e.sums, o.sums) && slices.Equal(e.flags(), o.flags())
 }
 
 // Unoptimised returns an entry that compiles the same file without

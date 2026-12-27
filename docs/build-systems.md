@@ -24,7 +24,8 @@ hcc run -build "cmake --build build" -- build/app
 If CMake puts the program further down, such as in `build/bin`, add `-p build`.
 
 After a change in `CMakeLists.txt`, save a source file too: hcc only watches
-sources, headers and `compile_commands.json`.
+sources, headers, `compile_commands.json`, and files that its commands read options
+from, such as `@options.txt`.
 
 ## CMake with Make
 

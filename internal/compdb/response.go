@@ -62,41 +62,106 @@ func cut(s string, shell bool) (out []string, open bool) {
 	return out, quote != 0
 }
 
-// Respond puts the options of response files, @file, in their place: the ones that
-// hotcraft changes may be among them. All are then spelled as Plainly does.
-func (e *Entry) Respond() {
-	r := response{e.Compiler(), e.Dir}
-	out := e.Args[:1:1]
-	for _, a := range e.Args[1:] {
-		out = append(out, r.read(a, 0)...)
+// Respond puts the options of response files, @file, and of clang's --config in their
+// place: the ones that hotcraft changes may be among them. All are then spelled as
+// Plainly does. It returns the files.
+func (e *Entry) Respond(files Files) (from []string) {
+	r := response{compiler: e.Compiler(), dir: e.Dir, files: files, from: &from}
+	var args, rest []string
+	for _, a := range e.Args[len(r.compiler):] {
+		args = append(args, r.read(a, 0)...)
 	}
-	e.Args = Plainly(out)
+	out := slices.Clip(r.compiler)
+	for i := 0; i < len(args); i++ {
+		name, ok := strings.CutPrefix(args[i], "--config=")
+		used := i
+		if args[i] == "--config" && i+1 < len(args) {
+			name, ok, used = args[i+1], true, i+1
+		}
+		if ok && strings.Contains(name, "/") { // others are in folders that only clang knows
+			if text, ok := r.open(name); ok {
+				out, i = append(append(out, r.config(name, text)...), "-Wno-unused-command-line-argument"), used
+				continue
+			}
+		}
+		rest = append(rest, args[i])
+	}
+	e.Args = Plainly(append(out, rest...))
+	for _, path := range e.specs() {
+		if text, ok := r.open(path); ok {
+			e.keep(path, sum(text))
+		}
+	}
+	return from
 }
 
-// Response splits the text of a response file as the compiler does, or as most do if
-// that is empty. dir is the folder of the command, also for a file that another one names.
-func Response(text, dir string, compiler []string) []string {
-	return response{compiler, dir}.split(text, 0)
+// specs lists the files of -specs, which only the compiler reads.
+func (e *Entry) specs() (out []string) {
+	for _, a := range e.Args {
+		if name, ok := strings.CutPrefix(strings.Replace(a, "--specs=", "-specs=", 1), "-specs="); ok {
+			out = append(out, response{dir: e.Dir}.path(name))
+		}
+	}
+	return out
+}
+
+// Response splits the text of a response file, @file, as the compiler does, or as most do
+// if that is empty. dir is the folder of the command, also for a file that another one names.
+// All of them go to files.
+func Response(arg, text, dir string, compiler []string, files Files) []string {
+	r := response{compiler: compiler, dir: dir, files: files}
+	files[r.path(arg[1:])] = file{text: text, read: true}
+	return r.split(text, 0)
 }
 
 type response struct {
 	compiler []string
 	dir      string
+	files    Files
+	from     *[]string // gets the files, unless it is nil
+}
+
+func (r response) path(name string) string {
+	if !filepath.IsAbs(name) {
+		name = filepath.Join(r.dir, name)
+	}
+	return name
+}
+
+func (r response) open(name string) (string, bool) {
+	name = r.path(name)
+	text, ok := r.files.read(name)
+	if ok && r.from != nil {
+		*r.from = append(*r.from, name)
+	}
+	return text, ok
 }
 
 func (r response) read(arg string, depth int) []string {
 	name, ok := strings.CutPrefix(arg, "@")
-	if !ok || depth > 8 {
+	if !ok || name == "" || depth > 8 {
 		return []string{arg}
 	}
-	if !filepath.IsAbs(name) {
-		name = filepath.Join(r.dir, name)
-	}
-	text, err := os.ReadFile(name)
-	if err != nil {
+	text, ok := r.open(name)
+	if !ok {
 		return []string{arg}
 	}
-	return r.split(string(text), depth+1)
+	return r.split(text, depth+1)
+}
+
+// config returns the options of a file for --config. Those with a $ are for the linker.
+func (r response) config(name, text string) []string {
+	r.dir = filepath.Dir(r.path(name))
+	lines := strings.Split(strings.ReplaceAll(text, "\\\n", ""), "\n")
+	lines = slices.DeleteFunc(lines, func(l string) bool { return strings.HasPrefix(strings.TrimSpace(l), "#") })
+	list, _ := cut(strings.ReplaceAll(strings.Join(lines, "\n"), "<CFGDIR>", r.dir), false)
+	var out []string
+	for _, a := range list {
+		if !strings.HasPrefix(a, "$") {
+			out = append(out, r.read(a, 1)...)
+		}
+	}
+	return out
 }
 
 func (r response) split(text string, depth int) (out []string) {

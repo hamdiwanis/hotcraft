@@ -51,7 +51,9 @@ A new source file goes live as soon as something calls a function in it, even if
 build doesn't know the file yet. hcc then compiles it like its neighbours, and says so. Add
 it to your build all the same: a restart needs that.
 
-If your build writes a new `compile_commands.json`, hcc reads it again.
+If your build writes a new `compile_commands.json`, hcc reads it again. It does the same
+if you change a file that a command reads options from: `@FILE`, `--config=./FILE` or
+`-specs=FILE`. If hcc learned the commands from your build, that takes a new build.
 
 ## Shared libraries
 

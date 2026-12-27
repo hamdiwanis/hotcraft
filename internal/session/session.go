@@ -321,6 +321,7 @@ type build struct {
 
 	db     string
 	read   version // of db
+	from   compdb.Files
 	listed map[string][]compdb.Entry
 }
 
@@ -378,12 +379,12 @@ func (s *Session) Read(ctx context.Context, db, exe string) (int, error) {
 			libs = append(libs, lib)
 		}
 	}
-	b := &build{db: db, disk: d, exe: s.program(d)}
+	b := &build{db: db, disk: d, exe: s.program(d), from: s.around.from.Copy()}
 	if !record.Is(db) {
 		b.db = compdb.Path(db)
 	}
 	b.read = at(b.db)
-	entries, unknown, err := s.commands(db, im, libs)
+	entries, unknown, err := s.commands(db, b.from, im, libs)
 	if err = cmp.Or(context.Cause(ctx), err); err != nil {
 		return 0, err
 	}
@@ -546,7 +547,22 @@ func savedAfter(file string, t time.Time) bool {
 // it makes it again. Many build tools only look whether an object file is
 // newer than its source. It is, but without the change, if the source was saved
 // during its compile. And make on macOS doesn't see a save in the same second.
+//
+// A build may not know at all that a file with compiler options was changed.
 func (s *Session) Discard(files []string) {
+	n := &s.around
+	n.built = append(n.built, s.relist()...)
+	now := n.listed
+	if n.fresh != nil {
+		now = bySource(n.fresh)
+	}
+	for src, was := range n.first {
+		if slices.ContainsFunc(now[src], func(e compdb.Entry) bool { return !same(e, was) }) {
+			for _, o := range objects(now[src]) {
+				os.Remove(o)
+			}
+		}
+	}
 	for _, u := range slices.Concat(s.units, s.tried) {
 		if slices.ContainsFunc(u.files(), func(f string) bool { return slices.Contains(files, f) }) {
 			for _, o := range u.objects {

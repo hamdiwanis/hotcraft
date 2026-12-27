@@ -14,9 +14,9 @@ import (
 
 var ErrUnknown = errors.New("hcc doesn't know how the program is compiled")
 
-func (s *Session) commands(db string, im *image.Image, libs []*image.Image) (entries []compdb.Entry, missing []string, err error) {
+func (s *Session) commands(db string, from compdb.Files, im *image.Image, libs []*image.Image) (entries []compdb.Entry, missing []string, err error) {
 	if !record.Is(db) {
-		entries, err = compdb.Load(db)
+		entries, err = compdb.Load(db, from)
 		if err == nil && len(entries) == 0 {
 			err = fmt.Errorf("compile_commands.json lists no C or C++ files")
 		}
@@ -24,7 +24,7 @@ func (s *Session) commands(db string, im *image.Image, libs []*image.Image) (ent
 	}
 	have := map[string]bool{}
 	for _, im := range append([]*image.Image{im}, libs...) {
-		some, lost, err := record.Load(db, im.Path, im.Sources(), s.settings.jobs(), func(dir string, args []string) error {
+		some, lost, err := record.Load(db, im.Path, im.Sources(), s.settings.jobs(), from, func(dir string, args []string) error {
 			_, err := s.exec(s.ctx, dir, args)
 			return err
 		})

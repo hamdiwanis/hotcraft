@@ -37,6 +37,10 @@ it can't know, and what it can't do. The
 - **Some wrong options.** If `compile_commands.json` has another `-D` than your build,
   hcc only sees that if the file's code differs because of it.
 - **A change in `CMakeLists.txt`,** until you save a source file too.
+- **Some files with compiler options.** hcc reads `@FILE`, `--config=./FILE` and
+  `-specs=FILE` again when they change. It doesn't see that for a `--config` without a
+  folder in it, nor if you change the file while the build runs. If hcc learned the
+  commands from the build, it also misses a change from before it started.
 - **Libraries loaded with `dlmopen`.** hcc says that their code isn't in the program.
 - **Other programs that yours starts.** Start those with [`-and`](processes.md).
 

@@ -119,7 +119,7 @@ func (f *folder) load(program string) (known map[string]string, missing string) 
 	if err != nil {
 		f.Fatal(err)
 	}
-	entries, lost, err := Load(f.r.Path, program, im.Sources(), 2, run)
+	entries, lost, err := Load(f.r.Path, program, im.Sources(), 2, nil, run)
 	if err != nil {
 		f.Fatal(err)
 	}
@@ -280,7 +280,7 @@ func TestVariables(t *testing.T) {
 			"g.c", "#if __has_include(<conf.h>)\n#error\n#endif\nint g;\n")
 		starts := func(source, want string) {
 			f.Helper()
-			entries, _, err := Load(f.r.Path, filepath.Join(f.dir, "p"), nil, 2, run)
+			entries, _, err := Load(f.r.Path, filepath.Join(f.dir, "p"), nil, 2, nil, run)
 			if err != nil {
 				f.Fatal(err)
 			}
@@ -335,7 +335,7 @@ func TestSecrets(t *testing.T) {
 		}
 		os.Unsetenv("NIX_CONFIG")
 		os.Unsetenv("NIX_CFLAGS_COMPILE")
-		entries, _, err := Load(f.r.Path, filepath.Join(f.dir, "p"), nil, 2, run)
+		entries, _, err := Load(f.r.Path, filepath.Join(f.dir, "p"), nil, 2, nil, run)
 		if err != nil || len(entries) != 1 || !slices.Contains(entries[0].Args, "NIX_CFLAGS_COMPILE=-DA=1") || strings.Contains(fmt.Sprint(entries), "hunter2") {
 			f.Errorf("%v: %v", err, entries)
 		}
@@ -358,7 +358,7 @@ func TestRecordingOfOthers(t *testing.T) {
 		if got := find(p, cache, ""); got != "" {
 			f.Errorf("found %q", got)
 		}
-		if _, _, err := Load(f.r.Path, p, nil, 2, run); !errors.As(err, new(*trust.Foreign)) {
+		if _, _, err := Load(f.r.Path, p, nil, 2, nil, run); !errors.As(err, new(*trust.Foreign)) {
 			f.Errorf("read what everybody can write to: %v", err)
 		}
 	})
@@ -556,6 +556,47 @@ func TestPathOfAnother(t *testing.T) {
 				t.Errorf("%s: the build wrote %d bytes there and %d into another file, %v", how, n, len(b), err)
 			}
 			os.RemoveAll(filepath.Dir(log))
+		}
+	})
+}
+
+// A build that is over has used what its response files had then. One that has
+// another text by now was only for one command.
+func TestRecordedResponse(t *testing.T) {
+	both(t, func(f *folder) {
+		f.write("p.c", "int main() { return K - 5; }\n")
+		f.write("more.rsp", "-DM")
+		f.write("p.rsp", "-DK=5 @more.rsp")
+		f.write("tmp.rsp", "-DT=1")
+		f.builds(`$CC -g @p.rsp @tmp.rsp -c p.c -o p.o && $CC p.o -o p`)
+		f.write("tmp.rsp", "-DT=2")
+		files := compdb.Files{}
+		entries, _, err := Load(f.r.Path, filepath.Join(f.dir, "p"), nil, 2, files, run)
+		if err != nil || len(entries) != 1 {
+			f.Fatal(entries, err)
+		}
+		e := entries[0]
+		for _, o := range []string{"-DK=5", "-DM", "-DT=1"} {
+			if !slices.Contains(e.Args, o) {
+				f.Errorf("no %s in %q", o, e.Args)
+			}
+		}
+		f.write("tmp.rsp", "-DT=33")
+		if now := e.Follow(files); !now.Alike(e) {
+			f.Errorf("a file for one command counts: %q", now.Args)
+		}
+		for _, name := range []string{"p.rsp", "more.rsp"} {
+			b, _ := os.ReadFile(filepath.Join(f.dir, name))
+			f.write(name, string(b)+" -DNEW")
+			now := e.Follow(files)
+			if options, harmless := now.Changed(&e); now.Alike(e) || harmless || !slices.Equal(options, []string{name}) || !slices.Equal(now.Args, e.Args) {
+				f.Errorf("%s: %q %v", name, options, harmless)
+			}
+			e = now
+		}
+		os.Remove(filepath.Join(f.dir, "p.rsp"))
+		if now := e.Follow(files); !now.Alike(e) {
+			f.Error("a build may delete the file")
 		}
 	})
 }

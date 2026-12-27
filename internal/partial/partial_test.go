@@ -308,7 +308,7 @@ func TestSave(t *testing.T) {
 	if err := (&test{Options: Options{DB: dir}, object: a}).save(&plan{need: []*object{a}}, to); err != nil {
 		t.Fatal(err)
 	}
-	all, err := compdb.All(to)
+	all, err := compdb.All(to, nil)
 	if err != nil || len(all) != 2 || !all[0].Precompiles() || strings.Join(all[1].Args, " ") != "g++ -include all.hpp -fmodule-mapper=a.map -c a.cppm -o a.o" {
 		t.Errorf("%+v, %v", all, err)
 	}

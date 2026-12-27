@@ -225,6 +225,8 @@ func (s *Session) changes() (units []*unit, done func(yes bool), err error) {
 	if err := s.Learn(); err != nil {
 		return nil, nil, err
 	}
+	s.relist()
+	s.reload()
 	if len(s.around.missed) > 0 && s.Rebuilds {
 		return nil, nil, &link.Restart{Reasons: s.around.options}
 	} else if old := s.Lacking(); len(old) > 0 {

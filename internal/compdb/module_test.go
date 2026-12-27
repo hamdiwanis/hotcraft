@@ -38,7 +38,7 @@ func TestTakeModules(t *testing.T) {
 	}
 	b, _ := json.Marshal(db)
 	write("compile_commands.json", string(b))
-	entries, err := Load(dir)
+	entries, err := Load(dir, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -650,7 +650,10 @@ and its variables keep their values.
 - **With `compile_commands.json` up to date:** hotcraft reads the file again when
   it changes, and takes over new files, removed ones and changed options. New
   options that only change what the code says (`-D`, `-I`, warnings) are patched
-  like an edit. All others, such as `-O2` or `-std=`, need a restart.
+  like an edit. All others, such as `-O2` or `-std=`, need a restart. That is also
+  so if they are in a file that a command names, `@FILE` or `--config=./FILE`. Its
+  text is kept: some builds delete it when they are done. A changed file of
+  `-specs`, or any of them in a recorded build, needs a new build.
 - **Without:** if a save uses a function that nothing has, hotcraft looks for it
   in files next to the known ones that are new, or were saved, since the program
   was built. It does the same if it recorded the commands of the build, and in a
@@ -1750,7 +1753,8 @@ new code doesn't fit. If only the nested one changes, old code gets it too.
   as a string.
 - A restart loses the program's state, and processes that it started are left
   alone: one that holds a port may keep the new program from using it.
-- Only sources, headers and `compile_commands.json` are watched. After a change
+- Only sources, headers, `compile_commands.json` and the files that its commands
+  read options from (`@FILE`, `--config`, `-specs`) are watched. After a change
   to `CMakeLists.txt`, save a source too.
 - New files are only found next to the known ones, and in new folders there. For
   others, `compile_commands.json` has to list them.

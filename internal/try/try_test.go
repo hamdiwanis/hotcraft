@@ -135,7 +135,7 @@ func TestGet(t *testing.T) {
 	if got := run(); got != "level1 1" {
 		t.Errorf("the program says %q", got)
 	}
-	db, err := compdb.Load(r.DB)
+	db, err := compdb.Load(r.DB, nil)
 	if err != nil || len(db) != 2 || db[0].Optimised() != "" || !slices.Contains(db[0].Args, "-g") {
 		t.Errorf("compile_commands.json has %v, %v", db, err)
 	}

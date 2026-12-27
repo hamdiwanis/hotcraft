@@ -13,10 +13,11 @@ import (
 )
 
 type command struct {
-	path string
-	dir  string
-	args []string
-	env  []string
+	path  string
+	dir   string
+	args  []string
+	env   []string
+	files compdb.Files // response files
 }
 
 const (
@@ -84,7 +85,10 @@ func commands(log []byte) []*command {
 				continue
 			}
 			if n := len(c.args); mark != 0 && n > 0 {
-				c.args = append(c.args[:n-1], compdb.Response(s, c.dir, c.compiler(n-1))...)
+				if c.files == nil {
+					c.files = compdb.Files{}
+				}
+				c.args = append(c.args[:n-1], compdb.Response(c.args[n-1], s, c.dir, c.compiler(n-1), c.files)...)
 				continue
 			}
 			c.args = append(c.args, s)
@@ -144,6 +148,8 @@ type compile struct {
 	Source string
 	Args   []string
 	Env    []string // of the variables that count
+
+	Files map[string]string `json:",omitempty"` // response files that Args came from: the sums of their texts
 }
 
 const (
@@ -157,7 +163,7 @@ func (c *command) products(own []string) []*product {
 	all := c.made(own)
 	for _, p := range all {
 		for i := range p.Compiles {
-			p.Compiles[i].Env = relevant(c.env)
+			p.Compiles[i].Env, p.Compiles[i].Files = relevant(c.env), c.files.Sums()
 			if p.rank == direct {
 				p.Compiles[i].Env = slices.DeleteFunc(p.Compiles[i].Env, func(v string) bool { return strings.HasPrefix(v, inPath) })
 			}

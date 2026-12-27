@@ -129,7 +129,7 @@ func TestWritesNothing(t *testing.T) {
 		dir, tmp := project(t), t.TempDir()
 		before = snapshot(t, dir)
 		e := Entry{Dir: dir, Source: filepath.Join(dir, "part.c"), Args: args}
-		e.Respond()
+		e.Respond(nil)
 		deps, header := filepath.Join(tmp, "d"), filepath.Join(tmp, e.HeaderName())
 		if err := os.WriteFile(header, []byte(e.Header("#include \"part.h\"\n")), 0o600); err != nil {
 			t.Fatal(err)

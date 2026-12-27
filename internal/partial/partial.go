@@ -122,7 +122,7 @@ func Build(ctx context.Context, o Options) error {
 }
 
 func (t *test) load() ([]compdb.Entry, error) {
-	entries, err := compdb.Load(t.DB)
+	entries, err := compdb.Load(t.DB, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -135,7 +135,7 @@ func (t *test) load() ([]compdb.Entry, error) {
 	if err := t.project.refresh(); err != nil {
 		return nil, err
 	}
-	return compdb.Load(t.DB)
+	return compdb.Load(t.DB, nil)
 }
 
 func clean(dir string) {
@@ -377,7 +377,7 @@ func (t *test) save(p *plan, dir string) error {
 	for _, o := range p.need {
 		needed[o.path], needed[filepath.Base(o.source)] = true, true
 	}
-	all, err := compdb.All(t.DB)
+	all, err := compdb.All(t.DB, nil)
 	if err != nil {
 		return err
 	}

@@ -15,7 +15,7 @@ func Language(source string) string {
 
 // Others returns the entries that Load leaves out.
 func Others(dir string) ([]Entry, error) {
-	all, err := All(dir)
+	all, err := All(dir, nil)
 	return slices.DeleteFunc(all, func(e Entry) bool { return Language(e.Source) == "" }), err
 }
 

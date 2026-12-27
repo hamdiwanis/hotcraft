@@ -29,7 +29,7 @@ func TestLanguage(t *testing.T) {
 		"clang++ -x c -c a.c":                     "c",
 	} {
 		e := entry("/p", "/p/a.c", args)
-		e.Respond()
+		e.Respond(nil)
 		if got := e.language(); got != want {
 			t.Errorf("%s: %s, want %s", args, got, want)
 		}
@@ -68,7 +68,7 @@ func TestPlainly(t *testing.T) {
 		t.Error("an option of the linker or the assembler changed the optimisation")
 	}
 	e = entry("/p", "/p/a.c", "cc -Wp,-include,a.h,-I,d,-Ie -Xclang -include -Xclang b.h -DX -c a.c")
-	e.Respond()
+	e.Respond(nil)
 	folders, names := e.Search()
 	if !slices.Equal(folders[:2], []string{"/p/d", "/p/e"}) || !slices.Equal(names, []string{`"a.h`, `"b.h`}) {
 		t.Errorf("%q %q", folders, names)
@@ -88,7 +88,7 @@ func TestResponseText(t *testing.T) {
 		"sub/d.rsp": "-DD",
 	})
 	e := entry(dir, dir+"/a.c", "true @sub/a.rsp @sub/c.rsp -c a.c")
-	e.Respond()
+	e.Respond(nil)
 	want := []string{"true", `-DA="[\n]"`, `-DB="\t"`, `-DC="a\tb"`, "", "open @sub/b.rsp\n", "-DD", "@d.rsp", "-c", "a.c"}
 	if !slices.Equal(e.Args, want) {
 		t.Errorf("%q, want %q", e.Args, want)
@@ -112,7 +112,7 @@ func TestResponseOfCompiler(t *testing.T) {
 	}
 	e := Entry{Dir: dir, Source: filepath.Join(dir, "a.c"), Args: []string{cc, "@a.rsp"}}
 	want := macros(e.Args)
-	if e.Respond(); slices.Contains(e.Args, "@a.rsp") {
+	if e.Respond(nil); slices.Contains(e.Args, "@a.rsp") {
 		t.Fatalf("%q", e.Args)
 	}
 	if got := macros(e.Args); got != want {

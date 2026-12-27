@@ -10,7 +10,7 @@ import (
 // For returns an entry that compiles another source the way this one is. Its
 // object file is a guess.
 func (e *Entry) For(source string) Entry {
-	out := Entry{Dir: e.Dir, Source: source, Args: append(e.options(), source), PCH: e.PCH, modules: modules{Modular: e.Modular}}
+	out := Entry{Dir: e.Dir, Source: source, Args: append(e.options(), source), PCH: e.PCH, sums: e.sums, modules: modules{Modular: e.Modular}}
 	dir, object := filepath.Split(e.Object())
 	from, err := filepath.Rel(filepath.Dir(e.Source), filepath.Dir(source))
 	if object == "" || err != nil {
@@ -119,6 +119,12 @@ func (e *Entry) Changed(old *Entry) (options []string, harmless bool) {
 				options = append(options, w)
 			}
 		}
+	}
+	if other := e.others(old); len(other) > 0 {
+		for _, path := range other {
+			options = append(options, filepath.Base(path))
+		}
+		return options, false
 	}
 	return options, slices.Equal(slices.DeleteFunc(was, edit), slices.DeleteFunc(is, edit))
 }

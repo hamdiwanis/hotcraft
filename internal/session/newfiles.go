@@ -26,7 +26,9 @@ import (
 type around struct {
 	db     string
 	read   version                   // of db
-	listed map[string][]compdb.Entry // by source; what db said last
+	from   compdb.Files              // the files with options that its commands name
+	first  map[string][]compdb.Entry // by source; what db said when the program was built
+	listed map[string][]compdb.Entry // what it said last
 	fresh  []compdb.Entry            // what it says now, for the next save
 
 	files   map[string]version // sources and headers next to the program's
@@ -195,7 +197,7 @@ func (s *Session) choose(list []compdb.Entry) (e compdb.Entry, lib, sure bool) {
 }
 
 // Arrived returns files that matter now although the program has nothing of
-// them: the list of commands if it says something else than before, and new
+// them: the list of commands, or a file with options, if that changed them, and new
 // sources and headers while the program lacks something. Files lists them until
 // the next Patch.
 func (s *Session) Arrived() []string {
@@ -208,10 +210,7 @@ func (s *Session) Arrived() []string {
 		return nil
 	}
 	defer func() { n.looked = time.Now() }()
-	var out []string
-	if s.relist() {
-		out = append(out, n.db)
-	}
+	out := s.relist()
 	if s.Lacks() {
 		out = append(out, s.survey()...)
 	}
@@ -228,27 +227,39 @@ func (s *Session) Arrived() []string {
 	return out
 }
 
-// relist reads the list of commands if it was written since, and reports
-// whether it says something else.
-func (s *Session) relist() bool {
+// relist reads the list of commands if it or a file with options was written
+// since. If it says something else then, relist returns what was written.
+func (s *Session) relist() []string {
 	n := &s.around
-	v := at(n.db)
-	if v == n.read || v == (version{}) || record.Is(n.db) {
-		return false
+	v, wrote := at(n.db), n.from.Changed()
+	recorded := record.Is(n.db)
+	if !recorded && v != n.read {
+		wrote = append(wrote, n.db)
 	}
-	entries, err := compdb.Load(n.db)
-	if err != nil || len(entries) == 0 {
-		return false // it is still being written
+	if len(wrote) == 0 || !recorded && v == (version{}) {
+		return nil
+	}
+	var entries []compdb.Entry
+	var err error
+	from := n.from.Copy()
+	if recorded {
+		for _, src := range slices.Sorted(maps.Keys(n.listed)) {
+			for _, e := range n.listed[src] {
+				entries = append(entries, e.Follow(from))
+			}
+		}
+	} else if entries, err = compdb.Load(n.db, from); err != nil || len(entries) == 0 {
+		return nil // it is still being written
 	}
 	s.settings.change(entries)
-	n.read = v
+	n.read, n.from, n.fresh = v, from, nil
 	if now := bySource(entries); len(now) == len(n.listed) && !slices.ContainsFunc(entries, func(e compdb.Entry) bool {
 		return !slices.ContainsFunc(n.listed[e.Source], func(o compdb.Entry) bool { return e.Alike(o) && e.Object() == o.Object() })
 	}) {
-		return false
+		return nil
 	}
 	n.fresh = entries
-	return true
+	return wrote
 }
 
 // Built says that a build has just ended. What came during it may help, but
@@ -265,7 +276,7 @@ func (s *Session) Built() {
 
 // settle starts over with a new build.
 func (a *around) settle(b *build) {
-	*a = around{db: b.db, read: b.read, listed: b.listed, looked: time.Now()}
+	*a = around{db: b.db, read: b.read, from: b.from, first: b.listed, listed: b.listed, looked: time.Now()}
 	a.files, a.folders, a.inside = map[string]version{}, map[string]bool{}, map[string]bool{}
 	a.changed, a.came, a.arrived = map[string]bool{}, map[string]bool{}, map[string]bool{}
 	a.away, a.units = map[string]time.Time{}, map[string]*unit{}
@@ -376,6 +387,11 @@ func (s *Session) reload() {
 			}
 			options, harmless := e.Changed(is)
 			if s.part(u) && (!harmless || !sure) {
+				if e.Lost(is) {
+					for _, m := range s.modules() {
+						m.prog.Unsure[u.Source] = &link.Unsure{Why: respelled(filepath.Base(u.Source), strings.Join(options, " "))}
+					}
+				}
 				o := strings.Join(options, " ")
 				other[o] = append(other[o], u.Source)
 				continue
@@ -413,8 +429,12 @@ func (s *Session) reload() {
 		if n := len(other[o]); n > 1 {
 			who = fmt.Sprintf("%d files", n)
 		}
-		n.options = append(n.options, fmt.Sprintf("the compiler options of %s changed: %s", who, o))
+		n.options = append(n.options, respelled(who, o))
 	}
+}
+
+func respelled(who, options string) string {
+	return fmt.Sprintf("the compiler options of %s changed: %s", who, options)
 }
 
 func listedLate(source string) string {
@@ -429,6 +449,9 @@ func listedLate(source string) string {
 func (s *Session) Patch(ctx context.Context, files map[string]bool, current func() bool) (*Result, error) {
 	defer s.Until(ctx)()
 	s.gaps.note(s.units)
+	if len(files) > 0 { // the save may need a command that was just added
+		s.relist()
+	}
 	if s.basis != nil {
 		early := s.touches(files)
 		s.learning.Store(len(early) != 1)
@@ -465,8 +488,8 @@ func (s *Session) Patch(ctx context.Context, files map[string]bool, current func
 		}
 	}
 	n, began := &s.around, time.Now().UnixNano()
-	if len(files) > 0 { // the save may need a command that was just added
-		s.relist()
+	if len(files) > 0 {
+		s.relist() // that may have taken a while
 	}
 	s.reload()
 	gained := s.gaps.gained(files)

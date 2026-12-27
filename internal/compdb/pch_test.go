@@ -39,7 +39,7 @@ func TestTakePCH(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, "compile_commands.json"), b, 0o644); err != nil {
 			t.Fatal(err)
 		}
-		e, err := Load(dir)
+		e, err := Load(dir, nil)
 		if err != nil || len(e) != 1 {
 			t.Fatalf("%s: %v, %v", c.header, e, err)
 		}

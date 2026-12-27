@@ -28,7 +28,7 @@ func TestLinkedFolder(t *testing.T) {
 		t.Errorf("%q, want %q", got, want)
 	}
 	os.WriteFile(app+"/compile_commands.json", []byte(`[{"directory": "`+app+`", "file": "inc/../c.c", "command": "cc -c inc/../c.c"}]`), 0o644)
-	if es, err := Load(app); err != nil || len(es) != 1 || es[0].Source != dir+"/lib/c.c" || !es[0].isSource("inc/../c.c") {
+	if es, err := Load(app, nil); err != nil || len(es) != 1 || es[0].Source != dir+"/lib/c.c" || !es[0].isSource("inc/../c.c") {
 		t.Error(es, err)
 	}
 	s := &Scan{Read: func(p string) []byte { b, _ := os.ReadFile(p); return b }}
