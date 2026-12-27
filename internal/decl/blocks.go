@@ -1,6 +1,7 @@
 package decl
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 )
@@ -82,6 +83,22 @@ func (s *Source) write(from, to int) string {
 		out = append(out, t.text)
 	}
 	return strings.Join(out, " ")
+}
+
+// Before returns what comes before a place in its statement, and what leads to
+// that: the heads of the blocks that it is in.
+func (s *Source) Before(line, col int) string {
+	i, _ := slices.BinarySearchFunc(s.tokens, token{"", line, col}, func(t, at token) int {
+		return cmp.Or(cmp.Compare(t.line, at.line), cmp.Compare(t.col, at.col))
+	})
+	if i == len(s.tokens) {
+		return ""
+	}
+	out := s.write(s.begins[i], i)
+	for a := s.inner[i]; a > 0; a = s.blocks[a].in {
+		out = s.write(s.blocks[a].head, s.blocks[a].from) + " { " + out
+	}
+	return out
 }
 
 // Blocks finds static variables or classes by their lines. For one that comes from a macro,

@@ -24,6 +24,7 @@ type kind struct {
 	file          *obj.File
 	all           map[string]*obj.Unnamed
 	content, code string
+	first         string // the initial values of its static variables
 	pair          *kind  // its counterpart
 	twin          bool   // others are just like it, and which is which was a guess
 	removed       bool   // a lambda that isn't in the source anymore
@@ -47,6 +48,19 @@ func (k *kind) own() string {
 	}
 	return k.code
 }
+
+// from is where the source has it, and state how its static variables begin. They
+// tell those with the same code apart.
+func (k *kind) from() string { return k.Before + "\n" + k.Text }
+
+func (k *kind) state() string {
+	if k.first == "" {
+		k.first = k.file.State(k.Unnamed)
+	}
+	return k.first
+}
+
+func (k *kind) like(o *kind) bool { return k.from() == o.from() && k.state() == o.state() }
 
 // before compares two places in a file, if they are known.
 func (k *kind) before(o *kind) (is, known bool) {
@@ -76,10 +90,42 @@ func match(old, new []*kind, carry bool) string {
 	if why := find(old, new); why != "" {
 		return why
 	}
-	if doubtful(old, new) {
+	if doubtful(old, new) || exchanged(old, new) {
 		return "several lambdas changed at once, and hotcraft can't tell them apart: %s"
 	}
 	return ""
+}
+
+// exchanged reports whether lambdas with the same code may have changed places,
+// and with that their static variables. Those without any only become twins.
+func exchanged(old, new []*kind) bool {
+	for _, n := range new {
+		o := n.pair
+		if o == nil || !o.lambda() || n.like(o) && n.Text != "" {
+			continue
+		}
+		for _, other := range old {
+			if other == o || other.what() != o.what() {
+				continue
+			}
+			is := func(by func(*kind) string) bool {
+				return by(n) != by(o) && by(n) == by(other) && (other.pair == nil || by(other.pair) != by(other))
+			}
+			unknown := (n.Text == "" || o.Text == "") && o.state() == other.state() && !sameAround(o, n)
+			if !unknown && !is((*kind).from) && !is((*kind).state) {
+				continue
+			}
+			if n.twin = true; n.HasState {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// sameAround reports whether the function that a lambda is in didn't change.
+func sameAround(o, n *kind) bool {
+	return n.In != "" && o.file.Does(o.In) == n.file.Does(n.In)
 }
 
 // doubtful reports whether the source doesn't confirm the pairs. Two constants
@@ -159,13 +205,21 @@ func matchCode(old, new []*kind) string {
 		return out
 	}
 
-	// Those that didn't change. The order tells several alike apart, unless one
-	// was added or removed.
+	// Those that didn't change. If none was added or removed, their place in the
+	// source tells several alike apart, or else the order.
 	for _, g := range groups((*kind).what) {
-		if len(g[0]) == len(g[1]) {
-			for i, o := range g[0] {
+		if len(g[0]) != len(g[1]) {
+			continue
+		}
+		for _, o := range g[0] {
+			if i := slices.IndexFunc(g[1], func(n *kind) bool { return n.pair == nil && n.like(o) }); i >= 0 {
 				pair(o, g[1][i])
 			}
+		}
+		paired := func(k *kind) bool { return k.pair != nil }
+		left := slices.DeleteFunc(g[1], paired)
+		for i, o := range slices.DeleteFunc(g[0], paired) {
+			pair(o, left[i])
 		}
 	}
 	if len(old) == len(new) {
@@ -181,7 +235,7 @@ func matchCode(old, new []*kind) string {
 		}
 		for _, k := range slices.Concat(g[0], g[1]) {
 			if k.twin = true; k.HasState {
-				return "a lambda was added or removed, and others with static variables are just like it: %s"
+				return alikeLambdas
 			}
 		}
 		for i := range min(len(g[0]), len(g[1])) {
@@ -303,6 +357,8 @@ type save struct {
 	shared map[string]int  // numbers of the types that several files can have, in any module
 	given  map[string]bool // types that have their number
 }
+
+const alikeLambdas = "a lambda was added or removed, and others with static variables are just like it: %s"
 
 const goneLambda = "a layout changed, and a lambda that was removed may still use the old one: %s"
 
@@ -488,7 +544,10 @@ func (s *save) match(c *Change) string {
 			case k.pair == nil && ok:
 				numbers[k.ID] = n
 			case k.pair == nil:
-				numbers[k.ID] = s.fresh(source, k, has, number)
+				if n = s.fresh(source, k, has, number); n < 0 {
+					return fmt.Sprintf(alikeLambdas, where(list))
+				}
+				numbers[k.ID] = n
 			}
 			if k.Shared {
 				s.shared[id] = numbers[k.ID]
@@ -565,6 +624,7 @@ func (p *Program) leave(source string, types map[string][]*kind, has map[string]
 		for _, k := range l {
 			if !has[k.ID] && p.Objects[k.taker] == nil {
 				k.what() // while those that it uses are still complete
+				k.state()
 				left = append(left, k)
 			}
 		}
@@ -597,7 +657,8 @@ func types(f *obj.File) map[string]bool {
 }
 
 // fresh returns a number for a type that isn't in the file's last version. If
-// the program had it before, it gets its number back.
+// the program had it before, it gets its number back. It returns -1 if it could be
+// one of several with static variables.
 func (s *save) fresh(source string, k *kind, has []*kind, number mangle.Numbers) int {
 	as := func(n int) mangle.Numbers {
 		return func(u *mangle.Unnamed) int {
@@ -610,15 +671,22 @@ func (s *save) fresh(source string, k *kind, has []*kind, number mangle.Numbers)
 	taken := func(id string) bool {
 		return s.given[key(source, k.Shared, id)] || slices.ContainsFunc(has, func(o *kind) bool { return o.ID == id })
 	}
-	n := -1
+	n, clear := -1, true
 	for _, g := range s.gone[source] {
 		if g.what() == k.what() && g.ID == k.Unnamed.Unnamed.ID(as(g.Number)) && !taken(g.ID) {
-			n = g.Number
+			if g.like(k) {
+				n, clear = g.Number, true
+				break
+			}
+			n, clear = g.Number, n < 0
 		}
 	}
 	other := has == nil && !k.Shared // it may have been in another file
 	if n < 0 && other {
-		n = s.homecoming(source, k, as)
+		n, clear = s.homecoming(source, k, as)
+	}
+	if !clear && k.HasState {
+		return -1
 	}
 	for try := k.Number; n < 0; try++ {
 		id := k.Unnamed.Unnamed.ID(as(try))
@@ -642,9 +710,11 @@ func (p *Program) wasIn(source, id string) bool {
 }
 
 // homecoming returns the number of a type that another file had before, or -1.
-// The same source can become other code in another file.
-func (s *save) homecoming(source string, k *kind, as func(int) mangle.Numbers) int {
+// clear is false if it could be one of several. The same source can become other
+// code in another file.
+func (s *save) homecoming(source string, k *kind, as func(int) mangle.Numbers) (n int, clear bool) {
 	for _, alike := range []func(*kind) bool{
+		func(g *kind) bool { return g.what() == k.what() && g.like(k) },
 		func(g *kind) bool { return g.what() == k.what() },
 		func(g *kind) bool {
 			return k.Text != "" && g.Text == k.Text && g.Class == k.Class && g.Captures == k.Captures
@@ -657,17 +727,17 @@ func (s *save) homecoming(source string, k *kind, as func(int) mangle.Numbers) i
 					continue
 				}
 				if n >= 0 {
-					return -1 // it could be either
+					return -1, false
 				}
 				n, from = g.Number, src
 			}
 		}
 		if n >= 0 {
 			s.paired[source] = with(s.paired[source], k.Unnamed.Unnamed.ID(as(n)), from)
-			return n
+			return n, true
 		}
 	}
-	return -1
+	return -1, true
 }
 
 // namesakes pairs the types of a function that is new in this module with those

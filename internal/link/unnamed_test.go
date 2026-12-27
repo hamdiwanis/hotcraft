@@ -90,12 +90,17 @@ func (p *Program) save(files map[string]*obj.File) []string {
 	return nil
 }
 
-// marks finds the lambdas by the numbers from 7000 to 7999 in their code.
+// marks finds the lambdas by the numbers from 7000 to 7999 in their code and in
+// their static variables.
 func marks(f *obj.File) map[int]string {
 	out := map[int]string{}
 	all, _ := f.Unnamed()
 	for _, u := range all {
-		for _, b := range u.Bodies {
+		if len(u.Bodies) == 0 {
+			continue
+		}
+		data := slices.DeleteFunc(slices.Clone(u.Symbols), func(s *obj.Sym) bool { return s.Atom.Kind != obj.Data })
+		for _, b := range append(data, u.Bodies...) {
 			for i := 0; i+4 <= len(b.Atom.Data); i++ {
 				if n := int(le.Uint32(b.Atom.Data[i:])); n >= 7000 && n < 8000 {
 					out[n] = u.ID
@@ -209,6 +214,15 @@ func TestLambdas(t *testing.T) {
 			"just alike with statics": {
 				in("use([a](int x) { static int n; return x + a + n++; });"),
 				"refused:static variables\n" + in("use([a](int x) { static int n; return x + a + n++; });\nuse([a](int x) { static int n; return x + a + n++; });"),
+			},
+			"statics with other values that change places": {
+				in("auto one = [a](int x) { static int n = 7001; return x + a + n++; };\nauto two = [a](int x) { static int n = 7002; return x + a + n++; };\nuse(one); use(two);"),
+				in("auto two = [a](int x) { static int n = 7002; return x + a + n++; };\nauto one = [a](int x) { static int n = 7001; return x + a + n++; };\nuse(one); use(two);"),
+				in("a++;\nauto one = [a](int x) { static int n = 7001; return x + a + n++; };\nauto two = [a](int x) { static int n = 7002; return x + a + n++; };\nuse(one); use(two);"),
+				"refused:can't tell them apart\n" + in("auto one = [a](int x) { static int n = 7002; return x + a + n++; };\nauto two = [a](int x) { static int n = 7001; return x + a + n++; };\nuse(one); use(two);"),
+				in("auto one = [a](int x) { static int n = 7001; return x + a + n++; };\nauto two = [a](int x) { static int n = 7102; return x + a + n++; };\nuse(one); use(two);"),
+				in("a++;"),
+				in("auto two = [a](int x) { static int n = 7102; return x + a + n++; };\nauto one = [a](int x) { static int n = 7001; return x + a + n++; };\nuse(one); use(two);"),
 			},
 			"nested": {
 				in("use([a](int x) { use([x](int y) { return y + x + 7001; }); return x + a + 7002; });"),

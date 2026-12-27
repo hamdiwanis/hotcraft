@@ -112,7 +112,9 @@ func readAll(file *dwarf.Data, syms symbols, source func(string) ([]byte, error)
 		}
 		l.Line, _ = e.Val(dwarf.AttrDeclLine).(int64)
 		l.Column, _ = e.Val(dwarf.AttrDeclColumn).(int64)
-		l.Text = calls.text(l)
+		if l.Text = calls.text(l); l.Text != "" {
+			l.Before = calls.file(l.File).Before(int(l.Line), int(l.Column))
+		}
 		for _, s := range symbols {
 			lambdas[s] = l
 		}

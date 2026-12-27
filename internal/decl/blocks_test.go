@@ -28,3 +28,21 @@ func TestBlocks(t *testing.T) {
 		}
 	}
 }
+
+func TestBefore(t *testing.T) {
+	const text = "int f(int k) {\n\tif (k) {\n\t\tg(); auto a = [] { return 1; };\n\t}\n\tfor (int i = 0; i < 2; i++) h(\"one\",\n\t\t[] {});\n}\nauto b = [] {};\n"
+	for _, c := range []struct {
+		line, col int
+		want      string
+	}{
+		{3, 17, "int f ( int k ) { if ( k ) { auto a ="},
+		{3, 0, "int f ( int k ) { if ( k ) { "},
+		{6, 3, "int f ( int k ) { for ( int i = 0 ; i < 2 ; i + + ) h ( \"one\" ,"},
+		{8, 10, "auto b ="},
+		{90, 1, ""},
+	} {
+		if got := Scan(text).Before(c.line, c.col); got != c.want {
+			t.Errorf("%d:%d: %q, want %q", c.line, c.col, got, c.want)
+		}
+	}
+}

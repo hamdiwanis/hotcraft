@@ -18,7 +18,8 @@ type Lambda struct {
 	Captures     string // their layout
 	File         string
 	Line, Column int64  // 0 if unknown
-	Text         string // its source, or ""
+	Text         string // its source, or "" if that can't be read
+	Before       string // what comes before it in its statement, and the heads of the blocks around that
 }
 
 // Place is where a function is in the sources.
@@ -351,6 +352,17 @@ func (f *File) Content(u *Unnamed, all map[string]*Unnamed) string {
 		}
 	}
 	visit(u.ID, u)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// State describes the initial values of an unnamed type's static variables.
+func (f *File) State(u *Unnamed) string {
+	h := sha256.New()
+	for _, s := range u.Symbols {
+		if k := s.Atom.Kind; k == Data || k == BSS || k == TLS {
+			fmt.Fprintf(h, "%s %s\n", f.anonymous(s.Name), strings.Split(f.Fingerprint(s.Atom), " ")[0])
+		}
+	}
 	return hex.EncodeToString(h.Sum(nil))
 }
 

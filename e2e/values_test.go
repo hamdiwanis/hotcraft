@@ -121,6 +121,28 @@ func TestValuesOptimised(t *testing.T) {
 	a.holds()
 }
 
+// Lambdas with the same code are told apart by where they are.
+func TestValuesOfLambdas(t *testing.T) {
+	t.Parallel()
+	const (
+		one  = "\tauto one = [] { static long n = 1000; return ++n; };\n"
+		two  = "\tauto two = [] { static long n = 5000000; return ++n; };\n"
+		main = "#include <stdio.h>\n#include <unistd.h>\nvoid show(long tick) {\n" + one + two + "\tprintf(\"tick=%ld one=%ld two=%ld\\n\", tick, one() - tick, two() - tick);\n\tfflush(stdout);\n}\n" +
+			"int main() { for (long tick = 1;; tick++) { show(tick); usleep(20000); } }\n"
+	)
+	a := buildFiles(t, map[string]string{"main.cpp": main}, func(string) []string { return []string{"-g", "-O0"} })
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+	a.want(a.next(), "one", "1000", "two", "5000000")
+	if a.blind(a.edit("main.cpp", one+two, two+one)) {
+		return
+	}
+	a.want(a.next(), "one", "1000", "two", "5000000")
+	a.patched(a.edit("main.cpp", two+one, "\ttick += 0;\n"+one+two), "*")
+	a.want(a.next(), "one", "1000", "two", "5000000")
+	a.refused(a.edit("main.cpp", "n = 1000;", "n = 5000000;", "auto two = [] { static long n = 5000000", "auto two = [] { static long n = 1000"), "can't tell them apart")
+	a.want(a.next(), "one", "1000", "two", "5000000")
+}
+
 // Compilers number classes of one name too.
 func TestValuesOfLocalClasses(t *testing.T) {
 	t.Parallel()
