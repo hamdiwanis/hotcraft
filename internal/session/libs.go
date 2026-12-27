@@ -1820,8 +1820,12 @@ func (s *Session) writeOne(p *link.Patch) error {
 	return nil
 }
 
-func mixed(variable string) string {
-	return "there are several static variables like " + variable + ", and it isn't clear which is which now"
+func mixed(name string) string {
+	what, class := strings.CutPrefix(name, "class ")
+	if !class {
+		what = "static variables like " + name
+	}
+	return "there are several " + what + ", and it isn't clear which is which now"
 }
 
 func changedTypes(names []string, old, new layout.Types, carried map[string]bool) []string {

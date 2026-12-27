@@ -7,9 +7,17 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/hamdiwanis/hotcraft/internal/obj"
 )
 
 func read(t *testing.T, name, src string) Types {
+	t.Helper()
+	types, _ := readWith(t, name, src)
+	return types
+}
+
+func readWith(t *testing.T, name, src string) (Types, *obj.File) {
 	t.Helper()
 	cc := os.Getenv("CC")
 	if cc == "" {
@@ -19,14 +27,18 @@ func read(t *testing.T, name, src string) Types {
 	if err := os.WriteFile(c, []byte(src), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := exec.Command(cc, "-g", "-c", c, "-o", o).CombinedOutput(); err != nil {
+	if out, err := exec.Command(cc, "-g", "-ffunction-sections", "-fdata-sections", "-c", c, "-o", o).CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	types, _, err := Read(o, os.ReadFile)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return types
+	f, err := obj.Open(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return types, f
 }
 
 func TestPointersToChangedStructs(t *testing.T) {

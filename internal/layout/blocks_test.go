@@ -1,7 +1,10 @@
 package layout
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -44,6 +47,76 @@ func TestBlocksThatChange(t *testing.T) {
 			if want := []string{"blocks of f::n"}; c.mixed && !slices.Equal(got, want) || !c.mixed && len(got) > 0 {
 				t.Errorf("%s, %s: %q changed", name, c.name, got)
 			}
+		}
+	}
+}
+
+// Where the text can't be compared, a function that changed isn't clear.
+func TestUnknownBlocks(t *testing.T) {
+	one, two := "static int n; r = ++n;", "static int n; r = ++n * 100;"
+	blocks := func(first, second string) string { return "\tif (k) {" + first + "} else {" + second + "}\n" }
+	inc := filepath.Join(t.TempDir(), "part.inc")
+	if err := os.WriteFile(inc, []byte("static int n; r = n++;\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	part := "\t{\n#include \"" + inc + "\"\n\t}\n"
+	other := "int g(int k) {\n\tint r;\n" + part + blocks(one, two) + "\treturn r;\n}\n"
+	f := func(rest string) string { return "int f(int k) {\n\tint r;\n" + rest + "\treturn r;\n}\n" }
+	for _, c := range []struct {
+		name, was, is string
+		mixed         []string
+	}{
+		{"after one with an include", other + f(blocks(one, two)), other + f(blocks(two, one)), []string{"blocks of f::n"}},
+		{"with an include", f(part + blocks(one, two)), f(part + blocks(two, one)), []string{"blocks of f::n"}},
+		{"no such file", "#line 9 \"gone.y\"\n" + f(blocks(one, two)), "#line 9 \"gone.y\"\n" + f(blocks(two, one)), []string{"blocks of f::n"}},
+		{"no such line", "#line 900\n" + f(blocks(one, two)), "#line 900\n" + f(blocks(two, one)), []string{"blocks of f::n"}},
+		{"one line for all", "#define F " + strings.NewReplacer("\n", " ", "\t", "").Replace(f(blocks(one, two))) + "\nF\n", "#define F " + strings.NewReplacer("\n", " ", "\t", "").Replace(f(blocks(two, one))) + "\nF\n", []string{"blocks of f::n"}},
+		{"only another value", f(part + "\tif (k) { static int n = 1; r = ++n; } else { static int n = 2; r = ++n; }\n"), f(part + "\tif (k) { static int n = 2; r = ++n; } else { static int n = 1; r = ++n; }\n"), []string{"blocks of f::n"}},
+		{"another function", f(part+blocks(one, two)) + "int h() { return 1; }\n", "\n" + f(part+blocks(one, two)) + "int h() { return 2; }\n", nil},
+	} {
+		for _, name := range []string{"a.c", "a.cpp"} {
+			sure := func(src string) Types {
+				types, file := readWith(t, name, src)
+				types.Sure(file.Does)
+				return types
+			}
+			if got := Changed(sure(c.was), sure(c.is)); !slices.Equal(got, c.mixed) {
+				t.Errorf("%s, %s: %q changed", name, c.name, got)
+			}
+		}
+	}
+}
+
+// Compilers number the classes of one name in a function too, and with them their
+// methods and what is static there.
+func TestBlocksOfClasses(t *testing.T) {
+	class := func(value string) string {
+		return "struct S { int up() { static int n = " + value + "; return ++n; } } s; r += s.up();"
+	}
+	f := func(blocks ...string) string {
+		return "int f(int k) {\n\tint r = 0;\n\t{\n\t\t" + strings.Join(blocks, "\n\t}\n\t{\n\t\t") + "\n\t}\n\treturn r;\n}\n"
+	}
+	const plain = "struct S { int n; } s = {1}; r += s.n;"
+	for _, c := range []struct {
+		name, was, is string
+		mixed         bool
+	}{
+		{"changed places", f(class("1"), class("2")), f(class("2"), class("1")), true},
+		{"one more", f(class("1")), f(class("2"), class("1")), true},
+		{"one less", f(class("1"), class("2")), f(class("2")), true},
+		{"no such file", "#line 9 \"gone.y\"\n" + f(class("1"), class("2")), "#line 9 \"gone.y\"\n" + f(class("2"), class("1")), true},
+		{"one changed", f(class("1"), class("2")), f(class("1"), class("2")+" r++;"), false},
+		{"the only one", f(class("1")), f(class("2") + " r++;"), false},
+		{"another part", f(class("1"), class("2"), "r++;"), "\n" + f(class("1"), class("2"), "r--;"), false},
+		{"without methods", f(plain, plain+" r++;"), f(plain+" r++;", plain), false},
+	} {
+		sure := func(src string) Types {
+			types, file := readWith(t, "a.cpp", src)
+			types.Sure(file.Does)
+			return types
+		}
+		if got := Changed(sure(c.was), sure(c.is)); slices.Contains(got, "blocks of class f::S") != c.mixed || !c.mixed && len(got) > 0 {
+			t.Errorf("%s: %q changed", c.name, got)
 		}
 	}
 }

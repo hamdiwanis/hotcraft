@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/hamdiwanis/hotcraft/internal/decl"
 	"github.com/hamdiwanis/hotcraft/internal/mangle"
 	"github.com/hamdiwanis/hotcraft/internal/obj"
 )
@@ -31,7 +32,8 @@ import (
 // "enum NAME" has the values of an enum that a variable or a member has.
 //
 // "blocks of VARIABLE" says where a function declares its static variables of
-// this name, if there are several.
+// this name, if there are several. "blocks of class NAME" is there for a class
+// with methods in a function, also if it is the only one.
 //
 // "alias NAME" is the class that a typedef or using stands for, or a pointer to
 // one or an array, and how objects of that are laid out.
@@ -75,14 +77,14 @@ func Read(path string, source func(string) ([]byte, error)) (Types, Lambdas, err
 // ReadUnit is Read for one unit of a program, without the lambdas. names has
 // the program's symbols by address.
 func ReadUnit(d *dwarf.Data, names map[uint64]string, addresses []byte, threadLocals []string) (Types, error) {
-	out, _, err := readAll(d, symbols{names: names, table: addresses, threadLocals: threadLocals}, func(string) ([]byte, error) { return nil, nil })
+	out, _, err := readAll(d, symbols{names: names, table: addresses, threadLocals: threadLocals}, nil)
 	return out, err
 }
 
 func readAll(file *dwarf.Data, syms symbols, source func(string) ([]byte, error)) (out Types, lambdas Lambdas, err error) {
 	d := &data{Data: file, named: map[dwarf.Offset]string{}, enums: map[dwarf.Offset]string{}, stored: Types{}, has: map[string]bool{}, places: map[dwarf.Offset]string{}}
 	out, lambdas = Types{}, Lambdas{}
-	calls := &operators{declared: map[dwarf.Offset]declaration{}, class: map[dwarf.Offset]*dwarf.Entry{}, body: map[dwarf.Offset][]string{}, passed: map[dwarf.Offset]bool{}, source: source, lines: map[string][]string{}, inlined: map[string]int{}, statics: map[variable][]spot{}, functions: map[string]string{},
+	calls := &operators{declared: map[dwarf.Offset]declaration{}, class: map[dwarf.Offset]*dwarf.Entry{}, body: map[dwarf.Offset][]string{}, passed: map[dwarf.Offset]bool{}, source: source, read: map[string]*text{}, inlined: map[string]int{}, statics: map[variable][]spot{}, functions: map[string]string{},
 		objects: objects{symbols: syms}}
 	if err := walk(d, d.Reader(), "", out, calls); err != nil {
 		return nil, nil, err
@@ -141,8 +143,8 @@ type operators struct {
 	files []*dwarf.LineFile
 	dir   string
 
-	source func(string) ([]byte, error)
-	lines  map[string][]string // the source files that have lambdas
+	source func(string) ([]byte, error) // or nil
+	read   map[string]*text
 
 	statics map[variable][]spot
 
@@ -267,8 +269,11 @@ func (o *operators) describe(d *data, e *dwarf.Entry, out Types, name string) {
 // of its lines. clang doesn't give the column; there it is all that the line
 // begins.
 func (o *operators) text(l obj.Lambda) string {
-	lines := o.read(l.File)
-	if l.Line < 1 || l.Line > int64(len(lines)) || l.Column > int64(len(lines[l.Line-1])) {
+	if l.Line < 1 {
+		return ""
+	}
+	lines := o.file(l.File).lines
+	if l.Line > int64(len(lines)) || l.Column > int64(len(lines[l.Line-1])) {
 		return ""
 	}
 	var words []string
@@ -296,18 +301,26 @@ func (o *operators) text(l obj.Lambda) string {
 	return ""
 }
 
-// read returns the lines of a source file.
-func (o *operators) read(name string) []string {
+type text struct {
+	*decl.Source
+	lines []string
+}
+
+// file returns a source file, or an empty one if it can't be read.
+func (o *operators) file(name string) *text {
 	if !filepath.IsAbs(name) {
 		name = filepath.Join(o.dir, name)
 	}
-	lines, ok := o.lines[name]
-	if !ok {
-		b, _ := o.source(name)
-		lines = strings.Split(string(b), "\n")
-		o.lines[name] = lines
+	t := o.read[name]
+	if t == nil {
+		var b []byte
+		if o.source != nil {
+			b, _ = o.source(name)
+		}
+		t = &text{decl.Scan(string(b)), strings.Split(string(b), "\n")}
+		o.read[name] = t
 	}
-	return lines
+	return t
 }
 
 func isCall(name string) bool { return name == "operator()" || strings.HasPrefix(name, "operator()<") }
@@ -434,7 +447,7 @@ func compare(name, old, new string) difference {
 		return alike
 	}
 	if strings.HasPrefix(name, "blocks of ") {
-		return mixed(old, new)
+		return mixed(old, new, strings.HasPrefix(name, "blocks of "+class))
 	}
 	if nameless.MatchString(name) {
 		if same(old, new) {
@@ -546,6 +559,9 @@ func walk(d *data, r *dwarf.Reader, scope string, out Types, calls *operators) e
 			}
 			if name != "" && !decl {
 				calls.describe(d, e, out, scope+plain(name))
+				if err := calls.local(d, e, scope, name); err != nil {
+					return err
+				}
 				out.add("kind of "+scope+plain(name), d.kind(e), calls.in)
 			}
 			if name == "" && !decl && e.Children {

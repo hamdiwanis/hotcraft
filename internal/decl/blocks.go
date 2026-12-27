@@ -5,53 +5,65 @@ import (
 	"strings"
 )
 
-// Block is where a function declares a static variable that shares its name
-// with others of the function.
+// Block is where a function declares a static variable or a class that shares its
+// name with others of the function.
 type Block struct {
 	Around string // the conditions, loops and labels that lead only there
 	Own    string // what is in the block, without the blocks of the others
 }
 
-var lasting = []string{"static", "thread_local", "_Thread_local", "__thread"}
+// What comes before the names that Blocks finds.
+var (
+	Static = []string{"static", "thread_local", "_Thread_local", "__thread"}
+	Class  = []string{"struct", "class", "union"}
+)
 
-// Blocks finds static variables by their lines. For one that comes from a macro,
-// Own is the line. It returns nil if a line isn't there.
-func Blocks(text, name string, lines []int) []Block {
-	type token struct {
-		text string
-		line int
-	}
-	type block struct{ head, from, to, in int }
-	type place struct {
-		at, in int
-		macro  bool
-	}
-	var tokens []token
-	for line := 1; text != ""; {
+// Source is the text of a file, taken apart.
+type Source struct {
+	tokens []token
+	blocks []block
+	inner  []int // the block that each token is in
+	begins []int // where the statement of each token begins
+}
+
+type token struct {
+	text      string
+	line, col int
+}
+
+type block struct{ head, from, to, in int }
+
+// Scan reads C or C++.
+func Scan(text string) *Source {
+	s := &Source{}
+	for line, col := 1, 1; text != ""; {
 		t, n := next(text)
 		if t != " " && t != "\n" {
-			tokens = append(tokens, token{text[:n], line})
+			s.tokens = append(s.tokens, token{text[:n], line, col})
 		}
-		line += strings.Count(text[:n], "\n")
+		if i := strings.LastIndex(text[:n], "\n"); i >= 0 {
+			line, col = line+strings.Count(text[:n], "\n"), n-i
+		} else {
+			col += n
+		}
 		text = text[n:]
 	}
-	blocks, in, begins := []block{{0, 0, len(tokens), -1}}, 0, 0
-	inner := make([]int, len(tokens)) // the block that each token is in
+	s.blocks = []block{{0, 0, len(s.tokens), -1}}
+	in, begins, depth := 0, 0, 0
 	var parens []int
-	depth := 0
-	for i, t := range tokens {
-		inner[i] = in
+	for i, t := range s.tokens {
+		s.inner, s.begins = append(s.inner, in), append(s.begins, begins)
 		switch t.text {
 		case "(":
 			depth++
 		case ")":
 			depth--
 		case "{":
-			blocks = append(blocks, block{begins, i, len(tokens), in})
-			parens, in, depth, begins = append(parens, depth), len(blocks)-1, 0, i+1
+			s.blocks = append(s.blocks, block{begins, i, len(s.tokens), in})
+			parens, in, depth, begins = append(parens, depth), len(s.blocks)-1, 0, i+1
 		case "}":
 			if in > 0 {
-				blocks[in].to, in = i, blocks[in].in
+				s.blocks[in].to, in = i, s.blocks[in].in
 				depth, parens = parens[len(parens)-1], parens[:len(parens)-1]
 			}
 			begins = i + 1
@@ -61,12 +73,32 @@ func Blocks(text, name string, lines []int) []Block {
 			}
 		}
 	}
+	return s
+}
+
+func (s *Source) write(from, to int) string {
+	var out []string
+	for _, t := range s.tokens[from:to] {
+		out = append(out, t.text)
+	}
+	return strings.Join(out, " ")
+}
+
+// Blocks finds static variables or classes by their lines. For one that comes from a macro,
+// Own is the line. It returns nil if that doesn't tell them apart, or if a line
+// isn't there.
+func (s *Source) Blocks(kind []string, name string, lines []int) []Block {
+	type place struct {
+		at, in int
+		macro  bool
+	}
+	tokens, blocks, inner := s.tokens, s.blocks, s.inner
 	declared := func(i int) bool {
 		if tokens[i].text != name {
 			return false
 		}
 		for i--; i >= 0 && !slices.Contains([]string{";", "{", "}"}, tokens[i].text); i-- {
-			if slices.Contains(lasting, tokens[i].text) {
+			if slices.Contains(kind, tokens[i].text) {
 				return true
 			}
 		}
@@ -85,6 +117,9 @@ func Blocks(text, name string, lines []int) []Block {
 				break
 			}
 		}
+		if p.macro && slices.ContainsFunc(places, func(o place) bool { return tokens[o.at].line == l }) {
+			return nil
+		}
 		places = append(places, p)
 	}
 	holds := func(b int, p place) bool { return b == 0 || blocks[b].from < p.at && p.at < blocks[b].to }
@@ -99,13 +134,12 @@ func Blocks(text, name string, lines []int) []Block {
 		}
 		return strings.Join(out, " ")
 	}
-	whole := func(i int) int { return i }
 	var out []Block
 	for n, p := range places {
 		var b Block
 		for a := p.in; a > 0; a = blocks[a].in {
 			if slices.ContainsFunc(places, func(o place) bool { return !holds(a, o) }) {
-				b.Around = write(blocks[a].head, blocks[a].from, whole) + " { " + b.Around
+				b.Around = s.write(blocks[a].head, blocks[a].from) + " { " + b.Around
 			}
 		}
 		if p.macro {
@@ -113,7 +147,7 @@ func Blocks(text, name string, lines []int) []Block {
 			for end < len(tokens) && tokens[end].line == tokens[p.at].line {
 				end++
 			}
-			b.Own = write(p.at, end, whole)
+			b.Own = s.write(p.at, end)
 		} else {
 			b.Own = write(blocks[p.in].from, blocks[p.in].to, func(i int) int {
 				for m, o := range places {

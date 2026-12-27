@@ -3,6 +3,7 @@ package obj
 import (
 	"cmp"
 	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"regexp"
 	"slices"
@@ -183,6 +184,28 @@ func Static(name string) (shared string, ok bool) {
 		}
 	}
 	return "", false
+}
+
+// Does describes what a function does, with the initial values of its static
+// variables. If it isn't in the file, all functions count.
+func (f *File) Does(symbol string) string {
+	h := sha256.New()
+	of := func(a *Atom) string { return strings.Split(f.Fingerprint(a), " ")[0] }
+	s := cmp.Or(f.Defs[symbol], f.Defs["_"+symbol]) // macOS
+	for _, a := range f.Atoms {
+		if a.Kind != Text || s != nil && s.Atom != a {
+			continue
+		}
+		fmt.Fprintln(h, of(a))
+		for _, r := range a.Relocs {
+			if t := r.Sym.Atom; t != nil && (t.Kind == Data || t.Kind == BSS || t.Kind == TLS) {
+				if _, ok := Static(t.Name()); ok {
+					fmt.Fprintln(h, of(t))
+				}
+			}
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 var another = regexp.MustCompile(`^(_\d|__\d+_)$`)

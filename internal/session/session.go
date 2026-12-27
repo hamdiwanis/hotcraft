@@ -1409,6 +1409,9 @@ func (s *Session) read(c compiled, o string, u *unit, f *fast, keep string) (_ c
 			}
 		}
 	}
+	if err == nil {
+		c.types.Sure(c.file.Does)
+	}
 	return c, err
 }
 

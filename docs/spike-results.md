@@ -1722,7 +1722,10 @@ new code doesn't fit. If only the nested one changes, old code gets it too.
   - one more or one fewer of several static variables with the same name in
     one function. Two that change places too: hotcraft compares the text of their
     blocks. It goes on if one block changed, or if the conditions in front of
-    all of them are different and stayed;
+    all of them are different and stayed. If the text isn't all in one file that
+    can be read (an `#include` in the function, or a `#line` that leads to no
+    file), the function can't change at all. Classes with methods that a function
+    has in several blocks under one name count like such variables;
   - a function that puts addresses of its labels (`&&label`) into memory
     itself. A static table of them is fine;
   - a function in which a nested one (gcc) returns or goes to a label of it;

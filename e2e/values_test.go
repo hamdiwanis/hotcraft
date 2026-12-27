@@ -121,6 +121,26 @@ func TestValuesOptimised(t *testing.T) {
 	a.holds()
 }
 
+// Compilers number classes of one name too.
+func TestValuesOfLocalClasses(t *testing.T) {
+	t.Parallel()
+	const (
+		one  = "\t{ struct S { long up() { static long n = 1000; return ++n; } } s; one = s.up(); }\n"
+		two  = "\t{ struct S { long up() { static long n = 5000000; return ++n; } } s; two = s.up(); }\n"
+		main = "#include <stdio.h>\n#include <unistd.h>\nvoid show(long tick) {\n\tlong one, two;\n" + one + two + "\tprintf(\"tick=%ld one=%ld two=%ld\\n\", tick, one - tick, two - tick);\n\tfflush(stdout);\n}\n" +
+			"int main() { for (long tick = 1;; tick++) { show(tick); usleep(20000); } }\n"
+	)
+	a := buildFiles(t, map[string]string{"main.cpp": main}, func(string) []string { return []string{"-g", "-O0"} })
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+	a.refused(a.edit("main.cpp", one+two, two+one), "there are several show::S, and it isn't clear which is which now")
+	a.want(a.next(), "one", "1000", "two", "5000000")
+	a.edit("main.cpp", two+one, one+two)
+	if a.blind(a.edit("main.cpp", "one = s.up();", "one = s.up() + 7;")) {
+		return
+	}
+	a.want(a.next(), "one", "1007", "two", "5000000")
+}
+
 // Compilers only number static variables of the same name.
 func TestValuesInBlocks(t *testing.T) {
 	const (
@@ -146,5 +166,43 @@ func TestValuesInBlocks(t *testing.T) {
 			a.patched(a.edit(c[0], "r = ++n + 5;", "r = ++n + 7;", "* 1000;", "* 1000 + 1;"), "*")
 			a.want(a.next(), "one", "17", "two", "20001")
 		})
+	}
+}
+
+// If the text of the blocks can't be compared, only a function that stays as it is
+// goes in.
+func TestValuesInOtherBlocks(t *testing.T) {
+	const (
+		inc    = "static long n = 3;\nif (k > 1) return n;\n"
+		before = "long a(int k) {\n\tif (k) {\n#include \"part.inc\"\n\t}\n\t{ static long n = 5; return n; }\n}\n"
+		within = "\tif (k == 5) {\n#include \"part.inc\"\n\t}\n"
+		one    = " {\n\t\tstatic long n;\n\t\treturn n += 1;\n\t}"
+		two    = " {\n\t\tstatic long n;\n\t\treturn n += 1000;\n\t}"
+		is     = "\tif (k)" + one + " else" + two + "\n"
+		turned = "\tif (!k)" + two + " else" + one + "\n"
+		head   = "#include <stdio.h>\n#include <unistd.h>\n"
+		show   = "__attribute__((noinline)) void show(long tick) { printf(\"tick=%ld ones=%ld thousands=%ld\\n\", tick, f(1) - tick, f(0) - tick * 1000); fflush(stdout); }\n" +
+			"int main(void) { for (long tick = 1;; tick++) { show(tick); usleep(20000); } }\n"
+		f = "__attribute__((noinline)) long f(int k) {\n"
+	)
+	t.Parallel()
+	for name, text := range map[string]string{
+		"other function": head + before + f + is + "}\n" + show,
+		"the function":   head + f + within + is + "}\n" + show,
+		"no file":        head + "#line 100 \"gone.y\"\n" + f + is + "}\n" + show,
+	} {
+		for _, file := range []string{"main.c", "main.cpp"} {
+			t.Run(name+" "+file, func(t *testing.T) {
+				t.Parallel()
+				a := buildFiles(t, map[string]string{file: text, "part.inc": inc}, func(string) []string { return []string{"-g", "-O0"} })
+				a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+				a.want(a.next(), "ones", "0", "thousands", "0")
+				a.refused(a.edit(file, is, turned), "it isn't clear which is which now")
+				a.want(a.next(), "ones", "0", "thousands", "0")
+				a.edit(file, turned, is)
+				a.patched(a.edit(file, "f(1) - tick", "f(1) - tick + 7"), "show", "*")
+				a.want(a.next(), "ones", "7", "thousands", "0")
+			})
+		}
 	}
 }
