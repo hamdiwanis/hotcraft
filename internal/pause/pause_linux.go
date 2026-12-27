@@ -86,12 +86,24 @@ func newTracer(pid, except int) *tracer {
 func (t *tracer) run(before int) {
 	runtime.LockOSThread()
 	me := syscall.Gettid()
-	if me == t.main {
-		go t.run(before) // this one can't end
+	if me == t.main || forked(t.main, me) {
+		// This one can't end: for a process, the thread that started it is its
+		// parent (see PR_SET_PDEATHSIG).
+		elsewhere := make(chan struct{})
+		go func() {
+			close(elsewhere)
+			t.run(before)
+		}()
+		<-elsewhere
+		runtime.UnlockOSThread()
 		return
 	}
-	for syscall.Tgkill(t.main, before, 0) == nil {
-		time.Sleep(50 * time.Microsecond)
+	for n := 0; syscall.Tgkill(t.main, before, 0) == nil; n++ {
+		if n < 100 {
+			runtime.Gosched()
+		} else {
+			time.Sleep(50 * time.Microsecond)
+		}
 	}
 	for {
 		var tick <-chan time.Time
@@ -163,7 +175,7 @@ func (t *tracer) do(busy Busy, f func() error) (time.Duration, error) {
 		t.now = nil
 	}
 	ready := t.ready(threads)
-	if t.leaves = len(t.late) == 0; !t.leaves {
+	if t.leaves = len(t.late) == 0 && tellsChildren; !t.leaves {
 		t.detach(ready)
 	}
 	d := time.Since(start)
@@ -353,6 +365,12 @@ func still(pid, tid int) bool {
 	flags, _ := strconv.Atoi(f[6])
 	return f[0] == "Z" || flags&ioWorker != 0
 }
+
+// tellsChildren is false if the kernel was built without CONFIG_PROC_CHILDREN.
+var tellsChildren = func() bool {
+	_, err := os.Stat("/proc/thread-self/children")
+	return err == nil
+}()
 
 // forked reports whether a thread has started processes that aren't collected yet.
 func forked(pid, tid int) bool {

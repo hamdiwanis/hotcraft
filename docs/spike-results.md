@@ -1605,6 +1605,9 @@ new code doesn't fit. If only the nested one changes, old code gets it too.
   Linux arm64, the threads go on one after the other, so it is less rare there.
   With glibc 2.43 (Ubuntu 26.04), a program that calls `fork` gets such an `EINTR`
   without hotcraft too.
+  They also go on one after the other if the kernel was built without
+  `CONFIG_PROC_CHILDREN`. There, a program that asks for a signal when its parent
+  ends (`PR_SET_PDEATHSIG`) can get it after a patch in the same moment as an `exec`.
 - **New parameters or another result type of `main` need a restart:** nothing calls
   it again.
 - **Lambdas:** adding, removing, moving and changing them goes live. A closure
