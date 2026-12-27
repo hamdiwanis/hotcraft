@@ -3,7 +3,6 @@ package main
 import (
 	"cmp"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/control"
@@ -61,7 +60,9 @@ func (r *runner) followUp() {
 }
 
 // anew says how to start the program with what was saved.
-func (r *runner) anew() string {
+func (r *runner) anew() string { return r.needed("") }
+
+func (r *runner) needed(before string) string {
 	tty := r.tty
 	if r.first != nil {
 		tty = r.first.tty
@@ -73,7 +74,7 @@ func (r *runner) anew() string {
 	case tty == nil:
 		how = "type hcc restart"
 	}
-	return "a restart is needed: " + how
+	return "a restart is needed: " + before + how
 }
 
 // advice says how a refused change can go live.
@@ -82,7 +83,7 @@ func (r *runner) advice(re *link.Restart) string {
 		return "and a restart doesn't help. The change goes live once this is solved:"
 	}
 	if first := cmp.Or(r.first, r); first.command == "" && first.pid == 0 && (first.script() || r.s != nil && r.s.Unbuilt()) {
-		return strings.Replace(r.anew(), ": ", ": build the program, then ", 1) // or it starts the old one
+		return r.needed("build the program, then ") // or it starts the old one
 	}
 	return r.anew()
 }

@@ -1,0 +1,337 @@
+package main
+
+import (
+	"cmp"
+	"context"
+	"crypto/sha256"
+	"errors"
+	"maps"
+	"os"
+	"os/exec"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/hamdiwanis/hotcraft/internal/control"
+	"github.com/hamdiwanis/hotcraft/internal/session"
+)
+
+// meanwhile decides about files that were saved during a build: it may have
+// them or not.
+type meanwhile struct {
+	files []string            // of the last build
+	texts [][sha256.Size]byte // that they had after it
+	tries int                 // builds in a row that failed while these were saved
+}
+
+// again reports whether the build has to run once more. If the same files change
+// each time, the build writes them itself, most likely.
+func (m *meanwhile) again(late []string, failed bool) bool {
+	texts := textsOf(late)
+	switch {
+	case !within(late, m.files):
+		m.tries = 0
+	case !failed || m.tries == 5 || slices.Equal(texts, m.texts):
+		return false
+	}
+	m.files, m.texts, m.tries = late, texts, m.tries+1
+	return true
+}
+
+func textsOf(files []string) (sums [][sha256.Size]byte) {
+	for _, f := range files {
+		sum, _ := sumOf(f)
+		sums = append(sums, sum)
+	}
+	return sums
+}
+
+// within reports whether all of the files are among others.
+func within(late, others []string) bool {
+	return !slices.ContainsFunc(late, func(f string) bool { return !slices.Contains(others, f) })
+}
+
+// rewritten says that a build after a build changed the same files.
+func rewritten(say func(mark, format string, args ...any), late []string) {
+	change := "changes"
+	if len(late) > 1 {
+		change = "change"
+	}
+	say("!", "%s %s during every build, so the program may lack what you just saved there", files(late, 0, false), change)
+}
+
+// ready gets everything done that comes before the programs start. One build
+// is for all of them.
+func ready(rs ...*runner) error {
+	rs[0].keep()
+	var m meanwhile
+	for {
+		late, err := first(rs)
+		if len(late) == 0 && err != nil {
+			return err
+		} else if len(late) == 0 {
+			break
+		}
+		if !m.again(late, false) {
+			if err != nil {
+				return err
+			}
+			rewritten(say, late)
+			for _, r := range rs {
+				r.doubted = setOf(late)
+				r.owed, r.writes = maps.Clone(r.doubted), maps.Clone(r.doubted)
+			}
+			break
+		}
+		say("·", "a file was saved during the build")
+		for _, r := range rs {
+			if r.s != nil {
+				r.discard(late)
+				r.s.Close()
+			}
+			r.s, r.began = nil, time.Time{}
+		}
+	}
+	for _, r := range rs {
+		r.s.Doubt(r.doubted, stamps(r.s.Files()), r.began)
+		r.equip()
+	}
+	return nil
+}
+
+// first runs the first build, and reads it for each program. It returns the files
+// that were saved meanwhile, also if there is an error because of those.
+func first(rs []*runner) (late []string, err error) {
+	for _, r := range rs {
+		if r != rs[0] {
+			r.began = rs[0].began
+			if rs[0].rec != nil {
+				r.db, r.from, r.rec = rs[0].db, rs[0].from, rs[0].rec
+			}
+		}
+		err := r.prepare()
+		var old *session.Outdated
+		if errors.As(err, &old) && r.command != "" && changedAfter(old.Files[0], r.began) {
+			return old.Files, err
+		} else if err != nil {
+			return nil, err
+		}
+		if r.command != "" {
+			late = append(late, slices.DeleteFunc(r.s.Saved(r.began), r.s.Generated)...)
+		}
+	}
+	slices.Sort(late)
+	return slices.Compact(late), nil
+}
+
+func changedAfter(file string, t time.Time) bool {
+	fi, err := os.Stat(file)
+	return err == nil && fi.ModTime().After(t)
+}
+
+func setOf(files []string) map[string]bool {
+	out := map[string]bool{}
+	for _, f := range files {
+		out[f] = true
+	}
+	return out
+}
+
+// discard has the next build make everything again that it made from these files.
+func (r *runner) discard(files []string) {
+	r.s.Discard(files)
+	r.discardMissing()
+}
+
+// made is a build that has ended.
+type made struct {
+	began       time.Time
+	built, read time.Duration
+	out         string // of the command, if that failed
+	err         error  // of the command, or of reading what it made
+	compiled    int
+	late        []string          // files that were saved meanwhile
+	runs        bool              // the program that runs is made from some of those
+	coming      map[string]string // the files of the new program
+}
+
+// once runs the build command one time, or waits for a program that does, and
+// reads the new program. before are files that the build before changed too. It
+// fails if there is nothing more to do here.
+func (r *runner) once(asked, since time.Time, before []string) (*made, error) {
+	m, mine := r.team.share(r, asked, since)
+	how := loud
+	if !mine {
+		how = silent
+	}
+	r.quietly(how, func() { r.tell(control.Event{Event: "building"}, "›", "building: %s", r.command) })
+	t, seen := time.Now(), r.used()
+	r.stuck = nil
+	out, err := m.run(r, mine)
+	if errors.Is(err, errAbandoned) || errors.As(err, &ended{}) {
+		return nil, err
+	}
+	b := &made{began: m.began, built: time.Since(t), out: out, err: err}
+	t = time.Now()
+	var theirs []string // saved during a build that failed
+	if err != nil && r.team != nil {
+		r.stuck = &stuck{m, r.team.others(r)}
+		theirs = session.SavedSince(slices.Collect(maps.Keys(r.stuck.files)), m.began)
+	}
+	for f, st := range stamps(slices.Collect(maps.Keys(seen))) {
+		if st != seen[f] && (slices.Contains(before, f) || r.s.Generated(f)) {
+			seen[f] = st
+		}
+	}
+	if err == nil {
+		b.err = r.during(seen, func(ctx context.Context) (err error) {
+			b.compiled, err = r.read(ctx)
+			return err
+		})
+		b.out = ""
+	} else if strings.TrimSpace(out) == "" && errors.As(err, new(*exec.ExitError)) {
+		b.out = "it printed nothing: " + r.command
+	}
+	r.noticed = time.Time{}
+	b.read = time.Since(t)
+	if errors.Is(b.err, errStopped) && r.signalled() || errors.As(b.err, &ended{}) {
+		return nil, b.err
+	}
+	now := fresh(r.s.Files())
+	changed := diff(r.seen, now)
+	if len(changed) > 0 {
+		r.seen, changed = r.settle(now, changed)
+	}
+	b.late = append(slices.DeleteFunc(slices.Sorted(maps.Keys(changed)), r.s.Generated), theirs...)
+	b.runs, b.coming = len(b.late) > 0, stamps(r.s.Coming())
+	for _, f := range r.s.ComingSince(b.began) {
+		if _, ok := seen[f]; !ok && !changed[f] {
+			b.late = append(b.late, f)
+		}
+	}
+	return b, nil
+}
+
+// rebuild builds the program and starts it again. The old one runs until the
+// new one is ready, and goes on if the build fails. saved is when the save
+// was first seen.
+func (r *runner) rebuild(saved time.Time) error {
+	if r.first != nil {
+		return r.askFirst()
+	}
+	defer r.trying()()
+	defer func() { r.tried = time.Now() }()
+	r.building, r.quiet = true, 0
+	r.team.away(r)
+	defer func() {
+		r.building = false
+		r.unlock()
+		r.team.back(r)
+	}()
+	defer r.s.Built()
+	b, doubted, err := r.newest(&saved)
+	if b == nil {
+		return err
+	}
+	if r.returned() {
+		return nil
+	}
+	r.doubted = setOf(doubted)
+	r.s.Doubt(r.doubted, b.coming, b.began)
+	for f, st := range b.coming {
+		if _, ok := r.seen[f]; !ok {
+			r.seen[f] = st
+		}
+	}
+	stopped := time.Now()
+	if err := r.replace(saved); err != nil || !r.alive {
+		return err
+	}
+	if r.verbose {
+		r.say("·", "build %v, read the new build %v (%d files compiled again), stop and start %v", b.built.Round(time.Millisecond), b.read.Round(time.Millisecond), b.compiled, time.Since(stopped).Round(time.Millisecond))
+	}
+	return nil
+}
+
+// newest builds until a build has everything that was saved, and returns that, or
+// nil if there is none to start. It may lack what was saved in the doubted files.
+// The time of the last save goes to saved.
+func (r *runner) newest(saved *time.Time) (b *made, doubted []string, err error) {
+	var m meanwhile
+	if r.refusal != nil {
+		m.files = r.refusal.late
+	}
+	r.s.Discard(r.s.Lacking())
+	since, outdated := time.Time{}, false
+	for asked := *saved; ; asked = time.Now() {
+		b, err := r.once(asked, since, m.files)
+		if errors.Is(err, errAbandoned) {
+			continue
+		} else if errors.Is(err, errStopped) {
+			return nil, nil, nil
+		} else if err != nil {
+			return nil, nil, err
+		}
+		old := &session.Outdated{}
+		stale := errors.Is(b.err, session.ErrStale)
+		errors.As(b.err, &old)
+		if len(b.late) > 0 {
+			again := m.again(b.late, b.err != nil)
+			if again || b.err != nil {
+				r.discard(slices.Concat(old.Files, b.late, r.team.overtook(r)))
+			}
+			if again {
+				r.say("·", "a file was saved during the build")
+				if b.runs && r.putOff(b.late) {
+					return nil, nil, nil
+				}
+				r.loop, since, *saved = false, time.Now(), lastSave(b.late, *saved)
+				continue
+			}
+			if !stale {
+				rewritten(r.say, b.late)
+				doubted = b.late
+			}
+		}
+		if stale {
+			continue
+		}
+		if b.err != nil {
+			if err := r.ending(); err != nil {
+				return nil, nil, err
+			}
+		}
+		if errors.Is(b.err, errStopped) {
+			continue // the program crashed
+		}
+		if len(old.Files) > 0 && !outdated {
+			outdated, since = true, time.Now()
+			r.discard(old.Files)
+			continue
+		}
+		if b.err != nil {
+			return nil, nil, r.unbuildable(b)
+		}
+		return b, doubted, nil
+	}
+}
+
+// unbuildable says why there is no new program.
+func (r *runner) unbuildable(b *made) error {
+	var old *session.Outdated
+	switch {
+	case errors.As(b.err, &old):
+		return r.failed(control.Event{Event: "error"}, "the build command ended well but didn't bring %s up to date: %s is newer; %s", old.Program, old.Files[0], r.still())
+	case b.out != "":
+		e := control.Event{Event: "error", Diagnostics: control.Diagnose(b.out, cmp.Or(r.base, "."), cmp.Or(r.from, folder(r.db)))}
+		if len(e.Errors) > 0 {
+			e.Event = "compile_error"
+		}
+		return r.failed(e, "the build failed (%v); %s\n%s", b.err, r.still(), b.out)
+	}
+	e := r.outcome(nil, b.err, nil, 0)
+	if e.Event == "refused" {
+		e.Event = "error"
+	}
+	return r.failed(e, "%v; %s", b.err, r.still())
+}
