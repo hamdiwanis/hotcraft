@@ -34,7 +34,8 @@ type Known struct {
 
 	Also []string // other functions at the same address
 
-	since int // the patch that gave it a new address, or 0
+	since int      // the patch that gave it a new address, or 0
+	uses  []uint64 // while it isn't in the source: where its code found what it refers to, or nil
 
 	jumps bool   // the function has been redirected
 	spans []Span // where its latest code is then
@@ -420,7 +421,7 @@ func (l *linker) compareAll() {
 		l.startup(c)
 	}
 	for _, t := range moves {
-		if f := l.file(t.source); t.k.FP != f.Fingerprint(t.atom) || l.others(t) {
+		if f := l.file(t.source); t.k.FP != f.Fingerprint(t.atom) || t.from != t.source && !l.current(t.k, t.from, t.source, t.atom) {
 			l.edit(t.k, t.from, t.source, f, t.atom)
 		}
 	}
@@ -489,7 +490,7 @@ func (l *linker) compare(source string, f *obj.File, a *obj.Atom) {
 		l.checkSize(source, a)
 	}
 	l.checkPlace(k, source, a)
-	if l.twin(source, f, a, fp) || k.FP == fp || l.edited[k] || l.same(source, a, fp) {
+	if l.twin(source, f, a, fp) || k.FP == fp && l.current(k, source, source, a) || l.edited[k] || l.same(source, a, fp) {
 		return
 	}
 	switch {
@@ -725,6 +726,7 @@ func (l *linker) finish() {
 }
 
 func (l *linker) record() {
+	l.away()
 	if len(l.patch.Inits) == 0 {
 		l.patch.commit, l.patch.keeps = append(l.patch.commit, l.patch.keeps...), nil
 	}

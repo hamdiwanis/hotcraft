@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -119,6 +120,69 @@ func TestValuesOptimised(t *testing.T) {
 	a.both(map[string]string{"one.cpp": valuesOne, "two.cpp": valuesTwo})
 	contains(t, a.edit("main.cpp", "static long hits(int by)", "static long hits(int by, int)", "hits(1)", "hits(1, 0)"), "not patched", "its value would be lost")
 	a.holds()
+}
+
+// What is static in a function that comes back must not be what another one took
+// over meanwhile.
+func TestValuesComeBack(t *testing.T) {
+	t.Parallel()
+	const (
+		main  = "#include <stdio.h>\n#include <unistd.h>\n"
+		loop  = "int main() { for (long tick = 1;; tick++) { show(tick); usleep(20000); } }\n"
+		one   = "long hits(int by) { static long n = 100; return n += by; }\n"
+		two   = "long hits(int by, int) { static long n = 100; return n += by; }\n"
+		calls = "void show(long tick) { printf(\"tick=%ld hits=%ld second=%ld\\n\", tick, CALLS); fflush(stdout); }\n"
+		n     = "static long n = 100;\n"
+		table = n + "static long *const at[] = {&n};\n"
+		there = n + "long fb() { return ++n; }\n"
+		none  = "long other() { return 1; }\n"
+		decl  = main + "long fa(); long fb();\n"
+	)
+	show := func(text string) string { return strings.Replace(calls, "CALLS", text, 1) + loop }
+	for _, c := range []struct {
+		name   string
+		saves  [3]map[string]string
+		second string // how much the function that is back counts for itself
+	}{
+		{"parameters", [3]map[string]string{
+			{"main.cpp": main + one + show("hits(1) - tick, 0L")},
+			{"main.cpp": main + two + show("hits(1, 0) - tick, 0L")},
+			{"main.cpp": main + two + one + show("hits(1, 0) - tick, hits(0)")},
+		}, "100"},
+		{"file", [3]map[string]string{
+			{"main.cpp": decl + show("fa() - tick, 0L"), "a.cpp": n + "long fa() { return ++n; }\n" + none, "b.cpp": "long fb() { return 1; }\n"},
+			{"main.cpp": decl + show("fb() - tick, 0L"), "a.cpp": none, "b.cpp": there},
+			{"main.cpp": decl + show("fb() - tick, fa() - fa() + 1"), "a.cpp": n + "long fa() { return ++n; }\n" + none},
+		}, "0"},
+		{"pointer", [3]map[string]string{
+			{"main.cpp": decl + show("fa() - tick, 0L"), "a.cpp": table + "long fa() { return ++*at[0]; }\n" + none, "b.cpp": "long fb() { return 1; }\n"},
+			{"main.cpp": decl + show("fb() - tick, 0L"), "a.cpp": none, "b.cpp": there},
+			{"main.cpp": decl + show("fb() - tick, fa() - fa() + 1"), "a.cpp": table + "long fa() { return ++*at[0]; }\n" + none},
+		}, "0"},
+	} {
+		for _, again := range []bool{false, true} {
+			t.Run(c.name+map[bool]string{true: " after a restart"}[again], func(t *testing.T) {
+				t.Parallel()
+				a := buildFiles(t, c.saves[0], func(string) []string { return []string{"-g", "-O0"} })
+				a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+				a.want(a.next(), "hits", "100")
+				said := a.both(c.saves[1])
+				if a.blind(said) {
+					a.want(a.next(), "hits", "100")
+					return
+				}
+				a.want(a.next(), "hits", "100")
+				if again {
+					a.restart()
+					a.want(a.next(), "hits", "100")
+				}
+				a.patched(a.both(c.saves[2]), "*")
+				for range 3 {
+					a.want(a.next(), "hits", "100", "second", c.second)
+				}
+			})
+		}
+	}
 }
 
 // Lambdas with the same code are told apart by where they are.

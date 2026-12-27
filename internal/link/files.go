@@ -451,46 +451,82 @@ func (l *linker) movable(from, to, name string) bool {
 	return true
 }
 
-// others reports whether a function that moved uses something of its new file
-// that isn't what had the same name in the old one. Its fingerprint only has
-// the name.
-func (l *linker) others(t transfer) bool {
-	if t.from == t.source {
-		return false
+// current reports whether the code of k, which a file had before, still has what a
+// refers to now. Fingerprints only have the names.
+func (l *linker) current(k *Known, from, source string, a *obj.Atom) bool {
+	uses := k.uses
+	if old := l.Objects[from]; uses == nil && from != source && old != nil {
+		for _, o := range old.Atoms {
+			if l.Program.find(from, o) == k {
+				uses = places(l.Program.present, from, o)
+			}
+		}
 	}
-	had := map[*Known]bool{}
-	for _, k := range l.Locals[t.from] {
-		had[k] = true
-	}
-	seen := map[*obj.Atom]bool{t.atom: true}
-	var uses func(a *obj.Atom) bool
-	uses = func(a *obj.Atom) bool {
-		for _, r := range a.Relocs {
-			for _, s := range []*obj.Sym{r.Sym, r.Sub} {
-				if s == nil || s.Atom == nil || seen[s.Atom] {
+	return uses == nil || slices.Equal(uses, places(l.present, source, a))
+}
+
+// away notes what the code that leaves the source refers to. Until it comes back,
+// the names can become those of something else.
+func (l *linker) away() {
+	for _, c := range l.changes {
+		for _, a := range l.Objects[c.Source].Atoms {
+			for _, n := range a.Names {
+				k := l.table(c.Source, n.Global)[n.Name]
+				stays := defines(c.New, n.Name) || n.Global && slices.ContainsFunc(slices.Collect(maps.Values(l.objects)), func(f *obj.File) bool { return has(f, n.Name, true) })
+				if k == nil || k.uses != nil || stays {
 					continue
 				}
-				a := s.Atom
-				seen[a] = true
-				if !named(a) {
-					if uses(a) {
-						return true
-					}
-					continue
-				}
-				k := l.find(t.source, a)
-				if a.Names[0].Global {
-					if was := l.Locals[t.from][a.Name()]; was != nil && was != k {
-						return true
-					}
-				} else if !had[k] {
-					return true
+				uses := places(l.Program.present, c.Source, a)
+				l.patch.commit = append(l.patch.commit, func() { k.uses = uses })
+			}
+		}
+	}
+	here := func(source string) {
+		for n, s := range l.file(source).Defs {
+			if s.Atom == nil {
+				continue
+			}
+			for _, k := range []*Known{l.was(source, s.Atom), l.table(source, s.Global)[n]} {
+				if k != nil {
+					l.patch.commit = append(l.patch.commit, func() { k.uses = nil })
 				}
 			}
 		}
-		return false
 	}
-	return uses(t.atom)
+	for _, c := range l.changes {
+		if l.objects[c.Source] != nil {
+			here(c.Source)
+		}
+	}
+	for _, src := range l.patch.Joined {
+		here(src)
+	}
+}
+
+// places lists where the program has what an atom refers to, also through what
+// has no name.
+func places(find func(source string, s *obj.Sym) *Known, source string, a *obj.Atom) []uint64 {
+	out, seen := []uint64{}, map[*obj.Atom]bool{a: true}
+	var list func(a *obj.Atom)
+	list = func(a *obj.Atom) {
+		for _, r := range a.Relocs {
+			for _, s := range []*obj.Sym{r.Sym, r.Sub} {
+				if s == nil || s.Atom != nil && seen[s.Atom] {
+					continue
+				}
+				if s.Atom != nil && !named(s.Atom) {
+					seen[s.Atom] = true
+					list(s.Atom)
+				} else if k := find(source, s); k != nil {
+					out = append(out, k.Addr)
+				} else {
+					out = append(out, 0)
+				}
+			}
+		}
+	}
+	list(a)
+	return out
 }
 
 // named reports whether a fingerprint has only the name of this, not what's in it.

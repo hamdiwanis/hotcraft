@@ -1,6 +1,7 @@
 package link
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -153,6 +154,62 @@ func TestValues(t *testing.T) {
 				p.live(t, back...)
 				if now := p.variable("a.cpp", "n"); now != had {
 					t.Errorf("undone, n is %+v and was %+v", now, had)
+				}
+			})
+		})
+	}
+}
+
+// Code that comes back with its old text only runs again if all that it refers to
+// is still what it was.
+func TestComesBack(t *testing.T) {
+	const n, fa = "static long n = 100;\n", "long fa() { return ++n; }\n"
+	const table = "static long *const at[] = {&n};\nlong fa() { return ++*at[0]; }\n"
+	const none, there = "long other() { return 1; }\n", n + "long fb() { return ++n; }\n"
+	const one, two = "long hits(int by) { static long n = 100; return n += by; }\n", "long hits(int by, int) { static long n = 100; return n += by; }\n"
+	const show = "long show() { return 1; }\n"
+	for _, c := range []struct {
+		name  string
+		saves [][2]string // a.cpp and b.cpp
+		again string      // the function that needs a new version at the end
+	}{
+		{"an overload", [][2]string{{one, show}, {two, show}, {one + two, show}}, "_Z4hitsi"},
+		{"after another save", [][2]string{{one, show}, {two, show}, {two, show + none}, {one + two, show + none}}, "_Z4hitsi"},
+		{"a variable of the file", [][2]string{{n + fa, show}, {none, there}, {n + fa, there}}, "_Z2fav"},
+		{"through a constant", [][2]string{{n + table, show}, {none, there}, {n + table, there}}, "_Z2fav"},
+		{"first the function", [][2]string{{n + fa, show}, {n + "long other() { return n; }\n", show}, {none, there}, {n + fa, there}}, "_Z2fav"},
+		{"with a save between", [][2]string{{n + fa, show}, {none, there}, {none, there + "long more() { return 2; }\n"}, {n + fa, there}}, "_Z2fav"},
+		{"undone", [][2]string{{n + fa, show}, {none, show}, {n + fa, show}}, ""},
+		{"undone in both", [][2]string{{n + fa, show}, {none, there}, {n + fa, show}}, ""},
+		{"undone parameters", [][2]string{{one, show}, {two, show}, {one, show}}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			eachCompiler(t, func(t *testing.T, cxx string) {
+				made := func(texts [2]string) (*obj.File, *obj.File) {
+					return compileWith(t, cxx, texts[0]), compileWith(t, cxx, texts[1])
+				}
+				a, b := made(c.saves[0])
+				p := valued(map[string]*obj.File{"a.cpp": a, "b.cpp": b, "main.cpp": compileWith(t, cxx, "int none() { return 1; }\n")})
+				var names []string
+				for i, s := range c.saves[1:] {
+					a, b := made(s)
+					patch, err := p.Link([]Change{{Source: "a.cpp", New: a}, {Source: "b.cpp", New: b}})
+					if err != nil {
+						t.Fatalf("save %d: %v", i+1, err)
+					}
+					patch.Keep()
+					patch.Commit()
+					names = nil
+					for _, r := range patch.Redirects {
+						names = append(names, strings.TrimPrefix(r.Name, "__"))
+					}
+				}
+				if got := slices.Contains(names, c.again); got != (c.again != "") || c.again == "" && len(names) > 0 {
+					t.Errorf("%q got a new version, want %q", names, c.again)
+				}
+				again, err := p.Link([]Change{{Source: "a.cpp", New: a}})
+				if last := c.saves[len(c.saves)-1]; last[0] == c.saves[0][0] && (err != nil || len(again.Redirects) > 0) {
+					t.Errorf("saved again: %v, %+v", err, again)
 				}
 			})
 		})
