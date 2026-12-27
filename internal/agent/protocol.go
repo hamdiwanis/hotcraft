@@ -51,5 +51,4 @@ const (
 
 	forbidden = "the program doesn't allow new code in its memory"
 	taken     = "the program uses the memory that new code should get"
-	seccomp   = "a thread of the program restricts its own system calls (seccomp) and could be killed by a signal"
 )

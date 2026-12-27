@@ -104,7 +104,8 @@ stood still for 0.3 s.
   `sigfillset`): it got the signal that hotcraft stops threads with, and programs
   took it for a request to end. hotcraft now uses signal 33. glibc keeps it for
   `setuid` and leaves it out of every set, so no thread blocks it or waits for it.
-  `sigwaitinfo` without a time limit goes on waiting after a patch.
+  `sigwaitinfo` without a time limit goes on waiting after a patch, if it was
+  already waiting when hotcraft looked.
 - **Linux without `ptrace`:** programs that were started during a patch got files of
   the agent.
 - **Linux, late stop signals:** a thread that got its signal after the stop
@@ -1544,10 +1545,15 @@ new code doesn't fit. If only the nested one changes, old code gets it too.
   signal runs there too.
 - **Linux without `ptrace`:** if a debugger is attached, or a container forbids
   `ptrace`, hotcraft pauses threads with a signal and says so. Waiting
-  calls then return early, a thread that blocks all signals without the C library
+  calls then return early (`sigwaitinfo` without a time limit only if the thread
+  begins to wait at that very moment), a thread that blocks all signals without the C library
   makes the patch fail, many saves of optimised files are refused, and changed structs need a
   restart in spite of [hooks](hooks.md). hotcraft then can't say either which
   functions still run their old code.
+- **Linux without `ptrace`:** a program that sets its own handler for signal 33 with a
+  raw system call is patched, and its handler still gets its own signals. If it sets
+  that again during a stop, the handler can get one of hotcraft's, and the patch takes a
+  second longer.
 - **Linux without `ptrace`, and small stacks:** the signal takes about 4 KB of the
   thread's stack (12 KB if the program uses AMX), or of the one that it has for
   signals. The main thread gets one from hotcraft. hotcraft refuses if another thread

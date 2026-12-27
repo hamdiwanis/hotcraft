@@ -402,18 +402,12 @@ func (a *Conn) reply() ([]byte, error) {
 // ErrRestricted means that the program could be killed for what a request does.
 var ErrRestricted = errors.New("the program restricts its own system calls (seccomp) and could be killed for a patch")
 
-var errFiltered = fmt.Errorf("%w: %s", ErrRefused, seccomp)
-
 // goesOn is what lets threads go on that wait for hcc.
 func goesOn(op uint32) bool { return op == opRelease || op == opResume || op == opThaw || op == opGo }
 
 func (a *Conn) request(op uint32, body []byte) ([]byte, error) {
 	if !goesOn(op) && a.restricted() {
 		return nil, ErrRestricted
-	}
-	// The agent sends signals for these. A fork's first thread gets one before the agent can look at it.
-	if (op == opCommit || op == opStacks) && pause.Filters(int(a.PID), int(a.PID)) > a.filters {
-		return nil, errFiltered
 	}
 	msg := le.AppendUint32(nil, op)
 	msg = le.AppendUint32(msg, uint32(len(body)))

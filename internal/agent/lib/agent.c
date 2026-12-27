@@ -1342,7 +1342,10 @@ static uint64_t filters(void) {
 	return (mode ? strtoull(mode + 10, 0, 10) << 32 : 0) + (n ? strtoull(n + 18, 0, 10) : 0);
 }
 
-static uint64_t our_filters; // of the agent's thread
+static volatile uint64_t our_filters; // of the agent's thread
+
+static void see_filters(void) { our_filters = read_about((pid_t)syscall(SYS_gettid), "status") > 0 ? filters() : 0; }
+
 static int active; // whether that thread goes on by itself, as soon as there is a CPU for it
 
 static int has(uint64_t set, int sig) { return set >> (sig - 1) & 1; }
@@ -1359,13 +1362,15 @@ static uint64_t set_at(uint64_t at) {
 
 // The signal for the thread that check_thread has looked at last, and its place in
 // calls. Compilers don't expect that clone changes these.
-static volatile int fits, first;
+static volatile int fits, first, runs;
 static volatile struct wait waiting_at;
+static volatile pid_t small[64]; // threads that had no room for a signal
+static volatile uint32_t nsmall;
 
 // check_thread tells whether a signal stops a thread at once.
 enum { READY = 0, ENDED = 2, WORKER };
 static int check_thread(pid_t tid, const struct redirect *r, size_t n) {
-	fits = stop_sig, waiting_at.pc = 0;
+	fits = stop_sig, waiting_at.pc = 0, runs = 0;
 	long got = read_about(tid, "status");
 	if (got <= 0) return got ? UNLISTED : ENDED;
 	const char *at = strstr(about, "\nState:\t");
@@ -1385,7 +1390,10 @@ static int check_thread(pid_t tid, const struct redirect *r, size_t n) {
 	}
 	if (filters() > our_filters) return FILTERED; // on_stop makes calls too
 	char *last = read_about(tid, "syscall") > 0 ? strrchr(about, ' ') : 0;
-	if (!last) return has(closed_to, stop_sig) ? DEAF : READY; // it runs, so its stack isn't known
+	if (!last) { // so its stack isn't known
+		runs = 1;
+		return has(closed_to, stop_sig) ? DEAF : READY;
+	}
 	uint64_t pc = strtoull(last, 0, 16);
 	char *arg = about;
 	if (strtoull(arg, &arg, 10) == SYS_rt_sigtimedwait) { // the system doesn't list what it waits for as blocked
@@ -1399,6 +1407,17 @@ static int check_thread(pid_t tid, const struct redirect *r, size_t n) {
 	*last = 0;
 	if (inside(pc, r, n) && inside(pc - 2, r, n)) return HERE; // after the call, or once more at it
 	return (main_safe && tid == getpid()) || has_room(strtoull(strrchr(about, ' '), 0, 16)) ? READY : SMALL;
+}
+
+// may_stop is for a thread that hasn't stopped: one that had no room and runs now
+// may still have none.
+static int may_stop(pid_t tid, const struct redirect *r, size_t n) {
+	int rc = check_thread(tid, r, n);
+	if (rc != SMALL && (rc || !runs)) return rc;
+	for (size_t i = 0; i < 64; i++)
+		if (small[i] == tid) return SMALL;
+	if (rc) small[nsmall++ % 64] = tid;
+	return rc;
 }
 
 // alive counts the stopped threads that still exist: one may end between
@@ -1437,7 +1456,7 @@ static int each_thread(int stop, const struct redirect *r, size_t n) {
 	static char buf[32768];
 	int fd = open_tasks(), rc = 0;
 	if (fd < 0) return UNLISTED;
-	our_filters = read_about(me, "status") > 0 ? filters() : 0;
+	see_filters();
 	nworkers = 0;
 	for (long got; !rc && (got = syscall(SYS_getdents64, fd, buf, sizeof buf)) > 0;)
 		for (long o = 0; !rc && o < got;) {
@@ -1448,7 +1467,7 @@ static int each_thread(int stop, const struct redirect *r, size_t n) {
 			while (i < nstopped && stopped[i] != tid) i++;
 			if (!tid || tid == me || i < nstopped) continue;
 			uint64_t begun = now_ns();
-			while ((rc = check_thread(tid, r, n)) && rc != ENDED && rc != WORKER && now_ns() - begun < (active ? 200000000u : 20000000u)) nap();
+			while ((rc = may_stop(tid, r, n)) && rc != ENDED && rc != WORKER && now_ns() - begun < (active ? 200000000u : 20000000u)) nap();
 			if (rc == WORKER && nworkers < MANY) workers[nworkers++] = tid;
 			if (rc == ENDED || rc == WORKER) rc = 0;
 			else if (!rc && stop) rc = ask_to_stop(pid, tid);
@@ -1551,7 +1570,8 @@ static int armed(void) {
 // another one with files of its own looks at that thread.
 static int look_at_first(void *arg) {
 	(void)arg;
-	first = check_thread(getpid(), 0, 0);
+	see_filters();
+	first = may_stop(getpid(), 0, 0);
 	return 0;
 }
 
@@ -1568,16 +1588,16 @@ static int stop_threads(const struct redirect *r, size_t n) {
 	__atomic_store_n(&parked, 0, __ATOMIC_SEQ_CST);
 	if (stop_sig == SIGURG && pid != (pid_t)syscall(SYS_gettid)) {
 		static char stack[65536] __attribute__((aligned(16)));
-		first = DEAF;
+		first = SLOW;
 		clone(look_at_first, stack + sizeof stack, CLONE_VM | CLONE_SIGHAND | CLONE_THREAD | CLONE_VFORK, 0);
-		if (first == DEAF) return DEAF;
-	}
-	// It stands still before this one opens any.
-	if (stop_sig == SIGURG && pid != (pid_t)syscall(SYS_gettid) && !ask_to_stop(pid, pid) && nstopped) {
-		for (uint64_t give_up = now_ns() + 100000000u; !reports() && now_ns() < give_up;) nap();
-		int no = reports() ? 0 : check_thread(pid, r, n);
-		if (no == ENDED) nstopped = 0;
-		else if (no) return no;
+		if (first != READY && first != ENDED) return first;
+		// It stands still before this one opens any.
+		if (first == READY && !ask_to_stop(pid, pid) && nstopped) {
+			for (uint64_t give_up = now_ns() + 100000000u; !reports() && now_ns() < give_up;) nap();
+			int no = reports() ? 0 : check_thread(pid, r, n);
+			if (no == ENDED) nstopped = 0;
+			else if (no) return no;
+		}
 	}
 	// The signal ends calls such as epoll_wait early, so none gets it if one can't be stopped.
 	int rc = each_thread(0, r, n);

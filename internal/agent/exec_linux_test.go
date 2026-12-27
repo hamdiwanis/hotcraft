@@ -2,8 +2,14 @@ package agent
 
 import (
 	"net"
+	"os"
+	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/hamdiwanis/hotcraft/internal/pause"
 )
 
 const execs = `
@@ -179,5 +185,101 @@ func TestPoolOfForks(t *testing.T) {
 		if _, err := k.request(opPool, le.AppendUint64(le.AppendUint64(le.AppendUint64(nil, at), 0), size)); err != nil {
 			t.Errorf("%s: %v", im.Path, err)
 		}
+	}
+}
+
+const unfit = `
+#include <alloca.h>
+#include <fcntl.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
+#include <poll.h>
+#include <pthread.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+#include <unistd.h>
+static char *how;
+static void filter(unsigned what) {
+	struct sock_filter all[] = {BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_gettid, 0, 1), BPF_STMT(BPF_RET | BPF_K, what),
+		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW)};
+	struct sock_fprog prog = {sizeof all / sizeof *all, all};
+	if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) || prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog)) _exit(3);
+}
+static void *forks(void *p) {
+	int alone = !strcmp(how, "little room, no fork");
+	if (!alone && fork()) return p;
+	if (strstr(how, "little room")) {
+		pthread_attr_t a;
+		void *low;
+		size_t n;
+		char here;
+		pthread_getattr_np(pthread_self(), &a);
+		pthread_attr_getstack(&a, &low, &n);
+		*(volatile char *)alloca(&here - (char *)low - 2300) = 1;
+	}
+	if (!strcmp(how, "a filter")) filter(SECCOMP_RET_KILL_PROCESS);
+	close(open(getenv("READY"), O_CREAT | O_WRONLY, 0600));
+	poll(0, 0, 500);
+	for (int i = 0; i < 250; i++) poll(0, 0, 10); // one look may find it running
+	if (alone && write(1, "0", 1) != 1) _exit(4);
+	_exit(0);
+}
+int main(void) {
+	how = getenv("HOW");
+	if (!strcmp(how, "a filter from the start")) filter(SECCOMP_RET_ALLOW);
+	pthread_attr_t small;
+	pthread_attr_init(&small);
+	pthread_attr_setstacksize(&small, 64 << 10);
+	pthread_t t;
+	pthread_create(&t, &small, forks, 0);
+	pthread_join(t, 0);
+	int status = -1;
+	wait(&status);
+	printf("%d", status);
+	return 0;
+}
+`
+
+// A signal could end these, so the thread gets none.
+func TestStopUnfit(t *testing.T) {
+	for how, why := range map[string]string{
+		"little room":             "no room for a signal on its stack",
+		"little room, no fork":    "no room for a signal on its stack",
+		"a filter":                "restricts its own system calls",
+		"a filter from the start": "",
+	} {
+		t.Run(how, func(t *testing.T) {
+			l, ready := door(t), filepath.Join(t.TempDir(), "ready")
+			k, _, end := start(t, l, unfit, []string{"-pthread"}, "HOW="+how, "READY="+ready, "LD_BIND_NOW=1")
+			if !strings.Contains(how, "no fork") {
+				k = aFork(t, l)
+			}
+			for give := time.Now().Add(time.Minute); ; time.Sleep(time.Millisecond) {
+				if _, err := os.Stat(ready); err == nil {
+					break
+				}
+				if time.Now().After(give) {
+					t.Fatal("the fork doesn't begin")
+				}
+			}
+			if why == "" {
+				k.filters = pause.Filters(int(k.PID), int(k.PID))
+			}
+			for range 2 {
+				_, err := k.Threads()
+				if (err == nil) != (why == "") || err != nil && !strings.Contains(err.Error(), why) {
+					t.Errorf("hcc says %v", err)
+				}
+			}
+			if status := end(); status != "0" {
+				t.Errorf("the fork ended with status %s", status)
+			}
+		})
 	}
 }
