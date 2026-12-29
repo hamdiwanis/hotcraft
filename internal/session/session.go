@@ -140,8 +140,9 @@ type Session struct {
 
 	unhelped map[string]bool // reasons that Learn gave for another build
 
-	basis *basis // nil if the program's code is known
-	left  atomic.Int64
+	basis   *basis // nil if the program's code is known
+	learned *basis // while its results are taken over
+	left    atomic.Int64
 
 	learning atomic.Bool
 

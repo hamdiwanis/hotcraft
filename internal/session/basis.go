@@ -472,8 +472,9 @@ func (s *Session) Learn() (err error) {
 		t.next, t.hurry, t.done = 0, false, nil
 		return join(errs)
 	}
-	s.basis = nil
+	s.basis, s.learned = nil, t
 	defer t.close()
+	defer func() { s.learned = nil }()
 	s.accept(t, why)
 	left := s.exe.left()
 	late := s.learnProgram(t, why)

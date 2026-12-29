@@ -1,6 +1,7 @@
 package session
 
 import (
+	"cmp"
 	"debug/elf"
 	"errors"
 	"fmt"
@@ -52,7 +53,7 @@ func (s *Session) differs(p *part, c compiled) string {
 		}
 	}
 	if n != "" && m.im.Machine == elf.EM_AARCH64 {
-		if b, err := s.compileAsBuilt(s.despite(), s.basis, u, c); err == nil && differs(b.file) == "" {
+		if b, err := s.compileAsBuilt(s.despite(), cmp.Or(s.basis, s.learned), u, c); err == nil && differs(b.file) == "" {
 			return ""
 		}
 	}
