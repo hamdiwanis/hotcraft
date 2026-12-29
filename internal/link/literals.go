@@ -144,7 +144,7 @@ func sameRows(was, is [][]obj.Cell) bool {
 			continue
 		}
 		same, kin := alike(o, n)
-		if leads(o) && leads(n) && !kin {
+		if leads(o) && leads(n) && !kin && !(len(changed) == 1 && len(was) == len(is) && renamed(was, o, n)) {
 			return false
 		}
 		for _, j := range changed {
@@ -156,6 +156,26 @@ func sameRows(was, is [][]obj.Cell) bool {
 		}
 	}
 	return true
+}
+
+// renamed reports whether only one member of an element differs, and one that
+// stays has a number that no other element had there.
+func renamed(rows [][]obj.Cell, o, n []obj.Cell) bool {
+	differ, alone := 0, false
+	for i, c := range o {
+		if i >= len(n) || c != n[i] {
+			differ++
+			continue
+		}
+		others := 0
+		for _, r := range rows {
+			if i < len(r) && r[i].Content == c.Content {
+				others++
+			}
+		}
+		alone = alone || others == 1 && !c.Text && !c.Memory && strings.Trim(c.Content, "\x00") != ""
+	}
+	return len(o) == len(n) && differ == 1 && alone
 }
 
 func leads(row []obj.Cell) bool {

@@ -125,6 +125,21 @@ int main(void) { for (int tick = 1;; tick++) { show(tick); usleep(20000); } }
 	}
 }
 
+// A driver gets another name, and nothing else changes.
+func TestLiteralRenamed(t *testing.T) {
+	t.Parallel()
+	const twos = `{ "twos", 1000, (int[1]){0}, NONE }`
+	a := buildFiles(t, map[string]string{"main.c": literals(`{ "ones", 1, (int[1]){5000}, NONE }`, twos)}, func(string) []string { return []string{"-g", "-O0"} })
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+	total := a.next().num("ones")
+	a.patched(a.both(map[string]string{"main.c": literals(`{ "uno", 1, (int[1]){5000}, NONE }`, twos)}), "show", "*")
+	if st := a.next(); st.num("uno") <= total || st.num("uno") > 5000+st.num("tick") {
+		t.Errorf("the value isn't the one of before: %v", st)
+	}
+	a.refused(a.both(map[string]string{"main.c": literals(twos, `{ "uno", 1, (int[1]){5000}, NONE }`)}), "changed places")
+	a.refused(a.both(map[string]string{"main.c": literals(`{ "tens", 10, (int[1]){5000}, NONE }`, twos)}), "changed places")
+}
+
 // Optimised by clang, a short table is only in the code that uses it.
 func TestLiteralsLeftOut(t *testing.T) {
 	t.Parallel()
