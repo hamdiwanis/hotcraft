@@ -4,7 +4,7 @@
 #   tools/linux-arm64.sh test gcc|clang [ARG]  cross-build here, run e2e and unit tests there
 #   tools/linux-arm64.sh ssh [CMD]             look around
 #   tools/linux-arm64.sh down                  stop it; the disk stays for the next "up"
-# Needs: go, qemu-system-aarch64, qemu-img, ssh and qemu-efi-aarch64.
+# Needs: go, qemu-system-aarch64, qemu-img, ssh, qemu-efi-aarch64 and ipxe-qemu.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 vm=${ARM64_VM:-${XDG_CACHE_HOME:-$HOME/.cache}/hotcraft/linux-arm64}
