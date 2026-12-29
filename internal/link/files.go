@@ -318,6 +318,9 @@ func (p *Program) Refers(name string) bool {
 	return slices.ContainsFunc(slices.Collect(maps.Values(p.Objects)), func(f *obj.File) bool { return refers(f, name) })
 }
 
+// Homeless reports whether no file had a function of the program after the last save.
+func (p *Program) Homeless(name string) bool { return p.homeless[name] != "" }
+
 func refers(f *obj.File, name string) bool {
 	return slices.ContainsFunc(f.Atoms, func(a *obj.Atom) bool {
 		return slices.ContainsFunc(a.Relocs, func(r obj.Reloc) bool { return r.Sym != nil && r.Sym.Atom == nil && r.Sym.Name == name })

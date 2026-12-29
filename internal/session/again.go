@@ -364,6 +364,16 @@ func (s *Session) regrouped() (why []string, err error) {
 			why = append(why, filepath.Base(src)+" is new, and the build doesn't have it")
 		}
 	}
+	own, built := false, false
+	for _, m := range s.libs {
+		fi, err := os.Stat(m.path)
+		own, built = own || len(m.parts) > 0, built || err != nil || !fi.ModTime().Equal(m.built)
+	}
+	for _, u := range s.units {
+		if s.Rebuilds && own && !built && s.around.first[u.Source] == nil && s.around.listed[u.Source] != nil && !s.part(u) {
+			why = append(why, filepath.Base(u.Source)+" is new, and may belong to a library")
+		}
+	}
 	for _, m := range s.libs {
 		if fi, err := os.Stat(m.path); err != nil || !fi.ModTime().Equal(m.built) {
 			continue // the next program has another one

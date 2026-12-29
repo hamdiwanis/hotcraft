@@ -1487,3 +1487,59 @@ func TestLibraryRenamed(t *testing.T) {
 		a.want(a.next(), "area", "10")
 	})
 }
+
+func buildPart(t *testing.T) *app {
+	t.Helper()
+	return buildTargets(t, "part", nil,
+		target{library("part"), []string{"f.cpp", "g.cpp"}, []string{"-fPIC"}, nil},
+		target{"app", []string{"main.cpp"}, nil, nil})
+}
+
+// A function of a library goes to a file that no library has yet.
+func TestLibraryFunctionInNewFile(t *testing.T) {
+	t.Parallel()
+	const all = "int all() { return 0; }\n"
+	for _, builds := range []bool{false, true} {
+		t.Run(fmt.Sprintf("build %v", builds), func(t *testing.T) {
+			t.Parallel()
+			a := buildPart(t)
+			var flags []string
+			if builds {
+				flags = []string{"-build", "sh '" + a.dir + "/build.sh'"}
+			}
+			a.start(os.Getenv("HOTCRAFT_FAST"), flags, filepath.Join(a.dir, library("part")))
+			first := a.next()
+			a.write("new.cpp", all)
+			dir := library("part") + ".dir/"
+			script := a.read("build.sh")
+			lines := strings.Split(script, "\n")
+			i := slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, "'g.cpp'") })
+			lines = slices.Insert(lines, i+1, strings.ReplaceAll(lines[i], "g.cpp", "new.cpp"))
+			script = strings.Replace(strings.Join(lines, "\n"), "'"+dir+"g.cpp.o' '-L.'", "'"+dir+"g.cpp.o' '"+dir+"new.cpp.o' '-L.'", 1)
+			if err := os.WriteFile(filepath.Join(a.dir, "build.sh"), []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			a.hears(func() {
+				a.commands(func(db []command) []command {
+					more := db[1]
+					more.File, more.Arguments = filepath.Join(a.dir, "new.cpp"), slices.Clone(more.Arguments)
+					for i, o := range more.Arguments {
+						more.Arguments[i] = strings.Replace(o, "g.cpp", "new.cpp", 1)
+					}
+					return append(db, more)
+				})
+			})
+			said := a.both(map[string]string{"new.cpp": all + "int g() { return 2; }\n", "g.cpp": "int more() { return 0; }\n", "f.cpp": a.read("f.cpp", "1000", "2000")})
+			contains(t, said, "a restart is needed", "g() is in new.cpp now, and only a build can add a file to a library")
+			if !builds {
+				a.want(a.next(), "f", "1001", "pid", first["pid"])
+				a.patched(a.both(map[string]string{"new.cpp": all, "g.cpp": "int g() { return 3; }\nint more() { return 0; }\n"}), "*")
+				a.want(a.next(), "f", "2003", "pid", first["pid"])
+				return
+			}
+			a.poll("the new program", func() bool { return a.next()["f"] == "2002" })
+			a.patched(a.edit("new.cpp", "return 2;", "return 4;"), "g()")
+			a.want(a.next(), "f", "2004")
+		})
+	}
+}

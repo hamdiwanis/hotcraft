@@ -1394,6 +1394,8 @@ func (s *Session) patch(units []*unit, saved map[string]bool, res *Result) error
 		}
 		if no != nil {
 			err = no
+		} else if r = append(r, q.stranded(units, patches)...); s.ctx.Err() != nil {
+			err = context.Cause(s.ctx)
 		} else if len(r) > 0 {
 			err = &link.Restart{Reasons: r}
 		} else {
@@ -1445,6 +1447,34 @@ func (s *Session) patch(units []*unit, saved map[string]bool, res *Result) error
 		res.Notes = append(res.Notes, note)
 	}
 	return s.follow(q.mods, patches, res, true)
+}
+
+// stranded says which functions are in a library's new file now. hotcraft can't add one to
+// a library, so what calls them would stay with the old code.
+func (q *search) stranded(units []*unit, patches []*link.Patch) (why []string) {
+	var news, late []*unit
+	for _, u := range q.units {
+		if !q.part(u) && !missing(u.Source) {
+			if news = append(news, u); !u.current() {
+				late = append(late, u)
+			}
+		}
+	}
+	if len(news) == 0 || !slices.ContainsFunc(patches, func(p *link.Patch) bool { return len(p.Lost) > 0 }) {
+		return nil
+	}
+	q.compile(late)
+	for i, p := range patches {
+		for _, n := range p.Lost {
+			for _, u := range news {
+				before := q.mods[i].prog.Homeless(n) && !slices.Contains(units, u)
+				if f := u.last.file; (i > 0 || u.lib) && f != nil && link.Shown(f, n) && !before {
+					why = append(why, fmt.Sprintf("%s is in %s now, and only a build can add a file to a library", n, filepath.Base(u.Source)))
+				}
+			}
+		}
+	}
+	return why
 }
 
 // follow leads loops that still run old code to the new one, now that the

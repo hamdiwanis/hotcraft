@@ -98,7 +98,7 @@ use.
 |---|---|---|
 | `the program has no compress(int), nor do its libraries` | New code calls a function that nobody has. The lines below it say what hcc has found | Write it, or save the file that has it. A new library needs a build |
 | `part.cpp defines it, but also main like the program, so it can't be part of it` | hcc found the function in a new file, but that belongs to another program | |
-| `if it is in a new file: hotcraft can't add one to a library, only a build can`<br>`part.cpp may have it, but it is built into a library`<br>`part.cpp may have it, but it is next to the files of a library, and hotcraft can't add a file to one` | [New files](patching.md#new-files) only work in the program itself | |
+| `if it is in a new file: hotcraft can't add one to a library, only a build can`<br>`part.cpp may have it, but it is built into a library`<br>`part.cpp may have it, but it is next to the files of a library, and hotcraft can't add a file to one`<br>`draw is in new.cpp now, and only a build can add a file to a library` | [New files](patching.md#new-files) only work in the program itself | |
 | `part.cpp has it, but was there before, and compile_commands.json doesn't have it. If it belongs to the program, save it` | | Save it |
 | `part.cpp may have it, but doesn't compile` | The compiler's message follows | |
 | `the compiler options of part.cpp changed: -O2` | Your build changed, and running code has the old options | |
