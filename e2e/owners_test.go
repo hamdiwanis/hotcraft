@@ -159,6 +159,38 @@ var twoFiles = map[string]string{
 	"b.c":    "long g(void) { return K; }\n",
 }
 
+// A file gets another name in two steps, and the old one is still there: the restart that
+// this needs is only of use with a build.
+func TestRestartForCopiedFile(t *testing.T) {
+	t.Parallel()
+	for _, level := range []string{"-O0", "-O2"} {
+		t.Run(level, func(t *testing.T) {
+			t.Parallel()
+			a := building(t, twoFiles, level)
+			a.start(os.Getenv("HOTCRAFT_FAST"), []string{"-build", "sh '" + a.dir + "/again.sh'"})
+			a.hears(func() {
+				a.cmd.Process.Signal(syscall.SIGSTOP)
+				defer a.cmd.Process.Signal(syscall.SIGCONT)
+				a.write("bnew.c", "long g(void) { return 2; }\n")
+				a.write("sources", "main.c a.c bnew.c")
+				a.commands(func(db []command) []command {
+					for i := range db {
+						if filepath.Base(db[i].File) == "b.c" {
+							db[i].File = filepath.Join(a.dir, "bnew.c")
+							n := len(db[i].Arguments)
+							db[i].Arguments[n-3], db[i].Arguments[n-1] = "bnew.c", "bnew.c.o"
+						}
+					}
+					return db
+				})
+			})
+			a.poll("the new file", func() bool { return a.next()["v"] == "1002" })
+			a.patched(a.edit("bnew.c", "return 2;", "return 3;"), "g")
+			a.want(a.next(), "v", "1003")
+		})
+	}
+}
+
 // The build has read the options, and then the list of commands gets others, before anything
 // is compiled.
 func TestOptionsChangedDuringBuild(t *testing.T) {

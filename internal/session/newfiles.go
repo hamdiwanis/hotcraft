@@ -380,6 +380,7 @@ func (s *Session) reload() {
 			s.units = slices.DeleteFunc(s.units, func(o *unit) bool { return o == u })
 			s.drop(u)
 			if s.exe.part(u) != nil {
+				u.like = u.Source // until a build does without it too
 				n.gone = append(n.gone, u)
 				n.dropped = append(n.dropped, u.Source)
 			}
