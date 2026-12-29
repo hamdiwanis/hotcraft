@@ -247,8 +247,14 @@ type made struct {
 	late        []string          // files that were saved meanwhile, so it may lack their last text
 	runs        bool              // the program that runs is made from some of those
 	coming      map[string]string // the files of the new program
-	left        []string          // files saved during a build before, that something may still be made from as they were
-	lacked      []string          // the same for those that the program had an old text of
+}
+
+// unstarted is about the builds since the program was started last. Their object files
+// are still there, so the next build may take them.
+type unstarted struct {
+	began  time.Time // the first of them
+	left   []string  // files saved meanwhile, that something may still be made from as they were
+	lacked []string  // the same for those that the program had an old text of
 }
 
 // once runs the build command one time, or waits for a program that does, and
@@ -291,7 +297,7 @@ func (r *runner) once(asked, since time.Time, before []string) (*made, error) {
 	}
 	r.noticed = time.Time{}
 	b.read = time.Since(t)
-	if errors.Is(b.err, errStopped) && r.signalled() || errors.As(b.err, &ended{}) {
+	if errors.As(b.err, &ended{}) {
 		return nil, b.err
 	}
 	now = r.state(fresh)
@@ -340,17 +346,23 @@ func (r *runner) rebuild(saved time.Time) error {
 	if r.returned() {
 		return nil
 	}
+	before := &r.unstarted
+	before.left = append(before.left, r.s.Unmade(before.began, b.began)...)
 	for f, st := range b.coming {
 		if _, ok := r.seen[f]; !ok {
 			r.seen[f] = st
 		}
 	}
 	r.doubted = setOf(b.late)
-	compare := setOf(slices.Concat(b.late, b.lacked))
+	compare := setOf(slices.Concat(b.late, before.lacked))
 	maps.Copy(compare, r.writes)
-	r.s.Doubt(compare, except(b.coming, b.left), b.began)
-	stopped := time.Now()
-	if err := r.replace(saved); err != nil || !r.alive {
+	r.s.Doubt(compare, except(b.coming, before.left), before.began)
+	stopped, starts := time.Now(), r.starts
+	err = r.replace(saved)
+	if err == nil && r.starts > starts {
+		r.unstarted = unstarted{}
+	}
+	if err != nil || !r.alive {
 		return err
 	}
 	r.seen = r.used() // what only the compiler finds is new when it has found it
@@ -367,9 +379,9 @@ func (r *runner) newest(last *time.Time) (*made, error) {
 	if r.refusal != nil {
 		m.files = r.refusal.late
 	}
-	var began, since time.Time
-	var left []string
-	lacked := r.discard(r.s.Lacking())
+	var since time.Time
+	before := &r.unstarted
+	before.lacked = append(before.lacked, r.discard(r.s.Lacking())...)
 	for asked := *last; ; asked = time.Now() {
 		b, err := r.once(asked, since, m.files)
 		if errors.Is(err, errAbandoned) {
@@ -379,12 +391,16 @@ func (r *runner) newest(last *time.Time) (*made, error) {
 		} else if err != nil {
 			return nil, err
 		}
-		if began.IsZero() {
-			began = b.began
+		if before.began.IsZero() {
+			before.began = b.began
+		}
+		if errors.Is(b.err, errStopped) && r.signalled() { // the next build has to know what was saved during this one
+			before.left = append(before.left, r.discard(b.late)...)
+			return nil, nil
 		}
 		next := m.next(b.late, b.err, b.err != nil)
 		if next == takeSaves || next == takeOlder || len(b.late) > 0 && b.err != nil {
-			left = append(left, r.discard(slices.Concat(outdated(b.err), b.late, r.team.overtook(r)))...)
+			before.left = append(before.left, r.discard(slices.Concat(outdated(b.err), b.late, r.team.overtook(r)))...)
 		}
 		switch {
 		case next == takeSaves:
@@ -414,7 +430,6 @@ func (r *runner) newest(last *time.Time) (*made, error) {
 		if b.err != nil {
 			return nil, r.unbuildable(b)
 		}
-		b.began, b.left, b.lacked = began, left, lacked
 		return b, nil
 	}
 }

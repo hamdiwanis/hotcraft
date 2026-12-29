@@ -74,6 +74,7 @@ type runner struct {
 	blamed    bool              // the last restart that failed told of a mistake
 	starts    int               // how often the program was started
 	stuck     *stuck
+	unstarted unstarted
 	quiet     int                  // the news that was looked at without finding a change, or 0
 	other     [2]map[string]string // files of other programs: as last mentioned, and a moment ago
 	term      chan os.Signal

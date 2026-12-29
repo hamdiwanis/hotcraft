@@ -541,6 +541,19 @@ func (s *Session) ComingSince(t time.Time) []string {
 	return s.savedBut(b.units, more, t.Add(-coarse/2)) // what the build writes first can have a time from before it
 }
 
+// Unmade returns the files that changed after a time, and that something is made from
+// which is older than the build that began then.
+func (s *Session) Unmade(since, began time.Time) []string {
+	return slices.DeleteFunc(s.ComingSince(since), func(f string) bool {
+		return !slices.ContainsFunc(s.next.units, func(u *unit) bool {
+			return slices.Contains(u.files(), f) && (len(u.objects) == 0 || slices.ContainsFunc(u.objects, func(o string) bool {
+				fi, err := os.Stat(o)
+				return err != nil || fi.ModTime().Before(began)
+			}))
+		})
+	})
+}
+
 // Relisted returns the sources that the build compiled before it was another command:
 // the list was written later, or a file with options.
 func (s *Session) Relisted(began time.Time) (out []string) {
