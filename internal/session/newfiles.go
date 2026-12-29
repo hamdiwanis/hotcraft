@@ -610,7 +610,7 @@ func (q *search) match(carry bool) []string {
 		for j, p := range list {
 			p.next = q.due(p, q.saved)
 			if f := q.parts[i].Changes[j].New; f != p.next.file {
-				p.next.file, p.next.types = f, p.next.types.Rename(f.Current)
+				p.next.file, p.next.types = f, renamed(p.next.types, f)
 			}
 		}
 	}
@@ -874,7 +874,7 @@ func (q *search) types(m int, source string) layout.Types {
 	}
 	u := q.unit(source)
 	if c := q.change(source); c != nil && c.New != u.last.file {
-		return u.last.types.Rename(c.New.Current)
+		return renamed(u.last.types, c.New)
 	}
 	return u.last.types
 }

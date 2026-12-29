@@ -164,27 +164,32 @@ type File struct {
 
 	Nested map[string]Nested // by symbol
 
+	Made []Made // in the order of the source. The caller fills it in
+
 	Rows map[string]*Rows // of arrays that lead to compound literals, by their path in the source
 
 	Temps map[string]string // of constants: which part of one leads to a temporary object, by its symbol
 
 	Declared *decl.View // what the compiler read about functions, or nil
 
-	arm64     bool
-	places    places
-	memory    map[string]*Sym // of variables, by their name in Vars
-	symbols   map[string]*symbol
-	original  *File          // what Renumber made it from, or nil
-	numbers   map[string]int // that Renumber gave
-	compiled  map[string]int // by the new ID: the compiler's number
-	parts     map[*Atom][]*Sym
-	excepts   map[*Atom][]int64         // where exception tables begin
-	guarded   map[*Atom]map[int64]int64 // where texts begin and end that the address sanitizer knows
-	optimised bool
-	bases     map[*Atom][]int64 // where tables in data begin
-	fps       map[*Atom]string
-	lines     *dwarf.Data // only line numbers
-	raw       []byte      // the whole file, or nil
+	arm64      bool
+	places     places
+	memory     map[string]*Sym // of variables, by their name in Vars
+	symbols    map[string]*symbol
+	original   *File            // what Call or Renumber made it from, or nil
+	unnumbered *File            // the same with the names that Call gave, or nil
+	called     map[Label]string // that Call gave
+	pairs      map[string]Pair  // that Equate got
+	numbers    map[string]int   // that Renumber gave
+	compiled   map[string]int   // by the new ID: the compiler's number
+	parts      map[*Atom][]*Sym
+	excepts    map[*Atom][]int64         // where exception tables begin
+	guarded    map[*Atom]map[int64]int64 // where texts begin and end that the address sanitizer knows
+	optimised  bool
+	bases      map[*Atom][]int64 // where tables in data begin
+	fps        map[*Atom]string
+	lines      *dwarf.Data // only line numbers
+	raw        []byte      // the whole file, or nil
 }
 
 // rank puts the names that other files use first: gcc gives some functions a

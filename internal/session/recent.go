@@ -45,6 +45,7 @@ type result struct {
 	compiled   compiled // without the contents
 	root       string   // of its file
 	lambdas    layout.Lambdas
+	names      []obj.Made
 	places     map[string]obj.Place
 	inlined    map[string][]obj.Place
 	source, is [sha256.Size]byte // what the source and everything together were
@@ -301,7 +302,7 @@ func (a *result) open(u *unit) (c compiled, err error) {
 	if c.file, err = u.open(a.object); err != nil {
 		return c, err
 	}
-	c.file.Root, c.file.Lambdas, c.file.Places, c.file.Inlined = a.root, a.lambdas, a.places, a.inlined
+	c.file.Root, c.file.Lambdas, c.file.Places, c.file.Inlined, c.file.Made = a.root, a.lambdas, a.places, a.inlined, a.names
 	c.file.Copy, c.file.Declared = [2]string{c.copy, u.Name()}, c.declared
 	if c.by != nil {
 		c.file.Equate(c.by.pairs)
@@ -319,7 +320,7 @@ func (s *Session) store(u *unit, c compiled, object []byte, began time.Time, fir
 	}
 	v := s.view()
 	u = u.real()
-	a := &result{u: u, size: int64(len(object)), compiled: c, root: c.file.Root, lambdas: c.file.Lambdas, places: c.file.Places, inlined: c.file.Inlined, source: v.text(u.Source).is}
+	a := &result{u: u, size: int64(len(object)), compiled: c, root: c.file.Root, lambdas: c.file.Lambdas, places: c.file.Places, inlined: c.file.Inlined, names: c.file.Made, source: v.text(u.Source).is}
 	a.compiled.file, a.compiled.debug = nil, nil
 	var ok bool
 	if a.is, ok = v.of(u, c.deps, c.all); !ok || v.latest > began.Add(-coarse).UnixNano() || !maps.Equal(c.made, versions(slices.Collect(maps.Keys(c.made)))) {

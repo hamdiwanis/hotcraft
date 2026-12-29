@@ -25,6 +25,7 @@ type Source struct {
 	blocks []block
 	inner  []int // the block that each token is in
 	begins []int // where the statement of each token begins
+	words  map[string]bool
 }
 
 type token struct {
@@ -123,6 +124,34 @@ func (s *Source) Before(line, col int) string {
 		out = s.write(s.blocks[a].head, s.blocks[a].from) + " { " + out
 	}
 	return out
+}
+
+// Has reports whether a word is in the source.
+func (s *Source) Has(word string) bool {
+	if s.words == nil {
+		s.words = map[string]bool{}
+		for _, t := range s.tokens {
+			s.words[t.text] = true
+		}
+	}
+	return s.words[word]
+}
+
+// Statement returns what begins on a line, up to the end of the last macro call
+// there, what leads to it, and the line where it ends. That is 0 if nothing begins.
+func (s *Source) Statement(line int) (text, around string, last int) {
+	from := s.first(line)
+	if from < 0 {
+		return "", "", 0
+	}
+	to := s.end(from)
+	around = s.lead(from)
+	for a := s.inner[from]; a > 0; a = s.blocks[a].in {
+		if s.blocks[a].in > 0 { // or else it is the function
+			around = s.write(s.blocks[a].head, s.blocks[a].from) + " { " + around
+		}
+	}
+	return s.write(from, to), around, s.tokens[to-1].line
 }
 
 func (s *Source) first(line int) int {

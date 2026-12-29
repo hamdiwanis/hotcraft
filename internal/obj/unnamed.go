@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -136,11 +137,19 @@ func (f *File) Compiled() *File {
 	return f
 }
 
+// Unnumbered returns the file as it was before Renumber.
+func (f *File) Unnumbered() *File {
+	if f != nil && f.unnumbered != nil {
+		return f.unnumbered
+	}
+	return f
+}
+
 // Renumber returns the file with other numbers for its unnamed types than the
 // compiler gave them. to has those by ID. The file itself stays as it is: a
 // program and its libraries can have different numbers for the same one.
 func (f *File) Renumber(to map[string]int) *File {
-	f = f.Compiled()
+	f = f.Unnumbered()
 	number := func(u *mangle.Unnamed) int {
 		if n, ok := to[u.ID(own)]; ok {
 			return n
@@ -161,7 +170,7 @@ func (f *File) Renumber(to map[string]int) *File {
 		return f
 	}
 	g := f.copy(func(name string) string { return f.symbol(name).Rename(number) })
-	g.original, g.numbers, g.compiled = f, to, compiled
+	g.original, g.unnumbered, g.numbers, g.compiled = f.Compiled(), f, to, compiled
 	for a, fp := range g.fps {
 		p := strings.Split(fp, " ")
 		for i, id := range p[1:] {
@@ -174,7 +183,7 @@ func (f *File) Renumber(to map[string]int) *File {
 	for name, s := range f.Defs {
 		// The name of a type as the program can see it. Some standard libraries
 		// compare types by it.
-		now := g.Current(name)
+		now := g.Renumbered(name)
 		if s.Atom == nil || s.Off != 0 || !isTypeName(name) || now == name {
 			continue
 		}
@@ -202,8 +211,13 @@ var inPath = regexp.MustCompile(`_+Z[\w$]+`)
 func isTypeName(name string) bool { return strings.HasPrefix(strings.TrimLeft(name, "_"), "ZTS") }
 
 // Follow gives them the numbers that they have in another object of the same
-// source.
-func (f *File) Follow(o *File) *File { return f.Renumber(o.numbers) }
+// source, and what macros made its names.
+func (f *File) Follow(o *File) *File {
+	if o.called != nil {
+		f = f.Call(maps.Clone(o.called), o.Made)
+	}
+	return f.Renumber(o.numbers)
+}
 
 func (f *File) number(u *mangle.Unnamed) int {
 	if n, ok := f.numbers[u.ID(own)]; ok {
@@ -212,9 +226,12 @@ func (f *File) number(u *mangle.Unnamed) int {
 	return u.Number
 }
 
-// Current returns a symbol that the compiler wrote, with the numbers that
-// Renumber gave.
-func (f *File) Current(name string) string { return f.Numbered(name, f.number) }
+// Current returns a symbol that the compiler wrote, with the names and numbers
+// that Call and Renumber gave.
+func (f *File) Current(name string) string { return f.Renumbered(f.Reword(name)) }
+
+// Renumbered returns a symbol with the numbers that Renumber gave.
+func (f *File) Renumbered(name string) string { return f.Numbered(name, f.number) }
 
 // Mentions returns the IDs of the unnamed types in a symbol.
 func (f *File) Mentions(name string) []string { return f.symbol(name).ids }
@@ -225,7 +242,7 @@ func (f *File) Numbered(name string, to mangle.Numbers) string { return f.symbol
 func current[T any](f *File, by map[string]T) map[string]T {
 	out := make(map[string]T, len(by))
 	for n, v := range by {
-		out[f.Current(n)] = v
+		out[f.Renumbered(n)] = v
 	}
 	return out
 }

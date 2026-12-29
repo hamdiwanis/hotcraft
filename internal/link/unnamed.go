@@ -412,13 +412,31 @@ func (s *save) all() []string {
 			}
 		}
 	}
+	var reasons []string
+	made := map[obj.Label]string{} // by macros, in functions that several files can have
 	for i := range s.files {
 		c := &s.files[i]
-		if c.matched = nil; c.New != nil {
-			c.New = c.New.Compiled()
+		if c.matched = nil; c.New == nil {
+			continue
+		}
+		if c.New = c.New.Compiled(); s.Unsure[c.Source] != nil {
+			continue
+		}
+		f, err := s.Call(c.Source, c.New)
+		if err != nil {
+			reasons = append(reasons, err.Error())
+			continue
+		}
+		c.New = f
+		for l, n := range f.Called() {
+			if d := cmp.Or(f.Defs[l.In], f.Defs["_"+l.In]); d == nil || !d.Weak {
+				continue
+			} else if was, ok := made[l]; ok && was != n {
+				reasons = append(reasons, fmt.Sprintf(unclearMade, "the names of variables like "+n+" in "+l.In))
+			}
+			made[l] = n
 		}
 	}
-	var reasons []string
 	for _, spare := range []bool{false, true} {
 		for i := range s.files {
 			c := &s.files[i]
@@ -426,7 +444,7 @@ func (s *save) all() []string {
 			if (old == nil) != spare || s.Optimised[c.Source] || s.Unsure[c.Source] != nil {
 				continue
 			}
-			if old != nil && old.Compiled() == c.New {
+			if old != nil && old.Compiled() == c.New.Compiled() {
 				c.New = old
 				continue
 			}
@@ -588,7 +606,7 @@ func (s *save) match(c *Change) string {
 func (s *save) moved(source, scope string) (out []*kind, from string) {
 	for _, c := range s.files {
 		old := s.Objects[c.Source]
-		if c.Source == source || old == nil || s.Optimised[c.Source] || c.New != nil && (c.New.Compiled() == old.Compiled() || s.types(c.New.Compiled())[scope] != nil) {
+		if c.Source == source || old == nil || s.Optimised[c.Source] || c.New != nil && (c.New.Compiled() == old.Compiled() || s.types(c.New.Unnumbered())[scope] != nil) {
 			continue
 		}
 		l := s.types(old)[scope]

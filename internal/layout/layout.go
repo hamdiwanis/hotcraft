@@ -64,12 +64,18 @@ type Lambdas map[string]obj.Lambda
 // Read reads an object file. source returns the text of a file that it was
 // compiled from.
 func Read(path string, source func(string) ([]byte, error)) (Types, Lambdas, error) {
+	types, lambdas, _, err := ReadAll(path, source)
+	return types, lambdas, err
+}
+
+// ReadAll is Read with the names that macros make.
+func ReadAll(path string, source func(string) ([]byte, error)) (Types, Lambdas, []obj.Made, error) {
 	file, syms, err := open(path)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if file == nil {
-		return Types{}, nil, nil // the source is empty
+		return Types{}, nil, nil, nil // the source is empty
 	}
 	return readAll(file, syms, source)
 }
@@ -77,29 +83,29 @@ func Read(path string, source func(string) ([]byte, error)) (Types, Lambdas, err
 // ReadUnit is Read for one unit of a program, without the lambdas. names has
 // the program's symbols by address.
 func ReadUnit(d *dwarf.Data, names map[uint64]string, addresses []byte, threadLocals []string) (Types, error) {
-	out, _, err := readAll(d, symbols{names: names, table: addresses, threadLocals: threadLocals}, nil)
+	out, _, _, err := readAll(d, symbols{names: names, table: addresses, threadLocals: threadLocals}, nil)
 	return out, err
 }
 
-func readAll(file *dwarf.Data, syms symbols, source func(string) ([]byte, error)) (out Types, lambdas Lambdas, err error) {
+func readAll(file *dwarf.Data, syms symbols, source func(string) ([]byte, error)) (out Types, lambdas Lambdas, names []obj.Made, err error) {
 	d := &data{Data: file, named: map[dwarf.Offset]string{}, enums: map[dwarf.Offset]string{}, stored: Types{}, has: map[string]bool{}, places: map[dwarf.Offset]string{}}
 	out, lambdas = Types{}, Lambdas{}
 	calls := &operators{declared: map[dwarf.Offset]declaration{}, class: map[dwarf.Offset]*dwarf.Entry{}, body: map[dwarf.Offset][]string{}, passed: map[dwarf.Offset]bool{}, source: source, read: map[string]*text{}, inlined: map[string]int{}, statics: map[variable][]spot{}, functions: map[string]string{},
 		objects: objects{symbols: syms}}
 	if err := walk(d, d.Reader(), "", out, calls); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	for _, f := range calls.later {
 		if err := f(); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 	}
 	if err := calls.strays(d, out); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	calls.blocks(out)
 	if err := calls.made(d); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	for decl, symbols := range calls.body {
 		e := calls.class[decl]
@@ -108,7 +114,7 @@ func readAll(file *dwarf.Data, syms symbols, source func(string) ([]byte, error)
 		}
 		l := obj.Lambda{}
 		if l.Captures, err = describe(d, e); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		if i, ok := e.Val(dwarf.AttrDeclFile).(int64); ok && int(i) < len(calls.files) && calls.files[i] != nil {
 			l.File = calls.files[i].Name
@@ -125,7 +131,7 @@ func readAll(file *dwarf.Data, syms symbols, source func(string) ([]byte, error)
 	}
 	err = calls.objects.add(d, out)
 	maps.Copy(out, d.stored)
-	return out, lambdas, err
+	return out, lambdas, calls.inOrder(), err
 }
 
 // data knows the full names of the types that have an entry, and of those
@@ -152,7 +158,8 @@ type operators struct {
 	source func(string) ([]byte, error) // or nil
 	read   map[string]*text
 
-	statics map[variable][]spot
+	statics  map[variable][]spot
+	numbered []numbered
 
 	inlined map[string]int // by function: lambdas whose bodies have no symbol
 
@@ -190,6 +197,14 @@ func (o *operators) variable(d *data, e *dwarf.Entry, scope, name, in string, ou
 	// On arm64, compilers don't say where a thread-local is.
 	if in == nowhere {
 		scope, in = o.function(o.objects.find(loc))
+	}
+	if own, _ := e.Val(dwarf.AttrName).(string); own != "" {
+		home := in
+		symbol := strings.TrimLeft(o.objects.find(loc), "_")
+		if fn, _, ok := strings.Cut(symbol, fmt.Sprint("E", len(own), own)); ok && in == "" && strings.HasPrefix(fn, "ZZ") {
+			home = "_" + fn[1:] // clang has left the function out
+		}
+		o.note(e, own, home, false)
 	}
 	if (static(loc) || e.Val(dwarf.AttrLocation) == nil && o.objects.threadLocal(name)) && o.objects.see(e, scope+name, loc) {
 		d.owner = scope + name
@@ -657,6 +672,9 @@ func walk(d *data, r *dwarf.Reader, scope string, out Types, calls *operators) e
 		case dwarf.TagNamespace:
 			inner += name + "::"
 		case dwarf.TagSubprogram:
+			if name != "" && calls.in == "" && !calls.member {
+				calls.later = append(calls.later, func() error { calls.note(e, name, "", true); return nil })
+			}
 			calls.member = false
 			spec, ok := e.Val(dwarf.AttrSpecification).(dwarf.Offset)
 			symbol := calls.symbol(e)

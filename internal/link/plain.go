@@ -234,7 +234,7 @@ func Optimize(parts []Part) ([]*Patch, error) {
 	was := make([]*former, len(parts))
 	for _, p := range parts {
 		for _, c := range p.Changes {
-			if f := p.Objects[c.Source]; f != f.Compiled() || !slices.Equal(unnamed(f), p.plain[c.Source].unnamed) {
+			if f := p.Objects[c.Source]; f != f.Unnumbered() || !slices.Equal(unnamed(f), p.plain[c.Source].unnamed) {
 				return nil, &Restart{Reasons: []string{"a lambda was added, removed or moved since " + filepath.Base(c.Source) + " runs without optimisation, and the program may still use the ones from before"}}
 			}
 		}

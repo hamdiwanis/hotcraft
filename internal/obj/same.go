@@ -86,6 +86,7 @@ var unwinding = []string{"clang_call_terminate", "Unwind_Resume", "gxx_personali
 // Equate gives functions the fingerprint they have when compiled the other
 // way. Unnamed types may have other numbers by now.
 func (f *File) Equate(pairs map[string]Pair) {
+	f.pairs = pairs
 	byName := map[string][]Pair{}
 	for n, p := range pairs {
 		n = f.anonymous(n)

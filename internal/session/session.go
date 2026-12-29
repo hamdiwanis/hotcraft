@@ -1432,6 +1432,9 @@ func (s *Session) hidesCxx(u *unit) bool {
 
 func (s *Session) compileIn(ctx context.Context, dir string, u *unit, f *fast, src, keep string) (c compiled, err error) {
 	defer func() {
+		if err == nil {
+			c.file.Made = u.counted(c.file.Made, append(slices.Clone(c.all), u.Source)) // with all headers
+		}
 		if err == nil && u.optimised == nil {
 			err = s.sameMacros(ctx, &u.Entry, c.deps)
 		}
@@ -1495,12 +1498,13 @@ func (s *Session) read(c compiled, o string, u *unit, f *fast, keep string) (_ c
 	var wg sync.WaitGroup
 	var terr error
 	var lambdas layout.Lambdas
+	var made []obj.Made
 	var places map[string]obj.Place
 	var inlined map[string][]obj.Place
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		c.types, lambdas, terr = layout.Read(o, u.text)
+		c.types, lambdas, made, terr = layout.ReadAll(o, u.text)
 	}()
 	go func() {
 		defer wg.Done()
@@ -1530,6 +1534,7 @@ func (s *Session) read(c compiled, o string, u *unit, f *fast, keep string) (_ c
 		}
 		c.declared = s.declared(u, files)
 		c.file.Declared = c.declared
+		c.file.Made = made
 	}
 	if err == nil && f != nil {
 		c.fast, c.by = true, f

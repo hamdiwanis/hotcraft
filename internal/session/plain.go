@@ -194,8 +194,14 @@ func (s *Session) switchTo(to map[*unit]*unit, relies map[*unit]func(string) boo
 				if !v.current() || !u.current() {
 					return ErrStale
 				}
-				parts[i].Changes = append(parts[i].Changes, link.Change{Source: src, New: v.last.file, Relies: relies[u]})
-				switched = append(switched, p)
+				is := v.last
+				if is.file, err = m.prog.Call(src, is.file); err != nil {
+					return &link.Restart{Reasons: []string{err.Error()}}
+				} else if is.file != v.last.file {
+					is.types = renamed(is.types, is.file)
+				}
+				parts[i].Changes = append(parts[i].Changes, link.Change{Source: src, New: is.file, Relies: relies[u]})
+				p.next, switched = is, append(switched, p)
 			}
 		}
 		if len(switched) == 0 && relies != nil {
@@ -215,7 +221,7 @@ func (s *Session) switchTo(to map[*unit]*unit, relies map[*unit]func(string) boo
 		res.Link = time.Since(t0)
 		units := map[*part]*unit{}
 		for _, p := range switched {
-			units[p], p.next = to[p.unit], to[p.unit].last
+			units[p] = to[p.unit]
 		}
 		if err := s.change(mods, patches, units, res, carry{}, true, func() {}); err != nil {
 			return err
@@ -226,7 +232,7 @@ func (s *Session) switchTo(to map[*unit]*unit, relies map[*unit]func(string) boo
 			}
 		}
 		for _, p := range switched {
-			p.types, p.debug = p.unit.last.types, p.unit.last.debug
+			p.types, p.debug = p.next.types, p.next.debug
 		}
 		for _, p := range patches {
 			res.Stay = append(res.Stay, p.Stay...)

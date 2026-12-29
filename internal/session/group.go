@@ -140,7 +140,11 @@ func (p *product) read(s *Session, u *unit, keep string) (compiled, error) {
 	}
 	c := p.compiled
 	c.deps, c.all = slices.Clone(c.deps), slices.Clone(c.all)
-	return s.read(c, p.object, u, c.by, keep)
+	c, err := s.read(c, p.object, u, c.by, keep)
+	if err == nil {
+		c.file.Made = u.counted(c.file.Made, append(slices.Clone(c.all), u.Source))
+	}
+	return c, err
 }
 
 func (p *product) clear() {

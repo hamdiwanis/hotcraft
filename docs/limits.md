@@ -32,6 +32,10 @@ it can't know, and what it can't do. The
   the static variables of a function that you rename, or of a template for another
   type. That is also so if a variable leaves one file, and another file gets it with
   a later save.
+- **Names with a number that a macro makes.** A variable or `static` function with
+  `__LINE__` or `__COUNTER__` in its name keeps its value when lines move: hcc finds it
+  by the text of its statement. That doesn't work for classes, and not if hcc can't read
+  the source.
 - **Equal rows.** If the rows of a C table only have the same unnamed array, as in
   `{ (int[1]){0}, (int[1]){0} }`, a new one at the start looks like one at the end.
 - **Pointers in another form.** A changed constant gets a new place. An offset or a
