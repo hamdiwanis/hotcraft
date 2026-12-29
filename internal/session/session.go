@@ -598,6 +598,23 @@ func (s *Session) Relisted(began time.Time) (out []string) {
 	return out
 }
 
+// Hurried returns the sources with another command that the build compiled after the list
+// was written, if that was during the build: it may have read the list before.
+func (s *Session) Hurried(began time.Time) (out []string) {
+	b := s.next
+	if b == nil || record.Is(b.db) {
+		return nil
+	}
+	old := s.Relisted(began)
+	for _, u := range b.came {
+		late := func(f string) bool { return at(f).changed > began.Add(-coarse).UnixNano() }
+		if !slices.Contains(old, u.Source) && slices.ContainsFunc(append(slices.Clone(u.From), b.db), late) {
+			out = append(out, u.Source)
+		}
+	}
+	return out
+}
+
 func (s *Session) savedOf(units []*unit, more []string, after time.Time) []string {
 	var out []string
 	seen := map[string]bool{}
@@ -677,6 +694,7 @@ type doubt struct {
 	files map[string]bool
 	known map[string]string // those that were looked at
 	began time.Time         // the build; others may have been saved since
+	other map[string]bool   // sources that it may have compiled with an earlier command
 }
 
 func (d doubt) of(f string) bool { return d.files[f] || d.late(f) }
@@ -689,8 +707,10 @@ func (d doubt) late(f string) bool {
 
 // Doubt takes note of such files, before the new program starts. Of all others but
 // the known ones, only a compile shows that the program has them.
-func (s *Session) Doubt(files map[string]bool, known map[string]string, began time.Time) {
-	s.doubt = doubt{files, known, began}
+func (s *Session) Doubt(files map[string]bool, known map[string]string, began time.Time, other map[string]bool) {
+	files = maps.Clone(files)
+	maps.Copy(files, other)
+	s.doubt = doubt{files, known, began, other}
 	t := s.basis
 	if s.next != nil {
 		t = s.next.basis

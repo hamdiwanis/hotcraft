@@ -428,6 +428,9 @@ with `ninja -C build`, before restarts could do without:
   in `compile_commands.json`, or in a file that it reads options from, for a source
   that was compiled before. A new name or
   other rights don't count.
+- A source that is compiled after its command changed may still have the old one: the
+  build tool can have read the list before. After the restart, hcc compiles such a file
+  and compares the object files. If they differ, it builds again, once.
 - A restart needs the build if a listed source is new and may belong to a library, if a
   source isn't listed anymore, or if nobody knows what a library was built from.
 - The first build is judged in the same way. Until the program has started again, hcc

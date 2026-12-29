@@ -291,7 +291,7 @@ func TestConfirmStopped(t *testing.T) {
 		t.Error(err)
 	}
 	util := g.disk.in[slices.IndexFunc(g.disk.in, func(e *member) bool { return filepath.Base(e.Source) != "step.c" })]
-	g.Doubt(map[string]bool{util.Source: true}, nil, time.Time{})
+	g.Doubt(map[string]bool{util.Source: true}, nil, time.Time{}, nil)
 	if why := g.misfits(g.exe, util, util.of.last); why != "" {
 		t.Error(why)
 	}

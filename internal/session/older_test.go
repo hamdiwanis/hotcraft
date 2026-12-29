@@ -146,9 +146,9 @@ func TestDoubted(t *testing.T) {
 			}
 			defer s.Close()
 			if c.noticed {
-				s.Doubt(map[string]bool{source: true}, nil, began)
+				s.Doubt(map[string]bool{source: true}, nil, began, nil)
 			} else {
-				s.Doubt(nil, nil, began)
+				s.Doubt(nil, nil, began, nil)
 			}
 			_, done, err := s.changes()
 			if err == nil {

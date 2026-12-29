@@ -140,7 +140,7 @@ func ready(rs ...*runner) error {
 		drop(rs)
 	}
 	for _, r := range rs {
-		r.s.Doubt(r.doubted, except(stamps(r.s.Files()), left), began)
+		r.s.Doubt(r.doubted, except(stamps(r.s.Files()), left), began, nil)
 		r.equip()
 	}
 	return nil
@@ -370,7 +370,7 @@ func (r *runner) rebuild(saved time.Time) error {
 	r.doubted = setOf(b.late)
 	compare := setOf(slices.Concat(b.late, before.lacked))
 	maps.Copy(compare, r.writes)
-	r.s.Doubt(compare, except(b.coming, before.left), before.began)
+	r.s.Doubt(compare, except(b.coming, before.left), before.began, setOf(r.s.Hurried(b.began)))
 	stopped, starts := time.Now(), r.starts
 	err = r.replace(saved)
 	if err == nil && r.starts > starts {

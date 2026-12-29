@@ -139,3 +139,52 @@ func TestVariableTwice(t *testing.T) {
 		}
 	})
 }
+
+// building starts a program that hcc builds from the files that the file sources names, with
+// the options in the file options.
+func building(t *testing.T, files map[string]string, level string) *app {
+	t.Helper()
+	a := buildFiles(t, files, func(string) []string { return []string{"-g", level, "-DK=1"} })
+	cc := env("CC", "cc")
+	a.write("options", "-DK=1")
+	a.write("sources", "main.c a.c b.c")
+	a.write("again.sh", "cd '"+a.dir+"'\nopts=$(cat options)\ntouch at.build\nwhile [ -e before.build ]; do sleep 0.02; done\nobjs=\nfor f in $(cat sources); do\n\t"+
+		cc+" -g "+level+" $opts -c $f -o $f.o || exit 1\n\tobjs=\"$objs $f.o\"\ndone\n"+env("CXX", "c++")+" -g -o app -pthread $objs\n")
+	return a
+}
+
+var twoFiles = map[string]string{
+	"main.c": printing("long f(void);\n", "pid=%d v=%ld", "(int)getpid(), f()"),
+	"a.c":    "long g(void);\nlong f(void) { return 1000 + g(); }\n",
+	"b.c":    "long g(void) { return K; }\n",
+}
+
+// The build has read the options, and then the list of commands gets others, before anything
+// is compiled.
+func TestOptionsChangedDuringBuild(t *testing.T) {
+	t.Parallel()
+	for _, level := range []string{"-O0", "-O2"} {
+		t.Run(level, func(t *testing.T) {
+			t.Parallel()
+			a := building(t, twoFiles, level)
+			a.env = append(a.env, "HOTCRAFT_RESTART=build")
+			a.start(os.Getenv("HOTCRAFT_FAST"), []string{"-build", "sh '" + a.dir + "/again.sh'"})
+			a.touch("before.build")
+			a.remove("at.build")
+			a.cmd.Process.Signal(syscall.SIGQUIT)
+			a.exists("at.build")
+			a.commands(func(db []command) []command {
+				for _, c := range db {
+					c.Arguments[slices.Index(c.Arguments, "-DK=1")] = "-DK=5"
+				}
+				return db
+			})
+			a.write("options", "-DK=5")
+			time.Sleep(50 * time.Millisecond)
+			a.remove("before.build")
+			a.poll("the new options", func() bool { return a.next()["v"] == "1005" })
+			a.patched(a.edit("b.c", "return K;", "return K + 1;"), "g")
+			a.want(a.next(), "v", "1006")
+		})
+	}
+}
