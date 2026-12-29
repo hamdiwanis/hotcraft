@@ -115,7 +115,7 @@ func (f *File) readVars(b []byte) error {
 		}
 		vars[i].name = k
 	}
-	if err := f.nameLiterals(d); err != nil {
+	if err := f.nameLiterals(b); err != nil {
 		return err
 	}
 	for _, a := range f.Atoms {

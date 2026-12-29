@@ -282,7 +282,7 @@ func (p *Program) former(source string) *former {
 	was, now := p.plain[source], p.Objects[source]
 	locals, globals := maps.Clone(was.locals), map[string]*Known{}
 	object := *was.object
-	object.Vars, object.Rows = maps.Clone(now.Vars), now.Rows
+	object.Vars, object.Rows, object.Temps = maps.Clone(now.Vars), now.Rows, now.Temps
 	maps.Copy(object.Vars, was.object.Vars)
 	for n, s := range now.Defs { // what was added since
 		if k := p.Locals[source][n]; k != nil && locals[n] == nil && s.Atom != nil && s.Atom.Kind != obj.Text {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -185,8 +186,18 @@ func (f *File) Renumber(to map[string]int) *File {
 		delete(g.fps, a)
 	}
 	g.Lambdas, g.Places, g.Inlined = current(g, f.Lambdas), current(g, f.Places), current(g, f.Inlined)
+	inside := func(path string) string { return inPath.ReplaceAllStringFunc(path, g.Current) }
+	g.Rows, g.Temps = make(map[string]*Rows, len(f.Rows)), make(map[string]string, len(f.Temps))
+	for path, r := range f.Rows {
+		g.Rows[inside(path)] = r
+	}
+	for n, path := range f.Temps {
+		g.Temps[g.Current(n)] = inside(path)
+	}
 	return g
 }
+
+var inPath = regexp.MustCompile(`_+Z[\w$]+`)
 
 func isTypeName(name string) bool { return strings.HasPrefix(strings.TrimLeft(name, "_"), "ZTS") }
 

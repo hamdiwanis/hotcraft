@@ -14,6 +14,12 @@ import (
 // makes sure that the elements of an array are the same ones as before.
 func (l *linker) checkLiterals(source string, old, new *obj.File) {
 	l.checkHidden(old, new)
+	for _, n := range slices.Sorted(maps.Keys(new.Temps)) {
+		s, was, is := new.Defs[n], old.Temps[n], new.Temps[n]
+		if was != "" && was != is && s != nil && s.Atom != nil && s.Atom.Kind != obj.ROData {
+			l.reason("a temporary object that %s refers to is another one now, and its value would be lost", leader("*"+is))
+		}
+	}
 	gone, fresh := map[string]bool{}, map[string]bool{}
 	apart := func(from, in *obj.File, out map[string]bool) {
 		for n, s := range from.Defs {
@@ -90,10 +96,15 @@ func cut(literal string, old, new *obj.File) bool {
 // an optimising compiler can leave it out, and C23 has static ones in
 // functions. They only have a number, so all that uses them must be the same.
 func (l *linker) checkHidden(old, new *obj.File) {
+	_, had := old.Loose(nil)
+	loose, has := new.Loose(had)
+	also, _ := old.Loose(has)
+	maps.Copy(loose, also)
+	hidden := func(a *obj.Atom) bool { return hidden(a) || loose[a] }
 	users := func(f *obj.File) map[string]string {
 		out := map[string]string{}
 		for _, a := range f.Atoms {
-			if a.Name() != "" && slices.ContainsFunc(a.Relocs, func(r obj.Reloc) bool { return hidden(r.Sym.Atom) }) {
+			if a.Name() != "" && !obj.IsStartup(a.Name()) && slices.ContainsFunc(a.Relocs, func(r obj.Reloc) bool { return hidden(r.Sym.Atom) }) {
 				out[a.Name()] = f.Fingerprint(a)
 			}
 		}

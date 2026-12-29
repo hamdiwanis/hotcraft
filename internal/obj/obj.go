@@ -166,6 +166,8 @@ type File struct {
 
 	Rows map[string]*Rows // of arrays that lead to compound literals, by their path in the source
 
+	Temps map[string]string // of constants: which part of one leads to a temporary object, by its symbol
+
 	Declared *decl.View // what the compiler read about functions, or nil
 
 	arm64     bool
@@ -266,7 +268,7 @@ func open(path string, optimised bool) (_ *File, err error) {
 		}
 	} else {
 		f.nameStatics(b)
-		if err := errors.Join(f.literals(b), f.fit(b), f.nest(b)); err != nil {
+		if err := errors.Join(f.nameLiterals(b), f.fit(b), f.nest(b)); err != nil {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
 	}

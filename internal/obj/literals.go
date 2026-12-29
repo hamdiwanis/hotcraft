@@ -19,7 +19,9 @@ var compound = regexp.MustCompile(`^_?(__compound_literal|\.compoundliteral)(\.\
 // variable leads to is called after it: *devs[1].total.
 func IsLiteral(name string) bool { return strings.HasPrefix(name, "*") || compound.MatchString(name) }
 
-func literalAt(a *Atom) bool {
+func literalAt(a *Atom) bool { return compoundAt(a) || isTemp(a) }
+
+func compoundAt(a *Atom) bool {
 	return a != nil && a.Kind != Text && len(a.Names) > 0 && !a.Names[0].Global && IsLiteral(a.Name())
 }
 
@@ -40,39 +42,37 @@ type Cell struct {
 type namer struct {
 	*File
 	roots []root
+	named map[*Atom]bool // temporary objects
 }
 
 type root struct {
-	atom *Atom
-	name string
-	t    dwarf.Type
+	atom  *Atom
+	name  string
+	t     dwarf.Type
+	fixed bool // the program can't change what leads to it
 
 	file, line int64
 }
 
-// literals is nameLiterals for a file without readVars.
-func (f *File) literals(b []byte) error {
+// nameLiterals calls compound literals after what leads to them, and notes the
+// arrays among that. Temporary objects keep their names, as other files can use
+// those: Temps says what leads to them.
+func (f *File) nameLiterals(b []byte) error {
+	f.Rows, f.Temps = map[string]*Rows{}, map[string]string{}
 	if !slices.ContainsFunc(f.Atoms, literalAt) {
-		f.Rows = map[string]*Rows{}
 		return nil
+	}
+	temps := slices.ContainsFunc(f.Atoms, isTemp)
+	if temps {
+		b = referring(b)
 	}
 	d, err := debugInfo(b)
 	if err != nil {
 		return nil // the literals keep their numbers
 	}
-	return f.nameLiterals(d)
-}
-
-// nameLiterals calls compound literals after what leads to them, and notes the
-// arrays among that.
-func (f *File) nameLiterals(d *dwarf.Data) error {
-	f.Rows = map[string]*Rows{}
-	if !slices.ContainsFunc(f.Atoms, literalAt) {
-		return nil
-	}
-	l := namer{File: f}
+	l := namer{File: f, named: map[*Atom]bool{}}
 	var unstored []root
-	r, base := d.Reader(), uint64(8)
+	r, base, depth := d.Reader(), uint64(8), 0
 	for {
 		e, err := r.Next()
 		if err != nil {
@@ -87,6 +87,14 @@ func (f *File) nameLiterals(d *dwarf.Data) error {
 			}
 			continue
 		}
+		if e.Tag == 0 {
+			depth--
+			continue
+		}
+		if temps && e.Children && (e.Tag == dwarf.TagNamespace || e.Tag == dwarf.TagSubprogram || e.Tag == dwarf.TagLexDwarfBlock) {
+			depth++
+			continue
+		}
 		r.SkipChildren()
 		if e.Tag != dwarf.TagVariable {
 			continue
@@ -97,7 +105,7 @@ func (f *File) nameLiterals(d *dwarf.Data) error {
 		v.line, _ = e.Val(dwarf.AttrDeclLine).(int64)
 		loc, _ := e.Val(dwarf.AttrLocation).([]byte)
 		_, v.atom, _ = f.places.location(loc, uint64(e.Offset), base)
-		if declared, _ := e.Val(dwarf.AttrDeclaration).(bool); declared || v.t == nil || v.name == "" {
+		if declared, _ := e.Val(dwarf.AttrDeclaration).(bool); declared || v.t == nil || v.name == "" && v.atom == nil {
 			continue
 		}
 		switch {
@@ -106,8 +114,9 @@ func (f *File) nameLiterals(d *dwarf.Data) error {
 			if f.MachO {
 				v.name = strings.TrimPrefix(v.name, "_")
 			}
+			v.fixed = v.atom.Kind == ROData
 			l.roots = append(l.roots, v)
-		case len(loc) == 0:
+		case len(loc) == 0 && depth == 0:
 			unstored = append(unstored, v)
 		}
 	}
@@ -125,7 +134,7 @@ func (l *namer) follow(r root) {
 	for _, to := range r.atom.Relocs {
 		if to.Kind == Abs64 && literalAt(to.Sym.Atom) {
 			path, leaf := member(r.t, int64(to.Off))
-			l.name(to.Sym.Atom, r.name+path, leaf)
+			l.name(to.Sym.Atom, r.name+path, leaf, r.fixed)
 		}
 	}
 }
@@ -138,14 +147,14 @@ func (l *namer) nameUnstored(unstored []root) {
 	var left []*Atom
 	inner := map[*Atom]bool{}
 	for _, a := range l.Atoms {
-		if literalAt(a) {
+		if compoundAt(a) {
 			for _, r := range a.Relocs {
 				inner[r.Sym.Atom] = true
 			}
 		}
 	}
 	for _, a := range l.Atoms {
-		if literalAt(a) && a.Names[0].Raw == "" && !inner[a] {
+		if compoundAt(a) && a.Names[0].Raw == "" && !inner[a] {
 			left = append(left, a)
 		}
 	}
@@ -161,7 +170,7 @@ func (l *namer) nameUnstored(unstored []root) {
 		}
 	}
 	for i, v := range unstored {
-		l.name(left[i], v.name, v.t)
+		l.name(left[i], v.name, v.t, false)
 	}
 }
 
@@ -184,14 +193,22 @@ func pointers(t dwarf.Type) bool {
 	return false
 }
 
-func (l *namer) name(a *Atom, path string, pointer dwarf.Type) {
-	if a.Names[0].Raw != "" || l.Defs["*"+path] != nil {
+func (l *namer) name(a *Atom, path string, pointer dwarf.Type, fixed bool) {
+	switch {
+	case l.named[a]:
 		return
+	case isTemp(a):
+		if l.named[a] = true; fixed {
+			l.Temps[a.Name()] = path
+		}
+	case a.Names[0].Raw != "" || l.Defs["*"+path] != nil:
+		return
+	default:
+		l.rename(a.Names[0], "*"+path)
 	}
-	l.rename(a.Names[0], "*"+path)
 	if p, ok := plain(pointer).(*dwarf.PtrType); ok {
 		if size := p.Type.Size(); size > 0 {
-			r := root{atom: a, name: "(*" + path + ")", t: &dwarf.ArrayType{Type: p.Type, Count: int64(a.Size) / size}}
+			r := root{atom: a, name: "(*" + path + ")", t: &dwarf.ArrayType{Type: p.Type, Count: int64(a.Size) / size}, fixed: fixed}
 			l.roots = append(l.roots, r)
 			l.follow(r)
 		}
@@ -230,6 +247,12 @@ func (l *namer) cells(out []Cell, a *Atom, t dwarf.Type, off, in int64) []Cell {
 	switch u := plain(t).(type) {
 	case *dwarf.StructType:
 		if u.Kind != "union" {
+			if base := u.Size(); len(u.Field) == 0 || u.Field[0].ByteOffset > 0 {
+				if len(u.Field) > 0 {
+					base = u.Field[0].ByteOffset
+				}
+				out = append(out, l.cell(a, off, in, base))
+			}
 			for _, m := range u.Field {
 				out = l.cells(out, a, m.Type, off+m.ByteOffset, in+m.ByteOffset)
 			}
@@ -245,12 +268,15 @@ func (l *namer) cells(out []Cell, a *Atom, t dwarf.Type, off, in int64) []Cell {
 	case *dwarf.PtrType:
 		pointer = isChar(u.Type)
 	}
-	c := Cell{Off: in, Text: text, Content: l.content(a, off, t.Size(), 0)}
-	for _, r := range within(a, off, t.Size()) {
-		c.Memory = c.Memory || writable(r.Sym.Atom, 0)
-		c.Text = c.Text || pointer && !c.Memory
-	}
+	c := l.cell(a, off, in, t.Size())
+	c.Text = text || pointer && !c.Memory && len(within(a, off, t.Size())) > 0
 	return append(out, c)
+}
+
+func (l *namer) cell(a *Atom, off, in, size int64) Cell {
+	size = max(size, 0)
+	return Cell{Off: in, Content: l.content(a, off, size, 0),
+		Memory: slices.ContainsFunc(within(a, off, size), func(r Reloc) bool { return writable(r.Sym.Atom, 0) })}
 }
 
 // within returns what a part of an atom refers to.
@@ -361,6 +387,11 @@ func member(t dwarf.Type, off int64) (string, dwarf.Type) {
 // Remember adds what another version of the file had more of. The program still
 // has the memory of those literals.
 func (f *File) Remember(old *File) {
+	for name, path := range old.Temps {
+		if f.Temps[name] == "" {
+			f.Temps[name] = path
+		}
+	}
 	for path, was := range old.Rows {
 		is := f.Rows[path]
 		if is == nil {
