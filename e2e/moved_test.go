@@ -5,12 +5,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
 const callsBump = "extern \"C\" long bump(long n);\nint extra() { return (int)bump(41); }"
 
-// both saves two files at once.
+// both saves files at once: hotcraft stands still until all are there.
 func (a *app) both(files map[string]string) string {
 	a.t.Helper()
 	return a.hears(func() {
@@ -18,6 +19,10 @@ func (a *app) both(files map[string]string) string {
 			if err := os.WriteFile(filepath.Join(a.dir, name+".new"), []byte(text), 0o644); err != nil {
 				a.t.Fatal(err)
 			}
+		}
+		if a.cmd != nil {
+			a.cmd.Process.Signal(syscall.SIGSTOP)
+			defer a.cmd.Process.Signal(syscall.SIGCONT)
 		}
 		for name := range files {
 			if err := os.Rename(filepath.Join(a.dir, name+".new"), filepath.Join(a.dir, name)); err != nil {
