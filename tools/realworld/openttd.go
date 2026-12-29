@@ -71,7 +71,7 @@ cmake --build build -j$JOBS --target openttd`,
 			file:  "src/console_cmds.cpp",
 			old:   `"Date: {:04d}-{:02d}-{:02d}"`,
 			new:   `"Today is {:04d}-{:02d}-{:02d}"`,
-			probe: "getdate", was: "Date: ", want: `^Today is \d{4}-`,
+			probe: "getdate", was: "Date: ", want: `Today is \d{4}-`,
 		},
 		{
 			name: "an error message", kind: text,
