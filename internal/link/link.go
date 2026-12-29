@@ -92,6 +92,10 @@ type Program struct {
 	Blocks          uint64 // used part of the block for new thread-locals
 	JumpSize        uint64 // of the jump written over an old function
 
+	// Holds says whether a variable still has this value, which it began with. Nil if the
+	// program may use it at any time.
+	Holds func(k *Known, value []byte) bool
+
 	Module // what matters only if there are several
 }
 
@@ -181,6 +185,7 @@ type Patch struct {
 	Stays              bool     // the library must not be unloaded any more: another one uses something of it
 	Idle               []string // new and changed functions that nothing in the program uses
 	Doubles            []Double
+	Unused             []string   // why this patch is of no use anymore if something has run since Holds
 	Rivals             []Rival    // that the program has from elsewhere, or did without
 	Recast             []Redirect // functions whose parameters or result changed: At, Name and Source
 	Nested             []Redirect // likewise, those that weren't redirected because old code has other frames

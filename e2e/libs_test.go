@@ -1591,3 +1591,51 @@ func TestPluginBuiltBetweenSaves(t *testing.T) {
 	a.numbers(1013, 1014)
 	a.want(a.next(), "f", "1015")
 }
+
+// It isn't clear which variable of g is which. In a library that was loaded just now they
+// have no value to lose, unless code ran already.
+func TestLibraryNothingToLose(t *testing.T) {
+	t.Parallel()
+	const g = "__attribute__((noinline)) int g(int i) {\n\tstatic int c = 100;\n\t{\n\t\tstatic int c = 5;\n\t\tc += i;\n\t}\n\treturn c += i;\n}\nextern \"C\" int f() { return 1000 + g(1); }\n"
+	const early = "__attribute__((constructor)) static void early() { f(); }\n"
+	for name, runs := range map[string]bool{"fresh": false, "a constructor ran": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := buildPart(t)
+			text := g
+			if runs {
+				text += early
+			}
+			a.write("f.cpp", text)
+			a.sh("sh", "build.sh")
+			a.start(os.Getenv("HOTCRAFT_FAST"), nil, filepath.Join(a.dir, library("part")))
+			first := a.next()
+			more := strings.NewReplacer("g(int i)", "g(int i, int j)", "return c += i", "return c += i * j", "1000 + g(1)", "2000 + g(1, 1)").Replace(text)
+			said := a.both(map[string]string{"f.cpp": more})
+			const why = "g(int)::c in f.cpp may be the new g(int, int)::c in f.cpp, and its value would be lost"
+			contains(t, said, "a restart is needed", why)
+			if strings.Count(said, why) != 1 {
+				t.Errorf("not once: %s", said)
+			}
+			from := len(a.snapshot(&a.log))
+			a.hcc("restart")
+			if runs {
+				a.waitLogFrom(from, "a library was loaded without the latest changes")
+				a.poll("the reason", func() bool { return a.logged(why) == 2 })
+				return
+			}
+			blind := false
+			a.poll("the new code", func() bool {
+				st := a.next()
+				blind = a.logged("hcc can't see which functions are running") > 0
+				return blind || st["pid"] != first["pid"] && st.num("f") >= 2100
+			})
+			if checkPtrace(t, blind); blind { // with signals
+				return
+			}
+			if st := a.next(); st.num("f") != 2101+st.num("tick") {
+				t.Errorf("not from the initial value on: %v", st)
+			}
+		})
+	}
+}

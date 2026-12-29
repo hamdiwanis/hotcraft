@@ -336,7 +336,12 @@ func (l *linker) settled(g holder, gone, came []holder, inside bool) bool {
 	}
 	was, is := g.file.Defs[guardOf(g.atom.Name())], to.Defs[guardOf(h.atom.Name())]
 	if !clear || (was == nil) != (is == nil) {
-		l.reason("%s in %s may be the new %s in %s, and its value would be lost", g.atom.Name(), filepath.Base(g.source), h.atom.Name(), filepath.Base(h.source))
+		why := fmt.Sprintf("%s in %s may be the new %s in %s, and its value would be lost", g.atom.Name(), filepath.Base(g.source), h.atom.Name(), filepath.Base(h.source))
+		if was == nil && is == nil && l.began(g) {
+			l.patch.Unused = append(l.patch.Unused, why)
+		} else {
+			l.reason("%s", why)
+		}
 		return true
 	}
 	if g.atom.Size != h.atom.Size && l.JumpSize == 5 { // Mach-O doesn't say
@@ -351,6 +356,18 @@ func (l *linker) settled(g holder, gone, came []holder, inside bool) bool {
 		l.patch.Moves = append(l.patch.Moves, m)
 	}
 	return true
+}
+
+// began reports whether a static variable of a function still has its initial value.
+func (l *linker) began(g holder) bool {
+	a := g.atom
+	if l.Holds == nil || !strings.HasPrefix(g.path, "Z") || a.Kind != obj.Data && a.Kind != obj.BSS || len(a.Relocs) > 0 {
+		return false
+	}
+	value := make([]byte, a.Size)
+	copy(value, a.Data)
+	k := l.Program.find(g.source, a)
+	return k != nil && a.Size > 0 && l.Holds(k, value)
 }
 
 // functions counts the functions around a variable that a save takes out or

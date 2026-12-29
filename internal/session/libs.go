@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/binary"
@@ -1350,7 +1351,7 @@ func (s *Session) plan(units []*unit, res *Result) (*search, error) {
 	if slices.ContainsFunc(reasons, isLayout) {
 		reasons = slices.DeleteFunc(reasons, func(r string) bool { return !isLayout(r) })
 	}
-	return nil, &link.Restart{Reasons: demangle(append(first, reasons...)), Missing: q.orphans.Missing}
+	return nil, &link.Restart{Reasons: distinct(demangle(append(first, reasons...))), Missing: q.orphans.Missing}
 }
 
 // patch leaves the program alone if it returns an error. Without units, it is
@@ -1382,7 +1383,17 @@ func (s *Session) patch(units []*unit, saved map[string]bool, res *Result) error
 		}
 	}
 	for _, m := range q.mods {
-		m.needs = nil
+		m.needs, m.prog.Holds = nil, nil
+		// Code that ran while it was loaded may have begun threads.
+		ran := slices.ContainsFunc(slices.Collect(maps.Values(m.prog.Objects)), func(f *obj.File) bool {
+			return slices.ContainsFunc(f.Atoms, func(a *obj.Atom) bool { return a.Kind == obj.Init })
+		})
+		if m.fresh && units == nil && !s.joined && !ran {
+			m.prog.Holds = func(k *link.Known, value []byte) bool {
+				now, err := s.Conn.Read(k.Addr, uint64(len(value)))
+				return err == nil && bytes.Equal(now, value)
+			}
+		}
 	}
 	defer s.unlink()
 	patches, err := q.link(units != nil)
@@ -1427,6 +1438,13 @@ func (s *Session) patch(units []*unit, saved map[string]bool, res *Result) error
 			return err
 		}
 		run, res.Late = !waits, !waits
+	}
+	if run { // the libraries are in use
+		for _, p := range patches {
+			if len(p.Unused) > 0 {
+				return readable(&link.Restart{Reasons: p.Unused})
+			}
+		}
 	}
 	from := s.origins(units)
 	for _, src := range patches[0].Joined {
@@ -1514,9 +1532,19 @@ func readable(err error) error {
 		if slices.Contains(re.Reasons, agent.ErrClosed.Error()) {
 			return agent.ErrClosed
 		}
-		re.Reasons = demangle(strings.Split(strings.Join(re.Reasons, "\n"), "\n"))
+		re.Reasons = distinct(demangle(strings.Split(strings.Join(re.Reasons, "\n"), "\n")))
 	}
 	return err
+}
+
+// distinct leaves out what is there already: different symbols can have the same readable name.
+func distinct(list []string) (out []string) {
+	for _, s := range list {
+		if !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // change makes the patches of all modules live at once, with the program's
