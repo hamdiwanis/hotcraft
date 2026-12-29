@@ -1178,6 +1178,7 @@ func (q *search) by(patches []*link.Patch) map[*part]*unit {
 		if p.next = p.unit.last; q.change(src) != nil {
 			p.next.file, p.next.types = q.change(src).New, q.types(0, src)
 		}
+		p.declared = p.next.declared
 		out[p] = p.unit
 	}
 	return out
@@ -1199,7 +1200,8 @@ func (q *search) live(patches []*link.Patch, by map[*part]*unit, res *Result) {
 		}
 	}
 	for p := range by {
-		p.types, p.debug = layout.After(p.types, p.next.types), p.next.debug
+		p.types = layout.After(p.types, p.next.types)
+		p.took()
 	}
 	var idle []string
 	for _, p := range patches {

@@ -116,9 +116,70 @@ int main() {
 	a.start(os.Getenv("HOTCRAFT_FAST"), nil)
 	first := a.next()
 	a.want(first, "f", "25")
-	a.patched(a.edit("main.cpp", "total(5)", "total(5, 6)"), "f()")
+	said := a.edit("main.cpp", "total(5)", "total(5, 6)")
+	if a.blind(said) {
+		return
+	}
+	a.patched(said, "f()")
 	a.want(a.next(), "f", "27")
 	a.patched(a.edit("main.cpp", "total(5, 6)", "total(5) + total(5, 6)"), "f()")
 	a.want(a.next(), "f", "52", "pid", first["pid"])
 	a.refused(a.edit("text.h", "(M > 1)", "(M > 2)"), "the layout of Args<2> changed")
+}
+
+// The files that have the aliases were changed too, but not what they say of them.
+func TestAliasTemplatesInChangedFiles(t *testing.T) {
+	t.Parallel()
+	a := buildFiles(t, map[string]string{"text.h": `#pragma once
+template <class T> struct Box { T *at; };
+template <class T> struct Pack { T *at; long n; };
+template <class T> using In = Box<T>;
+struct Few { int n = 1; };
+struct Many { long a = 0, n = 2; };
+`, "main.cpp": `#include <memory>
+#include <stdio.h>
+#include <unistd.h>
+#include "text.h"
+template <class T> using Own = std::unique_ptr<T>;
+static void *kept;
+
+int f() {
+  if (!kept) kept = new In<Few>{new Few};
+  Own<Few> own(new Few);
+  In<Few> *box = static_cast<In<Few> *>(kept);
+  return own->n + box->at->n;
+}
+
+int main() {
+  for (int tick = 1;; tick++) {
+    printf("tick=%d f=%d\n", tick, f());
+    fflush(stdout);
+    usleep(5000);
+  }
+}
+`}, func(string) []string { return []string{"-g", "-O0", "-std=c++17"} })
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+	a.want(a.next(), "f", "2")
+	for _, s := range []struct {
+		file, value string
+		edit        []string
+	}{
+		{"main.cpp", "4", []string{"return own", "Own<Many> more(new Many);\n  return more->n + own"}},
+		{"main.cpp", "4", []string{"Own<Many> more(new Many)", "Own<Many[]> more(new Many[1])", "more->n", "more[0].n"}},
+		{"text.h", "4", []string{"long a = 0", "long a = 3"}},
+		{"main.cpp", "6", []string{"return more", "Many m;\n  In<Many> in{&m};\n  return in.at->n + more"}},
+		{"main.cpp", "4", []string{"In<Many> in{&m};\n  return in.at->n", "return 0"}},
+		{"main.cpp", "4", []string{"unique_ptr", "shared_ptr", "Own<Few> own(new Few);\n  ", "", "Own<Many[]> more(new Many[1]);\n  ", "", "more[0].n + own->n", "3"}},
+	} {
+		said := a.edit(s.file, s.edit...)
+		if a.blind(said) {
+			return
+		}
+		a.patched(said, "*")
+		a.want(a.next(), "f", s.value)
+	}
+	// The program may still have an object of the time when it was a unique_ptr.
+	a.refused(a.edit("main.cpp", "return 0", "Own<Few> own(new Few);\n  return own->n"), "Own")
+	a.refused(a.edit("text.h", "using In = Box<T>", "using In = Pack<T>"), "stands for another type now: Pack<Few>, and not Box<Few>")
+	a.want(a.next(), "f", "4")
 }

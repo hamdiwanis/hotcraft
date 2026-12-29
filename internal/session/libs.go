@@ -19,6 +19,7 @@ import (
 
 	"github.com/hamdiwanis/hotcraft/internal/agent"
 	"github.com/hamdiwanis/hotcraft/internal/compdb"
+	"github.com/hamdiwanis/hotcraft/internal/decl"
 	"github.com/hamdiwanis/hotcraft/internal/image"
 	"github.com/hamdiwanis/hotcraft/internal/layout"
 	"github.com/hamdiwanis/hotcraft/internal/link"
@@ -60,6 +61,21 @@ type part struct {
 	lost  bool         // but its unexported ones and its static variables can't be found
 	other bool         // the module was built with other options
 	blind bool         // and doesn't say what types it has of this one then
+
+	declared *decl.View      // with the types, or nil if that isn't known
+	restated map[string]bool // aliases that were declared in another way since the build
+}
+
+// took notes that the program has what a save brought.
+func (p *part) took() {
+	p.debug = p.next.debug
+	if p.declared == nil {
+		return
+	}
+	now := decl.Restated(p.declared, p.next.declared)
+	maps.DeleteFunc(now, func(n string, is bool) bool { return !is })
+	maps.Copy(now, p.restated)
+	p.declared, p.restated = p.next.declared, now
 }
 
 const history = 8 // results to keep of each source
@@ -140,7 +156,7 @@ func (s *Session) fill(m *module, in []*member, built func(*unit) (compiled, str
 	was, is, whys := map[string]compiled{}, map[*member]compiled{}, map[*member]string{}
 	for _, e := range in {
 		c, why := built(e.of)
-		m.parts[e.Source] = &part{in: m, unit: e.of, types: c.types, lost: e.locals == nil}
+		m.parts[e.Source] = &part{in: m, unit: e.of, types: c.types, declared: c.declared, lost: e.locals == nil}
 		if whys[e] = cmp.Or(e.unsure, why); c.file != nil {
 			is[e] = c
 		}
@@ -151,7 +167,7 @@ func (s *Session) fill(m *module, in []*member, built func(*unit) (compiled, str
 		if f := proofs[e]; f != nil && f.why != "" {
 			p := m.parts[e.Source]
 			if p.other, p.blind = true, f.mute; f.is != nil {
-				p.types = layout.After(c.types, f.is)
+				p.types, p.declared = layout.After(c.types, f.is), nil
 			}
 			why = cmp.Or(why, f.why)
 		}
@@ -1321,7 +1337,7 @@ func (s *Session) plan(units []*unit, res *Result) (*search, error) {
 	reasons := slices.Concat(res.reasons, matched, q.orphans.Reasons)
 	for _, p := range all {
 		if p.in.prog.Unsure[p.unit.Source] == nil {
-			reasons = append(reasons, changedTypes(s.withoutTemplates(p.unit, append(layout.Changed(p.types, p.next.types), q.back(p)...)), p.types, p.next.types, q.carried.types)...)
+			reasons = append(reasons, changedTypes(s.withoutTemplates(p, append(layout.Changed(p.types, p.next.types), q.back(p)...)), p.types, p.next.types, q.carried.types)...)
 		}
 	}
 	if len(reasons)+len(first) == 0 {
@@ -1831,19 +1847,28 @@ func mixed(name string) string {
 
 // withoutTemplates leaves out alias templates that nobody changed. gcc names each
 // without its arguments, so other uses look like another meaning.
-func (s *Session) withoutTemplates(u *unit, names []string) []string {
-	if s.disk == nil {
-		return names
-	}
+func (s *Session) withoutTemplates(p *part, names []string) []string {
 	var texts []string
-	return slices.DeleteFunc(names, func(n string) bool {
-		n, ok := strings.CutPrefix(n, "alias ")
+	var restated map[string]bool
+	return slices.DeleteFunc(names, func(name string) bool {
+		n, ok := strings.CutPrefix(name, "alias ")
 		if !ok || strings.HasSuffix(n, ">") {
 			return false
 		}
 		n = n[strings.LastIndex(n, ":")+1:]
+		if p.declared != nil && p.next.declared != nil && !p.restated[n] {
+			if restated == nil {
+				restated = decl.Restated(p.declared, p.next.declared)
+			}
+			if t := p.next.declared.Template(n); t != "" && !restated[n] && (decl.Standard(t) || layout.OnlyMore(p.types[name], p.next.types[name])) {
+				return true
+			}
+		}
+		if s.disk == nil {
+			return false
+		}
 		if texts == nil {
-			texts = aliasTemplates(u.files(), s.disk.version.changed)
+			texts = aliasTemplates(p.unit.files(), s.disk.version.changed)
 		}
 		return slices.Contains(texts, n)
 	})

@@ -17,6 +17,8 @@ type File struct {
 	funcs map[string][]string // the declarations, by the function's name
 	words map[string][]string // macros and names of types
 	tests []string            // what #if and its like look at
+
+	stands map[string][]string // aliases of types
 }
 
 // View is all that a compiler read for one source.
@@ -30,6 +32,7 @@ type View struct {
 func Read(text []byte) *File {
 	p := &File{funcs: map[string][]string{}, words: map[string][]string{}}
 	s := scanner{tokens: p.tokens(string(text)), File: p}
+	p.aliases(s.tokens)
 	for s.at < len(s.tokens) {
 		s.scope()
 		s.at++

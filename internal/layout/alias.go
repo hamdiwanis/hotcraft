@@ -60,3 +60,26 @@ func Stands(old, new string) string {
 	}
 	return ": " + is + ", and not " + was
 }
+
+// OnlyMore reports whether one of the two has all that an alias stands for in the
+// other: a use was added or removed, and the others mean the same.
+func OnlyMore(old, new string) bool {
+	set := func(all string) map[string]bool {
+		out := map[string]bool{}
+		for l := range strings.SplitSeq(all, "\n") {
+			l, _, _ = strings.Cut(l, means)
+			out[l] = true
+		}
+		return out
+	}
+	was, is := set(old), set(new)
+	has := func(a, b map[string]bool) bool {
+		for l := range b {
+			if !a[l] {
+				return false
+			}
+		}
+		return true
+	}
+	return old != "" && new != "" && (has(was, is) || has(is, was))
+}

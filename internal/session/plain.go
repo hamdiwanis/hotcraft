@@ -232,7 +232,8 @@ func (s *Session) switchTo(to map[*unit]*unit, relies map[*unit]func(string) boo
 			}
 		}
 		for _, p := range switched {
-			p.types, p.debug = p.next.types, p.next.debug
+			p.types = p.next.types
+			p.took()
 		}
 		for _, p := range patches {
 			res.Stay = append(res.Stay, p.Stay...)

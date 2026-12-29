@@ -669,7 +669,8 @@ func (s *Session) begin(p *link.Patch, libs along, d *disk) error {
 		p.Commit()
 	}
 	for p := range libs.units {
-		p.types, p.debug = p.next.types, p.next.debug
+		p.types = p.next.types
+		p.took()
 	}
 	s.settled()
 	s.still = false
