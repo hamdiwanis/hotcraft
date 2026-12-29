@@ -45,7 +45,8 @@ Without a program, it only checks the computer.
 
 | Message | What to do |
 |---|---|
-| `main.c was changed after app was built; build it again first` | Give hcc the build command with `-build`, or build first. Some builds don't link again if only a comment changed; add `&& touch app` to the command |
+| `main.c was changed after app was built; build it again first` | Give hcc the build command with `-build`, or build first |
+| `the build command ended well but didn't bring app up to date: main.c is newer. Make a clean build` | Do that once. Some builds don't link again if only a comment changed; add `&& touch app` to the command |
 | `hcc doesn't know how app is compiled, because the build had no reason to do it now.` | Make a clean build once. See [Makefile](build-systems.md#makefile) |
 | `build/compile_commands.json belongs to ann, so hcc doesn't run the commands in it. If you trust ann, name the folder with -p build` | hcc would run ann's commands as you. If that is fine, do it. [Whose files hcc trusts](../SECURITY.md#whose-files-it-trusts) |
 | `every user can write to build, so hcc doesn't run the commands in it. Change that with chmod o-w, or, if you trust all of them, name the folder with -p build` | One of the two: `chmod o-w build` |
@@ -77,7 +78,17 @@ Ctrl-\.
 builds twice then, since it can't tell that from your save. If the file is generated, a
 [line at its start](build-systems.md#generated-code) helps. If not, have the build
 write it only when something in it is different. That is the only way for a header that
-the build writes after it has linked the program: hcc doesn't start then.
+the build writes after it has linked the program: hcc doesn't start then. If you saved
+the file yourself in both builds, just start hcc again.
+
+`the build didn't notice that app.h changed, so hcc deletes what it made of that` comes
+from a build that doesn't know who uses the header, such as a simple Makefile. hcc
+deletes those object files and builds once more.
+`util.h was changed after util.c was compiled, and the build didn't notice. Building
+again didn't help` is for a header that hcc only found while the program ran already.
+The program has the old one then, and hcc can't patch `util.c`.
+`the build command ended well but didn't bring app up to date` means that this didn't
+help either. Make a clean build then.
 
 ## When hcc can't attach
 

@@ -1,0 +1,339 @@
+package e2e
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// stepped has a program that make builds with step.sh, one run for each file and one for
+// the link. A run stops before its command as long as there is a file before.NAME.N, for
+// the Nth run of that name, and after it for after.NAME.N. Then what was compiled is
+// newer than what was saved meanwhile. make only knows the headers if deps has it look.
+func stepped(t *testing.T, listed bool, deps string, files map[string]string) *app {
+	t.Helper()
+	tmp := tempDir(t)
+	a := &app{t: t, dir: filepath.Join(tmp, "project"), done: make(chan error, 1)}
+	a.cwd, a.env = a.dir, []string{"XDG_CACHE_HOME=" + filepath.Join(tmp, "cache"), "MAKEFLAGS=-j4"}
+	a.write("main.c", printing("#include \"s.h\"\nstruct S shared;\nint a(void), b(void);\n", "pid=%d a=%d b=%d size=%d", "(int)getpid(), a(), b(), (int)sizeof shared"))
+	a.write("s.h", "struct S { int x; };\n")
+	a.write("a.c", "int a(void) { return 1; }\n")
+	a.write("b.c", "int b(void) { return 1; }\n")
+	for name, text := range files {
+		a.write(name, text)
+	}
+	a.write("step.sh", `name=$1; shift
+echo >> runs.$name
+n=$(($(wc -l < runs.$name)))
+touch at.$name.$n
+while [ -e before.$name.$n ]; do sleep 0.02; done
+"$@" || exit 1
+touch did.$name.$n
+while [ -e after.$name.$n ]; do sleep 0.02; done
+case $name in *.c) touch ${name%.c}.o;; esac
+`)
+	cc := env("CC", "cc")
+	a.write("Makefile", "app: main.o a.o b.o\n\tsh step.sh link "+cc+" -g -o app main.o a.o b.o\n"+
+		"%.o: %.c\n\tsh step.sh $< "+cc+" -g -O0 -Ione -Itwo "+deps+" -c $< -o $@\nclean:\n\trm -f *.o\n-include *.d\n")
+	if listed {
+		var db []map[string]any
+		for _, name := range []string{"main", "a", "b"} {
+			db = append(db, map[string]any{"directory": a.dir, "file": name + ".c", "arguments": []string{cc, "-g", "-O0", "-Ione", "-Itwo", "-c", name + ".c", "-o", name + ".o"}})
+		}
+		text, err := json.Marshal(db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.write("compile_commands.json", string(text))
+	}
+	return a
+}
+
+func (a *app) exists(name string) {
+	a.t.Helper()
+	a.poll(name, func() bool { return a.has(name) })
+}
+
+// eachWay runs a test with a list of commands, and with those that hcc learns from the build.
+func eachWay(t *testing.T, test func(t *testing.T, listed bool)) {
+	for _, listed := range []bool{true, false} {
+		t.Run(fmt.Sprintf("listed %v", listed), func(t *testing.T) {
+			t.Parallel()
+			test(t, listed)
+		})
+	}
+}
+
+// resave saves a file, later than what was made until now: file times are coarse.
+func (a *app) resave(name, old, new string) {
+	a.t.Helper()
+	time.Sleep(20 * time.Millisecond)
+	replace(a.t, filepath.Join(a.dir, name), old, new)
+	time.Sleep(20 * time.Millisecond)
+}
+
+// make has compiled b.c when both are saved, and compiles a.c.
+func TestSaveAllDuringFirstBuild(t *testing.T) {
+	t.Parallel()
+	eachWay(t, func(t *testing.T, listed bool) {
+		a := stepped(t, listed, "", nil)
+		a.touch("after.a.c.1")
+		a.building("make")
+		a.exists("did.a.c.1")
+		a.exists("did.b.c.1")
+		a.exists("did.main.c.1")
+		a.resave("a.c", "return 1;", "return 2;")
+		a.resave("b.c", "return 1;", "return 2;")
+		a.remove("after.a.c.1")
+		a.waitLog("a file was saved during the build")
+		a.waitLog("watching")
+		a.want(a.next(), "a", "2", "b", "2")
+		if n := a.logged("building"); n != 2 {
+			t.Errorf("%d builds", n)
+		}
+	})
+}
+
+// make doesn't know who uses the header, so it does nothing, or only links.
+func TestHeaderChangedBeforeFirstBuild(t *testing.T) {
+	t.Parallel()
+	for _, linked := range []bool{false, true} {
+		t.Run(fmt.Sprintf("linked %v", linked), func(t *testing.T) {
+			t.Parallel()
+			eachWay(t, func(t *testing.T, listed bool) {
+				a := stepped(t, listed, "", nil)
+				a.running("make")
+				a.end()
+				a.resave("s.h", "int x;", "int x, y;")
+				if linked {
+					a.remove("app")
+				}
+				a.building("make")
+				a.waitLog("watching")
+				a.poll("size=8", func() bool { return a.next()["size"] == "8" })
+				a.patched(a.edit("b.c", "return 1;", "return 2;"), "b")
+				a.want(a.next(), "b", "2", "size", "8")
+			})
+		})
+	}
+}
+
+// The user saves the same header during two builds in a row: the build doesn't write it.
+func TestHeaderSavedInTwoFirstBuilds(t *testing.T) {
+	t.Parallel()
+	eachWay(t, func(t *testing.T, listed bool) {
+		a := stepped(t, listed, "", nil)
+		a.touch("before.link.1")
+		a.touch("before.link.2")
+		a.building("make")
+		a.exists("at.link.1")
+		a.resave("s.h", "int x;", "int x, y;")
+		a.remove("before.link.1")
+		a.exists("at.link.2")
+		a.resave("s.h", "int x, y;", "int x, y, z;")
+		a.remove("before.link.2")
+		a.poll("size=12", func() bool { return a.next()["size"] == "12" })
+	})
+}
+
+// Nobody can tell that from a header that the build writes last.
+func TestHeaderSavedAfterTwoLinks(t *testing.T) {
+	t.Parallel()
+	a := stepped(t, true, "", nil)
+	a.touch("after.link.1")
+	a.touch("after.link.2")
+	a.building("make")
+	a.exists("did.link.1")
+	a.resave("s.h", "int x;", "int x, y;")
+	a.remove("after.link.1")
+	a.exists("did.link.2")
+	a.resave("s.h", "int x, y;", "int x, y, z;")
+	a.remove("after.link.2")
+	a.ends(1)
+	a.waitLog("If you saved it yourself, start hcc again")
+}
+
+var unnamed = map[string]string{"n.h": "#define N 1\n", "a.c": "#define NO \"n.h\"\n#include NO\nint a(void) { return N; }\n"}
+
+// Only the compiler finds the header, which is saved between the compile and the link.
+func TestUnnamedHeaderBeforeFirstLink(t *testing.T) {
+	t.Parallel()
+	for _, deps := range []string{"", "-MMD"} {
+		t.Run("deps "+deps, func(t *testing.T) {
+			t.Parallel()
+			eachWay(t, func(t *testing.T, listed bool) {
+				a := stepped(t, listed, deps, unnamed)
+				a.touch("before.link.1")
+				a.building("make")
+				a.exists("at.link.1")
+				a.resave("n.h", "1", "2")
+				a.remove("before.link.1")
+				a.waitLog("● restarted")
+				a.want(a.next(), "a", "2")
+				a.patched(a.edit("a.c", "return N;", "return N + 5;"), "a")
+				a.want(a.next(), "a", "7")
+			})
+		})
+	}
+}
+
+// The build itself writes that header each time before it links.
+func TestBuildWritesUnnamedHeaderBeforeLink(t *testing.T) {
+	t.Parallel()
+	eachWay(t, func(t *testing.T, listed bool) {
+		a := stepped(t, listed, "", unnamed)
+		replace(t, a.dir+"/Makefile", "\tsh step.sh link", "\techo >> links; sleep 0.1; echo \"#define N $$(($$(wc -l < links)))\" > n.h; sleep 0.1; sh step.sh link")
+		a.building("make")
+		a.waitLog("watching")
+		var n int
+		a.poll("an end of the builds", func() bool {
+			n = a.count("runs.link", "\n")
+			time.Sleep(3 * time.Second)
+			return a.count("runs.link", "\n") == n
+		})
+		if n > 6 {
+			t.Errorf("%d builds", n)
+		}
+	})
+}
+
+// make doesn't know that the compiler finds another header now.
+func TestOtherHeaderBeforeRestart(t *testing.T) {
+	t.Parallel()
+	for _, gone := range []bool{true, false} {
+		t.Run(fmt.Sprintf("gone %v", gone), func(t *testing.T) {
+			t.Parallel()
+			eachWay(t, func(t *testing.T, listed bool) {
+				a := stepped(t, listed, "", map[string]string{"one/v.h": "#define V 1\n", "two/v.h": "#define V 2\n", "a.c": "#include <v.h>\nint a(void) { return V; }\n"})
+				was, now := "1", "2"
+				if !gone {
+					was, now = now, was
+					if err := os.Rename(a.dir+"/one/v.h", a.dir+"/one/other"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				a.env = append(a.env, "HOTCRAFT_RESTART=build")
+				first := a.running("make")
+				a.want(first, "a", was)
+				a.patched(a.hears(func() {
+					if gone {
+						a.remove("one/v.h")
+					} else if err := os.Rename(a.dir+"/one/other", a.dir+"/one/v.h"); err != nil {
+						t.Fatal(err)
+					}
+				}), "a")
+				a.want(a.next(), "a", now, "pid", first["pid"])
+				second := a.restarted(first, "s.h", "int x;", "int x, y;")
+				a.want(second, "a", now, "size", "8")
+			})
+		})
+	}
+}
+
+// make clean deletes the object files, but no header that hides another one.
+func TestHeaderDeletedAfterClean(t *testing.T) {
+	t.Parallel()
+	a := stepped(t, true, "", map[string]string{"one/v.h": "#define V 1\n", "two/v.h": "#define V 2\n", "a.c": "#include <v.h>\nint a(void) { return V; }\n"})
+	first := a.running("make")
+	a.patched(a.edit("b.c", "return 1;", "return 2;"), "b")
+	time.Sleep(3 * time.Second) // hcc looks for object files every 2 seconds
+	a.sh("make", "clean")
+	a.patched(a.hears(func() { a.remove("one/v.h") }), "a")
+	a.want(a.next(), "a", "2", "b", "2", "pid", first["pid"])
+}
+
+// The user asks for a restart while hcc reads the build that had a save during it. The
+// list of commands is a pipe then, so that takes until the test writes to it.
+func TestRestartWhileReadingBuild(t *testing.T) {
+	t.Parallel()
+	for _, how := range []string{"SIGQUIT", "hcc restart"} {
+		t.Run(how, func(t *testing.T) {
+			t.Parallel()
+			a := stepped(t, true, "", nil)
+			a.env = append(a.env, "HOTCRAFT_RESTART=build")
+			list, path := a.text("compile_commands.json"), filepath.Join(a.dir, "compile_commands.json")
+			a.write("build.sh", "make || exit 1\n[ ! -e pipe ] || { rm pipe compile_commands.json; mkfifo compile_commands.json; }\n")
+			first := a.running("sh build.sh")
+			a.touch("after.a.c.2")
+			from := len(a.snapshot(&a.log))
+			replace(t, a.dir+"/a.c", "return 1;", "return 2;")
+			replace(t, a.dir+"/s.h", "int x;", "int x, y;")
+			a.exists("did.a.c.2")
+			a.resave("a.c", "return 2;", "return 3;")
+			a.touch("pipe")
+			a.remove("after.a.c.2")
+			a.poll("the pipe", func() bool {
+				fi, err := os.Stat(path)
+				return err == nil && fi.Mode()&os.ModeNamedPipe != 0
+			})
+			pipe, err := os.OpenFile(path, os.O_WRONLY, 0) // waits until hcc reads
+			if err != nil {
+				t.Fatal(err)
+			}
+			if how == "SIGQUIT" {
+				a.cmd.Process.Signal(syscall.SIGQUIT)
+			} else {
+				go a.hcc("restart")
+			}
+			time.Sleep(time.Second)
+			a.remove("compile_commands.json")
+			a.write("compile_commands.json", list)
+			pipe.WriteString(list)
+			pipe.Close()
+			a.waitLogFrom(from, "● restarted")
+			now := a.next()
+			a.want(now, "a", "3", "size", "8")
+			if now["pid"] == first["pid"] {
+				t.Error("still the old process")
+			}
+		})
+	}
+}
+
+// Another save during the build takes back what it was for, but the user wants a restart.
+func TestRestartDuringBuild(t *testing.T) {
+	t.Parallel()
+	for _, how := range []string{"SIGQUIT", "hcc restart"} {
+		t.Run(how, func(t *testing.T) {
+			t.Parallel()
+			a := stepped(t, true, "", nil)
+			a.env = append(a.env, "HOTCRAFT_RESTART=build")
+			first := a.running("make")
+			a.touch("before.link.2")
+			from := len(a.snapshot(&a.log))
+			a.edit("s.h", "int x;", "int x, y;")
+			a.exists("at.link.2")
+			if how == "SIGQUIT" {
+				a.cmd.Process.Signal(syscall.SIGQUIT)
+				time.Sleep(500 * time.Millisecond)
+			} else if out, _ := a.hcc("restart"); true {
+				contains(t, out, "a build is under way already, and the program restarts after it")
+			}
+			a.resave("s.h", "int x, y;", "int x;")
+			a.remove("before.link.2")
+			a.waitLogFrom(from, "● restarted")
+			now := a.next()
+			a.want(now, "size", "4")
+			if now["pid"] == first["pid"] {
+				t.Error("still the old process")
+			}
+		})
+	}
+}
+
+// Only the build knows new.cpp when that is saved during its compile, and then it fails.
+func TestSaveNewDuringFailedBuild(t *testing.T) {
+	t.Parallel()
+	a, from, scaled := startNew(t, true, "#define MORE 1\n")
+	a.remove("main.cpp.o")
+	replace(t, a.dir+"/new.cpp", "return MORE;", "return 100 * MORE;")
+	a.waitLogFrom(from, "the build failed")
+	os.Remove(filepath.Join(a.dir, "late"))
+	a.edit("app.h", "int a, b;", "int a, b, c;")
+	a.waitLogFrom(from, "● restarted")
+	a.scales(scaled + 100)
+}

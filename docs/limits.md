@@ -46,6 +46,10 @@ it can't know, and what it can't do. The
   while the build runs, and one from before it started.
 - **A header that you delete during the first build,** before the program starts, or
   a file with options or `compile_commands.json` that changes then.
+- **A header that you delete after `make clean`,** if no other one takes its place. hcc
+  waits for the next build, which may bring it back.
+- **A build of your own that misses a deleted header.** A simple Makefile keeps the old
+  object files then. With `-build`, hcc deletes them before it builds.
 - **Libraries loaded with `dlmopen`.** hcc says that their code isn't in the program.
 - **Other programs that yours starts.** Start those with [`-and`](processes.md).
 

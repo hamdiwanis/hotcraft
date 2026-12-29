@@ -533,8 +533,8 @@ func (s *Session) accept(t *basis, why map[*unit]string) {
 		if t.errs[u] == nil {
 			u.from = c.made
 		}
-		if c, ok := t.base[u]; ok {
-			u.from = c.made // it may have a later result
+		if was, ok := t.base[u]; ok {
+			u.from = was.made // it may have a later result
 		} else if t.errs[u] == nil {
 			u.deps, u.last, u.made = c.deps, c, c.made
 			u.remember(c)
@@ -668,7 +668,7 @@ func (s *Session) learnProgram(t *basis, why map[*unit]string) (late []string) {
 func (s *Session) rebuildFor(why string) bool {
 	if s.unhelped[why] {
 		if s.Warn != nil {
-			s.Warn(why + ". Make a clean build")
+			s.Warn(why + ". Building again didn't help")
 		}
 		return false
 	}

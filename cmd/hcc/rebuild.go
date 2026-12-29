@@ -132,7 +132,7 @@ func ready(rs ...*runner) error {
 		if next == takeSaves {
 			say("·", "a file was saved during the build")
 		} else {
-			say("·", "the build didn't notice that %s changed, so hcc deletes what it made of that", filepath.Base(old.Files[0]))
+			say("·", "%s", unnoticed(err))
 		}
 		for _, r := range rs {
 			left = append(left, r.discard(slices.Concat(late, outdated(err)))...)
@@ -168,6 +168,10 @@ func hopeless(old *session.Outdated, late []string) error {
 		return fmt.Errorf("%s. If you saved it yourself, start hcc again", tooLate(old.Files[0], old.Program))
 	}
 	return fmt.Errorf("%s. Make a clean build", notBuilt(old))
+}
+
+func unnoticed(err error) string {
+	return fmt.Sprintf("the build didn't notice that %s changed, so hcc deletes what it made of that", filepath.Base(outdated(err)[0]))
 }
 
 func notBuilt(old *session.Outdated) string {
@@ -424,6 +428,7 @@ func (r *runner) newest(last *time.Time) (*made, error) {
 			continue // the program crashed
 		}
 		if next == takeOlder {
+			r.say("·", "%s", unnoticed(b.err))
 			since = time.Now()
 			continue
 		}

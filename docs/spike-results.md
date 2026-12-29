@@ -428,6 +428,11 @@ with `ninja -C build`, before restarts could do without:
   in `compile_commands.json`, or in a file that it reads options from, for a source
   that was compiled before. A new name or
   other rights don't count.
+- The first build is judged in the same way. Until the program has started again, hcc
+  keeps in mind when the first of the builds began: one that failed, or that a restart
+  cut short, may have left object files with an old text.
+- Before each build, hcc deletes the object files that were made with other headers than
+  the compiler finds now. make doesn't notice that a header is gone, or hides another.
 - For a second build, hcc also deletes the precompiled header, if the list says how it is
   made. If hcc doesn't know what an object file is called, or a precompiled header, it
   compares the program with the sources after that build.
