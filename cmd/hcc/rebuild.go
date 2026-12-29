@@ -5,9 +5,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -78,8 +80,8 @@ func ready(rs ...*runner) error {
 			break
 		}
 		if !m.again(late, false) {
-			if err != nil {
-				return err
+			if old := new(session.Outdated); errors.As(err, &old) {
+				return errors.New(tooLate(old.Files[0], old.Program))
 			}
 			rewritten(say, late)
 			for _, r := range rs {
@@ -147,6 +149,11 @@ func except(stamps map[string]string, files []string) map[string]string {
 		delete(stamps, f)
 	}
 	return stamps
+}
+
+// tooLate is for a file that the build changes after it has made the program.
+func tooLate(file, program string) string {
+	return fmt.Sprintf("%s changes during every build, after that has made %s. Have the build write it before, or only when something in it is different", filepath.Base(file), program)
 }
 
 // discard has the next build make everything again that it made from these files,
@@ -343,6 +350,8 @@ func (r *runner) newest(saved *time.Time) (*made, error) {
 func (r *runner) unbuildable(b *made) error {
 	var old *session.Outdated
 	switch {
+	case errors.As(b.err, &old) && slices.Contains(b.late, old.Files[0]):
+		return r.failed(control.Event{Event: "error"}, "%s; %s", tooLate(old.Files[0], old.Program), r.still())
 	case errors.As(b.err, &old):
 		return r.failed(control.Event{Event: "error"}, "the build command ended well but didn't bring %s up to date: %s is newer; %s", old.Program, old.Files[0], r.still())
 	case b.out != "":

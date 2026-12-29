@@ -76,7 +76,8 @@ Ctrl-\.
 `app.h changes during every build` means that the build itself writes the file. hcc
 builds twice then, since it can't tell that from your save. If the file is generated, a
 [line at its start](build-systems.md#generated-code) helps. If not, have the build
-write it only when something in it is different.
+write it only when something in it is different. That is the only way for a header that
+the build writes after it has linked the program: hcc doesn't start then.
 
 ## When hcc can't attach
 

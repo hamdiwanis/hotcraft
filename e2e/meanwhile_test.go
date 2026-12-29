@@ -192,6 +192,18 @@ func TestBuildWritesUnnamedHeader(t *testing.T) {
 	a.want(a.next(), "other", "2")
 }
 
+// The program can never have this header as it is.
+func TestBuildWritesHeaderLast(t *testing.T) {
+	t.Parallel()
+	a := writing(t, "#include \"no.h\"\n")
+	a.launch(os.Getenv("HOTCRAFT_FAST"), []string{"-p", a.dir, "-build", "sh '" + a.dir + "/build.sh'"}, a.dir+"/app", a.dir)
+	a.ends(1)
+	a.waitLog("no.h changes during every build, after that has made")
+	if n := a.count("builds", "built"); n != 2 {
+		t.Errorf("%d builds", n)
+	}
+}
+
 // The project precompiles pre.h, which has conf.h in it. That is saved while the
 // precompiled file is made, so this is newer, but has the old text.
 func TestPrecompiledDuringBuild(t *testing.T) {
