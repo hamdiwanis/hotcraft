@@ -367,3 +367,23 @@ func (r *runner) unbuildable(b *made) error {
 	}
 	return r.failed(e, "%v; %s", b.err, r.still())
 }
+
+// recipe returns a file that says how to build, if it was saved after the last build:
+// it may have the options that a mistake in one of the changed files comes from.
+func (r *runner) recipe(changed map[string]bool) string {
+	base, err := filepath.Abs(r.base)
+	built, there := os.Stat(r.exe)
+	if r.command == "" || err != nil || there != nil {
+		return ""
+	}
+	for f := range changed {
+		for dir := filepath.Dir(f); dir == base || strings.HasPrefix(dir, base+"/"); dir = filepath.Dir(dir) {
+			for _, name := range []string{"CMakeLists.txt", "Makefile", "makefile", "GNUmakefile", "meson.build"} {
+				if fi, err := os.Stat(filepath.Join(dir, name)); err == nil && fi.ModTime().After(built.ModTime()) && fi.ModTime().After(r.tried) {
+					return name
+				}
+			}
+		}
+	}
+	return ""
+}

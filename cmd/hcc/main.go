@@ -225,6 +225,9 @@ func (h *runner) report(r *session.Result, err error, changed map[string]bool, w
 		return
 	case errors.As(err, &ce):
 		h.tell(e, "✗", "compile error\n%s", ce.Output)
+		if f := h.recipe(changed); f != "" {
+			h.say("·", "%s was saved after the last build. If the change needs that, %s", f, h.anew())
+		}
 		return
 	case err != nil:
 		h.tell(e, "✗", "%v", err)

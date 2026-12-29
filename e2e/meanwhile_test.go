@@ -245,3 +245,24 @@ func TestPrecompiledDuringBuild(t *testing.T) {
 		})
 	}
 }
+
+// A new option needs a build before hcc knows it.
+func TestNewOptionInMakefile(t *testing.T) {
+	t.Parallel()
+	a := two(t, nil)
+	a.remove("compile_commands.json")
+	cc := env("CC", "cc")
+	a.write("Makefile", "FLAGS = -g -O0 -Iinc\napp: main.o part.o other.o\n\t"+cc+" -g -o app -pthread main.o part.o other.o\n%.o: %.c Makefile\n\t"+cc+" $(FLAGS) -c $< -o $@\n")
+	a.cwd = a.dir
+	a.begin(os.Getenv("HOTCRAFT_FAST"), "run", "-v", "-build", "make", "--", "./app", a.dir)
+	a.waitLog("watching")
+	first := a.next()
+	replace(t, a.dir+"/Makefile", "-O0", "-O0 -DZ=7")
+	contains(t, a.edit("other.c", "return 1;", "return Z;"), "compile error", "Makefile was saved after the last build", "hcc restart")
+	a.want(a.next(), "pid", first["pid"], "other", "1")
+	a.restart()
+	now := a.next()
+	a.want(now, "other", "7")
+	a.patched(a.edit("other.c", "return Z;", "return Z + 1;"), "other")
+	a.want(a.next(), "other", "8", "pid", now["pid"])
+}

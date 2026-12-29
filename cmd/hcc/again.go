@@ -28,7 +28,7 @@ func (r *runner) restart() error {
 	if !r.accept() {
 		return nil
 	}
-	return r.again(saved)
+	return r.startAgain(saved, true)
 }
 
 // trying is for a restart. The returned function is for its end: what was saved
@@ -117,7 +117,11 @@ func (r *runner) usual(plain []string) {
 // again starts the program again with everything that was saved so far. It
 // takes the changes along without a build. If that isn't possible, the build
 // command has to run. saved is when that was asked for.
-func (r *runner) again(saved time.Time) error {
+func (r *runner) again(saved time.Time) error { return r.startAgain(saved, false) }
+
+// anyway means that a mistake in the source is the build command's to tell: it may
+// have other options by now, and hcc only knows those of the last build.
+func (r *runner) startAgain(saved time.Time, anyway bool) error {
 	r.stuck = nil
 	if r.first != nil {
 		return r.askFirst()
@@ -176,7 +180,7 @@ func (r *runner) again(saved time.Time) error {
 		}
 		r.wait(r.s.Describe)
 		return nil
-	case len(bad) > 0:
+	case len(bad) > 0 && (r.command == "" || !anyway):
 		return r.failed(r.outcome(nil, err, nil, 0), "compile error\n%s", bad[0].Output)
 	case r.command != "":
 		if r.verbose {

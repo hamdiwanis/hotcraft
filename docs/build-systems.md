@@ -25,7 +25,9 @@ If CMake puts the program further down, such as in `build/bin`, add `-p build`.
 
 After a change in `CMakeLists.txt`, save a source file too: hcc only watches
 sources, headers, `compile_commands.json`, and files that its commands read options
-from, such as `@options.txt`.
+from, such as `@options.txt`. If the source only compiles with the change, hcc says
+`compile error`, and that `CMakeLists.txt was saved after the last build`. Type
+`hcc restart` then, which runs the build.
 
 ## CMake with Make
 

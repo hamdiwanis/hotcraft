@@ -38,7 +38,8 @@ it can't know, and what it can't do. The
   compressed pointer still leads to the old one.
 - **Some wrong options.** If `compile_commands.json` has another `-D` than your build,
   hcc only sees that if the file's code differs because of it.
-- **A change in `CMakeLists.txt`,** until you save a source file too.
+- **A change in `CMakeLists.txt` or a `Makefile`,** until you save a source file too.
+  If that only compiles with the change, type `hcc restart`: with `-build`, it builds.
 - **Some files with compiler options.** hcc reads `@FILE`, `--config=./FILE` and
   `-specs=FILE` again when they change. It doesn't see that for a `--config` without a
   folder in it, nor if you change the file while the build runs. If hcc learned the
