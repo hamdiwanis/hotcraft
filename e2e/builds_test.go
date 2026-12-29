@@ -337,3 +337,25 @@ func TestSaveNewDuringFailedBuild(t *testing.T) {
 	a.waitLogFrom(from, "● restarted")
 	a.scales(scaled + 100)
 }
+
+// The same in a later build, which had no reason to compile a.c.
+func TestUnnamedHeaderBeforeLink(t *testing.T) {
+	t.Parallel()
+	eachWay(t, func(t *testing.T, listed bool) {
+		a := stepped(t, listed, "", unnamed)
+		a.env = append(a.env, "HOTCRAFT_RESTART=build")
+		a.running("make")
+		a.waitLogNote("compiled every file once")
+		a.touch("before.link.2")
+		from := len(a.snapshot(&a.log))
+		a.edit("s.h", "int x;", "int x, y;")
+		a.exists("at.link.2")
+		a.resave("n.h", "1", "2")
+		a.remove("before.link.2")
+		a.waitLogFrom(from, "● restarted")
+		a.want(a.next(), "a", "2", "size", "8")
+		if n := a.logged("● restarted"); n != 1 {
+			t.Errorf("%d restarts", n)
+		}
+	})
+}

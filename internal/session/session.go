@@ -546,7 +546,7 @@ func (s *Session) ComingSince(t time.Time) []string {
 func (s *Session) Unmade(since, began time.Time) []string {
 	return slices.DeleteFunc(s.ComingSince(since), func(f string) bool {
 		return !slices.ContainsFunc(s.next.units, func(u *unit) bool {
-			return slices.Contains(u.files(), f) && (len(u.objects) == 0 || slices.ContainsFunc(u.objects, func(o string) bool {
+			return u.takes(f) && (len(u.objects) == 0 || slices.ContainsFunc(u.objects, func(o string) bool {
 				fi, err := os.Stat(o)
 				return err != nil || fi.ModTime().Before(began)
 			}))
@@ -627,7 +627,7 @@ func (s *Session) Discard(files []string) (left []string) {
 	}
 	for _, u := range units {
 		u.built = nil // what is gone now isn't so because somebody cleaned the build
-		in := slices.DeleteFunc(slices.Clone(files), func(f string) bool { return !slices.Contains(u.files(), f) })
+		in := slices.DeleteFunc(slices.Clone(files), func(f string) bool { return !u.takes(f) })
 		if len(in) == 0 && !u.redirected() {
 			continue
 		}
@@ -751,6 +751,14 @@ func unchanged(files []string, before map[string]version, began time.Time) map[s
 // current reports whether the latest result is what a compile would give now.
 func (u *unit) current() bool {
 	return u.made != nil && maps.Equal(u.made, versions(slices.Collect(maps.Keys(u.made))))
+}
+
+// takes reports whether a unit is made from a file, also if only the compiler said so
+// and the next result is still to come.
+func (u *unit) takes(file string) bool {
+	_, made := u.made[file]
+	_, from := u.from[file]
+	return made || from || slices.Contains(u.files(), file)
 }
 
 // redirected reports whether the compiler finds other headers now than during the
