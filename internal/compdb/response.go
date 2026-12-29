@@ -87,6 +87,7 @@ func (e *Entry) Respond(files Files) (from []string) {
 		rest = append(rest, args[i])
 	}
 	e.Args = Plainly(append(out, rest...))
+	defer func() { e.From = from }()
 	for _, path := range e.specs() {
 		if text, ok := r.open(path); ok {
 			e.keep(path, sum(text))

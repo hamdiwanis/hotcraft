@@ -525,15 +525,17 @@ func (s *Session) ComingSince(t time.Time) []string {
 	return slices.DeleteFunc(s.savedOf(b.units, more, t), func(f string) bool { return !slices.Contains(more, f) && written(b.units, f) })
 }
 
-// Relisted returns the sources that the build compiled before the list of commands
-// got another one for them.
+// Relisted returns the sources that the build compiled before it was another command:
+// the list was written later, or a file with options.
 func (s *Session) Relisted(began time.Time) (out []string) {
 	b := s.next
-	if b == nil || record.Is(b.db) || b.read.changed <= began.UnixNano() {
+	if b == nil || record.Is(b.db) {
 		return nil
 	}
 	for _, u := range b.came {
-		if o := at(u.Made()); o != (version{}) && o.changed < b.read.changed {
+		o := at(u.Made())
+		late := func(f string) bool { return at(f).changed > max(began.UnixNano(), o.changed) }
+		if o != (version{}) && slices.ContainsFunc(append(slices.Clone(u.From), b.db), late) {
 			out = append(out, u.Source)
 		}
 	}

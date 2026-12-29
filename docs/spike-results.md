@@ -425,7 +425,8 @@ with `ninja -C build`, before restarts could do without:
   compiled everything once. If the program has an older version, hcc builds and restarts
   again. The same if `compile_commands.json` gets a file that the program already has.
 - A header that is deleted during the build counts as saved, and so does another command
-  in `compile_commands.json` for a source that was compiled before. A new name or
+  in `compile_commands.json`, or in a file that it reads options from, for a source
+  that was compiled before. A new name or
   other rights don't count.
 - For a second build, hcc also deletes the precompiled header, if the list says how it is
   made. If hcc doesn't know what an object file is called, or a precompiled header, it

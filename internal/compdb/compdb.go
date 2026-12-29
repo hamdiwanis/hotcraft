@@ -29,6 +29,8 @@ type Entry struct {
 	Exact   bool   // compile it as the build does, which can't be patched in
 	Unsplit bool   // also without a section for each function
 
+	From []string // files that have options of it
+
 	sums map[string]string // of files that have options which Args doesn't follow, by path
 
 	modules

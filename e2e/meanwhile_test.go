@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -124,33 +126,45 @@ func TestTouchedDuringBuild(t *testing.T) {
 // The commands get another option after the build has compiled with the old one.
 func TestCommandsSavedDuringBuild(t *testing.T) {
 	t.Parallel()
-	a := two(t, map[string]string{"part.c": "#ifndef K\n#define K 1\n#endif\nint part(void) { return K; }\n"})
-	a.env = []string{"HOTCRAFT_RESTART=build"}
-	a.write("options", "")
-	a.write("build.sh", strings.ReplaceAll(a.text("build.sh"), " -c part.c", " $(cat options) -c part.c"))
-	a.startBuild(a.dir)
-	a.want(a.next(), "part", "1")
-	compiled := a.between()
-	from := len(a.snapshot(&a.log))
-	go a.hcc("restart")
-	compiled()
-	a.write("options", "-DK=5")
-	a.commands(func(db []command) []command {
-		for i, c := range db {
-			if strings.HasSuffix(c.File, "/part.c") {
-				db[i].Arguments = append([]string{c.Arguments[0], "-DK=5"}, c.Arguments[1:]...)
+	for _, listed := range []bool{true, false} {
+		t.Run(fmt.Sprint(listed), func(t *testing.T) {
+			t.Parallel()
+			a := two(t, map[string]string{"part.c": "#ifndef K\n#define K 1\n#endif\nint part(void) { return K; }\n", "options": "-DMORE\n"})
+			a.env = []string{"HOTCRAFT_RESTART=build"}
+			a.write("build.sh", strings.ReplaceAll(a.text("build.sh"), " -c part.c", " @options -c part.c"))
+			change := func(options ...string) {
+				a.commands(func(db []command) []command {
+					for i, c := range db {
+						if strings.HasSuffix(c.File, "/part.c") {
+							db[i].Arguments = slices.Concat(c.Arguments[:1], options, c.Arguments[1:])
+						}
+					}
+					return db
+				})
 			}
-		}
-		return db
-	})
-	a.release()
-	a.waitLogFrom(from, "● restarted")
-	now := a.next()
-	a.want(now, "part", "5")
-	a.patched(a.edit("part.c", "return K;", "return K + 10;"), "part")
-	a.want(a.next(), "part", "15", "pid", now["pid"])
-	if n := a.logged("building"); n != 3 {
-		t.Errorf("%d builds", n)
+			if !listed {
+				change("@options")
+			}
+			a.startBuild(a.dir)
+			a.want(a.next(), "part", "1")
+			compiled := a.between()
+			from := len(a.snapshot(&a.log))
+			go a.hcc("restart")
+			compiled()
+			a.write("options", "-DK=5\n")
+			if listed {
+				change("-DK=5")
+			}
+			a.release()
+			a.waitLogFrom(from, "● restarted")
+			now := a.next()
+			a.want(now, "part", "5")
+			a.patched(a.edit("part.c", "return K;", "return K + 10;"), "part")
+			a.want(a.next(), "part", "15", "pid", now["pid"])
+			if n := a.logged("building"); n != 3 {
+				t.Errorf("%d builds", n)
+			}
+		})
 	}
 }
 
@@ -212,7 +226,7 @@ func TestPrecompiledDuringBuild(t *testing.T) {
 		t.Run(fmt.Sprint(listed), func(t *testing.T) {
 			t.Parallel()
 			a := two(t, map[string]string{
-				"conf.h": "#define C 1\n", "pre.h": "#include \"conf.h\"\n", "pre.c": "int pre(void) { return C; }\n",
+				"conf.h": "#ifndef CONF\n#define CONF\nenum { C = 1 };\n#endif\n", "pre.h": "#include \"conf.h\"\n", "pre.c": "int pre(void) { return C; }\n",
 				"main.c": printing("int part(void), other(void), pre(void);\n", "pid=%d part=%d other=%d pre=%d", "(int)getpid(), part(), other(), pre()"),
 			})
 			made := "pre.h.gch"
@@ -229,18 +243,28 @@ func TestPrecompiledDuringBuild(t *testing.T) {
 			a.env = []string{"HOTCRAFT_RESTART=build"}
 			a.startBuild(a.dir)
 			a.want(a.next(), "pre", "1")
-			a.patched(a.edit("conf.h", "C 1", "C 2"), "pre")
+			a.patched(a.edit("conf.h", "C = 1", "C = 2"), "pre")
 			a.touch("hold")
 			from := len(a.snapshot(&a.log))
 			go a.hcc("restart")
 			a.poll("the precompiled file", func() bool { return a.has("making") })
-			replace(t, a.dir+"/conf.h", "C 2", "C 3")
+			replace(t, a.dir+"/conf.h", "C = 2", "C = 3")
+			time.Sleep(20 * time.Millisecond) // file times are coarse, and the precompiled file has to be newer
 			a.release()
-			a.waitLogFrom(from, "● restarted")
+			ended := regexp.MustCompile("the build failed|● restarted")
+			a.poll("the end of the build", func() bool { return ended.MatchString(a.since(from)) })
+			if strings.Contains(a.since(from), "the build failed") {
+				if listed || made != "pre.h.pch" { // clang sees that conf.h is from another second
+					t.Fatal(a.since(from))
+				}
+				a.want(a.next(), "pre", "2")
+				return
+			}
 			if listed {
 				a.poll("pre=3", func() bool { return a.next()["pre"] == "3" })
 				return
 			}
+			a.want(a.next(), "pre", "2")
 			contains(t, a.edit("pre.c", "return C;", "return C + 10;"), "a restart is needed")
 		})
 	}
