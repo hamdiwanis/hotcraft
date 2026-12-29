@@ -950,3 +950,11 @@ func TestFarVariable(t *testing.T) {
 		}
 	}
 }
+
+func TestVariablesOfEmptyFile(t *testing.T) {
+	l := &linker{patch: &Patch{}}
+	l.variables(&obj.File{}, file(map[string]string{"n": "n"}, nil))
+	if len(l.reasons) > 0 {
+		t.Error(l.reasons)
+	}
+}
