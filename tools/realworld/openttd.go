@@ -71,7 +71,7 @@ cmake --build build -j$JOBS --target openttd`,
 			file:  "src/console_cmds.cpp",
 			old:   `"Date: {:04d}-{:02d}-{:02d}"`,
 			new:   `"Today is {:04d}-{:02d}-{:02d}"`,
-			probe: "getdate", was: "Date: ", want: `Today is \d{4}-`,
+			probe: "getdate", was: "Date: ", want: `^Today is \d{4}-`,
 		},
 		{
 			name: "an error message", kind: text,
@@ -216,6 +216,7 @@ cmake --build build -j$JOBS --target openttd`,
 }
 
 var seed = regexp.MustCompile(`Generation Seed: \d+`)
+var printed = regexp.MustCompile(`(?m)^\[\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\] ?`)
 
 // openttd runs console commands. The server reads all lines that are there, but
 // carries out only one, and the next when more input comes.
@@ -233,5 +234,5 @@ func (r *run) openttd(commands string) (string, error) {
 		}
 	}()
 	got, err := r.talk(commands+"\necho @@@\n", "@@@\n")
-	return strings.TrimSpace(got), err
+	return strings.TrimSpace(printed.ReplaceAllString(got, "")), err
 }
