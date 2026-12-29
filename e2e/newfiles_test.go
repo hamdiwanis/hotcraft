@@ -727,6 +727,60 @@ func TestRenamedFile(t *testing.T) {
 	}
 }
 
+// The program was built from the file that is back.
+func TestRenamedBack(t *testing.T) {
+	t.Parallel()
+	for _, again := range []bool{false, true} {
+		t.Run(map[bool]string{false: "running", true: "restarted"}[again], func(t *testing.T) {
+			t.Parallel()
+			a := startProgram(t, "files")
+			first := a.next()
+			a.waitLogNote("compiled every file once")
+			rename := func(from, to string) {
+				t.Helper()
+				said := a.hears(func() {
+					if err := os.Rename(filepath.Join(a.dir, from), filepath.Join(a.dir, to)); err != nil {
+						t.Fatal(err)
+					}
+					a.commands(func(db []command) []command {
+						for i := range db {
+							if filepath.Base(db[i].File) == from {
+								db[i] = a.command(to)
+							}
+						}
+						return db
+					})
+				})
+				contains(t, said, to+" has functions or variables that were in "+from)
+				if strings.Contains(said, "before compile_commands.json had it") {
+					t.Error(said)
+				}
+			}
+			edit := func(file, from, to, want string) {
+				t.Helper()
+				a.patched(a.edit(file, "scale(shape.side"+from+")", "scale(shape.side"+to+")"), "other_scaled()")
+				a.want(a.next(), "scaled", want)
+			}
+			rename("other.cpp", "better.cpp")
+			rename("better.cpp", "other.cpp")
+			edit("other.cpp", "", " + 1", "8")
+			edit("other.cpp", " + 1", " + 2", "9")
+			if again {
+				a.restart()
+				a.want(a.next(), "scaled", "9")
+			} else {
+				a.want(a.next(), "pid", first["pid"])
+			}
+			rename("other.cpp", "better.cpp")
+			edit("better.cpp", " + 2", " + 3", "10")
+			rename("better.cpp", "other.cpp")
+			edit("other.cpp", " + 3", " + 4", "11")
+			a.restart()
+			a.want(a.next(), "scaled", "11")
+		})
+	}
+}
+
 // A function goes to a new file, with the static variable that only it uses.
 func TestMovedFunction(t *testing.T) {
 	t.Parallel()

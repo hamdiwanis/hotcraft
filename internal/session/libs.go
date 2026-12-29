@@ -256,7 +256,7 @@ func (m *module) late() []string {
 // asOf returns the latest result from before then.
 func (u *unit) asOf(t time.Time) (compiled, bool) {
 	for i, c := range slices.Backward(u.past) {
-		if !saved(c.made, t) {
+		if !c.since.After(t) && !saved(c.made, t) {
 			return c, i > 0 || u.gap == nil || saved(u.gap, t)
 		}
 	}
@@ -273,6 +273,7 @@ func saved(files map[string]version, t time.Time) bool {
 }
 
 func (u *unit) remember(c compiled) {
+	c.since = u.since
 	if u.past = append(u.past, c); len(u.past) > history {
 		if u.gap == nil {
 			u.gap = u.past[1].made
@@ -546,7 +547,14 @@ type comer struct {
 }
 
 func (m *module) older(in []*member) bool {
-	return slices.ContainsFunc(in, func(e *member) bool { return len(newer(e.of.files(), m.builtFrom(e.of))) > 0 })
+	return slices.ContainsFunc(in, func(e *member) bool { return m.precedes(e.of) })
+}
+
+// precedes reports whether a unit or its command changed after the library was
+// built.
+func (m *module) precedes(u *unit) bool {
+	t := m.builtFrom(u)
+	return u.since.After(t) || len(newer(u.files(), t)) > 0
 }
 
 // meet compiles what is missing of the libraries that were loaded.

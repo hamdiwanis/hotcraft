@@ -93,7 +93,12 @@ func (s *Session) Again(ctx context.Context, args []string, stop func() error) (
 	if err := n.launch(args, true); err != nil {
 		return err
 	}
-	p, err := n.whole(parts, s.disk)
+	var p *link.Patch
+	if late := n.without(s.libs); len(late) > 0 {
+		err = &link.Restart{Reasons: late}
+	} else {
+		p, err = n.whole(parts, s.disk)
+	}
 	var libs along
 	if err == nil {
 		libs, err = n.along()
@@ -225,7 +230,7 @@ func (s *Session) changes() (units []*unit, done func(yes bool), err error) {
 	if err := s.Learn(); err != nil {
 		return nil, nil, err
 	}
-	s.relist()
+	s.around.built = append(s.around.built, s.relist()...) // it still has to be told
 	s.reload()
 	if len(s.around.missed) > 0 && s.Rebuilds {
 		return nil, nil, &link.Restart{Reasons: s.around.options}
@@ -359,7 +364,28 @@ func (s *Session) regrouped() (why []string, err error) {
 			why = append(why, filepath.Base(src)+" is new, and the build doesn't have it")
 		}
 	}
+	for _, m := range s.libs {
+		if fi, err := os.Stat(m.path); err != nil || !fi.ModTime().Equal(m.built) {
+			continue // the next program has another one
+		}
+		for _, src := range slices.Sorted(maps.Keys(m.parts)) {
+			if gone, sure := s.vanished(m.parts[src].unit); gone && !sure {
+				return nil, ErrStale
+			} else if m.parts[src].used && (gone || s.around.listed[src] == nil) {
+				why = append(why, fmt.Sprintf("%s is gone, and %s still has its old code", filepath.Base(src), m.name()))
+			}
+		}
+	}
 	return why, nil
+}
+
+// Unbuilt reports whether a restart without a build can't bring the changes.
+func (s *Session) Unbuilt() bool {
+	if s.basis != nil {
+		return false
+	}
+	why, _ := s.regrouped()
+	return len(why)+len(s.outside()) > 0 && !s.Rebuilt()
 }
 
 // used says what the program's sources need of new files that were removed again.
@@ -443,15 +469,6 @@ func (s *Session) sources() ([]*unit, error) {
 // whole links the latest objects into the program, which is held, and writes
 // everything that doesn't touch the program itself.
 func (s *Session) whole(units []link.Unit, d *disk) (*link.Patch, error) {
-	var late []string
-	for _, m := range s.libs {
-		for _, f := range m.outdated() {
-			late = append(late, fmt.Sprintf("%s was changed after %s was built: %s", filepath.Base(f), m.name(), m.prog.Unsure[f].Why))
-		}
-	}
-	if len(late) > 0 {
-		return nil, &link.Restart{Reasons: late}
-	}
 	parts, err := d.image.Parts()
 	if err != nil {
 		return nil, err
@@ -567,15 +584,33 @@ func (s *Session) startup(m *module) (out []link.Entry, err error) {
 	return out, nil
 }
 
-// outdated lists the sources whose changes a library can't get.
-func (m *module) outdated() (out []string) {
-	for src, p := range m.parts {
-		if m.prog.Unsure[src] != nil && len(newer(p.unit.files(), m.builtFrom(p.unit))) > 0 {
-			out = append(out, src)
+// without says which changes the libraries can't get in a program that was just
+// started. before are those of the last one.
+func (s *Session) without(before []*module) (why []string) {
+	for _, m := range slices.Concat(before, s.libs) {
+		now, i := &module{built: m.built, prog: &link.Program{}}, slices.IndexFunc(s.libs, func(o *module) bool { return o.path == m.path })
+		if i >= 0 {
+			now = s.libs[i]
+		} else if !m.prog.Lasting {
+			continue // it comes later
+		}
+		for src, p := range m.parts {
+			is, unsure := now.parts[src], now.prog.Unsure[src]
+			if is != nil && unsure == nil || is == nil && !now.built.Equal(m.built) || !now.precedes(p.unit) {
+				continue
+			}
+			w := fmt.Sprintf("%s was changed after %s was built", filepath.Base(src), m.name())
+			if len(newer(p.unit.files(), now.builtFrom(p.unit))) == 0 {
+				w = fmt.Sprintf("the compiler options of %s changed after %s was built", filepath.Base(src), m.name())
+			}
+			if unsure != nil {
+				w += ": " + unsure.Why
+			}
+			why = append(why, w)
 		}
 	}
-	slices.Sort(out)
-	return out
+	slices.Sort(why)
+	return slices.Compact(why)
 }
 
 // begin puts the changes in place and lets the program go on.

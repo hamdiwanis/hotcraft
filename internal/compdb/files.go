@@ -62,6 +62,14 @@ func (f Files) Changed() []string {
 	return out
 }
 
+// Latest returns when one of them was written last.
+func (f Files) Latest() (t int64) {
+	for _, is := range f {
+		t = max(t, is.at.changed)
+	}
+	return t
+}
+
 func sum(text string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(text))) }
 
 // Sums returns what identifies the texts.

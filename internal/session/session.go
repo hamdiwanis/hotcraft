@@ -34,8 +34,9 @@ import (
 
 type unit struct {
 	compdb.Entry
-	key    string // tells entries apart
-	lib    bool   // only libraries have it, not the program itself
+	key    string    // tells entries apart
+	since  time.Time // when the project got this command, if that was after the build
+	lib    bool      // only libraries have it, not the program itself
 	deps   []string
 	used   bool // the program has functions of it
 	lost   bool // but its unexported ones and its static variables can't be found
@@ -614,7 +615,7 @@ func (s *Session) use() {
 	s.next, s.tried, s.untold = nil, nil, nil
 	clear(s.gaps.lost)
 	for _, u := range s.units {
-		u.pending, u.waiting, u.news, u.with, u.was = false, false, false, nil, compiled{}
+		u.pending, u.waiting, u.news, u.with, u.was, u.since = false, false, false, nil, compiled{}, time.Time{}
 	}
 	for _, u := range gone {
 		if !slices.Contains(s.units, u) {
@@ -1117,9 +1118,10 @@ type compiled struct {
 
 	all    []string // deps, and the system's headers
 	object []byte
-	by     *fast  // the faster compile that it's from
-	copy   string // of the source, which that one had
-	again  bool   // it's the result of an earlier compile
+	by     *fast     // the faster compile that it's from
+	copy   string    // of the source, which that one had
+	again  bool      // it's the result of an earlier compile
+	since  time.Time // as in unit
 }
 
 // compile returns the results and errors of the units.

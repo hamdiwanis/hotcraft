@@ -401,6 +401,7 @@ func (s *Session) reload() {
 				v = u.as(e.Unoptimised(), &e)
 			}
 			v.last, v.was, v.pending, v.like, v.objects, v.news = u.last, u.was, u.pending, "", objects(list), true
+			v.past, v.gap, v.since = slices.Clone(u.past), u.gap, time.Unix(0, max(n.read.changed, n.from.Latest()))
 			s.exchange(u, v)
 		}
 	}
@@ -414,9 +415,15 @@ func (s *Session) reload() {
 			s.others = append(s.others, src)
 			continue
 		}
-		s.units = append(s.units, &unit{Entry: e, key: e.Key(), lib: lib, objects: objects(now[src]), news: true})
+		u := &unit{Entry: e, key: e.Key(), lib: lib, objects: objects(now[src]), news: true}
+		s.units = append(s.units, u)
+		for _, m := range s.disk.in {
+			if m.Source == src {
+				m.of = u // it's back
+			}
+		}
 		s.exe.prog.Fresh[src] = !lib
-		if !lib && s.exe.im.Mentions(src, e.Object()) {
+		if !lib && !s.disk.has[src] && s.exe.im.Mentions(src, e.Object()) {
 			n.missed = append(n.missed, src)
 			if s.Rebuilds {
 				n.options = append(n.options, listedLate(src))

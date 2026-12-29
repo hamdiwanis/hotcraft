@@ -1340,3 +1340,150 @@ func TestLibraryDebugger(t *testing.T) {
 		a.next()
 	})
 }
+
+// defines gives a source of the project other options, but builds nothing.
+func (a *app) defines(name string, options ...string) {
+	a.t.Helper()
+	a.commands(func(db []command) []command {
+		for i, c := range db {
+			if filepath.Base(c.File) == name {
+				n := slices.Index(c.Arguments, "-c")
+				db[i].Arguments = slices.Concat(slices.DeleteFunc(slices.Clone(c.Arguments[:n]), func(o string) bool { return strings.HasPrefix(o, "-DMORE") }), options, c.Arguments[n:])
+			}
+		}
+		return db
+	})
+}
+
+const more = "#ifndef MORE\n#define MORE 0\n#endif\n"
+
+// A restart without a build starts the old libraries, and takes changed options
+// along like any other change.
+func TestLibraryOptionsRestart(t *testing.T) {
+	t.Parallel()
+	for _, build := range []bool{false, true} {
+		a := buildLibs(t)
+		a.rewrite("engine.cpp", "struct Square", more+"struct Square")
+		a.rewrite("engine.cpp", "side * side", "side * side + MORE")
+		a.rewrite("plugin.cpp", "extern \"C\" int plugin_part", more+"extern \"C\" int plugin_part")
+		a.rewrite("plugin.cpp", "return part.size", "return part.size + MORE")
+		a.sh("sh", "build.sh")
+		var flags []string
+		if build { // it only works once
+			a.touch("building")
+			flags = []string{"-build", "[ -e '" + a.dir + "/building' ]"}
+		}
+		a.start(os.Getenv("HOTCRAFT_FAST"), flags, a.dir)
+		if build {
+			a.remove("building")
+		}
+		a.want(a.loads(true), "part", "4", "area", "9")
+		a.patched(a.hears(func() { a.defines("engine.cpp", "-DMORE=2") }), "Square::area() const")
+		a.patched(a.hears(func() { a.defines("plugin.cpp", "-DMORE=30") }), "plugin_part")
+		a.want(a.next(), "area", "11", "part", "34")
+		a.loads(false)
+		a.restart()
+		a.want(a.next(), "area", "11")
+		a.want(a.loadsPatched("plugin_part"), "part", "34")
+		a.patched(a.edit("engine.cpp", "side * side + MORE", "side * side + MORE + 100"), "Square::area() const")
+		a.restart()
+		a.want(a.loads(true), "area", "111", "part", "34")
+		a.patched(a.hears(func() { a.defines("engine.cpp") }), "Square::area() const")
+		a.want(a.next(), "area", "109")
+		a.restart()
+		a.want(a.next(), "area", "109")
+	}
+}
+
+// Such a library has code that hcc doesn't know, so it can't get the change.
+func TestLibraryOptionsUnsure(t *testing.T) {
+	t.Parallel()
+	a := buildLibs(t)
+	a.rewrite("engine.cpp", "struct Square", more+"struct Square")
+	a.rewrite("engine.cpp", "side * side", "side * side + MORE")
+	a.sh("sh", "build.sh")
+	a.defines("engine.cpp", "-DMORE=1")
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil, a.dir)
+	a.want(a.next(), "area", "9")
+	a.restart()
+	a.refused(a.hears(func() { a.defines("engine.cpp", "-DMORE=2") }), "isn't what the command for engine.cpp in compile_commands.json gives")
+	a.want(a.next(), "area", "9")
+	a.notRestarted("the compiler options of engine.cpp changed after " + library("engine") + " was built")
+}
+
+// The same, when only a file that the command names has changed.
+func TestLibraryOptionFileRestart(t *testing.T) {
+	t.Parallel()
+	a := buildLibs(t)
+	a.rewrite("engine.cpp", "side * side", "side * side + MORE")
+	a.write("engine.txt", "-DMORE=1")
+	a.defines("engine.cpp", "@engine.txt")
+	a.put("build.sh", strings.ReplaceAll(a.text("build.sh"), "'engine.cpp'", "'@engine.txt' 'engine.cpp'"))
+	a.sh("sh", "build.sh")
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil, a.dir)
+	a.want(a.next(), "area", "10")
+	a.patched(a.hears(func() { a.write("engine.txt", "-DMORE=2") }), "Square::area() const")
+	a.restart()
+	a.want(a.next(), "area", "11")
+	a.write("engine.txt", "-DMORE=3")
+	a.restart()
+	a.want(a.next(), "area", "12")
+}
+
+// renames gives a source of the libraries another name, also in the build.
+func (a *app) renames(from, to string) {
+	a.t.Helper()
+	a.write(to, a.text(from))
+	a.remove(from)
+	a.put("build.sh", strings.ReplaceAll(a.text("build.sh"), from, to))
+	p := filepath.Join(a.dir, "compile_commands.json")
+	a.save(p, strings.ReplaceAll(a.text("compile_commands.json"), from, to))
+}
+
+// Only a build can put the new file into the library.
+func TestLibraryRenamed(t *testing.T) {
+	t.Parallel()
+	why := "engine.cpp is gone, and " + library("engine") + " still has its old code"
+	t.Run("build", func(t *testing.T) {
+		t.Parallel()
+		a := buildLibs(t)
+		a.start(os.Getenv("HOTCRAFT_FAST"), []string{"-build", "sh '" + a.dir + "/build.sh'"}, a.dir)
+		first := a.next()
+		from := a.settled()
+		a.renames("engine.cpp", "motor.cpp")
+		a.rewrite("shared.h", "x * 1", "x * 3")
+		a.waitLogFrom(from, why)
+		a.waitLogFrom(from, "● restarted")
+		second := a.next()
+		a.want(second, "scaled", "21/21")
+		if second["pid"] == first["pid"] {
+			t.Error("still the old process")
+		}
+		a.patched(a.edit("motor.cpp", "side * side", "side * side + 1"), "Square::area() const")
+		a.want(a.next(), "area", "10", "pid", second["pid"])
+	})
+	t.Run("no build", func(t *testing.T) {
+		t.Parallel()
+		a := startLibs(t)
+		from := a.settled()
+		a.renames("engine.cpp", "motor.cpp")
+		a.rewrite("shared.h", "x * 1", "x * 3")
+		a.waitLogFrom(from, why)
+		a.waitLogFrom(from, "not patched, a restart is needed: build the program, then type hcc restart")
+		a.want(a.next(), "scaled", "7/7")
+		contains(t, a.notRestarted(why), "build the program again")
+		a.sh("sh", "build.sh")
+		a.restart()
+		a.want(a.next(), "scaled", "21/21")
+	})
+	t.Run("nothing else", func(t *testing.T) {
+		t.Parallel()
+		a := startLibs(t)
+		a.hears(func() { a.renames("engine.cpp", "motor.cpp") })
+		a.notRestarted(why)
+		a.renames("motor.cpp", "engine.cpp")
+		a.restart()
+		a.patched(a.edit("engine.cpp", "side * side", "side * side + 1"), "Square::area() const")
+		a.want(a.next(), "area", "10")
+	})
+}
