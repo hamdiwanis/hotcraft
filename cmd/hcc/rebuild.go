@@ -256,9 +256,10 @@ type made struct {
 // unstarted is about the builds since the program was started last. Their object files
 // are still there, so the next build may take them.
 type unstarted struct {
-	began  time.Time // the first of them
-	left   []string  // files saved meanwhile, that something may still be made from as they were
-	lacked []string  // the same for those that the program had an old text of
+	began  time.Time      // the first of them
+	builds [][2]time.Time // when each began and ended
+	left   []string       // files saved meanwhile, that something may still be made from as they were
+	lacked []string       // the same for those that the program had an old text of
 }
 
 // once runs the build command one time, or waits for a program that does, and
@@ -274,6 +275,9 @@ func (r *runner) once(asked, since time.Time, before []string) (*made, error) {
 	t, seen := time.Now(), r.used()
 	r.stuck = nil
 	out, err := m.run(r, mine)
+	earlier := r.unstarted.builds
+	r.unstarted.builds = append(earlier[:len(earlier):len(earlier)], [2]time.Time{m.began, time.Now()})
+	r.unstarted.began = r.unstarted.builds[0][0]
 	if errors.Is(err, errAbandoned) || errors.As(err, &ended{}) {
 		return nil, err
 	}
@@ -291,6 +295,7 @@ func (r *runner) once(asked, since time.Time, before []string) (*made, error) {
 		}
 	}
 	if err == nil {
+		r.s.Suspect(slices.Concat(r.unstarted.left, r.unstarted.lacked))
 		b.err = r.during(seen, func(ctx context.Context) (err error) {
 			b.compiled, err = r.read(ctx)
 			return err
@@ -323,6 +328,12 @@ func (r *runner) once(asked, since time.Time, before []string) (*made, error) {
 			b.late = append(b.late, f)
 		}
 	}
+	if old, unsure := r.s.Unmade(earlier); b.err == nil {
+		r.unstarted.left = append(r.unstarted.left, unsure...)
+		if len(old) > 0 {
+			b.err = &session.Outdated{Files: old, Program: r.exe}
+		}
+	}
 	return b, nil
 }
 
@@ -351,7 +362,6 @@ func (r *runner) rebuild(saved time.Time) error {
 		return nil
 	}
 	before := &r.unstarted
-	before.left = append(before.left, r.s.Unmade(before.began, b.began)...)
 	for f, st := range b.coming {
 		if _, ok := r.seen[f]; !ok {
 			r.seen[f] = st
@@ -394,9 +404,6 @@ func (r *runner) newest(last *time.Time) (*made, error) {
 			return nil, nil
 		} else if err != nil {
 			return nil, err
-		}
-		if before.began.IsZero() {
-			before.began = b.began
 		}
 		if errors.Is(b.err, errStopped) && r.signalled() { // the next build has to know what was saved during this one
 			before.left = append(before.left, r.discard(b.late)...)

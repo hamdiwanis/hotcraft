@@ -27,8 +27,8 @@ func stepped(t *testing.T, listed bool, deps string, files map[string]string) *a
 		a.write(name, text)
 	}
 	a.write("step.sh", `name=$1; shift
-echo >> runs.$name
-n=$(($(wc -l < runs.$name)))
+echo >> $name.runs
+n=$(($(wc -l < $name.runs)))
 touch at.$name.$n
 while [ -e before.$name.$n ]; do sleep 0.02; done
 "$@" || exit 1
@@ -191,9 +191,9 @@ func TestBuildWritesUnnamedHeaderBeforeLink(t *testing.T) {
 		a.waitLog("watching")
 		var n int
 		a.poll("an end of the builds", func() bool {
-			n = a.count("runs.link", "\n")
+			n = a.count("link.runs", "\n")
 			time.Sleep(3 * time.Second)
-			return a.count("runs.link", "\n") == n
+			return a.count("link.runs", "\n") == n
 		})
 		if n > 6 {
 			t.Errorf("%d builds", n)
@@ -325,17 +325,41 @@ func TestRestartDuringBuild(t *testing.T) {
 	}
 }
 
-// Only the build knows new.cpp when that is saved during its compile, and then it fails.
+// Only the build knows c.c when that is saved during its compile, and then it fails.
 func TestSaveNewDuringFailedBuild(t *testing.T) {
 	t.Parallel()
-	a, from, scaled := startNew(t, true, "#define MORE 1\n")
-	a.remove("main.cpp.o")
-	replace(t, a.dir+"/new.cpp", "return MORE;", "return 100 * MORE;")
-	a.waitLogFrom(from, "the build failed")
-	os.Remove(filepath.Join(a.dir, "late"))
-	a.edit("app.h", "int a, b;", "int a, b, c;")
-	a.waitLogFrom(from, "● restarted")
-	a.scales(scaled + 100)
+	eachWay(t, func(t *testing.T, listed bool) {
+		a := stepped(t, listed, "", nil)
+		a.env = append(a.env, "HOTCRAFT_RESTART=build")
+		a.write("build.sh", "touch at.make\nwhile [ -e before.make ]; do sleep 0.02; done\nmake\n")
+		a.running("sh build.sh")
+		a.touch("before.make")
+		a.remove("at.make")
+		a.edit("s.h", "int x;", "int x, y;")
+		a.exists("at.make")
+		a.write("c.c", "int c(void) { return 7; }\n")
+		replace(t, a.dir+"/Makefile", "app: main.o a.o b.o", "app: main.o a.o b.o c.o", "-o app main.o a.o b.o", "-o app main.o a.o b.o c.o")
+		replace(t, a.dir+"/b.c", "int b(void) { return 1; }", "int c(void);\nint b(void) { return c(); }")
+		if listed {
+			a.commands(func(db []command) []command {
+				more := db[2]
+				more.File, more.Arguments = "c.c", append([]string{}, more.Arguments...)
+				n := len(more.Arguments)
+				more.Arguments[n-3], more.Arguments[n-1] = "c.c", "c.o"
+				return append(db, more)
+			})
+		}
+		a.touch("after.c.c.1")
+		a.touch("before.link.2")
+		a.remove("before.make")
+		a.exists("did.c.c.1")
+		a.resave("c.c", "7", "8")
+		a.remove("after.c.c.1")
+		a.exists("at.link.2")
+		a.remove("main.o")
+		a.remove("before.link.2")
+		a.poll("b=8", func() bool { return a.next()["b"] == "8" })
+	})
 }
 
 // The same in a later build, which had no reason to compile a.c.

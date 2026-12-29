@@ -117,6 +117,7 @@ type Session struct {
 	moves     sync.Mutex
 	misplaced []string // files that got an older text back before hotcraft came, after the build
 	doubt     doubt
+	suspects  []string // see Suspect
 
 	door  *door
 	visit *Visit // of the program that is or was edited; an empty one before
@@ -439,7 +440,7 @@ func (s *Session) Read(ctx context.Context, db, exe string) (int, error) {
 	}
 	b.came = slices.DeleteFunc(slices.Clone(b.units), func(u *unit) bool { return known[u.key] })
 	s.tried = b
-	stale := slices.DeleteFunc(slices.Clone(b.units), (*unit).current)
+	stale := slices.DeleteFunc(slices.Clone(b.units), func(u *unit) bool { return u.current() && !slices.ContainsFunc(s.suspects, u.takes) })
 	if len(stale) > 0 {
 		b.basis = newBasis()
 		b.basis.in, b.basis.proof = in, d.proof
@@ -541,18 +542,43 @@ func (s *Session) ComingSince(t time.Time) []string {
 	return s.savedBut(b.units, more, t.Add(-coarse/2)) // what the build writes first can have a time from before it
 }
 
-// Unmade returns the files that changed after a time, and that something is made from
-// which is older than the build that began then.
-func (s *Session) Unmade(since, began time.Time) []string {
-	return slices.DeleteFunc(s.ComingSince(since), func(f string) bool {
-		return !slices.ContainsFunc(s.next.units, func(u *unit) bool {
-			return u.takes(f) && (len(u.objects) == 0 || slices.ContainsFunc(u.objects, func(o string) bool {
-				fi, err := os.Stat(o)
-				return err != nil || fi.ModTime().Before(began)
-			}))
-		})
-	})
+// Unmade returns the files that were saved during earlier builds, and that something is
+// made from which no build made again after that. It is unsure about
+// files if nobody knows what is made from them.
+func (s *Session) Unmade(earlier [][2]time.Time) (old, unsure []string) {
+	b := s.next
+	if b == nil {
+		return nil, nil
+	}
+	seen := map[string]bool{}
+	for _, t := range earlier {
+		for _, f := range s.savedBut(b.units, nil, t[0]) {
+			if seen[f] || savedAfter(f, t[1].Add(coarse)) {
+				continue
+			}
+			seen[f] = true
+			for _, u := range b.units {
+				if !u.takes(f) {
+					continue
+				}
+				if len(u.objects) == 0 {
+					unsure = append(unsure, f)
+				}
+				if slices.ContainsFunc(u.objects, func(o string) bool {
+					fi, err := os.Stat(o)
+					return err == nil && fi.ModTime().Before(t[1])
+				}) {
+					old = append(old, f)
+				}
+			}
+		}
+	}
+	return old, unsure
 }
+
+// Suspect has Read compile what is made from these files, to compare that with the
+// program, also if it knows the result.
+func (s *Session) Suspect(files []string) { s.suspects = files }
 
 // Relisted returns the sources that the build compiled before it was another command:
 // the list was written later, or a file with options.
