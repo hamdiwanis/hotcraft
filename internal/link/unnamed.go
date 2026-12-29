@@ -308,12 +308,21 @@ func inPlace(old, new []*kind) bool {
 	if n == 1 || alike(old) && alike(new) {
 		return true
 	}
-	count := map[string]int{} // what all of them have says nothing
 	var has [2][]map[string]bool
 	for i, l := range [][]*kind{old, new} {
 		for _, k := range l {
-			f := k.file.Features(k.Unnamed)
-			has[i] = append(has[i], f)
+			has[i] = append(has[i], k.file.Features(k.Unnamed))
+		}
+	}
+	return ownPlace(has[0], has[1])
+}
+
+// ownPlace compares what changed types have by their places.
+func ownPlace(old, new []map[string]bool) bool {
+	n, has := len(old), [2][]map[string]bool{old, new}
+	count := map[string]int{} // what all of them have says nothing
+	for _, l := range has {
+		for _, f := range l {
 			for x := range f {
 				count[x]++
 			}

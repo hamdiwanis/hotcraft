@@ -1638,7 +1638,8 @@ new code doesn't fit. If only the nested one changes, old code gets it too.
   that change places. Two saves often work then. A lambda replaced by another with
   the same captures and parameters, in the same place, counts as changed. In an
   optimised file, only the code of a lambda can change: adding, removing or moving
-  one is refused, because such a file doesn't have the code of each.
+  one is refused, because such a file doesn't have the code of each. If several of
+  a function change in one save, the source must show that each stayed in its place.
 - **A changed coroutine is refused:** one that waits would go on in the new code
   with the variables of the old.
 - **Some edits of a function that never returns need a restart,** see

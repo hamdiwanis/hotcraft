@@ -66,6 +66,17 @@ void f(int a, long b, char c) {
 				t.Errorf("%s: no change in %v, nor in %v", change[1], now, some)
 			}
 		}
+		_, lambdas, f := read(src)
+		f.Lambdas = lambdas
+		var bodies []string
+		for _, l := range f.LambdasByID() {
+			bodies = append(bodies, l.Head+l.Body)
+		}
+		slices.Sort(bodies)
+		const head = "void f ( int a , long b , char c ) { hold ("
+		if want := []string{head + " 0 ,[ a ] ( int x ) { return x + a ; }", head + " 1 ,[ b ] ( int x ) { return x * b ; }"}; !slices.Equal(bodies, want) {
+			t.Errorf("the lambdas are %q", bodies)
+		}
 		same, some := captures(strings.Replace(src, "x + a", "x - a", 1))
 		if c := Changed(types, same); len(c) > 0 || !slices.Equal(all, some) {
 			t.Errorf("other code: %v, %v", c, some)

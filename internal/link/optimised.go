@@ -393,44 +393,78 @@ func (l *linker) variables(old, new *obj.File) {
 // renumbered refuses changes that give a lambda another number. The program may
 // hold closures of the old ones, and those find their code by a symbol with the
 // number in it. The body itself is often only inside of other functions.
-func (l *linker) renumbered(old, new *obj.File) {
-	groups := func(f *obj.File) map[string]map[string]string { // symbol without numbers, numbers, fingerprint
-		out := map[string]map[string]string{}
+func (l *linker) renumbered(source string, old, new *obj.File) {
+	groups := func(f *obj.File) map[string]map[string]*obj.Atom { // symbol without numbers, numbers
+		out := map[string]map[string]*obj.Atom{}
 		for _, a := range f.Atoms {
 			if a.Kind != obj.Text || !closure.MatchString(a.Name()) || obj.IsPart(a.Name()) {
 				continue
 			}
 			kind := number.ReplaceAllString(a.Name(), "#")
 			if out[kind] == nil {
-				out[kind] = map[string]string{}
+				out[kind] = map[string]*obj.Atom{}
 			}
-			out[kind][strings.Join(number.FindAllString(a.Name(), -1), " ")] = f.Fingerprint(a)
+			out[kind][strings.Join(number.FindAllString(a.Name(), -1), " ")] = a
 		}
 		return out
 	}
-	now := groups(new)
-	for kind, was := range groups(old) {
-		is := now[kind]
-		if len(is) == 0 {
+	refuse := func(kind string) {
+		fn, _, _ := strings.Cut(kind, "#")
+		fn = fn[strings.LastIndex(fn, "Z")+1:]
+		if i := strings.LastIndex(fn, "EUl"); i > 0 {
+			fn = fn[:i]
+		}
+		l.reason("a lambda was added, removed or moved in _Z%s", strings.TrimSuffix(strings.TrimSuffix(fn, "NK"), "E"))
+	}
+	was, is := groups(old), groups(new)
+	changed, in := map[string][]string{}, map[string]string{} // by scope: lambdas, and a symbol
+	note := func(f *obj.File, name, kind string) {
+		for id, scope := range f.About(name) {
+			if !slices.Contains(changed[scope], id) {
+				changed[scope] = append(changed[scope], id)
+			}
+			in[scope] = cmp.Or(in[scope], kind)
+		}
+	}
+	for _, kind := range slices.Sorted(maps.Keys(is)) {
+		if len(was[kind]) == 0 {
+			for _, a := range is[kind] {
+				if k := l.Locals[source][a.Name()]; k != nil && k.FP != new.Fingerprint(a) {
+					refuse(kind) // an earlier save removed the one with this number
+					break
+				}
+			}
 			continue
 		}
-		same := len(is) == len(was)
-		for id, fp := range was {
-			nfp, ok := is[id]
-			same = same && ok
-			for other, ofp := range was {
-				if ok && nfp != fp && other != id && ofp == nfp {
+		same := len(is[kind]) == len(was[kind])
+		for id, o := range was[kind] {
+			n := is[kind][id]
+			if same = same && n != nil; !same {
+				break
+			}
+			if new.Fingerprint(n) == old.Fingerprint(o) {
+				continue
+			}
+			note(old, o.Name(), kind)
+			for other, p := range was[kind] {
+				if other != id && old.Fingerprint(p) == new.Fingerprint(n) {
 					same = false // they changed places
 				}
 			}
 		}
 		if !same {
-			fn, _, _ := strings.Cut(kind, "#")
-			fn = fn[strings.LastIndex(fn, "Z")+1:]
-			if i := strings.LastIndex(fn, "EUl"); i > 0 {
-				fn = fn[:i]
-			}
-			l.reason("a lambda was added, removed or moved in _Z%s", strings.TrimSuffix(strings.TrimSuffix(fn, "NK"), "E"))
+			refuse(kind)
+		}
+	}
+	for _, a := range new.Atoms { // the values of static variables could change places too
+		if a.Kind != obj.Text && a.Kind != obj.ROData && closure.MatchString(a.Name()) && old.Defs[a.Name()] != nil {
+			note(new, a.Name(), number.ReplaceAllString(a.Name(), "#"))
+		}
+	}
+	before, now := old.LambdasByID(), new.LambdasByID()
+	for _, scope := range slices.Sorted(maps.Keys(changed)) {
+		if !stayed(before, now, changed[scope]) {
+			refuse(in[scope])
 		}
 	}
 	for _, n := range slices.Sorted(maps.Keys(old.Lambdas)) {

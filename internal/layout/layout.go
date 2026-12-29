@@ -58,7 +58,7 @@ func version(producer string) string {
 }
 
 // Lambdas has what the debug information says about each lambda, by the symbol
-// of its body.
+// of its body, or by those of the functions made for it if that has none.
 type Lambdas map[string]obj.Lambda
 
 // Read reads an object file. source returns the text of a file that it was
@@ -98,6 +98,9 @@ func readAll(file *dwarf.Data, syms symbols, source func(string) ([]byte, error)
 		return nil, nil, err
 	}
 	calls.blocks(out)
+	if err := calls.made(d); err != nil {
+		return nil, nil, err
+	}
 	for decl, symbols := range calls.body {
 		e := calls.class[decl]
 		if e == nil {
@@ -114,6 +117,7 @@ func readAll(file *dwarf.Data, syms symbols, source func(string) ([]byte, error)
 		l.Column, _ = e.Val(dwarf.AttrDeclColumn).(int64)
 		if l.Text = calls.text(l); l.Text != "" {
 			l.Before = calls.file(l.File).Before(int(l.Line), int(l.Column))
+			l.Head, l.Body = calls.file(l.File).Lambda(int(l.Line), int(l.Column))
 		}
 		for _, s := range symbols {
 			lambdas[s] = l
@@ -566,6 +570,9 @@ func walk(d *data, r *dwarf.Reader, scope string, out Types, calls *operators) e
 				}
 				out.add("kind of "+scope+plain(name), d.kind(e), calls.in)
 			}
+			if name == "" && !decl && e.Tag == dwarf.TagClassType { // clang leaves out the call of a lambda that it only copied
+				calls.class[e.Offset] = e
+			}
 			if name == "" && !decl && e.Children {
 				m, lambda := d.Reader(), false
 				m.Seek(e.Offset)
@@ -579,6 +586,7 @@ func walk(d *data, r *dwarf.Reader, scope string, out Types, calls *operators) e
 						break
 					}
 					if n, _ := c.Val(dwarf.AttrName).(string); c.Tag == dwarf.TagSubprogram && isCall(n) {
+						delete(calls.class, e.Offset)
 						calls.class[c.Offset], lambda = e, true
 						if s := calls.symbol(c); s != "" {
 							calls.body[c.Offset] = append(calls.body[c.Offset], s)

@@ -437,7 +437,7 @@ func (l *linker) compareAll() {
 			continue
 		}
 		if l.Optimised[c.Source] {
-			l.renumbered(old, c.New)
+			l.renumbered(c.Source, old, c.New)
 		}
 		had := len(l.reasons)
 		if l.checkOdd(c.Source, old, c.New); len(l.reasons) == had {

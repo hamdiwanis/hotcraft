@@ -20,6 +20,8 @@ type Lambda struct {
 	Line, Column int64  // 0 if unknown
 	Text         string // its source, or "" if that can't be read
 	Before       string // what comes before it in its statement, and the heads of the blocks around that
+
+	Head, Body string // the same without comments, or the macro that it comes from
 }
 
 // Place is where a function is in the sources.
