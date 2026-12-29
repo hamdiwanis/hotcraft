@@ -77,7 +77,6 @@ func (r *runner) undone(files map[string]bool) {
 	for f := range files {
 		r.seen[f] = ""
 	}
-	r.s.Recall(files)
 }
 
 // refusal is why a save needs a restart. If another file is saved during the
@@ -99,8 +98,8 @@ func (r *runner) putOff(late []string) bool {
 // accept takes note of what was saved until now. It returns false if the
 // generate command failed.
 func (r *runner) accept() bool {
-	now := fresh(r.s.Files())
-	now, changed := r.settle(now, r.changes(now))
+	now := r.state(fresh)
+	now, changed := r.settle(now, diff(r.seen, now))
 	now, _, made := r.generate(now, changed)
 	if made {
 		r.seen, r.noticed, r.quiet = now, time.Time{}, 0

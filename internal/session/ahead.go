@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"sync"
 
@@ -13,15 +14,17 @@ import (
 func (s *Session) touches(files map[string]bool) (out []*unit) {
 	gained := s.gaps.gained(files)
 	for _, u := range s.units {
-		if u.pending || gained[u] || u.uses(files) || s.gaps.lacks(u, files) {
+		if u.pending || gained[u] || u.uses(files) {
 			out = append(out, u)
 		}
 	}
 	return out
 }
 
+// uses reports whether a unit is made from one of the files, or what the program
+// has of it: a compile without a header that is gone doesn't name it anymore.
 func (u *unit) uses(files map[string]bool) bool {
-	return slices.ContainsFunc(u.files(), func(f string) bool { return files[f] })
+	return slices.ContainsFunc(slices.AppendSeq(u.files(), maps.Keys(u.was.made)), func(f string) bool { return files[f] })
 }
 
 // sideBySide compiles units that were saved before the others: as they were, and as

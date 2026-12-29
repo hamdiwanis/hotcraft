@@ -50,7 +50,7 @@ func Resolve(entries []Entry, h Headers) {
 func (e *Entry) takePCH(h Headers) {
 	included := including(e.Args, "-include", "-include-pch")
 	var used []given
-	pch, header := "", ""
+	pch, header, product := "", "", ""
 	for _, w := range included {
 		if w.option == "-include-pch" {
 			pch = e.abs(w.value)
@@ -62,20 +62,22 @@ func (e *Entry) takePCH(h Headers) {
 			continue
 		}
 		if made, of := e.precompiled(w.value, h); made != "" && (pch == "" || made == pch) {
-			header = of
+			header, product = of, made
 			used = append(used, w)
 			break
 		}
 	}
 	if header == "" && pch != "" {
-		if header = h[pch]; header == "" {
+		if header, product = h[pch], pch; header == "" {
 			header = strings.TrimSuffix(pch, filepath.Ext(pch))
 		}
 	}
 	if header == "" || !exists(header) {
 		return
 	}
-	e.PCH = header
+	if e.PCH = header; h[product] != "" {
+		e.PCHMade = product
+	}
 	slices.SortFunc(used, func(a, b given) int { return a.from - b.from })
 	e.Args = without(e.Args, used)
 }

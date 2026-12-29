@@ -20,15 +20,15 @@ func TestTakePCH(t *testing.T) {
 		}
 	}
 	touch("all.hpp", "b/x/all.hpp.gch", "b/x/all.hpp.pch", "b/p.hxx", "b/p.hxx.gch", "b/c.hxx", "b/c.hxx.pch", "b/config.h", "b/other.gch")
-	for _, c := range []struct{ header, use, pch, args string }{
-		{"-x c++-header -include DIR/b/p.hxx -o p.hxx.gch -c p.hxx.cxx", "-g -include DIR/b/p.hxx -c a.cpp", "b/p.hxx", "-g -c a.cpp"},
+	for _, c := range []struct{ header, use, pch, args, made string }{
+		{"-x c++-header -include DIR/b/p.hxx -o p.hxx.gch -c p.hxx.cxx", "-g -include DIR/b/p.hxx -c a.cpp", "b/p.hxx", "-g -c a.cpp", "b/p.hxx.gch"},
 		{"-Xclang -emit-pch -x c++-header -o c.hxx.pch -c c.hxx.cxx",
-			"-Xclang -include-pch -Xclang DIR/b/c.hxx.pch -Xclang -include -Xclang DIR/b/c.hxx -Xclang -x -c a.cpp", "b/c.hxx", "-Xclang -x -c a.cpp"},
-		{"-Ix -o x/all.hpp.gch -c ../all.hpp", "-Ix -include all.hpp -c a.cpp", "all.hpp", "-Ix -c a.cpp"},
-		{"-Ix -o x/all.hpp.pch -c ../all.hpp", "-Ix -include-pch x/all.hpp.pch -c a.cpp", "all.hpp", "-Ix -c a.cpp"},
-		{"-xc++-header -oc.hxx.pch c.hxx", "-include config.h -include c.hxx -c a.cpp", "b/c.hxx", "-include config.h -c a.cpp"},
-		{"-c a.h", "-include config.h -c a.cpp", "", "-include config.h -c a.cpp"},
-		{"-c a.h", "-include-pch missing.pch -c a.cpp", "", "-include-pch missing.pch -c a.cpp"},
+			"-Xclang -include-pch -Xclang DIR/b/c.hxx.pch -Xclang -include -Xclang DIR/b/c.hxx -Xclang -x -c a.cpp", "b/c.hxx", "-Xclang -x -c a.cpp", "b/c.hxx.pch"},
+		{"-Ix -o x/all.hpp.gch -c ../all.hpp", "-Ix -include all.hpp -c a.cpp", "all.hpp", "-Ix -c a.cpp", "b/x/all.hpp.gch"},
+		{"-Ix -o x/all.hpp.pch -c ../all.hpp", "-Ix -include-pch x/all.hpp.pch -c a.cpp", "all.hpp", "-Ix -c a.cpp", "b/x/all.hpp.pch"},
+		{"-xc++-header -oc.hxx.pch c.hxx", "-include config.h -include c.hxx -c a.cpp", "b/c.hxx", "-include config.h -c a.cpp", "b/c.hxx.pch"},
+		{"-c a.h", "-include config.h -c a.cpp", "", "-include config.h -c a.cpp", ""},
+		{"-c a.h", "-include-pch missing.pch -c a.cpp", "", "-include-pch missing.pch -c a.cpp", ""},
 	} {
 		var db []map[string]string
 		for _, s := range []string{c.header, c.use} {
@@ -46,6 +46,9 @@ func TestTakePCH(t *testing.T) {
 		pch, _ := filepath.Rel(dir, e[0].PCH)
 		if got := strings.Join(e[0].Args[1:], " "); got != c.args || pch != c.pch {
 			t.Errorf("%s\n got %s, %q\nwant %s, %q", c.use, got, pch, c.args, c.pch)
+		}
+		if made, _ := filepath.Rel(dir, e[0].PCHMade); made != c.made {
+			t.Errorf("%s: made %q, want %q", c.use, made, c.made)
 		}
 	}
 }

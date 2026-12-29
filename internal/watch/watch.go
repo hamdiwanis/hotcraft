@@ -21,6 +21,9 @@ const (
 	grace  = 2 * time.Second        // how much later than the change its event may come
 )
 
+// Gone is the stamp of a file that doesn't exist.
+const Gone = "gone"
+
 // Files are the watched files.
 type Files struct {
 	// Soon tells when to ask for News before Pace is over.
@@ -95,8 +98,8 @@ func New(say func(string)) *Files {
 	return w
 }
 
-// Stamps returns the size and time of files as they are now, or "" for one that
-// doesn't exist. It watches them from now on.
+// Stamps returns the size and time of files as they are now, or Gone. It watches
+// them from now on.
 func (w *Files) Stamps(paths []string) map[string]string { return w.stamps(paths, false) }
 
 // Fresh is like Stamps, but looks at each file. The system tells of a change only
@@ -111,7 +114,7 @@ func (w *Files) stamps(paths []string, fresh bool) map[string]string {
 	for _, p := range paths {
 		f := w.files[p]
 		if f == nil {
-			f = &file{path: p}
+			f = &file{path: p, stamp: Gone}
 			w.files[p] = f
 			w.place(f)
 			w.update(f, true)
@@ -323,7 +326,7 @@ func (w *Files) update(f *file, closely bool) bool {
 	if exists == f.exists && size == f.size && changed == f.changed {
 		return false
 	}
-	f.exists, f.size, f.changed, f.stamp = exists, size, changed, ""
+	f.exists, f.size, f.changed, f.stamp = exists, size, changed, Gone
 	if exists {
 		f.stamp = fmt.Sprint(size, changed)
 	}

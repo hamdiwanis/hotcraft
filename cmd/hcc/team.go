@@ -558,7 +558,7 @@ func (t *team) due(s *seat) bool {
 		return false
 	}
 	if h := &s.r.hold; h.on && !h.now && len(h.files) > 0 {
-		if _, changed := s.r.unsaved(); len(changed) > 0 {
+		if len(diff(s.r.seen, fresh(s.r.s.Files()))) > 0 {
 			return false // it comes together with those
 		}
 	}

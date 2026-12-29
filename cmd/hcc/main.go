@@ -410,15 +410,31 @@ func stamps(files []string) map[string]string { return watched().Stamps(files) }
 
 func fresh(files []string) map[string]string { return watched().Fresh(files) }
 
-func emptied(changed map[string]bool, now map[string]string) bool {
+const moment = 200 * time.Millisecond
+
+// unsure returns how long to wait for more: many editors empty a file before they
+// write it, or delete it for a moment.
+func unsure(changed map[string]bool, now map[string]string) (wait time.Duration) {
 	for f := range changed {
 		if strings.HasPrefix(now[f], "0 ") {
-			return true
+			return time.Second
+		} else if now[f] == watch.Gone && justDeleted(f) {
+			wait = moment
 		}
 	}
-	return false
+	return wait
 }
 
+func justDeleted(file string) bool {
+	for dir := filepath.Dir(file); ; dir = filepath.Dir(dir) {
+		if fi, err := os.Stat(dir); err == nil {
+			return time.Since(fi.ModTime()) < moment
+		}
+	}
+}
+
+// diff returns which files of a are different in b. A stamp of "" in a is of a file
+// that still has to be handled.
 func diff(a, b map[string]string) map[string]bool {
 	out := map[string]bool{}
 	for f, s := range b {

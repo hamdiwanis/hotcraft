@@ -52,7 +52,7 @@ func (w *Files) end() { w.lock(w.src.close) }
 func plain(files []string) map[string]string {
 	out := map[string]string{}
 	for _, f := range files {
-		out[f] = ""
+		out[f] = Gone
 		if fi, err := os.Stat(f); err == nil && !fi.IsDir() {
 			out[f] = fmt.Sprint(fi.Size(), fi.ModTime().UnixNano())
 		}

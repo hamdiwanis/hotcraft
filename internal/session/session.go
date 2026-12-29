@@ -313,6 +313,7 @@ type build struct {
 	units   []*unit
 	entries []compdb.Entry
 	others  []string
+	came    []*unit // whose command is new
 	unread  unread
 	exe     *module
 	disk    *disk
@@ -400,9 +401,12 @@ func (s *Session) Read(ctx context.Context, db, exe string) (int, error) {
 	if bare != nil {
 		in, others = inLibrary(entries, im), nil
 	}
-	have := map[string]*unit{}
+	have, known := map[string]*unit{}, map[string]bool{}
 	for _, u := range s.units {
-		have[u.key] = u
+		have[u.key], known[u.key] = u, true
+	}
+	for _, u := range s.tried {
+		known[u.key] = true
 	}
 	take := func(in []*member) {
 		for _, m := range in {
@@ -424,6 +428,7 @@ func (s *Session) Read(ctx context.Context, db, exe string) (int, error) {
 	} else if len(b.units) == 0 {
 		return 0, fmt.Errorf("%s wasn't built from any of the files in compile_commands.json", exe)
 	}
+	b.came = slices.DeleteFunc(slices.Clone(b.units), func(u *unit) bool { return known[u.key] })
 	s.tried = b.units
 	stale := slices.DeleteFunc(slices.Clone(b.units), (*unit).current)
 	if len(stale) > 0 {
@@ -519,38 +524,58 @@ func (s *Session) ComingSince(t time.Time) []string {
 	return slices.DeleteFunc(s.savedOf(b.units, more, t), func(f string) bool { return !slices.Contains(more, f) && written(b.units, f) })
 }
 
+// Relisted returns the sources that the build compiled before the list of commands
+// got another one for them.
+func (s *Session) Relisted(began time.Time) (out []string) {
+	b := s.next
+	if b == nil || record.Is(b.db) || b.read.changed <= began.UnixNano() {
+		return nil
+	}
+	for _, u := range b.came {
+		if o := at(u.Made()); o != (version{}) && o.changed < b.read.changed {
+			out = append(out, u.Source)
+		}
+	}
+	return out
+}
+
 func (s *Session) savedOf(units []*unit, more []string, after time.Time) []string {
 	var out []string
-	add := func(f string) {
-		if savedAfter(f, after) && !slices.Contains(out, f) && !s.ignored(f) {
+	seen := map[string]bool{}
+	add := func(f string, there bool) { // when Read looked
+		if !seen[f] && (savedAfter(f, after) || there && missing(f)) && !s.ignored(f) {
 			out = append(out, f)
 		}
+		seen[f] = true
 	}
 	for _, u := range units {
 		under := func(f string) bool { return strings.HasPrefix(f, u.Dir+string(filepath.Separator)) }
 		for _, f := range u.files() {
 			if !under(f) || under(u.Source) {
-				add(f)
+				add(f, f != u.Source)
 			}
 		}
 	}
 	for _, f := range slices.Concat(more, s.Inputs) {
-		add(f)
+		add(f, false)
 	}
 	return out
 }
 
 func savedAfter(file string, t time.Time) bool {
-	return max(at(file).changed, touched(file)) > t.UnixNano()
+	then := t.UnixNano()
+	return at(file).changed > then || touched(file) > then && !texts.kept(file, then)
 }
 
 // Discard deletes what the project's own build made from these files, so that
 // it makes it again. Many build tools only look whether an object file is
 // newer than its source. It is, but without the change, if the source was saved
 // during its compile. And make on macOS doesn't see a save in the same second.
+// It returns those that something else may still be made from, which it doesn't
+// know.
 //
 // A build may not know at all that a file with compiler options was changed.
-func (s *Session) Discard(files []string) {
+func (s *Session) Discard(files []string) (left []string) {
 	n := &s.around
 	n.built = append(n.built, s.relist()...)
 	now := n.listed
@@ -565,12 +590,22 @@ func (s *Session) Discard(files []string) {
 		}
 	}
 	for _, u := range slices.Concat(s.units, s.tried) {
-		if slices.ContainsFunc(u.files(), func(f string) bool { return slices.Contains(files, f) }) {
-			for _, o := range u.objects {
-				os.Remove(o)
-			}
+		u.built = nil // what is gone now isn't so because somebody cleaned the build
+		in := slices.DeleteFunc(slices.Clone(files), func(f string) bool { return !slices.Contains(u.files(), f) })
+		if len(in) == 0 {
+			continue
+		}
+		for _, o := range u.objects {
+			os.Remove(o)
+		}
+		if u.PCHMade != "" {
+			os.Remove(u.PCHMade)
+		}
+		if len(u.objects) == 0 || u.Modular || u.PCH != "" && u.PCHMade == "" {
+			left = append(left, in...)
 		}
 	}
+	return left
 }
 
 // doubt is about files that were saved while the build compiled them, maybe.
@@ -589,10 +624,22 @@ func (d doubt) late(f string) bool {
 	return !known && !d.files[f] && !d.began.IsZero() && savedAfter(f, d.began)
 }
 
-// Doubt takes note of such files. Of all others but the known ones, only a
-// compile shows that the program has them.
+// Doubt takes note of such files, before the new program starts. Of all others but
+// the known ones, only a compile shows that the program has them.
 func (s *Session) Doubt(files map[string]bool, known map[string]string, began time.Time) {
 	s.doubt = doubt{files, known, began}
+	t := s.basis
+	if s.next != nil {
+		t = s.next.basis
+	}
+	if t == nil {
+		return
+	}
+	for f := range files {
+		if !t.known(f) {
+			t.read(f)
+		}
+	}
 }
 
 // Lacking returns those of them that the build has an earlier text of.
@@ -613,7 +660,6 @@ func (s *Session) use() {
 	s.basis = n.basis
 	s.units, s.entries, s.others, s.unread, s.foreign, s.exe, s.disk = n.units, n.entries, n.others, n.unread, n.foreign, n.exe, n.disk
 	s.next, s.tried, s.untold = nil, nil, nil
-	clear(s.gaps.lost)
 	for _, u := range s.units {
 		u.pending, u.waiting, u.news, u.with, u.was, u.since = false, false, false, nil, compiled{}, time.Time{}
 	}
@@ -1474,7 +1520,9 @@ func (s *Session) compiled() []string {
 	add(s.all.of(s.units))
 	add(s.unread.files)
 	add(slices.Sorted(maps.Keys(s.around.arrived)))
-	add(slices.Sorted(maps.Keys(s.gaps.lost)))
+	for _, u := range s.units {
+		add(slices.Sorted(maps.Keys(u.was.made)))
+	}
 	return out
 }
 

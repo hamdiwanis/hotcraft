@@ -59,3 +59,36 @@ func TestOldTimes(t *testing.T) {
 		}
 	}
 }
+
+// A new name or other rights change nothing in a file.
+func TestSavedAfter(t *testing.T) {
+	t.Parallel()
+	file := filepath.Join(t.TempDir(), "a.h")
+	write(t, file, "one")
+	time.Sleep(2 * coarse)
+	began := time.Now()
+	time.Sleep(2 * coarse)
+	if savedAfter(file, began) {
+		t.Error("it was saved before")
+	}
+	if err := os.Chmod(file, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !savedAfter(file, began) {
+		t.Error("nobody has read it, so it may be another file")
+	}
+	os.Remove(file)
+	write(t, file, "one")
+	read(file)
+	time.Sleep(2 * coarse)
+	began = time.Now()
+	time.Sleep(2 * coarse)
+	os.Chmod(file, 0o644)
+	if savedAfter(file, began) {
+		t.Error("it has the same text")
+	}
+	write(t, file, "two")
+	if !savedAfter(file, began) {
+		t.Error("it has another text")
+	}
+}

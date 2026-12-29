@@ -131,14 +131,13 @@ func (s *Session) Lacks() bool {
 	})
 }
 
-// Miss takes note of the sources that don't exist: those without a stamp.
-func (s *Session) Miss(stamps map[string]string) {
+// Miss takes note of the sources among some missing files.
+func (s *Session) Miss(files map[string]bool) {
 	for _, u := range s.units {
-		if st, ok := stamps[u.Source]; ok && st == "" {
+		if files[u.Source] {
 			s.vanished(u)
 		}
 	}
-	s.miss(stamps)
 }
 
 func objects(list []compdb.Entry) []string {
@@ -199,14 +198,14 @@ func (s *Session) choose(list []compdb.Entry) (e compdb.Entry, lib, sure bool) {
 // Arrived returns files that matter now although the program has nothing of
 // them: the list of commands, or a file with options, if that changed them, and new
 // sources and headers while the program lacks something. Files lists them until
-// the next Patch.
-func (s *Session) Arrived() []string {
+// the next Patch. Unless now is true, it only looks from time to time.
+func (s *Session) Arrived(now bool) []string {
 	n := &s.around
 	if out := n.built; len(out) > 0 {
 		n.built = nil
 		return out
 	}
-	if time.Since(n.looked) < lookEvery {
+	if !now && time.Since(n.looked) < lookEvery {
 		return nil
 	}
 	defer func() { n.looked = time.Now() }()
@@ -267,8 +266,8 @@ func (s *Session) relist() []string {
 func (s *Session) Built() {
 	n := &s.around
 	last := n.built
-	n.looked, n.built = time.Time{}, nil
-	n.built = append(last, s.Arrived()...)
+	n.built = nil
+	n.built = append(last, s.Arrived(true)...)
 	for _, f := range n.built {
 		n.arrived[f] = true
 	}
@@ -455,7 +454,6 @@ func listedLate(source string) string {
 // save: another file of the same save may have had a mistake.
 func (s *Session) Patch(ctx context.Context, files map[string]bool, current func() bool) (*Result, error) {
 	defer s.Until(ctx)()
-	s.gaps.note(s.units)
 	if len(files) > 0 { // the save may need a command that was just added
 		s.relist()
 	}
@@ -477,7 +475,6 @@ func (s *Session) Patch(ctx context.Context, files map[string]bool, current func
 		}
 		if err == nil {
 			if err = s.Learn(); err == nil {
-				s.gaps.note(s.units)
 				for _, u := range early {
 					u.take(made)
 				}
@@ -506,7 +503,7 @@ func (s *Session) Patch(ctx context.Context, files map[string]bool, current func
 		if gained[u] {
 			u.made = nil
 		}
-		if u.news || gained[u] || u.uses(files) || s.gaps.lacks(u, files) {
+		if u.news || gained[u] || u.uses(files) {
 			hit[u] = true
 			if files[u.Source] && s.exe.prog.Spare[u.Source] != nil && !u.lib {
 				s.exe.prog.Fresh[u.Source] = true
@@ -531,7 +528,6 @@ func (s *Session) Patch(ctx context.Context, files map[string]bool, current func
 	if s.cut(err) || errors.Is(err, ErrWaiting) {
 		return nil, err
 	}
-	s.gaps.done(hit)
 	last := n.refused - int64(coarse)
 	later := slices.ContainsFunc(slices.Collect(maps.Keys(n.arrived)), func(f string) bool { return !n.arrived[f] && touched(f) >= last })
 	clear(n.arrived)

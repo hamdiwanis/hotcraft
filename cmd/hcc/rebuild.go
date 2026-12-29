@@ -65,6 +65,11 @@ func rewritten(say func(mark, format string, args ...any), late []string) {
 func ready(rs ...*runner) error {
 	rs[0].keep()
 	var m meanwhile
+	var left []string
+	var began time.Time
+	if rs[0].command != "" {
+		began = time.Now()
+	}
 	for {
 		late, err := first(rs)
 		if len(late) == 0 && err != nil {
@@ -86,14 +91,14 @@ func ready(rs ...*runner) error {
 		say("·", "a file was saved during the build")
 		for _, r := range rs {
 			if r.s != nil {
-				r.discard(late)
+				left = append(left, r.discard(late)...)
 				r.s.Close()
 			}
 			r.s, r.began = nil, time.Time{}
 		}
 	}
 	for _, r := range rs {
-		r.s.Doubt(r.doubted, stamps(r.s.Files()), r.began)
+		r.s.Doubt(r.doubted, except(stamps(r.s.Files()), left), began)
 		r.equip()
 	}
 	return nil
@@ -137,10 +142,18 @@ func setOf(files []string) map[string]bool {
 	return out
 }
 
-// discard has the next build make everything again that it made from these files.
-func (r *runner) discard(files []string) {
-	r.s.Discard(files)
-	r.discardMissing()
+func except(stamps map[string]string, files []string) map[string]string {
+	for _, f := range files {
+		delete(stamps, f)
+	}
+	return stamps
+}
+
+// discard has the next build make everything again that it made from these files,
+// and returns those for which that isn't sure.
+func (r *runner) discard(files []string) []string {
+	defer r.discardMissing()
+	return r.s.Discard(files)
 }
 
 // made is a build that has ended.
@@ -150,9 +163,11 @@ type made struct {
 	out         string // of the command, if that failed
 	err         error  // of the command, or of reading what it made
 	compiled    int
-	late        []string          // files that were saved meanwhile
+	late        []string          // files that were saved meanwhile, so it may lack their last text
 	runs        bool              // the program that runs is made from some of those
 	coming      map[string]string // the files of the new program
+	left        []string          // files saved during a build before, that something may still be made from as they were
+	lacked      []string          // the same for those that the program had an old text of
 }
 
 // once runs the build command one time, or waits for a program that does, and
@@ -178,9 +193,10 @@ func (r *runner) once(asked, since time.Time, before []string) (*made, error) {
 		r.stuck = &stuck{m, r.team.others(r)}
 		theirs = session.SavedSince(slices.Collect(maps.Keys(r.stuck.files)), m.began)
 	}
-	for f, st := range stamps(slices.Collect(maps.Keys(seen))) {
-		if st != seen[f] && (slices.Contains(before, f) || r.s.Generated(f)) {
-			seen[f] = st
+	now := r.state(stamps)
+	for f := range diff(seen, now) {
+		if slices.Contains(before, f) || r.uncounted[f] || r.s.Generated(f) {
+			seen[f] = now[f]
 		}
 	}
 	if err == nil {
@@ -197,15 +213,16 @@ func (r *runner) once(asked, since time.Time, before []string) (*made, error) {
 	if errors.Is(b.err, errStopped) && r.signalled() || errors.As(b.err, &ended{}) {
 		return nil, b.err
 	}
-	now := fresh(r.s.Files())
+	now = r.state(fresh)
 	changed := diff(r.seen, now)
 	if len(changed) > 0 {
 		r.seen, changed = r.settle(now, changed)
 	}
 	b.late = append(slices.DeleteFunc(slices.Sorted(maps.Keys(changed)), r.s.Generated), theirs...)
 	b.runs, b.coming = len(b.late) > 0, stamps(r.s.Coming())
+	b.late = append(b.late, r.s.Relisted(b.began)...)
 	for _, f := range r.s.ComingSince(b.began) {
-		if _, ok := seen[f]; !ok && !changed[f] {
+		if seen[f] != b.coming[f] && !changed[f] {
 			b.late = append(b.late, f)
 		}
 	}
@@ -229,24 +246,27 @@ func (r *runner) rebuild(saved time.Time) error {
 		r.team.back(r)
 	}()
 	defer r.s.Built()
-	b, doubted, err := r.newest(&saved)
+	b, err := r.newest(&saved)
 	if b == nil {
 		return err
 	}
 	if r.returned() {
 		return nil
 	}
-	r.doubted = setOf(doubted)
-	r.s.Doubt(r.doubted, b.coming, b.began)
 	for f, st := range b.coming {
 		if _, ok := r.seen[f]; !ok {
 			r.seen[f] = st
 		}
 	}
+	r.doubted = setOf(b.late)
+	compare := setOf(slices.Concat(b.late, b.lacked))
+	maps.Copy(compare, r.writes)
+	r.s.Doubt(compare, except(b.coming, b.left), b.began)
 	stopped := time.Now()
 	if err := r.replace(saved); err != nil || !r.alive {
 		return err
 	}
+	r.seen = r.used() // what only the compiler finds is new when it has found it
 	if r.verbose {
 		r.say("·", "build %v, read the new build %v (%d files compiled again), stop and start %v", b.built.Round(time.Millisecond), b.read.Round(time.Millisecond), b.compiled, time.Since(stopped).Round(time.Millisecond))
 	}
@@ -254,23 +274,26 @@ func (r *runner) rebuild(saved time.Time) error {
 }
 
 // newest builds until a build has everything that was saved, and returns that, or
-// nil if there is none to start. It may lack what was saved in the doubted files.
-// The time of the last save goes to saved.
-func (r *runner) newest(saved *time.Time) (b *made, doubted []string, err error) {
+// nil if there is none to start. The time of the last save goes to saved.
+func (r *runner) newest(saved *time.Time) (*made, error) {
 	var m meanwhile
 	if r.refusal != nil {
 		m.files = r.refusal.late
 	}
-	r.s.Discard(r.s.Lacking())
-	since, outdated := time.Time{}, false
+	var began, since time.Time
+	var left []string
+	lacked, outdated := r.discard(r.s.Lacking()), false
 	for asked := *saved; ; asked = time.Now() {
 		b, err := r.once(asked, since, m.files)
 		if errors.Is(err, errAbandoned) {
 			continue
 		} else if errors.Is(err, errStopped) {
-			return nil, nil, nil
+			return nil, nil
 		} else if err != nil {
-			return nil, nil, err
+			return nil, err
+		}
+		if began.IsZero() {
+			began = b.began
 		}
 		old := &session.Outdated{}
 		stale := errors.Is(b.err, session.ErrStale)
@@ -278,19 +301,18 @@ func (r *runner) newest(saved *time.Time) (b *made, doubted []string, err error)
 		if len(b.late) > 0 {
 			again := m.again(b.late, b.err != nil)
 			if again || b.err != nil {
-				r.discard(slices.Concat(old.Files, b.late, r.team.overtook(r)))
+				left = append(left, r.discard(slices.Concat(old.Files, b.late, r.team.overtook(r)))...)
 			}
 			if again {
 				r.say("·", "a file was saved during the build")
 				if b.runs && r.putOff(b.late) {
-					return nil, nil, nil
+					return nil, nil
 				}
 				r.loop, since, *saved = false, time.Now(), lastSave(b.late, *saved)
 				continue
 			}
 			if !stale {
 				rewritten(r.say, b.late)
-				doubted = b.late
 			}
 		}
 		if stale {
@@ -298,7 +320,7 @@ func (r *runner) newest(saved *time.Time) (b *made, doubted []string, err error)
 		}
 		if b.err != nil {
 			if err := r.ending(); err != nil {
-				return nil, nil, err
+				return nil, err
 			}
 		}
 		if errors.Is(b.err, errStopped) {
@@ -306,13 +328,14 @@ func (r *runner) newest(saved *time.Time) (b *made, doubted []string, err error)
 		}
 		if len(old.Files) > 0 && !outdated {
 			outdated, since = true, time.Now()
-			r.discard(old.Files)
+			left = append(left, r.discard(old.Files)...)
 			continue
 		}
 		if b.err != nil {
-			return nil, nil, r.unbuildable(b)
+			return nil, r.unbuildable(b)
 		}
-		return b, doubted, nil
+		b.began, b.left, b.lacked = began, left, lacked
+		return b, nil
 	}
 }
 

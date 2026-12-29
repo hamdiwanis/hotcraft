@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/control"
+	"github.com/hamdiwanis/hotcraft/internal/watch"
 )
 
 // hold keeps saves back until the user asks for them.
@@ -90,7 +91,9 @@ func (r *runner) kept() []string {
 	if !h.on {
 		return h.files
 	}
-	changed := diff(r.seen, stamps(slices.Collect(maps.Keys(r.seen))))
+	now := stamps(slices.Collect(maps.Keys(r.seen)))
+	changed := diff(r.seen, now)
+	maps.DeleteFunc(changed, func(f string, _ bool) bool { return now[f] == watch.Gone })
 	for _, f := range h.files {
 		changed[f] = true
 	}
@@ -128,8 +131,8 @@ func sumOf(file string) (sum [sha256.Size]byte, err error) {
 }
 
 func (r *runner) unsaved() (now map[string]string, changed map[string]bool) {
-	now = fresh(r.s.Files())
-	return now, r.changes(now)
+	now = r.state(fresh)
+	return now, diff(r.seen, now)
 }
 
 // catchUp handles all that was saved, also while hcc is paused.
@@ -144,7 +147,7 @@ func (r *runner) catchUp() error {
 		r.crashed()
 	}
 	if r.alive {
-		for _, f := range r.s.Late(fresh(r.s.Files())) {
+		for _, f := range r.s.Arrived(true) {
 			r.seen[f] = ""
 		}
 	}

@@ -24,6 +24,7 @@ type Entry struct {
 
 	Product string // what the build made from the source, if it was recorded
 	PCH     string // a header that the project precompiles and includes first
+	PCHMade string // what the build makes from it, if its command is known
 	Root    string // set for a copy of the project's folders
 	Exact   bool   // compile it as the build does, which can't be patched in
 	Unsplit bool   // also without a section for each function

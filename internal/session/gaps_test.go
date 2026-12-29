@@ -70,36 +70,37 @@ func TestGaps(t *testing.T) {
 	filled()
 	a.deps = known
 
-	removed := func(want ...string) {
+	missed := func(when string, want bool) {
 		t.Helper()
-		stamps := map[string]string{}
-		for _, f := range s.all.of(s.units) {
-			if stamps[f] = "1"; missing(f) {
-				stamps[f] = ""
-			}
-		}
-		s.miss(stamps)
 		s.gaps.asked = time.Time{}
 		s.gaps.built(s.units)
-		if got := s.Removed(); !slices.Equal(got, want) {
-			t.Errorf("deleted %q, want %q", got, want)
+		if got := s.Removed(path("inc/v.h")); got != want {
+			t.Errorf("%s: missed %v, want %v", when, got, want)
 		}
 	}
 	put("a.o", "")
 	os.Remove(path("inc/v.h"))
-	removed()
-	time.Sleep(lookEvery + 10*time.Millisecond)
-	removed(path("inc/v.h"))
-	os.Remove(path("a.o")) // the build was cleaned
-	removed()
+	missed("deleted", true)
+	os.Remove(path("a.o"))
+	missed("the build was cleaned", false)
 	put("a.o", "")
-	removed(path("inc/v.h"))
-	s.Tell(map[string]bool{path("inc/v.h"): true})
-	removed()
-	put("inc/v.h", "")
-	removed()
-	os.Remove(path("inc/v.h"))
-	removed()
-	time.Sleep(lookEvery + 10*time.Millisecond)
-	removed(path("inc/v.h"))
+	missed("built again", true)
+	put("made.pch", "")
+	a.PCH, a.PCHMade = path("pre.h"), path("made.pch")
+	if left := s.Discard([]string{path("inc/v.h")}); len(left) > 0 || !missing(path("a.o")) || !missing(path("made.pch")) {
+		t.Errorf("something is still there: %v", left)
+	}
+	a.PCHMade = ""
+	if left := s.Discard([]string{path("other.h"), path("inc/v.h")}); !slices.Equal(left, []string{path("inc/v.h")}) {
+		t.Errorf("nobody knows the precompiled file, but the rest is %v", left)
+	}
+	a.PCH = ""
+	missed("the object file was discarded", true)
+	a.was.file, a.was.made, a.deps = &obj.File{}, map[string]version{path("inc/v.h"): {}}, nil
+	missed("compiled without it, but the program isn't", true)
+	a.was.made = nil
+	missed("patched", false)
+	if s.Removed(path("src/a.c")) {
+		t.Error("a source counts as a header")
+	}
 }

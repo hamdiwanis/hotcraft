@@ -22,6 +22,7 @@ import (
 	"github.com/hamdiwanis/hotcraft/internal/pause"
 	"github.com/hamdiwanis/hotcraft/internal/record"
 	"github.com/hamdiwanis/hotcraft/internal/session"
+	"github.com/hamdiwanis/hotcraft/internal/watch"
 )
 
 // patience is how long a program may take to end before it is killed.
@@ -65,21 +66,22 @@ type runner struct {
 	life
 	launch
 
-	seen    map[string]string // the files as they were last handled
-	owed    map[string]bool   // files that only a restart which failed has handled
-	doubted map[string]bool   // files that the last build may not have as they are
-	writes  map[string]bool   // files that changed in one build after the other, so it may write them itself
-	blamed  bool              // the last restart that failed told of a mistake
-	starts  int               // how often the program was started
-	stuck   *stuck
-	quiet   int                  // the news that was looked at without finding a change, or 0
-	other   [2]map[string]string // files of other programs: as last mentioned, and a moment ago
-	term    chan os.Signal
-	intr    chan os.Signal
-	quit    chan os.Signal // Ctrl-\
-	up      bool           // the first start is over
-	vacant  bool           // no program ran when the work under way began
-	tty     *terminal
+	seen      map[string]string // the files as they were last handled
+	uncounted map[string]bool   // files whose deletion says nothing yet, see state
+	owed      map[string]bool   // files that only a restart which failed has handled
+	doubted   map[string]bool   // files that the last build may not have as they are
+	writes    map[string]bool   // files that changed in one build after the other, so it may write them itself
+	blamed    bool              // the last restart that failed told of a mistake
+	starts    int               // how often the program was started
+	stuck     *stuck
+	quiet     int                  // the news that was looked at without finding a change, or 0
+	other     [2]map[string]string // files of other programs: as last mentioned, and a moment ago
+	term      chan os.Signal
+	intr      chan os.Signal
+	quit      chan os.Signal // Ctrl-\
+	up        bool           // the first start is over
+	vacant    bool           // no program ran when the work under way began
+	tty       *terminal
 
 	control  *control.Server
 	latest   control.Event       // the last one that isn't only a message
@@ -872,19 +874,18 @@ func (r *runner) look() error {
 			r.team.idle(r, began)
 			return nil
 		}
-		for _, f := range r.s.Arrived() {
+		for _, f := range r.s.Arrived(false) {
 			r.seen[f], r.quiet = "", 0
 		}
 	}
 	now, changed := r.seen, map[string]bool{}
 	news := watched().News()
-	if news != r.quiet || len(r.s.Removed()) > 0 {
+	if news != r.quiet || slices.ContainsFunc(slices.Collect(maps.Keys(r.uncounted)), r.s.Removed) {
 		r.quiet = 0
-		now = stamps(r.s.Files())
-		r.s.Miss(now)
-		if changed = r.changes(now); len(changed) > 0 && len(r.owed) > 0 {
+		now = r.state(stamps)
+		if changed = diff(r.seen, now); len(changed) > 0 && len(r.owed) > 0 {
 			r.recall()
-			changed = r.changes(now)
+			changed = diff(r.seen, now)
 		}
 		changed = r.collect(now, changed)
 	}
@@ -910,7 +911,10 @@ func (r *runner) look() error {
 	}
 	saved := r.noticed
 	if !held {
-		now, changed = r.settle(now, changed)
+		if now, changed = r.settle(now, changed); len(changed) == 0 {
+			r.noticed = time.Time{}
+			return nil // it was only away for a moment
+		}
 	}
 	if !r.alive && len(r.quit) > 0 {
 		return nil // it was Ctrl-\, and the restart comes next
@@ -927,7 +931,6 @@ func (r *runner) look() error {
 	r.control.Emit(control.Event{Event: "compiling", Files: slices.Sorted(maps.Keys(changed))})
 	if !r.alive {
 		r.seen, r.noticed = now, time.Time{}
-		r.s.Tell(changed)
 		return r.again(saved)
 	}
 	t0 = time.Now()
@@ -947,7 +950,6 @@ func (r *runner) look() error {
 		return nil
 	}
 	r.seen, r.brought, r.behind, r.stuck = now, "", false, nil
-	r.s.Tell(changed)
 	took := did.took
 	defer r.addNew()
 	if r.crashedUpTo(r.s.Early()); r.hopeless != nil {
@@ -1073,13 +1075,14 @@ func (r *runner) others() []string {
 func (r *runner) elsewhere() bool {
 	now := stamps(r.others())
 	changed := diff(r.other[0], now)
+	maps.DeleteFunc(changed, func(f string, _ bool) bool { return now[f] == watch.Gone })
 	if r.s.Lacks() {
 		maps.DeleteFunc(changed, func(f string, _ bool) bool { return f != r.settings.Path })
 	}
 	moving := len(diff(r.other[1], now)) > 0
 	if r.other[0] == nil || len(changed) == 0 {
 		r.other[0] = now
-	} else if !moving && !emptied(changed, now) {
+	} else if !moving && unsure(changed, now) == 0 {
 		if changed = r.team.foreign(r, changed); changed[r.settings.Path] {
 			set := r.settings.Path
 			delete(changed, set)
@@ -1286,31 +1289,49 @@ func (r *runner) library(res *session.Result, err error, took time.Duration) boo
 	return false
 }
 
-// settle waits until the editor has finished writing. Many empty the file
-// first, and the text can take a while to follow.
+// state returns the files as they are now. The headers that are missing because
+// the build was cleaned come back with it, and a source without its text is
+// nothing to compile. So these don't count as deleted, or not yet.
+func (r *runner) state(look func([]string) map[string]string) map[string]string {
+	now := look(r.s.Files())
+	for f := range r.uncounted {
+		st, used := now[f]
+		if used && st == watch.Gone && !r.s.Removed(f) {
+			continue
+		}
+		if delete(r.uncounted, f); used {
+			r.seen[f] = ""
+		}
+	}
+	gone := map[string]bool{}
+	for f, st := range now {
+		if st != watch.Gone {
+			continue
+		}
+		if gone[f] = true; r.seen[f] != watch.Gone && !r.s.Removed(f) {
+			if r.uncounted == nil {
+				r.uncounted = map[string]bool{}
+			}
+			r.seen[f], r.uncounted[f] = watch.Gone, true
+		}
+	}
+	r.s.Miss(gone)
+	return now
+}
+
+// settle waits until the editor has finished with the files, and until those that
+// were deleted don't come back.
 func (r *runner) settle(now map[string]string, changed map[string]bool) (map[string]string, map[string]bool) {
 	for t0 := time.Now(); ; {
 		time.Sleep(10 * time.Millisecond)
-		again := stamps(r.s.Files())
-		if len(diff(now, again)) == 0 && (!emptied(changed, again) || time.Since(t0) > time.Second) || r.signalled() {
+		again := r.state(stamps)
+		if len(diff(now, again)) == 0 && time.Since(t0) >= unsure(changed, again) || r.signalled() {
 			r.s.Note(changed)
 			return now, changed
 		}
 		now = again
-		changed = r.changes(now)
+		changed = diff(r.seen, now)
 	}
-}
-
-// changes returns what was saved since r.seen, and the headers that were
-// deleted.
-func (r *runner) changes(now map[string]string) map[string]bool {
-	out := diff(r.seen, now)
-	for _, f := range r.s.Removed() {
-		if st, ok := now[f]; ok && st == "" {
-			out[f] = true
-		}
-	}
-	return out
 }
 
 // lastSave returns when the last of some files was saved: after a time at least.

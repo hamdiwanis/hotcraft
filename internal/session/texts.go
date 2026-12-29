@@ -63,6 +63,13 @@ func (p *past) at(path string, then int64) (text [sha256.Size]byte, known bool) 
 	return text, false
 }
 
+// kept reports whether a file certainly has the text that it had then.
+func (p *past) kept(path string, then int64) bool {
+	was, known := p.at(path, then)
+	b, err := os.ReadFile(path)
+	return known && err == nil && sha256.Sum256(b) == was
+}
+
 // had reports whether a file may have been in this version then.
 func (p *past) had(path string, is version, then int64) bool {
 	was, known := p.at(path, then)

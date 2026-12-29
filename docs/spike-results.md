@@ -424,6 +424,12 @@ with `ninja -C build`, before restarts could do without:
   saved. A header that only the compiler names is found after the restart, when hcc has
   compiled everything once. If the program has an older version, hcc builds and restarts
   again. The same if `compile_commands.json` gets a file that the program already has.
+- A header that is deleted during the build counts as saved, and so does another command
+  in `compile_commands.json` for a source that was compiled before. A new name or
+  other rights don't count.
+- For a second build, hcc also deletes the precompiled header, if the list says how it is
+  made. If hcc doesn't know what an object file is called, or a precompiled header, it
+  compares the program with the sources after that build.
 - After a crash (SIGSEGV, SIGABRT and the like) that the program can't go on
   from, hotcraft waits for the next save, then starts the program again. If the
   program ends in any other way, so does hotcraft.

@@ -156,7 +156,8 @@ func (t *basis) add(units []*unit) {
 	for _, u := range units {
 		files, absent := t.scan.Headers(&u.Entry)
 		u.absent = absent
-		u.deps, t.gaps[u] = append(files, u.Binaries()...), map[string][]string{}
+		gone := slices.DeleteFunc(slices.Clone(u.deps), func(f string) bool { return !missing(f) }) // the program that still runs has it
+		u.deps, t.gaps[u] = merge(append(files, u.Binaries()...), gone), map[string][]string{}
 		for _, f := range absent {
 			f = t.lack(f)
 			t.gaps[u][filepath.Dir(f)] = append(t.gaps[u][filepath.Dir(f)], f)

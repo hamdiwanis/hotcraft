@@ -43,6 +43,7 @@ it can't know, and what it can't do. The
   `-specs=FILE` again when they change. It doesn't see that for a `--config` without a
   folder in it, nor if you change the file while the build runs. If hcc learned the
   commands from the build, it also misses a change from before it started.
+- **A header that you delete during the first build,** before the program starts.
 - **Libraries loaded with `dlmopen`.** hcc says that their code isn't in the program.
 - **Other programs that yours starts.** Start those with [`-and`](processes.md).
 
