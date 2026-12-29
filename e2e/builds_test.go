@@ -246,26 +246,27 @@ func TestHeaderDeletedAfterClean(t *testing.T) {
 	a.want(a.next(), "a", "2", "b", "2", "pid", first["pid"])
 }
 
-// The user asks for a restart while hcc reads the build that had a save during it. The
-// list of commands is a pipe then, so that takes until the test writes to it.
+// The user asks for a restart when hcc starts to read a build that had a save during it.
+// x.h is a pipe then, so hcc waits until the test lets it read the first line.
 func TestRestartWhileReadingBuild(t *testing.T) {
 	t.Parallel()
 	for _, how := range []string{"SIGQUIT", "hcc restart"} {
 		t.Run(how, func(t *testing.T) {
 			t.Parallel()
-			a := stepped(t, true, "", nil)
+			a := stepped(t, true, "", map[string]string{"x.h": "int x(void);\n", "b.c": "#include \"x.h\"\nint b(void) { return 1; }\n"})
 			a.env = append(a.env, "HOTCRAFT_RESTART=build")
-			list, path := a.text("compile_commands.json"), filepath.Join(a.dir, "compile_commands.json")
-			a.write("build.sh", "make || exit 1\n[ ! -e pipe ] || { rm pipe compile_commands.json; mkfifo compile_commands.json; }\n")
+			a.write("build.sh", "make || exit 1\n[ ! -e ask ] || { rm ask; mv x.h x.kept; mkfifo x.h; }\n")
 			first := a.running("sh build.sh")
+			a.waitLogNote("compiled every file once")
 			a.touch("after.a.c.2")
 			from := len(a.snapshot(&a.log))
 			replace(t, a.dir+"/a.c", "return 1;", "return 2;")
 			replace(t, a.dir+"/s.h", "int x;", "int x, y;")
 			a.exists("did.a.c.2")
 			a.resave("a.c", "return 2;", "return 3;")
-			a.touch("pipe")
+			a.touch("ask")
 			a.remove("after.a.c.2")
+			path := filepath.Join(a.dir, "x.h")
 			a.poll("the pipe", func() bool {
 				fi, err := os.Stat(path)
 				return err == nil && fi.Mode()&os.ModeNamedPipe != 0
@@ -279,10 +280,11 @@ func TestRestartWhileReadingBuild(t *testing.T) {
 			} else {
 				go a.hcc("restart")
 			}
-			time.Sleep(time.Second)
-			a.remove("compile_commands.json")
-			a.write("compile_commands.json", list)
-			pipe.WriteString(list)
+			time.Sleep(500 * time.Millisecond)
+			if err := os.Rename(path[:len(path)-1]+"kept", path); err != nil {
+				t.Fatal(err)
+			}
+			pipe.WriteString("int x(void);\n")
 			pipe.Close()
 			a.waitLogFrom(from, "● restarted")
 			now := a.next()
