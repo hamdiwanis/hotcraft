@@ -122,6 +122,7 @@ type Session struct {
 
 	foreign  map[string]string // the program's files that can't be patched, and why
 	rounds   int               // of patches
+	latest   int64             // when the last one was
 	still    bool              // the program hasn't begun
 	mistaken error             // in sources of a library that was loaded
 

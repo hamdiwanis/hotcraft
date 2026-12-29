@@ -164,7 +164,7 @@ func (r *runner) close() {
 
 // closed tells watchers that the run is over, and returns the exit status.
 func (r *runner) closed(err error) (int, error) {
-	if r.s != nil && r.pid == 0 && r.first == nil && len(r.s.Patched()) > 0 && !r.s.Rebuilt() {
+	if r.s != nil && r.pid == 0 && r.first == nil && r.s.OnlyHere() {
 		r.unbuilt()
 	}
 	var e ended

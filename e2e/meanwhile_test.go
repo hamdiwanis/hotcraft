@@ -60,6 +60,8 @@ func TestHeaderDeletedAfterPutOff(t *testing.T) {
 			a.want(a.next(), "part", "2", "other", "5")
 			a.patched(a.hears(func() { a.remove("v.h") }), "part")
 			a.want(a.next(), "part", "1", "other", "5", "pid", first["pid"])
+			a.end()
+			a.waitLog("app on disk is still the old build")
 		})
 	}
 }

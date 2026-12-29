@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/link"
 	"github.com/hamdiwanis/hotcraft/internal/obj"
@@ -26,11 +27,18 @@ type Function struct {
 // as old as the last Unrun.
 func (s *Session) Patched() []Function { return s.patched }
 
+// OnlyHere reports whether the program has changes that its file lacks: it was
+// patched after the last build.
+func (s *Session) OnlyHere() bool {
+	built := at(s.disk.path)
+	return len(s.patched) > 0 && built != (version{}) && built.changed < s.latest
+}
+
 // note keeps Patched up to date after a patch. stays is the function that
 // stays as it was. saved means that the sources changed.
 func (s *Session) note(mods []*module, patches []*link.Patch, stays string, saved bool) {
 	var symbols []string
-	s.rounds++
+	s.rounds, s.latest = s.rounds+1, time.Now().UnixNano()
 	was, forks := len(s.patched), s.forks()
 	for i, p := range patches {
 		find := func(r link.Redirect) int {

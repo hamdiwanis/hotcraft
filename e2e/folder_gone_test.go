@@ -43,7 +43,8 @@ func TestFolderGone(t *testing.T) {
 		t.Errorf("status: %s", said)
 	}
 
-	os.RemoveAll(tmp)
+	// What hcc compiles in the background may just write there.
+	a.poll("no folder for temporary files", func() bool { return os.RemoveAll(tmp) == nil })
 	said := a.edit("shape.h", "int side, more;", "int side, more, still;")
 	if !strings.Contains(said, "goes on with its old code") {
 		a.waitLog("goes on with its old code")
