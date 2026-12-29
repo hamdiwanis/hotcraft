@@ -329,7 +329,10 @@ func (e *Entry) flags() []string {
 	if e.Unsplit {
 		return args
 	}
-	args = append(args, "-ffunction-sections", "-fdata-sections")
+	args = append(args, "-ffunction-sections")
+	if !e.Exact || e.Optimised() == "" || runtime.GOARCH != "arm64" { // there gcc reaches variables another way with it
+		args = append(args, "-fdata-sections")
+	}
 	if e.Optimised() != "" || e.Exact {
 		return args // anything else might change what the compiler inlines
 	}

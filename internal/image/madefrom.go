@@ -95,17 +95,28 @@ func (im *Image) sameCode(e, o *elf.File, syms []elf.Symbol, s elf.Symbol, y Sym
 	if _, err := o.Sections[s.Section].ReadAt(was, int64(s.Value)); err != nil || !readAt(e, y.Addr, is) {
 		return false
 	}
-	raw := bytes.Clone(is)
+	raw, pages := bytes.Clone(is), map[[2]uint64]uint64{}
 	for _, r := range relocations(o, s.Section) {
 		if r.at < s.Value || r.at+4 > s.Value+s.Size {
 			continue
 		}
 		i := r.at - s.Value
-		if c, in, off, inside := constant(o, syms, r); c != nil {
-			to := uint64(binary.LittleEndian.Uint32(raw[i:]))
-			if r.kind == elf.R_X86_64_PC32 {
-				to = y.Addr + i + 4 + uint64(int32(to))
+		word := binary.LittleEndian.Uint32(raw[i:])
+		to, linked, target := uint64(word), true, [2]uint64{r.sym, uint64(r.add)}
+		switch {
+		case o.Machine == elf.EM_AARCH64 && elf.R_AARCH64(r.kind) == elf.R_AARCH64_ADR_PREL_PG_HI21:
+			if word&0x9f000000 == 0x90000000 {
+				pages[target] = (y.Addr+i)&^0xfff + uint64(int64(int32(word<<8)>>13)<<2|int64(word>>29&3))<<12
+			} else {
+				delete(pages, target) // the linker wrote a shorter form
 			}
+		case o.Machine == elf.EM_AARCH64:
+			to, linked = pages[target]
+			to += uint64(word >> 10 & 0xfff << max(scale(elf.R_AARCH64(r.kind)), 0))
+		case r.kind == elf.R_X86_64_PC32:
+			to = y.Addr + i + 4 + uint64(int32(to))
+		}
+		if c, in, off, inside := constant(o, syms, r); c != nil && linked {
 			b := make([]byte, len(c))
 			if !readAt(e, to-uint64(inside), b) {
 				return false
@@ -158,19 +169,29 @@ func relocations(o *elf.File, section elf.SectionIndex) []relocation {
 	return out
 }
 
+// scale returns the power of two that the low half of an arm64 address is
+// divided by in the instruction, or -1 if the relocation isn't for one.
+func scale(kind elf.R_AARCH64) int {
+	if kind == elf.R_AARCH64_ADD_ABS_LO12_NC {
+		return 0
+	}
+	return slices.Index([]elf.R_AARCH64{elf.R_AARCH64_LDST8_ABS_LO12_NC, elf.R_AARCH64_LDST16_ABS_LO12_NC, elf.R_AARCH64_LDST32_ABS_LO12_NC, elf.R_AARCH64_LDST64_ABS_LO12_NC, elf.R_AARCH64_LDST128_ABS_LO12_NC}, kind)
+}
+
 // constant returns the constant that a reference is to, the place in its section
 // where that starts, and how far behind that the reference is. If the linker
 // doesn't merge the section, nothing says where a constant without a size ends.
 func constant(o *elf.File, syms []elf.Symbol, r relocation) (b []byte, in elf.SectionIndex, from, inside int64) {
-	if o.Machine != elf.EM_X86_64 || r.sym == 0 || r.sym > uint64(len(syms)) {
+	if r.sym == 0 || r.sym > uint64(len(syms)) {
 		return nil, 0, 0, 0
 	}
 	y := syms[r.sym-1]
 	at := int64(y.Value) + r.add
-	switch r.kind {
-	case elf.R_X86_64_PC32:
+	switch {
+	case o.Machine == elf.EM_AARCH64 && scale(elf.R_AARCH64(r.kind)) >= 0:
+	case o.Machine == elf.EM_X86_64 && r.kind == elf.R_X86_64_PC32:
 		at += 4
-	case elf.R_X86_64_32, elf.R_X86_64_32S:
+	case o.Machine == elf.EM_X86_64 && (r.kind == elf.R_X86_64_32 || r.kind == elf.R_X86_64_32S):
 	default:
 		return nil, 0, 0, 0
 	}

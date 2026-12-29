@@ -51,6 +51,11 @@ func (s *Session) differs(p *part, c compiled) string {
 			n = differs(c.file)
 		}
 	}
+	if n != "" && m.im.Machine == elf.EM_AARCH64 {
+		if b, err := s.compileAsBuilt(s.despite(), s.basis, u, c); err == nil && differs(b.file) == "" {
+			return ""
+		}
+	}
 	if n == "" {
 		return ""
 	}
