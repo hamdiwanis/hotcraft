@@ -54,8 +54,7 @@ func TestOptionFile(t *testing.T) {
 	a.patched(a.hears(a.options("more.txt", "-UK -DK=6\n")), "f", "other")
 	a.want(a.next(), "f", "1006", "other", "2006")
 
-	os.WriteFile(filepath.Join(a.dir, "more.txt"), []byte("-DMORE\n"), 0o644)
-	a.patched(a.edit("main.c", "x + K", "x + K + 10"), "f", "other")
+	a.patched(a.both(map[string]string{"more.txt": "-DMORE\n", "main.c": a.read("main.c", "x + K", "x + K + 10")}), "f", "other")
 	a.want(a.next(), "f", "1015", "other", "2005")
 
 	// Some builds only have it while they run.
