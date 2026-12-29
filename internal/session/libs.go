@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -1320,7 +1321,7 @@ func (s *Session) plan(units []*unit, res *Result) (*search, error) {
 	reasons := slices.Concat(res.reasons, matched, q.orphans.Reasons)
 	for _, p := range all {
 		if p.in.prog.Unsure[p.unit.Source] == nil {
-			reasons = append(reasons, changedTypes(append(layout.Changed(p.types, p.next.types), q.back(p)...), p.types, p.next.types, q.carried.types)...)
+			reasons = append(reasons, changedTypes(s.withoutTemplates(p.unit, append(layout.Changed(p.types, p.next.types), q.back(p)...)), p.types, p.next.types, q.carried.types)...)
 		}
 	}
 	if len(reasons)+len(first) == 0 {
@@ -1826,6 +1827,54 @@ func mixed(name string) string {
 		what = "static variables like " + name
 	}
 	return "there are several " + what + ", and it isn't clear which is which now"
+}
+
+// withoutTemplates leaves out alias templates that nobody changed. gcc names each
+// without its arguments, so other uses look like another meaning.
+func (s *Session) withoutTemplates(u *unit, names []string) []string {
+	if s.disk == nil {
+		return names
+	}
+	var texts []string
+	return slices.DeleteFunc(names, func(n string) bool {
+		n, ok := strings.CutPrefix(n, "alias ")
+		if !ok || strings.HasSuffix(n, ">") {
+			return false
+		}
+		n = n[strings.LastIndex(n, ":")+1:]
+		if texts == nil {
+			texts = aliasTemplates(u.files(), s.disk.version.changed)
+		}
+		return slices.Contains(texts, n)
+	})
+}
+
+var (
+	using    = regexp.MustCompile(`\b(?:using\s+(\w+)[^=;{}()]*=|typedef\b[^;{}]*\b(\w+)(?:\s*\[[^;]*\])?\s*;)`)
+	template = regexp.MustCompile(`\btemplate\s*<[^;{}]*>\s*$`)
+)
+
+// aliasTemplates returns the names that only stand for templates in all files, none of
+// which changed after that time.
+func aliasTemplates(files []string, built int64) []string {
+	is := map[string]bool{}
+	for _, f := range files {
+		text, err := os.ReadFile(f)
+		if err != nil {
+			continue
+		}
+		old := versions([]string{f})[f].changed < built
+		for _, m := range using.FindAllSubmatchIndex(text, -1) {
+			if m[2] < 0 {
+				is[string(text[m[4]:m[5]])] = false
+				continue
+			}
+			n := string(text[m[2]:m[3]])
+			was, known := is[n]
+			is[n] = old && (was || !known) && template.Match(text[max(0, m[0]-1000):m[0]])
+		}
+	}
+	return slices.DeleteFunc(slices.Collect(maps.Keys(is)), func(n string) bool { return !is[n] })
 }
 
 func changedTypes(names []string, old, new layout.Types, carried map[string]bool) []string {
