@@ -30,6 +30,8 @@ func TestBlocksThatChange(t *testing.T) {
 		{"both and their conditions", cases, two("if (k == 3)", tens, "if (k == 4)", "static int n; r = 7;", ""), true},
 		{"in one line", "int f(int k) { int r; if (k) { " + ones + " } else { " + tens + " } return r; }", "int f(int k) { int r; if (!k) { " + tens + " } else { " + ones + " } return r; }", true},
 		{"macros in other places", macros, macro("ONCE(2);", "k++;", "ONCE(1);"), true},
+		{"macros over several lines", macro("ONCE(\n\t\t1);", "k++;", "ONCE(\n\t\t2);"), macro("ONCE(\n\t\t2);", "k++;", "ONCE(\n\t\t1);"), true},
+		{"what leads to macros", macro("if (k)\n\t\tONCE(1);", "k++;", "if (k > 5)\n\t\tONCE(1);"), macro("if (k > 5)\n\t\tONCE(1);", "k++;", "if (k)\n\t\tONCE(1);"), true},
 
 		{"one block", was, two("if (k)", ones+" r++;", "else", tens, ""), false},
 		{"both blocks", was, two("if (k)", ones+" r++;", "else", tens+" r--;", ""), false},
@@ -39,6 +41,8 @@ func TestBlocksThatChange(t *testing.T) {
 		{"how it is written", was, two("if ( k )", "static int n;\n\n// ten\nif (!n) n = 10; r = n;", "else", tens, ""), false},
 		{"in one line, one of them", "int f(int k) { int r; if (k) { " + ones + " } else { " + tens + " } return r; }", "int f(int k) { int r; if (k) { " + ones + " } else { " + tens + " r++; } return r; }", false},
 		{"between macros", macros, macro("ONCE(1);", "k += 2;", "ONCE(2);"), false},
+		{"macros, written in another way", macro("ONCE(\n\t\t1);", "k++;", "ONCE(\n\t\t2);"), macro("ONCE(1);", "k += 2;", "ONCE(2);"), false},
+		{"one macro over several lines", macro("ONCE(\n\t\t1);", "k++;", "ONCE(\n\t\t2);"), macro("ONCE(\n\t\t1);", "k++;", "ONCE(\n\t\t3);"), false},
 		{"one macro", macros, macro("ONCE(1);", "k++;", "ONCE(3);"), false},
 		{"constants", "int f(int k) { if (k) { static const int n = 1; return *(&n); } static const int n = 2; return *(&n); }", "int f(int k) { if (!k) { static const int n = 2; return *(&n); } static const int n = 1; return *(&n); }", false},
 	} {

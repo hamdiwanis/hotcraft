@@ -21,6 +21,9 @@ func TestBlocks(t *testing.T) {
 			[]Block{{"", "{ static int n ; return n ;"}, {"if ( + + n ) { ", "{ static int n ;"}}},
 		{"int f() {\n\tONCE(\"a\");\n\tg();\n\tONCE(\"b\");\n}", []int{2, 4}, []Block{{"", `ONCE ( "a" ) ;`}, {"", `ONCE ( "b" ) ;`}}},
 		{"int f() {}", []int{2}, nil},
+		{"int f() {\n\tONCE(\n\t\t\"a\",\n\t\t1);\n\tif (k)\n\t\tONCE(\"b\") << 2\n\t\t\t<< 3;\n\tg();\n}", []int{2, 6},
+			[]Block{{"", `ONCE ( "a" , 1 ) ;`}, {"if ( k )", `ONCE ( "b" ) < < 2 < < 3 ;`}}},
+		{"int f() {\n\tONCE(\n\t\t1)\n\tONCE(\n\t\t2)\n\tg();\n\tcase 1:\n\t\tONCE(3);\n}", []int{2, 4, 8}, []Block{{"", "ONCE ( 1 )"}, {"", "ONCE ( 2 )"}, {"case 1 :", "ONCE ( 3 ) ;"}}},
 		{"#define N static int n;\n#define ONCE() { \\\n\tN }\nint f() {\n\tONCE(); ONCE();\n}", []int{5, 5},
 			[]Block{{"", "ONCE ( ) ; ONCE ( ) ; # ONCE ( ) { \\ N } # N static int n ;"}, {"", "ONCE ( ) ; ONCE ( ) ; # ONCE ( ) { \\ N } # N static int n ;"}}},
 	} {

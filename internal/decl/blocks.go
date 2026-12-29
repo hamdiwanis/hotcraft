@@ -125,9 +125,74 @@ func (s *Source) Before(line, col int) string {
 	return out
 }
 
-// Blocks finds static variables or classes by their lines. For one that comes from a macro,
-// Own is the line, and what the macros in it stand for if it has several. It
-// returns nil if a line isn't there.
+func (s *Source) first(line int) int {
+	return slices.IndexFunc(s.tokens, func(t token) bool { return t.line == line })
+}
+
+// end returns where what begins with a token ends: with its line, or later if a
+// macro call or an expression goes on.
+func (s *Source) end(from int) int {
+	depth := 0
+	for i := from; i < len(s.tokens); i++ {
+		t := s.tokens[i]
+		switch t.text {
+		case "(", "[":
+			depth++
+		case ")", "]":
+			depth--
+		}
+		if depth > 0 || i+1 == len(s.tokens) || s.tokens[i+1].line == t.line {
+			continue
+		}
+		next := s.tokens[i+1].text
+		if slices.Contains([]string{";", "{", "}", ":"}, t.text) || slices.Contains([]string{"#", "{", "}"}, next) || t.text == ")" && letter(next[0]) {
+			return i + 1
+		}
+	}
+	return len(s.tokens)
+}
+
+// lead returns the conditions, loops and labels without braces right before a token.
+func (s *Source) lead(at int) string {
+	from := at
+	for from > s.begins[at] {
+		i := from - 1
+		switch t := s.tokens[i].text; {
+		case t == "else" || t == "do":
+			from = i
+			continue
+		case t == ")":
+			for depth := 0; i >= s.begins[at]; i-- {
+				if t := s.tokens[i].text; t == ")" {
+					depth++
+				} else if t == "(" {
+					depth--
+				}
+				if depth == 0 {
+					break
+				}
+			}
+			for i--; i > s.begins[at] && s.tokens[i].text == "constexpr"; {
+				i--
+			}
+			if i >= s.begins[at] && slices.Contains([]string{"if", "for", "while", "switch"}, s.tokens[i].text) {
+				from = i
+				continue
+			}
+		case t == ":":
+			for i--; i > s.begins[at] && !slices.Contains([]string{"case", "default"}, s.tokens[i].text); {
+				i--
+			}
+			from = max(i, s.begins[at])
+		}
+		break
+	}
+	return s.write(from, at)
+}
+
+// Blocks finds static variables or classes by their lines. For one that comes from
+// a macro, Own is the statement, and what the macros in it stand for if its line has
+// several. It returns nil if a line isn't there.
 func (s *Source) Blocks(kind []string, name string, lines []int) []Block {
 	type place struct {
 		at, in int
@@ -147,7 +212,7 @@ func (s *Source) Blocks(kind []string, name string, lines []int) []Block {
 	}
 	var places []place
 	for _, l := range lines {
-		first := slices.IndexFunc(tokens, func(t token) bool { return t.line == l })
+		first := s.first(l)
 		if first < 0 {
 			return nil
 		}
@@ -181,10 +246,8 @@ func (s *Source) Blocks(kind []string, name string, lines []int) []Block {
 			}
 		}
 		if p.macro {
-			end := p.at
-			for end < len(tokens) && tokens[end].line == tokens[p.at].line {
-				end++
-			}
+			end := s.end(p.at)
+			b.Around += s.lead(p.at)
 			b.Own = s.write(p.at, end)
 			for m, o := range places {
 				if m != n && tokens[o.at].line == tokens[p.at].line {
@@ -197,8 +260,8 @@ func (s *Source) Blocks(kind []string, name string, lines []int) []Block {
 				for m, o := range places {
 					if m == n {
 						continue
-					} else if o.macro && tokens[i].line == tokens[o.at].line {
-						return i + 1
+					} else if o.macro && i == o.at {
+						return s.end(i)
 					}
 					for a := o.in; a > 0; a = blocks[a].in {
 						if a != p.in && !holds(a, p) && blocks[a].head <= i && i <= blocks[a].to {
