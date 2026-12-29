@@ -248,6 +248,7 @@ func (s *Session) nothingElse(p *link.Patch, names []string) bool {
 func (s *Session) confirm(t *basis, left room) error {
 	p := s.exe.prog
 	defer s.exe.goOn(left)
+	defer s.Until(context.WithoutCancel(s.ctx))() // a compile that is stopped says nothing
 	var reasons []string
 	for _, r := range t.early {
 		if p.Unsure[r.u.Source] != nil && slices.ContainsFunc(reasons, func(why string) bool { return why == p.Unsure[r.u.Source].Why }) {

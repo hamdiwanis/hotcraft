@@ -103,7 +103,7 @@ func (s *Session) misfits(m *module, e *member, c compiled) string {
 	}
 	as := u.as(*u.usual(), nil)
 	as.Exact, as.Unsplit = true, doubted && made
-	if c, err := s.compileWith(s.ctx, as, nil, "", ""); err == nil && !retyped(c) && (as.Unsplit && sameObject(e.Made(), c.file) || !as.Unsplit && !differs(c)) {
+	if c, err := s.compileWith(s.despite(), as, nil, "", ""); err == nil && !retyped(c) && (as.Unsplit && sameObject(e.Made(), c.file) || !as.Unsplit && !differs(c)) {
 		return ""
 	}
 	s.moves.Lock()

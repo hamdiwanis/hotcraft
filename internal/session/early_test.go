@@ -272,6 +272,31 @@ func TestConfirm(t *testing.T) {
 	}
 }
 
+// A save or a restart that stops the check doesn't mean that the patch was wrong.
+func TestConfirmStopped(t *testing.T) {
+	g, release := startEarly(t)
+	g.patched(g.edit("step.c", "+ 1", "+ 100"), "step")
+	early, left := g.basis.early, g.exe.left()
+	release()
+	if err := g.Learn(); err != nil {
+		t.Fatal(err)
+	}
+	for src, p := range g.exe.parts {
+		p.other = filepath.Base(src) != "step.c" // so this one is compiled for the check
+	}
+	ctx, newer := Newer(context.Background())
+	newer()
+	defer g.Until(ctx)()
+	if err := g.confirm(&basis{early: early}, left); err != nil && strings.Contains(err.Error(), ErrStale.Error()) {
+		t.Error(err)
+	}
+	util := g.disk.in[slices.IndexFunc(g.disk.in, func(e *member) bool { return filepath.Base(e.Source) != "step.c" })]
+	g.Doubt(map[string]bool{util.Source: true}, nil, time.Time{})
+	if why := g.misfits(g.exe, util, util.of.last); why != "" {
+		t.Error(why)
+	}
+}
+
 // A header that is saved and put back needs new precompiled headers both times.
 func TestFasterAfterUndo(t *testing.T) {
 	t.Setenv("HOTCRAFT_FAST", "all")
