@@ -16,6 +16,7 @@ import (
 
 	"github.com/hamdiwanis/hotcraft/internal/control"
 	"github.com/hamdiwanis/hotcraft/internal/session"
+	"github.com/hamdiwanis/hotcraft/internal/watch"
 )
 
 // meanwhile decides about files that were saved during a build: it may have
@@ -274,6 +275,7 @@ func (r *runner) once(asked, since time.Time, before []string) (*made, error) {
 	r.quietly(how, func() { r.tell(control.Event{Event: "building"}, "›", "building: %s", r.command) })
 	t, seen := time.Now(), r.used()
 	r.stuck = nil
+	was := maps.Clone(seen)
 	out, err := m.run(r, mine)
 	earlier := r.unstarted.builds
 	r.unstarted.builds = append(earlier[:len(earlier):len(earlier)], [2]time.Time{m.began, time.Now()})
@@ -321,6 +323,11 @@ func (r *runner) once(asked, since time.Time, before []string) (*made, error) {
 		r.seen[f], changed[f] = hidden[f], true
 	}
 	b.late = append(slices.DeleteFunc(slices.Sorted(maps.Keys(changed)), r.s.Generated), theirs...)
+	if b.err == nil {
+		b.late = append(b.late, r.s.Vanished(slices.DeleteFunc(slices.Sorted(maps.Keys(seen)), func(f string) bool {
+			return changed[f] || was[f] == watch.Gone || was[f] == ""
+		}))...)
+	}
 	b.runs, b.coming = len(b.late) > 0, stamps(r.s.Coming())
 	b.late = append(b.late, r.s.Relisted(b.began)...)
 	for _, f := range r.s.ComingSince(b.began) {

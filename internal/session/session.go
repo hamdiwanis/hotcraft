@@ -582,6 +582,18 @@ func (s *Session) Unmade(earlier [][2]time.Time) (old, unsure []string) {
 // program, also if it knows the result.
 func (s *Session) Suspect(files []string) { s.suspects = files }
 
+// Vanished returns those sources that are missing, though the new program has them: they
+// were deleted or renamed after the build compiled them.
+func (s *Session) Vanished(files []string) []string {
+	b := s.next
+	if b == nil || b.exe == nil {
+		return nil
+	}
+	return slices.DeleteFunc(files, func(f string) bool {
+		return compdb.Dialect(f) == "" || !missing(f) || !b.exe.im.Describes(f)
+	})
+}
+
 // Relisted returns the sources that the build compiled before it was another command:
 // the list was written later, or a file with options.
 func (s *Session) Relisted(began time.Time) (out []string) {
