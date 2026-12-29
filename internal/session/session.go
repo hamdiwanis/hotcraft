@@ -522,6 +522,7 @@ func (s *Session) ComingSince(t time.Time) []string {
 		return nil
 	}
 	more := append(slices.Clone(b.unread.files), slices.Sorted(maps.Keys(b.foreign))...)
+	t = t.Add(-coarse / 2) // what the build writes first can have a time from before it
 	return slices.DeleteFunc(s.savedOf(b.units, more, t), func(f string) bool { return !slices.Contains(more, f) && written(b.units, f) })
 }
 

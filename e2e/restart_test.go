@@ -493,8 +493,8 @@ func TestBuildWritesNewFile(t *testing.T) {
 				a.list("new.cpp")
 				a.waitLogFrom(from, "the program was built from new.cpp before compile_commands.json had it")
 			}
+			a.waitLogFrom(a.after(from, "during every build"), "● restarted")
 			a.scales(scaled + 1)
-			time.Sleep(2 * time.Second)
 			n := a.logged("building")
 			time.Sleep(2 * time.Second)
 			if now := a.logged("building"); now != n || n > 5 {
