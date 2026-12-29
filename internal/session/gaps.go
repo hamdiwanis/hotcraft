@@ -144,9 +144,22 @@ func (u *unit) cleaned() bool {
 	return slices.ContainsFunc(u.built, func(o string) bool { return slices.Contains(u.objects, o) && missing(o) })
 }
 
+// replaced reports whether the compiler takes another header now that a file is gone.
+func (u *unit) replaced(file string) bool {
+	scan := &compdb.Scan{Read: func(path string) []byte {
+		b, _ := os.ReadFile(path)
+		return b
+	}}
+	files, absent := scan.Headers(&u.Entry)
+	return slices.Contains(absent, file) && slices.ContainsFunc(files, func(f string) bool {
+		return filepath.Base(f) == filepath.Base(file) && !slices.Contains(u.deps, f)
+	})
+}
+
 // Removed reports whether a file that is missing is a header that matters. A build
-// that is cleaned deletes headers too, but also the object files.
+// that is cleaned deletes headers too, but also the object files. The next build
+// brings them back, unless another header has taken the place.
 func (s *Session) Removed(file string) bool {
 	is := map[string]bool{file: true}
-	return slices.ContainsFunc(s.units, func(u *unit) bool { return u.Source != file && u.uses(is) && !u.cleaned() })
+	return slices.ContainsFunc(s.units, func(u *unit) bool { return u.Source != file && u.uses(is) && (!u.cleaned() || u.replaced(file)) })
 }
