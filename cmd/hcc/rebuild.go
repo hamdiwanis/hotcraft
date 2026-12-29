@@ -24,6 +24,42 @@ type meanwhile struct {
 	files []string            // of the last build
 	texts [][sha256.Size]byte // that they had after it
 	tries int                 // builds in a row that failed while these were saved
+	older []string            // files that a build was run once more for, as the program was older
+}
+
+// verdict is what comes after a build.
+type verdict int
+
+const (
+	enough    verdict = iota
+	takeSaves         // it has to run once more, for what was saved
+	takeOlder         // and for what it didn't notice
+	readAgain         // and because files changed after it, while hcc read the program
+)
+
+// next decides that. late was saved during the build. The program can't be used if
+// there is an error.
+func (m *meanwhile) next(late []string, err error, failed bool) verdict {
+	old := outdated(err)
+	was := m.older
+	m.older = append(m.older[:len(m.older):len(m.older)], old...)
+	switch {
+	case len(late) > 0 && m.again(late, failed):
+		return takeSaves
+	case errors.Is(err, session.ErrStale):
+		return readAgain
+	case !within(old, was):
+		return takeOlder
+	}
+	return enough
+}
+
+// outdated returns the files that are newer than the program, if that is the error.
+func outdated(err error) []string {
+	if old := new(session.Outdated); errors.As(err, &old) {
+		return old.Files
+	}
+	return nil
 }
 
 // again reports whether the build has to run once more. If the same files change
@@ -69,35 +105,39 @@ func ready(rs ...*runner) error {
 	var m meanwhile
 	var left []string
 	var began time.Time
-	if rs[0].command != "" {
-		began = time.Now()
-	}
 	for {
 		late, err := first(rs)
-		if len(late) == 0 && err != nil {
-			return err
-		} else if len(late) == 0 {
-			break
+		if began.IsZero() {
+			began = rs[0].began
 		}
-		if !m.again(late, false) {
-			if old := new(session.Outdated); errors.As(err, &old) {
-				return errors.New(tooLate(old.Files[0], old.Program))
+		var old *session.Outdated
+		if err != nil && (rs[0].command == "" || !errors.As(err, &old)) {
+			drop(rs)
+			return err
+		}
+		next := m.next(late, err, err != nil && !afterLink(old))
+		if next == enough && err != nil {
+			drop(rs)
+			return hopeless(old, late)
+		} else if next == enough {
+			if len(late) > 0 {
+				rewritten(say, late)
 			}
-			rewritten(say, late)
 			for _, r := range rs {
 				r.doubted = setOf(late)
 				r.owed, r.writes = maps.Clone(r.doubted), maps.Clone(r.doubted)
 			}
 			break
 		}
-		say("·", "a file was saved during the build")
-		for _, r := range rs {
-			if r.s != nil {
-				left = append(left, r.discard(late)...)
-				r.s.Close()
-			}
-			r.s, r.began = nil, time.Time{}
+		if next == takeSaves {
+			say("·", "a file was saved during the build")
+		} else {
+			say("·", "the build didn't notice that %s changed, so hcc deletes what it made of that", filepath.Base(old.Files[0]))
 		}
+		for _, r := range rs {
+			left = append(left, r.discard(slices.Concat(late, outdated(err)))...)
+		}
+		drop(rs)
 	}
 	for _, r := range rs {
 		r.s.Doubt(r.doubted, except(stamps(r.s.Files()), left), began)
@@ -106,9 +146,38 @@ func ready(rs ...*runner) error {
 	return nil
 }
 
+func drop(rs []*runner) {
+	for _, r := range rs {
+		if r.s != nil {
+			r.s.Close()
+		}
+		r.s, r.began = nil, time.Time{}
+	}
+}
+
+// afterLink reports whether a file changed after the program was there: the build
+// did that itself, most likely.
+func afterLink(old *session.Outdated) bool {
+	fi, err := os.Stat(old.Program)
+	return err == nil && slices.ContainsFunc(old.Files, func(f string) bool { return changedAfter(f, fi.ModTime()) })
+}
+
+// hopeless says why there is no program to start.
+func hopeless(old *session.Outdated, late []string) error {
+	if slices.Contains(late, old.Files[0]) {
+		return fmt.Errorf("%s. If you saved it yourself, start hcc again", tooLate(old.Files[0], old.Program))
+	}
+	return fmt.Errorf("%s. Make a clean build", notBuilt(old))
+}
+
+func notBuilt(old *session.Outdated) string {
+	return fmt.Sprintf("the build command ended well but didn't bring %s up to date: %s is newer", old.Program, old.Files[0])
+}
+
 // first runs the first build, and reads it for each program. It returns the files
-// that were saved meanwhile, also if there is an error because of those.
+// that were saved meanwhile. If programs are too old, the error has the files of all.
 func first(rs []*runner) (late []string, err error) {
+	var all *session.Outdated
 	for _, r := range rs {
 		if r != rs[0] {
 			r.began = rs[0].began
@@ -118,17 +187,22 @@ func first(rs []*runner) (late []string, err error) {
 		}
 		err := r.prepare()
 		var old *session.Outdated
-		if errors.As(err, &old) && r.command != "" && changedAfter(old.Files[0], r.began) {
-			return old.Files, err
-		} else if err != nil {
+		if err != nil && (r.command == "" || !errors.As(err, &old)) {
 			return nil, err
 		}
+		if all == nil {
+			all = old
+		} else if old != nil {
+			all.Files = append(all.Files, old.Files...)
+		}
 		if r.command != "" {
-			late = append(late, slices.DeleteFunc(r.s.Saved(r.began), r.s.Generated)...)
+			late = append(late, r.s.Saved(r.began)...)
 		}
 	}
-	slices.Sort(late)
-	return slices.Compact(late), nil
+	if slices.Sort(late); all != nil {
+		err = all
+	}
+	return slices.Compact(late), err
 }
 
 func changedAfter(file string, t time.Time) bool {
@@ -287,16 +361,16 @@ func (r *runner) rebuild(saved time.Time) error {
 }
 
 // newest builds until a build has everything that was saved, and returns that, or
-// nil if there is none to start. The time of the last save goes to saved.
-func (r *runner) newest(saved *time.Time) (*made, error) {
+// nil if there is none to start. The time of the last save goes to last.
+func (r *runner) newest(last *time.Time) (*made, error) {
 	var m meanwhile
 	if r.refusal != nil {
 		m.files = r.refusal.late
 	}
 	var began, since time.Time
 	var left []string
-	lacked, outdated := r.discard(r.s.Lacking()), false
-	for asked := *saved; ; asked = time.Now() {
+	lacked := r.discard(r.s.Lacking())
+	for asked := *last; ; asked = time.Now() {
 		b, err := r.once(asked, since, m.files)
 		if errors.Is(err, errAbandoned) {
 			continue
@@ -308,28 +382,22 @@ func (r *runner) newest(saved *time.Time) (*made, error) {
 		if began.IsZero() {
 			began = b.began
 		}
-		old := &session.Outdated{}
-		stale := errors.Is(b.err, session.ErrStale)
-		errors.As(b.err, &old)
-		if len(b.late) > 0 {
-			again := m.again(b.late, b.err != nil)
-			if again || b.err != nil {
-				left = append(left, r.discard(slices.Concat(old.Files, b.late, r.team.overtook(r)))...)
-			}
-			if again {
-				r.say("·", "a file was saved during the build")
-				if b.runs && r.putOff(b.late) {
-					return nil, nil
-				}
-				r.loop, since, *saved = false, time.Now(), lastSave(b.late, *saved)
-				continue
-			}
-			if !stale {
-				rewritten(r.say, b.late)
-			}
+		next := m.next(b.late, b.err, b.err != nil)
+		if next == takeSaves || next == takeOlder || len(b.late) > 0 && b.err != nil {
+			left = append(left, r.discard(slices.Concat(outdated(b.err), b.late, r.team.overtook(r)))...)
 		}
-		if stale {
+		switch {
+		case next == takeSaves:
+			r.say("·", "a file was saved during the build")
+			if b.runs && r.putOff(b.late) {
+				return nil, nil
+			}
+			r.loop, since, *last = false, time.Now(), lastSave(b.late, *last)
 			continue
+		case next == readAgain:
+			continue
+		case len(b.late) > 0:
+			rewritten(r.say, b.late)
 		}
 		if b.err != nil {
 			if err := r.ending(); err != nil {
@@ -339,9 +407,8 @@ func (r *runner) newest(saved *time.Time) (*made, error) {
 		if errors.Is(b.err, errStopped) {
 			continue // the program crashed
 		}
-		if len(old.Files) > 0 && !outdated {
-			outdated, since = true, time.Now()
-			left = append(left, r.discard(old.Files)...)
+		if next == takeOlder {
+			since = time.Now()
 			continue
 		}
 		if b.err != nil {
@@ -359,7 +426,7 @@ func (r *runner) unbuildable(b *made) error {
 	case errors.As(b.err, &old) && slices.Contains(b.late, old.Files[0]):
 		return r.failed(control.Event{Event: "error"}, "%s; %s", tooLate(old.Files[0], old.Program), r.still())
 	case errors.As(b.err, &old):
-		return r.failed(control.Event{Event: "error"}, "the build command ended well but didn't bring %s up to date: %s is newer; %s", old.Program, old.Files[0], r.still())
+		return r.failed(control.Event{Event: "error"}, "%s; %s", notBuilt(old), r.still())
 	case b.out != "":
 		e := control.Event{Event: "error", Diagnostics: control.Diagnose(b.out, cmp.Or(r.base, "."), cmp.Or(r.from, folder(r.db)))}
 		if len(e.Errors) > 0 {

@@ -57,6 +57,9 @@ type unread struct {
 
 // of is how many sources the program has.
 func (s *Session) Unread() (files []string, of int) {
+	if s.units == nil && s.tried != nil {
+		return s.tried.unread.files, len(s.tried.units) + len(s.tried.unread.files)
+	}
 	return s.unread.files, len(s.units) + len(s.unread.files)
 }
 

@@ -109,7 +109,7 @@ type Session struct {
 	exe     *module
 	names   map[uint64]string // of the program's functions, for a crash
 	next    *build
-	tried   []*unit // of the build read last, also if its program is too old
+	tried   *build // the one read last, also if its program is too old
 	disk    *disk
 	tmp     string
 
@@ -336,7 +336,8 @@ func Prepare(ctx context.Context, db, exe string, settings Settings) (*Session, 
 	return (*Group)(nil).Prepare(ctx, db, exe, settings)
 }
 
-// Prepare gets ready to run one of the programs.
+// Prepare gets ready to run one of the programs. If that is too old, the session
+// only knows what it was built from.
 func (g *Group) Prepare(ctx context.Context, db, exe string, settings Settings) (*Session, error) {
 	s := &Session{settings: settings, visit: &Visit{}, chained: runtime.GOOS == "darwin"}
 	s.group.Store(g)
@@ -346,7 +347,9 @@ func (g *Group) Prepare(ctx context.Context, db, exe string, settings Settings) 
 	if s.tmp, err = agent.Temporary(); err != nil {
 		return nil, err
 	}
-	if _, err := s.Read(ctx, db, exe); err != nil {
+	if _, err := s.Read(ctx, db, exe); errors.As(err, new(*Outdated)) {
+		return s, err
+	} else if err != nil {
 		s.Close()
 		return nil, err
 	}
@@ -406,8 +409,10 @@ func (s *Session) Read(ctx context.Context, db, exe string) (int, error) {
 	for _, u := range s.units {
 		have[u.key], known[u.key] = u, true
 	}
-	for _, u := range s.tried {
-		known[u.key] = true
+	if s.tried != nil {
+		for _, u := range s.tried.units {
+			known[u.key] = true
+		}
 	}
 	take := func(in []*member) {
 		for _, m := range in {
@@ -430,7 +435,7 @@ func (s *Session) Read(ctx context.Context, db, exe string) (int, error) {
 		return 0, fmt.Errorf("%s wasn't built from any of the files in compile_commands.json", exe)
 	}
 	b.came = slices.DeleteFunc(slices.Clone(b.units), func(u *unit) bool { return known[u.key] })
-	s.tried = b.units
+	s.tried = b
 	stale := slices.DeleteFunc(slices.Clone(b.units), (*unit).current)
 	if len(stale) > 0 {
 		b.basis = newBasis()
@@ -498,9 +503,17 @@ func (s *Session) program(d *disk) *module {
 	return m
 }
 
-// Saved returns the files that changed after a time, without those made in the build folder.
+// Saved returns the files of the build read last that changed after a time, without what that wrote.
 func (s *Session) Saved(after time.Time) []string {
-	return s.savedOf(s.units, append(slices.Clone(s.unread.files), slices.Sorted(maps.Keys(s.foreign))...), after)
+	units, unread, foreign := s.units, s.unread.files, s.foreign
+	if b := s.tried; b != nil {
+		units, unread, foreign = b.units, b.unread.files, b.foreign
+	}
+	return s.savedBut(units, append(slices.Clone(unread), slices.Sorted(maps.Keys(foreign))...), after)
+}
+
+func (s *Session) savedBut(units []*unit, more []string, after time.Time) []string {
+	return slices.DeleteFunc(s.savedOf(units, more, after), func(f string) bool { return !slices.Contains(more, f) && written(units, f) })
 }
 
 // Coming returns the files of the build that Read has read.
@@ -522,8 +535,7 @@ func (s *Session) ComingSince(t time.Time) []string {
 		return nil
 	}
 	more := append(slices.Clone(b.unread.files), slices.Sorted(maps.Keys(b.foreign))...)
-	t = t.Add(-coarse / 2) // what the build writes first can have a time from before it
-	return slices.DeleteFunc(s.savedOf(b.units, more, t), func(f string) bool { return !slices.Contains(more, f) && written(b.units, f) })
+	return s.savedBut(b.units, more, t.Add(-coarse/2)) // what the build writes first can have a time from before it
 }
 
 // Relisted returns the sources that the build compiled before it was another command:
@@ -593,7 +605,11 @@ func (s *Session) Discard(files []string) (left []string) {
 			}
 		}
 	}
-	for _, u := range slices.Concat(s.units, s.tried) {
+	units := s.units
+	if s.tried != nil {
+		units = slices.Concat(units, s.tried.units)
+	}
+	for _, u := range units {
 		u.built = nil // what is gone now isn't so because somebody cleaned the build
 		in := slices.DeleteFunc(slices.Clone(files), func(f string) bool { return !slices.Contains(u.files(), f) })
 		if len(in) == 0 {

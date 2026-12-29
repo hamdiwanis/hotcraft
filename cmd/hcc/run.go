@@ -504,8 +504,11 @@ func (r *runner) prepare() error {
 		s, err = r.team.prepare(ctx, r)
 		return err
 	})
+	var old *session.Outdated
+	if errors.As(err, &old) {
+		r.s = s
+	}
 	if err != nil {
-		var old *session.Outdated
 		if r.pid != 0 && errors.As(err, &old) {
 			return fmt.Errorf("%s is newer than the running program. Build it, start it again, and attach to that", old.Files[0])
 		}
