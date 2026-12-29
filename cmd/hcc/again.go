@@ -90,6 +90,9 @@ type refusal struct {
 	late    []string // what was saved then
 }
 
+// insisted is for a restart that the user asks for during the build for one.
+func (r *runner) insisted() { r.loop, r.refusal = false, nil }
+
 func (r *runner) putOff(late []string) bool {
 	if r.refusal == nil || r.refusal.late != nil || !r.alive {
 		return false

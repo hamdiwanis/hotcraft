@@ -59,7 +59,7 @@ func (r *runner) request(q control.Request) (any, error) {
 	switch q.Cmd {
 	case "restart":
 		if r.building {
-			r.loop = false
+			r.insisted()
 			return nil, errors.New("a build is under way already, and the program restarts after it")
 		}
 		if r.first != nil {

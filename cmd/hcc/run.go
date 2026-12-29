@@ -1568,6 +1568,7 @@ func (r *runner) until(done <-chan struct{}, live bool, cancel func()) error {
 				return ended{128 + int(syscall.SIGQUIT)}
 			}
 			r.quitAt = time.Now()
+			r.insisted()
 		case c := <-r.control.Calls():
 			if err := r.answer(c); err != nil {
 				cancel()
