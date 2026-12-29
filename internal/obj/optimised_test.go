@@ -139,6 +139,40 @@ func TestVars(t *testing.T) {
 	}
 }
 
+// Another string moves the compiler's numbers, but the names stay.
+func TestNamesStay(t *testing.T) {
+	const source = `
+int out(int); void say(const char *);
+static inline int twice(int k) { { static int n = 1; k += n += out(k); } { static int n = 2; k += n += out(k); } return k; }
+void keep(int *);
+int into(int k) { static int n = 3; int *p = &n; *p += out(k); { static int n = 4; int *p = &n; *p += out(k); keep(p); } keep(p); return k; }
+int f(int k) { %s return twice(k); }
+`
+	first := map[string]byte{}
+	for _, extra := range []string{"", `say("a"); say("b");`} {
+		f, had := compile(t, ".c", fmt.Sprintf(source, extra), "-O2"), 0
+		for _, a := range f.Atoms {
+			if a.Kind != Data || a.Name() == "" {
+				continue
+			}
+			if had++; extra == "" {
+				first[a.Name()] = a.Data[0]
+			} else if v, ok := first[a.Name()]; !ok || v != a.Data[0] {
+				t.Errorf("%s has %d, before %d (%v)", a.Name(), a.Data[0], v, ok)
+			}
+			if numbered.MatchString(a.Name()) {
+				t.Errorf("%s has the compiler's number", a.Name())
+			}
+		}
+		if had != 4 {
+			t.Errorf("%d variables", had)
+		}
+	}
+	if a, b := first["n@twice"]+first["twice.n"], first["n@twice#2"]+first["twice.n@twice"]; a != 1 || b != 2 { // of gcc, of clang
+		t.Errorf("the statics are mixed up: %v", first)
+	}
+}
+
 // The other system's object format says the same.
 func TestOtherFormat(t *testing.T) {
 	clang, err := exec.LookPath("clang")

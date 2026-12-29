@@ -361,6 +361,20 @@ func variable(f *obj.File, n, text string, kind obj.Kind) *obj.Atom {
 
 func never(string) bool { return false }
 
+func TestOnlyNumbered(t *testing.T) {
+	for name, want := range map[string]string{"n@": "the compiler only numbered the variable n, and", "n@#2": "the compiler only numbered the variable n, and", "n@f": "", "n": ""} {
+		was, is := funcs{"g": {body: "1"}}, funcs{"g": {body: "2"}}
+		old, now := file(nil, was), file(nil, is)
+		variable(old, name, "1", obj.Data)
+		variable(now, name, "1", obj.Data)
+		l := &linker{Program: built(old, was)}
+		l.checkStatics("a.c", old, now)
+		if got := strings.Join(l.reasons, "; "); !strings.HasPrefix(got, want) || want == "" && got != "" {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+}
+
 func redirected(p *Patch) string {
 	var out []string
 	for _, r := range p.Redirects {

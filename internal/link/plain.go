@@ -168,7 +168,8 @@ func (l *linker) exposed(old, f *obj.File, was *plain) {
 	}
 	l.patch.commit = append(l.patch.commit, func() { f.Remember(old) })
 	for _, n := range slices.Sorted(maps.Keys(f.Vars)) {
-		is, before := f.Vars[n], old.Vars[n]
+		key, _ := old.Lookup(n)
+		is, before := f.Vars[n], old.Vars[key]
 		s := f.Memory(n)
 		if !obj.Stored(is) || s == nil || s.Atom == nil {
 			continue

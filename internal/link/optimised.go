@@ -372,10 +372,13 @@ func calls(f *obj.File, from map[string]bool) map[string]bool {
 // variables refuses a save that would use a variable of the program in another
 // way, or lose its value.
 func (l *linker) variables(old, new *obj.File) {
-	for _, n := range slices.Sorted(maps.Keys(new.Vars)) {
-		is := new.Vars[n]
-		was, known := old.Vars[n]
-		if !known || was == is || !obj.Stored(was) && !obj.Stored(is) || was == obj.Constant || old.Const[n] && new.Const[n] {
+	all := maps.Clone(old.Vars)
+	maps.Copy(all, new.Vars)
+	for _, n := range slices.Sorted(maps.Keys(all)) {
+		before, had := old.Lookup(n)
+		now, has := new.Lookup(n)
+		was, is := old.Vars[before], new.Vars[now]
+		if !had || !has || was == is || !obj.Stored(was) && !obj.Stored(is) || was == obj.Constant || old.Const[before] && new.Const[now] {
 			continue
 		}
 		name := n[strings.LastIndex(n, ":")+1:]

@@ -102,6 +102,13 @@ func (l *linker) checkStatics(source string, old, new *obj.File) {
 		}
 		return out
 	}
+	if l.Optimised[source] {
+		for _, a := range append(slices.Clone(old.Atoms), new.Atoms...) {
+			if s, ok := obj.Static(a.Name()); ok && a.Kind != obj.Text && a.Kind != obj.ROData && strings.HasSuffix(s, "@") {
+				l.reason("the compiler only numbered the variable %s, and it isn't clear which is which now", strings.TrimSuffix(s, "@"))
+			}
+		}
+	}
 	was, is := count(old), count(new)
 	for _, a := range new.Atoms {
 		if s, ok := obj.Static(a.Name()); ok && was[s] > 0 && is[s] > 0 && was[s] != is[s] {

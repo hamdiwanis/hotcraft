@@ -237,6 +237,41 @@ func TestValuesOfLocalClasses(t *testing.T) {
 	a.want(a.next(), "one", "1007", "two", "5000000")
 }
 
+// Any new string of the file moves the compiler's numbers.
+func TestSameNameOptimised(t *testing.T) {
+	const (
+		one    = "{ static long n = 1; n += step; r += n; }"
+		two    = "{ static long n = 1000; long *p = &n; *p += step; keep(p); r += *p * 100000; }"
+		pair   = "{ static struct { long a, b; } p; p.a += step; p.b += p.a; r += p.a * 0; }"
+		again  = "{ static struct { long a, b; } p; p.b += step; p.a += p.b; r += p.b * 0; }"
+		body   = "{ long r = 0; " + one + " " + two + " " + pair + " " + again + " return r; }\n"
+		show   = "__attribute__((noinline)) void show(long tick) { long r = count(tick); printf(\"tick=%ld one=%ld two=%ld\\n\", tick, r % 100000 - tick, r / 100000 - tick); fflush(stdout); }\n"
+		head   = "#include <stdio.h>\n#include <unistd.h>\nstatic volatile long step = 1;\n__attribute__((noinline)) void keep(long *p) { __asm__ volatile(\"\" : : \"r\"(p) : \"memory\"); }\n"
+		loop   = "int main(void) { for (long tick = 1;; tick++) { show(tick); usleep(20000); } }\n"
+		before = "void show(long tick) { "
+	)
+	t.Parallel()
+	for name, c := range map[string][2]string{
+		"inlined":  {"main.c", "static inline long count(long k) " + body},
+		"copy":     {"main.c", "long count(long k) " + body},
+		"template": {"main.cpp", "template <class T> static T counted(T k) " + body + "static long count(long k) { return counted<long>(k); }\n"},
+		"lambda":   {"main.cpp", "static long count(long k) { auto in = [&] " + strings.TrimSpace(body) + "; return in(); }\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := buildFiles(t, map[string]string{c[0]: head + c[1] + show + loop}, func(string) []string { return []string{"-g", "-O2"} })
+			a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+			a.want(a.next(), "one", "1", "two", "1000")
+			a.patched(a.edit(c[0], before, before+"puts(\"new\"); "), "*")
+			a.want(a.next(), "one", "1", "two", "1000")
+			a.patched(a.edit(c[0], before+"puts(\"new\"); ", before), "*")
+			a.want(a.next(), "one", "1", "two", "1000")
+			contains(t, a.edit(c[0], one, ""), "not patched", "there are several static variables like")
+			a.want(a.next(), "one", "1", "two", "1000")
+		})
+	}
+}
+
 // Compilers only number static variables of the same name.
 func TestValuesInBlocks(t *testing.T) {
 	const (
@@ -247,7 +282,7 @@ func TestValuesInBlocks(t *testing.T) {
 			"int main(void) { for (long tick = 1;; tick++) { show(tick); usleep(20000); } }\n"
 	)
 	t.Parallel()
-	for _, c := range [][2]string{{"main.c", "-O0"}, {"main.cpp", "-O0"}, {"main.cpp", "-O2"}} {
+	for _, c := range [][2]string{{"main.c", "-O0"}, {"main.c", "-O2"}, {"main.cpp", "-O0"}, {"main.cpp", "-O2"}} {
 		t.Run(c[0]+c[1], func(t *testing.T) {
 			t.Parallel()
 			a := buildFiles(t, map[string]string{c[0]: main}, func(string) []string { return []string{"-g", c[1]} })

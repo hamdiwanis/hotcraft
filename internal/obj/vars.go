@@ -6,6 +6,7 @@ import (
 	"debug/dwarf"
 	"debug/elf"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -57,7 +58,8 @@ func (f *File) readVars(b []byte) error {
 	type found struct {
 		scope, name string
 		place       func() string
-		atom        *Atom // that is the whole variable
+		parts       []*Sym // what it is made of
+		atom        *Atom  // that is the whole variable
 		fixed       bool
 	}
 	var vars []found
@@ -73,9 +75,8 @@ func (f *File) readVars(b []byte) error {
 			if boolean(d, e) {
 				loc = bytes.TrimSuffix(loc, sameBit)
 			}
-			var written bool
-			v.place, v.atom, written = f.places.location(loc, uint64(e.Offset), base)
-			v.fixed = v.fixed && !written
+			v.place, v.atom, v.parts = f.places.location(loc, uint64(e.Offset), base)
+			v.fixed = v.fixed && !slices.ContainsFunc(v.parts, func(s *Sym) bool { return s.Atom == nil || s.Atom.Kind != ROData })
 		} else if e.Val(dwarf.AttrConstValue) != nil {
 			v.place = func() string { return Constant }
 		}
@@ -83,27 +84,55 @@ func (f *File) readVars(b []byte) error {
 	}); err != nil {
 		return err
 	}
+	functions, owners := map[string]string{}, map[*Atom]int{}
+	for i, v := range vars {
+		vars[i].parts = slices.DeleteFunc(slices.Clone(v.parts), func(s *Sym) bool { return s.Atom == nil || s.Off != 0 || !isOf(s.Atom.Name(), v.name) })
+		for _, s := range vars[i].parts {
+			if owners[s.Atom]++; functions[v.scope] == "" && nameless(v.scope) {
+				functions[v.scope] = f.around(s.Atom.Name(), v.name)
+			}
+		}
+	}
 	seen := map[string]int{}
 	f.Vars = map[string]string{}
 	for i, v := range vars {
-		k := v.scope + v.name
-		if seen[k]++; seen[k] > 1 {
-			k += fmt.Sprint("#", seen[k])
+		if nameless(v.scope) {
+			v.scope = cmp.Or(functions[v.scope], unknown) + "::"
 		}
-		if v.atom != nil && v.scope != "" {
-			for _, n := range v.atom.Names {
-				if m := numbered.FindStringSubmatch(n.Name); m != nil && !n.Global && m[1] == v.name {
-					f.rename(n, strings.Replace(k, v.scope+v.name, v.name+"@"+strings.TrimSuffix(v.scope, "::"), 1))
+		k := v.scope + v.name
+		seen[k]++
+		for j, s := range v.parts {
+			if owners[s.Atom] == 1 && v.scope != "" {
+				part := ""
+				if len(v.parts) > 1 {
+					part = fmt.Sprint(".", j)
 				}
+				f.nameInFunction(s.Atom, strings.TrimSuffix(v.scope, "::"), v.name, seen[k], part)
 			}
+		}
+		if seen[k] > 1 && !nameless(k) {
+			k += fmt.Sprint("#", seen[k])
 		}
 		vars[i].name = k
 	}
 	if err := f.nameLiterals(d); err != nil {
 		return err
 	}
+	for _, a := range f.Atoms {
+		if a.Kind == Text || a.Kind == ROData || owners[a] == 1 || owners[a] > 1 && mangled(a.Name()) {
+			continue
+		}
+		for _, s := range a.Names {
+			if m := numbered.FindStringSubmatch(s.Name); m != nil && !s.Global && !IsLiteral(s.Name) {
+				f.rename(s, m[1]+"@") // nothing tells which one it is
+			}
+		}
+	}
 	f.memory, f.Const = map[string]*Sym{}, map[string]bool{}
 	for _, v := range vars {
+		if at, ok := f.Vars[v.name]; ok && at == Gone { // of another function that isn't known
+			continue
+		}
 		f.Vars[v.name] = v.place()
 		if v.fixed {
 			f.Const[v.name] = true
@@ -114,6 +143,79 @@ func (f *File) readVars(b []byte) error {
 	}
 	f.places = places{}
 	return nil
+}
+
+// Lookup returns what Vars has for a variable. If clang left its function out and
+// nothing of the function has memory, only the variable's own name is known.
+func (f *File) Lookup(variable string) (key string, ok bool) {
+	if _, ok := f.Vars[variable]; ok {
+		return variable, true
+	}
+	name, _, _ := strings.Cut(variable[strings.LastIndex(variable, ":")+1:], "#")
+	key = unknown + "::" + name
+	_, ok = f.Vars[key]
+	return key, ok && strings.Contains(variable, "::")
+}
+
+// clang gives a function that it inlines everywhere a second entry for its static
+// variables, and that has no name. eachVariable adds a number.
+const unknown = "?"
+
+func nameless(scope string) bool { return strings.HasPrefix(scope, unknown) }
+
+// isOf reports whether a symbol, without the compiler's numbers, can be that of a
+// variable. A pointer to the variable has the same address in the debug information.
+func isOf(symbol, variable string) bool {
+	name := numbers.ReplaceAllString(symbol, "")
+	return mangled(symbol) || name == variable || name == "_"+variable || strings.HasSuffix(name, "."+variable)
+}
+
+var numbers = regexp.MustCompile(`(\.\d+)+$`)
+
+func mangled(symbol string) bool { return strings.HasPrefix(strings.TrimLeft(symbol, "_"), "Z") }
+
+// around returns the function that a static variable is in, from a symbol of it.
+func (f *File) around(symbol, variable string) string {
+	if at := strings.Index(symbol, "ZZ"); at >= 0 && strings.Trim(symbol[:at], "_") == "" {
+		symbol, _, _ = strings.Cut(symbol[at+1:], ".") // a part of it
+		shared, _ := Static("_Z" + symbol)
+		if fn, ok := strings.CutSuffix(shared, fmt.Sprint("E", len(variable), variable)); ok {
+			return "_" + fn[2:]
+		}
+		return ""
+	}
+	fn, rest, _ := strings.Cut(symbol, ".")
+	if v, _, _ := strings.Cut(rest, "."); v != variable {
+		return ""
+	}
+	if f.MachO {
+		fn = strings.TrimPrefix(fn, "_")
+	}
+	return fn
+}
+
+// nameInFunction gives a variable that the compiler numbered, or a part of it, the
+// name that it has without optimisation: nameStatics gives it that. n says which
+// of the function's variables of this name it is.
+func (f *File) nameInFunction(a *Atom, fn, variable string, n int, part string) {
+	for _, s := range a.Names {
+		if s.Global || s.Raw != "" {
+			continue
+		}
+		name := variable + "@" + fn
+		if raw, _, _ := strings.Cut(s.Name, "."); raw == fn || f.MachO && raw == "_"+fn { // clang
+			if n--; n == 0 {
+				continue
+			}
+			name = raw + "." + variable + "@" + raw
+		} else if m := numbered.FindStringSubmatch(s.Name); m == nil || m[1] != variable {
+			continue
+		}
+		if n > 1 {
+			name += fmt.Sprint("#", n)
+		}
+		f.rename(s, name+part)
+	}
 }
 
 // eachVariable calls function for each function that is defined, and variable for
@@ -149,11 +251,22 @@ func eachVariable(d *dwarf.Data, function func(e *dwarf.Entry, name string), var
 			}
 		case dwarf.TagSubprogram:
 			n := named(d, e)
-			if decl, _ := e.Val(dwarf.AttrDeclaration).(bool); decl || n == "" {
+			if decl, _ := e.Val(dwarf.AttrDeclaration).(bool); decl {
 				r.SkipChildren()
 				continue
 			}
-			function(e, n)
+			if n != "" {
+				function(e, n)
+			} else if at, ok := e.Val(dwarf.AttrAbstractOrigin).(dwarf.Offset); ok { // its own copy of what is also inlined
+				o := d.Reader()
+				o.Seek(at)
+				if of, err := o.Next(); err == nil && of != nil {
+					n = named(d, of)
+				}
+			}
+			if n == "" {
+				scope, n = "", fmt.Sprint(unknown, e.Offset)
+			}
 			scope += n + "::"
 		case dwarf.TagVariable:
 			if decl, _ := e.Val(dwarf.AttrDeclaration).(bool); !decl {
@@ -185,7 +298,7 @@ func (f *File) owners(b []byte) map[*Atom]string {
 		prefix = "_"
 	}
 	err = eachVariable(d, func(*dwarf.Entry, string) {}, func(e *dwarf.Entry, scope, _ string, base uint64) {
-		if loc, _ := e.Val(dwarf.AttrLocation).([]byte); scope != "" && len(loc) > 0 {
+		if loc, _ := e.Val(dwarf.AttrLocation).([]byte); scope != "" && !nameless(scope) && len(loc) > 0 {
 			if _, a, _ := f.places.location(loc, uint64(e.Offset), base); a != nil {
 				out[a] = prefix + strings.TrimSuffix(scope, "::")
 			}
@@ -305,9 +418,8 @@ func debugInfo(b []byte) (*dwarf.Data, error) {
 // location describes a location expression, with symbols for the addresses in
 // it. from is where its entry starts in .debug_info. The names are only known
 // once the statics have theirs, so it returns a function. If the
-// expression is just an address, whole is what is there.
-func (p *places) location(loc []byte, from, base uint64) (text func() string, whole *Atom, written bool) {
-	var refs []*Sym
+// expression is just an address, whole is what is there. refs is all that it uses.
+func (p *places) location(loc []byte, from, base uint64) (text func() string, whole *Atom, refs []*Sym) {
 	var sb strings.Builder
 	add := func(r Reloc) {
 		s := &Sym{Off: uint64(r.Add)}
@@ -315,7 +427,6 @@ func (p *places) location(loc []byte, from, base uint64) (text func() string, wh
 			s.Name, s.Atom, s.Off = r.Sym.Name, r.Sym.Atom, s.Off+r.Sym.Off
 		}
 		refs = append(refs, s)
-		written = written || s.Atom == nil || s.Atom.Kind != ROData
 		sb.WriteString(" %s")
 	}
 	at := func(addr uint64) Reloc {
@@ -351,7 +462,7 @@ func (p *places) location(loc []byte, from, base uint64) (text func() string, wh
 		loc = loc[n:]
 	}
 	if len(refs) == 0 {
-		return func() string { return Gone }, nil, false
+		return func() string { return Gone }, nil, nil
 	}
 	if len(refs) == 1 && sb.String() == " %s" && refs[0].Off == 0 {
 		whole = refs[0].Atom
@@ -366,7 +477,7 @@ func (p *places) location(loc []byte, from, base uint64) (text func() string, wh
 			names = append(names, fmt.Sprintf("%s+%d", n, s.Off))
 		}
 		return fmt.Sprintf("at"+sb.String(), names...)
-	}, whole, written
+	}, whole, refs
 }
 
 // after returns the relocations from an offset on.
