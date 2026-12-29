@@ -55,7 +55,7 @@ type unit struct {
 	waiting bool               // that uses something the program doesn't have yet; other saves don't wait for it
 	with    []*unit            // what was refused together with it last
 	past    []compiled         // results, the latest last
-	gap     map[string]version // of the first one that was thrown away
+	gap     *compiled          // the files and the time of the first one that was thrown away
 
 	keep      string        // where the latest object file is, for debuggers, or ""
 	optimised *compdb.Entry // how the program was built, while the unit runs without optimisation

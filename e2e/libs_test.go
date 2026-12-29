@@ -1543,3 +1543,51 @@ func TestLibraryFunctionInNewFile(t *testing.T) {
 		})
 	}
 }
+
+// numbers edits f.cpp until it has the number to.
+func (a *app) numbers(from, to int) {
+	a.t.Helper()
+	for i := from; i < to; i++ {
+		a.patched(a.edit("f.cpp", itoa(i)+" + g()", itoa(i+1)+" + g()"), "f")
+	}
+}
+
+// Other options, more saves than hcc keeps results of, and a restart: the library still
+// has the options of the build.
+func TestPluginOptionsAndManySaves(t *testing.T) {
+	t.Parallel()
+	a := buildPart(t)
+	a.start(os.Getenv("HOTCRAFT_FAST"), []string{"-build", "sh '" + a.dir + "/build.sh'"}, filepath.Join(a.dir, library("part")))
+	first := a.next()
+	a.hears(func() {
+		a.commands(func(db []command) []command {
+			db[0].Arguments = slices.Insert(db[0].Arguments, 1, "-DNOTHING=1")
+			return db
+		})
+	})
+	a.numbers(1000, 1010)
+	a.hcc("restart")
+	a.poll("the new program", func() bool { st := a.next(); return st["pid"] != first["pid"] && st["f"] == "1011" })
+	a.numbers(1010, 1011)
+	a.want(a.next(), "f", "1012")
+}
+
+// A library that was built by hand between saves hcc doesn't remember: its edits are
+// refused, and only a build helps.
+func TestPluginBuiltBetweenSaves(t *testing.T) {
+	t.Parallel()
+	a := buildPart(t)
+	a.start(os.Getenv("HOTCRAFT_FAST"), []string{"-build", "sh '" + a.dir + "/build.sh'"}, filepath.Join(a.dir, library("part")))
+	first := a.next()
+	a.numbers(1000, 1002)
+	for _, l := range strings.Split(a.read("build.sh"), "\n") {
+		if strings.Contains(l, library("part")) && !strings.HasPrefix(l, "cd ") {
+			a.sh("sh", "-c", l)
+		}
+	}
+	a.numbers(1002, 1013)
+	a.hcc("restart")
+	a.poll("the new program", func() bool { st := a.next(); return st["pid"] != first["pid"] && st["f"] == "1014" })
+	a.numbers(1013, 1014)
+	a.want(a.next(), "f", "1015")
+}

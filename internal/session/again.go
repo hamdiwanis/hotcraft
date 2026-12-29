@@ -79,7 +79,7 @@ func (s *Session) Again(ctx context.Context, args []string, stop func() error) (
 		return err
 	}
 	defer func() { done(err == nil) }()
-	n := &Session{Loner: s.Loner, tmp: s.tmp, settings: s.settings, NoInput: s.NoInput, units: slices.Clone(s.units), entries: s.entries, others: slices.Clone(s.others), exe: s.asBuilt(), disk: s.disk, chained: s.chained, doubt: s.doubt, still: true}
+	n := &Session{Loner: s.Loner, tmp: s.tmp, settings: s.settings, NoInput: s.NoInput, units: slices.Clone(s.units), entries: s.entries, others: slices.Clone(s.others), exe: s.asBuilt(), disk: s.disk, chained: s.chained, doubt: s.doubt, still: true, Rebuilds: s.Rebuilds}
 	n.group.Store(s.group.Load())
 	var parts []link.Unit
 	for _, u := range units {
@@ -601,8 +601,11 @@ func (s *Session) without(before []*module) (why []string) {
 		now, i := &module{built: m.built, prog: &link.Program{}}, slices.IndexFunc(s.libs, func(o *module) bool { return o.path == m.path })
 		if i >= 0 {
 			now = s.libs[i]
-		} else if !m.prog.Lasting {
-			continue // it comes later
+		} else if !m.prog.Lasting { // it comes later, but maybe as it was
+			if fi, err := os.Stat(m.path); s.Rebuilds && err == nil {
+				why = append(why, m.unclear(fi.ModTime())...)
+			}
+			continue
 		}
 		for src, p := range m.parts {
 			is, unsure := now.parts[src], now.prog.Unsure[src]
@@ -621,6 +624,18 @@ func (s *Session) without(before []*module) (why []string) {
 	}
 	slices.Sort(why)
 	return slices.Compact(why)
+}
+
+// unclear says which files' changes a library can't get when it is loaded again, as nobody
+// knows what it was built from then.
+func (m *module) unclear(built time.Time) (why []string) {
+	is := &module{built: built}
+	for src, p := range m.parts {
+		if _, sure := p.unit.asOf(is.builtFrom(p.unit)); is.precedes(p.unit) && (!sure || built.Equal(m.built) && m.prog.Unsure[src] != nil) {
+			why = append(why, fmt.Sprintf("%s was changed after %s was built", filepath.Base(src), m.name()))
+		}
+	}
+	return why
 }
 
 // begin puts the changes in place and lets the program go on.

@@ -274,7 +274,7 @@ func (m *module) late() []string {
 func (u *unit) asOf(t time.Time) (compiled, bool) {
 	for i, c := range slices.Backward(u.past) {
 		if !c.since.After(t) && !saved(c.made, t) {
-			return c, i > 0 || u.gap == nil || saved(u.gap, t)
+			return c, i > 0 || u.gap == nil || u.gap.since.After(t) || saved(u.gap.made, t)
 		}
 	}
 	return compiled{}, false
@@ -293,7 +293,7 @@ func (u *unit) remember(c compiled) {
 	c.since = u.since
 	if u.past = append(u.past, c); len(u.past) > history {
 		if u.gap == nil {
-			u.gap = u.past[1].made
+			u.gap = &compiled{made: u.past[1].made, since: u.past[1].since}
 		}
 		u.past = slices.Delete(u.past, 1, 2) // the first is of the build
 	}
