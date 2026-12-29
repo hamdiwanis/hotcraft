@@ -40,16 +40,17 @@ type around struct {
 	built   []string           // those of the last build, for the next Arrived
 	looked  time.Time
 
-	units   map[string]*unit     // of sources that were tried
-	away    map[string]time.Time // sources of units that are missing, and since when
-	gone    []*unit              // that the build doesn't have anymore, but the program does
-	left    []*part              // that the program had once
-	added   []string             // sources that are new in db
-	dropped []string
-	options []string // why other compiler options need a restart
-	missed  []string // sources that the program was built from, but that weren't in db
-	said    string   // why the last save wasn't patched
-	refused int64    // when that was last told
+	units    map[string]*unit     // of sources that were tried
+	away     map[string]time.Time // sources of units that are missing, and since when
+	gone     []*unit              // that the build doesn't have anymore, but the program does
+	left     []*part              // that the program had once
+	added    []string             // sources that are new in db
+	dropped  []string
+	unlisted map[string]bool // sources that db had once, but not now
+	options  []string        // why other compiler options need a restart
+	missed   []string        // sources that the program was built from, but that weren't in db
+	said     string          // why the last save wasn't patched
+	refused  int64           // when that was last told
 }
 
 // NewFile is a source that the program had nothing of.
@@ -278,6 +279,7 @@ func (a *around) settle(b *build) {
 	*a = around{db: b.db, read: b.read, from: b.from, first: b.listed, listed: b.listed, looked: time.Now()}
 	a.files, a.folders, a.inside = map[string]version{}, map[string]bool{}, map[string]bool{}
 	a.changed, a.came, a.arrived = map[string]bool{}, map[string]bool{}, map[string]bool{}
+	a.unlisted = map[string]bool{}
 	a.away, a.units = map[string]time.Time{}, map[string]*unit{}
 }
 
@@ -351,6 +353,10 @@ func (s *Session) reload() {
 		return
 	}
 	was, now := n.listed, bySource(n.fresh)
+	for src := range was {
+		n.unlisted[src] = true
+	}
+	maps.DeleteFunc(n.unlisted, func(src string, _ bool) bool { return now[src] != nil })
 	added := slices.ContainsFunc(slices.Collect(maps.Keys(now)), func(src string) bool { return was[src] == nil })
 	maps.DeleteFunc(n.units, func(src string, u *unit) bool { return now[src] != nil && !same(u.Entry, now[src]) })
 	s.entries, n.listed, n.fresh = n.fresh, now, nil
@@ -409,6 +415,8 @@ func (s *Session) reload() {
 			continue
 		}
 		n.added = append(n.added, src)
+		n.gone = slices.DeleteFunc(n.gone, func(u *unit) bool { return u.Source == src }) // the save before wasn't patched
+		n.dropped = slices.DeleteFunc(n.dropped, func(o string) bool { return o == src })
 		e, lib, sure := s.choose(now[src])
 		if !sure {
 			s.others = append(s.others, src)
@@ -708,7 +716,7 @@ func (q *search) gone() {
 		remove(u.Source)
 	}
 	for _, u := range q.units {
-		if _, gone := q.vanished(u); !gone {
+		if _, gone := q.vanished(u); !gone && u.like != u.Source {
 			continue
 		}
 		f, part := q.exe.prog.Objects[u.Source], q.exe.part(u) != nil
@@ -717,11 +725,11 @@ func (q *search) gone() {
 			names = functions(f)
 			q.find(names, false)
 		}
+		now := maps.Clone(q.exe.prog.Objects)
+		for _, c := range q.parts[0].Changes {
+			now[c.Source] = c.New
+		}
 		if u.pending {
-			now := maps.Clone(q.exe.prog.Objects)
-			for _, c := range q.parts[0].Changes {
-				now[c.Source] = c.New
-			}
 			if why, needs := q.orphan(u, now); len(why) > 0 {
 				q.orphans.Reasons, q.orphans.Missing = append(q.orphans.Reasons, why...), append(q.orphans.Missing, needs...)
 				continue
@@ -733,7 +741,7 @@ func (q *search) gone() {
 			if q.exe.prog.Spare[u.Source] != nil {
 				remove(u.Source)
 			}
-		} else if u.pending || slices.ContainsFunc(names, func(n string) bool {
+		} else if u.pending || q.released(u, now) || slices.ContainsFunc(names, func(n string) bool {
 			return slices.ContainsFunc(q.parts[0].Changes, func(c link.Change) bool {
 				return c.New != nil && c.New.Defs[n] != nil && c.New.Defs[n].Atom != nil
 			})
@@ -741,6 +749,17 @@ func (q *search) gone() {
 			remove(u.Source)
 		}
 	}
+}
+
+// released reports whether this save ends the last use of what only this file has: another
+// one may have its variables now.
+func (q *search) released(u *unit, now map[string]*obj.File) bool {
+	if !q.wanted(u) {
+		return false
+	}
+	delete(now, u.Source)
+	why, _ := q.orphan(u, now)
+	return len(why) == 0
 }
 
 // wanted reports whether the program still uses what only this file has.
@@ -925,7 +944,7 @@ func (s *Session) search(symbols []string, listed bool, have func(*unit) bool) (
 	files := slices.Concat(slices.Collect(maps.Keys(n.files)), s.others)
 	slices.Sort(files)
 	for _, f := range slices.Compact(files) {
-		if compdb.Dialect(f) == "" || !n.changed[f] && !listed && n.listed[f] != nil || !mentions(f) {
+		if n.unlisted[f] || compdb.Dialect(f) == "" || !n.changed[f] && !listed && n.listed[f] != nil || !mentions(f) {
 			continue
 		}
 		u := n.units[f]
@@ -1206,6 +1225,9 @@ func (q *search) live(patches []*link.Patch, by map[*part]*unit, res *Result) {
 	var idle []string
 	for _, p := range patches {
 		res.Taken, idle = append(res.Taken, p.Moves...), append(idle, p.Idle...)
+		for _, d := range p.Doubles {
+			res.Doubles = append(res.Doubles, link.Double{Name: demangle([]string{d.Name})[0], Source: d.Source, Other: d.Other})
+		}
 		for _, r := range p.Rivals {
 			res.Rivals = append(res.Rivals, link.Rival{Name: demangle([]string{r.Name})[0], Source: r.Source})
 		}

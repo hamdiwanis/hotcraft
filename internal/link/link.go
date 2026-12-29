@@ -77,6 +77,7 @@ type Program struct {
 	renewals int                        // patches that gave something a new address
 	ran      map[string]map[string]bool // by source file: what ran to set up its globals
 	homeless map[string]string          // functions of the program that no file defines anymore, and the last that did
+	adrift   map[string]holder          // variables that it still uses, but no file defines anymore, by id
 	loose    map[string]string          // what was loaded from a new file that didn't go live then, and that file
 
 	gone     map[string][]*kind           // by source file: unnamed types that aren't in it anymore
@@ -175,10 +176,11 @@ type Patch struct {
 	Loaded             []*Loaded
 	Joined             []string // files that the program had nothing of
 	Moves              []Move
-	Lost               []string   // functions of the program that no file defines anymore
-	Libs               []string   // functions and variables found in a library
-	Stays              bool       // the library must not be unloaded any more: another one uses something of it
-	Idle               []string   // new and changed functions that nothing in the program uses
+	Lost               []string // functions of the program that no file defines anymore
+	Libs               []string // functions and variables found in a library
+	Stays              bool     // the library must not be unloaded any more: another one uses something of it
+	Idle               []string // new and changed functions that nothing in the program uses
+	Doubles            []Double
 	Rivals             []Rival    // that the program has from elsewhere, or did without
 	Recast             []Redirect // functions whose parameters or result changed: At, Name and Source
 	Nested             []Redirect // likewise, those that weren't redirected because old code has other frames
@@ -228,34 +230,35 @@ type place struct {
 
 type linker struct {
 	*Program
-	objects map[string]*obj.File         // latest, with this save's files
-	shelf   map[string]*obj.File         // what the program has nothing of, with this save's files
-	keep    map[string]Change            // of those
-	given   map[string]map[string]*Known // what files got from another one, by name
-	found   map[string]found
-	missing []string
-	twice   bool                         // two files define the same
-	bare    map[string]map[string]string // by source: its static symbols, by bare name
-	aliases map[uint64][]symbol          // by address
-	edited  map[*Known]bool              // what this save changes
-	idle    []*obj.Atom                  // functions that the program doesn't have
-	reset   map[*obj.Atom]bool           // what starts anew
-	patch   *Patch
-	placed  map[*obj.Atom]*place
-	order   []*place
-	slots   map[uint64]uint64 // pointer value to the address of its slot
-	stubs   map[uint64]uint64
-	uses    map[string][]uint64 // the stubs of each source
-	reasons []string
-	also    []string
-	lost    []string               // variables that the program should have
-	moved   map[*Known]string      // what starts anew, by its old copy
-	leave   map[uint64][][2]uint64 // new entries for Program.left
-	carry   bool                   // the program carries objects over
-	externs map[string]uint64
-	several map[string]*place // what several files may have, by name
-	joints  map[string]*joint // what other modules may have too, by name
-	lent    map[string]*joint // functions of which they may have the address
+	objects  map[string]*obj.File         // latest, with this save's files
+	shelf    map[string]*obj.File         // what the program has nothing of, with this save's files
+	keep     map[string]Change            // of those
+	given    map[string]map[string]*Known // what files got from another one, by name
+	found    map[string]found
+	outlived map[string]bool // variables that nothing has or uses, and a static one of that name goes on
+	missing  []string
+	twice    bool                         // two files define the same
+	bare     map[string]map[string]string // by source: its static symbols, by bare name
+	aliases  map[uint64][]symbol          // by address
+	edited   map[*Known]bool              // what this save changes
+	idle     []*obj.Atom                  // functions that the program doesn't have
+	reset    map[*obj.Atom]bool           // what starts anew
+	patch    *Patch
+	placed   map[*obj.Atom]*place
+	order    []*place
+	slots    map[uint64]uint64 // pointer value to the address of its slot
+	stubs    map[uint64]uint64
+	uses     map[string][]uint64 // the stubs of each source
+	reasons  []string
+	also     []string
+	lost     []string               // variables that the program should have
+	moved    map[*Known]string      // what starts anew, by its old copy
+	leave    map[uint64][][2]uint64 // new entries for Program.left
+	carry    bool                   // the program carries objects over
+	externs  map[string]uint64
+	several  map[string]*place // what several files may have, by name
+	joints   map[string]*joint // what other modules may have too, by name
+	lent     map[string]*joint // functions of which they may have the address
 
 	apart  map[*obj.File]*obj.File // from Change.Apart to New
 	inits  []*place
@@ -330,7 +333,11 @@ func (l *linker) was(source string, a *obj.Atom) *Known {
 	if k := l.given[source][a.Name()]; k != nil {
 		return k
 	}
-	return l.Program.find(source, a)
+	k := l.Program.find(source, a)
+	if len(l.outlived) > 0 && k != nil && slices.ContainsFunc(a.Names, func(n *obj.Sym) bool { return n.Global && l.outlived[n.Name] && l.Globals[n.Name] == k }) {
+		return nil
+	}
+	return k
 }
 
 func (l *linker) present(source string, s *obj.Sym) *Known {
@@ -340,6 +347,8 @@ func (l *linker) present(source string, s *obj.Sym) *Known {
 		return l.was(source, s.Atom)
 	} else if k := l.given[""][s.Name]; k != nil {
 		return k
+	} else if l.outlived[s.Name] {
+		return nil
 	}
 	return l.Globals[s.Name]
 }
@@ -1021,7 +1030,7 @@ func (l *linker) extern(s *obj.Sym, threadLocal bool) (uint64, error) {
 	if k := l.given[""][s.Name]; k != nil {
 		return l.at(k, 0)
 	}
-	if k := l.Globals[s.Name]; k != nil && l.moved[k] == "" {
+	if k := l.Globals[s.Name]; k != nil && l.moved[k] == "" && !l.outlived[s.Name] {
 		if k.Picks {
 			return 0, picked(s.Name)
 		}

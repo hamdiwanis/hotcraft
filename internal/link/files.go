@@ -19,6 +19,10 @@ type Move struct{ From, To string }
 // it were, the program would use this one.
 type Rival struct{ Name, Source string }
 
+// Double is a variable that a file has a new one of now, while the other file still has
+// the one that it used.
+type Double struct{ Name, Source, Other string }
+
 type transfer struct {
 	k            *Known
 	from, source string
@@ -233,7 +237,9 @@ func (l *linker) source(name string, threadLocal bool) found {
 			_, _, none = l.Thread(name) // it may be in several libraries, or in none
 		}
 		if none == nil {
-			f.addr, f.err = l.lookup(name)
+			if f.addr, f.err = l.lookup(name); l.wasOwn(name, f.addr) {
+				f.addr = 0
+			}
 		} else if len(src) == 0 {
 			l.lacks(name)
 			f.err = none
@@ -255,6 +261,20 @@ func (l *linker) source(name string, threadLocal bool) found {
 	}
 	l.found[name] = f
 	return f
+}
+
+// wasOwn reports whether the loader found a variable of the program that has another name
+// now, or is static.
+func (l *linker) wasOwn(name string, addr uint64) bool {
+	if l.outlived[name] && l.Globals[name].Addr == addr {
+		return true
+	}
+	for g, k := range l.past.went {
+		if addr != 0 && g.Name == name && k.Addr == addr {
+			return true
+		}
+	}
+	return false
 }
 
 // defined finds what a file of the program defines.
@@ -295,18 +315,18 @@ func (l *linker) lacks(name string) {
 
 // Refers reports whether a file of the program uses a symbol from elsewhere.
 func (p *Program) Refers(name string) bool {
-	for _, f := range p.Objects {
-		for _, a := range f.Atoms {
-			if slices.ContainsFunc(a.Relocs, func(r obj.Reloc) bool { return r.Sym != nil && r.Sym.Atom == nil && r.Sym.Name == name }) {
-				return true
-			}
-		}
-	}
-	return false
+	return slices.ContainsFunc(slices.Collect(maps.Values(p.Objects)), func(f *obj.File) bool { return refers(f, name) })
+}
+
+func refers(f *obj.File, name string) bool {
+	return slices.ContainsFunc(f.Atoms, func(a *obj.Atom) bool {
+		return slices.ContainsFunc(a.Relocs, func(r obj.Reloc) bool { return r.Sym != nil && r.Sym.Atom == nil && r.Sym.Name == name })
+	})
 }
 
 // rest notes what has no part in the patch.
 func (l *linker) rest() {
+	l.doubles()
 	for _, a := range l.idle {
 		if l.placed[a] == nil {
 			l.patch.Idle = append(l.patch.Idle, a.Name())
@@ -343,6 +363,7 @@ func tell(sources []string) string {
 // moves finds functions that went to another file. They keep their address, and
 // the static variables they use keep their values.
 func (l *linker) moves() []transfer {
+	l.outlive()
 	lost := map[string]string{}
 	maps.Copy(lost, l.homeless)
 	for _, c := range l.changes {
@@ -434,6 +455,7 @@ func (l *linker) moves() []transfer {
 	for _, m := range l.patch.Moves {
 		l.join(m.To)
 	}
+	l.adopted()
 	return out
 }
 
@@ -596,7 +618,7 @@ func (l *linker) checkNames(k *Known, to string, a *obj.Atom) {
 		l.reason("%s is in the section %s now, with others", a.Name(), a.Section)
 	}
 	for _, n := range a.Names {
-		if o := l.Globals[n.Name]; n.Global && o != nil && o.Addr != k.Addr {
+		if o := l.Globals[n.Name]; n.Global && o != nil && o.Addr != k.Addr && !l.outlived[n.Name] {
 			apart(n.Name)
 		}
 	}
@@ -708,6 +730,9 @@ func (l *linker) take(table map[string]*Known, n, from, to string, a *obj.Atom) 
 	}
 	l.patch.commit = append(l.patch.commit, func() {
 		delete(table, n)
+		if o := l.table(to, global)[name]; global && o != nil && o != k {
+			l.past.went = with(l.past.went, Gone{name, ""}, o)
+		}
 		l.table(to, global)[name] = k
 		for _, s := range a.Names[1:] {
 			if o := table[s.Name]; o != nil && o.Addr == k.Addr {

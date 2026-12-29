@@ -245,6 +245,7 @@ type Result struct {
 	Idle    []string // new or changed functions that nothing in the program uses
 	Unused  []string // files that were compiled, but that the program has nothing of
 	Rivals  []link.Rival
+	Doubles []link.Double
 	Listed  []string // files that are new in the list of commands, and not used
 	Dropped []string // files that aren't in it anymore, but in the program
 	Options []string // why it needs a restart, with other compiler options in the list
@@ -1754,7 +1755,7 @@ func (s *Session) save(files map[string]bool, hit map[*unit]bool, waiting bool, 
 		var re *link.Restart
 		for _, u := range slices.Concat(units, gone) {
 			u.pending = err != nil && keep
-			u.waiting = errors.As(err, &re) && (len(re.Missing) > 0 || len(s.starting) > 0) && !keep
+			u.waiting = errors.As(err, &re) && (re.Broken || len(s.starting) > 0) && !keep
 			if err == nil {
 				u.was = compiled{}
 			}

@@ -232,7 +232,7 @@ func (s *Session) linkAlone(u *unit) (q *search, patches []*link.Patch, err erro
 // nothingElse reports whether a patch has only new code for these functions.
 func (s *Session) nothingElse(p *link.Patch, names []string) bool {
 	if len(p.Inits)+len(p.ThreadLocals)+len(p.Writes)+len(p.Startup)+len(p.Added)+len(p.Fresh)+len(p.Kept)+len(p.Moved)+len(p.Behind)+len(p.Avoid)+
-		len(p.Joined)+len(p.Moves)+len(p.Lost)+len(p.Idle)+len(p.Rivals)+len(p.Recast)+len(p.Nested) > 0 || slices.ContainsFunc(p.Libs, func(n string) bool { return !s.exe.prog.Refers(n) }) {
+		len(p.Joined)+len(p.Moves)+len(p.Lost)+len(p.Idle)+len(p.Rivals)+len(p.Doubles)+len(p.Recast)+len(p.Nested) > 0 || slices.ContainsFunc(p.Libs, func(n string) bool { return !s.exe.prog.Refers(n) }) {
 		return false
 	}
 	var is []string

@@ -689,6 +689,9 @@ and its variables keep their values.
   there are more, hcc refuses. The same goes for a C++ function that gets other
   parameters, or is `const` now: its static variables go to the new one if it's
   the only one with that name.
+  This also works over several saves, and for a file that is deleted or no longer in
+  `compile_commands.json`: hcc remembers a variable that no file has for a while, as
+  long as the program still uses it. The one that is in use goes on, not an older copy.
 - **A file that is gone** can leave functions that others still call. They go on
   as they were, until something changes that the file was made from. That is
   refused then, and so is a restart: a build couldn't link it either.

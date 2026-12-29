@@ -35,6 +35,9 @@ func (h *runner) newFiles(r *session.Result) []string {
 			add("nothing in the program uses %s yet", n)
 		}
 	}
+	for _, d := range r.Doubles {
+		add("%s has its own %s now, which began with its initial value. The one in %s keeps its value", filepath.Base(d.Source), d.Name, filepath.Base(d.Other))
+	}
 	for _, o := range r.Rivals {
 		add("the program has its own %s. To use the one in %s, build and start it again", o.Name, filepath.Base(o.Source))
 	}

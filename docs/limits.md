@@ -28,10 +28,12 @@ it can't know, and what it can't do. The
 ## What hcc doesn't notice
 
 - **Code that ran once.** A change in it is patched, but it doesn't run again.
+- **Two of the same name.** If a file gets its own new variable and the other file keeps
+  the one that it used, the new one starts at its initial value. hcc says so.
 - **Another name.** A variable that you rename starts at its initial value, and so do
   the static variables of a function that you rename, or of a template for another
   type. That is also so if a variable leaves one file, and another file gets it with
-  a later save.
+  a later save, and nothing in the program used it in between.
 - **Names with a number that a macro makes.** A variable or `static` function with
   `__LINE__` or `__COUNTER__` in its name keeps its value when lines move: hcc finds it
   by the text of its statement. That doesn't work for classes, and not if hcc can't read
