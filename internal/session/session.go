@@ -48,6 +48,7 @@ type unit struct {
 	last    compiled           // the latest result
 	was     compiled           // what the program has instead, if that one didn't get in
 	made    map[string]version // the files it was made from, or nil if they were changing
+	from    map[string]version // the same for the build, or nil if that isn't known yet
 	absent  []string           // where the compiler would take a new file
 	scanned *obj.File          // the result that is about
 	pending bool               // the program lacks a change in it
@@ -614,7 +615,7 @@ func (s *Session) Discard(files []string) (left []string) {
 	for _, u := range units {
 		u.built = nil // what is gone now isn't so because somebody cleaned the build
 		in := slices.DeleteFunc(slices.Clone(files), func(f string) bool { return !slices.Contains(u.files(), f) })
-		if len(in) == 0 {
+		if len(in) == 0 && !u.redirected() {
 			continue
 		}
 		for _, o := range u.objects {
@@ -684,6 +685,9 @@ func (s *Session) use() {
 	s.next, s.tried, s.untold = nil, nil, nil
 	for _, u := range s.units {
 		u.pending, u.waiting, u.news, u.with, u.was, u.since = false, false, false, nil, compiled{}, time.Time{}
+		if u.from = u.last.made; s.basis != nil && slices.Contains(s.basis.units, u) {
+			u.from = nil
+		}
 	}
 	for _, u := range gone {
 		if !slices.Contains(s.units, u) {
@@ -734,6 +738,18 @@ func unchanged(files []string, before map[string]version, began time.Time) map[s
 // current reports whether the latest result is what a compile would give now.
 func (u *unit) current() bool {
 	return u.made != nil && maps.Equal(u.made, versions(slices.Collect(maps.Keys(u.made))))
+}
+
+// redirected reports whether the compiler finds other headers now than during the
+// build. Many build tools don't see that one is gone, or that it hides another.
+func (u *unit) redirected() bool {
+	if slices.ContainsFunc(u.deps, missing) {
+		return true
+	}
+	other := func(a, b map[string]version) bool {
+		return slices.ContainsFunc(slices.Collect(maps.Keys(a)), func(f string) bool { _, ok := b[f]; return !ok })
+	}
+	return u.from != nil && u.made != nil && (other(u.from, u.made) || other(u.made, u.from))
 }
 
 // saved returns when the newest file changed that the latest result was made from.

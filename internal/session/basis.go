@@ -530,8 +530,11 @@ func (s *Session) accept(t *basis, why map[*unit]string) {
 	seen := map[string]bool{}
 	for _, u := range t.units {
 		c := t.found[u]
-		if _, ok := t.base[u]; ok {
-			// it may have a later result
+		if t.errs[u] == nil {
+			u.from = c.made
+		}
+		if c, ok := t.base[u]; ok {
+			u.from = c.made // it may have a later result
 		} else if t.errs[u] == nil {
 			u.deps, u.last, u.made = c.deps, c, c.made
 			u.remember(c)

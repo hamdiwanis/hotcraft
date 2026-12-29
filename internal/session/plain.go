@@ -119,7 +119,7 @@ func (s *Session) Optimize(ctx context.Context, name string) (*Result, error) {
 // as is the same file, compiled by another command. The one that makes
 // precompiled headers may be busy with the unit itself.
 func (u *unit) as(e compdb.Entry, optimised *compdb.Entry) *unit {
-	return &unit{Entry: e, key: e.Key(), since: u.since, optimised: optimised, deps: u.deps, with: u.with, objects: u.objects, built: u.built, used: u.used, lost: u.lost, edited: u.edited, lib: u.lib, like: u.like, news: u.news, waiting: u.waiting}
+	return &unit{Entry: e, key: e.Key(), since: u.since, from: u.from, optimised: optimised, deps: u.deps, with: u.with, objects: u.objects, built: u.built, used: u.used, lost: u.lost, edited: u.edited, lib: u.lib, like: u.like, news: u.news, waiting: u.waiting}
 }
 
 // usual is the command that the project builds it with.
