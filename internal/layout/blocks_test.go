@@ -55,6 +55,7 @@ func TestBlocksThatChange(t *testing.T) {
 func TestUnknownBlocks(t *testing.T) {
 	one, two := "static int n; r = ++n;", "static int n; r = ++n * 100;"
 	blocks := func(first, second string) string { return "\tif (k) {" + first + "} else {" + second + "}\n" }
+	const once = "#define ONCE(x) do { static int n; if (!n++) r = x; } while (0)\n"
 	inc := filepath.Join(t.TempDir(), "part.inc")
 	if err := os.WriteFile(inc, []byte("static int n; r = n++;\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -72,6 +73,8 @@ func TestUnknownBlocks(t *testing.T) {
 		{"no such line", "#line 900\n" + f(blocks(one, two)), "#line 900\n" + f(blocks(two, one)), []string{"blocks of f::n"}},
 		{"one line for all", "#define F " + strings.NewReplacer("\n", " ", "\t", "").Replace(f(blocks(one, two))) + "\nF\n", "#define F " + strings.NewReplacer("\n", " ", "\t", "").Replace(f(blocks(two, one))) + "\nF\n", []string{"blocks of f::n"}},
 		{"only another value", f(part + "\tif (k) { static int n = 1; r = ++n; } else { static int n = 2; r = ++n; }\n"), f(part + "\tif (k) { static int n = 2; r = ++n; } else { static int n = 1; r = ++n; }\n"), []string{"blocks of f::n"}},
+		{"two macros in a line", once + f("\tONCE(1); ONCE(2);\n"), once + f("\tr = 2;\n\tONCE(1); ONCE(2);\n\tr++;\n"), nil},
+		{"they change places", once + f("\tONCE(1); ONCE(2);\n"), once + f("\tONCE(2); ONCE(1);\n"), []string{"blocks of f::n"}},
 		{"another function", f(part+blocks(one, two)) + "int h() { return 1; }\n", "\n" + f(part+blocks(one, two)) + "int h() { return 2; }\n", nil},
 	} {
 		for _, name := range []string{"a.c", "a.cpp"} {

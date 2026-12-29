@@ -85,6 +85,30 @@ func (s *Source) write(from, to int) string {
 	return strings.Join(out, " ")
 }
 
+// macros returns the definitions in this file of the macros that some tokens use.
+func (s *Source) macros(tokens []token) (out string) {
+	seen := map[string]bool{}
+	for n := 0; n < len(tokens); n++ {
+		name := tokens[n].text
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		for i := 2; i < len(s.tokens); i++ {
+			if s.tokens[i].text != name || s.tokens[i-1].text != "define" || s.tokens[i-2].text != "#" {
+				continue
+			}
+			end := i + 1
+			for end < len(s.tokens) && (s.tokens[end].line == s.tokens[end-1].line || s.tokens[end-1].text == "\\") {
+				end++
+			}
+			out += " # " + s.write(i, end)
+			tokens = append(slices.Clone(tokens), s.tokens[i+1:end]...)
+		}
+	}
+	return out
+}
+
 // Before returns what comes before a place in its statement, and what leads to
 // that: the heads of the blocks that it is in.
 func (s *Source) Before(line, col int) string {
@@ -102,8 +126,8 @@ func (s *Source) Before(line, col int) string {
 }
 
 // Blocks finds static variables or classes by their lines. For one that comes from a macro,
-// Own is the line. It returns nil if that doesn't tell them apart, or if a line
-// isn't there.
+// Own is the line, and what the macros in it stand for if it has several. It
+// returns nil if a line isn't there.
 func (s *Source) Blocks(kind []string, name string, lines []int) []Block {
 	type place struct {
 		at, in int
@@ -134,9 +158,6 @@ func (s *Source) Blocks(kind []string, name string, lines []int) []Block {
 				break
 			}
 		}
-		if p.macro && slices.ContainsFunc(places, func(o place) bool { return tokens[o.at].line == l }) {
-			return nil
-		}
 		places = append(places, p)
 	}
 	holds := func(b int, p place) bool { return b == 0 || blocks[b].from < p.at && p.at < blocks[b].to }
@@ -165,6 +186,12 @@ func (s *Source) Blocks(kind []string, name string, lines []int) []Block {
 				end++
 			}
 			b.Own = s.write(p.at, end)
+			for m, o := range places {
+				if m != n && tokens[o.at].line == tokens[p.at].line {
+					b.Own += s.macros(tokens[p.at:end])
+					break
+				}
+			}
 		} else {
 			b.Own = write(blocks[p.in].from, blocks[p.in].to, func(i int) int {
 				for m, o := range places {

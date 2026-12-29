@@ -302,3 +302,44 @@ func TestValuesInOtherBlocks(t *testing.T) {
 		}
 	}
 }
+
+// Edits as people make them go in although a function has includes, macros or
+// another line number, and in a file that includes others.
+func TestOrdinaryEditsOfStatics(t *testing.T) {
+	t.Parallel()
+	const (
+		head = "#include <stdio.h>\n#include <unistd.h>\n#include \"once.h\"\n"
+		once = "#define ONCE(x) do { static long done; if (!done++) made += x; } while (0)\nextern long made;\n"
+		show = "long made;\n__attribute__((noinline)) void show(long tick) { long got = f(tick & 1); printf(\"tick=%ld got=%ld made=%ld\\n\", tick, got - tick, made); fflush(stdout); }\n" +
+			"int main(void) { for (long tick = 1;; tick++) { show(tick); usleep(20000); } }\n"
+		macros = "__attribute__((noinline)) long f(int k) {\n\tstatic long n = 100;\n\tONCE(1);\n\tif (k) ONCE(2); else ONCE(3);\n\tn++;\n\tONCE(4);\n\treturn n;\n}\n"
+		part   = "__attribute__((noinline)) long f(int k) {\n\tstatic long n = 100;\n\tif (k == 7) {\n#include \"part.inc\"\n\t}\n\tn++;\n\treturn n;\n}\n"
+		lines  = "#line 7 \"gone.y\"\n__attribute__((noinline)) long f(int k) {\n\tstatic long n = 100;\n\tn++;\n\treturn n;\n}\n#line 90 \"main.c\"\n"
+		blocks = "__attribute__((noinline)) long f(int k) {\n\tif (k > 1) {\n\t\tstatic long n = 7;\n\t\treturn n;\n\t}\n\tstatic long n = 100;\n\tn++;\n\treturn n;\n}\n"
+	)
+	for name, files := range map[string]map[string]string{
+		"macros":    {"main.c": head + macros + show},
+		"include":   {"main.c": head + part + show, "part.inc": "static long m = 3;\nif (k > 1) return m;\n"},
+		"generated": {"main.c": head + lines + show},
+		"unity":     {"main.c": head + "#include \"f.inc\"\n#include \"g.inc\"\n" + show, "f.inc": blocks, "g.inc": "long g(int k) { if (k) { static long n = 1; return n; } static long n = 2; return n; }\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			files["once.h"] = once
+			a := buildFiles(t, files, func(string) []string { return []string{"-g", "-O0"} })
+			a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+			a.want(a.next(), "got", "100")
+			file := "main.c"
+			if name == "unity" {
+				file = "f.inc"
+			}
+			made := a.next()["made"]
+			a.patched(a.edit(file, "\tn++;\n", "\tn += 1;\n\tif (k > 5) n = 0;\n"), "f", "*")
+			a.want(a.next(), "got", "100", "made", made)
+			a.patched(a.edit(file, "return n;\n}\n", "return n + 5;\n}\n"), "f", "*")
+			a.want(a.next(), "got", "105", "made", made)
+			a.patched(a.edit("main.c", "got - tick, made", "got - tick + 1, made"), "show", "*")
+			a.want(a.next(), "got", "106", "made", made)
+		})
+	}
+}

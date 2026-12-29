@@ -21,7 +21,8 @@ func TestBlocks(t *testing.T) {
 			[]Block{{"", "{ static int n ; return n ;"}, {"if ( + + n ) { ", "{ static int n ;"}}},
 		{"int f() {\n\tONCE(\"a\");\n\tg();\n\tONCE(\"b\");\n}", []int{2, 4}, []Block{{"", `ONCE ( "a" ) ;`}, {"", `ONCE ( "b" ) ;`}}},
 		{"int f() {}", []int{2}, nil},
-		{"int f() {\n\tONCE(); ONCE();\n}", []int{2, 2}, nil},
+		{"#define N static int n;\n#define ONCE() { \\\n\tN }\nint f() {\n\tONCE(); ONCE();\n}", []int{5, 5},
+			[]Block{{"", "ONCE ( ) ; ONCE ( ) ; # ONCE ( ) { \\ N } # N static int n ;"}, {"", "ONCE ( ) ; ONCE ( ) ; # ONCE ( ) { \\ N } # N static int n ;"}}},
 	} {
 		if got := Scan(c.text).Blocks(Static, "n", c.lines); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s:\n%q, want\n%q", c.text, got, c.want)
