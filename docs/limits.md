@@ -35,7 +35,8 @@ it can't know, and what it can't do. The
 - **Names with a number that a macro makes.** A variable or `static` function with
   `__LINE__` or `__COUNTER__` in its name keeps its value when lines move: hcc finds it
   by the text of its statement. That doesn't work for classes, and not if hcc can't read
-  the source.
+  the source. If you replace a statement by another one in the same place, that goes on
+  with the value, as if you had edited it: a new `LOG_ONCE` there may count as done.
 - **Equal rows.** If the rows of a C table only have the same unnamed array, as in
   `{ (int[1]){0}, (int[1]){0} }`, a new one at the start looks like one at the end.
 - **Pointers in another form.** A changed constant gets a new place. An offset or a

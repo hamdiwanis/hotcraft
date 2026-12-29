@@ -195,7 +195,7 @@ func (s *Session) switchTo(to map[*unit]*unit, relies map[*unit]func(string) boo
 					return ErrStale
 				}
 				is := v.last
-				if is.file, err = m.prog.Call(src, is.file); err != nil {
+				if is.file, err = m.prog.Call(src, is.file, nil); err != nil {
 					return &link.Restart{Reasons: []string{err.Error()}}
 				} else if is.file != v.last.file {
 					is.types = renamed(is.types, is.file)

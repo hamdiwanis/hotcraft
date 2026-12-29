@@ -413,6 +413,12 @@ func (s *save) all() []string {
 		}
 	}
 	var reasons []string
+	next := map[string]*obj.File{}
+	for _, c := range s.files {
+		if next[c.Source] = nil; c.New != nil {
+			next[c.Source] = c.New.Compiled()
+		}
+	}
 	made := map[obj.Label]string{} // by macros, in functions that several files can have
 	for i := range s.files {
 		c := &s.files[i]
@@ -422,7 +428,7 @@ func (s *save) all() []string {
 		if c.New = c.New.Compiled(); s.Unsure[c.Source] != nil {
 			continue
 		}
-		f, err := s.Call(c.Source, c.New)
+		f, err := s.Call(c.Source, c.New, next)
 		if err != nil {
 			reasons = append(reasons, err.Error())
 			continue

@@ -14,9 +14,24 @@ type Made struct {
 	Base   string // with # instead of the number
 	Text   string // its statement, up to a body
 	Around string // what leads to that in the function
+	Past   string // texts that it had since the program started, one per line
 	Func   bool
 	Counts bool // the number isn't that of the line
 	Gone   bool // the program has it, but the source doesn't anymore
+}
+
+// Line is how Past has a text.
+func (m Made) Line() string { return m.Around + "\t" + m.Text + "\n" }
+
+// Had reports whether it had the text of another one, and Edited returns it with that.
+func (m Made) Had(o Made) bool { return strings.Contains("\n"+m.Past, "\n"+o.Line()) }
+
+func (m Made) Edited(to Made) Made {
+	to.Past = m.Past
+	if l := m.Line(); l != to.Line() && !m.Had(m) {
+		to.Past += l
+	}
+	return to
 }
 
 // Label is what a name made by a macro is known by: others can have it in other functions.
