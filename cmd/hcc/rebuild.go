@@ -225,6 +225,12 @@ func (r *runner) once(asked, since time.Time, before []string) (*made, error) {
 	if len(changed) > 0 {
 		r.seen, changed = r.settle(now, changed)
 	}
+	hidden := maps.Clone(r.seen) // what only a compile finds isn't among the files right after a build
+	maps.DeleteFunc(hidden, func(f, _ string) bool { _, ok := now[f]; return ok })
+	hidden = fresh(slices.Collect(maps.Keys(hidden)))
+	for f := range diff(r.seen, hidden) {
+		r.seen[f], changed[f] = hidden[f], true
+	}
 	b.late = append(slices.DeleteFunc(slices.Sorted(maps.Keys(changed)), r.s.Generated), theirs...)
 	b.runs, b.coming = len(b.late) > 0, stamps(r.s.Coming())
 	b.late = append(b.late, r.s.Relisted(b.began)...)

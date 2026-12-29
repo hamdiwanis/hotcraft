@@ -192,14 +192,15 @@ func TestBuildWritesUnnamedHeader(t *testing.T) {
 		})
 		return n
 	}
-	if n := still(); n > 6 {
+	if n := still(); n > 5 {
 		t.Errorf("%d builds", n)
 	}
 	now := a.next()
 	a.patched(a.edit("other.c", "return 1;", "return 2;"), "other")
 	a.want(a.next(), "other", "2", "pid", now["pid"])
-	before := a.count("builds", "built")
+	before, from := a.count("builds", "built"), len(a.snapshot(&a.log))
 	a.restart()
+	a.waitLogFrom(from, "no.h changes during every build")
 	if n := still() - before; n > 2 {
 		t.Errorf("%d builds for a restart", n)
 	}

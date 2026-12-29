@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"os"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -42,12 +43,14 @@ func (r *runner) trying() (done func()) {
 	r.blamed = false
 	return func() {
 		if r.starts != starts {
-			known := len(r.writes)
+			known, used := maps.Clone(r.writes), r.s.Files()
 			if r.writes == nil {
 				r.writes = map[string]bool{}
 			}
 			maps.Copy(r.writes, r.doubted)
-			if r.owed = maps.Clone(r.doubted); len(r.writes) > known || r.hold.on && !r.hold.now {
+			r.owed = maps.Clone(r.doubted)
+			maps.DeleteFunc(r.owed, func(f string, _ bool) bool { return known[f] && !slices.Contains(used, f) }) // another build won't help
+			if len(r.writes) > len(known) || r.hold.on && !r.hold.now {
 				r.recall()
 			}
 			return
