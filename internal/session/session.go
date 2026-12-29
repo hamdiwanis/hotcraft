@@ -1287,6 +1287,7 @@ type compiled struct {
 	copy   string    // of the source, which that one had
 	again  bool      // it's the result of an earlier compile
 	since  time.Time // as in unit
+	began  time.Time // its compile
 }
 
 // compile returns the results and errors of the units.
@@ -1382,6 +1383,7 @@ func (s *Session) attempt(ctx context.Context, u *unit, more ...string) (c compi
 		object := c.object
 		c.object = nil
 		made := unchanged(append([]string{u.Source}, c.deps...), before, began)
+		c.began = began
 		if c.made = made; made != nil && !c.again {
 			s.store(u, c, object, began, false)
 		}

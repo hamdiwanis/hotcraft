@@ -104,3 +104,22 @@ func TestGaps(t *testing.T) {
 		t.Error("a source counts as a header")
 	}
 }
+
+// A save was compiled, and a header came right after that, before anybody looked.
+func TestGapFilledBeforeFirstLook(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := func(name string) string { return filepath.Join(dir, name) }
+	os.Mkdir(path("inc"), 0o755)
+	write(t, path("inc/v.h"), "")
+	write(t, path("a.c"), "#include \"v.h\"\n")
+	time.Sleep(3 * coarse)
+	u := &unit{Entry: compdb.Entry{Dir: dir, Source: path("a.c"), Args: []string{"cc", "-Iinc", "-c", "a.c"}}, deps: []string{path("inc/v.h")}}
+	u.last.file, u.last.began = &obj.File{}, time.Now()
+	write(t, path("v.h"), "")
+	s := &Session{units: []*unit{u}}
+	s.gaps.scan(s.units)
+	if got := s.gaps.filled(); !slices.Equal(got, []string{path("v.h")}) {
+		t.Errorf("new files %q", got)
+	}
+}

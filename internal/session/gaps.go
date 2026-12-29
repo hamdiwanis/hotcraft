@@ -33,12 +33,16 @@ func (g *gaps) scan(units []*unit) {
 		b, _ := os.ReadFile(path)
 		return b
 	}}
-	since := g.at
+	last := g.at
 	g.at = time.Now().Add(-coarse)
 	same := len(units) == len(g.units)
 	for i, u := range units {
 		if u.last.file != nil && u.scanned != u.last.file {
 			files, absent := scan.Headers(&u.Entry)
+			since := last
+			if !u.last.began.IsZero() {
+				since = u.last.began.Add(-coarse)
+			}
 			for _, f := range files {
 				if !since.IsZero() && !slices.Contains(u.deps, f) && touched(f) > since.UnixNano() {
 					absent = append(absent, f) // it came after the compile
