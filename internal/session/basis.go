@@ -609,7 +609,9 @@ func (s *Session) learnProgram(t *basis, why map[*unit]string) (late []string) {
 		u := e.of
 		if f := base(u).file; why[u] == "" && f != nil && (e.locals != nil || m.has(e.Source, f)) {
 			made := base(u).made
-			if why[u] = t.outdated(m, e, made); why[u] == "" {
+			if why[u] = t.outdated(m, e, made); why[u] != "" && !s.doubt.began.IsZero() && !slices.Contains(late, why[u]) && s.rebuildFor(why[u]) {
+				late = append(late, why[u])
+			} else if why[u] == "" {
 				wg.Add(1)
 				go func() {
 					defer wg.Done()
@@ -656,6 +658,22 @@ func (s *Session) learnProgram(t *basis, why map[*unit]string) (late []string) {
 		}
 	}
 	return late
+}
+
+// rebuildFor reports whether another build may help. If one was run for the same
+// reason before, it says instead that it didn't.
+func (s *Session) rebuildFor(why string) bool {
+	if s.unhelped[why] {
+		if s.Warn != nil {
+			s.Warn(why + ". Make a clean build")
+		}
+		return false
+	}
+	if s.unhelped == nil {
+		s.unhelped = map[string]bool{}
+	}
+	s.unhelped[why] = true
+	return true
 }
 
 func (m *module) newer(file string) string {

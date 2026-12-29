@@ -136,6 +136,8 @@ type Session struct {
 	brought brought
 	since   int // how many changes there were before
 
+	unhelped map[string]bool // reasons that Learn gave for another build
+
 	basis *basis // nil if the program's code is known
 	left  atomic.Int64
 
