@@ -561,6 +561,37 @@ func After(old, new Types) Types {
 	return out
 }
 
+// copied returns the symbol of a body that only its callers have, if it has a
+// static variable: that is in the symbol of the variable.
+func (o *operators) copied(d *data, e *dwarf.Entry) (string, error) {
+	r := d.Reader()
+	r.Seek(e.Offset)
+	for depth := 0; ; {
+		e, err := r.Next()
+		if err != nil || e == nil {
+			return "", err
+		}
+		if name, _ := e.Val(dwarf.AttrName).(string); e.Tag == dwarf.TagVariable && name != "" {
+			loc, _ := e.Val(dwarf.AttrLocation).([]byte)
+			fn, ok := strings.CutPrefix(strings.TrimLeft(o.objects.find(loc), "_"), "ZZ")
+			if i := strings.LastIndex(fn, fmt.Sprint("E", len(name), name)); ok && i > 0 {
+				return "_Z" + fn[:i], nil
+			}
+		}
+		switch {
+		case e.Tag == 0:
+			depth--
+		case e.Children && (depth == 0 || e.Tag == dwarf.TagLexDwarfBlock):
+			depth++
+		case e.Children:
+			r.SkipChildren()
+		}
+		if depth <= 0 {
+			return "", nil
+		}
+	}
+}
+
 func walk(d *data, r *dwarf.Reader, scope string, out Types, calls *operators) error {
 	for {
 		e, err := r.Next()
@@ -692,6 +723,17 @@ func walk(d *data, r *dwarf.Reader, scope string, out Types, calls *operators) e
 						name, _ = decl.Val(dwarf.AttrName).(string)
 					}
 					name = mangle.Plain(name)
+				}
+			}
+			if isCall(name) && symbol == "" {
+				if symbol, err = calls.copied(d, e); err != nil {
+					return err
+				}
+				if symbol != "" {
+					if !ok {
+						spec = e.Offset
+					}
+					calls.body[spec] = append(calls.body[spec], symbol)
 				}
 			}
 			if isCall(name) && symbol != "" {

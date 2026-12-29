@@ -84,6 +84,44 @@ void f(int a, long b, char c) {
 	}, "-O2")
 }
 
+// What is left of these bodies is only a static variable of each.
+func TestLambdasWithStatics(t *testing.T) {
+	const src = `extern int now;
+template <class F> static inline void each(F f) { for (int i = 0; i < now; i++) f(i); }
+void f() {
+	each([](int x) { static long n; now += n += x; });
+	each([](int x) { static long n = 5; now += [](int y) { static long m; return m += y; }(x) + n++; });
+}`
+	compilers(t, func(t *testing.T, read func(src string) (Types, Lambdas, *obj.File)) {
+		_, lambdas, f := read(src)
+		f.Lambdas = lambdas
+		by := f.LambdasByID()
+		found := 0
+		for symbol, y := range f.Defs {
+			want := ""
+			switch name := strings.TrimLeft(symbol, "_"); {
+			case !strings.HasPrefix(name, "ZZ"):
+				continue
+			case strings.HasSuffix(name, "1m"):
+				want = "( int y ) { static long m ;"
+			case y.Atom.Kind == obj.Data:
+				want = "( int x ) { static long n = 5 ;"
+			default:
+				want = "( int x ) { static long n ;"
+			}
+			found++
+			for id := range f.About(symbol) {
+				if l := by[id]; !strings.Contains(l.Body, want) || strings.Contains(l.Body[len(want):], "int x") {
+					t.Errorf("%s is in %q", symbol, l.Body)
+				}
+			}
+		}
+		if found != 3 {
+			t.Errorf("%d variables", found)
+		}
+	}, "-O2")
+}
+
 // Every lambda with code has its captures and its place, whatever it is in.
 func TestLambdas(t *testing.T) {
 	src := `int use(int);

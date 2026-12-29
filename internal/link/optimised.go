@@ -412,8 +412,8 @@ func (l *linker) renumbered(source string, old, new *obj.File) {
 	refuse := func(kind string) {
 		fn, _, _ := strings.Cut(kind, "#")
 		fn = fn[strings.LastIndex(fn, "Z")+1:]
-		if i := strings.LastIndex(fn, "EUl"); i > 0 {
-			fn = fn[:i]
+		if i := lambdaIn.FindAllStringIndex(fn, -1); i != nil {
+			fn = fn[:i[len(i)-1][0]]
 		}
 		l.reason("a lambda was added, removed or moved in _Z%s", strings.TrimSuffix(strings.TrimSuffix(fn, "NK"), "E"))
 	}
@@ -480,6 +480,8 @@ func (l *linker) renumbered(source string, old, new *obj.File) {
 var (
 	closure = regexp.MustCompile(`EN?K?Ul.*E\d*_|\d\$_\d`)
 	number  = regexp.MustCompile(`E\d*_|\d+\$_\d+`)
+
+	lambdaIn = regexp.MustCompile(`EN?K?Ul`)
 )
 
 // pointers refuses to replace a local function that the program may have a

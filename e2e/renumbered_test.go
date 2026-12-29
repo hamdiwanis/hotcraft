@@ -129,3 +129,41 @@ func TestStoredLambdas(t *testing.T) {
 		})
 	}
 }
+
+const countingLambdas = `#include <cstdio>
+#include <unistd.h>
+int numbers[] = {1, 2, 3};
+template <class F> static void each(F f) { for (int x : numbers) f(x); }
+__attribute__((noinline)) void show(int tick) {
+	printf("tick=%d ", tick);
+	each([](int x) { static long n = 1000; n++; if (x == 3) printf("a=%ld ", n / 1000); });
+	each([](int x) { static long n = 2000; n++; if (x == 3) printf("b=%ld ", n / 1000); });
+	printf("v=%d\n", 0);
+	fflush(stdout);
+}
+int main() { for (int tick = 1;; tick++) { show(tick); usleep(100000); } }
+`
+
+// gcc copies both bodies into show(), so only their variables have a symbol.
+func TestLambdasWithStatics(t *testing.T) {
+	t.Parallel()
+	a := buildFiles(t, map[string]string{"main.cpp": countingLambdas}, func(string) []string { return []string{"-g", "-O2"} })
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+	a.want(a.next(), "a", "1", "b", "2", "v", "0")
+	said := a.edit("main.cpp", `\n", 0)`, `\n", 1)`)
+	if a.blind(said) {
+		return
+	}
+	a.patched(said, "show(int)", "*")
+	a.want(a.next(), "a", "1", "b", "2", "v", "1")
+	a.patched(a.edit("main.cpp", `"a=%ld ", n / 1000`, `"a=%ld ", n / 1000 + 10`), "show(int)", "*")
+	a.want(a.next(), "a", "11", "b", "2", "v", "1")
+	a.patched(a.edit("main.cpp", "n / 1000 + 10", "n / 1000 + 20", `"b=%ld ", n / 1000`, `"b=%ld ", n / 1000 + 30`), "show(int)", "*")
+	a.want(a.next(), "a", "21", "b", "32", "v", "1")
+	swapped := strings.NewReplacer(`n = 1000; n++; if (x == 3) printf("a=%ld ", n / 1000)`, `n = 2000; n++; if (x == 3) printf("b=%ld ", n / 1000 + 5)`,
+		`n = 2000; n++; if (x == 3) printf("b=%ld ", n / 1000)`, `n = 1000; n++; if (x == 3) printf("a=%ld ", n / 1000 + 6)`).Replace(countingLambdas)
+	a.refused(a.both(map[string]string{"main.cpp": swapped}), "a lambda was added, removed or moved in show(int)")
+	a.want(a.next(), "a", "21", "b", "32", "v", "1")
+	a.patched(a.both(map[string]string{"main.cpp": countingLambdas}), "show(int)", "*")
+	a.want(a.next(), "a", "1", "b", "2", "v", "0")
+}
