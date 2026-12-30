@@ -217,3 +217,39 @@ func TestUsesDeletedVariable(t *testing.T) {
 		t.Errorf("the variable is back: %v", st)
 	}
 }
+
+// The new home of a variable can be a new file, or come after the file that uses it.
+func TestVariableForNewUser(t *testing.T) {
+	t.Parallel()
+	gone, user := "long own() { return 1; }\n", "extern long level;\nlong use() { return level; }\n"
+	was, level := "long level = 1000;\nlong own() { return ++level; }\n", "long level = 1000;\n"
+	for name, saves := range map[string][]map[string]string{
+		"new file at once":  {{"own.cpp": gone, "use.cpp": user, "level.cpp": level}},
+		"new file first":    {{"own.cpp": gone, "level.cpp": level}, {"use.cpp": user}},
+		"new file later":    {{"own.cpp": gone}, {"use.cpp": user, "level.cpp": level}},
+		"file after refuse": {{"own.cpp": gone}, {"use.cpp": user}, {"rest.cpp": level + "long rest() { return 3; }\n"}},
+		"back after refuse": {{"own.cpp": gone}, {"use.cpp": user}, {"own.cpp": was}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := buildFiles(t, map[string]string{
+				"own.cpp":  was,
+				"use.cpp":  "long use() { return 2; }\n",
+				"rest.cpp": "long rest() { return 3; }\n",
+				"main.cpp": "#include <cstdio>\n#include <unistd.h>\nlong own();\nlong use();\nlong rest();\nint main() {\n\tfor (int tick = 1;; tick++) {\n\t\tprintf(\"tick=%d own=%ld use=%ld rest=%ld\\n\", tick, own(), use(), rest());\n\t\tfflush(stdout);\n\t\tusleep(5000);\n\t}\n}\n",
+			}, func(string) []string { return []string{"-g", "-O0"} })
+			a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+			a.next()
+			for i, files := range saves {
+				if strings.HasSuffix(name, "refuse") && i == 1 {
+					a.refused(a.edit("use.cpp", "long use() { return 2; }\n", user), "use.cpp uses the variable level, and no file has that anymore")
+					continue
+				}
+				a.both(files)
+			}
+			if st := a.next(); st.num("use") <= 1000 {
+				t.Errorf("the new user has no value: %v", st)
+			}
+		})
+	}
+}

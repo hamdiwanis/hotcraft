@@ -405,7 +405,9 @@ func TestStandIns(t *testing.T) {
 			add("broken.cpp", "#include \"missing.txt\"\nint value() { return 2; }\n")
 			time.Sleep(60 * time.Millisecond)
 			find := func(limit time.Duration, saved string) bool {
-				return slices.ContainsFunc(p.standIns(p.u, files, func(f string) bool { return filepath.Base(f) == saved }, limit), func(v *unit) bool { return filepath.Base(v.Source) == "b.cpp" })
+				turn := &hunt{until: time.Now().Add(limit), saved: func(f string) bool { return filepath.Base(f) == saved }}
+				defer p.hint(turn)
+				return slices.ContainsFunc(p.standIns(p.u, files, turn), func(v *unit) bool { return filepath.Base(v.Source) == "b.cpp" })
 			}
 			if find(0, "") || len(said) != 1 || !strings.Contains(said[0], "a.cpp of a library is gone") {
 				t.Errorf("without time to look, it says %q", said)
@@ -425,9 +427,46 @@ func TestStandIns(t *testing.T) {
 				t.Errorf("nothing about the file that doesn't compile: %q", said)
 			}
 			p.write("missing.txt", "\n")
-			if out := p.standIns(p.u, files, func(string) bool { return false }, time.Minute); len(out) != 1 {
+			if out := p.standIns(p.u, files, &hunt{until: time.Now().Add(time.Minute), saved: func(string) bool { return false }}); len(out) != 1 {
 				t.Error("it isn't tried again with what it lacked")
 			}
 		})
+	}
+}
+
+// Several sources can be gone at once. Nothing is compiled twice for them, and one message is
+// about all.
+func TestStandInsForSeveral(t *testing.T) {
+	t.Parallel()
+	p := newTrial(t)
+	var said []string
+	p.Notice = func(s string) { said = append(said, s) }
+	p.around.settle(&build{})
+	p.write("a.cpp", "int value() { return 1; }\n")
+	p.compiles(true, 1)
+	count := filepath.Join(p.dir, "count")
+	broken := filepath.Join(p.dir, "broken.cpp")
+	os.WriteFile(broken, []byte("int other() { return nothing; }\n"), 0o644)
+	cc := filepath.Join(p.dir, "cc.sh")
+	os.WriteFile(cc, []byte("#!/bin/sh\necho \"$*\" >> "+count+"\nexec "+p.u.Args[0]+" \"$@\"\n"), 0o755)
+	p.u.Args = append([]string{cc}, p.u.Args[1:]...)
+	turn := &hunt{until: time.Now().Add(time.Minute), saved: func(string) bool { return true }}
+	var once int
+	for i := range 5 {
+		u := *p.u
+		u.Source = filepath.Join(p.dir, fmt.Sprintf("gone%d.cpp", i))
+		if out := p.standIns(&u, []string{broken}, turn); len(out) != 0 {
+			t.Errorf("found %v", out)
+		}
+		if runs, _ := os.ReadFile(count); i == 0 {
+			once = bytes.Count(runs, []byte("\n"))
+		}
+	}
+	p.hint(turn)
+	if len(said) != 1 || !strings.Contains(said[0], "gone0.cpp, gone1.cpp, gone2.cpp, 2 more of a library are gone") || !strings.HasSuffix(said[0], "so far: broken.cpp. If so, the library needs a build") {
+		t.Errorf("said %q", said)
+	}
+	if runs, _ := os.ReadFile(count); once == 0 || bytes.Count(runs, []byte("\n")) != once {
+		t.Errorf("more than the %d runs of the compiler for one:\n%s", once, runs)
 	}
 }

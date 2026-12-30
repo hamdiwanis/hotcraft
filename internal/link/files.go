@@ -391,17 +391,39 @@ func (l *linker) orphaned() {
 	if len(names) == 0 {
 		return
 	}
-	for _, src := range l.members() {
-		maps.DeleteFunc(names, func(n string, _ bool) bool { return has(l.file(src), n, true) })
-	}
-	for _, c := range l.changes {
-		for _, n := range slices.Sorted(maps.Keys(names)) {
-			if old := l.Objects[c.Source]; c.New != nil && refers(c.New, n) && (old == nil || !refers(old, n) && !defines(old, n)) {
-				l.reason("%s uses the variable %s, and no file has that anymore", filepath.Base(c.Source), n)
-			}
+	homeless := func() {
+		for _, src := range l.members() {
+			maps.DeleteFunc(names, func(n string, _ bool) bool { return has(l.file(src), n, true) })
 		}
 	}
-	l.patch.commit = append(l.patch.commit, func() { l.orphans = names })
+	homeless()
+	for _, n := range slices.Sorted(maps.Keys(names)) {
+		var users []string
+		for _, c := range l.changes {
+			if old := l.Objects[c.Source]; c.New != nil && refers(c.New, n) && (old == nil || !refers(old, n) && !defines(old, n)) {
+				users = append(users, c.Source)
+			}
+		}
+		if len(users) == 0 {
+			continue
+		}
+		switch to := l.homes(n, false); len(to) {
+		case 0:
+			l.lacks(n)
+			for _, src := range users {
+				l.reason("%s uses the variable %s, and no file has that anymore", filepath.Base(src), n)
+			}
+		case 1:
+			l.join(to[0])
+		default:
+			l.twice = true
+			l.reason("%s is in %s now, and only one of them can be part of the program", n, tell(to))
+		}
+	}
+	l.patch.commit = append(l.patch.commit, func() {
+		homeless()
+		l.orphans = names
+	})
 }
 
 // moves finds functions that went to another file. They keep their address, and
@@ -483,7 +505,6 @@ func (l *linker) moves() []transfer {
 		}
 	}
 	l.values()
-	l.orphaned()
 	for _, m := range l.patch.Moves {
 		for _, a := range l.ranIn(m) {
 			for _, b := range parts(a) {
@@ -501,6 +522,7 @@ func (l *linker) moves() []transfer {
 		l.join(m.To)
 	}
 	l.adopted()
+	l.orphaned()
 	return out
 }
 

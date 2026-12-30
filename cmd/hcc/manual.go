@@ -261,9 +261,13 @@ func whatNext(paused bool, save string) string {
 	return save
 }
 
+func (r *runner) waits(c *control.Call) bool {
+	return r.building && slices.Contains([]string{"patch", "pause", "resume", "result"}, c.Cmd)
+}
+
 // postpone keeps a request for after the build, and reports whether it did.
 func (r *runner) postpone(c *control.Call) bool {
-	if !r.building || !slices.Contains([]string{"patch", "pause", "resume", "result"}, c.Cmd) {
+	if !r.waits(c) {
 		return false
 	}
 	r.hold.calls = append(r.hold.calls, c)
@@ -271,21 +275,21 @@ func (r *runner) postpone(c *control.Call) bool {
 }
 
 // aside does short work during a build. Requests that come meanwhile don't wait for the
-// end of the build.
+// end of the build, but for those that postpone keeps.
 func (r *runner) aside(work func()) error {
 	n := len(r.hold.calls)
 	work()
-	if len(r.hold.calls) <= n {
-		return nil
-	}
-	came := slices.Clone(r.hold.calls[n:])
-	r.hold.calls = r.hold.calls[:n]
-	for _, c := range came {
+	for {
+		i := slices.IndexFunc(r.hold.calls[min(n, len(r.hold.calls)):], func(c *control.Call) bool { return !r.waits(c) })
+		if i < 0 {
+			return nil
+		}
+		c := r.hold.calls[n+i]
+		r.hold.calls = slices.Delete(slices.Clone(r.hold.calls), n+i, n+i+1)
 		if err := r.answer(c); err != nil {
 			return err
 		}
 	}
-	return nil
 }
 
 func (r *runner) postponed() error {

@@ -1231,6 +1231,7 @@ func (s *Session) unlisted(b *build, im *image.Image, libs []*image.Image) []com
 	before := func(f string) bool {
 		return s.exe != nil && slices.ContainsFunc(s.modules(), func(m *module) bool { return m.im.Describes(f) })
 	}
+	t := &hunt{until: time.Now().Add(time.Minute), saved: func(string) bool { return true }}
 	for _, u := range s.units {
 		if !missing(u.Source) {
 			continue
@@ -1241,12 +1242,13 @@ func (s *Session) unlisted(b *build, im *image.Image, libs []*image.Image) []com
 				return b.listed[f] != nil || slices.Contains(b.unread.files, f) || compdb.Dialect(f) == "" || missing(f) || added(f) || before(f)
 			})...)
 		}
-		for _, v := range s.standIns(u, distinct(news), func(string) bool { return true }, time.Minute) {
+		for _, v := range s.standIns(u, distinct(news), t) {
 			if u.last.file == nil || len(inBoth(u.last.file, u.Source, v.last.file, v.Source)) > 0 {
 				out = append(out, v.Entry)
 			}
 		}
 	}
+	s.hint(t)
 	return out
 }
 

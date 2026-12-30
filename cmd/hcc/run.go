@@ -1590,7 +1590,11 @@ func (r *runner) until(done <-chan struct{}, live bool, cancel func()) error {
 			r.quitAt = time.Now()
 			r.insisted()
 		case c := <-r.control.Calls():
-			if err := r.answer(c); err != nil {
+			var err error
+			if late := r.aside(func() { err = r.answer(c) }); err == nil {
+				err = late
+			}
+			if err != nil {
 				cancel()
 				return err
 			}

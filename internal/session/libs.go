@@ -1563,6 +1563,8 @@ func (q *search) stranded(units []*unit, saved map[string]bool, patches []*link.
 	if left {
 		strays = q.strays(units, saved)
 	}
+	t := &hunt{until: time.Now().Add(time.Second), saved: func(f string) bool { return saved[f] }}
+	defer func() { q.hint(t) }()
 	for _, m := range q.libs {
 		for _, src := range slices.Sorted(maps.Keys(m.parts)) {
 			if !q.dropped(src) {
@@ -1576,7 +1578,7 @@ func (q *search) stranded(units []*unit, saved map[string]bool, patches []*link.
 			if units == nil && !m.fresh {
 				continue
 			}
-			for _, u := range q.standIns(m.parts[src].unit, strays, func(f string) bool { return saved[f] }, time.Second) {
+			for _, u := range q.standIns(m.parts[src].unit, strays, t) {
 				if was := m.prog.Objects[src]; was != nil && len(inBoth(was, src, u.last.file, u.Source)) > 0 {
 					q.others = slices.DeleteFunc(q.others, func(f string) bool { return f == u.Source })
 				}
@@ -1611,13 +1613,20 @@ func (q *search) strays(units []*unit, saved map[string]bool) []string {
 	})
 }
 
+// hunt is one search for the sources that are gone.
+type hunt struct {
+	until time.Time
+	saved func(f string) bool // reports whether the save has a file
+	tried map[string]bool     // by key: what was compiled
+	left  []string            // files that aren't compiled
+	gone  []string            // sources that may be in one of those
+}
+
 // standIns compiles the files that may be a source that is gone, like that one: first those
 // that have its names, and the others, where a macro or an included file may make them, if
-// that found nothing. That stops after a while, and hcc says which ones are left. Later it
-// only looks at those that were saved.
-func (s *Session) standIns(u *unit, files []string, saved func(f string) bool, limit time.Duration) (out []*unit) {
+// that found nothing. That stops after a while. Later it only looks at those that were saved.
+func (s *Session) standIns(u *unit, files []string, t *hunt) (out []*unit) {
 	n := &s.around
-	began := time.Now()
 	with, others := likely(u, files)
 	fits := func(v *unit) bool {
 		return v.current() && v.last.file != nil && (u.last.file == nil || len(inBoth(u.last.file, u.Source, v.last.file, v.Source)) > 0)
@@ -1635,35 +1644,63 @@ func (s *Session) standIns(u *unit, files []string, saved func(f string) bool, l
 			}
 			if v = n.standIns[v.key]; v.current() {
 				out = append(out, v)
-			} else if i == 0 || !n.hinted[u.Source] || saved(f) {
+			} else if t.tried[v.key] {
+				left = append(left, f)
+			} else if i == 0 || !n.hinted[u.Source] || t.saved(f) {
 				late = append(late, v)
 			}
 		}
 		slices.SortStableFunc(late, func(a, b *unit) int { return a.since.Compare(b.since) }) // what didn't compile comes last
 		for some := range slices.Chunk(late, max(s.settings.jobs(), 1)) {
-			if time.Since(began) < limit {
+			if time.Now().Before(t.until) {
 				s.compile(some)
+				for _, v := range some {
+					if t.tried == nil {
+						t.tried = map[string]bool{}
+					}
+					t.tried[v.key], v.since = true, time.Now()
+				}
 			}
 			for _, v := range some {
 				if v.current() {
 					out = append(out, v)
 				} else {
-					left, v.since = append(left, filepath.Base(v.Source)), time.Now()
+					left = append(left, v.Source)
 				}
 			}
 		}
 	}
-	if out = slices.DeleteFunc(out, func(v *unit) bool { return v.last.file == nil }); slices.ContainsFunc(out, fits) || len(left) == 0 || n.hinted[u.Source] || s.ctx.Err() != nil {
-		return out
-	}
-	n.hinted[u.Source] = true
-	if rest := len(left) - 3; rest > 1 {
-		left = append(left[:3], fmt.Sprintf("%d more", rest))
-	}
-	if s.Notice != nil {
-		s.Notice(fmt.Sprintf("%s of a library is gone, and one of these new files may have its code, but isn't compiled so far: %s. If so, the library needs a build", filepath.Base(u.Source), strings.Join(left, ", ")))
+	if out = slices.DeleteFunc(out, func(v *unit) bool { return v.last.file == nil }); !slices.ContainsFunc(out, fits) && len(left) > 0 && !n.hinted[u.Source] {
+		t.gone, t.left = append(t.gone, u.Source), append(t.left, left...)
 	}
 	return out
+}
+
+// hint says once which new files may have the code of sources that are gone.
+func (s *Session) hint(t *hunt) {
+	if len(t.gone) == 0 || s.ctx.Err() != nil {
+		return
+	}
+	for _, f := range t.gone {
+		s.around.hinted[f] = true
+	}
+	list := func(files []string) string {
+		var names []string
+		for _, f := range distinct(files) {
+			names = append(names, filepath.Base(f))
+		}
+		if rest := len(names) - 3; rest > 1 {
+			names = append(names[:3], fmt.Sprintf("%d more", rest))
+		}
+		return strings.Join(names, ", ")
+	}
+	is, its := "is", "its"
+	if len(distinct(t.gone)) > 1 {
+		is, its = "are", "their"
+	}
+	if s.Notice != nil {
+		s.Notice(fmt.Sprintf("%s of a library %s gone, and one of these new files may have %s code, but isn't compiled so far: %s. If so, the library needs a build", list(t.gone), is, its, list(t.left)))
+	}
 }
 
 // likely divides the files by whether their text has a name of a source.
