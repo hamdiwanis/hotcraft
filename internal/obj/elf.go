@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/hamdiwanis/hotcraft/internal/mangle"
+	"github.com/hamdiwanis/hotcraft/internal/shared"
 )
 
 var le = binary.LittleEndian
@@ -44,11 +45,11 @@ func (f *File) readELF(b []byte) error {
 		return err
 	}
 	for i := range syms {
-		syms[i].Name = mangle.Plain(syms[i].Name)
+		syms[i].Name = shared.String(mangle.Plain(syms[i].Name))
 	}
 	atoms := make([]*Atom, len(e.Sections))
 	for i, s := range e.Sections {
-		s.Name = large.ReplaceAllString(mangle.Plain(s.Name), ".$1")
+		s.Name = shared.String(large.ReplaceAllString(mangle.Plain(s.Name), ".$1"))
 		if s.Name == ".note.GNU-stack" {
 			f.ExecStack = s.Flags&elf.SHF_EXECINSTR != 0
 		}

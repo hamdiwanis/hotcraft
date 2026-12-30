@@ -3,6 +3,8 @@ package layout
 import (
 	"debug/dwarf"
 	"path/filepath"
+
+	"github.com/hamdiwanis/hotcraft/internal/shared"
 )
 
 // Global is where a variable outside functions is declared.
@@ -16,6 +18,11 @@ type Global struct {
 
 // Globals returns a file's variables that have a fixed address, by symbol.
 func Globals(path string) (map[string]Global, error) {
+	out, err := globals(path)
+	return shared.Keys(out), err
+}
+
+func globals(path string) (map[string]Global, error) {
 	d, symbols, err := open(path)
 	if err != nil {
 		return nil, err
@@ -57,7 +64,7 @@ func global(d *dwarf.Data, e *dwarf.Entry, files []*dwarf.LineFile) (g Global, e
 	file, typ := int64(-1), false
 	for e != nil {
 		if n, ok := e.Val(dwarf.AttrName).(string); ok && g.Name == "" {
-			g.Name = n
+			g.Name = shared.String(n)
 		}
 		if l, ok := e.Val(dwarf.AttrDeclLine).(int64); ok && g.Line == 0 {
 			g.Line = int(l)
@@ -81,7 +88,7 @@ func global(d *dwarf.Data, e *dwarf.Entry, files []*dwarf.LineFile) (g Global, e
 		}
 	}
 	if file >= 0 && file < int64(len(files)) && files[file] != nil {
-		g.File = filepath.Clean(files[file].Name)
+		g.File = shared.String(filepath.Clean(files[file].Name))
 	}
 	return g, nil
 }

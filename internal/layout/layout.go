@@ -18,6 +18,7 @@ import (
 	"github.com/hamdiwanis/hotcraft/internal/decl"
 	"github.com/hamdiwanis/hotcraft/internal/mangle"
 	"github.com/hamdiwanis/hotcraft/internal/obj"
+	"github.com/hamdiwanis/hotcraft/internal/shared"
 )
 
 // Types maps each named struct, class and union to a description of its
@@ -77,14 +78,15 @@ func ReadAll(path string, source func(string) ([]byte, error)) (Types, Lambdas, 
 	if file == nil {
 		return Types{}, nil, nil, nil // the source is empty
 	}
-	return readAll(file, syms, source)
+	out, lambdas, names, err := readAll(file, syms, source)
+	return shared.Keys(out), lambdas, names, err
 }
 
 // ReadUnit is Read for one unit of a program, without the lambdas. names has
 // the program's symbols by address.
 func ReadUnit(d *dwarf.Data, names map[uint64]string, addresses []byte, threadLocals []string) (Types, error) {
 	out, _, _, err := readAll(d, symbols{names: names, table: addresses, threadLocals: threadLocals}, nil)
-	return out, err
+	return shared.Keys(out), err
 }
 
 func readAll(file *dwarf.Data, syms symbols, source func(string) ([]byte, error)) (out Types, lambdas Lambdas, names []obj.Made, err error) {

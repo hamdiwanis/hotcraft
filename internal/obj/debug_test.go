@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"unsafe"
 )
 
 func TestLines(t *testing.T) {
@@ -48,5 +49,15 @@ func TestPlacesGone(t *testing.T) {
 	}
 	if len(f.places.info)+len(f.places.addr)+len(f.places.table) > 0 || f.places.find != nil {
 		t.Error("they are still there")
+	}
+}
+
+func TestNamesShared(t *testing.T) {
+	read := func() string {
+		f := compile(t, ".cpp", "inline int twice(int n) { return 2 * n; } int (*p)(int) = twice;\n")
+		return def(f, "_Z5twicei").Name
+	}
+	if a, b := read(), read(); a != b || unsafe.StringData(a) != unsafe.StringData(b) {
+		t.Errorf("each file has its own copy of %s", a)
 	}
 }

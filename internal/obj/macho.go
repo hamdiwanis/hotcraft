@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/hamdiwanis/hotcraft/internal/mac"
+	"github.com/hamdiwanis/hotcraft/internal/shared"
 )
 
 // Mach-O section types and symbol bits that debug/macho has no names for.
@@ -148,7 +149,7 @@ func (f *File) readMachO(b []byte) error {
 
 	refs := make([]*Sym, len(m.Symtab.Syms))
 	for i, s := range m.Symtab.Syms {
-		n := &Sym{Name: s.Name, Global: s.Type&nExt != 0, Hidden: s.Type&nPext != 0}
+		n := &Sym{Name: shared.String(s.Name), Global: s.Type&nExt != 0, Hidden: s.Type&nPext != 0}
 		refs[i] = n
 		if s.Type&nStab != 0 {
 			continue

@@ -12,11 +12,17 @@ import (
 	"github.com/hamdiwanis/hotcraft/internal/mac"
 	"github.com/hamdiwanis/hotcraft/internal/mangle"
 	"github.com/hamdiwanis/hotcraft/internal/obj"
+	"github.com/hamdiwanis/hotcraft/internal/shared"
 )
 
 // Places finds the functions of an object file in the sources, and those that
 // the compiler copied into each of them. The keys are their symbols.
 func Places(path string) (places map[string]obj.Place, inlined map[string][]obj.Place, err error) {
+	places, inlined, err = readPlaces(path)
+	return shared.Keys(places), shared.Keys(inlined), err
+}
+
+func readPlaces(path string) (places map[string]obj.Place, inlined map[string][]obj.Place, err error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return nil, nil, err

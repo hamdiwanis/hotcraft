@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -46,6 +47,9 @@ var messages io.Writer = os.Stderr
 
 func main() {
 	record.Compile()
+	if os.Getenv("GOGC") == "" {
+		debug.SetGCPercent(50) // it keeps what it read of every file, and the default lets that much garbage pile up
+	}
 	command, args := "help", []string(nil)
 	if len(os.Args) > 1 {
 		command, args = os.Args[1], os.Args[2:]
