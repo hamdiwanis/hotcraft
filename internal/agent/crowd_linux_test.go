@@ -104,18 +104,26 @@ func TestManyThreads(t *testing.T) {
 
 // The system may refuse to send a signal.
 func TestNoSignalsLeft(t *testing.T) {
-	c, _ := variables(t, `
+	c, at := variables(t, `
 #include <pthread.h>
 #include <sys/resource.h>
 #include <unistd.h>
+volatile int ready;
 static void *rest(void *p) { for (;;) pause(); }
 __attribute__((constructor)) static void limit(void) { setrlimit(RLIMIT_SIGPENDING, &(struct rlimit){0, 0}); }
 int main(void) {
 	pthread_t t;
 	pthread_create(&t, 0, rest, 0);
+	ready = 1;
 	rest(0);
 }
-`, nil)
+`, []string{"ready"})
+	for b := []byte{0}; b[0] == 0; time.Sleep(time.Millisecond) {
+		var err error
+		if b, err = c.Read(at[0], 4); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if stacks, err := c.Stacks(nil, nil); !errors.Is(err, ErrRefused) {
 		t.Errorf("%d threads, %v", len(stacks), err)
 	}

@@ -27,6 +27,18 @@ type target struct {
 // Open looks at a running program and checks that the agent can be loaded into
 // it. It changes nothing there.
 func Open(pid int) (*Target, error) {
+	for try := 0; ; try++ {
+		t, err := open(pid)
+		if err == nil || try == 5 || !errors.Is(err, errReplaced) {
+			return t, err
+		}
+	}
+}
+
+// errReplaced says that the program has called exec in the meantime.
+var errReplaced = errors.New("the program keeps starting others in its place; try again")
+
+func open(pid int) (*Target, error) {
 	t := &Target{PID: pid}
 	var err error
 	if t.fd, err = pause.PIDFD(pid); err == syscall.ENOSYS {
@@ -111,7 +123,17 @@ func (t *Target) check() error {
 		return err
 	}
 
-	there, err := os.Stat(t.proc("exe"))
+	f, err := os.Open(t.proc("exe"))
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if now, err := os.Readlink(fmt.Sprintf("/proc/self/fd/%d", f.Fd())); err != nil {
+		return err
+	} else if now != t.Exe {
+		return errReplaced
+	}
+	there, err := f.Stat()
 	if err != nil {
 		return err
 	}
@@ -123,11 +145,10 @@ func (t *Target) check() error {
 		}
 		return fmt.Errorf("%s isn't the file that the program was started from any more, most likely because it was built again. Start the program again", strings.TrimSuffix(t.Exe, " (deleted)"))
 	}
-	e, err := elf.Open(t.proc("exe"))
+	e, err := elf.NewFile(f)
 	if err != nil {
 		return err
 	}
-	defer e.Close()
 	if e.Class != elf.ELFCLASS64 || e.Machine != elf.EM_X86_64 {
 		return errors.New("the program is built for another kind of CPU than hcc")
 	}

@@ -54,6 +54,19 @@ func TestQuickSave(t *testing.T) {
 	}
 }
 
+// A save that waited for all files says so too.
+func TestLearnedInSave(t *testing.T) {
+	t.Parallel()
+	a := build(t, "app")
+	a.stalledBut("util.c")
+	a.start("off", nil)
+	said := make(chan string)
+	go func() { said <- a.edit("app.h", "x * 1", "x * 3") }()
+	a.waitLogNote(waits)
+	a.learned()
+	a.patched(<-said, "scale(int)")
+}
+
 func TestQuickNot(t *testing.T) {
 	t.Parallel()
 	for name, edit := range map[string][]string{

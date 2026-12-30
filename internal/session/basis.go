@@ -207,6 +207,9 @@ func (s *Session) Learned() <-chan struct{} {
 	return s.basis.done
 }
 
+// Knows reports whether nobody has to wait for Learn anymore.
+func (s *Session) Knows() bool { return s.basis == nil && s.misfit == nil }
+
 // Left returns how many files Learn still waits for. It may be called at any
 // time.
 func (s *Session) Left() int {

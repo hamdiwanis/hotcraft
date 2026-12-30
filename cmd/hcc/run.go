@@ -30,19 +30,20 @@ const patience = 3 * time.Second
 
 // runner runs the program and brings it up to date on every save.
 type runner struct {
-	db      string
-	from    string    // the folder of the build, if it isn't that of db
-	command string    // builds the program; empty if hotcraft shouldn't
-	began   time.Time // the first build, if it is done already
-	verbose bool
-	exe     string           // the program; empty if that is the command
-	args    []string         // the command and its arguments
-	given   []string         // the arguments, if no -- was before them
-	and     [][]string       // the same of the other programs
-	ready   func()           // called once the program runs; may be nil
-	rec     *record.Recorder // of the build, if there is no compile_commands.json
-	pid     int              // of a program that ran before, or 0
-	target  *attach.Target
+	db       string
+	from     string    // the folder of the build, if it isn't that of db
+	command  string    // builds the program; empty if hotcraft shouldn't
+	began    time.Time // the first build, if it is done already
+	verbose  bool
+	learning bool             // hcc doesn't know the whole program yet
+	exe      string           // the program; empty if that is the command
+	args     []string         // the command and its arguments
+	given    []string         // the arguments, if no -- was before them
+	and      [][]string       // the same of the other programs
+	ready    func()           // called once the program runs; may be nil
+	rec      *record.Recorder // of the build, if there is no compile_commands.json
+	pid      int              // of a program that ran before, or 0
+	target   *attach.Target
 
 	team     *team   // of the programs that run with this one, or nil
 	first    *runner // of the same program, if this one is for another instance
@@ -313,6 +314,7 @@ func (r *runner) attend() error {
 	tick := newBeat(r.pace())
 	defer tick.Stop()
 	for {
+		r.learnedAll()
 		if err := r.postponed(); err != nil {
 			return err
 		}
@@ -448,10 +450,19 @@ func (r *runner) learn() error {
 		r.report(nil, err, nil, 0, time.Since(t))
 		return nil
 	}
-	if r.warn(); r.verbose {
-		r.say("·", "compiled every file once: from now on a save only needs its own compile")
-	}
+	r.warn()
 	return nil
+}
+
+// learnedAll says so once hcc knows the program, also if a save waited for that.
+func (r *runner) learnedAll() {
+	if !r.s.Knows() {
+		r.learning = true
+	} else if r.learning {
+		if r.learning = false; r.verbose {
+			r.say("·", "compiled every file once: from now on a save only needs its own compile")
+		}
+	}
 }
 
 func (r *runner) suggest(why error) {

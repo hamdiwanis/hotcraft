@@ -676,6 +676,31 @@ func TestStarting(t *testing.T) {
 	}
 }
 
+// A program that has called exec wasn't built again.
+func TestReplaced(t *testing.T) {
+	t.Parallel()
+	one, two := build(t, "testdata/relay.c"), build(t, "testdata/relay.c")
+	cmd := exec.Command(one, one, two)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		cmd.Process.Kill()
+		cmd.Wait()
+	}()
+	for range 2000 {
+		target, err := Open(cmd.Process.Pid)
+		if err == nil {
+			target.Close()
+		} else if strings.Contains(err.Error(), "built again") {
+			t.Fatal(err)
+		}
+	}
+	if !alive(cmd) {
+		t.Error("the program is gone")
+	}
+}
+
 // TestOtherUser attaches as root to a program that may not read root's files.
 func TestOtherUser(t *testing.T) {
 	if os.Geteuid() != 0 {
