@@ -373,3 +373,31 @@ func TestNotLoadedAnywhere(t *testing.T) {
 		}
 	}
 }
+
+// The clock for the times of files is a bit behind, so a file that was saved right
+// after a build can look older than its end.
+func TestFixRightAfterFailedBuild(t *testing.T) {
+	tm, rs := testTeam("server", "client")
+	r, file := rs[0], filepath.Join(t.TempDir(), "client.c")
+	write := func(text string, at time.Time) {
+		if err := os.WriteFile(file, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		os.Chtimes(file, at, at)
+	}
+	now := time.Now()
+	write("mistake", now.Add(-time.Second))
+	failed := &making{began: now.Add(-time.Minute), ended: now, err: errors.New("exit status 1")}
+	tm.built, r.stuck = failed, &stuck{failed, stamps([]string{file})}
+	if r.loose() {
+		t.Error("another build before the fix")
+	}
+	write("the fix", now.Add(-2*time.Millisecond))
+	if !r.loose() {
+		t.Error("no other build after the fix")
+	}
+	tm.built = &making{began: now, ended: now.Add(time.Minute), err: errors.New("exit status 1")}
+	if r.loose() {
+		t.Error("another build for what a later one failed with")
+	}
+}

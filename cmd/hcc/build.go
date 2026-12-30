@@ -92,6 +92,9 @@ func (r *runner) loose() bool {
 	}
 	was := r.stuck.files
 	saved := diff(was, stamps(slices.Collect(maps.Keys(was))))
+	if last == r.stuck.by { // they were read after it, and the clock for their times is a bit behind
+		ended = time.Unix(0, 0)
+	}
 	return len(session.SavedSince(slices.Collect(maps.Keys(saved)), ended)) > 0
 }
 
