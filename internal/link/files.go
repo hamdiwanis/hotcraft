@@ -233,11 +233,15 @@ func (l *linker) source(name string, threadLocal bool) found {
 	var f found
 	if len(src) == 0 || l.shelf[src[0]] != nil {
 		var none error
+		var own bool
 		if threadLocal {
-			_, _, none = l.Thread(name) // it may be in several libraries, or in none
+			var module, at uint64
+			if module, at, none = l.Thread(name); none == nil && module == l.TLSModule { // it may be in several libraries, or in none
+				own = l.wasOwn(name, l.TLSBase+at)
+			}
 		}
 		if none == nil {
-			if f.addr, f.err = l.lookup(name); l.wasOwn(name, f.addr) || len(src) > 0 && l.constant(name, f.addr) {
+			if f.addr, f.err = l.lookup(name); own || l.wasOwn(name, f.addr) || len(src) > 0 && l.constant(name, f.addr) {
 				f.addr = 0
 			}
 		} else if len(src) == 0 {
@@ -493,7 +497,23 @@ func (l *linker) current(k *Known, from, source string, a *obj.Atom) bool {
 			}
 		}
 	}
-	return uses == nil || slices.Equal(uses, places(l.present, source, a))
+	if uses == nil {
+		return from != source || !l.unveils(source, a)
+	}
+	return slices.Equal(uses, places(l.present, source, a))
+}
+
+// unveils reports whether code uses a thread-local that was static before. Its fingerprint
+// doesn't say so.
+func (l *linker) unveils(source string, a *obj.Atom) bool {
+	old := l.Objects[source]
+	return old != nil && slices.ContainsFunc(a.Relocs, func(r obj.Reloc) bool {
+		if r.Sym == nil || !r.Sym.Global {
+			return false
+		}
+		was := old.Defs[r.Sym.Name]
+		return was != nil && !was.Global && was.Atom != nil && was.Atom.Kind == obj.TLS
+	})
 }
 
 // away notes what the code that leaves the source refers to. Until it comes back,

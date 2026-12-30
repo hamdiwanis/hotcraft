@@ -506,7 +506,7 @@ func (l *linker) compare(source string, f *obj.File, a *obj.Atom) {
 		l.checkSize(source, a)
 	}
 	l.checkPlace(k, source, a)
-	if l.twin(source, f, a, fp) || k.FP == fp && l.current(k, source, source, a) || l.edited[k] || l.same(source, a, fp) {
+	if l.twin(source, f, a, fp) || k.FP == fp && l.current(k, source, source, a) || l.edited[k] || l.same(source, a, fp) && !l.unveils(source, a) {
 		return
 	}
 	switch {

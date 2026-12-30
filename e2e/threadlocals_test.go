@@ -139,3 +139,57 @@ func TestMovedThreadLocal(t *testing.T) {
 		})
 	}
 }
+
+// The program once had a global thread-local with the name of a static one that becomes
+// global now.
+func TestThreadLocalNamesake(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ ext, spelled string }{{".c", "_Thread_local"}, {".cpp", "thread_local"}} {
+		begin := func(t *testing.T) *app {
+			t.Parallel()
+			a := buildFiles(t, map[string]string{
+				"count" + c.ext: "static " + c.spelled + " long uses = 1000;\nlong use(void) { return ++uses; }\n",
+				"other" + c.ext: c.spelled + " long uses = 77000;\nlong other(void) { return ++uses; }\n",
+				"third" + c.ext: "long third(void) { return 3; }\n",
+				"main" + c.ext:  "#include <stdio.h>\n#include <unistd.h>\nlong use(void);\nlong other(void);\nlong third(void);\nint main(void) {\n\tfor (int tick = 1;; tick++) {\n\t\tlong n = use(), o = other();\n\t\tprintf(\"tick=%d uses=%ld other=%ld third=%ld pid=%d\\n\", tick, n, o, third(), (int)getpid());\n\t\tfflush(stdout);\n\t\tusleep(5000);\n\t}\n}\n",
+			}, func(string) []string { return []string{"-g", "-O0"} })
+			a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+			a.next()
+			return a
+		}
+		drop := "long other(void) { return 1; }\n"
+		t.Run("moves"+c.ext, func(t *testing.T) {
+			a := begin(t)
+			a.both(map[string]string{"other" + c.ext: drop})
+			a.want(a.next(), "other", "1")
+			contains(t, a.both(map[string]string{
+				"count" + c.ext: "extern " + c.spelled + " long uses;\nlong use(void) { return ++uses + 1000000; }\n",
+				"new" + c.ext:   c.spelled + " long uses = 1000;\n",
+			}), "patched use", "The variables keep their values")
+			if st := a.next(); st.num("uses") != 1001000+st.num("tick") {
+				t.Errorf("it has the value of the one that is gone: %v", st)
+			}
+			a.edit("count"+c.ext, "1000000", "2000000")
+			if st := a.next(); st.num("uses") != 2001000+st.num("tick") {
+				t.Errorf("it lost its value with the next save: %v", st)
+			}
+		})
+		t.Run("stays"+c.ext, func(t *testing.T) {
+			a := begin(t)
+			a.both(map[string]string{"other" + c.ext: drop, "count" + c.ext: c.spelled + " long uses = 1000;\nlong use(void) { return ++uses; }\n"})
+			a.want(a.next(), "other", "1")
+			a.patched(a.both(map[string]string{"third" + c.ext: "extern " + c.spelled + " long uses;\nlong third(void) { return uses; }\n"}), "third", "*")
+			before := a.next()
+			a.edit("count"+c.ext, "return ++uses;", "++uses; return uses;")
+			after := a.next()
+			for _, st := range []state{before, after} {
+				if st["third"] != st["uses"] {
+					t.Errorf("two files have different variables: %v", st)
+				}
+			}
+			if after.num("uses")-before.num("uses") != after.num("tick")-before.num("tick") {
+				t.Errorf("it lost its value with the next save: %v, then %v", before, after)
+			}
+		})
+	}
+}

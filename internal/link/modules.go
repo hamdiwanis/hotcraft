@@ -404,7 +404,8 @@ func (l *linker) thread(pl *place, s *obj.Sym, r obj.Reloc) (module, offset uint
 		o, t := l.origin(pl, s.Atom)
 		f, source, d = o.file, o.source, &obj.Sym{Atom: t}
 		name, k = t.Name(), l.find(source, t)
-	} else if k == nil {
+	} else if k == nil || l.moved[k] != "" || l.outlived[name] {
+		k = nil
 		in := l.source(name, true)
 		if in.err != nil {
 			return 0, 0, in.err
