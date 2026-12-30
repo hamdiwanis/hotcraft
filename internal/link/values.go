@@ -195,13 +195,18 @@ func (l *linker) used(name string) bool {
 	return false
 }
 
-// needs reports whether a file of the program uses a name that none of them defines.
-func (l *linker) needs(name string) bool {
+// members lists the program's files, with the new ones of this save.
+func (l *linker) members() []string {
 	files := slices.Concat(slices.Collect(maps.Keys(l.objects)), l.patch.Joined)
 	for _, m := range l.patch.Moves {
 		files = append(files, m.To)
 	}
-	uses := false
+	return files
+}
+
+// needs reports whether a file of the program uses a name that none of them defines.
+func (l *linker) needs(name string) bool {
+	files, uses := l.members(), false
 	for _, src := range files {
 		f := l.file(src)
 		if defines(f, name) {
@@ -213,8 +218,7 @@ func (l *linker) needs(name string) bool {
 }
 
 // adopted has the program take a new file that defines a variable which no other one
-// defines anymore. It also notes the variables that still wait for one: the program uses
-// them, or a function that waits too.
+// defines anymore.
 func (l *linker) adopted() {
 	list := slices.Collect(maps.Values(l.adrift))
 	for _, c := range l.changes {
@@ -244,23 +248,66 @@ func (l *linker) adopted() {
 			}
 		}
 	}
+	l.waits = list
+}
+
+// strand notes the variables that still wait for a file: the program uses them, or a
+// function that waits too. Nobody misses the others.
+func (l *linker) strand() {
 	l.patch.commit = append(l.patch.commit, func() {
 		l.adrift = map[string]holder{}
-		for _, h := range list {
-			n, k := h.atom.Names[0], l.Program.find(h.source, h.atom)
-			if k == nil {
-				continue
-			}
-			waits := n.Global && l.needs(n.Name)
-			for fn, from := range l.homeless {
-				f := l.Globals[fn]
-				waits = waits || from == h.source || f != nil && slices.Contains(f.uses, k.Addr)
-			}
-			if waits {
+		if len(l.waits) == 0 {
+			return
+		}
+		reached := l.reached()
+		for _, h := range l.waits {
+			if k := l.Program.find(h.source, h.atom); k != nil && reached[k.Addr] {
 				l.adrift[h.id()] = h
 			}
 		}
 	})
+}
+
+// reached returns the addresses of what no file defines anymore, but the program's files
+// use, themselves or through others of these.
+func (l *linker) reached() map[uint64]bool {
+	uses := map[uint64][]uint64{}
+	for _, t := range append(slices.Collect(maps.Values(l.Locals)), l.Globals) {
+		for _, k := range t {
+			uses[k.Addr] = append(uses[k.Addr], k.uses...)
+		}
+	}
+	out := map[uint64]bool{}
+	var reach func(at uint64)
+	reach = func(at uint64) {
+		if !out[at] {
+			out[at] = true
+			for _, to := range uses[at] {
+				reach(to)
+			}
+		}
+	}
+	files, seen := l.members(), map[string]bool{}
+	for _, src := range files {
+		f := l.file(src)
+		if f == nil {
+			continue
+		}
+		for _, a := range f.Atoms {
+			for _, r := range a.Relocs {
+				for _, s := range []*obj.Sym{r.Sym, r.Sub} {
+					if s == nil || s.Atom != nil || l.Globals[s.Name] == nil || seen[s.Name] {
+						continue
+					}
+					seen[s.Name] = true
+					if !slices.ContainsFunc(files, func(src string) bool { return defines(l.file(src), s.Name) }) {
+						reach(l.Globals[s.Name].Addr)
+					}
+				}
+			}
+		}
+	}
+	return out
 }
 
 // doubles notes new variables that a file has instead of another one's of the same name: its

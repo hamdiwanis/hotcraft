@@ -241,6 +241,7 @@ type linker struct {
 	given    map[string]map[string]*Known // what files got from another one, by name
 	found    map[string]found
 	outlived map[string]bool // variables that nothing has or uses, and a static one of that name goes on
+	waits    []holder        // variables that no file has, for strand
 	missing  []string
 	twice    bool                         // two files define the same
 	bare     map[string]map[string]string // by source: its static symbols, by bare name
@@ -772,6 +773,7 @@ func (l *linker) record() {
 			}
 		}
 	})
+	l.strand()
 }
 
 // publish makes a newly loaded function or variable part of the program, so

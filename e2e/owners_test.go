@@ -220,3 +220,52 @@ func TestOptionsChangedDuringBuild(t *testing.T) {
 		})
 	}
 }
+
+// leveled is owned with a helper file and with optimisation or without.
+func leveled(t *testing.T, ext, level string, files map[string]string) *app {
+	t.Helper()
+	all := map[string]string{"main" + ext: printing("long f(void);\n", "pid=%d v=%ld", "(int)getpid(), f()")}
+	for n, text := range files {
+		all[n+ext] = text
+	}
+	a := buildFiles(t, all, func(string) []string { return []string{"-g", level} })
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+	return a
+}
+
+func eachLevel(t *testing.T, test func(t *testing.T, ext, level string)) {
+	t.Parallel()
+	eachLanguage(t, func(t *testing.T, ext string) {
+		for _, level := range []string{"-O0", "-O2"} {
+			t.Run(level, func(t *testing.T) {
+				t.Parallel()
+				test(t, ext, level)
+			})
+		}
+	})
+}
+
+// A deleted function had static variables. Later another file gets new ones with the same names.
+func TestNamesOfDeletedVariables(t *testing.T) {
+	const (
+		one = "long one(void) { return 1; }\n"
+		two = "long two(void) { return 2; }\n"
+		was = "static int ready; static long val;\nlong fa(void) { if (!ready) { ready = 1; val = 100; } return val; }\n"
+	)
+	for name, now := range map[string]string{
+		"same size":  strings.NewReplacer("fa", "fb", "100", "500").Replace(was),
+		"other size": "static char val[64];\nlong fb(void) { val[0]++; return 499 + (val[0] != 0); }\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			eachLevel(t, func(t *testing.T, ext, level string) {
+				a := leveled(t, ext, level, map[string]string{"u": "long fa(void);\nlong f(void) { return fa(); }\n", "a": one + was, "b": two})
+				first := a.next()
+				a.want(first, "v", "100")
+				a.patched(a.lists(map[string]string{"u" + ext: "long two(void);\nlong f(void) { return two(); }\n", "a" + ext: one}), "*")
+				a.want(a.next(), "v", "2", "pid", first["pid"])
+				a.patched(a.lists(map[string]string{"u" + ext: "long fb(void);\nlong f(void) { return fb(); }\n", "b" + ext: two + now}), "*")
+				a.want(a.next(), "v", "500", "pid", first["pid"])
+			})
+		})
+	}
+}
