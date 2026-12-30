@@ -273,8 +273,8 @@ func (l *linker) strand() {
 	})
 }
 
-// reached returns the addresses of what no file defines anymore, but the program's files
-// use, themselves or through others of these.
+// reached returns the addresses of what no file defines anymore, but the program's files or
+// other modules use, themselves or through others of these.
 func (l *linker) reached() map[uint64]bool {
 	uses := map[uint64][]uint64{}
 	for _, t := range append(slices.Collect(maps.Values(l.Locals)), l.Globals) {
@@ -290,6 +290,11 @@ func (l *linker) reached() map[uint64]bool {
 			for _, to := range uses[at] {
 				reach(to)
 			}
+		}
+	}
+	for fn := range l.homeless {
+		if k := l.Globals[fn]; k != nil && (k.Bind != "" || l.wanted(fn)) {
+			reach(k.Addr)
 		}
 	}
 	files, seen := l.members(), map[string]bool{}
@@ -313,6 +318,13 @@ func (l *linker) reached() map[uint64]bool {
 		}
 	}
 	return out
+}
+
+// wanted reports whether another module uses a name.
+func (l *linker) wanted(name string) bool {
+	return slices.ContainsFunc(l.peers, func(p *linker) bool {
+		return slices.ContainsFunc(slices.Collect(maps.Values(p.Objects)), func(f *obj.File) bool { return refers(f, name) })
+	})
 }
 
 // doubles notes new variables that a file has instead of another one's of the same name: its
