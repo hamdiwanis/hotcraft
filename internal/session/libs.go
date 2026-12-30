@@ -526,7 +526,7 @@ func (s *Session) open(l agent.Loaded) (*module, error) {
 	}
 	var stale []*unit
 	for _, e := range in {
-		if e.take(have); !e.of.current() {
+		if e.take(have); !e.of.current() && (e.of.last.file == nil || !missing(e.Source)) {
 			stale = append(stale, e.of)
 		}
 	}
@@ -626,7 +626,11 @@ func (s *Session) borrow(in []*member) {
 // false if it has nothing of them. why says why a file can't be patched there.
 func (s *Session) fit(m *module, in []*member, why func(*unit) string) bool {
 	in = slices.DeleteFunc(in, func(e *member) bool {
-		return e.of.last.file != nil && m.foreign(e.of.last.file)
+		c, ok := e.of.asOf(m.builtFrom(e.of))
+		if c.file == nil || !ok {
+			c = e.of.last
+		}
+		return c.file != nil && m.foreign(c.file)
 	})
 	if len(in) == 0 {
 		return false
@@ -1478,10 +1482,22 @@ func (q *search) stranded(units []*unit, patches []*link.Patch) (why []string) {
 			}
 		}
 	}
-	if len(news) == 0 || !slices.ContainsFunc(patches, func(p *link.Patch) bool { return len(p.Lost) > 0 }) {
+	left := slices.ContainsFunc(q.libs, func(m *module) bool {
+		return slices.ContainsFunc(slices.Collect(maps.Keys(m.parts)), q.dropped)
+	})
+	if len(news) == 0 || !left && !slices.ContainsFunc(patches, func(p *link.Patch) bool { return len(p.Lost) > 0 }) {
 		return nil
 	}
 	q.compile(late)
+	for _, m := range q.libs {
+		for _, src := range slices.Sorted(maps.Keys(m.parts)) {
+			for _, u := range news {
+				if (slices.Contains(units, u) || units == nil && m.fresh) && u.last.file != nil && q.dropped(src) {
+					why = append(why, m.renamed(src, u)...)
+				}
+			}
+		}
+	}
 	for i, p := range patches {
 		for _, n := range p.Lost {
 			for _, u := range news {
@@ -1490,6 +1506,36 @@ func (q *search) stranded(units []*unit, patches []*link.Patch) (why []string) {
 					why = append(why, fmt.Sprintf("%s is in %s now, and only a build can add a file to a library", n, filepath.Base(u.Source)))
 				}
 			}
+		}
+	}
+	return why
+}
+
+// dropped reports whether the next build of a library will do without a source that it has.
+func (s *Session) dropped(source string) bool {
+	return missing(source) || s.around.first[source] != nil && s.around.listed[source] == nil
+}
+
+// renamed says what a source that is gone has in another one now, if that isn't the same as
+// what the library was built with.
+func (m *module) renamed(source string, u *unit) (why []string) {
+	was, now := m.prog.Objects[source], u.last.file
+	var same bool
+	for _, n := range functions(now) {
+		if was == nil && m.prog.Globals[n] != nil || was != nil && link.Shown(was, n) {
+			same = true
+			if was == nil || was.Fingerprint(was.Defs[n].Atom) != now.Fingerprint(now.Defs[n].Atom) {
+				why = append(why, fmt.Sprintf("%s is in %s now, and only a build can add a file to a library", n, filepath.Base(u.Source)))
+			}
+		}
+	}
+	if !same || len(why) > 0 || was == nil {
+		return why
+	}
+	for _, n := range slices.Sorted(maps.Keys(now.Defs)) {
+		a, b := was.Defs[n], now.Defs[n]
+		if b.Atom != nil && a != nil && a.Atom != nil && b.Atom.Kind != obj.Data && b.Atom.Kind != obj.BSS && was.Fingerprint(a.Atom) != now.Fingerprint(b.Atom) {
+			why = append(why, fmt.Sprintf("%s changed in %s, and only a build can add a file to a library", n, filepath.Base(u.Source)))
 		}
 	}
 	return why

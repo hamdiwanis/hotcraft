@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -1540,6 +1541,85 @@ func TestLibraryFunctionInNewFile(t *testing.T) {
 			a.poll("the new program", func() bool { return a.next()["f"] == "2002" })
 			a.patched(a.edit("new.cpp", "return 2;", "return 4;"), "g()")
 			a.want(a.next(), "f", "2004")
+		})
+	}
+}
+
+func TestPluginSourceRenamed(t *testing.T) {
+	t.Parallel()
+	const why = "g() is in new.cpp now, and only a build can add a file to a library"
+	for _, c := range []struct {
+		name                 string
+		before, apart, build bool
+	}{{"first save", false, false, false}, {"later", true, false, false}, {"edited later", true, true, false}, {"built", false, false, true}} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			a := buildPart(t)
+			var flags []string
+			if c.build {
+				flags = []string{"-build", "sh '" + a.dir + "/build.sh'"}
+			}
+			a.start(os.Getenv("HOTCRAFT_FAST"), flags, filepath.Join(a.dir, library("part")))
+			a.next()
+			if c.before {
+				a.patched(a.edit("g.cpp", "return 1;", "return 5;"), "g()")
+			}
+			edited := func() { a.write("new.cpp", "int g() { return 7; }\nint more() { return 0; }\n") }
+			said := a.hears(func() {
+				a.cmd.Process.Signal(syscall.SIGSTOP)
+				defer a.cmd.Process.Signal(syscall.SIGCONT)
+				if a.renames("g.cpp", "new.cpp"); !c.apart {
+					edited()
+				}
+			})
+			if c.apart {
+				said = a.hears(edited)
+			}
+			contains(t, said, "a restart is needed", why)
+			if c.build {
+				a.poll("the new program", func() bool { return a.next()["f"] == "1007" })
+			}
+		})
+	}
+}
+
+// The first save takes everything that a library had of a file out of that.
+func TestPluginFileEmptiedFirst(t *testing.T) {
+	t.Parallel()
+	const more, other = "int g() { return 1; }\nint more() { return 0; }\n", "int other() { return 0; }\n"
+	count := func(base string) string {
+		return "static int n = 100;\nextern \"C\" int f() { return " + base + " + ++n; }\n"
+	}
+	for _, gone := range []bool{false, true} {
+		t.Run(fmt.Sprintf("gone %v", gone), func(t *testing.T) {
+			t.Parallel()
+			a := buildPart(t)
+			a.write("f.cpp", count("1000"))
+			if out, err := exec.Command("sh", filepath.Join(a.dir, "build.sh")).CombinedOutput(); err != nil {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			a.start(os.Getenv("HOTCRAFT_FAST"), nil, filepath.Join(a.dir, library("part")))
+			a.waitLogNote("compiled every file once")
+			a.poll("a higher count", func() bool { return a.next().num("f") >= 1200 })
+			if gone {
+				contains(t, a.hears(func() {
+					a.cmd.Process.Signal(syscall.SIGSTOP)
+					defer a.cmd.Process.Signal(syscall.SIGCONT)
+					a.write("g.cpp", more+count("2000"))
+					a.remove("f.cpp")
+					a.commands(func(db []command) []command {
+						return slices.DeleteFunc(db, func(c command) bool { return filepath.Base(c.File) == "f.cpp" })
+					})
+				}), "a restart is needed", "f.cpp is gone, and "+library("part")+" still has its old code")
+				if n := a.next().num("f"); n < 1200 || n >= 2000 {
+					t.Errorf("f is %d now", n)
+				}
+				return
+			}
+			a.patched(a.both(map[string]string{"f.cpp": other, "g.cpp": more + count("2000")}), "f")
+			if n := a.next().num("f"); n < 2200 {
+				t.Errorf("the count began again: f is %d", n)
+			}
 		})
 	}
 }

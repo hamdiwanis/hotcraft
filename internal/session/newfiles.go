@@ -368,8 +368,8 @@ func (s *Session) reload() {
 			u.like, u.objects = "", objects(list)
 		case len(list) == 0 && u.like != "":
 			s.entries = append(s.entries, *is)
-		case len(list) == 0 && s.part(u) && s.exe.part(u) == nil:
-			// a library that is loaded still has it
+		case len(list) == 0 && s.exe.part(u) == nil && (s.part(u) || u.lib && n.first[u.Source] != nil):
+			s.entries = append(s.entries, *is) // a library that is loaded, or will be, still has it
 		case len(list) == 0 && s.exe.part(u) != nil && (missing(u.Source) || !added) && s.wanted(u):
 			if missing(u.Source) {
 				n.away[u.Source] = time.Time{} // the build says so too: no editor is saving it
@@ -717,6 +717,10 @@ func (q *search) gone() {
 		remove(u.Source)
 	}
 	for _, u := range q.units {
+		if why := q.replaced(u); why != "" {
+			q.orphans.Reasons = append(q.orphans.Reasons, why)
+			continue
+		}
 		if _, gone := q.vanished(u); !gone && u.like != u.Source {
 			continue
 		}
@@ -750,6 +754,26 @@ func (q *search) gone() {
 			remove(u.Source)
 		}
 	}
+}
+
+// replaced says that another file of a library now has functions of one that is gone. Only a
+// build can take that out of the library.
+func (q *search) replaced(u *unit) string {
+	if !u.lib || !q.dropped(u.Source) {
+		return ""
+	}
+	for i, m := range q.mods {
+		f := m.prog.Objects[u.Source]
+		if m.part(u) == nil || f == nil {
+			continue
+		}
+		for _, c := range q.parts[i].Changes {
+			if c.Source != u.Source && c.New != nil && slices.ContainsFunc(functions(f), func(n string) bool { return defines(c.New, n) }) {
+				return fmt.Sprintf("%s is gone, and %s still has its old code", filepath.Base(u.Source), m.name())
+			}
+		}
+	}
+	return ""
 }
 
 // released reports whether this save ends the last use of what only this file has: another
