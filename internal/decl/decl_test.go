@@ -1,10 +1,12 @@
 package decl
 
 import (
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func view(texts ...string) *View {
@@ -134,5 +136,28 @@ func TestHas(t *testing.T) {
 		if got := Has(map[string]bool{c.names: true}, c.symbol); got != c.want {
 			t.Errorf("%s in %s: %v", c.names, c.symbol, got)
 		}
+	}
+}
+
+// #if and #else with braces of their own give every name the whole file.
+func TestLongOpenFile(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("#if A\nvoid f() {\n#else\nvoid g() {\n#endif\n}\n")
+	for i := range 4000 {
+		fmt.Fprintf(&b, "void f%d(int a, int b) { call%d(a, b, \"text\"); }\n", i, i)
+	}
+	text := b.String()
+	old, now := view(text), view(strings.Replace(text, "call7(a", "call7(b", 1))
+	began := time.Now()
+	if got := Broken(old, now); len(got) > 0 {
+		t.Errorf("%d are broken", len(got))
+	}
+	Changed(old, now)
+	now.Fixed()
+	if took := time.Since(began); took > 5*time.Second {
+		t.Errorf("it took %v", took)
+	}
+	if got := Broken(view(strings.Replace(text, "void f8(", "[[noreturn]] void f8(", 1)), old); !got["f8"] {
+		t.Error("f8 isn't broken")
 	}
 }

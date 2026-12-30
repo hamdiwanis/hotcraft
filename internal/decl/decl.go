@@ -309,13 +309,26 @@ func Broken(old, new *View) map[string]bool {
 	return out
 }
 
+// recall keeps the last result: if a file's braces don't match, all its names
+// have the same long text.
+func recall[T any](f func(text string) T) func(string) T {
+	var last string
+	is := f("")
+	return func(text string) T {
+		if text != last {
+			last, is = text, f(text)
+		}
+		return is
+	}
+}
+
 // says compares only what matches in each declaration.
 func says(old, new *View, what *regexp.Regexp) map[string]bool {
 	words := reaches(slices.Concat(old.files, new.files), nil, what.MatchString)
-	return changed(old, new, func(text string) string {
+	return changed(old, new, recall(func(text string) string {
 		return strings.Join(what.FindAllString(text, -1), " ") + " " +
 			strings.Join(slices.DeleteFunc(strings.Fields(text), func(t string) bool { return !words[t] }), " ")
-	}, func(n string) bool { return words[n] })
+	}), func(n string) bool { return words[n] })
 }
 
 var promise = regexp.MustCompile(`\b(_*[nN]oreturn_*|_*nothrow_*|_*returns_twice_*|(noexcept|throw)( \([^()]*(\([^()]*\)[^()]*)*\))?)( |$)`)
@@ -367,9 +380,9 @@ func changed(old, new *View, of func(text string) string, matters func(word stri
 	files := slices.Concat(old.files, new.files)
 	moving := reaches(files, first, func(string) bool { return false })
 	maps.DeleteFunc(moving, func(n string, _ bool) bool { return !matters(n) })
-	uses := func(text string) bool {
+	uses := recall(func(text string) bool {
 		return slices.ContainsFunc(strings.Fields(text), func(t string) bool { return moving[t] })
-	}
+	})
 	tests := func(side []*File) (out []string) {
 		for _, f := range side {
 			out = append(out, f.tests...)
@@ -428,12 +441,13 @@ func (v *View) Fixed() map[string]bool {
 				slices.ContainsFunc(strings.Fields(text), macro.MatchString)
 		}
 		words := reaches(v.files, nil, says)
+		is := recall(func(text string) bool {
+			return says(text) || slices.ContainsFunc(strings.Fields(text), func(t string) bool { return words[t] })
+		})
 		v.fixed = map[string]bool{}
 		for _, f := range v.files {
 			for n, list := range f.funcs {
-				if slices.ContainsFunc(list, func(t string) bool {
-					return says(t) || slices.ContainsFunc(strings.Fields(t), func(t string) bool { return words[t] })
-				}) {
+				if slices.ContainsFunc(list, is) {
 					v.fixed[n] = true
 				}
 			}
