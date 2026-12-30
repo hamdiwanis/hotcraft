@@ -1793,7 +1793,7 @@ func (s *Session) save(files map[string]bool, hit map[*unit]bool, waiting bool, 
 		var re *link.Restart
 		for _, u := range slices.Concat(units, gone) {
 			u.pending = err != nil && keep
-			u.waiting = errors.As(err, &re) && (re.Broken || len(s.starting) > 0) && !keep
+			u.waiting = errors.As(err, &re) && (re.Futile() || len(s.starting) > 0) && !keep
 			if err == nil {
 				u.was = compiled{}
 			}
