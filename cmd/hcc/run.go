@@ -953,7 +953,10 @@ func (r *runner) look() error {
 		r.team.finish(r, nil)
 		return nil
 	}
-	r.seen, r.brought, r.behind, r.stuck = now, "", false, nil
+	r.seen, r.brought, r.behind = now, "", false
+	if !errors.As(err, new(*session.Repeated)) {
+		r.stuck = nil
+	}
 	took := did.took
 	defer r.addNew()
 	if r.crashedUpTo(r.s.Early()); r.hopeless != nil {
