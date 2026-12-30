@@ -113,7 +113,7 @@ hcc watch | jq --unbuffered -r 'select(.event == "compile_error").errors[] | "\(
 | `name` | What hcc calls the program, if it [runs several](processes.md). Each has a status of its own, with the same `hcc`. |
 | `program`, `args`, `build` | What was started, and the `-build` command. `hcc test` has one of its own. There are no `args` if a script starts the program. |
 | `attached` | `true` if hcc didn't start the program (`hcc attach`). It can't restart it then. |
-| `state` | `running`, `stopped` (by a signal or a debugger; hcc goes on when the program does), `crashed` (it waits, and a save goes on from there), `starting` (a script has to start it), `building`, or `waiting`: no program is left, and the next save starts it. |
+| `state` | `running`, `stopped` (by a signal or a debugger; hcc goes on when the program does), `crashed` (it waits, and a save goes on from there), `starting` (a script has to start it), `building`, or `waiting`: no program is left, and the next save starts it. It's also `waiting` for a moment before the first start; `watching` follows. |
 | `files` | How many files are watched. |
 | `paused` | `true` if saves wait for `hcc patch`. |
 | `changed` | The files that wait then. One that was saved and is as before doesn't count. |

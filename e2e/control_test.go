@@ -230,8 +230,13 @@ func TestWatchCommand(t *testing.T) {
 
 	a.start("", nil)
 	first := a.next()
-	if w := here.next("attached"); w.HCC != a.cmd.Process.Pid || w.Status.PID != first.num("pid") || w.Status.Program != filepath.Join(a.dir, "app") {
-		t.Errorf("attached to %+v", w)
+	w := here.next("attached")
+	pid := w.Status.PID
+	if pid == 0 && w.Status.State == "waiting" { // it came before the program
+		pid = here.next("watching").PID
+	}
+	if w.HCC != a.cmd.Process.Pid || pid != first.num("pid") || w.Status.Program != filepath.Join(a.dir, "app") {
+		t.Errorf("attached to %+v, pid %d", w, pid)
 	}
 	all.next("attached")
 	mistake := func(d control.Diagnostics) bool {

@@ -252,8 +252,9 @@ func TestNewFileInBuild(t *testing.T) {
 	contains(t, a.edit("main.cpp", oldExtra, newExtra), "a restart is needed", "the program has no from_new_file(int)")
 	a.waitLogFrom(from, "the build failed")
 	a.write("new.h", newHeader)
-	said := a.hears(func() { a.write("new.cpp", newFile) })
-	a.patched(said, "extra()", "*")
+	from = len(a.snapshot(&a.log))
+	a.write("new.cpp", newFile)
+	a.waitLogFrom(from, "✓ patched extra()") // new.h may have started another build that fails
 	a.want(a.counts("extra", 2), "pid", first["pid"])
 
 	// A build that has the file, but no command for it.
