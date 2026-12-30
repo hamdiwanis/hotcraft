@@ -261,7 +261,8 @@ func TestLocksOfStoppedThreads(t *testing.T) {
 // The program's own files get the numbers that they would get without hotcraft.
 func TestFileNumbers(t *testing.T) {
 	t.Parallel()
-	cmd, _ := start(t, build(t, "testdata/spin.c"))
+	cmd, out := start(t, build(t, "testdata/spin.c"))
+	bufio.NewScanner(out).Scan() // while it starts, its loader has files open
 	low := func() (n []string) {
 		files, err := os.ReadDir(fmt.Sprintf("/proc/%d/fd", cmd.Process.Pid))
 		if err != nil {

@@ -152,6 +152,8 @@ func TestDeletedHeaderInterrupted(t *testing.T) {
 func TestEarlyDeletedHeaderInterrupted(t *testing.T) {
 	t.Parallel()
 	a := lacking(t)
+	a.write("hotcraft.json", `{"jobs": 2}`) // slow.c must not hold the only place
+	a.cwd = a.dir
 	a.touch("hold")
 	a.start("off", nil, a.dir)
 	a.next()

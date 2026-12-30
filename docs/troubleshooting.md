@@ -105,6 +105,7 @@ help either. Make a clean build then.
 | `the program has ended` | Start it again |
 | `pid 42 isn't a program that can be edited: it isn't a 64-bit program, or it hasn't begun yet` | A process of the system, or a 32-bit program |
 | `app isn't the file that the program was started from any more, most likely because it was built again. Start the program again` | Do that |
+| `the program keeps starting others in its place; try again` | It calls `exec` again and again, such as a script that starts one. Try again once it has become the program you want |
 | `its code isn't the same as in its file any more: hcc has edited it before, or a debugger has set breakpoints. Start it again` | Do that |
 | `hcc is already editing this program (pid 4711)`<br>`hcc is already editing this program` | End the other hcc first |
 | `an hcc that has ended (pid 4711) patched it at 14:05: draw(). Only that one knew what the program runs now, so start the program again` | Do that |
