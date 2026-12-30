@@ -412,6 +412,9 @@ func (l *linker) thread(pl *place, s *obj.Sym, r obj.Reloc) (module, offset uint
 		if source = in.file; source != "" {
 			f = l.file(source)
 			d = f.Defs[name]
+			if was := l.find(source, d.Atom); was != nil && was.FP != dropped {
+				k, s = was, &obj.Sym{Name: name, Off: d.Off} // under another name
+			}
 		}
 	}
 	switch {

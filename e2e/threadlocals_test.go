@@ -101,3 +101,41 @@ func TestRefusedThreadLocals(t *testing.T) {
 		a.edit("main.cpp", c.new, c.old)
 	}
 }
+
+// A static thread-local that becomes one of another file keeps its value in
+// each thread.
+func TestMovedThreadLocal(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ name, ext, spelled, to string }{
+		{"C, file of the build", ".c", "_Thread_local", "other"},
+		{"C, new file", ".c", "_Thread_local", "new"},
+		{"C++, file of the build", ".cpp", "thread_local", "other"},
+		{"C++, new file", ".cpp", "thread_local", "new"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			other := "int other(void) { return 1; }\n"
+			count := "static " + c.spelled + " long uses = 1000;\nlong use(void) { return ++uses; }\n"
+			a := buildFiles(t, map[string]string{
+				"count" + c.ext: count,
+				"other" + c.ext: other,
+				"main" + c.ext:  "#include <stdio.h>\n#include <unistd.h>\nlong use(void);\nint other(void);\nint main(void) {\n\tfor (int tick = 1;; tick++) {\n\t\tprintf(\"tick=%d uses=%ld other=%d pid=%d\\n\", tick, use(), other(), (int)getpid());\n\t\tfflush(stdout);\n\t\tusleep(5000);\n\t}\n}\n",
+			}, func(string) []string { return []string{"-g", "-O0"} })
+			a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+			first := a.next()
+			files := map[string]string{"count" + c.ext: "extern " + c.spelled + " long uses;\nlong use(void) { return ++uses + 1000000; }\n"}
+			files[c.to+c.ext] = c.spelled + " long uses = 1000;\n"
+			if c.to == "other" {
+				files[c.to+c.ext] += other
+			}
+			contains(t, a.both(files), "patched use", "The variables keep their values")
+			if st := a.next(); st.num("uses") != 1001000+st.num("tick") || st["pid"] != first["pid"] {
+				t.Errorf("it lost its value: %v", st)
+			}
+			a.edit("count"+c.ext, "1000000", "2000000")
+			if st := a.next(); st.num("uses") != 2001000+st.num("tick") {
+				t.Errorf("it lost its value with the next save: %v", st)
+			}
+		})
+	}
+}

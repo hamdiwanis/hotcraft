@@ -1072,12 +1072,12 @@ func (l *linker) extern(s *obj.Sym, threadLocal bool) (uint64, error) {
 		if d.Picks {
 			return 0, picked(s.Name)
 		}
+		if k := l.find(src, d.Atom); k != nil && k.FP != dropped && (d.Atom.Kind != obj.ROData || k.FP == f.Fingerprint(d.Atom)) {
+			return l.at(k, d.Off) // under another name
+		}
 		if d.Atom.Kind == obj.TLS {
 			v, err := l.newThreadLocal(f, src, d.Atom)
 			return v + d.Off, err
-		}
-		if k := l.find(src, d.Atom); k != nil && k.FP != dropped && (d.Atom.Kind != obj.ROData || k.FP == f.Fingerprint(d.Atom)) {
-			return l.at(k, d.Off) // under another name
 		}
 		if (d.Atom.Kind == obj.Data || d.Atom.Kind == obj.BSS) && l.absent[src][d.Atom.Name()] {
 			return 0, lostError(d.Atom.Name())
