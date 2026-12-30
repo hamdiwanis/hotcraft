@@ -288,6 +288,29 @@ func TestRenamedSourceWithMistake(t *testing.T) {
 	})
 }
 
+// A save that is refused takes a source from the list, and the next one brings it back. Later
+// it gets another name.
+func TestSourceBackAfterRefusal(t *testing.T) {
+	t.Parallel()
+	eachLanguage(t, func(t *testing.T, ext string) {
+		a := leveled(t, ext, "-O0", map[string]string{"a": "long f(void) { return 1; }\n"})
+		first := a.next()
+		a.patched(a.edit("a"+ext, "return 1;", "return 2;"), "*")
+		contains(t, a.lists(map[string]string{"a" + ext: "", "b" + ext: "long nothere(long);\nlong f(void) { return nothere(1); }\n"}), "not patched", "the program has no nothere")
+		a.patched(a.lists(map[string]string{"a" + ext: "long f(void) { return 3; }\n", "b" + ext: ""}), "*")
+		a.want(a.next(), "v", "3", "pid", first["pid"])
+		a.patched(a.edit("a"+ext, "return 3;", "return 4;"), "*")
+		a.want(a.next(), "v", "4", "pid", first["pid"])
+		for _, no := range []string{"Nothing in the program uses it yet", "doesn't have a" + ext} {
+			if n := a.logged(no); n > 0 {
+				t.Errorf("hcc says %q", no)
+			}
+		}
+		a.patched(a.lists(map[string]string{"a" + ext: "", "c" + ext: "long f(void) { return 5; }\n"}), "*")
+		a.want(a.next(), "v", "5", "pid", first["pid"])
+	})
+}
+
 // A constant that other files use goes to a new file, and changes there.
 func TestConstantInNewFile(t *testing.T) {
 	const use = "extern const char k[8];\nlong f(void) { return k[0]; }\n"
