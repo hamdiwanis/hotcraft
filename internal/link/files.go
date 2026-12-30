@@ -373,6 +373,37 @@ func tell(sources []string) string {
 	return strings.Join(names, " and ")
 }
 
+// orphaned refuses code that begins to use a variable that only the program still has. No
+// build could link it, or another variable is to come in its place.
+func (l *linker) orphaned() {
+	names := maps.Clone(l.orphans)
+	for _, c := range l.changes {
+		old := l.Objects[c.Source]
+		if old == nil {
+			continue
+		}
+		for n, d := range old.Defs {
+			if strong(old, n) && isVariable(d.Atom) && l.Globals[n] != nil && !defines(c.New, n) {
+				names = with(names, n, true)
+			}
+		}
+	}
+	if len(names) == 0 {
+		return
+	}
+	for _, src := range l.members() {
+		maps.DeleteFunc(names, func(n string, _ bool) bool { return has(l.file(src), n, true) })
+	}
+	for _, c := range l.changes {
+		for _, n := range slices.Sorted(maps.Keys(names)) {
+			if old := l.Objects[c.Source]; c.New != nil && refers(c.New, n) && (old == nil || !refers(old, n) && !defines(old, n)) {
+				l.reason("%s uses the variable %s, and no file has that anymore", filepath.Base(c.Source), n)
+			}
+		}
+	}
+	l.patch.commit = append(l.patch.commit, func() { l.orphans = names })
+}
+
 // moves finds functions that went to another file. They keep their address, and
 // the static variables they use keep their values.
 func (l *linker) moves() []transfer {
@@ -452,6 +483,7 @@ func (l *linker) moves() []transfer {
 		}
 	}
 	l.values()
+	l.orphaned()
 	for _, m := range l.patch.Moves {
 		for _, a := range l.ranIn(m) {
 			for _, b := range parts(a) {

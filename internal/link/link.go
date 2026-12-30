@@ -76,6 +76,8 @@ type Program struct {
 	past     past
 	renewals int                        // patches that gave something a new address
 	ran      map[string]map[string]bool // by source file: what ran to set up its globals
+	tlsRoom  Threads                    // the room that the first thread-locals got at a restart
+	orphans  map[string]bool            // variables of the program that no file defines anymore
 	homeless map[string]string          // functions of the program that no file defines anymore, and the last that did
 	adrift   map[string]holder          // variables that it still uses, but no file defines anymore, by id
 	loose    map[string]string          // what was loaded from a new file that didn't go live then, and that file

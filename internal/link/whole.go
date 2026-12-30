@@ -30,9 +30,7 @@ type Held struct {
 	Mentions func(name string) (bool, error) // whether a library refers to a name
 	Read     func(addr, n uint64) ([]byte, error)
 	Threads  Threads
-	Module   uint64 // the number for __tls_get_addr of the library that Threads is in
-	Base     uint64 // where that library's thread-locals begin, from the thread pointer
-	Exact    bool   // the sizes of variables don't include padding
+	Exact    bool // the sizes of variables don't include padding
 }
 
 // Threads is free room that every thread has a copy of.
@@ -41,6 +39,8 @@ type Threads struct {
 	Image  uint64 // where new threads get their copy from
 	Here   uint64 // the copy of the only thread there is
 	Size   uint64
+	Module uint64 // the number for __tls_get_addr of the library that has it
+	Base   uint64 // where that library's thread-locals begin, from the thread pointer
 }
 
 type Stretch struct {
@@ -136,6 +136,7 @@ func (p *Program) link(units []Unit, held *Held) (*Patch, error) {
 		entries: map[int][]*item{}, starts: map[int]bool{}, lowest: map[string]uint64{},
 	}
 	w.whole = w
+	p.tlsRoom = held.Threads
 	w.collect()
 	w.connect()
 	w.compare()
@@ -567,6 +568,8 @@ func (w *whole) stale(it *item) {
 		it.state = placed
 		if it.a.Kind == obj.TLS && w.held.Threads.Size == 0 {
 			w.reason("new thread-local variable: %s", it.names[0].Name)
+		} else if it.a.Kind == obj.TLS && it.a.Align > 64 {
+			w.reason("the alignment of the new thread-local %s is too large", it.names[0].Name)
 		}
 		if custom(w.units[it.unit].Latest, it.a.Section) {
 			w.reason("%s can't stay in its section", it.names[0].Name)

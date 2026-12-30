@@ -46,14 +46,14 @@ type around struct {
 	left     []*part              // that the program had once
 	added    []string             // sources that are new in db
 	dropped  []string
-	unlisted map[string]bool    // sources that db had once, but not now
-	options  []string           // why other compiler options need a restart
-	missed   []string           // sources that the program was built from, but that weren't in db
-	said     string             // why the last save wasn't patched
-	refused  int64              // when that was last told
-	standIns map[string]*unit   // by key: new sources, compiled like one of a library that is gone
-	misfits  map[string]version // by key: those that didn't compile
-	strayed  bool               // one of them kept the last save out
+	unlisted map[string]bool  // sources that db had once, but not now
+	options  []string         // why other compiler options need a restart
+	missed   []string         // sources that the program was built from, but that weren't in db
+	said     string           // why the last save wasn't patched
+	refused  int64            // when that was last told
+	standIns map[string]*unit // by key: new sources, compiled like one of a library that is gone
+	hinted   map[string]bool  // sources that are gone, and hcc has said that a new file may have their code
+	strayed  bool             // one of them kept the last save out
 }
 
 // NewFile is a source that the program had nothing of.
@@ -295,7 +295,7 @@ func (a *around) settle(b *build) {
 	a.files, a.folders, a.inside = map[string]version{}, map[string]bool{}, map[string]bool{}
 	a.changed, a.came, a.arrived = map[string]bool{}, map[string]bool{}, map[string]bool{}
 	a.unlisted = map[string]bool{}
-	a.away, a.units, a.standIns, a.misfits = map[string]time.Time{}, map[string]*unit{}, map[string]*unit{}, map[string]version{}
+	a.away, a.units, a.standIns, a.hinted = map[string]time.Time{}, map[string]*unit{}, map[string]*unit{}, map[string]bool{}
 }
 
 func header(path string) bool {
@@ -1241,7 +1241,7 @@ func (s *Session) unlisted(b *build, im *image.Image, libs []*image.Image) []com
 				return b.listed[f] != nil || slices.Contains(b.unread.files, f) || compdb.Dialect(f) == "" || missing(f) || added(f) || before(f)
 			})...)
 		}
-		for _, v := range s.standIns(u, distinct(news)) {
+		for _, v := range s.standIns(u, distinct(news), func(string) bool { return true }, time.Minute) {
 			if u.last.file == nil || len(inBoth(u.last.file, u.Source, v.last.file, v.Source)) > 0 {
 				out = append(out, v.Entry)
 			}

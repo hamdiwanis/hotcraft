@@ -215,6 +215,12 @@ func TestFirstThreadLocalRestart(t *testing.T) {
 			if st := a.next(); st.num("count") != st.num("tick") || st["other"] != "1" {
 				t.Errorf("each thread has its own, and one that begins again: %v", st)
 			}
+			for _, e := range [][]string{{"return ++n;", "return 1000 + ++n;"}, {"return 1000 + ++n;", "static thread_local int more = 5; return 995 + more + ++n;"}} {
+				a.patched(a.edit("count.cpp", e...), "count()", "*")
+				if st := a.next(); st.num("count") != 1000+st.num("tick") || st["other"] != "1001" {
+					t.Errorf("after the next save: %v", st)
+				}
+			}
 		})
 	}
 }

@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"cmp"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -373,48 +375,59 @@ func TestRecentOrder(t *testing.T) {
 	}
 }
 
-// Many files can be new when a source is gone, and some don't compile.
+// Many files can be new when a source is gone, and some don't compile. A macro can make the
+// names.
 func TestStandIns(t *testing.T) {
 	t.Parallel()
-	p := newTrial(t)
-	p.around.settle(&build{})
-	p.write("a.cpp", "int value() { return 1; }\n")
-	p.compiles(true, 1)
-	var files []string
-	add := func(name, text string) {
-		files = append(files, filepath.Join(p.dir, name))
-		os.WriteFile(files[len(files)-1], []byte(text), 0o644)
-	}
-	for i := range 40 {
-		add(fmt.Sprintf("other%d.cpp", i), fmt.Sprintf("int other%d() { return 1; } // no invalued\n", i))
-	}
-	add("b.cpp", "int value() { return 2; }\n")
-	add("broken.cpp", "#include \"missing.h\"\nint value() { return 2; }\n")
-	time.Sleep(60 * time.Millisecond)
-	find := func(units int) {
-		t.Helper()
-		var names []string
-		for _, v := range p.standIns(p.u, files) {
-			names = append(names, filepath.Base(v.Source))
-		}
-		if !slices.Equal(names, []string{"b.cpp"}) || len(p.around.standIns) != units {
-			t.Errorf("found %v among %d", names, len(p.around.standIns))
-		}
-	}
-	runs := func() int {
-		b, _ := os.ReadFile(filepath.Join(p.dir, "runs"))
-		return len(b)
-	}
-	find(2)
-	before := runs()
-	if find(2); runs() != before {
-		t.Error("it compiled files again that didn't change")
-	}
-	p.write("broken.cpp", "#include \"missing.h\"\nint value() { return 3; }\n")
-	if find(2); runs() == before {
-		t.Error("it didn't try a file again that changed")
-	}
-	if n := len(likely(p.u, files[:5])); n != 5 {
-		t.Errorf("%d of 5 files, but a macro may have made the name", n)
+	for _, macro := range []bool{false, true} {
+		t.Run(fmt.Sprintf("macro %v", macro), func(t *testing.T) {
+			t.Parallel()
+			p := newTrial(t)
+			var said []string
+			p.Notice = func(s string) { said = append(said, s) }
+			p.around.settle(&build{})
+			p.write("a.cpp", "int value() { return 1; }\n")
+			p.compiles(true, 1)
+			var files []string
+			add := func(name, text string) {
+				files = append(files, filepath.Join(p.dir, name))
+				os.WriteFile(files[len(files)-1], []byte(text), 0o644)
+			}
+			for i := range 6 {
+				add(fmt.Sprintf("other%d.cpp", i), fmt.Sprintf("int other%d() { return 1; } // no invalued\n", i))
+			}
+			add("user.cpp", "int value();\nint user() { return value(); }\n")
+			text := "int value() { return 2; }\n"
+			if macro {
+				text = "#define NAME(x) val##x\nint NAME(ue)() { return 2; }\n"
+			}
+			add("b.cpp", text)
+			add("broken.cpp", "#include \"missing.txt\"\nint value() { return 2; }\n")
+			time.Sleep(60 * time.Millisecond)
+			find := func(limit time.Duration, saved string) bool {
+				return slices.ContainsFunc(p.standIns(p.u, files, func(f string) bool { return filepath.Base(f) == saved }, limit), func(v *unit) bool { return filepath.Base(v.Source) == "b.cpp" })
+			}
+			if find(0, "") || len(said) != 1 || !strings.Contains(said[0], "a.cpp of a library is gone") {
+				t.Errorf("without time to look, it says %q", said)
+			}
+			if !find(time.Minute, "b.cpp") {
+				t.Error("b.cpp isn't found")
+			}
+			if tried := p.around.standIns; !macro && slices.ContainsFunc(slices.Collect(maps.Values(tried)), func(v *unit) bool { return strings.HasPrefix(filepath.Base(v.Source), "other") && v.current() }) {
+				t.Error("files that can't be it were compiled")
+			}
+			p.around.hinted = map[string]bool{}
+			if !find(time.Minute, "") || len(said) != 1 {
+				t.Errorf("it isn't found anymore, or it says %q", said)
+			}
+			files = files[len(files)-1:]
+			if find(time.Minute, ""); len(said) != 2 || !strings.Contains(said[1], "broken.cpp") {
+				t.Errorf("nothing about the file that doesn't compile: %q", said)
+			}
+			p.write("missing.txt", "\n")
+			if out := p.standIns(p.u, files, func(string) bool { return false }, time.Minute); len(out) != 1 {
+				t.Error("it isn't tried again with what it lacked")
+			}
+		})
 	}
 }

@@ -194,3 +194,26 @@ func TestMovedClosures(t *testing.T) {
 		})
 	}
 }
+
+// A file begins to use a variable that is only in the program anymore. The one that comes in
+// its place is in a file that hcc refused.
+func TestUsesDeletedVariable(t *testing.T) {
+	t.Parallel()
+	a := buildFiles(t, map[string]string{
+		"count.cpp": "struct R { int a; };\nstatic R r = {1};\nstatic long uses = 1000;\nlong use() { return ++uses + r.a - 1; }\n",
+		"other.cpp": "long uses = 77000;\nlong other() { return ++uses; }\n",
+		"third.cpp": "long third() { return 3; }\n",
+		"main.cpp":  "#include <cstdio>\n#include <unistd.h>\nlong use();\nlong other();\nlong third();\nint main() {\n\tfor (int tick = 1;; tick++) {\n\t\tprintf(\"tick=%d uses=%ld other=%ld third=%ld pid=%d\\n\", tick, use(), other(), third(), (int)getpid());\n\t\tfflush(stdout);\n\t\tusleep(5000);\n\t}\n}\n",
+	}, func(string) []string { return []string{"-g", "-O0"} })
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+	a.next()
+	a.both(map[string]string{"other.cpp": "long other() { return 1; }\n"})
+	a.refused(a.edit("count.cpp", "int a", "long a", "static long uses", "long uses"))
+	a.refused(a.edit("third.cpp", "long third() { return 3; }", "extern long uses;\nlong third() { return uses; }"), "third.cpp uses the variable uses, and no file has that anymore")
+	a.want(a.next(), "third", "3")
+	a.both(map[string]string{"other.cpp": "long uses = 77000;\nlong other() { return ++uses; }\n", "count.cpp": a.read("count.cpp", "long a", "int a", "\nlong uses", "\nstatic long uses")})
+	a.edit("third.cpp", "return uses", "return uses + 0")
+	if st := a.next(); st.num("third") < 77000 {
+		t.Errorf("the variable is back: %v", st)
+	}
+}

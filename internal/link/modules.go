@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"runtime"
 	"slices"
 
 	"github.com/hamdiwanis/hotcraft/internal/obj"
@@ -378,6 +379,9 @@ func (l *linker) target(pl *place, s *obj.Sym, r obj.Reloc, unwind bool) (uint64
 	if err == nil && module == blockModule {
 		return off | inBlock, nil
 	}
+	if err == nil && l.TLSModule == 0 && l.tlsRoom.Module != 0 && module == l.tlsRoom.Module {
+		return l.tlsRoom.Base + off, nil
+	}
 	if err == nil && (module != l.TLSModule || l.Late) {
 		err = fmt.Errorf("hcc doesn't know where the thread-local variable %s of a library is", s.Name)
 	}
@@ -393,13 +397,10 @@ func (l *linker) thread(pl *place, s *obj.Sym, r obj.Reloc) (module, offset uint
 	if l.whole != nil {
 		if it, _, _ := l.whole.target(s); it != nil {
 			at, err := l.whole.resolve(pl, s, r, false)
-			if h := l.whole.held; l.TLSModule == 0 { // the program has no thread-locals of its own
-				if err == nil && h.Module == 0 {
-					err = fmt.Errorf("new thread-local variable: %s", s.Name)
-				}
-				return h.Module, at - h.Base, err
+			if err != nil {
+				return 0, 0, err
 			}
-			return l.TLSModule, at - l.TLSBase, err
+			return l.block(s, at)
 		}
 	}
 	name, k := s.Name, l.Globals[s.Name]
@@ -441,7 +442,18 @@ func (l *linker) thread(pl *place, s *obj.Sym, r obj.Reloc) (module, offset uint
 	if off, ok := blockOffset(k.Addr); ok {
 		return blockModule, off + s.Off, nil
 	}
-	return l.TLSModule, k.Addr - l.TLSBase + s.Off, nil
+	return l.block(s, k.Addr+s.Off)
+}
+
+// block returns the module and the offset of a thread-local that has the same place from
+// the thread pointer in every thread.
+func (l *linker) block(s *obj.Sym, at uint64) (module, offset uint64, err error) {
+	if l.TLSModule == 0 && l.tlsRoom.Module != 0 {
+		return l.tlsRoom.Module, at - l.tlsRoom.Base, nil
+	} else if l.TLSModule == 0 && l.whole != nil && runtime.GOARCH == "amd64" {
+		return 0, 0, fmt.Errorf("new thread-local variable: %s", s.Name)
+	}
+	return l.TLSModule, at - l.TLSBase, nil
 }
 
 func (l *linker) applyPair(pl *place, r obj.Reloc, at uint64) error {

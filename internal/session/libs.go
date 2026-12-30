@@ -1576,7 +1576,7 @@ func (q *search) stranded(units []*unit, saved map[string]bool, patches []*link.
 			if units == nil && !m.fresh {
 				continue
 			}
-			for _, u := range q.standIns(m.parts[src].unit, strays) {
+			for _, u := range q.standIns(m.parts[src].unit, strays, func(f string) bool { return saved[f] }, time.Second) {
 				if was := m.prog.Objects[src]; was != nil && len(inBoth(was, src, u.last.file, u.Source)) > 0 {
 					q.others = slices.DeleteFunc(q.others, func(f string) bool { return f == u.Source })
 				}
@@ -1605,59 +1605,87 @@ func (q *search) stranded(units []*unit, saved map[string]bool, patches []*link.
 func (q *search) strays(units []*unit, saved map[string]bool) []string {
 	n := &q.around
 	now := q.survey()
-	if slices.ContainsFunc(slices.Collect(maps.Keys(saved)), header) {
-		n.misfits = map[string]version{}
-	}
 	return slices.DeleteFunc(slices.Sorted(maps.Keys(n.changed)), func(f string) bool {
 		return missing(f) || units != nil && !q.Rebuilds && !saved[f] && !slices.Contains(now, f) && !slices.Contains(n.added, f) ||
 			slices.ContainsFunc(q.units, func(u *unit) bool { return u.Source == f })
 	})
 }
 
-// standIns compiles those of the files that may be a source that is gone, like that one. What
-// doesn't compile isn't tried again until it changes, or a header.
-func (s *Session) standIns(u *unit, files []string) (out []*unit) {
+// standIns compiles the files that may be a source that is gone, like that one: first those
+// that have its names, and the others, where a macro or an included file may make them, if
+// that found nothing. That stops after a while, and hcc says which ones are left. Later it
+// only looks at those that were saved.
+func (s *Session) standIns(u *unit, files []string, saved func(f string) bool, limit time.Duration) (out []*unit) {
 	n := &s.around
-	var all, late []*unit
-	for _, f := range likely(u, files) {
-		v := s.standIn(u, f)
-		if n.standIns[v.key] == nil {
-			n.standIns[v.key] = v
+	began := time.Now()
+	with, others := likely(u, files)
+	fits := func(v *unit) bool {
+		return v.current() && v.last.file != nil && (u.last.file == nil || len(inBoth(u.last.file, u.Source, v.last.file, v.Source)) > 0)
+	}
+	var left []string
+	for i, files := range [][]string{with, others} {
+		if i > 0 && slices.ContainsFunc(out, fits) {
+			break
 		}
-		v = n.standIns[v.key]
-		if all = append(all, v); !v.current() && n.misfits[v.key] != versions([]string{f})[f] {
-			late = append(late, v)
+		var late []*unit
+		for _, f := range files {
+			v := s.standIn(u, f)
+			if n.standIns[v.key] == nil {
+				n.standIns[v.key] = v
+			}
+			if v = n.standIns[v.key]; v.current() {
+				out = append(out, v)
+			} else if i == 0 || !n.hinted[u.Source] || saved(f) {
+				late = append(late, v)
+			}
+		}
+		slices.SortStableFunc(late, func(a, b *unit) int { return a.since.Compare(b.since) }) // what didn't compile comes last
+		for some := range slices.Chunk(late, max(s.settings.jobs(), 1)) {
+			if time.Since(began) < limit {
+				s.compile(some)
+			}
+			for _, v := range some {
+				if v.current() {
+					out = append(out, v)
+				} else {
+					left, v.since = append(left, filepath.Base(v.Source)), time.Now()
+				}
+			}
 		}
 	}
-	_, errs := s.compile(late)
-	for i, v := range late {
-		if delete(n.misfits, v.key); errs[i] != nil && s.ctx.Err() == nil {
-			n.misfits[v.key] = versions([]string{v.Source})[v.Source]
-		}
+	if out = slices.DeleteFunc(out, func(v *unit) bool { return v.last.file == nil }); slices.ContainsFunc(out, fits) || len(left) == 0 || n.hinted[u.Source] || s.ctx.Err() != nil {
+		return out
 	}
-	return slices.DeleteFunc(all, func(v *unit) bool { return !v.current() || v.last.file == nil })
+	n.hinted[u.Source] = true
+	if rest := len(left) - 3; rest > 1 {
+		left = append(left[:3], fmt.Sprintf("%d more", rest))
+	}
+	if s.Notice != nil {
+		s.Notice(fmt.Sprintf("%s of a library is gone, and one of these new files may have its code, but isn't compiled so far: %s. If so, the library needs a build", filepath.Base(u.Source), strings.Join(left, ", ")))
+	}
+	return out
 }
 
-// likely returns the files that have a name of a source in their text. If none has, a
-// macro can make the names.
-func likely(u *unit, files []string) []string {
-	const few = 8
-	files = slices.DeleteFunc(slices.Clone(files), func(f string) bool { return compdb.Dialect(f) != compdb.Dialect(u.Source) })
-	if u.last.file == nil {
-		return files
-	}
+// likely divides the files by whether their text has a name of a source.
+func likely(u *unit, files []string) (with, others []string) {
 	words := map[string]bool{}
-	for _, n := range ownNames(u.last.file, u.Source) {
-		words[spelled(bare(n))] = true
+	if u.last.file != nil {
+		for _, n := range ownNames(u.last.file, u.Source) {
+			words[spelled(bare(n))] = true
+		}
 	}
-	with := slices.DeleteFunc(slices.Clone(files), func(f string) bool {
+	for _, f := range files {
+		if compdb.Dialect(f) != compdb.Dialect(u.Source) {
+			continue
+		}
 		text, _ := os.ReadFile(f)
-		return !words[""] && !slices.ContainsFunc(named.FindAll(text, -1), func(w []byte) bool { return words[string(w)] })
-	})
-	if len(with) == 0 && len(files) <= few {
-		return files
+		if slices.ContainsFunc(named.FindAll(text, -1), func(w []byte) bool { return words[string(w)] }) {
+			with = append(with, f)
+		} else {
+			others = append(others, f)
+		}
 	}
-	return with
+	return with, others
 }
 
 // spelled returns how the source spells the last part of a symbol's name, or "" if it isn't clear.
