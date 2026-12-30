@@ -270,6 +270,24 @@ func (r *runner) postpone(c *control.Call) bool {
 	return true
 }
 
+// aside does short work during a build. Requests that come meanwhile don't wait for the
+// end of the build.
+func (r *runner) aside(work func()) error {
+	n := len(r.hold.calls)
+	work()
+	if len(r.hold.calls) <= n {
+		return nil
+	}
+	came := slices.Clone(r.hold.calls[n:])
+	r.hold.calls = r.hold.calls[:n]
+	for _, c := range came {
+		if err := r.answer(c); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (r *runner) postponed() error {
 	for len(r.hold.calls) > 0 {
 		c := r.hold.calls[0]

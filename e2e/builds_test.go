@@ -5,9 +5,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/hamdiwanis/hotcraft/internal/control"
 )
 
 // stepped has a program that make builds with step.sh, one run for each file and one for
@@ -325,6 +330,38 @@ func TestRestartDuringBuild(t *testing.T) {
 			}
 		})
 	}
+}
+
+// hcc looks for a crash again and again during a build, and a request can come right then.
+func TestRestartsDuringBuild(t *testing.T) {
+	t.Parallel()
+	a := stepped(t, true, "", nil)
+	a.env = append(a.env, "HOTCRAFT_RESTART=build")
+	a.running("make")
+	a.touch("before.link.2")
+	from := len(a.snapshot(&a.log))
+	a.edit("s.h", "int x;", "int x, y;")
+	a.exists("at.link.2")
+	all := control.Sessions()
+	i := slices.IndexFunc(all, func(s control.Session) bool { return s.PID == a.cmd.Process.Pid })
+	if i < 0 {
+		t.Fatal("hcc has no socket")
+	}
+	var callers sync.WaitGroup
+	for range 4 {
+		callers.Go(func() {
+			for end := time.Now().Add(time.Second); time.Now().Before(end); {
+				if err := all[i].Call("restart", nil, nil, 5*time.Second); err == nil || !strings.Contains(err.Error(), "a build is under way already") {
+					t.Errorf("got %v", err)
+					return
+				}
+			}
+		})
+	}
+	callers.Wait()
+	a.remove("before.link.2")
+	a.waitLogFrom(from, "● restarted")
+	a.want(a.next(), "size", "8")
 }
 
 // Only the build knows c.c when that is saved during its compile, and then it fails.

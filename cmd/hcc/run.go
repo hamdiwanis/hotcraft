@@ -1546,7 +1546,10 @@ func (r *runner) until(done <-chan struct{}, live bool, cancel func()) error {
 				return errStopped
 			}
 			if r.alive && r.hopeless == nil {
-				r.crashed()
+				if err := r.aside(r.crashed); err != nil {
+					cancel()
+					return err
+				}
 			}
 		case <-done:
 			return nil
@@ -1556,7 +1559,10 @@ func (r *runner) until(done <-chan struct{}, live bool, cancel func()) error {
 				return err
 			}
 		case n := <-r.loads():
-			r.wait(func() { r.s.Pass(n) })
+			if err := r.aside(func() { r.wait(func() { r.s.Pass(n) }) }); err != nil {
+				cancel()
+				return err
+			}
 		case sig := <-r.term:
 			cancel()
 			if !r.started {
