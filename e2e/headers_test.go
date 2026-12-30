@@ -107,6 +107,8 @@ func lacking(t *testing.T) *app {
 		"main.c":  printing("int part(void), slow(void), other(void);\n", "pid=%d part=%d slow=%d other=%d", "(int)getpid(), part(), slow(), other()"),
 	}, func(string) []string { return []string{"-g", "-O0", "-Iinc"} })
 	a.wrap("case \"$*\" in *slow.c*) " + a.hold() + ";; esac")
+	a.write("hotcraft.json", `{"jobs": 2}`) // slow.c must not hold the only place
+	a.cwd = a.dir
 	return a
 }
 
@@ -152,8 +154,6 @@ func TestDeletedHeaderInterrupted(t *testing.T) {
 func TestEarlyDeletedHeaderInterrupted(t *testing.T) {
 	t.Parallel()
 	a := lacking(t)
-	a.write("hotcraft.json", `{"jobs": 2}`) // slow.c must not hold the only place
-	a.cwd = a.dir
 	a.touch("hold")
 	a.start("off", nil, a.dir)
 	a.next()
