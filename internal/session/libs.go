@@ -56,7 +56,7 @@ type part struct {
 	unit  *unit
 	types layout.Types // what is live
 	built *obj.File    // what the module was linked from
-	debug []byte       // the object file that patches were made from last
+	debug aside        // the object file that patches were made from last
 	next  compiled     // what a save brings, with the module's numbers for lambdas
 	used  bool         // the module has functions of it
 	lost  bool         // but its unexported ones and its static variables can't be found
@@ -69,7 +69,7 @@ type part struct {
 
 // took notes that the program has what a save brought.
 func (p *part) took() {
-	p.debug = p.next.debug
+	p.hold(p.next)
 	if p.declared == nil {
 		return
 	}
@@ -79,7 +79,55 @@ func (p *part) took() {
 	p.declared, p.restated = p.next.declared, now
 }
 
-const history = 8 // results to keep of each source
+// aside is an object file that is needed after the next one of its source: at a
+// path, as all together can be larger than the memory, or as it is.
+type aside struct {
+	path string
+	b    []byte
+}
+
+func (h aside) read() []byte {
+	if h.b == nil && h.path != "" {
+		h.b, _ = os.ReadFile(h.path)
+	}
+	return h.b
+}
+
+func (p *part) hold(c compiled) {
+	if p.debug.path != "" {
+		os.Remove(p.debug.path)
+	}
+	p.debug = aside{b: c.debug}
+	if from := c.at(); from != "" {
+		path := filepath.Join(filepath.Dir(from), fmt.Sprintf("live-%p.o", p))
+		if os.Remove(path); os.Link(from, path) == nil {
+			p.debug.path = path
+		} else {
+			p.debug.b = c.whole()
+		}
+	}
+}
+
+// whole returns the object file, or nil if it isn't known anymore.
+func (c compiled) whole() []byte {
+	if at := c.at(); at != "" {
+		b, _ := os.ReadFile(at)
+		return b
+	}
+	return c.debug
+}
+
+func (c compiled) at() string {
+	if c.debug != nil || !c.kept || c.file.Where == nil {
+		return ""
+	}
+	return c.file.Where()
+}
+
+const (
+	history = 8         // results to keep of each source
+	maxPast = 512 << 20 // what those between the build's and the latest may take together
+)
 
 // alone says why only the program itself can get a change, if that is so.
 func alone(patches []*link.Patch, carried bool) string {
@@ -291,12 +339,41 @@ func saved(files map[string]version, t time.Time) bool {
 }
 
 func (u *unit) remember(c compiled) {
-	c.since = u.since
+	c.since, c.debug = u.since, nil
 	if u.past = append(u.past, c); len(u.past) > history {
-		if u.gap == nil {
-			u.gap = &compiled{made: u.past[1].made, since: u.past[1].since}
+		u.forget()
+	}
+}
+
+// forget drops the oldest result that isn't of the build.
+func (u *unit) forget() {
+	if u.gap == nil {
+		u.gap = &compiled{made: u.past[1].made, since: u.past[1].since}
+	}
+	u.past = slices.Delete(u.past, 1, 2)
+}
+
+// thin drops the oldest results of all units that take more than most bytes. A
+// header can be in every source, so each save of it brings that many.
+func (s *Session) thin(most int) {
+	type old struct {
+		u *unit
+		compiled
+	}
+	var all []old
+	for _, u := range s.units {
+		for i := 1; i < len(u.past)-1; i++ {
+			all = append(all, old{u, u.past[i]})
+			most -= u.past[i].file.Weight()
 		}
-		u.past = slices.Delete(u.past, 1, 2) // the first is of the build
+	}
+	slices.SortStableFunc(all, func(a, b old) int { return a.began.Compare(b.began) })
+	for _, o := range all {
+		if most >= 0 {
+			return
+		}
+		most += o.file.Weight()
+		o.u.forget()
 	}
 }
 

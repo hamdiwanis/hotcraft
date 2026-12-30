@@ -1278,6 +1278,7 @@ type compiled struct {
 	fast  bool
 	made  map[string]version // the files it was made from
 	debug []byte             // the whole object file, if it may be patched in
+	kept  bool               // or it is there
 
 	globals  map[string]layout.Global // if one function sets them all up
 	declared *decl.View
@@ -1338,6 +1339,7 @@ func (s *Session) compileWhile(units []*unit, meanwhile func(done <-chan struct{
 			f()
 		}
 	}
+	s.thin(maxPast)
 	return out, errs
 }
 
@@ -1555,13 +1557,13 @@ func (s *Session) read(c compiled, o string, u *unit, f *fast, keep string) (_ c
 	if err == nil && u.Optimised() == "" && c.file.Merged() {
 		c.globals, err = layout.Globals(o)
 	}
-	if keep != "" {
-		c.debug = c.object
-	}
 	if err == nil && offer(o, keep) {
-		c.file.Path = keep
+		c.file.Path, c.kept = keep, true
 	} else if err == nil {
 		c.file.Sections = nil
+		if keep != "" {
+			c.debug = c.object
+		}
 	}
 	if err = errors.Join(err, terr); err == nil {
 		c.file.Lambdas, c.file.Places, c.file.Inlined = lambdas, places, inlined

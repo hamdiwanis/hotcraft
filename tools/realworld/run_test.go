@@ -1,11 +1,14 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // A run that was interrupted leaves its edits behind, also in files that git
@@ -115,5 +118,34 @@ func TestStuck(t *testing.T) {
 	}
 	if !stuck("", "hcc ↻ "+stays) {
 		t.Error("a new refusal counts")
+	}
+}
+
+func TestKilled(t *testing.T) {
+	dir := t.TempDir()
+	hcc := filepath.Join(dir, "hcc")
+	script := "#!/bin/sh\nsleep 100 &\necho \"hcc · watching 1 file · pid $!\" | tee hcc.log\nsleep 0.5\nkill -9 $$\n"
+	if err := os.WriteFile(hcc, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := &run{tool: &tool{now: true, hcc: hcc}, dir: dir, p: &program{build: "true", args: func(*run) []string { return nil }, state: func(*run) error { return nil }}}
+	if err := r.start(); err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Kill(r.pid, syscall.SIGKILL)
+	select {
+	case <-r.ended:
+	case <-time.After(20 * time.Second):
+		t.Fatal("it waits for the program, which goes on without hcc")
+	}
+	if err := r.healthy(); err == nil || !strings.Contains(err.Error(), "killed") {
+		t.Errorf("hcc was killed: %v", err)
+	}
+	r.stop()
+	if !poll(5*time.Second, func() bool {
+		b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", r.pid))
+		return err != nil || strings.Contains(string(b), ") Z ")
+	}) {
+		t.Error("the program still runs")
 	}
 }

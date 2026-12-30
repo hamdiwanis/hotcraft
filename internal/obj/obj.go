@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unsafe"
 
 	"github.com/hamdiwanis/hotcraft/internal/decl"
 )
@@ -142,6 +143,10 @@ type File struct {
 	// Sections has the debug information. It fails with fs.ErrNotExist if the file at Path is gone or another one.
 	Sections func() ([]DebugSection, error)
 
+	// Where returns the path of the file that this was read from, or "" if Sections fails. Copies have the
+	// same Where, but not a new Path.
+	Where func() string
+
 	ExecStack bool     // it puts code on the stack
 	Makers    []string // the compiler (Linux)
 
@@ -199,6 +204,19 @@ func rank(n *Sym) int {
 		return 0
 	}
 	return 1
+}
+
+// Weight is about how many bytes of memory it takes, without the debug
+// information.
+func (f *File) Weight() int {
+	n := 0
+	for _, a := range f.Atoms {
+		n += int(unsafe.Sizeof(*a)) + len(a.Data) + len(a.Relocs)*int(unsafe.Sizeof(Reloc{})) + len(a.Names)*int(unsafe.Sizeof(Sym{}))
+		for _, s := range a.Names {
+			n += len(s.Name)
+		}
+	}
+	return n
 }
 
 // Name returns the atom's name: that of its first symbol, or "".
@@ -277,16 +295,26 @@ func open(path string, optimised bool) (_ *File, err error) {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
 	}
+	f.places = places{}
 	read := f.Sections
+	same := func(path string) error {
+		now, err := os.Stat(path)
+		if err == nil && (!os.SameFile(was, now) || !was.ModTime().Equal(now.ModTime())) {
+			err = fs.ErrNotExist
+		}
+		return err
+	}
 	f.Sections = func() ([]DebugSection, error) {
-		now, err := os.Stat(f.Path)
-		if err != nil {
+		if err := same(f.Path); err != nil {
 			return nil, err
 		}
-		if !os.SameFile(was, now) || !was.ModTime().Equal(now.ModTime()) {
-			return nil, fs.ErrNotExist
-		}
 		return read()
+	}
+	f.Where = func() string {
+		if same(f.Path) != nil {
+			return ""
+		}
+		return f.Path
 	}
 	f.readLines(b)
 	f.dropOldNames()

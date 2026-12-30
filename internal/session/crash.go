@@ -373,7 +373,7 @@ func (d *finder) object(f *function) lines {
 		return o
 	}
 	o := lines{at: map[string]uint64{}}
-	b, name := p.debug, f.in.prog.Objects[f.source].Current
+	b, name := p.debug.read(), f.in.prog.Objects[f.source].Current
 	if !f.patched || f.built() {
 		b, _ = os.ReadFile(cmp.Or(p.unit.Product, p.unit.Object()))
 		name = func(n string) string { return n }

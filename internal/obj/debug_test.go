@@ -39,3 +39,14 @@ _f:
 		t.Errorf("%s in %v", got, lines)
 	}
 }
+
+// The relocations of the debug information can take more memory than the code.
+func TestPlacesGone(t *testing.T) {
+	f, err := Open(compile(t, ".c", "int f(void) { static int n = 1; return n; }\n", "-g").Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.places.info)+len(f.places.addr)+len(f.places.table) > 0 || f.places.find != nil {
+		t.Error("they are still there")
+	}
+}

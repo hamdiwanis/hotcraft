@@ -278,13 +278,13 @@ func (s *Session) recall(u *unit, keep string) (compiled, bool) {
 			s.lose(func(b *result) bool { return b == a })
 			return c, false
 		}
-		if keep != "" {
-			c.debug, _ = os.ReadFile(a.object)
-		}
 		if offer(a.object, keep) {
-			c.file.Path = keep
+			c.file.Path, c.kept = keep, true
 		} else {
 			c.file.Sections = nil
+			if keep != "" {
+				c.debug, _ = os.ReadFile(a.object)
+			}
 		}
 		c.again = true
 		r.mu.Lock()
@@ -321,7 +321,7 @@ func (s *Session) store(u *unit, c compiled, object []byte, began time.Time, fir
 	v := s.view()
 	u = u.real()
 	a := &result{u: u, size: int64(len(object)), compiled: c, root: c.file.Root, lambdas: c.file.Lambdas, places: c.file.Places, inlined: c.file.Inlined, names: c.file.Made, source: v.text(u.Source).is}
-	a.compiled.file, a.compiled.debug = nil, nil
+	a.compiled.file, a.compiled.debug, a.compiled.object, a.compiled.kept = nil, nil, nil, false
 	var ok bool
 	if a.is, ok = v.of(u, c.deps, c.all); !ok || v.latest > began.Add(-coarse).UnixNano() || !maps.Equal(c.made, versions(slices.Collect(maps.Keys(c.made)))) {
 		if !first {

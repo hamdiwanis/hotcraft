@@ -216,6 +216,7 @@ func (r *run) start() error {
 	r.cmd.Env = append(append(os.Environ(), "TRACE="+r.trace), r.p.env...)
 	r.out = &output{}
 	r.cmd.Stdout, r.cmd.Stderr = r.out, r.out
+	r.cmd.WaitDelay = 5 * time.Second // the program can outlive hcc, and has these too
 	if r.in, err = r.cmd.StdinPipe(); err != nil {
 		return err
 	}
@@ -292,6 +293,8 @@ func (r *run) stop() {
 			syscall.Kill(r.pid, syscall.SIGKILL)
 			<-r.ended
 		}
+	} else if !r.cmd.ProcessState.Exited() && r.pid != 0 {
+		syscall.Kill(r.pid, syscall.SIGKILL)
 	}
 	r.in.Close()
 }
@@ -461,7 +464,7 @@ func (r *run) traced() int {
 // healthy fails if the program ended or lost its state.
 func (r *run) healthy() error {
 	if r.over() {
-		return fmt.Errorf("the program ended: %s", last(r.said(0), 300))
+		return fmt.Errorf("the program ended, or hcc: %v: %s", r.cmd.ProcessState, last(r.said(0), 300))
 	}
 	if err := syscall.Kill(r.pid, 0); err != nil {
 		return fmt.Errorf("process %d is gone", r.pid)

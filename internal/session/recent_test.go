@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bytes"
 	"cmp"
 	"fmt"
 	"os"
@@ -169,6 +170,8 @@ func TestRecentDebug(t *testing.T) {
 	t.Parallel()
 	p := newTrial(t, "-g", "-O2")
 	p.u.keep = filepath.Join(t.TempDir(), "keep.o")
+	var live part
+	var before []byte
 	for i, c := range []struct {
 		value int
 		again bool
@@ -179,10 +182,18 @@ func TestRecentDebug(t *testing.T) {
 		if f.Path != p.u.keep {
 			t.Fatalf("%d: the object is at %s", i, f.Path)
 		}
+		if p.last.debug != nil || p.last.object != nil {
+			t.Errorf("%d: the whole object file stays in memory", i)
+		}
+		if i > 0 && (len(before) == 0 || !bytes.Equal(live.debug.read(), before)) {
+			t.Errorf("%d: the object file of the code that runs is gone after the next compile", i)
+		}
+		live.hold(p.last)
+		before = p.last.whole()
 		if d, err := f.Sections(); err != nil || len(d) == 0 {
 			t.Errorf("%d: %d debug sections, %v", i, len(d), err)
 		}
-		if f.Keep(p.last.debug); len(p.last.debug) == 0 {
+		if f.Keep(p.last.whole()); len(p.last.whole()) == 0 {
 			t.Errorf("%d: loops can't go on without the debug information", i)
 		} else if _, err := f.Debug(); err != nil {
 			t.Errorf("%d: %v", i, err)
