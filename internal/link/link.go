@@ -1030,6 +1030,16 @@ func picked(name string) error {
 	return fmt.Errorf("%s is one of several functions, picked at startup (ifunc or target_clones)", name)
 }
 
+// outdated reports whether the program's constant has another text than the file that defines
+// it: while it was static there, the global one wasn't kept up to date.
+func (l *linker) outdated(name string, k *Known) bool {
+	if k.Kind != obj.ROData && !k.Added || k.FP == "" {
+		return false
+	}
+	f, _, d := l.defined(name)
+	return d != nil && d.Atom.Kind == obj.ROData && !obj.IsVTable(name) && !obj.IsTypeInfo(name) && !d.Weak && k.FP != f.Fingerprint(d.Atom)
+}
+
 func (l *linker) extern(s *obj.Sym, threadLocal bool) (uint64, error) {
 	if err := l.wrapped(s.Name); err != nil {
 		return 0, err
@@ -1037,7 +1047,7 @@ func (l *linker) extern(s *obj.Sym, threadLocal bool) (uint64, error) {
 	if k := l.given[""][s.Name]; k != nil {
 		return l.at(k, 0)
 	}
-	if k := l.Globals[s.Name]; k != nil && l.moved[k] == "" && !l.outlived[s.Name] {
+	if k := l.Globals[s.Name]; k != nil && l.moved[k] == "" && !l.outlived[s.Name] && !l.outdated(s.Name, k) {
 		if k.Picks {
 			return 0, picked(s.Name)
 		}

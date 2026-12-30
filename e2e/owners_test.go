@@ -269,3 +269,38 @@ func TestNamesOfDeletedVariables(t *testing.T) {
 		})
 	}
 }
+
+// A constant that other files use goes to a new file, and changes there.
+func TestConstantInNewFile(t *testing.T) {
+	const use = "extern const char k[8];\nlong f(void) { return k[0]; }\n"
+	text := func(s string) string { return "extern const char k[8];\nconst char k[8] = \"" + s + "\";\n" }
+	for _, first := range []string{"AAA", "BBB"} {
+		t.Run("first "+first, func(t *testing.T) {
+			eachLevel(t, func(t *testing.T, ext, level string) {
+				a := leveled(t, ext, level, map[string]string{"a": text("AAA") + use})
+				was := a.next()
+				a.want(was, "v", "65")
+				a.lists(map[string]string{"a" + ext: use, "b" + ext: text(first)})
+				a.want(a.next(), "v", itoa(int(first[0])))
+				a.patched(a.edit("b"+ext, first, "CCC"), "*")
+				a.want(a.next(), "v", "67")
+				a.lists(map[string]string{"b" + ext: "", "c" + ext: text("CCC")})
+				a.patched(a.edit("c"+ext, "CCC", "DDD"), "*")
+				a.want(a.next(), "v", "68", "pid", was["pid"])
+			})
+		})
+	}
+}
+
+// The constant changes while it is static.
+func TestConstantStaticForAWhile(t *testing.T) {
+	t.Parallel()
+	const own = "long h(void);\nlong f(void) { return k[0] + 1000 * h(); }\n"
+	a := leveled(t, ".c", "-O0", map[string]string{"a": "const char k[8] = \"AAA\";\n" + own, "b": "long h(void) { return 1; }\n"})
+	first := a.next()
+	a.want(first, "v", "1065")
+	a.patched(a.lists(map[string]string{"a.c": "static const char k[8] = \"BBB\";\n" + own}), "*")
+	a.want(a.next(), "v", "1066")
+	a.patched(a.lists(map[string]string{"a.c": "const char k[8] = \"BBB\";\n" + own, "b.c": "extern const char k[8];\nlong h(void) { return k[0]; }\n"}), "*")
+	a.want(a.next(), "v", "66066", "pid", first["pid"])
+}

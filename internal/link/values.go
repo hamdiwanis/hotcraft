@@ -31,6 +31,11 @@ func isVariable(a *obj.Atom) bool {
 	return (a.Kind == obj.Data || a.Kind == obj.BSS || a.Kind == obj.TLS) && a.Name() != "" && !isGuard(a.Name()) && strings.TrimLeft(a.Name(), "_") != "tls_guard"
 }
 
+// isConstant reports whether an atom is a constant that other files can use.
+func isConstant(a *obj.Atom) bool {
+	return a.Kind == obj.ROData && a.Name() != "" && !obj.IsVTable(a.Name()) && !obj.IsTypeInfo(a.Name()) && a.Names[0].Global && !a.Names[0].Weak
+}
+
 // path is mangle.Path, for C names too.
 func path(name string) string {
 	if s, ok := obj.Static(name); ok {
@@ -224,7 +229,7 @@ func (l *linker) adopted() {
 	for _, c := range l.changes {
 		old := l.Objects[c.Source]
 		for _, a := range old.Atoms {
-			if isVariable(a) && !defines(c.New, a.Name()) && l.Program.find(c.Source, a) != nil {
+			if (isVariable(a) || isConstant(a)) && !defines(c.New, a.Name()) && l.Program.find(c.Source, a) != nil {
 				list = append(list, holder{c.Source, a, path(a.Name()), old})
 			}
 		}
@@ -241,7 +246,7 @@ func (l *linker) adopted() {
 			continue
 		}
 		for _, a := range l.shelf[src].Atoms {
-			if isVariable(a) && a.Names[0].Global && strong(l.shelf[src], a.Name()) && l.Globals[a.Name()] != nil && l.needs(a.Name()) {
+			if (isVariable(a) || isConstant(a)) && a.Names[0].Global && strong(l.shelf[src], a.Name()) && l.Globals[a.Name()] != nil && l.needs(a.Name()) {
 				if to := l.homes(a.Name(), true); len(to) == 1 {
 					l.join(to[0])
 				}

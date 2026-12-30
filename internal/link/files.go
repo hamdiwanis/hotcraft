@@ -237,7 +237,7 @@ func (l *linker) source(name string, threadLocal bool) found {
 			_, _, none = l.Thread(name) // it may be in several libraries, or in none
 		}
 		if none == nil {
-			if f.addr, f.err = l.lookup(name); l.wasOwn(name, f.addr) {
+			if f.addr, f.err = l.lookup(name); l.wasOwn(name, f.addr) || len(src) > 0 && l.constant(name, f.addr) {
 				f.addr = 0
 			}
 		} else if len(src) == 0 {
@@ -275,6 +275,12 @@ func (l *linker) wasOwn(name string, addr uint64) bool {
 		}
 	}
 	return false
+}
+
+// constant reports whether the loader found the program's own old text of a constant.
+func (l *linker) constant(name string, addr uint64) bool {
+	k := l.Globals[name]
+	return k != nil && k.Kind == obj.ROData && k.FP != "" && k.Addr == addr
 }
 
 // defined finds what a file of the program defines.
