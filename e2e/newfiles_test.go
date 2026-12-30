@@ -338,8 +338,7 @@ func TestNewFileRemoved(t *testing.T) {
 	if second["pid"] == first["pid"] {
 		t.Error("still the old process")
 	}
-	a.write("new.cpp", newFile)
-	a.patched(a.edit("main.cpp", oldExtra, newExtra), "extra()", "*")
+	a.patched(a.both(map[string]string{"new.cpp": newFile, "main.cpp": a.read("main.cpp", oldExtra, newExtra)}), "extra()", "*")
 	a.want(a.counts("extra", 2), "pid", second["pid"])
 }
 
