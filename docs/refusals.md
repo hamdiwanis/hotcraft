@@ -97,7 +97,8 @@ use.
 | Message | Why | What helps |
 |---|---|---|
 | `the program has no compress(int), nor do its libraries` | New code calls a function that nobody has. The lines below it say what hcc has found | Write it, or save the file that has it. A new library needs a build |
-| `part.cpp uses the variable level, and no file has that anymore` | You deleted it, and only the running program still has it. A build would fail too, or take another one | Save the file that has the new one, or bring it back |
+| `part.cpp uses the variable level, and no file of the program has that anymore` | You deleted it, and only the running program still has it. A build would fail too, or take another one | Save the file that has the new one, or bring it back |
+| `the change needs part.cpp, but that doesn't compile` | The code uses something from a new file that has a mistake now. The error of the compiler follows | Fix that file. The change goes live with it |
 | `part.cpp defines it, but also main like the program, so it can't be part of it` | hcc found the function in a new file, but that belongs to another program | |
 | `if it is in a new file: hotcraft can't add one to a library, only a build can`<br>`part.cpp may have it, but it is built into a library`<br>`part.cpp may have it, but it is next to the files of a library, and hotcraft can't add a file to one`<br>`draw is in new.cpp now, and only a build can add a file to a library`<br>`draw changed in new.cpp, and only a build can add a file to a library`<br>`what new.cpp does at startup changed, and only a build can add a file to a library` | [New files](patching.md#new-files) only work in the program itself | |
 | `part.cpp has it, but was there before, and compile_commands.json doesn't have it. If it belongs to the program, save it` | | Save it |

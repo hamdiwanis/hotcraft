@@ -209,7 +209,7 @@ func TestUsesDeletedVariable(t *testing.T) {
 	a.next()
 	a.both(map[string]string{"other.cpp": "long other() { return 1; }\n"})
 	a.refused(a.edit("count.cpp", "int a", "long a", "static long uses", "long uses"))
-	a.refused(a.edit("third.cpp", "long third() { return 3; }", "extern long uses;\nlong third() { return uses; }"), "third.cpp uses the variable uses, and no file has that anymore")
+	a.refused(a.edit("third.cpp", "long third() { return 3; }", "extern long uses;\nlong third() { return uses; }"), "third.cpp uses the variable uses, and no file of the program has that anymore")
 	a.want(a.next(), "third", "3")
 	a.both(map[string]string{"other.cpp": "long uses = 77000;\nlong other() { return ++uses; }\n", "count.cpp": a.read("count.cpp", "long a", "int a", "\nlong uses", "\nstatic long uses")})
 	a.edit("third.cpp", "return uses", "return uses + 0")
@@ -242,7 +242,7 @@ func TestVariableForNewUser(t *testing.T) {
 			a.next()
 			for i, files := range saves {
 				if strings.HasSuffix(name, "refuse") && i == 1 {
-					a.refused(a.edit("use.cpp", "long use() { return 2; }\n", user), "use.cpp uses the variable level, and no file has that anymore")
+					a.refused(a.edit("use.cpp", "long use() { return 2; }\n", user), "use.cpp uses the variable level, and no file of the program has that anymore")
 					continue
 				}
 				a.both(files)

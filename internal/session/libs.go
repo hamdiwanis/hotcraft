@@ -1564,7 +1564,16 @@ func (q *search) stranded(units []*unit, saved map[string]bool, patches []*link.
 		strays = q.strays(units, saved)
 	}
 	t := &hunt{until: time.Now().Add(time.Second), saved: func(f string) bool { return saved[f] }}
-	defer func() { q.hint(t) }()
+	var gone []*unit
+	for _, m := range q.libs {
+		for _, src := range slices.Sorted(maps.Keys(m.parts)) {
+			if q.dropped(src) && (units != nil || m.fresh) {
+				gone = append(gone, m.parts[src].unit)
+			}
+		}
+	}
+	found := q.standIns(gone, strays, t)
+	q.hint(t)
 	for _, m := range q.libs {
 		for _, src := range slices.Sorted(maps.Keys(m.parts)) {
 			if !q.dropped(src) {
@@ -1578,7 +1587,7 @@ func (q *search) stranded(units []*unit, saved map[string]bool, patches []*link.
 			if units == nil && !m.fresh {
 				continue
 			}
-			for _, u := range q.standIns(m.parts[src].unit, strays, t) {
+			for _, u := range found[m.parts[src].unit] {
 				if was := m.prog.Objects[src]; was != nil && len(inBoth(was, src, u.last.file, u.Source)) > 0 {
 					q.others = slices.DeleteFunc(q.others, func(f string) bool { return f == u.Source })
 				}
@@ -1617,72 +1626,86 @@ func (q *search) strays(units []*unit, saved map[string]bool) []string {
 type hunt struct {
 	until time.Time
 	saved func(f string) bool // reports whether the save has a file
-	tried map[string]bool     // by key: what was compiled
-	left  []string            // files that aren't compiled
-	gone  []string            // sources that may be in one of those
+	gone  []string            // sources that a file that isn't compiled may have the code of
+	left  []string            // those files
 }
 
-// standIns compiles the files that may be a source that is gone, like that one: first those
-// that have its names, and the others, where a macro or an included file may make them, if
-// that found nothing. That stops after a while. Later it only looks at those that were saved.
-func (s *Session) standIns(u *unit, files []string, t *hunt) (out []*unit) {
+// standIns compiles the files that may be one of the sources that are gone, each like that
+// source: first those that have its names. The others follow if that found nothing, as a
+// macro or an included file may make the names, but after a first try only when they are
+// saved. The search stops after a while. So the sources take turns, and what was tried
+// before comes last.
+func (s *Session) standIns(gone []*unit, files []string, t *hunt) map[*unit][]*unit {
 	n := &s.around
-	with, others := likely(u, files)
-	fits := func(v *unit) bool {
-		return v.current() && v.last.file != nil && (u.last.file == nil || len(inBoth(u.last.file, u.Source, v.last.file, v.Source)) > 0)
+	may := map[*unit][]*unit{}
+	found := func(u *unit) bool {
+		return slices.ContainsFunc(may[u], func(v *unit) bool {
+			return v.current() && v.last.file != nil && (u.last.file == nil || len(inBoth(u.last.file, u.Source, v.last.file, v.Source)) > 0)
+		})
 	}
-	var left []string
-	for i, files := range [][]string{with, others} {
-		if i > 0 && slices.ContainsFunc(out, fits) {
-			break
-		}
+	named := map[*unit][2][]string{}
+	for _, u := range gone {
+		with, others := likely(u, files)
+		named[u] = [2][]string{with, others}
+	}
+	tried := map[string]bool{}
+	for i := range 2 {
 		var late []*unit
-		for _, f := range files {
-			v := s.standIn(u, f)
-			if n.standIns[v.key] == nil {
-				n.standIns[v.key] = v
+		turn := map[*unit]int{}
+		for _, u := range gone {
+			if i > 0 && found(u) {
+				continue
 			}
-			if v = n.standIns[v.key]; v.current() {
-				out = append(out, v)
-			} else if t.tried[v.key] {
-				left = append(left, f)
-			} else if i == 0 || !n.hinted[u.Source] || t.saved(f) {
-				late = append(late, v)
+			for k, f := range named[u][i] {
+				v := s.standIn(u, f)
+				if n.standIns[v.key] == nil {
+					n.standIns[v.key] = v
+				}
+				v = n.standIns[v.key]
+				may[u] = append(may[u], v)
+				if !v.current() && (i == 0 || n.sought[v.key].IsZero() || t.saved(f)) && !slices.Contains(late, v) {
+					late, turn[v] = append(late, v), k
+				}
 			}
 		}
-		slices.SortStableFunc(late, func(a, b *unit) int { return a.since.Compare(b.since) }) // what didn't compile comes last
+		slices.SortStableFunc(late, func(a, b *unit) int {
+			return cmp.Or(n.sought[a.key].Compare(n.sought[b.key]), cmp.Compare(turn[a], turn[b]))
+		})
 		for some := range slices.Chunk(late, max(s.settings.jobs(), 1)) {
-			if time.Now().Before(t.until) {
-				s.compile(some)
-				for _, v := range some {
-					if t.tried == nil {
-						t.tried = map[string]bool{}
-					}
-					t.tried[v.key], v.since = true, time.Now()
-				}
+			if !time.Now().Before(t.until) {
+				break
 			}
+			s.compile(some)
 			for _, v := range some {
-				if v.current() {
-					out = append(out, v)
-				} else {
-					left = append(left, v.Source)
-				}
+				tried[v.key], n.sought[v.key] = true, time.Now()
 			}
 		}
 	}
-	if out = slices.DeleteFunc(out, func(v *unit) bool { return v.last.file == nil }); !slices.ContainsFunc(out, fits) && len(left) > 0 && !n.hinted[u.Source] {
-		t.gone, t.left = append(t.gone, u.Source), append(t.left, left...)
+	out := map[*unit][]*unit{}
+	for _, u := range gone {
+		news := false
+		var left []string
+		for _, v := range may[u] {
+			if !v.current() {
+				if left = append(left, v.Source); !found(u) {
+					id := u.Source + "\n" + v.Source
+					news, n.hinted[id] = news || !n.hinted[id] || t.saved(v.Source) && !tried[v.key], true
+				}
+			} else if v.last.file != nil {
+				out[u] = append(out[u], v)
+			}
+		}
+		if news {
+			t.gone, t.left = append(t.gone, u.Source), append(t.left, left...)
+		}
 	}
 	return out
 }
 
-// hint says once which new files may have the code of sources that are gone.
+// hint says which new files may have the code of sources that are gone.
 func (s *Session) hint(t *hunt) {
-	if len(t.gone) == 0 || s.ctx.Err() != nil {
+	if len(t.gone) == 0 || s.ctx.Err() != nil || s.Notice == nil {
 		return
-	}
-	for _, f := range t.gone {
-		s.around.hinted[f] = true
 	}
 	list := func(files []string) string {
 		var names []string
@@ -1698,9 +1721,7 @@ func (s *Session) hint(t *hunt) {
 	if len(distinct(t.gone)) > 1 {
 		is, its = "are", "their"
 	}
-	if s.Notice != nil {
-		s.Notice(fmt.Sprintf("%s of a library %s gone, and one of these new files may have %s code, but isn't compiled so far: %s. If so, the library needs a build", list(t.gone), is, its, list(t.left)))
-	}
+	s.Notice(fmt.Sprintf("%s of a library %s gone, and one of these new files may have %s code, but isn't compiled so far: %s. If so, the library needs a build", list(t.gone), is, its, list(t.left)))
 }
 
 // likely divides the files by whether their text has a name of a source.

@@ -1,6 +1,7 @@
 package link
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"path/filepath"
@@ -306,15 +307,22 @@ func (l *linker) defined(name string) (*obj.File, string, *obj.Sym) {
 // nowhere is the error for a symbol that nothing defines.
 func (l *linker) nowhere(name string) error {
 	l.lacks(name)
+	return errors.Join(fmt.Errorf("the program has no %s, nor do its libraries", name), l.unfit(name))
+}
+
+// unfit says why a new file that has a symbol, or may have it, isn't taken.
+func (l *linker) unfit(name string) error {
 	for _, src := range slices.Sorted(maps.Keys(l.shelf)) {
 		if strong(l.shelf[src], name) {
-			return fmt.Errorf("the program has no %s, nor do its libraries\n%s defines it, but also %s like the program, so it can't be part of it", name, filepath.Base(src), l.clash(src))
+			if also := l.clash(src); also != "" {
+				return fmt.Errorf("%s defines it, but also %s like the program, so it can't be part of it", filepath.Base(src), also)
+			}
 		}
 	}
 	if l.Library {
-		return fmt.Errorf("the program has no %s, nor do its libraries\nif it is in a new file: hotcraft can't add one to a library, only a build can", name)
+		return errors.New("if it is in a new file: hotcraft can't add one to a library, only a build can")
 	}
-	return fmt.Errorf("the program has no %s, nor do its libraries", name)
+	return nil
 }
 
 func (l *linker) lacks(name string) {
@@ -409,9 +417,15 @@ func (l *linker) orphaned() {
 		}
 		switch to := l.homes(n, false); len(to) {
 		case 0:
-			l.lacks(n)
+			more := l.unfit(n)
+			if !l.Library {
+				l.lacks(n)
+			}
 			for _, src := range users {
-				l.reason("%s uses the variable %s, and no file has that anymore", filepath.Base(src), n)
+				l.reason("%s uses the variable %s, and no file of the program has that anymore", filepath.Base(src), n)
+			}
+			if more != nil {
+				l.reason("%s", more)
 			}
 		case 1:
 			l.join(to[0])
@@ -892,6 +906,15 @@ func (l *linker) join(source string) {
 	f := l.shelf[source]
 	if f == nil || slices.Contains(l.patch.Joined, source) {
 		return
+	}
+	for _, src := range l.patch.Joined {
+		o := l.shelf[src]
+		for _, n := range slices.Sorted(maps.Keys(f.Defs)) {
+			if strong(f, n) && strong(o, n) && !tentative(f.Defs[n]) && !tentative(o.Defs[n]) {
+				l.twice = true
+				l.reason("%s is in %s, and only one of them can be part of the program", n, tell([]string{src, source}))
+			}
+		}
 	}
 	l.patch.Joined = append(l.patch.Joined, source)
 	l.hooks(l.keep[source])

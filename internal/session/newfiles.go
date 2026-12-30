@@ -46,14 +46,15 @@ type around struct {
 	left     []*part              // that the program had once
 	added    []string             // sources that are new in db
 	dropped  []string
-	unlisted map[string]bool  // sources that db had once, but not now
-	options  []string         // why other compiler options need a restart
-	missed   []string         // sources that the program was built from, but that weren't in db
-	said     string           // why the last save wasn't patched
-	refused  int64            // when that was last told
-	standIns map[string]*unit // by key: new sources, compiled like one of a library that is gone
-	hinted   map[string]bool  // sources that are gone, and hcc has said that a new file may have their code
-	strayed  bool             // one of them kept the last save out
+	unlisted map[string]bool      // sources that db had once, but not now
+	options  []string             // why other compiler options need a restart
+	missed   []string             // sources that the program was built from, but that weren't in db
+	said     string               // why the last save wasn't patched
+	refused  int64                // when that was last told
+	standIns map[string]*unit     // by key: new sources, compiled like one of a library that is gone
+	hinted   map[string]bool      // a source that is gone and a new file, on two lines: hcc has said that this may have its code
+	sought   map[string]time.Time // by key: when one of standIns was compiled last
+	strayed  bool                 // one of them kept the last save out
 }
 
 // NewFile is a source that the program had nothing of.
@@ -295,7 +296,7 @@ func (a *around) settle(b *build) {
 	a.files, a.folders, a.inside = map[string]version{}, map[string]bool{}, map[string]bool{}
 	a.changed, a.came, a.arrived = map[string]bool{}, map[string]bool{}, map[string]bool{}
 	a.unlisted = map[string]bool{}
-	a.away, a.units, a.standIns, a.hinted = map[string]time.Time{}, map[string]*unit{}, map[string]*unit{}, map[string]bool{}
+	a.away, a.units, a.standIns, a.hinted, a.sought = map[string]time.Time{}, map[string]*unit{}, map[string]*unit{}, map[string]bool{}, map[string]time.Time{}
 }
 
 func header(path string) bool {
@@ -619,6 +620,7 @@ type search struct {
 	hints   []string
 	took    time.Duration
 	shown   bool
+	broken  []string     // new files that the program needs, but that don't compile now
 	orphans link.Restart // what still needs files that are gone
 }
 
@@ -891,6 +893,9 @@ func (q *search) link(look bool) (patches []*link.Patch, err error) {
 				return patches, nil
 			}
 		}
+		if len(q.broken) > 0 {
+			return nil, &link.Restart{Reasons: q.broken, Broken: true}
+		}
 		carry := len(q.carried.types) > 0
 		if reasons := q.match(carry); len(reasons) > 0 {
 			return nil, &link.Restart{Reasons: reasons}
@@ -919,7 +924,11 @@ func (q *search) show(joined []string) bool {
 		}
 		again = true
 		u.keep = q.object(u)
-		q.compile([]*unit{u})
+		var ce *CompileError
+		if _, errs := q.compile([]*unit{u}); errors.As(errs[0], &ce) {
+			q.broken = append(q.broken, fmt.Sprintf("the change needs %s, but that doesn't compile:\n%s", filepath.Base(src), ce.Output))
+			continue
+		}
 		if !slices.Contains(q.more, u) {
 			q.more = append(q.more, u)
 		}
@@ -1232,18 +1241,22 @@ func (s *Session) unlisted(b *build, im *image.Image, libs []*image.Image) []com
 		return s.exe != nil && slices.ContainsFunc(s.modules(), func(m *module) bool { return m.im.Describes(f) })
 	}
 	t := &hunt{until: time.Now().Add(time.Minute), saved: func(string) bool { return true }}
+	var gone []*unit
 	for _, u := range s.units {
-		if !missing(u.Source) {
-			continue
+		if missing(u.Source) {
+			gone = append(gone, u)
 		}
-		var news []string
-		for _, im := range append(slices.Clone(libs), im) {
-			news = append(news, slices.DeleteFunc(im.Sources(), func(f string) bool {
-				return b.listed[f] != nil || slices.Contains(b.unread.files, f) || compdb.Dialect(f) == "" || missing(f) || added(f) || before(f)
-			})...)
-		}
-		for _, v := range s.standIns(u, distinct(news), t) {
-			if u.last.file == nil || len(inBoth(u.last.file, u.Source, v.last.file, v.Source)) > 0 {
+	}
+	var news []string
+	for _, im := range append(slices.Clone(libs), im) {
+		news = append(news, slices.DeleteFunc(im.Sources(), func(f string) bool {
+			return b.listed[f] != nil || slices.Contains(b.unread.files, f) || compdb.Dialect(f) == "" || missing(f) || added(f) || before(f)
+		})...)
+	}
+	found := s.standIns(gone, distinct(news), t)
+	for _, u := range gone {
+		for _, v := range found[u] {
+			if !added(v.Source) && (u.last.file == nil || len(inBoth(u.last.file, u.Source, v.last.file, v.Source)) > 0) {
 				out = append(out, v.Entry)
 			}
 		}

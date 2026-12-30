@@ -149,7 +149,7 @@ func (a *around) copy() around {
 	b.files, b.folders, b.inside = maps.Clone(a.files), maps.Clone(a.folders), maps.Clone(a.inside)
 	b.unlisted = maps.Clone(a.unlisted)
 	b.changed, b.came, b.arrived = maps.Clone(a.changed), maps.Clone(a.came), maps.Clone(a.arrived)
-	b.away, b.units, b.standIns, b.hinted, b.gone, b.left, b.said = map[string]time.Time{}, map[string]*unit{}, map[string]*unit{}, map[string]bool{}, nil, nil, ""
+	b.away, b.units, b.standIns, b.hinted, b.sought, b.gone, b.left, b.said = map[string]time.Time{}, map[string]*unit{}, map[string]*unit{}, map[string]bool{}, map[string]time.Time{}, nil, nil, ""
 	b.built, b.added, b.dropped, b.options = slices.Clone(a.built), slices.Clone(a.added), slices.Clone(a.dropped), slices.Clone(a.options)
 	return b
 }

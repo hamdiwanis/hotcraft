@@ -941,3 +941,45 @@ func TestChangedOptionsInBuild(t *testing.T) {
 	a.patched(a.edit("main.cpp", "return 0;", "return 5;"), "extra()", "*")
 	a.want(a.next(), "extra", "5", "pid", second["pid"])
 }
+
+// A new file that the program doesn't use yet has a mistake when something begins to use it.
+func TestNewFileBrokenWhenNeeded(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string][2]string{
+		"function": {"int added() { return 5; }\n", "int added();\nint use() { return added(); }\n"},
+		"variable": {"int added = 5;\n", "extern int added;\nint use() { return added; }\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := buildFiles(t, map[string]string{
+				"use.cpp":  "int use() { return 2; }\n",
+				"main.cpp": "#include <cstdio>\n#include <unistd.h>\nint use();\nint main() {\n\tfor (int tick = 1;; tick++) {\n\t\tprintf(\"tick=%d use=%d\\n\", tick, use());\n\t\tfflush(stdout);\n\t\tusleep(5000);\n\t}\n}\n",
+			}, func(string) []string { return []string{"-g", "-O0"} })
+			a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+			a.next()
+			a.write("new.cpp", c[0])
+			contains(t, a.hears(func() { a.list("new.cpp") }), "Nothing in the program uses it yet")
+			contains(t, a.edit("new.cpp", "5", "nothing"), "compile error")
+			a.refused(a.both(map[string]string{"use.cpp": c[1]}), "the change needs new.cpp, but that doesn't compile")
+			a.want(a.next(), "use", "2")
+			a.both(map[string]string{"new.cpp": c[0]})
+			a.want(a.next(), "use", "5")
+		})
+	}
+}
+
+// Two new files of one save have the same function, so no build could link them.
+func TestNewFilesClash(t *testing.T) {
+	t.Parallel()
+	a := buildFiles(t, map[string]string{
+		"use.cpp":  "int use() { return 2; }\n",
+		"main.cpp": "#include <cstdio>\n#include <unistd.h>\nint use();\nint main() {\n\tfor (int tick = 1;; tick++) {\n\t\tprintf(\"tick=%d use=%d\\n\", tick, use());\n\t\tfflush(stdout);\n\t\tusleep(5000);\n\t}\n}\n",
+	}, func(string) []string { return []string{"-g", "-O0"} })
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+	a.next()
+	one, two := "int help() { return 1; }\nint one() { return help(); }\n", "int help() { return 2; }\nint two() { return help(); }\n"
+	a.refused(a.both(map[string]string{"one.cpp": one, "two.cpp": two, "use.cpp": "int one();\nint two();\nint use() { return one() * 10 + two(); }\n"}), "help() is in one.cpp and two.cpp, and only one of them can be part of the program")
+	a.want(a.next(), "use", "2")
+	a.both(map[string]string{"two.cpp": strings.Replace(two, "int help", "static int help", 1)})
+	a.want(a.next(), "use", "12")
+}
