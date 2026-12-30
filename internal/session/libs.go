@@ -526,7 +526,7 @@ func (s *Session) open(l agent.Loaded) (*module, error) {
 	}
 	var stale []*unit
 	for _, e := range in {
-		if e.take(have); !e.of.current() && (e.of.last.file == nil || !missing(e.Source)) {
+		if e.take(have); !e.of.current() && !missing(e.Source) {
 			stale = append(stale, e.of)
 		}
 	}
@@ -654,6 +654,8 @@ func (s *Session) fit(m *module, in []*member, why func(*unit) string) bool {
 			return compiled{}, why
 		case u.optimised != nil:
 			return compiled{}, fmt.Sprintf("%s ran without optimisation already when %s was loaded", filepath.Base(u.Source), m.name())
+		case u.last.file == nil && missing(u.Source):
+			return compiled{}, fmt.Sprintf("%s is gone, and %s still has its old code", filepath.Base(u.Source), m.name())
 		case u.last.file == nil:
 			return compiled{}, filepath.Base(u.Source) + " doesn't compile"
 		case !ok || u.made == nil && len(newer(u.files(), t)) == 0:
@@ -1184,7 +1186,7 @@ func (s *Session) Blocked() []string {
 
 // hold starts with the first edit that a library's file can't have.
 func (s *Session) hold() error {
-	if s.held || !slices.ContainsFunc(s.units, func(u *unit) bool { return len(u.past) > 1 }) {
+	if s.held || !slices.ContainsFunc(s.units, func(u *unit) bool { return len(u.past) > 1 || u.lib && s.dropped(u.Source) }) {
 		return nil
 	}
 	s.held = true
@@ -1520,13 +1522,14 @@ func (s *Session) dropped(source string) bool {
 // what the library was built with.
 func (m *module) renamed(source string, u *unit) (why []string) {
 	was, now := m.prog.Objects[source], u.last.file
-	var same bool
-	for _, n := range functions(now) {
-		if was == nil && m.prog.Globals[n] != nil || was != nil && link.Shown(was, n) {
-			same = true
-			if was == nil || was.Fingerprint(was.Defs[n].Atom) != now.Fingerprint(now.Defs[n].Atom) {
-				why = append(why, fmt.Sprintf("%s is in %s now, and only a build can add a file to a library", n, filepath.Base(u.Source)))
-			}
+	at, same := filepath.Base(u.Source), false
+	for _, n := range slices.Sorted(maps.Keys(now.Defs)) {
+		if d := now.Defs[n]; d.Atom == nil || !d.Global || d.Weak || was == nil && m.prog.Globals[n] == nil || was != nil && !link.Shown(was, n) {
+			continue
+		}
+		same = true
+		if was == nil || was.Fingerprint(was.Defs[n].Atom) != now.Fingerprint(now.Defs[n].Atom) {
+			why = append(why, fmt.Sprintf("%s is in %s now, and only a build can add a file to a library", n, at))
 		}
 	}
 	if !same || len(why) > 0 || was == nil {
@@ -1534,8 +1537,8 @@ func (m *module) renamed(source string, u *unit) (why []string) {
 	}
 	for _, n := range slices.Sorted(maps.Keys(now.Defs)) {
 		a, b := was.Defs[n], now.Defs[n]
-		if b.Atom != nil && a != nil && a.Atom != nil && b.Atom.Kind != obj.Data && b.Atom.Kind != obj.BSS && was.Fingerprint(a.Atom) != now.Fingerprint(b.Atom) {
-			why = append(why, fmt.Sprintf("%s changed in %s, and only a build can add a file to a library", n, filepath.Base(u.Source)))
+		if b.Atom != nil && a != nil && a.Atom != nil && was.Fingerprint(a.Atom) != now.Fingerprint(b.Atom) {
+			why = append(why, fmt.Sprintf("%s changed in %s, and only a build can add a file to a library", n, at))
 		}
 	}
 	return why

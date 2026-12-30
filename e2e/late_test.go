@@ -51,3 +51,37 @@ func TestCounterMovesInSteps(t *testing.T) {
 		})
 	}
 }
+
+// The program loads a library that was built before one of its sources got another name.
+func TestSourceRenamedBeforeLoad(t *testing.T) {
+	t.Parallel()
+	for _, edited := range []bool{false, true} {
+		t.Run(map[bool]string{false: "as it was", true: "edited"}[edited], func(t *testing.T) {
+			t.Parallel()
+			a := startLate(t, false)
+			a.hears(func() {
+				if a.renames("g.cpp", "new.cpp"); edited {
+					a.write("new.cpp", "int g() { return 3; }\n")
+				}
+			})
+			from := len(a.snapshot(&a.log))
+			a.touch("load")
+			a.poll("the library", func() bool { return a.next()["loaded"] == "1" })
+			if edited {
+				a.waitLogFrom(from, "g() is in new.cpp now, and only a build can add a file to a library")
+				return
+			}
+			a.patched(a.edit("f.cpp", "host() +", "host() + 1000000 +"), "f")
+		})
+	}
+}
+
+// A file that only has data gets another name.
+func TestDataFileRenamed(t *testing.T) {
+	t.Parallel()
+	a := startLate(t, true)
+	contains(t, a.hears(func() {
+		a.renames("limits.cpp", "new.cpp")
+		a.write("new.cpp", "extern const int limits[2] = {1, 7};\n")
+	}), "a restart is needed", "limits is in new.cpp now, and only a build can add a file to a library")
+}
