@@ -53,6 +53,7 @@ type unit struct {
 	scanned *obj.File          // the result that is about
 	pending bool               // the program lacks a change in it
 	waiting bool               // that uses something the program doesn't have yet; other saves don't wait for it
+	skipped bool               // the source was missing at the last save, so nothing of it is compiled
 	with    []*unit            // what was refused together with it last
 	past    []compiled         // results, the latest last
 	gap     *compiled          // the files and the time of the first one that was thrown away
@@ -851,7 +852,7 @@ func (s *Session) Outdated(file string) bool {
 	now := versions([]string{file})[file]
 	return slices.ContainsFunc(s.units, func(u *unit) bool {
 		was, ok := u.made[file]
-		return ok && was != now
+		return ok && was != now || u.skipped && u.Source == file && now != (version{})
 	})
 }
 
@@ -1699,12 +1700,14 @@ func (s *Session) save(files map[string]bool, hit map[*unit]bool, waiting bool, 
 			continue
 		}
 		if away, sure := s.vanished(u); !away {
-			u.keep = s.object(u)
+			u.keep, u.skipped = s.object(u), false
 			units = append(units, u)
 		} else if !sure {
 			return nil, ErrStale
 		} else if s.part(u) {
 			u.pending, gone = true, append(gone, u)
+		} else {
+			u.skipped = true
 		}
 	}
 	s.asked = 0

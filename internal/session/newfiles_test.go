@@ -1,7 +1,12 @@
 package session
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/compdb"
 )
@@ -29,5 +34,39 @@ func TestNearest(t *testing.T) {
 		if sure != (c.want != "") || sure && e.Args[1] != c.want {
 			t.Errorf("%v: %v, %v", c.list, e.Args, sure)
 		}
+	}
+}
+
+// The list of commands has a source before that is there. If it comes while the save is
+// patched, hcc must see that it still has to compile it.
+func TestListedBeforeItIsThere(t *testing.T) {
+	g := startGame(t)
+	if err := g.Learn(); err != nil {
+		t.Fatal(err)
+	}
+	late, db := filepath.Join(g.dir, "late.c"), filepath.Join(g.dir, "compile_commands.json")
+	b, err := os.ReadFile(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.write("compile_commands.json", strings.TrimSuffix(string(b), "]")+`,{"directory": "`+g.dir+`", "file": "late.c", "command": "cc -g -c late.c -o late.o"}]`)
+	for err = ErrStale; errors.Is(err, ErrStale); time.Sleep(10 * time.Millisecond) {
+		_, err = g.Patch(t.Context(), map[string]bool{db: true}, nil)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g.Outdated(late) {
+		t.Error("it is outdated before it is there")
+	}
+	g.write("late.c", "int late(void) { return 1; }\n")
+	if !g.Outdated(late) {
+		t.Error("it isn't outdated, though nothing of it is compiled")
+	}
+	if _, err := g.Patch(t.Context(), map[string]bool{late: true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if g.Outdated(late) {
+		t.Error("it is outdated after its compile")
 	}
 }

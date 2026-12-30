@@ -270,6 +270,24 @@ func TestNamesOfDeletedVariables(t *testing.T) {
 	}
 }
 
+func TestRenamedSourceWithMistake(t *testing.T) {
+	eachLevel(t, func(t *testing.T, ext, level string) {
+		a := leveled(t, ext, level, map[string]string{"a": "long f(void) { return 1; }\n"})
+		first := a.next()
+		contains(t, a.lists(map[string]string{"a" + ext: "", "b" + ext: "long f(void) { return 2 }\n"}), "compile error", "b"+ext)
+		a.want(a.next(), "v", "1")
+		said := a.edit("b"+ext, "return 2 }", "return 2; }")
+		if level == "-O2" {
+			contains(t, said, "a restart is needed", " is in b"+ext+" now, and a"+ext+" is optimised")
+			return
+		}
+		a.patched(said, "*")
+		a.want(a.next(), "v", "2")
+		a.patched(a.edit("b"+ext, "return 2;", "return 3;"), "*")
+		a.want(a.next(), "v", "3", "pid", first["pid"])
+	})
+}
+
 // A constant that other files use goes to a new file, and changes there.
 func TestConstantInNewFile(t *testing.T) {
 	const use = "extern const char k[8];\nlong f(void) { return k[0]; }\n"
