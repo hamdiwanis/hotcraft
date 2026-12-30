@@ -30,7 +30,9 @@ type Held struct {
 	Mentions func(name string) (bool, error) // whether a library refers to a name
 	Read     func(addr, n uint64) ([]byte, error)
 	Threads  Threads
-	Exact    bool // the sizes of variables don't include padding
+	Module   uint64 // the number for __tls_get_addr of the library that Threads is in
+	Base     uint64 // where that library's thread-locals begin, from the thread pointer
+	Exact    bool   // the sizes of variables don't include padding
 }
 
 // Threads is free room that every thread has a copy of.

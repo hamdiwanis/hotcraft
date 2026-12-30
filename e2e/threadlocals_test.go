@@ -193,3 +193,28 @@ func TestThreadLocalNamesake(t *testing.T) {
 		})
 	}
 }
+
+// A program without thread-locals gets one, and starts again without a build.
+func TestFirstThreadLocalRestart(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ before, after string }{
+		{"static int n = 0;", "static thread_local int n = 0;"},
+		{"static int n = 0;", "static thread_local long first = 5; static thread_local int n = 0; if (first++ < 0) return 1;"},
+		{"static int n = 0;", "static thread_local std::vector<int> v(3, 0); int &n = v[2];"},
+	} {
+		t.Run(c.after, func(t *testing.T) {
+			t.Parallel()
+			a := buildFiles(t, map[string]string{
+				"count.cpp": "#include <vector>\nint count() { " + c.before + " return ++n; }\n",
+				"main.cpp":  "#include <cstdio>\n#include <thread>\n#include <unistd.h>\nint count();\nint main() {\n\tfor (int tick = 1;; tick++) {\n\t\tint other = 0;\n\t\tstd::thread([&] { other = count(); }).join();\n\t\tprintf(\"tick=%d count=%d other=%d pid=%d\\n\", tick, count(), other, (int)getpid());\n\t\tfflush(stdout);\n\t\tusleep(5000);\n\t}\n}\n",
+			}, func(string) []string { return []string{"-g", "-O0", "-pthread"} })
+			a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+			a.next()
+			a.edit("count.cpp", c.before, c.after)
+			a.restart()
+			if st := a.next(); st.num("count") != st.num("tick") || st["other"] != "1" {
+				t.Errorf("each thread has its own, and one that begins again: %v", st)
+			}
+		})
+	}
+}

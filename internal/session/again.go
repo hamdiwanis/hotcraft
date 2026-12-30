@@ -735,6 +735,15 @@ func (s *Session) waiting(parts *image.Parts) (*link.Held, error) {
 		return nil, err
 	}
 	h.Threads = link.Threads(spare)
+	list, err := c.Images()
+	if err != nil {
+		return nil, err
+	}
+	for _, l := range list {
+		if l.From <= spare.Image && spare.Image < l.To && l.TLSOffset != 0 {
+			h.Module, h.Base = l.TLSModule, l.TLSOffset
+		}
+	}
 	if h.Startup, err = s.startup(s.exe); err != nil {
 		return nil, err
 	}

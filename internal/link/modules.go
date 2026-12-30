@@ -393,6 +393,12 @@ func (l *linker) thread(pl *place, s *obj.Sym, r obj.Reloc) (module, offset uint
 	if l.whole != nil {
 		if it, _, _ := l.whole.target(s); it != nil {
 			at, err := l.whole.resolve(pl, s, r, false)
+			if h := l.whole.held; l.TLSModule == 0 { // the program has no thread-locals of its own
+				if err == nil && h.Module == 0 {
+					err = fmt.Errorf("new thread-local variable: %s", s.Name)
+				}
+				return h.Module, at - h.Base, err
+			}
 			return l.TLSModule, at - l.TLSBase, err
 		}
 	}
