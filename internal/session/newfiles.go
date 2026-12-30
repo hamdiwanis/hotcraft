@@ -1244,6 +1244,9 @@ func (q *search) by(patches []*link.Patch) map[*part]*unit {
 // live records what the program has now.
 func (q *search) live(patches []*link.Patch, by map[*part]*unit, res *Result) {
 	without := func(t layout.Types) layout.Types {
+		if !slices.ContainsFunc(slices.Collect(maps.Keys(q.carried.types)), func(n string) bool { _, ok := t[n]; return ok }) {
+			return t
+		}
 		t = maps.Clone(t)
 		maps.DeleteFunc(t, func(n, _ string) bool { return q.carried.types[n] })
 		return t
