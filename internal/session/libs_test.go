@@ -82,3 +82,11 @@ func TestSystem(t *testing.T) {
 		}
 	}
 }
+
+func TestSpelled(t *testing.T) {
+	for name, want := range map[string]string{"g": "g", "_ZN3App4drawERKi": "draw", "_Z1gv": "g", "_ZL5levelv": "level", "_ZL5level": "level", "_ZN12_GLOBAL__N_11gEv": "g", "_ZN3AppC2Ev": "App", "_Zpl3AppS_": "", "_ZN3App99x": "App"} {
+		if got := spelled(name); got != want {
+			t.Errorf("%s: %q, want %q", name, got, want)
+		}
+	}
+}

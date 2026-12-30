@@ -372,3 +372,49 @@ func TestRecentOrder(t *testing.T) {
 		t.Error("the least likely one wasn't dropped")
 	}
 }
+
+// Many files can be new when a source is gone, and some don't compile.
+func TestStandIns(t *testing.T) {
+	t.Parallel()
+	p := newTrial(t)
+	p.around.settle(&build{})
+	p.write("a.cpp", "int value() { return 1; }\n")
+	p.compiles(true, 1)
+	var files []string
+	add := func(name, text string) {
+		files = append(files, filepath.Join(p.dir, name))
+		os.WriteFile(files[len(files)-1], []byte(text), 0o644)
+	}
+	for i := range 40 {
+		add(fmt.Sprintf("other%d.cpp", i), fmt.Sprintf("int other%d() { return 1; } // no invalued\n", i))
+	}
+	add("b.cpp", "int value() { return 2; }\n")
+	add("broken.cpp", "#include \"missing.h\"\nint value() { return 2; }\n")
+	time.Sleep(60 * time.Millisecond)
+	find := func(units int) {
+		t.Helper()
+		var names []string
+		for _, v := range p.standIns(p.u, files) {
+			names = append(names, filepath.Base(v.Source))
+		}
+		if !slices.Equal(names, []string{"b.cpp"}) || len(p.around.standIns) != units {
+			t.Errorf("found %v among %d", names, len(p.around.standIns))
+		}
+	}
+	runs := func() int {
+		b, _ := os.ReadFile(filepath.Join(p.dir, "runs"))
+		return len(b)
+	}
+	find(2)
+	before := runs()
+	if find(2); runs() != before {
+		t.Error("it compiled files again that didn't change")
+	}
+	p.write("broken.cpp", "#include \"missing.h\"\nint value() { return 3; }\n")
+	if find(2); runs() == before {
+		t.Error("it didn't try a file again that changed")
+	}
+	if n := len(likely(p.u, files[:5])); n != 5 {
+		t.Errorf("%d of 5 files, but a macro may have made the name", n)
+	}
+}

@@ -1605,31 +1605,81 @@ func (q *search) stranded(units []*unit, saved map[string]bool, patches []*link.
 func (q *search) strays(units []*unit, saved map[string]bool) []string {
 	n := &q.around
 	now := q.survey()
+	if slices.ContainsFunc(slices.Collect(maps.Keys(saved)), header) {
+		n.misfits = map[string]version{}
+	}
 	return slices.DeleteFunc(slices.Sorted(maps.Keys(n.changed)), func(f string) bool {
 		return missing(f) || units != nil && !q.Rebuilds && !saved[f] && !slices.Contains(now, f) && !slices.Contains(n.added, f) ||
 			slices.ContainsFunc(q.units, func(u *unit) bool { return u.Source == f })
 	})
 }
 
-// standIns compiles those of the files that may be a source that is gone, like that one.
+// standIns compiles those of the files that may be a source that is gone, like that one. What
+// doesn't compile isn't tried again until it changes, or a header.
 func (s *Session) standIns(u *unit, files []string) (out []*unit) {
 	n := &s.around
-	for _, f := range files {
-		if compdb.Dialect(f) != compdb.Dialect(u.Source) {
-			continue
-		}
+	var all, late []*unit
+	for _, f := range likely(u, files) {
 		v := s.standIn(u, f)
 		if n.standIns[v.key] == nil {
 			n.standIns[v.key] = v
 		}
-		if v = n.standIns[v.key]; !v.current() {
-			s.compile([]*unit{v})
-		}
-		if v.current() && v.last.file != nil {
-			out = append(out, v)
+		v = n.standIns[v.key]
+		if all = append(all, v); !v.current() && n.misfits[v.key] != versions([]string{f})[f] {
+			late = append(late, v)
 		}
 	}
-	return out
+	_, errs := s.compile(late)
+	for i, v := range late {
+		if delete(n.misfits, v.key); errs[i] != nil && s.ctx.Err() == nil {
+			n.misfits[v.key] = versions([]string{v.Source})[v.Source]
+		}
+	}
+	return slices.DeleteFunc(all, func(v *unit) bool { return !v.current() || v.last.file == nil })
+}
+
+// likely returns the files that have a name of a source in their text. If none has, a
+// macro can make the names.
+func likely(u *unit, files []string) []string {
+	const few = 8
+	files = slices.DeleteFunc(slices.Clone(files), func(f string) bool { return compdb.Dialect(f) != compdb.Dialect(u.Source) })
+	if u.last.file == nil {
+		return files
+	}
+	words := map[string]bool{}
+	for _, n := range ownNames(u.last.file, u.Source) {
+		words[spelled(bare(n))] = true
+	}
+	with := slices.DeleteFunc(slices.Clone(files), func(f string) bool {
+		text, _ := os.ReadFile(f)
+		return !words[""] && !slices.ContainsFunc(named.FindAll(text, -1), func(w []byte) bool { return words[string(w)] })
+	})
+	if len(with) == 0 && len(files) <= few {
+		return files
+	}
+	return with
+}
+
+// spelled returns how the source spells the last part of a symbol's name, or "" if it isn't clear.
+func spelled(name string) (last string) {
+	rest, ok := strings.CutPrefix(name, "_Z")
+	if !ok {
+		return name
+	}
+	for rest = strings.TrimLeft(rest, "LNKVrTG"); rest != ""; rest = strings.TrimPrefix(rest, "L") {
+		size, at := 0, 0
+		for ; at < len(rest) && rest[at] >= '0' && rest[at] <= '9'; at++ {
+			size = size*10 + int(rest[at]-'0')
+		}
+		if at == 0 || size == 0 || size > len(rest)-at {
+			break
+		}
+		last, rest = rest[at:at+size], rest[at+size:]
+	}
+	if strings.HasPrefix(last, "_GLOBAL__N_") {
+		return ""
+	}
+	return last
 }
 
 func (s *Session) standIn(u *unit, source string) *unit {
