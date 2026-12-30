@@ -385,7 +385,7 @@ func (s *Session) regrouped() (why []string, err error) {
 		for _, src := range slices.Sorted(maps.Keys(m.parts)) {
 			if gone, sure := s.vanished(m.parts[src].unit); gone && !sure {
 				return nil, ErrStale
-			} else if m.parts[src].used && (gone || s.around.listed[src] == nil) {
+			} else if m.owns(src) && (gone || s.around.listed[src] == nil) {
 				why = append(why, fmt.Sprintf("%s is gone, and %s still has its old code", filepath.Base(src), m.name()))
 			}
 		}
@@ -393,13 +393,19 @@ func (s *Session) regrouped() (why []string, err error) {
 	return why, nil
 }
 
+// owns reports whether a library may have code of a source, also if no other can use that.
+func (m *module) owns(source string) bool {
+	f := m.prog.Objects[source]
+	return f == nil || m.parts[source].used || len(ownNames(f, source)) > 0
+}
+
 // Unbuilt reports whether a restart without a build can't bring the changes.
 func (s *Session) Unbuilt() bool {
 	if s.basis != nil {
 		return false
 	}
-	why, _ := s.regrouped()
-	return len(why)+len(s.outside()) > 0 && !s.Rebuilt()
+	why, err := s.regrouped()
+	return (err != nil || len(why)+len(s.outside()) > 0) && !s.Rebuilt()
 }
 
 // used says what the program's sources need of new files that were removed again.

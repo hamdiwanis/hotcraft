@@ -333,6 +333,8 @@ type build struct {
 	read   version // of db
 	from   compdb.Files
 	listed map[string][]compdb.Entry
+
+	sources []string // of the libraries
 }
 
 func tmpName() string { return fmt.Sprintf("hotcraft-%d-", os.Getpid()) }
@@ -397,6 +399,9 @@ func (s *Session) Read(ctx context.Context, db, exe string) (int, error) {
 		b.db = compdb.Path(db)
 	}
 	b.read = at(b.db)
+	for _, lib := range libs {
+		b.sources = append(b.sources, lib.Sources()...)
+	}
 	entries, unknown, err := s.commands(db, b.from, im, libs)
 	if err = cmp.Or(context.Cause(ctx), err); err != nil {
 		return 0, err
@@ -406,7 +411,7 @@ func (s *Session) Read(ctx context.Context, db, exe string) (int, error) {
 	if there := slices.DeleteFunc(slices.Clone(entries), func(e compdb.Entry) bool { return missing(e.Source) }); len(there) > 0 {
 		entries = there // the list may be older than the build
 	}
-	entries = append(entries, s.unlisted(b, im)...)
+	entries = append(entries, s.unlisted(b, im, libs)...)
 	b.entries = entries
 	in, others := members(entries, im)
 	if bare != nil {
@@ -583,15 +588,15 @@ func (s *Session) Unmade(earlier [][2]time.Time) (old, unsure []string) {
 // program, also if it knows the result.
 func (s *Session) Suspect(files []string) { s.suspects = files }
 
-// Vanished returns those sources that are missing, though the new program has them: they
-// were deleted or renamed after the build compiled them.
+// Vanished returns those sources that are missing, though the new program or a library has
+// them: they were deleted or renamed after the build compiled them.
 func (s *Session) Vanished(files []string) []string {
 	b := s.next
 	if b == nil || b.exe == nil {
 		return nil
 	}
 	return slices.DeleteFunc(files, func(f string) bool {
-		return compdb.Dialect(f) == "" || !missing(f) || !b.exe.im.Describes(f)
+		return compdb.Dialect(f) == "" || !missing(f) || !b.exe.im.Describes(f) && !slices.Contains(b.sources, f)
 	})
 }
 

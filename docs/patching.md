@@ -62,7 +62,7 @@ loaded goes live when it is, before `dlopen` returns. If something has to be com
 that first, the program waits 5 seconds at most. Then the library runs its old code until
 hcc says that it is patched. If hcc refused an edit, or it doesn't compile, a library that
 is loaded later doesn't get it either. A new file can't join a library while the program
-runs.
+runs. So if you rename a source of a library, its next edit needs a build, and hcc says so.
 
 A library that is loaded can need a restart, for example because its structs have another
 layout than those of the program. hcc can't stop the program from using it. From `a

@@ -1479,7 +1479,7 @@ func (s *Session) patch(units []*unit, saved map[string]bool, res *Result) error
 		}
 		if no != nil {
 			err = no
-		} else if r = append(r, q.stranded(units, patches)...); s.ctx.Err() != nil {
+		} else if r = append(r, q.stranded(units, saved, patches)...); s.ctx.Err() != nil {
 			err = context.Cause(s.ctx)
 		} else if len(r) > 0 {
 			err = &link.Restart{Reasons: r}
@@ -1543,7 +1543,7 @@ func (s *Session) patch(units []*unit, saved map[string]bool, res *Result) error
 
 // stranded says which functions are in a library's new file now. hotcraft can't add one to
 // a library, so what calls them would stay with the old code.
-func (q *search) stranded(units []*unit, patches []*link.Patch) (why []string) {
+func (q *search) stranded(units []*unit, saved map[string]bool, patches []*link.Patch) (why []string) {
 	var news, late []*unit
 	for _, u := range q.units {
 		if !q.part(u) && !missing(u.Source) {
@@ -1555,15 +1555,34 @@ func (q *search) stranded(units []*unit, patches []*link.Patch) (why []string) {
 	left := slices.ContainsFunc(q.libs, func(m *module) bool {
 		return slices.ContainsFunc(slices.Collect(maps.Keys(m.parts)), q.dropped)
 	})
-	if len(news) == 0 || !left && !slices.ContainsFunc(patches, func(p *link.Patch) bool { return len(p.Lost) > 0 }) {
+	if !left && (len(news) == 0 || !slices.ContainsFunc(patches, func(p *link.Patch) bool { return len(p.Lost) > 0 })) {
 		return nil
 	}
 	q.compile(late)
+	var strays []string
+	if left {
+		strays = q.strays(units, saved)
+	}
 	for _, m := range q.libs {
 		for _, src := range slices.Sorted(maps.Keys(m.parts)) {
+			if !q.dropped(src) {
+				continue
+			}
 			for _, u := range news {
-				if (slices.Contains(units, u) || units == nil && m.fresh) && u.last.file != nil && q.dropped(src) {
+				if (slices.Contains(units, u) || units == nil && m.fresh) && u.last.file != nil {
 					why = append(why, m.renamed(src, u)...)
+				}
+			}
+			if units == nil && !m.fresh {
+				continue
+			}
+			for _, u := range q.standIns(m.parts[src].unit, strays) {
+				if was := m.prog.Objects[src]; was != nil && len(inBoth(was, src, u.last.file, u.Source)) > 0 {
+					q.others = slices.DeleteFunc(q.others, func(f string) bool { return f == u.Source })
+				}
+				if r := m.renamed(src, u); len(r) > 0 {
+					q.around.strayed = true
+					why = append(append(why, fmt.Sprintf("%s is gone, and %s still has its old code", filepath.Base(src), m.name())), r...)
 				}
 			}
 		}
@@ -1572,13 +1591,51 @@ func (q *search) stranded(units []*unit, patches []*link.Patch) (why []string) {
 		for _, n := range p.Lost {
 			for _, u := range news {
 				before := q.mods[i].prog.Homeless(n) && !slices.Contains(units, u)
-				if f := u.last.file; (i > 0 || u.lib) && f != nil && link.Shown(f, n) && !before {
+				if f := u.last.file; (i > 0 || u.lib) && f != nil && slices.Contains(ownNames(f, u.Source), n) && f.Defs[n].Global && !before {
 					why = append(why, fmt.Sprintf("%s is in %s now, and only a build can add a file to a library", n, filepath.Base(u.Source)))
 				}
 			}
 		}
 	}
-	return why
+	return distinct(why)
+}
+
+// strays returns the sources of this save, or of all since the build if that comes next, for
+// which hcc has no command, or can't tell which one.
+func (q *search) strays(units []*unit, saved map[string]bool) []string {
+	n := &q.around
+	now := q.survey()
+	return slices.DeleteFunc(slices.Sorted(maps.Keys(n.changed)), func(f string) bool {
+		return missing(f) || units != nil && !q.Rebuilds && !saved[f] && !slices.Contains(now, f) && !slices.Contains(n.added, f) ||
+			slices.ContainsFunc(q.units, func(u *unit) bool { return u.Source == f })
+	})
+}
+
+// standIns compiles those of the files that may be a source that is gone, like that one.
+func (s *Session) standIns(u *unit, files []string) (out []*unit) {
+	n := &s.around
+	for _, f := range files {
+		if compdb.Dialect(f) != compdb.Dialect(u.Source) {
+			continue
+		}
+		v := s.standIn(u, f)
+		if n.standIns[v.key] == nil {
+			n.standIns[v.key] = v
+		}
+		if v = n.standIns[v.key]; !v.current() {
+			s.compile([]*unit{v})
+		}
+		if v.current() && v.last.file != nil {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func (s *Session) standIn(u *unit, source string) *unit {
+	e := u.Entry.For(source)
+	e.Join(s.entries)
+	return &unit{Entry: e, key: e.Key(), lib: true}
 }
 
 // dropped reports whether the next build of a library will do without a source that it has.
@@ -1590,26 +1647,71 @@ func (s *Session) dropped(source string) bool {
 // what the library was built with.
 func (m *module) renamed(source string, u *unit) (why []string) {
 	was, now := m.prog.Objects[source], u.last.file
-	at, same := filepath.Base(u.Source), false
-	for _, n := range slices.Sorted(maps.Keys(now.Defs)) {
-		if d := now.Defs[n]; d.Atom == nil || !d.Global || d.Weak || was == nil && m.prog.Globals[n] == nil || was != nil && !link.Shown(was, n) {
-			continue
-		}
-		same = true
-		if was == nil || was.Fingerprint(was.Defs[n].Atom) != now.Fingerprint(now.Defs[n].Atom) {
+	at, same := filepath.Base(u.Source), ownNames(now, u.Source)
+	if was != nil {
+		same = inBoth(was, source, now, u.Source)
+	}
+	differs := func(n string) bool {
+		a, b := was.Defs[n], now.Defs[n]
+		return b.Atom != nil && a != nil && a.Atom != nil && was.Fingerprint(a.Atom) != now.Fingerprint(b.Atom)
+	}
+	for _, n := range same {
+		if now.Defs[n].Global && (was == nil && m.prog.Globals[n] != nil || was != nil && differs(n)) {
 			why = append(why, fmt.Sprintf("%s is in %s now, and only a build can add a file to a library", n, at))
 		}
 	}
-	if !same || len(why) > 0 || was == nil {
+	if len(same) == 0 || len(why) > 0 || was == nil {
 		return why
 	}
 	for _, n := range slices.Sorted(maps.Keys(now.Defs)) {
-		a, b := was.Defs[n], now.Defs[n]
-		if b.Atom != nil && a != nil && a.Atom != nil && was.Fingerprint(a.Atom) != now.Fingerprint(b.Atom) {
+		if !obj.IsStartup(n) && differs(n) {
 			why = append(why, fmt.Sprintf("%s changed in %s, and only a build can add a file to a library", n, at))
 		}
 	}
+	if len(why) == 0 && !slices.Equal(startup(was), startup(now)) {
+		why = append(why, fmt.Sprintf("what %s does at startup changed, and only a build can add a file to a library", at))
+	}
 	return why
+}
+
+// ownNames returns what a source defines itself, without its headers: what other files can
+// use, or if there is nothing, the rest.
+func ownNames(f *obj.File, source string) []string {
+	var out, own []string
+	for n, d := range f.Defs {
+		here := filepath.Base(f.Places[n].File) == filepath.Base(source)
+		switch {
+		case d.Atom == nil || obj.IsStartup(n) || obj.IsPart(n) || library.MatchString(bare(n)):
+		case !here && (d.Weak || !d.Global && d.Atom.Kind == obj.Text):
+		case d.Global:
+			out = append(out, n)
+		default:
+			own = append(own, n)
+		}
+	}
+	if len(out) == 0 {
+		out = own
+	}
+	slices.Sort(out)
+	return out
+}
+
+// inBoth returns what two sources both define. If there is something, one may be the other
+// with a new name.
+func inBoth(was *obj.File, source string, now *obj.File, other string) []string {
+	old := ownNames(was, source)
+	return slices.DeleteFunc(ownNames(now, other), func(n string) bool { return !slices.Contains(old, n) })
+}
+
+// startup returns the fingerprints of what sets up a file's variables.
+func startup(f *obj.File) (out []string) {
+	for _, a := range f.Atoms {
+		if a.Kind == obj.Init {
+			out = append(out, f.Fingerprint(a))
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // follow leads loops that still run old code to the new one, now that the

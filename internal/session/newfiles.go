@@ -46,11 +46,13 @@ type around struct {
 	left     []*part              // that the program had once
 	added    []string             // sources that are new in db
 	dropped  []string
-	unlisted map[string]bool // sources that db had once, but not now
-	options  []string        // why other compiler options need a restart
-	missed   []string        // sources that the program was built from, but that weren't in db
-	said     string          // why the last save wasn't patched
-	refused  int64           // when that was last told
+	unlisted map[string]bool  // sources that db had once, but not now
+	options  []string         // why other compiler options need a restart
+	missed   []string         // sources that the program was built from, but that weren't in db
+	said     string           // why the last save wasn't patched
+	refused  int64            // when that was last told
+	standIns map[string]*unit // by key: new sources, compiled like one of a library that is gone
+	strayed  bool             // one of them kept the last save out
 }
 
 // NewFile is a source that the program had nothing of.
@@ -129,6 +131,18 @@ func (s *Session) Lacks() bool {
 			_, gone = s.vanished(u)
 		}
 		return u.pending || u.waiting || gone && (s.exe.part(u) != nil || s.basis != nil && u.used)
+	})
+}
+
+// bereft reports whether a source of a library is gone. A new one may be the same with
+// another name.
+func (s *Session) bereft() bool {
+	return slices.ContainsFunc(s.units, func(u *unit) bool {
+		if _, away := s.around.away[u.Source]; !away || !u.lib {
+			return false
+		}
+		_, gone := s.vanished(u)
+		return gone
 	})
 }
 
@@ -211,7 +225,7 @@ func (s *Session) Arrived(now bool) []string {
 	}
 	defer func() { n.looked = time.Now() }()
 	out := s.relist()
-	if s.Lacks() {
+	if s.Lacks() || s.bereft() {
 		out = append(out, s.survey()...)
 	}
 	s.gaps.built(s.units)
@@ -280,7 +294,7 @@ func (a *around) settle(b *build) {
 	a.files, a.folders, a.inside = map[string]version{}, map[string]bool{}, map[string]bool{}
 	a.changed, a.came, a.arrived = map[string]bool{}, map[string]bool{}, map[string]bool{}
 	a.unlisted = map[string]bool{}
-	a.away, a.units = map[string]time.Time{}, map[string]*unit{}
+	a.away, a.units, a.standIns = map[string]time.Time{}, map[string]*unit{}, map[string]*unit{}
 }
 
 func header(path string) bool {
@@ -517,6 +531,7 @@ func (s *Session) Patch(ctx context.Context, files map[string]bool, current func
 	if len(files) > 0 {
 		s.relist() // that may have taken a while
 	}
+	n.strayed = false
 	s.reload()
 	gained := s.gaps.gained(files)
 	hit := map[*unit]bool{}
@@ -559,7 +574,7 @@ func (s *Session) Patch(ctx context.Context, files map[string]bool, current func
 	if err != nil {
 		again := err.Error() == n.said
 		n.said = err.Error()
-		if again && len(hit) == 0 && (!later || !s.Rebuilds || !errors.As(err, &re)) {
+		if again && len(hit) == 0 && !n.strayed && (!later || !s.Rebuilds || !errors.As(err, &re)) {
 			return nil, &Repeated{err}
 		}
 		n.refused = began
@@ -1199,7 +1214,7 @@ func (q *search) back(p *part) (out []string) {
 
 // unlisted returns the commands of files that a new build has, but its list of
 // commands doesn't.
-func (s *Session) unlisted(b *build, im *image.Image) []compdb.Entry {
+func (s *Session) unlisted(b *build, im *image.Image, libs []*image.Image) []compdb.Entry {
 	var out []compdb.Entry
 	for _, u := range s.units {
 		if u.like == "" || b.listed[u.Source] != nil || slices.Contains(b.unread.files, u.Source) || missing(u.Source) {
@@ -1207,6 +1222,28 @@ func (s *Session) unlisted(b *build, im *image.Image) []compdb.Entry {
 		}
 		if _, errs := s.compile([]*unit{u}); errs[0] == nil && slices.ContainsFunc(functions(u.last.file), func(n string) bool { return im.Globals[n].Addr != 0 }) {
 			out = append(out, u.Entry)
+		}
+	}
+	added := func(f string) bool {
+		return slices.ContainsFunc(out, func(e compdb.Entry) bool { return e.Source == f })
+	}
+	before := func(f string) bool {
+		return s.exe != nil && slices.ContainsFunc(s.modules(), func(m *module) bool { return m.im.Describes(f) })
+	}
+	for _, u := range s.units {
+		if !missing(u.Source) {
+			continue
+		}
+		var news []string
+		for _, im := range append(slices.Clone(libs), im) {
+			news = append(news, slices.DeleteFunc(im.Sources(), func(f string) bool {
+				return b.listed[f] != nil || slices.Contains(b.unread.files, f) || compdb.Dialect(f) == "" || missing(f) || added(f) || before(f)
+			})...)
+		}
+		for _, v := range s.standIns(u, distinct(news)) {
+			if u.last.file == nil || len(inBoth(u.last.file, u.Source, v.last.file, v.Source)) > 0 {
+				out = append(out, v.Entry)
+			}
 		}
 	}
 	return out
