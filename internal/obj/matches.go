@@ -114,18 +114,88 @@ func (a *Atom) matches(code []byte) bool {
 // matchesARM looks at every instruction that needs no address. macOS's linker
 // may turn some of the others into a nop or a load from a fixed place.
 func (a *Atom) matchesARM(code []byte) bool {
+	linked := map[int]bool{}
+	for _, r := range a.Relocs {
+		linked[int(r.Off&^3)] = true
+	}
+	return a.sameWords(code, linked) || a.samePadded(code, linked)
+}
+
+func (a *Atom) sameWords(code []byte, linked map[int]bool) bool {
 	if len(code) < len(a.Data) {
 		return false
 	}
-	linked := map[uint64]bool{}
-	for _, r := range a.Relocs {
-		linked[r.Off&^3] = true
-	}
 	for i := 0; i+4 <= len(a.Data); i += 4 {
 		x, y := le.Uint32(a.Data[i:]), le.Uint32(code[i:])
-		if x != y && !linked[uint64(i)] && y != 0xd503201f && y&0x3b000000 != 0x18000000 {
+		if x != y && !linked[i] && y != armNop && y&0x3b000000 != 0x18000000 {
 			return false
 		}
 	}
 	return true
+}
+
+const armNop = 0xd503201f
+
+// samePadded is for a function that begins at another place in its section: then the
+// compiler puts more or fewer nops in front of its loops.
+func (a *Atom) samePadded(code []byte, linked map[int]bool) bool {
+	type jump struct{ from, to, in, target int }
+	var jumps []jump
+	at := map[int]int{} // where an instruction is in the program
+	skip := func(b []byte, i int) int {
+		for i+4 <= len(b) && le.Uint32(b[i:]) == armNop {
+			i += 4
+		}
+		return i
+	}
+	i, j := 0, 0
+	for ; ; i, j = i+4, j+4 {
+		from := i
+		i, j = skip(a.Data, i), skip(code, j)
+		for k := from; k <= i; k += 4 {
+			at[k] = j
+		}
+		if i+4 > len(a.Data) || j+4 > len(code) {
+			break
+		}
+		x, y := le.Uint32(a.Data[i:]), le.Uint32(code[j:])
+		if linked[i] {
+			continue
+		}
+		dx, restx, ok := armTarget(x)
+		dy, resty, ok2 := armTarget(y)
+		if ok != ok2 || restx != resty {
+			return false
+		} else if ok {
+			jumps = append(jumps, jump{i, i + dx, j, j + dy})
+		}
+	}
+	if i != len(a.Data) || j != len(code) {
+		return false
+	}
+	return !slices.ContainsFunc(jumps, func(b jump) bool {
+		to, ok := at[b.to]
+		return !ok || to != skip(code, b.target)
+	})
+}
+
+// armTarget takes an instruction apart that reaches another place in its function: how far
+// that is, and the rest.
+func armTarget(x uint32) (far int, rest uint32, ok bool) {
+	field := func(shift, bits int) (int, uint32, bool) {
+		mask := uint32(1)<<bits - 1
+		return int(int32(x>>shift&mask<<(32-bits))>>(32-bits)) * 4, x &^ (mask << shift), true
+	}
+	switch {
+	case x&0x7c000000 == 0x14000000: // b, bl
+		return field(0, 26)
+	case x&0xff000000 == 0x54000000, x&0x7e000000 == 0x34000000, x&0x3b000000 == 0x18000000: // b.cond, cbz, ldr
+		return field(5, 19)
+	case x&0x7e000000 == 0x36000000: // tbz
+		return field(5, 14)
+	case x&0x9f000000 == 0x10000000: // adr
+		far, rest, _ := field(5, 19)
+		return far + int(x>>29&3), rest &^ (3 << 29), true
+	}
+	return 0, x, false
 }
