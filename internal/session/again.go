@@ -131,11 +131,15 @@ func (s *Session) Again(ctx context.Context, args []string, stop func() error) (
 		return err
 	}
 	s.Ahead = ahead
+	keeps := map[*obj.File]bool{}
 	for _, r := range slices.Concat(p.Redirects, p.Startup) {
 		if r.Name != "" {
 			f := n.exe.parts[r.Source]
 			now := f.unit.last
-			now.file.Keep(now.whole())
+			if !keeps[now.file] {
+				keeps[now.file] = true
+				now.file.Keep(now.debug.read())
+			}
 			v := n.newBody(f, now.file, r.Name, r.Is, nil, r.Body, r.ToSize)
 			v.optimised = f.unit.Optimised() != ""
 			n.replaced[r.At] = &replaced{in: n.exe, at: r.At, name: r.Name, source: r.Source, live: v, to: cmp.Or(r.To, r.At)}
@@ -143,8 +147,7 @@ func (s *Session) Again(ctx context.Context, args []string, stop func() error) (
 	}
 	for src, f := range n.exe.parts {
 		if u := f.unit; n.exe.prog.Unsure[src] == nil {
-			f.types = u.last.types
-			f.hold(u.last)
+			f.types, f.debug = u.last.types, u.last.debug
 			u.pending, u.with = false, nil
 		}
 	}

@@ -233,10 +233,7 @@ func (s *Session) prepare(m *module, p *link.Patch, units map[*part]*unit) {
 		now := m.prog.Objects[r.Source]
 		if units[of] != nil {
 			now = of.next.file
-			if of.next.debug == nil {
-				of.next.debug = of.next.whole()
-			}
-			now.Keep(of.next.debug)
+			now.Keep(of.next.debug.read())
 		}
 		f.next = s.newBody(of, now, r.Name, r.Is, r.Renewed, r.Body, r.ToSize).add(r.Parts)
 		f.next.optimised = f.next.optimised || units[of] != nil && units[of].Optimised() != ""

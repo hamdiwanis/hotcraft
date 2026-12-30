@@ -1277,8 +1277,7 @@ type compiled struct {
 	deps  []string
 	fast  bool
 	made  map[string]version // the files it was made from
-	debug []byte             // the whole object file, if it may be patched in
-	kept  bool               // or it is there
+	debug *keptFile          // if it may be patched in
 
 	globals  map[string]layout.Global // if one function sets them all up
 	declared *decl.View
@@ -1558,12 +1557,12 @@ func (s *Session) read(c compiled, o string, u *unit, f *fast, keep string) (_ c
 		c.globals, err = layout.Globals(o)
 	}
 	if err == nil && offer(o, keep) {
-		c.file.Path, c.kept = keep, true
+		c.file.Path = keep
 	} else if err == nil {
 		c.file.Sections = nil
-		if keep != "" {
-			c.debug = c.object
-		}
+	}
+	if err == nil && keep != "" {
+		c.debug = keepFile(o, s.tmp)
 	}
 	if err = errors.Join(err, terr); err == nil {
 		c.file.Lambdas, c.file.Places, c.file.Inlined = lambdas, places, inlined

@@ -512,6 +512,26 @@ func TestPluginAfterRefused(t *testing.T) {
 	a.want(a.loadsPatched("scale(int)", "plugin_tick"), "part", "209", "scaled", "14/14")
 }
 
+// A crash report has the lines of such a library too.
+func TestPluginAfterRefusedCrash(t *testing.T) {
+	t.Parallel()
+	a := levelled(t)
+	a.rewrite("plugin.cpp", "\town_tls++;\n", "\town_tls++;\n\tif (!access(\"boom\", F_OK)) *(volatile int *)8 = 1;\n")
+	a.rewrite("plugin.cpp", "#include <stdexcept>", "#include <stdexcept>\n#include <unistd.h>")
+	a.sh("sh", "build.sh")
+	a.cwd = a.dir
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil, a.dir)
+	a.edit("plugin.cpp", "counter * 10 + 1", "counter * 10 + 2")
+	a.edit("shared.h", "extern int level;", "extern double level;", "x * 1", "x * 2")
+	a.refused(a.edit("engine.cpp", "int level = 5;", "double level = 5;"), "the type of level changed")
+	a.loadsPatched("plugin_tick")
+	from := len(a.snapshot(&a.log))
+	if err := os.WriteFile(filepath.Join(a.dir, "boom"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a.waitLogFrom(from, fmt.Sprintf("in plugin_tick at plugin.cpp:%d", a.line("plugin.cpp", "boom")))
+}
+
 // TestPluginAfterRefusedAgain is about a script that starts the program again as
 // it was built.
 func TestPluginAfterRefusedAgain(t *testing.T) {

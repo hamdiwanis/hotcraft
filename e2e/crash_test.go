@@ -636,3 +636,57 @@ func TestCrashOthers(t *testing.T) {
 		}
 	}
 }
+
+// After a header was saved and the program started again, hcc still has the
+// debug information of the files that only have the header.
+func TestHeaderThenRestart(t *testing.T) {
+	t.Parallel()
+	for _, what := range []string{"crash", "loop"} {
+		t.Run(what, func(t *testing.T) {
+			t.Parallel()
+			a := buildFiles(t, map[string]string{
+				"c.h": "#pragma once\n#define LIMIT 1\nint work(int n);\nvoid serve();\n",
+				"work.cpp": `#include "c.h"
+#include <cstdio>
+#include <unistd.h>
+int work(int n) {
+	int twice = n * 2 + LIMIT;
+	int *where = access("boom", F_OK) ? &twice : nullptr;
+	*where += 1;
+	return twice - n * 2;
+}
+void serve() {
+	int rounds = 0;
+	for (;;) {
+		rounds += 1;
+		int got = work(rounds % 7);
+		printf("tick=%d got=%d limit=%d tag=%s pid=%d\n", rounds, got, LIMIT, "v1", (int)getpid());
+		fflush(stdout);
+		usleep(20000);
+	}
+}
+`,
+				"main.cpp": "#include \"c.h\"\nint other() { return LIMIT; }\nint main() { serve(); return other(); }\n",
+			}, func(string) []string { return []string{"-g", "-O0"} })
+			a.cwd = a.dir
+			a.startBuild()
+			a.patched(a.edit("c.h", "LIMIT 1", "LIMIT 2"), "serve()", "work(int)", "*")
+			a.restart()
+			before := a.see("got", "3")
+			if what == "loop" {
+				contains(t, a.edit("work.cpp", `"v1"`, `"v2"`), "moved its running loop")
+				a.want(a.see("tag", "v2"), "pid", before["pid"])
+				return
+			}
+			from := len(a.snapshot(&a.log))
+			if err := os.WriteFile(filepath.Join(a.dir, "boom"), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			a.waitLogFrom(from, "work(int) at work.cpp:7")
+			a.waitLogFrom(from, "It waits")
+			os.Remove(filepath.Join(a.dir, "boom"))
+			a.matches(a.saves("the program goes on", "work.cpp", "*where += 1", "if (where) *where += 1"), `work\(int\) runs again`)
+			a.want(a.next(), "pid", before["pid"])
+		})
+	}
+}

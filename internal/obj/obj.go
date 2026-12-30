@@ -143,10 +143,6 @@ type File struct {
 	// Sections has the debug information. It fails with fs.ErrNotExist if the file at Path is gone or another one.
 	Sections func() ([]DebugSection, error)
 
-	// Where returns the path of the file that this was read from, or "" if Sections fails. Copies have the
-	// same Where, but not a new Path.
-	Where func() string
-
 	ExecStack bool     // it puts code on the stack
 	Makers    []string // the compiler (Linux)
 
@@ -297,24 +293,15 @@ func open(path string, optimised bool) (_ *File, err error) {
 	}
 	f.places = places{}
 	read := f.Sections
-	same := func(path string) error {
-		now, err := os.Stat(path)
-		if err == nil && (!os.SameFile(was, now) || !was.ModTime().Equal(now.ModTime())) {
-			err = fs.ErrNotExist
-		}
-		return err
-	}
 	f.Sections = func() ([]DebugSection, error) {
-		if err := same(f.Path); err != nil {
+		now, err := os.Stat(f.Path)
+		if err != nil {
 			return nil, err
 		}
-		return read()
-	}
-	f.Where = func() string {
-		if same(f.Path) != nil {
-			return ""
+		if !os.SameFile(was, now) || !was.ModTime().Equal(now.ModTime()) {
+			return nil, fs.ErrNotExist
 		}
-		return f.Path
+		return read()
 	}
 	f.readLines(b)
 	f.dropOldNames()

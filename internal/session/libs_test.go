@@ -34,7 +34,7 @@ func TestThin(t *testing.T) {
 	for i := int64(1); i <= 5; i++ {
 		for _, u := range s.units {
 			f := &obj.File{Atoms: []*obj.Atom{{Data: make([]byte, 1000)}}}
-			u.remember(compiled{file: f, began: at(10 * i), debug: []byte("x"), made: map[string]version{"a.cpp": {1, at(10 * i).UnixNano()}}})
+			u.remember(compiled{file: f, began: at(10 * i), debug: &keptFile{b: []byte("x")}, made: map[string]version{"a.cpp": {1, at(10 * i).UnixNano()}}})
 		}
 	}
 	s.thin(6 * one)
@@ -43,7 +43,13 @@ func TestThin(t *testing.T) {
 			t.Errorf("%d: %d results are left, but all fit", i, len(u.past))
 		}
 	}
+	before := *s.units[0]
 	s.thin(2 * one)
+	for i, c := range before.past {
+		if c.file == nil {
+			t.Errorf("result %d is gone for a save that is taken back", i)
+		}
+	}
 	for i, u := range s.units {
 		if len(u.past) != 3 || u.past[0].began != at(10) || u.past[1].began != at(40) || u.past[2].began != at(50) {
 			t.Errorf("%d: the wrong results are left: %d", i, len(u.past))

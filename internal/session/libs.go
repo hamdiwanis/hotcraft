@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -56,7 +57,7 @@ type part struct {
 	unit  *unit
 	types layout.Types // what is live
 	built *obj.File    // what the module was linked from
-	debug aside        // the object file that patches were made from last
+	debug *keptFile    // the object file that patches were made from last
 	next  compiled     // what a save brings, with the module's numbers for lambdas
 	used  bool         // the module has functions of it
 	lost  bool         // but its unexported ones and its static variables can't be found
@@ -69,7 +70,7 @@ type part struct {
 
 // took notes that the program has what a save brought.
 func (p *part) took() {
-	p.hold(p.next)
+	p.debug = p.next.debug
 	if p.declared == nil {
 		return
 	}
@@ -79,49 +80,39 @@ func (p *part) took() {
 	p.declared, p.restated = p.next.declared, now
 }
 
-// aside is an object file that is needed after the next one of its source: at a
-// path, as all together can be larger than the memory, or as it is.
-type aside struct {
+// keptFile is an object file with its debug information, in a file of its own, as
+// all together can be larger than the memory. That lasts as long as this does.
+type keptFile struct {
 	path string
 	b    []byte
 }
 
-func (h aside) read() []byte {
-	if h.b == nil && h.path != "" {
-		h.b, _ = os.ReadFile(h.path)
-	}
-	return h.b
-}
+var keptFiles atomic.Int64
 
-func (p *part) hold(c compiled) {
-	if p.debug.path != "" {
-		os.Remove(p.debug.path)
-	}
-	p.debug = aside{b: c.debug}
-	if from := c.at(); from != "" {
-		path := filepath.Join(filepath.Dir(from), fmt.Sprintf("live-%p.o", p))
-		if os.Remove(path); os.Link(from, path) == nil {
-			p.debug.path = path
-		} else {
-			p.debug.b = c.whole()
+// keepFile keeps a file that others may replace or delete.
+func keepFile(from, dir string) *keptFile {
+	w := &keptFile{path: filepath.Join(dir, fmt.Sprintf("kept-%d.o", keptFiles.Add(1)))}
+	if os.Link(from, w.path) != nil {
+		b, err := os.ReadFile(from)
+		if err != nil {
+			return nil
 		}
+		return &keptFile{b: b}
 	}
+	runtime.AddCleanup(w, func(path string) { os.Remove(path) }, w.path)
+	return w
 }
 
-// whole returns the object file, or nil if it isn't known anymore.
-func (c compiled) whole() []byte {
-	if at := c.at(); at != "" {
-		b, _ := os.ReadFile(at)
-		return b
+// read returns nil if it isn't known.
+func (w *keptFile) read() []byte {
+	if w == nil {
+		return nil
+	} else if w.path == "" {
+		return w.b
 	}
-	return c.debug
-}
-
-func (c compiled) at() string {
-	if c.debug != nil || !c.kept || c.file.Where == nil {
-		return ""
-	}
-	return c.file.Where()
+	b, _ := os.ReadFile(w.path)
+	runtime.KeepAlive(w)
+	return b
 }
 
 const (
@@ -350,7 +341,7 @@ func (u *unit) forget() {
 	if u.gap == nil {
 		u.gap = &compiled{made: u.past[1].made, since: u.past[1].since}
 	}
-	u.past = slices.Delete(u.past, 1, 2)
+	u.past = append(slices.Clone(u.past[:1]), u.past[2:]...) // others may still have the old list
 }
 
 // thin drops the oldest results of all units that take more than most bytes. A
