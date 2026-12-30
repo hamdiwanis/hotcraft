@@ -983,29 +983,37 @@ patched can't be edited any more, but the program and other libraries can.
 
 ## Linux arm64
 
-There was no ARM machine to test on. These ran in emulation:
+There was no ARM machine to test on. These ran on an emulated one, Ubuntu 26.04 with
+its own kernel, with `ptrace`, in December 2026. It is so slow that one save takes
+up to four minutes.
 
-- **User mode QEMU**, gcc 13, signals instead of `ptrace`, no prefix headers:
-  13 of the end-to-end tests pass, among them edits, exceptions, state,
-  headers, virtual functions, lambdas, statics, atomics and startup.
-  `TestOptimisedBuild` and `TestRestart` failed, probably because the test read
-  hcc's lines too early; it waits longer now, but they haven't run again. QEMU
-  has a thread of its own in the program that blocks all signals, so the agent
-  was changed to ignore it. No test has run with clang.
-- **Ubuntu 26.04 with its own kernel**, gcc 15, `ptrace`: only unit tests pass.
-  `TestWaiting` patched the program three times, then a thread didn't stop in
-  time. That was before the fixes below, and it hasn't run again. `TestBody`
-  and `TestExceptions` didn't get past the first build in 10 minutes.
+| Test | gcc 15 | clang 21 |
+|---|---|---|
+| `TestBody`: every kind of edit in one program | passes | passes |
+| `TestExceptions`, `TestOptimisedBuild` | passes | passes |
+| `TestStoredLambdas`: closures the program holds, with `-O2` | passes, but for one part | the two parts that ran pass |
+| `TestRestart` | passes | the test program ended by itself before the slow save was done |
+| `TestWaiting`: 20 patches of a program whose threads all wait | passes | see below |
+| `TestWaits`, `TestStacks`: threads that are stopped | pass | pass |
 
-The kernel run showed what the other can't. Kernels from 2026 no longer tell a
-debugger the first argument of a call it interrupted, and letting go of a
-thread that makes a call ends that call. The unit test for this, `TestWaits`,
-passed four times out of five; once, one of 200 calls returned early.
-`TestStacks` ran out of its 60 seconds in the last run.
+- **`TestWaiting` with clang** saw signals that hadn't arrived yet when it counted
+  them. That also happens there before the first patch, and a longer run with
+  both compilers showed that all of them arrive. No call returned early.
+- **"static variables" of `TestStoredLambdas`** counts on a certain speed, and fails for
+  that reason.
+- **Earlier faults that showed up here and are fixed:** optimised files were refused
+  if they were built without `-fdata-sections`, or if the compiler had filled up
+  the space in front of a loop in another way.
+- **Known limit:** optimised code that uses thread-local variables is refused.
+
+The other end-to-end tests haven't run on Linux arm64. Kernels from 2026 no longer tell
+a debugger the first argument of a call it interrupted, and letting go of a thread
+that makes a call ends that call. `TestWaits` checks that hcc copes with both. In an
+earlier series it failed once in five runs: one of 200 calls returned early.
 
 `tools/linux-arm64.sh` makes the Ubuntu machine and runs all tests there. It
 needs a computer with little else to do: with four busy cores, one C++ file
-took over two minutes. The whole suite hasn't been run.
+took over two minutes.
 
 Emulation can't show mistakes in cache flushing or memory order. Those need a
 real machine, and so do pages of 16 and 64 KiB.
