@@ -902,7 +902,7 @@ enum { MOST = 64 << 20 };
 
 static struct area {
 	uint64_t from, to;
-	int stack, used;
+	int used;
 } areas[16384];
 
 // add_stack copies a stack from an address on.
@@ -919,23 +919,24 @@ static ssize_t copy_stacks(unsigned char *out) {
 	size_t nareas = 0, n = 0, most = sizeof areas / sizeof *areas;
 	uint64_t mine = (uintptr_t)&nareas;
 	struct area a = {0};
-	while (nareas < most && next_area(&a.from, &a.to, &a.stack)) areas[nareas++] = a;
+	for (int stack; nareas < most && next_area(&a.from, &a.to, &stack);)
+		if (stack) areas[nareas++] = a;
 	int bad = stop_threads(0, 0) < 0 || running || nareas == most;
 	for (size_t i = 0; i < nstopped && !bad; i++) {
 		struct thread t = {0};
 		if ((bad = state(i, &t) != 0)) break;
 		if (never_ran(&t)) continue;
-		size_t k = 0;
-		while (k < nareas && (t.sp < areas[k].from || t.sp >= areas[k].to)) k++;
-		if ((bad = k == nareas)) break;
-		areas[k].used = 1;
-		uint64_t from = t.sp - 128 < areas[k].from ? areas[k].from : t.sp - 128; // the red zone
+		int stack;
+		a.to = t.sp;
+		if ((bad = !next_area(&a.from, &a.to, &stack) || t.sp < a.from)) break;
+		for (size_t k = 0; k < nareas; k++) areas[k].used |= t.sp >= areas[k].from && t.sp < areas[k].to;
+		uint64_t from = t.sp - 128 < a.from ? a.from : t.sp - 128; // the red zone
 		t.low = from & ~7ull;
-		bad = !(n = add_stack(out, n, t, from, areas[k].to));
+		bad = !(n = add_stack(out, n, t, from, a.to));
 	}
 	resume_threads();
 	for (size_t k = 0; k < nareas && !bad; k++)
-		if (areas[k].stack && !areas[k].used && (mine < areas[k].from || mine >= areas[k].to))
+		if (!areas[k].used && (mine < areas[k].from || mine >= areas[k].to))
 			bad = !(n = add_stack(out, n, (struct thread){.low = areas[k].from}, areas[k].from, areas[k].to));
 	return bad ? FAIL("the stacks of the program's threads can't be read") : (ssize_t)n;
 }
