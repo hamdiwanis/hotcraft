@@ -84,6 +84,13 @@ after Ctrl-Z. `epoll_wait` and sockets with a timeout wait their full time again
 - **With `-build`, a rebuild can start up to a second later:** the `make` of macOS
   only compares whole seconds.
 - **`sample`, Instruments and sanitizers** don't name patched functions.
+- **A file without code or data of its own** (an empty one, say) leaves no trace in a
+  program on a Mac, so hcc can't tell whether the program has it, and says so when you save
+  it. New functions go live once something calls them. What the file does at startup needs a
+  build and a restart. If its object file is gone too, hcc says that the file isn't part of
+  the program.
+- **With `-dead_strip`,** hcc takes a file of which the linker kept nothing for one that
+  isn't in the program, until something calls its code.
 
 ## What never works
 

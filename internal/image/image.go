@@ -240,8 +240,20 @@ const (
 	nOSO   = 0x66
 )
 
-// merged matches the object files that the linker makes with -flto.
-var merged = regexp.MustCompile(`(^|[/._-])(thin)?lto\.o$`)
+// merged matches the object files that the linker makes with -flto, and brief
+// those that the compiler has it make in a temporary folder.
+var (
+	merged = regexp.MustCompile(`^ ?$|(^|[/._-])(thin)?lto\.o$`)
+	brief  = regexp.MustCompile(`(^|/)cc-[0-9a-f]{6}\.o$`)
+)
+
+func (u *unit) merged() bool {
+	if name, _, _ := strings.Cut(filepath.Base(u.path), "."); name != "cc" && brief.MatchString(u.object) { // else it's called after its source
+		_, err := os.Stat(u.object)
+		return err != nil
+	}
+	return merged.MatchString(u.object)
+}
 
 func (im *Image) readMachO() error {
 	m, err := mac.Open(im.Path)
@@ -342,7 +354,7 @@ func (im *Image) readMachO() error {
 		if _, ok := im.Globals["_main"]; !ok && len(im.units) == 0 && m.Type == macho.TypeExec {
 			return fmt.Errorf("no symbols (is the program stripped?)")
 		}
-		if slices.ContainsFunc(im.units, func(u unit) bool { return merged.MatchString(u.object) }) {
+		if slices.ContainsFunc(im.units, func(u unit) bool { return u.merged() }) {
 			im.units = nil // the linker made that file from all of them
 		}
 		im.nameSources(local, data)

@@ -92,3 +92,36 @@ jobs:
           sudo env "PATH=$PATH" CC=$CC CXX=$CXX HOTCRAFT_WAIT=$HOTCRAFT_WAIT HOTCRAFT_WANT=ptrace
           go test ./internal/... ./e2e -count=1 -v -timeout 15m
           -run 'OtherUser|OfAnother|OfOthers|AsRoot|OfRoot|Namespace|Forbidden|Owner|TestRead$|TestLife'
+
+  # These runners are only free in a public repository.
+  others:
+    if: ${{ !github.event.repository.private }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.os != 'macos-latest' }} # Linux on ARM is only partly done
+    timeout-minutes: 150
+    env:
+      HOTCRAFT_WAIT: 60s
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.27.x"
+          cache: false
+      - run: uname -a && c++ --version | head -1
+      - if: runner.os == 'macOS'
+        run: brew install --quiet ninja meson pkgconf sdl3
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -yqq --no-install-recommends cmake ninja-build meson pkg-config libsdl3-dev xvfb gdb lldb lld && sudo sysctl kernel.yama.ptrace_scope=0
+      - run: go vet ./...
+      - run: go test ./internal/... ./cmd/... -count=1 -v
+      - name: VS Code extension
+        if: always()
+        run: npm test
+        working-directory: editors/vscode
+      - name: edits
+        if: always()
+        run: go test ./e2e -count=1 -v -timeout 120m

@@ -79,3 +79,32 @@ func TestSourcesUnknown(t *testing.T) {
 		t.Error("another object file says what the program was built from")
 	}
 }
+
+// Apple's linker doesn't name an object file of which nothing is left.
+func TestTraceless(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("only on macOS")
+	}
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const once = "__attribute__((weak)) int once(void) { return 1; }\n"
+	build(t, dir, once+"int a(void) { return once(); }\n", "-g", "-c", "-o", "a.o", "a.c")
+	build(t, dir, "typedef int nothing;\n", "-g", "-c", "-o", "empty.o", "a.c")
+	build(t, dir, once, "-g", "-c", "-o", "weak.o", "a.c")
+	build(t, dir, "int b(void) { return 1; }\n", "-g", "-c", "-o", "b.o", "a.c")
+	build(t, dir, "static __attribute__((constructor)) void c(void) {}\n", "-g", "-c", "-o", "c.o", "a.c")
+	build(t, dir, once+"static int d; int *keep(void); __attribute__((weak)) int *keep(void) { return &d; }\n", "-g", "-c", "-o", "d.o", "a.c")
+	build(t, dir, "struct S { S() {} }; static S s;\n", "-g", "-x", "c++", "-c", "-o", "s.o", "a.c")
+	build(t, dir, "", "-shared", "-o", "all.so", "a.o", "empty.o", "weak.o")
+	im, err := Open(filepath.Join(dir, "all.so"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for object, want := range map[string]bool{"empty.o": true, "weak.o": true, "a.c": false, "b.o": false, "c.o": false, "d.o": false, "s.o": false, "gone.o": false} {
+		if got := im.Traceless(filepath.Join(dir, object)); got != want {
+			t.Errorf("%q: %v", object, got)
+		}
+	}
+}

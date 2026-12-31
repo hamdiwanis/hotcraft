@@ -1108,6 +1108,12 @@ func (r *runner) elsewhere() bool {
 	if r.other[0] == nil || len(changed) == 0 {
 		r.other[0] = now
 	} else if !moving && unsure(changed, now) == 0 {
+		for _, f := range slices.Sorted(maps.Keys(changed)) {
+			if r.s.Traceless(f) && !r.team.has(f) {
+				delete(changed, f)
+				r.say("·", "%s: the program has nothing of it so far, so hcc can't tell whether it is part of it. New functions go live once something calls them. What it does at startup needs a build and a restart", filepath.Base(f))
+			}
+		}
 		if changed = r.team.foreign(r, changed); changed[r.settings.Path] {
 			set := r.settings.Path
 			delete(changed, set)

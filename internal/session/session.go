@@ -117,6 +117,7 @@ type Session struct {
 	tmp     string
 
 	moves     sync.Mutex
+	traceless []string // files that were saved, and may be in the program though nothing shows it
 	misplaced []string // files that got an older text back before hotcraft came, after the build
 	doubt     doubt
 	suspects  []string // see Suspect
@@ -763,7 +764,7 @@ func (s *Session) use() {
 	}
 	s.basis = n.basis
 	s.units, s.entries, s.others, s.unread, s.foreign, s.exe, s.disk = n.units, n.entries, n.others, n.unread, n.foreign, n.exe, n.disk
-	s.next, s.tried, s.untold = nil, nil, nil
+	s.next, s.tried, s.untold, s.traceless = nil, nil, nil, nil
 	for _, u := range s.units {
 		u.pending, u.waiting, u.news, u.with, u.was, u.since = false, false, false, nil, compiled{}, time.Time{}
 		if u.from = u.last.made; s.basis != nil && slices.Contains(s.basis.units, u) {

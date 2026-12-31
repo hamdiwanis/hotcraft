@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"sync"
@@ -56,8 +57,10 @@ func Load(path, exe string, sources []string, jobs int, files compdb.Files, run 
 		}
 	}
 	for s, w := range own {
-		// An archive can have files that the program doesn't use.
-		if inside[s] || names[filepath.Base(s)] || len(sources) == 0 {
+		// An archive can have files that the program doesn't use. On macOS the
+		// program doesn't mention an object file of which nothing is left.
+		direct := runtime.GOOS == "darwin" && slices.ContainsFunc(w, func(w *way) bool { return w.made == exe || slices.Contains(all[exe].In, w.made) })
+		if inside[s] || names[filepath.Base(s)] || len(sources) == 0 || direct {
 			sort(s, w)
 		}
 	}

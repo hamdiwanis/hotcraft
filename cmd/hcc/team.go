@@ -854,10 +854,22 @@ func (t *team) foreign(r *runner, files map[string]bool) map[string]bool {
 		}
 		first = first && s.gone
 	}
-	maps.DeleteFunc(out, func(f string, _ bool) bool {
-		return !first || slices.ContainsFunc(t.seats, func(s *seat) bool { return !s.gone && s.files[f] })
-	})
+	maps.DeleteFunc(out, func(f string, _ bool) bool { return !first || t.uses(f) })
 	return out
+}
+
+// has reports whether one of the programs is built from a file.
+func (t *team) has(f string) bool {
+	if t == nil {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.uses(f)
+}
+
+func (t *team) uses(f string) bool {
+	return slices.ContainsFunc(t.seats, func(s *seat) bool { return !s.gone && s.files[f] })
 }
 
 // speaks reports whether a program is the first one that runs its executable.

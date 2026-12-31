@@ -121,11 +121,12 @@ func TestDoubted(t *testing.T) {
 			source, object, app := filepath.Join(dir, "a.c"), filepath.Join(dir, "a.o"), filepath.Join(dir, "app")
 			compile := []string{cc, "-g", "-c", source, "-o", object}
 			write(t, source, text)
-			for _, args := range [][]string{compile, {cc, "-o", app, object}} {
+			run := func(args ...string) {
 				if out, err := exec.Command(args[0], args[1:]...).CombinedOutput(); err != nil {
 					t.Fatalf("%v\n%s", err, out)
 				}
 			}
+			run(compile...)
 			b, err := json.Marshal([]map[string]any{{"directory": dir, "file": source, "arguments": compile}})
 			if err != nil {
 				t.Fatal(err)
@@ -135,11 +136,10 @@ func TestDoubted(t *testing.T) {
 			time.Sleep(20 * time.Millisecond)
 			write(t, source, saved)
 			time.Sleep(20 * time.Millisecond)
-			for _, f := range []string{object, app} {
-				if err := os.Chtimes(f, time.Now(), time.Now()); err != nil {
-					t.Fatal(err)
-				}
+			if err := os.Chtimes(object, time.Now(), time.Now()); err != nil {
+				t.Fatal(err)
 			}
+			run(cc, "-o", app, object)
 			s, err := Prepare(context.Background(), filepath.Join(dir, "compile_commands.json"), app, Settings{})
 			if err != nil {
 				t.Fatal(err)

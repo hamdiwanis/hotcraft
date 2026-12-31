@@ -64,6 +64,22 @@ func members(entries []compdb.Entry, im *image.Image) (in []*member, others []st
 	return in, slices.Compact(others)
 }
 
+// Traceless reports whether the program may have a file though nothing shows it, and
+// takes note of that save: only a build brings what the file does at startup.
+func (s *Session) Traceless(file string) bool {
+	is := slices.ContainsFunc(s.entries, func(e compdb.Entry) bool {
+		object := e.Made()
+		if object == "" && slices.Contains(e.Args, "-c") {
+			object = filepath.Join(e.Dir, strings.TrimSuffix(filepath.Base(e.Source), filepath.Ext(e.Source))+".o")
+		}
+		return e.Source == file && s.disk.image.Traceless(object)
+	})
+	if is && !slices.Contains(s.traceless, file) {
+		s.traceless = append(s.traceless, file)
+	}
+	return is
+}
+
 // elsewhere returns the sources whose object files the program wasn't linked from,
 // as far as that can be told with -gsplit-dwarf.
 func elsewhere(entries []compdb.Entry, im *image.Image) map[string]bool {

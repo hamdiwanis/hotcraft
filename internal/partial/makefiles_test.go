@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -44,8 +45,12 @@ func TestSavedInTheSameSecond(t *testing.T) {
 	if err := m.build([]string{filepath.Join(dir, target, "a.c.o")}); err != nil {
 		t.Fatal(err)
 	}
-	if fi, err := os.Stat(program); err != nil || !fi.ModTime().Before(second) {
-		t.Errorf("the program is gone or too new: %v", err)
+	fi, err := os.Stat(program)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if older := fi.ModTime().Before(second); older != (runtime.GOOS == "darwin") { // only its make compares whole seconds
+		t.Errorf("the program is from %v, and the save from %v", fi.ModTime(), second)
 	}
 	if b, err := os.ReadFile(filepath.Join(dir, target, "a.c.o")); err != nil || string(b) != "new" {
 		t.Errorf("made from the old text: %q %v", b, err)

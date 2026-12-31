@@ -358,6 +358,23 @@ func (im *Image) Find(src string) (units []int, part bool) {
 	return nil, len(in) > 0 || im.Splits()
 }
 
+// Traceless reports whether the program may be linked from an object file without
+// a sign of it: Apple's linker doesn't mention one of which nothing is left, such
+// as an empty one, or one with templates that others have too.
+func (im *Image) Traceless(object string) bool {
+	if im.Machine != 0 || !im.Named() {
+		return false
+	}
+	is, err := os.Stat(object)
+	if me, bad := os.Stat(im.Path); err == nil && bad == nil && os.SameFile(is, me) {
+		return true // one command made it from the sources
+	}
+	o, err := obj.Open(object)
+	return err == nil && !slices.ContainsFunc(o.Atoms, func(a *obj.Atom) bool {
+		return slices.ContainsFunc(a.Names, func(n *obj.Sym) bool { return !n.Weak && (n.Global || a.Kind != obj.ROData) })
+	})
+}
+
 func (im *Image) Called(name string) (units []int) {
 	for i, u := range im.units {
 		if filepath.Base(u.path) == name {
