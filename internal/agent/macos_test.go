@@ -57,7 +57,7 @@ func TestMacOSStacks(t *testing.T) {
 	b := macos(t, "stacks")
 	low, handler := le.Uint64(b), le.Uint64(b[8:])
 	at := func(s pause.Stack, i int, sp uint64) pause.Stack {
-		s.Thread, s.Ran, s.Lost, s.SP, s.Low = uint64(i)+1, 7, s.Cut, slices.Repeat([]uint64{sp}, len(s.At)), low
+		s.Thread, s.Ran, s.Lost, s.SP, s.Low = uint64(i)+1, 6, s.Cut, slices.Repeat([]uint64{sp}, len(s.At)), low
 		return s
 	}
 	last := at(threads[0], 7, low+7*8)

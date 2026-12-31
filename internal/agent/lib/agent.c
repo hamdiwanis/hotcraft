@@ -809,7 +809,7 @@ static int stop_threads(const struct redirect *r, size_t n) {
 }
 
 // stacks lists where every thread is. For each: its id, the CPU time it has
-// used, whether calls may be missing, its stack pointer, where the memory of
+// used outside the system and 1 more, whether calls may be missing, its stack pointer, where the memory of
 // its stack begins, or 0, the number of addresses that follow, its program
 // counter and the return addresses that frame pointers lead to. An entry
 // without addresses is about threads that couldn't be read at all.
@@ -847,8 +847,8 @@ static size_t walk(void) {
 		}
 		uint64_t *head = &frames[n];
 		head[0] = id.thread_id;
-		head[1] = (uint64_t)(used.user_time.seconds + used.system_time.seconds) * 1000000u +
-			  (uint64_t)(used.user_time.microseconds + used.system_time.microseconds);
+		// Without system time: a thread that only waits never gets out of the system.
+		head[1] = (uint64_t)used.user_time.seconds * 1000000u + (uint64_t)used.user_time.microseconds + 1;
 		struct thread t;
 		if (state(i, &t)) {
 			unseen = 1;
