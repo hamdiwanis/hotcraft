@@ -22,8 +22,9 @@ jobs:
       fail-fast: false
       matrix:
         cc: [gcc, clang]
+        part: [units, edits 1, edits 2, edits 3, plain, threads]
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 60
     env:
       CC: ${{ matrix.cc }}
       CXX: ${{ matrix.cc == 'gcc' && 'g++' || 'clang++' }}
@@ -41,43 +42,45 @@ jobs:
           dpkg -s $p > /dev/null || { sudo apt-get update && sudo apt-get install -y $p; }
       - run: lscpu | grep -E 'Model name|^CPU\(s\)' && $CXX --version | head -1 && ldd --version | head -1
       - run: sudo apt-get update -qq && sudo apt-get install -yqq --no-install-recommends cmake ninja-build meson pkg-config libsdl3-dev xvfb gdb lldb lld && sudo sysctl kernel.yama.ptrace_scope=0
-      - run: test -z "$(gofmt -l .)" && go vet ./... && GOARCH=arm64 go vet ./... && GOOS=darwin GOARCH=arm64 go vet ./...
-      - run: go test ./internal/... ./cmd/... -count=1 -v
+      - if: matrix.part == 'units'
+        run: test -z "$(gofmt -l .)" && go vet ./... && GOARCH=arm64 go vet ./... && GOOS=darwin GOARCH=arm64 go vet ./...
+      - if: matrix.part == 'units'
+        run: go test ./internal/... ./cmd/... -count=1 -v
       - name: VS Code extension
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'units' }}
         run: npm test
         working-directory: editors/vscode
       - name: edits
-        if: ${{ !cancelled() }}
-        run: go test ./e2e -count=1 -v -timeout 75m -skip 'Threads|Flips|Waiting|Exit|Ended|Attach|Levels|Contracts|Deoptimize|Facts'
+        if: ${{ !cancelled() && startsWith(matrix.part, 'edits') }}
+        run: part="${{ matrix.part }}"; .github/edits.sh "${part#edits }" -timeout 45m -skip 'Threads|Flips|Waiting|Exit|Ended|Attach|Levels|Contracts|Deoptimize|Facts'
         env:
           HOTCRAFT_WANT: ptrace
           HOTCRAFT_FAST: all
       - name: edits, without precompiled headers
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'plain' }}
         run: go test ./e2e -count=1 -v -timeout 45m -run 'Header|Library|Plugin|Loop|New|Undo|Lambdas|Closures|Const|Carry|Early|DebuggerRan|Fork|Pair' -skip 'Threads|Attach|Levels|Contracts|Deoptimize|Facts|Precompiled|Soak'
         env:
           HOTCRAFT_WANT: ptrace
           HOTCRAFT_FAST: "off"
           HOTCRAFT_POOL: "0" # new code never goes to the first memory for it
       - name: optimised builds
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'threads' }}
         run: go test ./e2e -count=1 -v -timeout 30m -run 'Levels|Contracts|Deoptimize|Facts'
         env:
           HOTCRAFT_WANT: ptrace
           HOTCRAFT_FAST: all
       - name: threads
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'threads' }}
         run: go test ./e2e -count=3 -v -timeout 15m -run 'Threads|Flips|Waiting|Exit|Ended'
         env:
           HOTCRAFT_WANT: ptrace
       - name: threads, paused with signals
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'threads' }}
         run: go test ./e2e -count=1 -v -timeout 15m -run 'Threads|Flips|Waiting|Exit|Ended|Deaf|Running|Loop|Unrun|Forked'
         env:
           HOTCRAFT_PAUSE: signals
       - name: attach
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'threads' }}
         run: |
           sudo sysctl -w kernel.yama.ptrace_scope=1
           go test ./e2e -count=1 -v -run AttachForbidden
@@ -87,7 +90,7 @@ jobs:
         env:
           HOTCRAFT_WANT: ptrace
       - name: tests that need root
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'units' }}
         run: >-
           sudo env "PATH=$PATH" CC=$CC CXX=$CXX HOTCRAFT_WAIT=$HOTCRAFT_WAIT HOTCRAFT_WANT=ptrace
           go test ./internal/... ./e2e -count=1 -v -timeout 15m
@@ -100,9 +103,10 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-latest, ubuntu-26.04-arm]
+        part: [units, edits 1, edits 2, edits 3]
     runs-on: ${{ matrix.os }}
     continue-on-error: ${{ matrix.os != 'macos-latest' }} # Linux on ARM is only partly done
-    timeout-minutes: 150
+    timeout-minutes: 75
     env:
       HOTCRAFT_WAIT: 60s
     steps:
@@ -113,15 +117,17 @@ jobs:
           cache: false
       - run: uname -a && c++ --version | head -1
       - if: runner.os == 'macOS'
-        run: brew install --quiet ninja meson pkgconf sdl3
+        run: brew install --quiet ninja meson pkgconf sdl3 lld
       - if: runner.os == 'Linux'
         run: sudo apt-get update -qq && sudo apt-get install -yqq --no-install-recommends cmake ninja-build meson pkg-config libsdl3-dev xvfb gdb lldb lld && sudo sysctl kernel.yama.ptrace_scope=0
-      - run: go vet ./...
-      - run: go test ./internal/... ./cmd/... -count=1 -v
+      - if: matrix.part == 'units'
+        run: go vet ./...
+      - if: matrix.part == 'units'
+        run: go test ./internal/... ./cmd/... -count=1 -v
       - name: VS Code extension
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'units' }}
         run: npm test
         working-directory: editors/vscode
       - name: edits
-        if: ${{ !cancelled() }}
-        run: go test ./e2e -count=1 -v -timeout 120m
+        if: ${{ !cancelled() && startsWith(matrix.part, 'edits') }}
+        run: part="${{ matrix.part }}"; .github/edits.sh "${part#edits }" -timeout 55m
