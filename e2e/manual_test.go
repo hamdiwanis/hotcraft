@@ -144,7 +144,9 @@ func TestManualRestart(t *testing.T) {
 	}
 
 	const crash = `static int calls; return ++calls > 200 && *(volatile char *)8 ? "" : "v2";`
+	from := len(a.snapshot(&a.log))
 	a.change("main.cpp", `return "v1";`, crash)
+	a.waitLogFrom(from, "waiting for hcc patch: main.cpp")
 	next := a.watch()
 	a.says("patch", "patched label()")
 	next("patched")
@@ -191,7 +193,7 @@ func TestManualRestart(t *testing.T) {
 	a.says("resume")
 	a.touch("slow")
 	was := a.next()["pid"]
-	from := len(a.snapshot(&a.log))
+	from = len(a.snapshot(&a.log))
 	a.change("app.h", "int a, b, c;", "int a, b, c, d;")
 	a.waitLogFrom(from, "building")
 	a.says("patch", "restarted · pid ")
