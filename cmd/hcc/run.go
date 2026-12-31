@@ -1101,15 +1101,21 @@ func (r *runner) elsewhere() bool {
 	now := stamps(r.others())
 	changed := diff(r.other[0], now)
 	maps.DeleteFunc(changed, func(f string, _ bool) bool { return now[f] == watch.Gone })
-	if r.s.Lacks() {
-		maps.DeleteFunc(changed, func(f string, _ bool) bool { return f != r.settings.Path })
+	told := maps.Clone(now)
+	if r.other[0] != nil && r.s.Lacks() {
+		maps.DeleteFunc(changed, func(f string, _ bool) bool {
+			if f != r.settings.Path && r.s.Traceless(f, r.command != "") {
+				told[f] = r.other[0][f]
+			}
+			return f != r.settings.Path
+		})
 	}
 	moving := len(diff(r.other[1], now)) > 0
 	if r.other[0] == nil || len(changed) == 0 {
-		r.other[0] = now
+		r.other[0] = told
 	} else if !moving && unsure(changed, now) == 0 {
 		for _, f := range slices.Sorted(maps.Keys(changed)) {
-			if r.s.Traceless(f) && !r.team.has(f) {
+			if r.s.Traceless(f, r.command != "") && !r.team.has(f) {
 				delete(changed, f)
 				r.say("·", "%s: the program has nothing of it so far, so hcc can't tell whether it is part of it. New functions go live once something calls them. What it does at startup needs a build and a restart", filepath.Base(f))
 			}
@@ -1122,7 +1128,7 @@ func (r *runner) elsewhere() bool {
 		if len(changed) > 0 {
 			r.say("·", "%s: not part of this program", files(slices.Sorted(maps.Keys(changed)), 0, false))
 		}
-		r.other[0] = now
+		r.other[0] = told
 	}
 	r.other[1] = now
 	return moving

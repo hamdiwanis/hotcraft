@@ -236,9 +236,12 @@ func (s *Session) changes() (units []*unit, done func(yes bool), err error) {
 	}
 	s.around.built = append(s.around.built, s.relist()...) // it still has to be told
 	s.reload()
-	if len(s.traceless) > 0 && s.Rebuilds {
-		return nil, nil, &link.Restart{Reasons: []string{fmt.Sprintf("%s changed, and only a build shows whether the program has it", filepath.Base(s.traceless[0]))}}
-	} else if len(s.around.missed) > 0 && s.Rebuilds {
+	for _, f := range slices.Sorted(maps.Keys(s.traceless)) {
+		if s.traceless[f] {
+			return nil, nil, &link.Restart{Reasons: []string{fmt.Sprintf("%s changed, and only a build shows whether the program has it", filepath.Base(f))}}
+		}
+	}
+	if len(s.around.missed) > 0 && s.Rebuilds {
 		return nil, nil, &link.Restart{Reasons: s.around.options}
 	} else if old := s.Lacking(); len(old) > 0 {
 		return nil, nil, &link.Restart{Reasons: []string{fmt.Sprintf("%s wasn't built from %s as it is now", s.exe.name(), filepath.Base(old[0]))}}

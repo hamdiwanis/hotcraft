@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // macOS never unloads a library with a thread-local variable, so what was
@@ -190,5 +191,63 @@ func TestFileWithoutTrace(t *testing.T) {
 		a.running("c++ -g -O0 cc.cpp other.cpp -o app")
 		a.patched(a.edit("other.cpp", "x * 3", "x * 5"), "other(int)")
 		a.want(a.next(), "other", "5")
+	})
+	t.Run("with a mistake elsewhere", func(t *testing.T) {
+		t.Parallel()
+		a := buildFiles(t, map[string]string{"main.cpp": ticking, "other.cpp": other, "empty.cpp": empty}, debug)
+		a.start(os.Getenv("HOTCRAFT_FAST"), build(a))
+		contains(t, a.edit("other.cpp", "x * 3", "x * nope"), "compile error")
+		a.write("empty.cpp", setup(a))
+		time.Sleep(700 * time.Millisecond)
+		from := len(a.snapshot(&a.log))
+		a.write("other.cpp", strings.Replace(other, "3", "5", 1))
+		a.waitLogFrom(from, "empty.cpp: "+unknown)
+		a.poll("the fix", func() bool { return a.next()["other"] == "5" })
+		a.hcc("restart")
+		a.poll("the constructor", func() bool { return made(a) })
+	})
+	t.Run("after a failed build", func(t *testing.T) {
+		t.Parallel()
+		a := buildFiles(t, map[string]string{"main.cpp": ticking, "other.cpp": other, "empty.cpp": empty}, debug)
+		a.start(os.Getenv("HOTCRAFT_FAST"), build(a))
+		contains(t, a.edit("empty.cpp", empty, empty+"int wrong = nothing;\n"), unknown)
+		a.hcc("restart")
+		if _, err := os.Stat(a.dir + "/empty.cpp.o"); err == nil {
+			t.Error("the build left the object file")
+		}
+		contains(t, a.edit("empty.cpp", empty+"int wrong = nothing;\n", setup(a)), "empty.cpp: "+unknown)
+		a.hcc("restart")
+		a.poll("the constructor", func() bool { return made(a) })
+	})
+	t.Run("restart without a build", func(t *testing.T) {
+		t.Parallel()
+		a := buildFiles(t, map[string]string{"main.cpp": ticking, "other.cpp": other}, debug)
+		a.write("empty.cpp", empty)
+		c := a.command("empty.cpp")
+		a.sh(c.Arguments...)
+		a.commands(func(db []command) []command { return append(db, c) })
+		link := "c++ -g -o first main.cpp.o other.cpp.o"
+		a.sh(strings.Fields(link)...)
+		a.launch(os.Getenv("HOTCRAFT_FAST"), []string{"-p", a.dir, "-and", "'" + a.dir + "/app'"}, a.dir+"/first")
+		_, pid, _ := strings.Cut(a.waitLog("app: watching"), "pid ")
+		a.waitLog("first: watching")
+		from := len(a.snapshot(&a.log))
+		a.write("other.cpp", strings.Replace(other, "3", "5", 1))
+		a.waitLogFrom(from, "patched other(int) in first, app")
+		a.sh("sh", "build.sh")
+		a.sh(strings.Fields(link)...)
+		restart := func() {
+			t.Helper()
+			from := len(a.snapshot(&a.log))
+			if said, err := a.hccArgs("restart", "-pid", strings.Fields(pid)[0]); err != nil {
+				t.Fatalf("%v: %s", err, said)
+			}
+			_, pid, _ = strings.Cut(a.waitLogFrom(from, "app: restarted"), "pid ")
+		}
+		restart()
+		from = len(a.snapshot(&a.log))
+		a.write("empty.cpp", empty+"inline int unused;\n")
+		a.waitLogFrom(from, "app: empty.cpp: "+unknown)
+		restart()
 	})
 }

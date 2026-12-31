@@ -65,8 +65,12 @@ func members(entries []compdb.Entry, im *image.Image) (in []*member, others []st
 }
 
 // Traceless reports whether the program may have a file though nothing shows it, and
-// takes note of that save: only a build brings what the file does at startup.
-func (s *Session) Traceless(file string) bool {
+// takes note of that save: only a build brings what the file does at startup. builds
+// says whether a restart can make one.
+func (s *Session) Traceless(file string, builds bool) bool {
+	if _, known := s.traceless[file]; known {
+		return true
+	}
 	is := slices.ContainsFunc(s.entries, func(e compdb.Entry) bool {
 		object := e.Made()
 		if object == "" && slices.Contains(e.Args, "-c") {
@@ -74,8 +78,11 @@ func (s *Session) Traceless(file string) bool {
 		}
 		return e.Source == file && s.disk.image.Traceless(object)
 	})
-	if is && !slices.Contains(s.traceless, file) {
-		s.traceless = append(s.traceless, file)
+	if is && s.traceless == nil {
+		s.traceless = map[string]bool{}
+	}
+	if is {
+		s.traceless[file] = builds
 	}
 	return is
 }

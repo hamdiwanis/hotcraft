@@ -117,8 +117,8 @@ type Session struct {
 	tmp     string
 
 	moves     sync.Mutex
-	traceless []string // files that were saved, and may be in the program though nothing shows it
-	misplaced []string // files that got an older text back before hotcraft came, after the build
+	traceless map[string]bool // files that were saved, and may be in the program though nothing shows it
+	misplaced []string        // files that got an older text back before hotcraft came, after the build
 	doubt     doubt
 	suspects  []string // see Suspect
 
