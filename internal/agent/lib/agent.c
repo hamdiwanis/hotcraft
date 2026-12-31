@@ -809,7 +809,7 @@ static int stop_threads(const struct redirect *r, size_t n) {
 }
 
 // stacks lists where every thread is. For each: its id, the CPU time it has
-// used, whether calls may be missing, its stack pointer, where the memory of
+// used outside the system and 1 more, whether calls may be missing, its stack pointer, where the memory of
 // its stack begins, or 0, the number of addresses that follow, its program
 // counter and the return addresses that frame pointers lead to. An entry
 // without addresses is about threads that couldn't be read at all.
@@ -847,8 +847,8 @@ static size_t walk(void) {
 		}
 		uint64_t *head = &frames[n];
 		head[0] = id.thread_id;
-		head[1] = (uint64_t)(used.user_time.seconds + used.system_time.seconds) * 1000000u +
-			  (uint64_t)(used.user_time.microseconds + used.system_time.microseconds);
+		// Without system time: a thread that only waits never gets out of the system.
+		head[1] = (uint64_t)used.user_time.seconds * 1000000u + (uint64_t)used.user_time.microseconds + 1;
 		struct thread t;
 		if (state(i, &t)) {
 			unseen = 1;
@@ -902,7 +902,7 @@ enum { MOST = 64 << 20 };
 
 static struct area {
 	uint64_t from, to;
-	int stack, used;
+	int used;
 } areas[16384];
 
 // add_stack copies a stack from an address on.
@@ -914,30 +914,41 @@ static size_t add_stack(unsigned char *out, size_t n, struct thread t, uint64_t 
 	return t.size ? n + sizeof t + t.size : 0;
 }
 
-// threads stops the threads for a moment and copies their stacks.
-static ssize_t threads(unsigned char *out) {
+// copy_stacks stops the threads for a moment and copies their stacks.
+static ssize_t copy_stacks(unsigned char *out) {
 	size_t nareas = 0, n = 0, most = sizeof areas / sizeof *areas;
 	uint64_t mine = (uintptr_t)&nareas;
 	struct area a = {0};
-	while (nareas < most && next_area(&a.from, &a.to, &a.stack)) areas[nareas++] = a;
+	for (int stack; nareas < most && next_area(&a.from, &a.to, &stack);)
+		if (stack) areas[nareas++] = a;
 	int bad = stop_threads(0, 0) < 0 || running || nareas == most;
 	for (size_t i = 0; i < nstopped && !bad; i++) {
 		struct thread t = {0};
 		if ((bad = state(i, &t) != 0)) break;
 		if (never_ran(&t)) continue;
-		size_t k = 0;
-		while (k < nareas && (t.sp < areas[k].from || t.sp >= areas[k].to)) k++;
-		if ((bad = k == nareas)) break;
-		areas[k].used = 1;
-		uint64_t from = t.sp - 128 < areas[k].from ? areas[k].from : t.sp - 128; // the red zone
+		int stack;
+		a.to = t.sp;
+		if ((bad = !next_area(&a.from, &a.to, &stack) || t.sp < a.from)) break;
+		for (size_t k = 0; k < nareas; k++) areas[k].used |= t.sp >= areas[k].from && t.sp < areas[k].to;
+		uint64_t from = t.sp - 128 < a.from ? a.from : t.sp - 128; // the red zone
 		t.low = from & ~7ull;
-		bad = !(n = add_stack(out, n, t, from, areas[k].to));
+		bad = !(n = add_stack(out, n, t, from, a.to));
 	}
 	resume_threads();
 	for (size_t k = 0; k < nareas && !bad; k++)
-		if (areas[k].stack && !areas[k].used && (mine < areas[k].from || mine >= areas[k].to))
+		if (!areas[k].used && (mine < areas[k].from || mine >= areas[k].to))
 			bad = !(n = add_stack(out, n, (struct thread){.low = areas[k].from}, areas[k].from, areas[k].to));
 	return bad ? FAIL("the stacks of the program's threads can't be read") : (ssize_t)n;
+}
+
+// threads tries again, as a thread may start or end after the look at the memory.
+static ssize_t threads(unsigned char *out) {
+	ssize_t n = copy_stacks(out);
+	for (int tries = 0; n < 0 && tries < 20; tries++) {
+		usleep(1000);
+		n = copy_stacks(out);
+	}
+	return n;
 }
 
 // in_use returns which code to avoid a stopped thread is in, or returns to: -1
@@ -2403,7 +2414,7 @@ static int allowed(int fd) {
 
 // commit redirects all functions in one stop, so no thread sees half a save.
 static int commit(int fd, uint64_t *ns) {
-	int busy = 0;
+	int busy = 0, unseen = 0;
 	uint64_t stuck_since = 0, start = now_ns();
 	useconds_t t = 1000;
 	for (uint64_t give_up = start + 5000000000u; now_ns() < give_up; usleep(t), t = longer(t)) {
@@ -2417,6 +2428,7 @@ static int commit(int fd, uint64_t *ns) {
 		if (used >= 0 && t0 - start > 1000000000u) return FAIL("in use: %ld", used);
 		*ns = now_ns() - stopped_since;
 		if (!busy) return rc;
+		if (busy == UNSEEN) unseen = 1;
 		if (busy == CROWDED || busy == FILTERED) break;
 		// Signals are also blocked for a moment while a thread leaves a signal
 		// handler or starts another thread. Only one that keeps it up can't be stopped.
@@ -2424,7 +2436,7 @@ static int commit(int fd, uint64_t *ns) {
 		else if (!stuck_since) stuck_since = t0;
 		else if (t0 - stuck_since > 1000000000u) break;
 	}
-	return say(busy);
+	return say(busy == HERE && unseen ? UNSEEN : busy); // the one that lasts
 }
 
 // The program's hooks (include/hotcraft.h) run on the thread that is held in

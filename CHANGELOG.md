@@ -2,9 +2,9 @@
 
 What changes for people who use hotcraft. The newest version comes first.
 
-## Unreleased
+## 0.1.0 (1 January 2027)
 
-This will be the first release.
+The first release.
 
 - `hcc run` patches a running C or C++ program on every save. It refuses what it
   can't patch, and says why. It works on Linux x86-64 and macOS arm64.

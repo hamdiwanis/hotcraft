@@ -62,16 +62,19 @@ static kern_return_t mach_vm_remap(task_t t, mach_vm_address_t *at, mach_vm_size
 	return 0;
 }
 
+static int late; // the program makes its stack before this look at the memory
+
 // A stack of a thread, and one that the program made.
 static uint64_t made[4096] __attribute__((aligned(4096))), own[512] __attribute__((aligned(4096)));
 
 static kern_return_t mach_vm_region_recurse(task_t t, mach_vm_address_t *at, mach_vm_size_t *n, natural_t *depth, vm_region_recurse_info_t info, mach_msg_type_number_t *c) {
 	(void)t, (void)depth, (void)c;
 	int first = (uintptr_t)made < (uintptr_t)own;
+	if (!*at && late) late--;
 	for (int i = 0; i < 2; i++) {
 		int is_made = first == !i;
 		uint64_t from = is_made ? (uintptr_t)made : (uintptr_t)own, size = is_made ? sizeof made : sizeof own;
-		if (*at >= from + size) continue;
+		if (*at >= from + size || (is_made && late)) continue;
 		*at = from, *n = size;
 		info->protection = VM_PROT_READ | VM_PROT_WRITE, info->user_tag = is_made ? VM_MEMORY_STACK : 1, info->share_mode = info->external_pager = info->shadow_depth = 0;
 		return 0;
@@ -192,6 +195,8 @@ static int copies(void) {
 		silent = i == 1 ? 1 : -1, going = i == 2 ? 1 : -1;
 		puts(threads(out) > 0 ? "copied" : errbuf);
 	}
+	silent = going = -1, late = 3;
+	puts(threads(out) > 0 ? "copied" : errbuf);
 	return 0;
 }
 

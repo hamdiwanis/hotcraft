@@ -163,6 +163,8 @@ func (t *Target) ask(lib, sock string) (said, out string, err error) {
 	for line := range strings.Lines(string(b)) {
 		if s, ok := strings.CutPrefix(line, "hotcraft: "); ok {
 			said = strings.TrimSpace(s)
+		} else if strings.TrimSpace(line) == "hotcraft's stop is late" {
+			go wake(t.PID, 10*time.Second)
 		} else {
 			t.Note = last(t.Note, []byte(line))
 		}
@@ -187,6 +189,16 @@ func (t *Target) Left() error {
 func goOn(pid int) {
 	for end := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 		if !pause.Traced(pid) || time.Now().After(end) {
+			syscall.Kill(pid, syscall.SIGCONT)
+			return
+		}
+	}
+}
+
+// wake lets the program go on once if a SIGSTOP comes that lldb didn't wait for.
+func wake(pid int, limit time.Duration) {
+	for end := time.Now().Add(limit); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if !pause.Traced(pid) && pause.StoppedBy(pid) == syscall.SIGSTOP {
 			syscall.Kill(pid, syscall.SIGCONT)
 			return
 		}

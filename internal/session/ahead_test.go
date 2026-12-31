@@ -103,3 +103,24 @@ func TestAheadMistake(t *testing.T) {
 		t.Errorf("another save came: %v", err)
 	}
 }
+
+// The first compiles may have read a header while it was being saved.
+func TestAheadHeader(t *testing.T) {
+	s, _, _ := unhurried(t, 2)
+	u := s.units[0]
+	u.PCH = filepath.Join(u.Dir, "all.h")
+	u.deps = []string{u.PCH}
+	write(t, u.PCH, "int half(")
+	if _, err := s.header(t.Context(), u); err == nil {
+		t.Fatal("half of a header compiles")
+	}
+	write(t, u.PCH, "int half(void);\n")
+	saved := map[string]bool{u.PCH: true}
+	made, err := s.sideBySide(saved, s.touches(saved), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(made) != 1 || made[0].last.file == nil {
+		t.Errorf("the whole header was saved: %v", made[0].mistake)
+	}
+}

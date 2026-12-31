@@ -151,3 +151,33 @@ int main() { for (int tick = 1;; tick++) { printf("tick=%d pid=%d sum=%d\n", tic
 	a.refused(a.edit("main.cpp", "{five(), 1}", "{five(), 1, 2}"), "of table changed")
 	a.want(a.next(), "sum", "6")
 }
+
+func TestConstsManyAreas(t *testing.T) {
+	t.Parallel()
+	a := scratch(t, map[string]string{"main.cpp": `#include <cstdio>
+#include <pthread.h>
+#include <sys/mman.h>
+#include <unistd.h>
+static const int kinds[] = {0, 1};
+int kind(int n) { return kinds[n > 0]; }
+static void *other(void *) { for (;;) usleep(1000); }
+int main() {
+  const size_t page = getpagesize(), areas = 20000;
+  char *all = (char *)mmap(0, 2 * areas * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+  for (size_t i = 0; i < areas; i++)
+    if (mprotect(all + 2 * i * page, page, PROT_NONE)) return 1;
+  pthread_t t;
+  pthread_create(&t, 0, other, 0);
+  for (int n = 1;; n++) {
+    std::printf("n=%d kind=%d\n", n, kind(n));
+    std::fflush(stdout);
+    usleep(20000);
+  }
+}
+`})
+	a.made("", "CXX -g -O0 -pthread -o main.o -c main.cpp", "CXX -g -O0 -pthread -o app main.o")
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+	a.want(a.next(), "kind", "1")
+	a.patched(a.edit("main.cpp", "{0, 1}", "{0, 2}"), "kind(int)")
+	a.want(a.next(), "kind", "2")
+}

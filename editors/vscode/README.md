@@ -91,8 +91,6 @@ Nothing is published yet. The owner of the project has to:
 1. Create a publisher on
    [marketplace.visualstudio.com/manage](https://marketplace.visualstudio.com/manage),
    and put its id in `publisher` in `package.json` if it isn't `hamdiwanis`.
-2. Make the repository public first, or the links on the extension's page lead
-   nowhere.
-3. Raise `version` in `package.json`, run the tests, and make the `.vsix`.
-4. Upload the `.vsix` on that page. For VSCodium and Cursor, upload the same file to
+2. Raise `version` in `package.json`, run the tests, and make the `.vsix`.
+3. Upload the `.vsix` on that page. For VSCodium and Cursor, upload the same file to
    [open-vsx.org](https://open-vsx.org).

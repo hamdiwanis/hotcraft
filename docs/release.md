@@ -8,29 +8,17 @@ checksums filled in. The `release` workflow runs it, then the whole of CI, and
 puts the result in a draft release. It starts by hand only, and only from `main`.
 It has not run on GitHub yet.
 
-## The first time
-
-1. Merge the workflow into `main`. GitHub shows the button only then.
-2. The repository is private, so only people with access can download a release.
-   If everybody should, make it public, or put the archives in a public place and
-   its address in the formula.
-3. For Homebrew, create an empty public repository called `homebrew-tap`. That
-   name makes `brew install hamdiwanis/tap/hotcraft` work.
-
-## Every time
+## Steps
 
 1. In `CHANGELOG.md`, give what is under "Unreleased" the version and the date.
 2. Start the workflow under Actions → release → Run workflow, with a version
    such as `0.1.0`, or with
    `gh workflow run release.yml -f version=0.1.0`.
-3. Look at the draft under Releases. Try the Mac archive on a Mac: CI has none.
+3. Look at the draft under Releases. Try the Mac archive on a Mac.
    To start over, delete the draft first.
 4. Publish it. That creates the tag `v0.1.0`, on the commit that was built.
-5. Put the release's `hotcraft.rb` into the tap as `Formula/hotcraft.rb`, and
-   push. Then `brew install hamdiwanis/tap/hotcraft` and `brew test hotcraft`.
-
-Before the repository becomes public, turn on private vulnerability reporting
-under Settings → Security. `SECURITY.md` sends people there.
+5. Put the release's `hotcraft.rb` into the public repository `homebrew-tap` as
+   `Formula/hotcraft.rb`, and push. Then `brew install hamdiwanis/tap/hotcraft` and `brew test hotcraft`.
 
 After the first release, take the lines about it out of the README's Install
 section.

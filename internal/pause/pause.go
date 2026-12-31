@@ -65,7 +65,7 @@ func (e *InUse) Error() string { return e.Name + " is still running" }
 // the latest call first.
 type Stack struct {
 	Thread uint64
-	Ran    uint64 // the CPU time it has used, on macOS
+	Ran    uint64 // changes when it has used CPU time outside the system, on macOS; or 0
 	At     []uint64
 	SP     []uint64 // the stack pointer in each of these calls; on macOS that of the last one
 	Low    uint64   // where the stack's memory begins, if that's known (macOS)

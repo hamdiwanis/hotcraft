@@ -22,9 +22,8 @@ for your fix and goes on.
 
 Use a debug build (`-g -O0`) if you can. Nothing else about your program changes.
 
-It works on Linux x86-64 and on a Mac with Apple silicon. The automatic tests run on
-every push for Linux only. For the Mac they are run by hand, and a few things
-[work less well there](docs/limits.md#on-a-mac).
+It works on Linux x86-64 and on a Mac with Apple silicon. The automatic tests run
+on both. On a Mac, a few things [work less well](docs/limits.md#on-a-mac).
 
 ## Read on
 
