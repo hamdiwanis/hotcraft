@@ -142,12 +142,14 @@ def halt(debugger, process):
         if process.GetState() != lldb.eStateStopped or stopped_by(process, stop, last):
             break
         process.Continue()
+    return stopped_by(process, stop, last)
 
 
 said = load(lldb.debugger)
 process = lldb.debugger.GetSelectedTarget().GetProcess()
 if sys.platform == "darwin" and process.GetState() == lldb.eStateStopped:
-    halt(lldb.debugger, process)
+    if not halt(lldb.debugger, process):
+        print("\nhotcraft's stop is late", flush=True)
 process.Detach()
 if said:
     print("\nhotcraft: " + " ".join(said.split()), flush=True)
