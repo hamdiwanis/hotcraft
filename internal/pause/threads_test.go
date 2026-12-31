@@ -1,0 +1,164 @@
+package pause
+
+import (
+	"bytes"
+	"encoding/binary"
+	"fmt"
+	"runtime"
+	"slices"
+	"testing"
+)
+
+type memory map[uint64][]byte
+
+func (m memory) ReadAt(b []byte, at int64) (int, error) {
+	for from, v := range m {
+		if i := uint64(at) - from; i < uint64(len(v)) {
+			return copy(b, v[i:]), nil
+		}
+	}
+	return 0, fmt.Errorf("nothing at %#x", at)
+}
+
+func words(v ...uint64) (b []byte) {
+	for _, w := range v {
+		b = binary.LittleEndian.AppendUint64(b, w)
+	}
+	return b
+}
+
+func TestCalls(t *testing.T) {
+	call, start := []byte{0, 0, 0, 0xe8, 0, 0, 0, 0}, []byte{0x55, 0x48, 0x89, 0xe5}
+	if runtime.GOARCH == "arm64" {
+		call, start = []byte{0, 0, 0, 0, 0, 0, 0, 0x94}, []byte{0xfd, 0x7b, 0xbf, 0xa9, 0xfd, 0x03, 0x00, 0x91}
+	}
+	// Every address in the code that is a multiple of 8 follows a call.
+	code := bytes.Repeat(call, 0x300)
+	names := map[uint64]string{0x200: "tick", 0x300: "run", 0x400: "main"}
+	for at := range names {
+		copy(code[at:], start)
+	}
+	const (
+		sp                        = 0x10000
+		inTick, inRun, inMain     = 0x240, 0x340, 0x440
+		other, lib, lib2, handler = 0x600, 0x1100, 0x1200, 0x1204
+	)
+	c := Functions{Mem: memory{0: code}}
+	c.Plain = func(pc uint64) uint64 {
+		if names[pc&^0xff] != "" {
+			return pc &^ 0xff
+		}
+		return 0
+	}
+	c.Other = func(pc uint64) bool { return pc&^0xff == other }
+	c.Main = func(pc uint64) bool { return names[pc&^0xff] == "main" }
+	at := func(i int) uint64 { return sp + uint64(i)*8 }
+	for _, v := range []struct {
+		name   string
+		pc, fp uint64
+		stack  []uint64
+		want   string // the functions, with the words where a frame's library part, its own and its end are
+	}{
+		{"in the program", inTick, at(1),
+			[]uint64{0, at(4), inRun, 0, at(7), inMain, 0, 0, lib, 0, 0},
+			"tick 0 0 3, run 3 3 6, main 6 6 9"},
+		{"with old addresses above main", inTick, at(1),
+			[]uint64{0, at(4), inMain, 0, 0x7777, lib, inRun, other + 8, 0},
+			"tick 0 0 3, main 3 3 6"},
+		{"main, of a program that calls it", inMain, at(1),
+			[]uint64{0, at(4), inRun, 0, at(7), inMain, 0, 0, lib, 0},
+			"main 0 0 3, run 3 3 6, main 6 6 9"},
+		{"in a library that main called", lib, at(5),
+			[]uint64{0, 0, inMain, 0, 0, 0, lib2, 0, 0},
+			"main 0 2 7"},
+		{"with an old address below", lib, at(6),
+			[]uint64{0, inTick, 0, inMain, 0, 0, 0, lib2, 0, 0},
+			"tick+main 0 1 8"},
+		{"library with frame pointers", lib, at(1),
+			[]uint64{0, at(4), lib2, 0, at(8), inRun, 0, 0, at(10), inMain, 0, lib, 0},
+			"run 0 6 10, main 10 10 12"},
+		{"library uses the register", lib, 0x7777,
+			[]uint64{0, 0, at(6), 0, inRun, 0, at(9), inMain, 0, 0, lib2, 0},
+			"run 0 4 8, main 8 8 11"},
+		{"a library called a function", inTick, at(1),
+			[]uint64{0, at(6), lib, 0, inMain, 0, 0, lib2, 0, 0},
+			"tick 0 0 3, main 3 4 8"},
+		{"only a library", lib, at(2), []uint64{0, 0, 0, lib2, 0}, ""},
+		{"code that may keep no frame pointer", lib, at(4), []uint64{0, other + 8, inMain, 0, 0, lib2, 0}, "?"},
+		{"in such code", other + 8, at(1), []uint64{0, 0, lib2, 0}, "?"},
+		{"a signal handler", inTick, at(1), []uint64{0, at(4), handler, 0, at(7), inMain, 0, 0, lib, 0}, "?"},
+		{"a frame that isn't found counts as its caller's", lib, 0x7777,
+			[]uint64{0, 0, inRun, 0, 0, at(9), inMain, 0, 0, 0, lib2, 0},
+			"run+main 0 2 11"},
+		{"no frame is found", lib, 0x7777, []uint64{0, 0, inMain, 0, 0, lib2, 0}, "?"},
+		{"no thread", 0, 0, []uint64{0, 0}, "?"},
+	} {
+		th := Thread{PC: v.pc, SP: sp, FP: v.fp, From: sp, Stack: words(v.stack...)}
+		if v.pc == 0 {
+			th.SP = 0
+		}
+		frames, ok := th.Calls(c)
+		var got string
+		for i, f := range frames {
+			if i > 0 {
+				got += ", "
+			}
+			for j, pc := range f.PC {
+				if j > 0 {
+					got += "+"
+				}
+				got += names[pc&^0xff]
+			}
+			got += fmt.Sprintf(" %d %d %d", (f.Below-sp)/8, (f.From-sp)/8, (f.To-sp)/8)
+		}
+		if !ok {
+			got = "?"
+		}
+		if got != v.want {
+			t.Errorf("%s: %q, want %q", v.name, got, v.want)
+		}
+	}
+}
+
+func TestThreadPointers(t *testing.T) {
+	th := Thread{Regs: []uint64{1, 0x5008}, From: 0x1000, Low: 0x800, Stack: words(0x5000, 0x4fff, 0x5010, 0x500f)}
+	want := [][2]uint64{{0, 0x5008}, {0x1000, 0x5000}, {0x1018, 0x500f}}
+	if got := th.Pointers([][2]uint64{{0x5000, 0x5010}}); !slices.Equal(got, want) {
+		t.Errorf("%x, want %x", got, want)
+	}
+	th = Thread{Regs: []uint64{0xfffb<<48 | 0x5008}, From: 0x1000, Stack: append([]byte{1, 2, 3}, words(0x5001, 1<<63|0x5002)...)}
+	want = [][2]uint64{{0, 0x5008}, {0x1003, 0x5001}, {0x100b, 0x5002}}
+	if got := th.Pointers([][2]uint64{{0x5000, 0x5010}}); !slices.Equal(got, want) {
+		t.Errorf("packed or tagged: %x, want %x", got, want)
+	}
+	th = Thread{From: 0x1000, Low: 0x800, Stack: words(1, 1, 1, 1)}
+	mem := memory{0x900: make([]byte, 0x700)}
+	for at, want := range map[uint64]bool{0x1000: true, 0x101f: true, 0x1020: false, 0x900: true, 0x850: false, 0x700: false} {
+		if got := th.Has(at, mem); got != want {
+			t.Errorf("%#x: %v", at, got)
+		}
+	}
+}
+
+func TestRegisters(t *testing.T) {
+	code := map[string]map[string]bool{
+		"amd64": {
+			"\x55\x48\x89\xe5\x53\x48\x83\xec\x18":                         true,  // push rbx
+			"\xf3\x0f\x1e\xfa\x55\x48\x89\xe5\x41\x54\x53":                 true,  // push r12
+			"\x55\x48\x89\xe5\x48\x83\xec\x18\x53":                         false, // sub rsp
+			"\xe9\x00\x00\x00\x00\x48\x89\xe5\x48\x83\xec\x18":             false, // a jump over endbr64
+			"\xe9\x00\x00\x00\x00\x48\x83\xec\x18\x90\x90\x90\x90\x90\x90": true,  // a jump over what tells
+		},
+		"arm64": {
+			"\xfd\x7b\xbd\xa9\xfd\x03\x00\x91\xf3\x0b\x00\xf9": true,  // str x19, [sp, #16]
+			"\xfd\x7b\xbd\xa9\xfd\x03\x00\x91\xf3\x53\x01\xa9": true,  // stp x19, x20, [sp, #16]
+			"\xfd\x7b\xbd\xa9\xfd\x03\x00\x91\xe0\x0f\x00\xf9": false, // str x0, [sp, #24]
+		},
+	}
+	for b, want := range code[runtime.GOARCH] {
+		c := Functions{Plain: func(uint64) uint64 { return 0x1000 }, Mem: memory{0x1000: []byte(b)}}
+		if got := c.Registers(0x1004); got != want {
+			t.Errorf("% x: %v", b, got)
+		}
+	}
+}

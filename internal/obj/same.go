@@ -25,10 +25,17 @@ func Same(a, b *File) (pairs map[string]Pair, why string) {
 			}
 		}
 	}
+	if a.ExecStack != b.ExecStack || !slices.Equal(a.Exits(), b.Exits()) || !slices.Equal(a.Elsewhere(), b.Elsewhere()) {
+		return nil, "more than the code differs"
+	}
 	for n, s := range b.Defs {
 		o := a.Defs[n]
 		if s.Atom == nil || o == nil || o.Atom == nil || numberedByOrder(n) {
 			continue
+		}
+		if s.Global != o.Global || s.Weak != o.Weak || s.Picks != o.Picks || s.Hidden != o.Hidden || s.Off != o.Off ||
+			!b.MachO && s.Atom.Kind != Text && s.Atom.Size != o.Atom.Size {
+			return nil, n + " differs"
 		}
 		is, as := b.Fingerprint(s.Atom), a.Fingerprint(o.Atom)
 		if is == as {
@@ -65,7 +72,7 @@ func (f *File) uses(a *Atom) []string {
 			continue
 		}
 		var b bytes.Buffer
-		f.target(&b, a, r, r.Sym)
+		f.target(&text{Writer: &b}, a, r, r.Sym)
 		if s := b.String(); !strings.HasPrefix(s, "self ") {
 			out = append(out, fmt.Sprint(r.Kind, " ", s))
 		}
@@ -76,13 +83,41 @@ func (f *File) uses(a *Atom) []string {
 
 var unwinding = []string{"clang_call_terminate", "Unwind_Resume", "gxx_personality_v0", "cxa_begin_catch", "cxa_end_catch", "ZSt9terminatev"}
 
-// Equate gives functions the fingerprint they have when compiled the other way.
+// Equate gives functions the fingerprint they have when compiled the other
+// way. Unnamed types may have other numbers by now.
 func (f *File) Equate(pairs map[string]Pair) {
+	f.pairs = pairs
+	byName := map[string][]Pair{}
 	for n, p := range pairs {
-		if s := f.Defs[n]; s != nil && s.Atom != nil && f.Fingerprint(s.Atom) == p.Is {
-			f.fps[s.Atom] = p.As
+		n = f.anonymous(n)
+		byName[n] = append(byName[n], p)
+	}
+	for n, s := range f.Defs {
+		if s.Atom == nil || s.Atom.Kind != Text {
+			continue
+		}
+		for _, p := range byName[f.anonymous(n)] {
+			if as, ok := p.apply(f.Fingerprint(s.Atom)); ok {
+				f.fps[s.Atom] = as
+				break
+			}
 		}
 	}
+}
+
+func (p Pair) apply(fp string) (string, bool) {
+	now, is, as := strings.Fields(fp), strings.Fields(p.Is), strings.Fields(p.As)
+	if len(now) != len(is) || now[0] != is[0] {
+		return "", false
+	}
+	for i, t := range as[1:] {
+		k := slices.Index(is[1:], t)
+		if k < 0 {
+			return "", false
+		}
+		as[i+1] = now[k+1]
+	}
+	return strings.Join(as, " "), true
 }
 
 // Startup returns what a file does at startup, in any order: the order is in
@@ -90,7 +125,7 @@ func (f *File) Equate(pairs map[string]Pair) {
 func (f *File) Startup() []string {
 	var out []string
 	for _, a := range f.Atoms {
-		if a.Kind == Text && IsStartup(a.Name()) {
+		if a.Kind == Text && IsStartup(a.Name()) && !instruments(a.Name()) {
 			out = append(out, f.Fingerprint(a))
 		}
 	}

@@ -1,0 +1,79 @@
+package compdb
+
+import (
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+// Language returns what a source is that hotcraft can't compile, or "".
+func Language(source string) string {
+	return map[string]string{".s": "assembly", ".S": "assembly", ".asm": "assembly", ".m": "Objective-C", ".mm": "Objective-C++"}[filepath.Ext(source)]
+}
+
+// Others returns the entries that Load leaves out.
+func Others(dir string) ([]Entry, error) {
+	all, err := All(dir, nil)
+	return slices.DeleteFunc(all, func(e Entry) bool { return Language(e.Source) == "" }), err
+}
+
+func (e *Entry) abs(path string) string {
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(e.Dir, path)
+	}
+	return filepath.Clean(path)
+}
+
+// Watch returns what of a header list to watch: not the system's headers. A
+// project may include its own headers with -isystem too.
+func (e *Entry) Watch(deps []string) []string {
+	root, system := e.root(), e.system()
+	return slices.DeleteFunc(deps, func(f string) bool { return !watched(f, root, system) })
+}
+
+func watched(file, root string, system []string) bool {
+	return root != "/" && within(file, root) || !slices.ContainsFunc(system, func(d string) bool { return within(file, d) })
+}
+
+func (e *Entry) root() string {
+	root := filepath.Dir(e.Source)
+	for root != "/" && root != "." && !within(e.Dir, root) {
+		root = filepath.Dir(root)
+	}
+	return root
+}
+
+func (e *Entry) system() []string {
+	return append(slices.Clone(systemDirs), e.folders("-isystem", "-idirafter")...)
+}
+
+var systemDirs = []string{"/usr/include", "/usr/lib", "/usr/lib64", "/usr/local/include", "/usr/local/lib", "/opt", "/nix", "/Library/Developer", "/Applications"}
+
+func within(path, dir string) bool {
+	return path == dir || strings.HasPrefix(path, strings.TrimSuffix(dir, "/")+"/")
+}
+
+var incbin = regexp.MustCompile(`(?i)incbin[^"\n]*"([^"\\\n]+)`)
+
+// Binaries returns the files that a source has the assembler include. No
+// header list has them.
+func (e *Entry) Binaries() []string {
+	b, _ := os.ReadFile(e.Source)
+	dirs := append([]string{e.Dir, filepath.Dir(e.Source)}, e.folders("-I")...)
+	var out []string
+	for _, m := range incbin.FindAllStringSubmatch(strings.ReplaceAll(string(b), `\"`, `"`), -1) {
+		for _, d := range dirs {
+			f := m[1]
+			if !filepath.IsAbs(f) {
+				f = filepath.Join(d, f)
+			}
+			if fi, err := os.Stat(f); err == nil && fi.Mode().IsRegular() && !slices.Contains(out, filepath.Clean(f)) {
+				out = append(out, filepath.Clean(f))
+				break
+			}
+		}
+	}
+	return out
+}

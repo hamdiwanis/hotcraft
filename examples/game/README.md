@@ -6,13 +6,19 @@ A small platformer in C++ and SDL3. Start it with hotcraft, then change its
 rules, colours or level in your editor. Each save shows up in the running game,
 and your hero stays where they are.
 
-You need CMake and SDL3 (`brew install cmake sdl3` on a Mac), and hotcraft
-itself: `go build -o bin/hcc ./cmd/hcc` in the root of this
+You need CMake and SDL3:
+
+- on a Mac, `brew install cmake sdl3`
+- on Ubuntu 25.04, Debian 13 or newer, `sudo apt install g++ cmake libsdl3-dev`
+- on an older Linux,
+  [build SDL3 yourself](https://github.com/libsdl-org/SDL/blob/main/INSTALL.md)
+
+And hotcraft itself: `go build -o bin/hcc ./cmd/hcc` in the root of this
 repository. Then, in this folder:
 
 ```bash
 cmake -B build
-../../bin/hcc run -p build -build "cmake --build build" -- build/game
+../../bin/hcc run -build "cmake --build build" -- build/game
 ```
 
 Move with the arrow keys or A and D, and jump with space. Tab lets the game play
@@ -36,15 +42,16 @@ Then try these:
 
 - **Make a mistake.** hotcraft shows the compiler's error and the game goes on.
 - **Add a field to `Hero`.** Its objects in memory have the old layout, so this
-  can't be patched. hotcraft builds the game and starts it again, from the
+  can't be patched. hotcraft starts the game again with the change, from the
   beginning of the level.
-- **Crash it**, with `*(int *)8 = 1;` in `update` for example. Take that out
-  again, and hotcraft starts the game with the fix.
+- **Crash it**, with `*(int *)8 = 1;` in `update` for example. The game stands
+  still. Take that out again, and it goes on from there.
 
 Everything is drawn from the few shapes in `shapes.h`: there are no image files.
 
 ## How to write a loop that can be patched
 
 A function gets its new code the next time it is called. `main` is called only
-once, so its loop would never change. That's why `main.cpp` has a function
-`frame` for what happens in each round of the loop.
+once. [Most changes in its loop](../../docs/patching.md#a-loop-that-never-ends) go live
+too, but some need a restart. That's why `main.cpp` has a function `frame` for what
+happens in each round: all of it can be changed.

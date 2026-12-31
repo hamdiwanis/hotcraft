@@ -6,11 +6,9 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
-	"strconv"
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 )
 
 // signals reports whether hotcraft had to pause threads with signals, which
@@ -18,7 +16,7 @@ import (
 func (a *app) signals() bool {
 	a.t.Helper()
 	log := strings.Join(a.snapshot(&a.log), "\n")
-	used := strings.Contains(log, "pausing threads with signals") || strings.Contains(log, "blocks signals")
+	used := strings.Contains(log, "pausing threads with signals")
 	checkPtrace(a.t, used)
 	return used
 }
@@ -37,7 +35,6 @@ func checkPtrace(t *testing.T, signals bool) {
 func checkStuck(t *testing.T, st state) {
 	t.Helper()
 	switch {
-	case runtime.GOOS != "linux":
 	case st["acks"] == "0" && os.Getenv("CI") == "":
 		// Rosetta returns EINTR there but never runs the handler, with or
 		// without hotcraft.
@@ -72,7 +69,11 @@ func TestWaiting(t *testing.T) {
 func TestEndedMainThread(t *testing.T) {
 	a := startProgram(t, "blocked", "0", "x")
 	a.patched(a.edit("blocked.c", "return 1; }\n\nstatic double", "return 2; }\n\nstatic double"), "value")
-	a.want(a.next(), "value", "2")
+	st := a.next()
+	a.want(st, "value", "2")
+	if !a.signals() {
+		a.want(st, "poll", "0", "select", "0", "recv", "0", "epoll", "0", "sigwait", "0", "semop", "0")
+	}
 }
 
 // TestExitStatus patches a program until it ends on its own. hotcraft must
@@ -97,15 +98,19 @@ func TestExitStatus(t *testing.T) {
 // inherit hotcraft's own handling of it.
 func TestInterrupt(t *testing.T) {
 	t.Parallel()
-	a := start(t)
-	pid, _ := strconv.Atoi(a.next()["pid"])
-	if err := syscall.Kill(pid, syscall.SIGINT); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case err := <-a.done:
-		a.done <- err
-	case <-time.After(5 * time.Second):
-		t.Error("the program ignores SIGINT")
+	for _, patched := range []bool{false, true} {
+		a := start(t)
+		if patched {
+			a.patched(a.edit("main.cpp", `return "v1"`, `return "v2"`), "label()")
+		}
+		pid := a.next().num("pid")
+		if err := syscall.Kill(pid, syscall.SIGINT); err != nil {
+			t.Fatal(err)
+		}
+		a.ends(130)
+		said := strings.Join(a.snapshot(&a.log), "\n")
+		if strings.Contains(said, "✗") || strings.Contains(said, "app on disk is still the old build") != patched {
+			t.Errorf("patched is %v: %s", patched, said)
+		}
 	}
 }

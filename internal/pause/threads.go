@@ -1,0 +1,195 @@
+package pause
+
+import (
+	"encoding/binary"
+	"io"
+	"runtime"
+	"slices"
+)
+
+// Thread is a thread that was stopped for a moment: some registers, and a copy
+// of the part of its stack that is in use. Without a program counter, it's a
+// stack that no thread was on.
+type Thread struct {
+	PC, SP, FP, Link uint64
+	Regs             []uint64
+	Low              uint64 // where the memory of the stack begins
+	From             uint64 // the address of Stack
+	Stack            []byte
+}
+
+// Functions tells the program's functions apart, by an address in them.
+type Functions struct {
+	// Plain returns where a function begins that keeps a frame pointer, and its
+	// variables on the stack, or 0.
+	Plain func(pc uint64) uint64
+	Other func(pc uint64) bool // whether it's another of the program's
+	Mem   io.ReaderAt          // the program's memory
+	Main  func(pc uint64) bool // whether it's main: what called that has nothing of the program above
+}
+
+// Registers reports whether a function that keeps a frame pointer has variables
+// in registers, too. What it calls puts them on the stack if it needs those.
+func (c Functions) Registers(pc uint64) bool { return saves(c.Plain(pc), c.Mem) }
+
+// Call is what a call of a function of the program has on the stack.
+type Call struct {
+	Below    uint64 // a library that it called has what is between this and From
+	From, To uint64
+	PC       []uint64 // where it is. More than one if old addresses lie around
+	At       []uint64 // where on the stack those are, if a library was called
+}
+
+// Kept is what a call does with the registers that it has to leave as they were.
+type Kept struct {
+	Values []uint64 // what those hold that it uses itself
+	Slots  []uint64 // where it has saved what its caller had in them
+}
+
+const untagged = 1<<48 - 1
+
+func (t *Thread) at(i int) uint64 { return binary.LittleEndian.Uint64(t.Stack[i:]) }
+
+// Pointers lists the places on the stack that hold a pointer into a piece of
+// memory, and those pointers without a tag in the upper 16 bits. They can be at
+// any address, as in a packed struct. The place of one in a register is 0.
+func (t *Thread) Pointers(into [][2]uint64) (out [][2]uint64) {
+	hit := func(v uint64) bool {
+		return slices.ContainsFunc(into, func(p [2]uint64) bool { return v >= p[0] && v < p[1] })
+	}
+	for _, v := range t.Regs {
+		if v &= untagged; hit(v) {
+			out = append(out, [2]uint64{0, v})
+		}
+	}
+	for i := 0; i+8 <= len(t.Stack); i++ {
+		if v := t.at(i) & untagged; hit(v) {
+			out = append(out, [2]uint64{t.From + uint64(i), v})
+		}
+	}
+	return out
+}
+
+// Has reports whether an address is on the stack, or in the part of its memory
+// that isn't in use.
+func (t *Thread) Has(at uint64, mem io.ReaderAt) bool {
+	if at >= t.From {
+		return at < t.From+uint64(len(t.Stack))
+	}
+	if at < t.Low {
+		return false
+	}
+	b := make([]byte, 1<<16)
+	for at < t.From { // a guard page ends a stack
+		n, err := mem.ReadAt(b[:min(uint64(len(b)), t.From-at)], int64(at))
+		if n == 0 || err != nil {
+			return false
+		}
+		at += uint64(n)
+	}
+	return true
+}
+
+// Calls lists the calls of the program that the thread is in, the latest
+// first. It fails if it can't be sure of them.
+func (t *Thread) Calls(c Functions) (out []Call, ok bool) {
+	if t.SP < t.From { // no thread runs on this stack now
+		return nil, false
+	}
+	seen := map[uint64]bool{}
+	returns := func(v uint64) bool { // to the instruction after a call
+		if is, ok := seen[v]; ok {
+			return is
+		}
+		b := make([]byte, 8)
+		n, _ := c.Mem.ReadAt(b, int64(v-8))
+		seen[v] = n == 8 && isCall(b)
+		return seen[v]
+	}
+	plain := func(pc uint64) bool { return c.Plain(pc) != 0 }
+	end := t.From + uint64(len(t.Stack))
+	at := func(a uint64) uint64 { return t.at(int(a - t.From)) }
+
+	// Where there is a return address into the program. Old ones lie around, too.
+	var calls []uint64
+	other := end // the first one into code that can't be followed
+	for a := (t.SP + 7) &^ 7; a+8 <= end; a += 8 {
+		if v := at(a) & addressBits; c.Other(v) && returns(v) {
+			other = min(other, a)
+		} else if plain(v) && returns(v) {
+			calls = append(calls, a)
+		}
+	}
+	between := func(from, to uint64) (in []uint64) {
+		for _, a := range calls {
+			if a >= from && a < to {
+				in = append(in, a)
+			}
+		}
+		return in
+	}
+	frame := func(fp, from uint64) bool {
+		return fp%8 == 0 && fp >= from && fp < end && fp+16 <= end && returns(at(fp+8)&addressBits)
+	}
+	// saved looks for the caller's frame pointer, which a library saves below
+	// the address that it returns to if it uses the register itself.
+	saved := func(from uint64) uint64 {
+		for _, a := range between(from, end) {
+			for b := a - 8; b >= from; b -= 8 {
+				if fp := at(b); frame(fp, a+8) {
+					return fp
+				}
+			}
+		}
+		return 0
+	}
+
+	first := func(fp uint64, in ...uint64) bool {
+		by := at(fp+8) & addressBits
+		return !plain(by) && !c.Other(by) && c.Main != nil && !slices.ContainsFunc(in, func(pc uint64) bool { return !c.Main(pc) })
+	}
+
+	pc, fp := t.PC, t.FP
+	if plain(pc) && !settled(pc, c) { // the frame pointer is still the caller's, or again
+		pc = t.Link & addressBits
+		if !plain(pc) || !returns(pc) {
+			return nil, false
+		}
+	}
+	if pc == 0 || c.Other(pc) {
+		return nil, false
+	}
+	for from, below := t.From, t.From; ; from, fp, pc = fp+16, at(fp), at(fp+8)&addressBits {
+		if plain(pc) {
+			if !frame(fp, from) {
+				return nil, false
+			}
+			out = append(out, Call{Below: below, From: from, To: fp + 16, PC: []uint64{pc}})
+			if below = fp + 16; first(fp, pc) {
+				return out, other >= below
+			}
+			continue
+		}
+		if len(between(from, end)) == 0 {
+			return out, other == end
+		}
+		if runtime.GOOS == "darwin" && fp == 0 && from > t.From { // what's above is the thread's own record
+			return out, other >= from
+		}
+		if !frame(fp, from) {
+			if fp = saved(from); fp == 0 {
+				return nil, false
+			}
+		}
+		if in := between(from, fp); len(in) > 0 {
+			f := Call{Below: below, From: in[0], To: fp + 16, At: in}
+			for _, a := range in {
+				f.PC = append(f.PC, at(a)&addressBits)
+			}
+			out = append(out, f)
+			if below = fp + 16; first(fp, f.PC...) {
+				return out, other >= below
+			}
+		}
+	}
+}

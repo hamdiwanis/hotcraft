@@ -1,0 +1,54 @@
+# Changelog
+
+What changes for people who use hotcraft. The newest version comes first.
+
+## Unreleased
+
+This will be the first release.
+
+- `hcc run` patches a running C or C++ program on every save. It refuses what it
+  can't patch, and says why. It works on Linux x86-64 and macOS arm64.
+- A second after a patch, hcc says if the new code hasn't run, or if a call that is
+  still running uses old code or data.
+- `hcc attach` does that for a program that is already running.
+- A loop that never ends, such as the one in `main`, goes on in the new code. If it
+  can't, hotcraft says so, or restarts the program with `-build`.
+- A restart takes along what can't be patched, mostly without a build. With
+  `-build` it comes by itself, and builds if it has to.
+- After a crash the program waits, and goes on when you save the fix. `hcc retry`
+  and `hcc skip` go on without one.
+- Your shared libraries are patched too, also those that the program loads later.
+- Optimised builds are patched, or refused with a reason. `hcc deoptimize` and `hcc
+  optimize` turn optimisation off and on for one file of the running program.
+- gdb and lldb stop, step and show variables in patched code.
+- New source files go live as soon as something calls them.
+- It learns the compile commands from your build if there is no
+  `compile_commands.json`.
+- Projects with precompiled headers, unity builds, C++20 modules and sanitizers
+  work as they are.
+- On Linux, `perf report` and the reports of sanitizers name patched functions.
+- An undo, or a switch back to another branch, goes live without a compile.
+- `-exe` edits a program that a script starts.
+- `-and` runs more programs under the same hcc, such as a server and its clients. A
+  save goes into all of them or into none. Processes made with `fork`, and
+  all instances that a script starts, are patched too.
+- If hcc is killed, the program goes on, and the next hcc says what was patched.
+- `hcc status` and `hcc restart` work from another terminal. `hcc ran` lists the
+  functions that run while you use the program.
+- `hcc pause` and `hcc run -manual` let saves wait until `hcc patch` brings them in
+  together.
+- `hcc mcp` lets coding agents patch, restart, and see what came of it.
+- `hcc watch` tells editors what happens, and there is an extension for VS Code.
+- `hcc test` builds one test from only the files that it needs, and runs it.
+- An optional header runs your code before and after a patch, and carries objects
+  over to a changed struct.
+- `hotcraft.json` keeps a project's settings, so that `hcc run` alone starts it.
+- A save during a compile starts it again with the newer code. A compile that hangs
+  is stopped after 10 minutes, or as `hotcraft.json` says.
+- `-on-patch` runs a command with the result of each save, and `-notify` shows it
+  on the desktop.
+- `hcc doctor` finds out why hotcraft doesn't work somewhere, and `hcc report`
+  writes a file for a bug report.
+- `hcc try doom` fetches, builds and starts a game to edit.
+- A [manual](docs/README.md), and small projects for SDL3, raylib, Dear ImGui, Qt 6
+  and GTK 4.

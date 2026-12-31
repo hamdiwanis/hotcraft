@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.20)
+project(app C)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+find_package(SDL3 REQUIRED)
+add_executable(app main.c)
+target_link_libraries(app PRIVATE SDL3::SDL3)

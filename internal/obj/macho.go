@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/hamdiwanis/hotcraft/internal/mac"
+	"github.com/hamdiwanis/hotcraft/internal/shared"
 )
 
 // Mach-O section types and symbol bits that debug/macho has no names for.
@@ -23,9 +26,12 @@ const (
 	nStab    = 0xe0
 	nType    = 0x0e
 	nExt     = 0x01
+	nPext    = 0x10
 	nSect    = 0x0e
 	nWeakDef = 0x80
 	nWeakRef = 0x40
+
+	typeHash = 0xc105cafe // clang's -fsanitize=function puts this and a hash before functions
 )
 
 type machoSection struct {
@@ -45,22 +51,25 @@ func (s *machoSection) at(addr uint64) (*Atom, uint64) {
 
 // private reports whether a symbol is one the compiler numbers per file.
 func private(name string) bool {
-	return strings.HasPrefix(name, "l") || strings.HasPrefix(name, "L") || strings.HasPrefix(name, "GCC_except_table")
+	return strings.HasPrefix(name, "l") || strings.HasPrefix(name, "L") || strings.HasPrefix(name, "GCC_except_table") ||
+		strings.HasPrefix(name, "___asan_global_") || strings.HasPrefix(name, "___asan_binder_") || literal.MatchString(name)
 }
 
 // readMachO splits each section into atoms at its symbols, as the linker
 // does (MH_SUBSECTIONS_VIA_SYMBOLS).
 func (f *File) readMachO(b []byte) error {
-	m, err := macho.NewFile(bytes.NewReader(b))
+	m, err := mac.NewFile(bytes.NewReader(b))
 	if err != nil {
 		return err
 	}
 	if m.Cpu != macho.CpuArm64 {
 		return fmt.Errorf("unsupported CPU %v", m.Cpu)
 	}
+	f.arm64 = true
 	if m.Symtab == nil {
 		return fmt.Errorf("no symbol table")
 	}
+	f.MachO = true
 	secs := make([]*machoSection, len(m.Sections))
 	for i, s := range m.Sections {
 		if s.Seg == "__DWARF" || s.Seg == "__LD" || s.Name == "__eh_frame" || s.Flags&0x02000000 != 0 {
@@ -101,6 +110,9 @@ func (f *File) readMachO(b []byte) error {
 		}
 		cuts := map[uint64]bool{s.Addr: true}
 		for _, y := range bySec[i] {
+			if y.Value < s.Addr {
+				return fmt.Errorf("the symbol %s isn't in its section %s", y.Name, s.Name)
+			}
 			cuts[y.Value] = true
 		}
 		for a := range cuts {
@@ -109,20 +121,28 @@ func (f *File) readMachO(b []byte) error {
 			}
 		}
 		sort.Slice(s.addrs, func(i, j int) bool { return s.addrs[i] < s.addrs[j] })
+		lead := func(a uint64) uint64 {
+			if off := a - s.Addr; kind == Text && off >= 8 && le.Uint32(data[off-8:]) == typeHash {
+				return 8
+			}
+			return 0
+		}
 		for j, a := range s.addrs {
 			end := s.Addr + s.Size
 			if j+1 < len(s.addrs) {
-				end = s.addrs[j+1]
+				end = s.addrs[j+1] - lead(s.addrs[j+1])
 			}
-			at := &Atom{Section: s.Name, Kind: kind, Size: end - a}
+			at := &Atom{Section: s.Name, Kind: kind, Size: end - a, Addr: a}
 			// The section's alignment, or less if the address shows less.
-			at.Align = uint64(1) << min(s.Align, 12)
+			at.Align = uint64(1) << min(s.Align, 31)
 			for at.Align > 1 && a%at.Align != 0 {
 				at.Align /= 2
 			}
 			if data != nil {
+				at.Lead = bytes.Clone(data[a-s.Addr-lead(a) : a-s.Addr])
 				at.Data = bytes.Clone(data[a-s.Addr : end-s.Addr])
 			}
+			at.at = func(off uint64) (*Atom, uint64) { return s.at(a + off) }
 			s.atoms = append(s.atoms, at)
 			f.Atoms = append(f.Atoms, at)
 		}
@@ -130,7 +150,7 @@ func (f *File) readMachO(b []byte) error {
 
 	refs := make([]*Sym, len(m.Symtab.Syms))
 	for i, s := range m.Symtab.Syms {
-		n := &Sym{Name: s.Name, Global: s.Type&nExt != 0}
+		n := &Sym{Name: shared.String(s.Name), Global: s.Type&nExt != 0, Hidden: s.Type&nPext != 0}
 		refs[i] = n
 		if s.Type&nStab != 0 {
 			continue
@@ -138,7 +158,7 @@ func (f *File) readMachO(b []byte) error {
 		if s.Type&nType != nSect {
 			n.Weak = s.Desc&nWeakRef != 0
 			if s.Type&nType == 0 && s.Value != 0 { // a C tentative definition
-				a := &Atom{Section: "__common", Kind: BSS, Align: 1 << (s.Desc >> 8 & 15), Size: s.Value, Names: []*Sym{n}}
+				a := &Atom{Section: Tentative, Kind: BSS, Align: 1 << (s.Desc >> 8 & 15), Size: s.Value, Names: []*Sym{n}}
 				n.Atom = a
 				f.Atoms = append(f.Atoms, a)
 				f.Defs[s.Name] = n
@@ -146,6 +166,9 @@ func (f *File) readMachO(b []byte) error {
 			continue
 		}
 		n.Weak = s.Desc&nWeakDef != 0
+		if s.Sect == 0 || int(s.Sect) > len(secs) {
+			return fmt.Errorf("the symbol %s has no section", s.Name)
+		}
 		sec := secs[s.Sect-1]
 		if sec == nil || len(sec.addrs) == 0 {
 			continue
@@ -161,6 +184,25 @@ func (f *File) readMachO(b []byte) error {
 		}
 	}
 
+	f.places.find = func(addr uint64) (*Atom, uint64) {
+		for _, s := range secs {
+			if s != nil && addr >= s.Addr && addr < s.Addr+s.Size {
+				return s.at(addr)
+			}
+		}
+		return nil, addr
+	}
+	if s := m.Section("__debug_addr"); s != nil {
+		f.places.table, _ = s.Data()
+	}
+	f.Sections = func() ([]DebugSection, error) {
+		m, err := mac.Open(f.Path)
+		if err != nil {
+			return nil, err
+		}
+		defer m.Close()
+		return debugMachO(m, secs, refs)
+	}
 	for _, s := range secs {
 		if s == nil || len(s.addrs) == 0 {
 			continue
@@ -173,6 +215,9 @@ func (f *File) readMachO(b []byte) error {
 				continue
 			}
 			a, off := s.at(s.Addr + uint64(r.Addr))
+			if n := max(uint64(1)<<r.Len, 4); off+n > uint64(len(a.Data)) || r.Extern && int(r.Value) >= len(refs) || !r.Extern && (r.Value == 0 || int(r.Value) > len(secs)) {
+				return fmt.Errorf("a relocation of %s refers to something that isn't there", s.Name)
+			}
 			out := Reloc{Off: off, Add: add}
 			add = 0
 			if r.Extern {
@@ -224,9 +269,11 @@ func (f *File) readMachO(b []byte) error {
 				out.Kind = GOTPageOff12
 			case 7:
 				out.Kind = GOTPCRel32
+				clear(a.Data[off : off+4]) // how far the place is from the start of its section
 			default:
 				return fmt.Errorf("unsupported relocation type %d in %s", r.Type, s.Name)
 			}
+			out.ThreadLocal = r.Type == 8 || r.Type == 9
 			a.Relocs = append(a.Relocs, out)
 		}
 	}
@@ -237,7 +284,66 @@ func (f *File) readMachO(b []byte) error {
 			}
 		}
 	}
-	return f.readCompactUnwind(m, secs, refs)
+	if err := f.readCompactUnwind(m, secs, refs); err != nil {
+		return err
+	}
+	for a, fr := range f.readUnwind(m, refs) {
+		if fr != nil && len(f.Frames[a]) == 0 {
+			f.Frames[a] = []*Frame{fr}
+		}
+		a.NoUnwind = len(f.Frames[a]) == 0
+	}
+	return nil
+}
+
+// readUnwind reads the DWARF unwind information that a file has for functions
+// with an unusual frame, or that sign return addresses. What it can't read is
+// nil.
+func (f *File) readUnwind(m *macho.File, refs []*Sym) map[*Atom]*Frame {
+	s := m.Section("__eh_frame")
+	if s == nil {
+		return nil
+	}
+	b, err := s.Data()
+	if err != nil {
+		return nil
+	}
+	at := map[uint64]*Sym{}
+	for i, r := range s.Relocs {
+		if r.Extern && r.Type == 7 { // POINTER_TO_GOT
+			at[uint64(r.Addr)] = refs[r.Value]
+		} else if r.Extern && r.Type == 0 && r.Len == 3 && i > 0 && s.Relocs[i-1].Extern && s.Relocs[i-1].Type == 1 { // UNSIGNED after SUBTRACTOR
+			from, to := m.Symtab.Syms[s.Relocs[i-1].Value], m.Symtab.Syms[r.Value]
+			add := s.Addr + uint64(r.Addr) + le.Uint64(b[r.Addr:]) - from.Value
+			if a, off := f.places.find(to.Value + add); a != nil {
+				at[uint64(r.Addr)] = &Sym{Atom: a, Off: off}
+			}
+		}
+	}
+	const plain, handled = "\x01zR\x00\x01\x78\x1e\x01\x10\x0c\x1f", "\x01zPLR\x00\x01\x78\x1e\x07\x9b....\x10\x10\x0c\x1f"
+	out, personality, cies := map[*Atom]*Frame{}, map[uint64]*Sym{}, map[*Sym]*Record{}
+	for o := uint64(0); o+8 <= uint64(len(b)); {
+		end := o + 4 + uint64(le.Uint32(b[o:]))
+		if end < o+20 || end > uint64(len(b)) {
+			break
+		}
+		rec, id := b[o:end], uint64(le.Uint32(b[o+4:]))
+		if id == 0 {
+			head := string(bytes.TrimRight(rec[8:], "\x00"))
+			if head == plain {
+				personality[o] = nil
+			} else if p := at[o+19]; p != nil && len(head) == len(handled) && head[:11]+"...."+head[15:] == handled {
+				personality[o] = p
+			}
+		} else if fn := at[o+8]; fn != nil {
+			out[fn.Atom] = nil
+			if p, ok := personality[o+4-id]; ok && fn.Off == 0 && len(rec) > 24 && 25+int(rec[24]) <= len(rec) {
+				out[fn.Atom] = makeFrame(fn, le.Uint64(rec[16:]), p, at[o+25], rec[25+int(rec[24]):], cies)
+			}
+		}
+		o = end
+	}
+	return out
 }
 
 // readCompactUnwind turns Apple's compact unwind entries into DWARF ones,
@@ -261,6 +367,9 @@ func (f *File) readCompactUnwind(m *macho.File, secs []*machoSection, refs []*Sy
 		if r.Type != 0 || r.Len != 3 {
 			return fmt.Errorf("unsupported relocation in __compact_unwind")
 		}
+		if uint64(r.Addr)+8 > uint64(len(b)) || r.Extern && int(r.Value) >= len(refs) || !r.Extern && (r.Value == 0 || int(r.Value) > len(secs)) {
+			return fmt.Errorf("a relocation of __compact_unwind refers to something that isn't there")
+		}
 		if r.Extern {
 			at[r.Addr] = refs[r.Value]
 			continue
@@ -281,30 +390,36 @@ func (f *File) readCompactUnwind(m *macho.File, secs []*machoSection, refs []*Sy
 		pers, lsda := at[o+16], at[o+24]
 		cfi, ok := arm64CFI(enc)
 		if !ok {
-			f.Notes = append(f.Notes, fmt.Sprintf("no unwind information for %s (encoding %#x)", fn.Atom.Name(), enc))
+			fn.Atom.NoUnwind = true // unless there is another entry
 			continue
 		}
-		cie := cies[pers]
-		if cie == nil {
-			cie = makeCIE(pers)
-			cies[pers] = cie
-		}
-		fde := &Record{Data: make([]byte, 24)}
-		le.PutUint64(fde.Data[16:], uint64(size))
-		fde.Relocs = []Reloc{{Off: 8, Kind: Abs64, Sym: fn}}
-		if pers != nil {
-			fde.Data = append(fde.Data, 8)
-			if lsda != nil {
-				fde.Relocs = append(fde.Relocs, Reloc{Off: 25, Kind: Abs64, Sym: lsda})
-			}
-			fde.Data = append(fde.Data, make([]byte, 8)...)
-		} else {
-			fde.Data = append(fde.Data, 0)
-		}
-		fde.Data = finish(append(fde.Data, cfi...))
-		f.Frames[fn.Atom] = append(f.Frames[fn.Atom], &Frame{Func: fn.Atom, CIE: cie, FDE: fde})
+		f.Frames[fn.Atom] = append(f.Frames[fn.Atom], makeFrame(fn, uint64(size), pers, lsda, cfi, cies))
 	}
 	return nil
+}
+
+// makeFrame writes the unwind information of a function whose CIE is one of
+// makeCIE.
+func makeFrame(fn *Sym, size uint64, pers, lsda *Sym, cfi []byte, cies map[*Sym]*Record) *Frame {
+	cie := cies[pers]
+	if cie == nil {
+		cie = makeCIE(pers)
+		cies[pers] = cie
+	}
+	fde := &Record{Data: make([]byte, 24)}
+	le.PutUint64(fde.Data[16:], size)
+	fde.Relocs = []Reloc{{Off: 8, Kind: Abs64, Sym: fn}}
+	if pers != nil {
+		fde.Data = append(fde.Data, 8)
+		if lsda != nil {
+			fde.Relocs = append(fde.Relocs, Reloc{Off: 25, Kind: Abs64, Sym: lsda})
+		}
+		fde.Data = append(fde.Data, make([]byte, 8)...)
+	} else {
+		fde.Data = append(fde.Data, 0)
+	}
+	fde.Data = finish(append(fde.Data, cfi...))
+	return &Frame{Func: fn.Atom, CIE: cie, FDE: fde}
 }
 
 // finish pads a record and fills in its length.

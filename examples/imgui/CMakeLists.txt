@@ -1,0 +1,13 @@
+cmake_minimum_required(VERSION 3.20)
+project(app CXX)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+include(FetchContent)
+FetchContent_Declare(imgui URL https://github.com/ocornut/imgui/archive/refs/tags/v1.92.5.tar.gz)
+FetchContent_MakeAvailable(imgui)
+find_package(glfw3 REQUIRED)
+find_package(OpenGL REQUIRED)
+set(dir ${imgui_SOURCE_DIR})
+add_executable(app main.cpp ${dir}/imgui.cpp ${dir}/imgui_draw.cpp ${dir}/imgui_tables.cpp ${dir}/imgui_widgets.cpp
+	${dir}/backends/imgui_impl_glfw.cpp ${dir}/backends/imgui_impl_opengl3.cpp)
+target_include_directories(app PRIVATE ${dir} ${dir}/backends)
+target_link_libraries(app PRIVATE glfw OpenGL::GL)

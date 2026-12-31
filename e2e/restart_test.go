@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,10 +25,20 @@ func (a *app) restarted(was state, file string, pairs ...string) state {
 	if now["pid"] == was["pid"] {
 		a.t.Errorf("still the old process: %v", now)
 	}
-	if pid := was.num("pid"); syscall.Kill(pid, 0) == nil {
+	if pid := was.num("pid"); alive(pid) {
 		a.t.Errorf("the old process %d still runs", pid)
 	}
 	return now
+}
+
+// startRebuild starts a program that is built again for every restart, also
+// if the changes could be taken along.
+func startRebuild(t *testing.T, program string) *app {
+	t.Helper()
+	a := build(t, program)
+	a.env = []string{"HOTCRAFT_RESTART=build"}
+	a.startBuild()
+	return a
 }
 
 func (a *app) touch(name string) {
@@ -58,7 +69,7 @@ func (a *app) ends(code int) {
 
 func TestAutoRestart(t *testing.T) {
 	t.Parallel()
-	a := startBuild(t, "app")
+	a := startRebuild(t, "app")
 	first := a.next()
 	a.patched(a.edit("main.cpp", `"v1"`, `"v2"`), "label()")
 
@@ -94,7 +105,7 @@ func TestAutoRestart(t *testing.T) {
 
 func TestFailedBuild(t *testing.T) {
 	t.Parallel()
-	a := startBuild(t, "app")
+	a := startRebuild(t, "app")
 	before := a.next()
 
 	// A mistake needs no build.
@@ -125,6 +136,15 @@ func TestFailedBuild(t *testing.T) {
 	}
 	a.want(a.next(), "pid", after["pid"])
 
+	// A build that fails without a word.
+	os.WriteFile(filepath.Join(a.dir, "build.sh"), []byte("exit 4\n"), 0o644)
+	from = len(a.snapshot(&a.log))
+	a.edit("app.h", "int a, b, c;", "int a, b, c, e;")
+	a.waitLogFrom(from, "the build failed (exit status 4); the program goes on with its old code")
+	a.waitLogFrom(from, "it printed nothing: sh '"+filepath.Join(a.dir, "build.sh")+"'")
+	a.edit("app.h", "int a, b, c, e;", "int a, b, c;")
+	a.want(a.next(), "pid", after["pid"])
+
 	// A build that does nothing.
 	os.WriteFile(filepath.Join(a.dir, "build.sh"), nil, 0o644)
 	from = len(a.snapshot(&a.log))
@@ -135,9 +155,18 @@ func TestFailedBuild(t *testing.T) {
 
 func TestCrash(t *testing.T) {
 	t.Parallel()
-	a := startBuild(t, "app")
+	crashes(t, startBuild(t, "app"))
+}
+
+func TestCrashRebuild(t *testing.T) {
+	t.Parallel()
+	crashes(t, startRebuild(t, "app"))
+}
+
+func crashes(t *testing.T, a *app) {
+	t.Helper()
 	before := a.next()
-	const crash = `*(volatile int *)8 = 1; return "v1";`
+	const crash = `free((void *)8); return "v1";` // in the heap, so it can't go on
 	a.edit("main.cpp", `return "v1";`, crash)
 	a.waitLog("the program crashed (")
 	from := len(a.snapshot(&a.log))
@@ -170,14 +199,14 @@ func TestCrash(t *testing.T) {
 
 func TestSaveDuringBuild(t *testing.T) {
 	t.Parallel()
-	a := startBuild(t, "app")
+	a := startRebuild(t, "app")
 	before := a.next()
 	a.touch("slow")
 	from := len(a.snapshot(&a.log))
 	a.edit("app.h", "int a, b;", "int a, b, c;")
 	a.waitLogFrom(from, "building")
 	tick := a.next().num("tick") // it goes on during the build
-	a.edit("main.cpp", `"v1"`, `"v2"`)
+	replace(t, a.dir+"/main.cpp", `"v1"`, `"v2"`)
 	os.Remove(filepath.Join(a.dir, "slow"))
 	a.waitLogFrom(from, "● restarted")
 	after := a.next()
@@ -185,14 +214,72 @@ func TestSaveDuringBuild(t *testing.T) {
 	if after["pid"] == before["pid"] || tick <= before.num("tick") {
 		t.Errorf("before %v, tick %d during the build, then %v", before, tick, after)
 	}
-	n := 0
-	for _, l := range a.snapshot(&a.log)[from:] {
-		if strings.Contains(l, "● restarted") {
-			n++
+	said := strings.Join(a.snapshot(&a.log)[from:], "\n")
+	for _, once := range []string{"● restarted", "a restart is needed", "a file was saved during the build"} {
+		if n := strings.Count(said, once); n != 1 {
+			t.Errorf("%q %d times: %s", once, n, said)
 		}
 	}
-	if n != 1 {
-		t.Errorf("restarted %d times", n)
+}
+
+// An editor saves a call first and the function a moment later, when the build
+// for the restart is under way: before it compiles, or after.
+func TestSaveAllDuringBuild(t *testing.T) {
+	t.Parallel()
+	for _, when := range []string{"slow", "late"} {
+		t.Run(when, func(t *testing.T) {
+			t.Parallel()
+			a := build(t, "app")
+			a.startBuild()
+			before := a.next()
+			a.touch(when)
+			object := filepath.Join(a.dir, "other.cpp.o")
+			was, _ := os.Stat(object)
+			from := len(a.snapshot(&a.log))
+			a.edit("other.cpp", "int other_scaled() { return scale(7);", "int more();\nint other_scaled() { return scale(7) + more();")
+			a.waitLogFrom(from, "building")
+			if when == "late" {
+				a.poll("the compile", func() bool {
+					now, err := os.Stat(object)
+					return err == nil && now.ModTime().After(was.ModTime())
+				})
+			}
+			replace(t, a.dir+"/main.cpp", "int main(", "int more() { return 100; }\nint main(")
+			os.Remove(filepath.Join(a.dir, when))
+			a.waitLogFrom(from, "✓ patched")
+			after := a.next()
+			a.want(after, "pid", before["pid"], "scaled", strconv.Itoa(before.num("scaled")+100))
+			said := strings.Join(a.snapshot(&a.log)[from:], "\n")
+			if strings.Count(said, "a restart is needed") != 1 || strings.Count(said, "building") != 1 {
+				t.Error(said)
+			}
+			a.edit("app.h", "int a, b;", "int a, b, c;")
+			a.waitLogFrom(from, "● restarted")
+			a.want(a.next(), "scaled", after["scaled"])
+		})
+	}
+}
+
+// Taking back what the build was for leaves only what was saved during it.
+func TestSaveDuringFailedBuild(t *testing.T) {
+	t.Parallel()
+	a := startRebuild(t, "app")
+	before := a.next()
+	a.touch("slow")
+	a.write("build.sh", strings.Replace(a.text("build.sh"), "[ ! -e broken ]", "sleep 0.2; [ ! -e broken ]", 1))
+	from := len(a.snapshot(&a.log))
+	a.edit("app.h", "int a, b;", "int a, b, c;")
+	a.waitLogFrom(from, "building")
+	a.touch("broken")
+	replace(t, a.dir+"/util.c", `"c1"`, `"c2"`)
+	a.waitLogFrom(from, "the build failed")
+	os.Remove(filepath.Join(a.dir, "slow"))
+	os.Remove(filepath.Join(a.dir, "broken"))
+	a.patched(a.edit("app.h", "int a, b, c;", "int a, b;"), "c_name")
+	after := a.next()
+	a.want(after, "pid", before["pid"])
+	if !strings.HasSuffix(after["c"], "/c2") {
+		t.Errorf("the change of util.c is lost: %v", after)
 	}
 }
 
@@ -200,7 +287,7 @@ func TestSaveDuringBuild(t *testing.T) {
 // the save then, but has the old code, and make would leave it at that.
 func TestSaveDuringCompile(t *testing.T) {
 	t.Parallel()
-	a := startBuild(t, "app")
+	a := startRebuild(t, "app")
 	a.touch("late")
 	from := len(a.snapshot(&a.log))
 	a.edit("app.h", "int a, b;", "int a, b, c;")
@@ -218,6 +305,274 @@ func TestSaveDuringCompile(t *testing.T) {
 	a.want(a.next(), "label", "v2")
 }
 
+// The same file is saved during two builds in a row, each time after its
+// compile.
+func TestSaveDuringBuilds(t *testing.T) {
+	t.Parallel()
+	a := build(t, "app")
+	a.env = []string{"HOTCRAFT_RESTART=build"}
+	a.write("build.sh", strings.Replace(a.text("build.sh"), "touch *.o", ":", 1))
+	a.startBuild()
+	a.touch("late")
+	object := filepath.Join(a.dir, "main.cpp.o")
+	was, _ := os.Stat(object)
+	compiled := func() {
+		a.poll("the compile", func() bool {
+			now, err := os.Stat(object)
+			return err == nil && now.ModTime().After(was.ModTime())
+		})
+		time.Sleep(500 * time.Millisecond) // the rest of it
+	}
+	from := len(a.snapshot(&a.log))
+	a.edit("app.h", "int a, b;", "int a, b, c;")
+	compiled()
+	replace(t, a.dir+"/main.cpp", `"v1"`, `"v2"`)
+	a.waitLogFrom(from, "a file was saved during the build") // and the object file is gone
+	compiled()
+	replace(t, a.dir+"/main.cpp", `"v2"`, `"v3"`)
+	os.Remove(filepath.Join(a.dir, "late"))
+	a.waitLogFrom(from, "● restarted")
+	a.want(a.next(), "label", "v3")
+	if a.logged("during every build") > 0 {
+		t.Error("the build doesn't write main.cpp")
+	}
+}
+
+// The same file is saved in each of the builds, just before its object file is
+// written. The last build either fails, or its program lacks the save.
+func TestSaveInEachBuild(t *testing.T) {
+	t.Parallel()
+	for _, fails := range []bool{true, false} {
+		t.Run(fmt.Sprintf("fails=%v", fails), func(t *testing.T) {
+			t.Parallel()
+			a := build(t, "app")
+			a.env = []string{"HOTCRAFT_RESTART=build"}
+			script := a.text("build.sh")
+			said := []string{"a file was saved during the build", "main.cpp changes during every build"}
+			if fails {
+				script = strings.Replace(script, "touch *.o;", "touch *.o; exit 3;", 1)
+				said = []string{said[0], said[0], said[0]}
+			}
+			a.write("build.sh", script)
+			a.startBuild()
+			a.touch("late")
+			object := filepath.Join(a.dir, "main.cpp.o")
+			was, _ := os.Stat(object)
+			a.edit("app.h", "int a, b;", "int a, b, c;")
+			for i, text := range said {
+				a.poll("the compile", func() bool {
+					now, err := os.Stat(object)
+					return err == nil && now.ModTime().After(was.ModTime())
+				})
+				time.Sleep(500 * time.Millisecond) // the rest of it
+				saved := len(a.snapshot(&a.log))
+				replace(t, a.dir+"/main.cpp", fmt.Sprintf("v%d", i+1), fmt.Sprintf("v%d", i+2))
+				a.waitLogFrom(saved, text)
+			}
+			os.Remove(filepath.Join(a.dir, "late"))
+			a.poll("the last save", func() bool { return a.next()["label"] == fmt.Sprintf("v%d", len(said)+1) })
+		})
+	}
+}
+
+func TestSaveDuringFirstBuild(t *testing.T) {
+	t.Parallel()
+	for _, touch := range []string{"touch *.o", ":"} { // or the object file is older than the save
+		t.Run(touch, func(t *testing.T) {
+			t.Parallel()
+			a := build(t, "app")
+			a.write("build.sh", strings.Replace(a.text("build.sh"), "touch *.o", touch, 1))
+			a.touch("late")
+			a.launch(os.Getenv("HOTCRAFT_FAST"), []string{"-p", a.dir, "-build", "sh '" + a.dir + "/build.sh'"}, a.dir+"/app")
+			a.waitLog("building")
+			time.Sleep(500 * time.Millisecond)
+			replace(t, a.dir+"/main.cpp", `"v1"`, `"v2"`)
+			os.Remove(filepath.Join(a.dir, "late"))
+			a.waitLog("a file was saved during the build")
+			a.waitLog("watching")
+			a.want(a.next(), "label", "v2")
+		})
+	}
+}
+
+// startNew has a build under way that takes 2 seconds more after it has compiled
+// new.cpp, which hcc didn't know before.
+func startNew(t *testing.T, listed bool, header string) (a *app, from, scaled int) {
+	t.Helper()
+	a = build(t, "app")
+	a.builds("new.cpp")
+	command := strings.Join(a.command("new.cpp").Arguments, " ")
+	script := strings.Replace(a.text("build.sh"), " new.cpp.o ", " $(ls new.cpp.o 2> /dev/null) ", 1)
+	a.write("build.sh", strings.Replace(script, "\n"+command, "\n[ ! -e before ] || . ./before\n[ new.cpp.o -nt new.cpp ] || [ ! -e new.cpp ] || "+command, 1))
+	a.startBuild()
+	scaled = a.next().num("scaled")
+	a.touch("slow")
+	a.touch("late")
+	from = len(a.snapshot(&a.log))
+	a.edit("other.cpp", "int other_scaled() { return scale(7);", "int more();\nint other_scaled() { return scale(7) + more();")
+	a.waitLogFrom(from, "building")
+	a.write("new.h", header)
+	a.write("new.cpp", "#include \"new.h\"\nint more() { return MORE; }\n")
+	if listed {
+		a.list("new.cpp")
+	}
+	os.Remove(filepath.Join(a.dir, "slow"))
+	a.poll("the compile", func() bool { return a.has("new.cpp.o") })
+	time.Sleep(300 * time.Millisecond)
+	return a, from, scaled
+}
+
+func (a *app) scales(to int) {
+	a.t.Helper()
+	a.poll("scaled="+strconv.Itoa(to), func() bool { return a.next().num("scaled") == to })
+}
+
+func TestSaveNewDuringBuild(t *testing.T) {
+	t.Parallel()
+	const header = "#define MORE 1\n"
+	for _, saved := range []string{"new.cpp", "new.h"} {
+		for i := range 4 {
+			listed, later := i&1 > 0, i&2 > 0 // is the object file newer than the save?
+			t.Run(fmt.Sprintf("%s listed %v later %v", saved, listed, later), func(t *testing.T) {
+				t.Parallel()
+				a, from, scaled := startNew(t, listed, header)
+				if !later {
+					os.Remove(filepath.Join(a.dir, "late"))
+				}
+				if saved == "new.cpp" {
+					replace(t, a.dir+"/new.cpp", "return MORE;", "return 100 * MORE;")
+				} else {
+					replace(t, a.dir+"/new.h", "1", "100")
+				}
+				a.waitLogFrom(from, "● restarted")
+				os.Remove(filepath.Join(a.dir, "late"))
+				if !listed {
+					a.next()
+					a.list("new.cpp")
+					a.waitLogFrom(from, "the program was built from new.cpp before compile_commands.json had it")
+				}
+				a.scales(scaled + 100)
+				time.Sleep(500 * time.Millisecond)
+				a.patched(a.edit("new.cpp", "MORE;", "MORE + 5;"), "more()")
+				a.want(a.next(), "scaled", strconv.Itoa(scaled+105))
+				if n := strings.Count(a.since(from), "building"); n != 2 {
+					t.Errorf("%d builds: %s", n, a.since(from))
+				}
+			})
+		}
+	}
+}
+
+// Without -build, hcc can't know whether the program has the file as it is.
+func TestListedLate(t *testing.T) {
+	t.Parallel()
+	a := build(t, "app")
+	a.unlist("other.cpp")
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+	st := a.next()
+	const why = "the program was built from other.cpp before compile_commands.json had it"
+	contains(t, a.hears(func() { a.list("other.cpp") }), why)
+	a.patched(a.edit("main.cpp", `"v1"`, `"v2"`), "label()")
+	contains(t, a.hears(func() { replace(t, a.dir+"/other.cpp", "return scale(7);", "return scale(8);") }), "not patched, a restart is needed", why)
+	a.want(a.next(), "pid", st["pid"], "label", "v2", "scaled", st["scaled"])
+}
+
+// Only the build writes this new file, but each time.
+func TestBuildWritesNewFile(t *testing.T) {
+	t.Parallel()
+	for _, listed := range []bool{true, false} {
+		t.Run(fmt.Sprint(listed), func(t *testing.T) {
+			t.Parallel()
+			a, from, scaled := startNew(t, listed, "#define MORE 1\n")
+			os.Remove(filepath.Join(a.dir, "late"))
+			a.write("before", "echo '#define MORE 1' > new.h; echo \"#include \\\"new.h\\\"\nint more() { return MORE; } // $(date +%N)\" > new.cpp; rm -f new.cpp.o\n")
+			replace(t, a.dir+"/new.cpp", "MORE;", "MORE ;")
+			a.waitLogFrom(from, "● restarted")
+			if !listed {
+				a.next()
+				a.list("new.cpp")
+				a.waitLogFrom(from, "the program was built from new.cpp before compile_commands.json had it")
+			}
+			a.waitLogFrom(a.after(from, "during every build"), "● restarted")
+			a.scales(scaled + 1)
+			n := a.logged("building")
+			time.Sleep(2 * time.Second)
+			if now := a.logged("building"); now != n || n > 5 {
+				t.Errorf("%d builds, and %d later: %s", n, now, a.since(from))
+			}
+			a.patched(a.edit("main.cpp", `"v1"`, `"v2"`), "label()")
+		})
+	}
+}
+
+// The build makes a header, which isn't a save.
+func TestBuildGenerates(t *testing.T) {
+	t.Parallel()
+	a := build(t, "app")
+	a.env = []string{"HOTCRAFT_RESTART=build"}
+	a.write("label.in", "g1")
+	a.write("main.cpp", "#include \"label.h\"\n"+strings.Replace(a.text("main.cpp"), `"v1"`, "LABEL", 1))
+	a.write("build.sh", strings.Replace(a.text("build.sh"), "\n[ ! -e slow", `
+[ label.h -nt label.in ] || { sleep 0.1; printf '// Made from label.in, DO NOT EDIT.\n#define LABEL "%s"\n' $(cat label.in) > label.h; }
+[ ! -e slow`, 1))
+	a.startBuild()
+	first := a.next()
+	a.want(first, "label", "g1")
+	a.write("label.in", "g2")
+	second := a.restarted(first, "app.h", "int a, b;", "int a, b, c;")
+	a.want(second, "label", "g2")
+	a.patched(a.edit("main.cpp", "total += x;", "total += x * 3;"), "step(int)")
+	a.want(a.next(), "label", "g2", "pid", second["pid"])
+	if n := a.logged("building"); n != 2 {
+		t.Errorf("%d builds for a start and a restart", n)
+	}
+}
+
+func TestBuildWritesHeader(t *testing.T) {
+	t.Parallel()
+	a := build(t, "app")
+	a.env = []string{"HOTCRAFT_RESTART=build"}
+	script, err := os.ReadFile(a.dir + "/build.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script = []byte(strings.Replace(string(script), "\n[ ! -e slow", "\nsleep 0.1; echo >> app.h\n[ ! -e slow", 1))
+	if err := os.WriteFile(a.dir+"/build.sh", script, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a.launch(os.Getenv("HOTCRAFT_FAST"), []string{"-p", a.dir, "-build", "sh '" + a.dir + "/build.sh'"}, a.dir+"/app")
+	a.waitLog("a file was saved during the build")
+	a.waitLog("app.h changes during every build")
+	a.waitLog("watching")
+
+	from := len(a.snapshot(&a.log))
+	now := a.restarted(a.next(), "app.h", "int a, b;", "int a, b, c;")
+	said := strings.Join(a.snapshot(&a.log)[from:], "\n")
+	if n := strings.Count(said, "building"); n != 2 || !strings.Contains(said, "app.h changes during every build") {
+		t.Errorf("%d builds: %s", n, said)
+	}
+	a.patched(a.edit("main.cpp", `"v1"`, `"v2"`), "label()")
+	a.want(a.next(), "label", "v2", "pid", now["pid"])
+}
+
+func TestFailingBuildWritesHeader(t *testing.T) {
+	t.Parallel()
+	a := build(t, "app")
+	a.env = []string{"HOTCRAFT_RESTART=build"}
+	a.write("build.sh", strings.Replace(a.text("build.sh"), "\n[ ! -e slow", "\necho built >> builds; [ ! -e broken ] || { echo >> app.h; exit 3; }\n[ ! -e slow", 1))
+	a.startBuild()
+	a.touch("broken")
+	from := len(a.snapshot(&a.log))
+	a.edit("app.h", "int a, b;", "int a, b, c;")
+	a.waitLogFrom(from, "app.h changes during every build")
+	a.waitLogFrom(from, "the build failed")
+	n := a.count("builds", "built")
+	time.Sleep(time.Second)
+	if now := a.count("builds", "built"); now != n || n > 8 {
+		t.Errorf("%d builds, and %d a second later", n, now)
+	}
+}
+
 func TestEndDuringBuild(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -231,7 +586,7 @@ func TestEndDuringBuild(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			a := startBuild(t, "app")
+			a := startRebuild(t, "app")
 			a.touch("slow")
 			from := len(a.snapshot(&a.log))
 			a.edit("app.h", "int a, b;", "int a, b, c;")
@@ -244,12 +599,11 @@ func TestEndDuringBuild(t *testing.T) {
 
 func TestStubborn(t *testing.T) {
 	t.Setenv("STUBBORN", "1")
-	a := startBuild(t, "app")
+	a := startRebuild(t, "app")
 	before := a.next()
 	a.restarted(before, "app.h", "int a, b;", "int a, b, c;")
 	a.waitLog("the program didn't end within 3s, so it was killed")
 	pid, _ := strconv.Atoi(a.next()["pid"])
-	t.Cleanup(func() { syscall.Kill(pid, syscall.SIGKILL) })
 	syscall.Kill(pid, syscall.SIGKILL)
 	a.ends(137)
 }

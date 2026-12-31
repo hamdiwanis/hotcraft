@@ -84,18 +84,35 @@ static void *w_semop(void *a) {
 	*(int *)a = id;
 	for (;;) if (semop(id, &op, 1)) { if (errno == EIDRM || errno == EINVAL) return a; COUNT(n_semop); }
 }
+#endif
+
+// macOS has no signals that are kept in a queue, so there the sender waits until
+// the last one has arrived.
+#ifdef __linux__
+#define PLAIN (SIGRTMIN + 2)
+#define FLAG (SIGRTMIN + 3)
+#else
+#define PLAIN SIGUSR1
+#define FLAG SIGUSR2
+#endif
 // The way to wait for a signal without a race: it can only arrive inside
-// epoll_pwait, which then returns.
+// epoll_pwait or sigsuspend, which then returns.
 static volatile sig_atomic_t flag;
 static void on_flag(int s) { (void)s; flag = 1; }
 static void *w_pwait(void *a) {
-	int e = epoll_create1(0);
-	struct epoll_event ev;
 	sigset_t open;
 	pthread_sigmask(SIG_SETMASK, 0, &open);
-	sigdelset(&open, SIGRTMIN + 3);
+	sigdelset(&open, FLAG);
+#ifdef __linux__
+	int e = epoll_create1(0);
+	struct epoll_event ev;
+#endif
 	for (;;) {
+#ifdef __linux__
 		while (!flag) epoll_pwait(e, &ev, 1, 1000000, &open);
+#else
+		while (!flag) sigsuspend(&open);
+#endif
 		flag = 0;
 		COUNT(acks);
 	}
@@ -105,7 +122,7 @@ static void *w_flagger(void *a) {
 	for (;;) {
 		int before = GET(acks);
 		double t = now();
-		pthread_kill(*(pthread_t *)a, SIGRTMIN + 3);
+		pthread_kill(*(pthread_t *)a, FLAG);
 		while (GET(acks) == before)
 			if (now() - t > 2) {
 				COUNT(stuck);
@@ -116,23 +133,32 @@ static void *w_flagger(void *a) {
 	return a;
 }
 static void on_rt(int s) { (void)s; COUNT(got); }
+#ifdef __linux__
 static void *w_signals(void *a) { int e = epoll_create1(0); struct epoll_event ev; for (;;) epoll_wait(e, &ev, 1, 1000000); return a; }
 static void *w_sender(void *a) {
 	union sigval v = {0};
 	for (;;) {
-		if (!pthread_sigqueue(*(pthread_t *)a, SIGRTMIN + 2, v)) COUNT(sent);
+		if (!pthread_sigqueue(*(pthread_t *)a, PLAIN, v)) COUNT(sent);
+		usleep(1000);
+	}
+	return a;
+}
+#else
+static void *w_signals(void *a) { for (;;) pause(); return a; }
+static void *w_sender(void *a) {
+	for (;;) {
+		if (!pthread_kill(*(pthread_t *)a, PLAIN)) COUNT(sent);
+		for (int i = 0; GET(got) < GET(sent) && i < 20000; i++) usleep(50);
 		usleep(1000);
 	}
 	return a;
 }
 #endif
 
-static int semid = -1;
-static void cleanup(void) {
 #ifdef __linux__
-	if (semid >= 0) semctl(semid, 0, IPC_RMID);
+static int semid = -1;
+static void cleanup(void) { if (semid >= 0) semctl(semid, 0, IPC_RMID); }
 #endif
-}
 
 static int quit;
 static void *report(void *a) {
@@ -158,27 +184,27 @@ int main(int argc, char **argv) {
 	};
 	pthread_t t;
 	for (size_t i = 0; i < sizeof all / sizeof *all; i++) pthread_create(&t, 0, all[i], 0);
-#ifdef __linux__
 	static pthread_t receiver;
 	struct sigaction sa;
 	memset(&sa, 0, sizeof sa);
 	sa.sa_handler = on_rt;
-	sigaction(SIGRTMIN + 2, &sa, 0);
+	sigaction(PLAIN, &sa, 0);
 	pthread_create(&receiver, 0, w_signals, 0);
 	pthread_create(&t, 0, w_sender, &receiver);
+#ifdef __linux__
 	pthread_create(&t, 0, w_semop, &semid);
+	atexit(cleanup);
+#endif
 	static pthread_t waiter;
 	sigset_t one;
 	sigemptyset(&one);
-	sigaddset(&one, SIGRTMIN + 3);
+	sigaddset(&one, FLAG);
 	sa.sa_handler = on_flag;
-	sigaction(SIGRTMIN + 3, &sa, 0);
+	sigaction(FLAG, &sa, 0);
 	pthread_sigmask(SIG_BLOCK, &one, 0);
 	pthread_create(&waiter, 0, w_pwait, 0);
 	pthread_sigmask(SIG_UNBLOCK, &one, 0);
 	pthread_create(&t, 0, w_flagger, &waiter);
-#endif
-	atexit(cleanup);
 	if (argc > 2) { // the main thread ends, the program goes on
 		pthread_create(&t, 0, report, 0);
 		pthread_exit(0);

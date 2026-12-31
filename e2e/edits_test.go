@@ -3,7 +3,6 @@ package e2e
 import (
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -98,6 +97,11 @@ func TestExceptions(t *testing.T) {
 	a.want(a.next(), "guarded", "2/-501")
 	a.patched(a.edit("other.cpp", "} catch (const std::exception &e) {", "} catch (const std::logic_error &e) {\n\t\treturn -77;\n\t} catch (const std::exception &e) {"), "guarded(int)")
 	a.want(a.next(), "guarded", "2/-77")
+
+	a.patched(a.edit("other.cpp", "const std::logic_error &e", "const std::range_error &e"), "guarded(int)")
+	if now := a.next(); now["guarded"] == "2/-77" {
+		t.Errorf("the old type is still caught: %v", now)
+	}
 }
 
 func TestNewThings(t *testing.T) {
@@ -142,7 +146,6 @@ func TestRestart(t *testing.T) {
 		{"app.h", "virtual int area() const { return 0; }", "virtual int grow() { return 1; }\n\tvirtual int area() const { return 0; }", "the virtual functions of a class changed"},
 		{"main.cpp", "static int counter = 0;", "static long counter = 0;", "the type of counter changed"},
 		{"main.cpp", "Pair pair = {1, 2};", "Pair pair = {atoi(\"1\"), 2};", "runs at startup"},
-		{"main.cpp", "int extra() { return 0; }", "static thread_local int fresh;\nint extra() { return ++fresh; }", "new thread-local"},
 	} {
 		said := a.edit(c.file, c.old, c.new)
 		if !strings.Contains(said, "not patched") || !strings.Contains(said, c.why) {
@@ -218,8 +221,8 @@ func TestStartup(t *testing.T) {
 	}
 }
 
-// TestRunning edits a loop that never ends. A new version can't take over in
-// the middle, so hotcraft has to say that the edit has no effect yet.
+// TestRunning edits a loop in main. Where the new version can't take over in
+// the middle, hotcraft has to say that the edit has no effect.
 func TestRunning(t *testing.T) {
 	t.Parallel()
 	a := startProgram(t, "startup")
@@ -228,17 +231,68 @@ func TestRunning(t *testing.T) {
 	if n := a.snapshot(&a.notes); len(n) > 0 {
 		t.Errorf("word() is called all the time, but: %s", n)
 	}
-	a.patched(a.edit("main.cpp", `"tick=%d word`, `"tock=%d word`), "main")
-	if runtime.GOOS == "linux" && a.signals() {
-		return // looking at the threads' stacks needs ptrace
+	a.moves("main.cpp", `"tick=%d word`, `"tock=%d word`)
+	a.poll("the new loop", func() bool { return a.next()["tock"] != "" })
+	said := a.edit("main.cpp", "int tick = 1;", "int tick = 2;")
+	if strings.Contains(said, "patched") || !strings.Contains(said, "main keeps its old code") || !strings.Contains(said, "its loop doesn't come back there") || !strings.Contains(said, "-build") {
+		t.Errorf("an edit in main has no effect, but: %s", said)
 	}
-	a.poll("the hint about main", func() bool { return len(a.snapshot(&a.notes)) > 0 })
-	if n := a.snapshot(&a.notes)[0]; !strings.Contains(n, "code: main.") {
-		t.Errorf("hotcraft said %q", n)
-	}
-	if st := a.next(); st["tick"] == "" {
+	if st := a.next(); st["tock"] == "" {
 		t.Errorf("the old loop is gone: %v", st)
 	}
+	said = a.edit("main.cpp", "int tick = 2;", "int tick = 3;", `return "UP"; }`, `return "Up"; }`)
+	a.patched(said, "word()")
+	if !strings.Contains(said, "main keeps its old code") {
+		t.Errorf("no word about main: %s", said)
+	}
+	a.want(a.next(), "word", "Up")
+	if said = a.edit("main.cpp", "int tick = 3;", "int tick = 1;"); strings.Contains(said, "keeps its old code") {
+		t.Errorf("main is what it was before, but: %s", said)
+	}
+	a.moves("main.cpp", `"tock=%d word`, `"tack=%d word`)
+	time.Sleep(1500 * time.Millisecond)
+	if n := a.snapshot(&a.notes); strings.Contains(strings.Join(n, "\n"), "old code") {
+		t.Errorf("a hint without a reason: %s", n)
+	}
+}
+
+// TestUndo saves texts that the files had before.
+func TestUndo(t *testing.T) {
+	a := start(t)
+	edit := func(again bool, file string, pairs ...string) string {
+		t.Helper()
+		said := a.edit(file, pairs...)
+		if strings.Contains(said, " done before)") != again {
+			t.Errorf("compiled before should be %v: %s", again, said)
+		}
+		return said
+	}
+	a.patched(edit(false, "main.cpp", `"v1"`, `"v2"`), "label()")
+	a.patched(edit(false, "main.cpp", `"v2"`, `"v3"`), "label()")
+	said := edit(true, "main.cpp", `"v3"`, `"v2"`)
+	a.patched(said, "label()")
+	t.Log(said)
+	a.want(a.next(), "label", "v2")
+	a.patched(edit(false, "main.cpp", "x * 2", "x * 7"), "twice(int)")
+	a.patched(edit(true, "main.cpp", `"v2"`, `"v3"`, "x * 7", "x * 2"), "label()", "twice(int)")
+	a.want(a.next(), "label", "v3", "twice", "10")
+
+	a.patched(edit(false, "app.h", "x * 1", "x * 3"), "scale(int)")
+	a.patched(edit(false, "main.cpp", `"v3"`, `"v2"`), "label()")
+	a.patched(edit(true, "main.cpp", `"v2"`, `"v3"`), "label()")
+	a.patched(edit(true, "app.h", "x * 3", "x * 1"), "scale(int)")
+	if st := a.next(); st["label"] != "v3" || st["scaled"] == "" {
+		t.Error(st)
+	}
+
+	if said := edit(false, "app.h", "int a, b;", "int a, b, c;"); !strings.Contains(said, "not patched") {
+		t.Error(said)
+	}
+	if said := edit(true, "app.h", "int a, b, c;", "int a, b;"); !strings.Contains(said, "no function changed") {
+		t.Error(said)
+	}
+	a.patched(edit(true, "main.cpp", `"v3"`, `"v2"`), "label()")
+	a.want(a.next(), "label", "v2", "bad", "0")
 }
 
 func TestPrecompiled(t *testing.T) {
@@ -255,10 +309,14 @@ func TestPrecompiled(t *testing.T) {
 	}
 	const fast = "with precompiled headers"
 	a.poll("the faster compile", func() bool { return ready() == 1 })
+	from := len(a.snapshot(&a.cc))
 	said := a.edit("main.cpp", `return "up"; }`, `return "UP"; }`)
 	a.patched(said, "word()")
 	if !strings.Contains(said, "(1 of 1 "+fast) {
 		t.Errorf("the normal compile was used: %s", said)
+	}
+	if len(a.shown(from, "main.cpp")) == 0 {
+		t.Error("no command for main.cpp")
 	}
 
 	// A mistake is reported with its place in the original file.
@@ -292,4 +350,5 @@ func TestPrecompiled(t *testing.T) {
 		t.Errorf("the normal compile was used: %s", said)
 	}
 	a.want(a.next(), "word", "ROOT", "lookup", "one/3")
+	a.runsCommands()
 }

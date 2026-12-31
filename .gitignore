@@ -9,9 +9,11 @@
 *.test
 *.out
 /examples/*/build/
+/doom/
 
 # Editors and OS
 .idea/
 .vscode/
 *.swp
 .DS_Store
+*.vsix

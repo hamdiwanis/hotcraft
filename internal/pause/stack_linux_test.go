@@ -12,8 +12,10 @@ import (
 // main that never returns.
 func TestWalk(t *testing.T) {
 	call := []byte{0, 0, 0, 0xe8, 0, 0, 0, 0} // call rel32
+	signature := uint64(0)
 	if runtime.GOARCH == "arm64" {
 		call = []byte{0, 0, 0, 0, 0, 0, 0, 0x94} // bl
+		signature = 0x2a << 48
 	}
 	// Every address in the code that is a multiple of 8 follows a call.
 	code := bytes.Repeat(call, 0x300)
@@ -51,10 +53,13 @@ func TestWalk(t *testing.T) {
 	} {
 		var b []byte
 		for _, v := range c.stack {
+			if v != 0 && v < 0x1800 {
+				v |= signature
+			}
 			b = binary.LittleEndian.AppendUint64(b, v)
 		}
 		w := walker{mem: bytes.NewReader(code), text: []span{{0, 0x1000}}, code: []span{{0, 0x1000}, {0x1000, 0x1800}}, sp: sp, stack: b}
-		got := w.walk(lib, c.fp)
+		got := w.walk(lib, c.fp, 0)
 		for _, v := range c.want {
 			if !slices.Contains(got, v) {
 				t.Errorf("%s: %#x is missing: %#x", c.name, v, got)
@@ -64,6 +69,9 @@ func TestWalk(t *testing.T) {
 			if slices.Contains(got, v) {
 				t.Errorf("%s: %#x isn't running: %#x", c.name, v, got)
 			}
+		}
+		if !slices.Contains(w.walk(lib, c.fp, stale), stale) {
+			t.Errorf("%s: the function whose address is in a register is missing", c.name)
 		}
 	}
 }

@@ -1,0 +1,77 @@
+<a href="../README.md"><img src="logo.svg" alt="hotcraft" width="200"></a>
+
+# Several programs and processes
+
+## Programs that run side by side
+
+A server and its clients can share one hcc. Put each further program with its
+arguments behind `-and`:
+
+```bash
+hcc run -p build -build "cmake --build build" -and "build/client --port 1" -and "build/client --port 1 --name 'the other'" -- build/server --port 1
+```
+
+Or in a [settings file](settings.md):
+
+```json
+{
+  "program": "build/server",
+  "args": ["--port", "1"],
+  "and": ["build/client --port 1", "build/client --port 1 --name 'the other'"]
+}
+```
+
+The first program starts first and has the keyboard. hcc writes the name of a
+program in front of what it says about it, such as `client 2`.
+
+A save goes to every program that contains the file, or to none of them. If one
+can't take it, the others keep their old code too, so that they still understand
+each other. With `-build`, only the one that needs it starts again, and then the
+others get the change. A file that several programs use is compiled once.
+If another one loads a library meanwhile that has the change already, it waits in
+`dlopen` for a few seconds, and starts again if the change isn't in by then.
+
+If a program ends, the others go on. `hcc pause`, `hcc patch` and `hcc resume`
+count for all of them. For other commands, name one with `-pid`; `hcc status`
+shows the numbers.
+
+Two `hcc run` in two terminals work as well, but each decides for itself. They
+don't build at the same time.
+
+## fork
+
+Processes that your program makes with `fork` are patched together with it. hcc
+says in how many, and names those that it can't patch, with [the
+reason](refusals.md#processes-that-the-program-forked). [Hooks](hooks.md) only run
+in the program itself.
+
+If such a process loads a shared library itself, that has the code of its last
+build. If that is older than your changes, hcc says so before the library's functions
+run. If the program was patched with another version of a header that the library
+uses, the two don't fit together, and with `-build` hcc builds and starts the program
+again.
+
+A process that goes on with `exec` runs a program of its own. hcc doesn't patch
+that, and names it if it is the same executable. To patch it too, start it with
+`-and` instead.
+
+## A script that starts the program several times
+
+With [`-exe`](commands.md#a-script-that-starts-the-program), hcc edits each instance
+that the script starts and that runs for more than a second. They are called `app 2`,
+`app 3` and so on, and get the earlier patches first. A save goes to all of them or to
+none. A restart is one of the script, with everything that it starts. Without `-build`,
+that starts the program as you last built it, so build it first if hcc asks for that.
+
+There can be nine at the same time. hcc names those that come after that, and
+doesn't edit them. With a [generate command](settings.md), hcc has to know what that
+reads (`generate_from`), or it only edits the first one.
+
+## The same program, started in another way
+
+An instance that you start without hcc, or that the program starts itself, only has
+what was in the last build. hcc names it if that is older than the patches.
+
+hcc can't patch those that the program starts, because it takes its own variables
+out of the program's environment. Otherwise its library would be loaded into
+everything that your program runs, such as a shell or a compiler.
