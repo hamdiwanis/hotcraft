@@ -561,9 +561,11 @@ func TestGoneButRuns(t *testing.T) {
 	})
 	t.Run("file", func(t *testing.T) {
 		a := start(t, "int other_bump() { return base(); }\nint other_scaled() { return 1; }\n", "")
-		a.write("new.cpp", "#include \"app.h\"\n#include \"k.h\"\nstatic int cb() { return K; }\nint from_new_file(int) { hold = cb; return 0; }\n")
-		a.change("app.h", "int step(int x);", "int step(int x);\nextern int (*hold)();")
-		a.patched(save(a, "main.cpp", "int extra() { return 0; }", "int (*hold)();\nint extra() { if (!hold) from_new_file(1); return hold(); }"), "extra()", "*")
+		a.patched(a.hears(func() {
+			a.write("new.cpp", "#include \"app.h\"\n#include \"k.h\"\nstatic int cb() { return K; }\nint from_new_file(int) { hold = cb; return 0; }\n")
+			a.change("app.h", "int step(int x);", "int step(int x);\nextern int (*hold)();")
+			a.change("main.cpp", "int extra() { return 0; }", "int (*hold)();\nint extra() { if (!hold) from_new_file(1); return hold(); }")
+		}), "extra()", "*")
 		a.want(a.next(), "extra", "100")
 		silent(a, save(a, "main.cpp", "if (!hold) from_new_file(1); ", ""))
 		os.Remove(filepath.Join(a.dir, "new.cpp"))
