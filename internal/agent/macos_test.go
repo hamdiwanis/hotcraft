@@ -90,7 +90,7 @@ func TestMacOSCrowd(t *testing.T) {
 
 func TestMacOSCopies(t *testing.T) {
 	const no = "the stacks of the program's threads can't be read\n"
-	if got := string(macos(t, "copies")); got != "copied\n"+no+no {
+	if got := string(macos(t, "copies")); got != "copied\n"+no+no+"copied\n" {
 		t.Error(got)
 	}
 }

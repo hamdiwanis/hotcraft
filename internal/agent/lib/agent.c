@@ -914,8 +914,8 @@ static size_t add_stack(unsigned char *out, size_t n, struct thread t, uint64_t 
 	return t.size ? n + sizeof t + t.size : 0;
 }
 
-// threads stops the threads for a moment and copies their stacks.
-static ssize_t threads(unsigned char *out) {
+// copy_stacks stops the threads for a moment and copies their stacks.
+static ssize_t copy_stacks(unsigned char *out) {
 	size_t nareas = 0, n = 0, most = sizeof areas / sizeof *areas;
 	uint64_t mine = (uintptr_t)&nareas;
 	struct area a = {0};
@@ -938,6 +938,16 @@ static ssize_t threads(unsigned char *out) {
 		if (areas[k].stack && !areas[k].used && (mine < areas[k].from || mine >= areas[k].to))
 			bad = !(n = add_stack(out, n, (struct thread){.low = areas[k].from}, areas[k].from, areas[k].to));
 	return bad ? FAIL("the stacks of the program's threads can't be read") : (ssize_t)n;
+}
+
+// threads tries again, as a thread may start or end after the look at the memory.
+static ssize_t threads(unsigned char *out) {
+	ssize_t n = copy_stacks(out);
+	for (int tries = 0; n < 0 && tries < 20; tries++) {
+		usleep(1000);
+		n = copy_stacks(out);
+	}
+	return n;
 }
 
 // in_use returns which code to avoid a stopped thread is in, or returns to: -1
