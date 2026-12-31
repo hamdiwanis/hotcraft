@@ -33,6 +33,9 @@ func eachDebugger(t *testing.T, f func(t *testing.T, name string)) {
 	t.Parallel()
 	for _, name := range []string{"gdb", "lldb"} {
 		t.Run(name, func(t *testing.T) {
+			if name == "gdb" && runtime.GOOS == "darwin" {
+				t.Skip("gdb can't debug programs on a Mac with Apple silicon")
+			}
 			need(t, name)
 			t.Parallel()
 			f(t, name)

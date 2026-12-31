@@ -103,9 +103,13 @@ func startPreloads(t *testing.T, options string, launch func(a *app)) (a *app, i
 	if runtime.GOOS == "darwin" {
 		name, math = "DYLD_INSERT_LIBRARIES", "/usr/lib/libz.dylib"
 	}
+	shared := []string{env("CC", "cc"), "-shared", "-fPIC", "-ldl"}
+	if runtime.GOOS == "darwin" { // without System Integrity Protection, Apple's own cc gets them too
+		shared = append(shared, "-arch", "arm64", "-arch", "arm64e")
+	}
 	var paths []string
 	for _, n := range []string{"count", "open"} {
-		a.sh(env("CC", "cc"), "-shared", "-fPIC", "-o", library(n), n+".c", "-ldl")
+		a.sh(append(slices.Clone(shared), "-o", library(n), n+".c")...)
 		paths = append(paths, filepath.Join(a.dir, library(n)))
 	}
 	for from, to := range map[string]string{"LIST": `"` + name + `"`, "MATH": `"` + math + `"`} {

@@ -164,7 +164,7 @@ func TestOwnCommands(t *testing.T) {
 func TestOtherCompiler(t *testing.T) {
 	t.Parallel()
 	for _, cxx := range []string{"g++-11", "g++-12", "g++-13", "g++-14", "clang++-16", "clang++-18", "clang++-20"} {
-		if clang := strings.Contains(os.Getenv("CXX"), "clang"); clang != strings.HasPrefix(cxx, "clang") {
+		if clang := strings.Contains(os.Getenv("CXX"), "clang") || runtime.GOOS == "darwin"; clang != strings.HasPrefix(cxx, "clang") {
 			continue
 		} else if _, err := exec.LookPath(cxx); err != nil {
 			continue
