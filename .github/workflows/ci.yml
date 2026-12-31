@@ -130,4 +130,4 @@ jobs:
         working-directory: editors/vscode
       - name: edits
         if: ${{ !cancelled() && startsWith(matrix.part, 'edits') }}
-        run: part="${{ matrix.part }}"; .github/edits.sh "${part#edits }" -timeout 55m
+        run: part="${{ matrix.part }}"; .github/edits.sh "${part#edits }" -timeout 55m ${{ runner.os == 'macOS' && '-parallel 2' || '' }}
