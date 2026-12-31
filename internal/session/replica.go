@@ -17,10 +17,15 @@ import (
 type replica struct {
 	root    string
 	folders map[string]bool // that are in it themselves
+	bare    map[string]bool // those of them that lack the rest of what is there
 	copies  map[string]bool // files that aren't links, or weren't there
 	changed []string
 	whole   bool // no file that is known is a link, so none can change
 }
+
+// crowd is how much a folder above the project can have, such as /tmp, before
+// it's left out. Links take long to make and delete.
+const crowd = 500
 
 // reflect returns a replica without the changes since the program was read.
 func (t *basis) reflect(tmp string, whole bool) (*replica, error) {
@@ -36,7 +41,7 @@ func (t *basis) reflect(tmp string, whole bool) (*replica, error) {
 	}
 	root = resolve(root)                                   // as the compiler may name it
 	root += "/" + strings.Repeat("m", 64-(len(root)+1)%64) // what comes after a string with it stays as aligned as it was
-	m := &replica{root: root, folders: map[string]bool{}, copies: map[string]bool{}, changed: changed, whole: whole}
+	m := &replica{root: root, folders: map[string]bool{}, bare: map[string]bool{}, copies: map[string]bool{}, changed: changed, whole: whole}
 	t.replicas = append(t.replicas, m)
 	links := map[string]string{}
 	var within func(dir string)
@@ -49,17 +54,22 @@ func (t *basis) reflect(tmp string, whole bool) (*replica, error) {
 			}
 		}
 	}
+	used := map[string]bool{}
+	use := func(dir string) {
+		used[dir], used[resolve(dir)] = true, true
+		within(dir)
+	}
 	real := func(f string) string {
 		dir := filepath.Dir(f)
 		return filepath.Join(cmp.Or(links[dir], dir), filepath.Base(f))
 	}
 	for f, v := range t.files {
-		within(filepath.Dir(f))
+		use(filepath.Dir(f))
 		m.copies[f], m.copies[real(f)] = v == version{}, v == version{}
 	}
 	for _, u := range t.units {
 		for _, d := range u.Folders() {
-			within(d)
+			use(d)
 		}
 	}
 	texts := map[string][]byte{}
@@ -92,6 +102,10 @@ func (t *basis) reflect(tmp string, whole bool) (*replica, error) {
 			continue
 		}
 		list, _ := os.ReadDir(d)
+		if !used[d] && len(list) > crowd {
+			m.bare[d] = true
+			continue
+		}
 		for _, e := range list {
 			if p := filepath.Join(d, e.Name()); !m.copies[p] {
 				os.Symlink(p, root+p)
@@ -117,7 +131,10 @@ func (m *replica) path(path string) string {
 	return path
 }
 
-func (m *replica) has(path string) bool { return m.folders[path] || m.folders[filepath.Dir(path)] }
+func (m *replica) has(path string) bool {
+	dir := filepath.Dir(path)
+	return m.folders[path] || m.folders[dir] && !m.bare[dir]
+}
 
 // reflected says how a unit is compiled in a replica.
 type reflected struct {

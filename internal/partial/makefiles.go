@@ -3,6 +3,7 @@ package partial
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -11,6 +12,9 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
+
+	"github.com/hamdiwanis/hotcraft/internal/compdb"
 )
 
 // In CMake's Makefiles, each target has a folder NAME.dir with a Makefile of its own.
@@ -119,6 +123,11 @@ func (m *makefiles) build(paths []string) error {
 	for t := range files {
 		visit(t)
 	}
+	if runtime.GOOS == "darwin" {
+		for _, t := range slices.Concat(slices.Collect(maps.Keys(files)), whole) {
+			m.outdate(strings.TrimSuffix(t, "/all"))
+		}
+	}
 	jobs := fmt.Sprintf("-j%d", runtime.NumCPU())
 	if len(whole) > 0 {
 		if err := show(m.ctx, m.make(append([]string{jobs, "-f", "CMakeFiles/Makefile2"}, whole...)...)); err != nil {
@@ -128,4 +137,39 @@ func (m *makefiles) build(paths []string) error {
 	cmd := m.make(jobs, "-f", "-")
 	cmd.Stdin = strings.NewReader("all: " + strings.Join(all, " ") + "\n.PHONY: all " + strings.Join(slices.Sorted(maps.Keys(seen)), " ") + "\n" + rules.String())
 	return show(m.ctx, cmd)
+}
+
+// outdate makes files older that a target has to make again, but make doesn't: on macOS, it
+// takes a source that was saved in the second of its compile for an old one.
+func (m *makefiles) outdate(t string) {
+	var lists []string
+	filepath.WalkDir(filepath.Join(m.dir, t), func(p string, e fs.DirEntry, err error) error {
+		if err == nil && strings.HasSuffix(p, ".o.d") {
+			lists = append(lists, p)
+		}
+		return nil
+	})
+	older := func(p string, second time.Time) bool {
+		return os.Chtimes(p, time.Time{}, second.Add(-time.Second)) == nil
+	}
+	var again time.Time
+	for _, l := range lists {
+		o := strings.TrimSuffix(l, ".d")
+		fi, err := os.Stat(o)
+		if err != nil {
+			continue
+		}
+		made := fi.ModTime()
+		if slices.ContainsFunc(compdb.Deps(l, filepath.Join(m.dir, t, "../..")), func(f string) bool {
+			fi, err := os.Stat(f)
+			return err == nil && fi.ModTime().After(made) && fi.ModTime().Unix() == made.Unix()
+		}) && older(o, made) {
+			again = made
+		}
+	}
+	for p, of := range m.target {
+		if !again.IsZero() && of == t {
+			older(p, again)
+		}
+	}
 }

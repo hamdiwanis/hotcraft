@@ -551,6 +551,9 @@ func (u *unit) frameless() bool { return slices.Contains(u.Args, "-fomit-frame-p
 // standard reports whether an address is in the C++ standard library, such as
 // the part of std::thread that is compiled into the program.
 func (s *Session) standard(pc uint64) bool {
+	if !slices.ContainsFunc(s.text(), func(t [2]uint64) bool { return pc > t[0] && pc <= t[1] }) {
+		return true // on macOS, stacks have the system's libraries too
+	}
 	for _, m := range s.modules() {
 		for n, k := range m.prog.Globals {
 			if pc > k.Addr && pc <= k.Addr+k.Size {

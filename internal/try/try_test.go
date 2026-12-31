@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/compdb"
 )
@@ -153,6 +154,7 @@ func TestGet(t *testing.T) {
 		t.Errorf("suggests %q, want %q", got, want)
 	}
 	source := filepath.Join(dir, "a/main.c")
+	time.Sleep(time.Second) // a Mac's make only compares whole seconds
 	write(t, source, strings.Replace(read(t, source), "return 1;", "return 2;", 1))
 	if got := p.Suggest(dir); got != "" {
 		t.Errorf("suggests what was done: %q", got)

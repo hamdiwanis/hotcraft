@@ -114,7 +114,7 @@ static void name_frames(struct crash *c) {
 #ifdef __APPLE__
 static uint64_t *registers(ucontext_t *uc) { return (uint64_t *)&uc->uc_mcontext->__ss; }
 
-static void climb(struct crash *c, ucontext_t *uc) {
+static void climb_from(struct crash *c, ucontext_t *uc, int exact) {
 	unw_context_t ctx;
 	unw_cursor_t cur;
 	unw_getcontext(&ctx);
@@ -122,7 +122,6 @@ static void climb(struct crash *c, ucontext_t *uc) {
 	memcpy(w, registers(uc), 33 * 8);
 	for (int i = 0; i < 32; i++) memcpy(&w[34 + i], &uc->uc_mcontext->__ns.__v[i], 8);
 	unw_init_local(&cur, &ctx);
-	int exact = 1;
 	do {
 		unw_word_t pc = 0, sp = 0, v = 0;
 		unw_get_reg(&cur, UNW_REG_IP, &pc);
@@ -142,11 +141,53 @@ static void climb(struct crash *c, ucontext_t *uc) {
 	} while (unw_step(&cur) > 0);
 }
 
+// frameless reports whether a thread is in macOS's own strlen() or its like. Those
+// keep no frame, and the unwinder doesn't know them.
+static int frameless(const uint64_t *regs) {
+	unw_context_t ctx;
+	unw_cursor_t cur;
+	unw_proc_info_t info;
+	unw_getcontext(&ctx);
+	memcpy(&ctx, regs, 33 * 8);
+	unw_init_local(&cur, &ctx);
+	if (!unw_get_proc_info(&cur, &info) && info.end_ip) return 0;
+	static const char system[] = "/usr/lib/system/";
+	Dl_info in;
+	uint64_t lr;
+	return dladdr((void *)(uintptr_t)regs[32], &in) && !strncmp(in.dli_fname, system, sizeof system - 1) &&
+	       memory_copy(regs[29] + 8, &lr, 8) == 8 && lr != regs[30];
+}
+
+static void climb(struct crash *c, ucontext_t *uc) {
+	uint64_t *regs = registers(uc);
+	climb_from(c, uc, 1);
+	if (c->depth > 1) return;
+	if (!frameless(regs)) return;
+	regs[32] = regs[30];
+	climb_from(c, uc, 0);
+}
+
 static void set_vectors(ucontext_t *uc, const uint64_t *vec) {
 	memcpy(&uc->uc_mcontext->__ns.__v, vec, 256);
 }
 
-static int foreign(const siginfo_t *si) { return si->si_pid && si->si_pid != home; }
+// foreign reports whether another process sent a signal. The system doesn't say
+// so for SIGSEGV and SIGBUS, and for the others not if another signal came at the
+// same time. Then the thread had no such fault, or one elsewhere.
+static int foreign(const siginfo_t *si, const ucontext_t *uc) {
+	if (si->si_pid) return si->si_pid != home;
+	int address = si->si_signo == SIGSEGV || si->si_signo == SIGBUS;
+	if (address && si->si_addr) return 0;
+	unsigned why = uc->uc_mcontext->__es.__esr >> 26;
+	if (why == 0x15) { // a system call: maybe the thread sent it itself
+		uint64_t n = uc->uc_mcontext->__ss.__x[16];
+		return n != SYS_kill && n != SYS___pthread_kill;
+	}
+	if (si->si_signo == SIGFPE) return why != 0x2c;
+	if (si->si_signo == SIGABRT) return 1;
+	if (si->si_signo == SIGILL || si->si_signo == SIGTRAP) return (why & ~5u) == 0x20; // an access of memory
+	return address && uc->uc_mcontext->__es.__far != 0;
+}
 
 static void die(int sig, siginfo_t *si) {
 	(void)si;
@@ -199,7 +240,10 @@ static void climb(struct crash *c, ucontext_t *uc) {
 	_Unwind_Backtrace(step, &w);
 }
 
-static int foreign(const siginfo_t *si) { return si->si_code <= 0 && !(si->si_code == SI_TKILL && si->si_pid == home); }
+static int foreign(const siginfo_t *si, const ucontext_t *uc) {
+	(void)uc;
+	return si->si_code <= 0 && !(si->si_code == SI_TKILL && si->si_pid == home);
+}
 
 static void die(int sig, siginfo_t *si) {
 	signal(sig, SIG_DFL);
@@ -297,14 +341,19 @@ static void on_crash(int sig, siginfo_t *si, void *arg) {
 	for (struct slot *s = first_slot(); s; s = s->next)
 		if (__atomic_load_n(&s->state, __ATOMIC_SEQ_CST) == LOOKING && pthread_equal(s->thread, pthread_self())) siglongjmp(s->out, 1);
 	struct slot *s = 0;
-	if (connected && getpid() == home && !foreign(si) && !in_hook() && large_stack()) s = take_slot();
+	if (connected && getpid() == home && !foreign(si, uc) && !in_hook() && large_stack()) s = take_slot();
 	if (!s) {
 		die(sig, si);
 		return;
 	}
 	s->thread = pthread_self();
-	__atomic_store_n(&s->low, (uintptr_t)uc, __ATOMIC_SEQ_CST);
-	__atomic_store_n(&s->high, (uintptr_t)(si + 1), __ATOMIC_SEQ_CST);
+#ifdef __APPLE__
+	uintptr_t low = (uintptr_t)si, high = (uintptr_t)uc->uc_mcontext + uc->uc_mcsize;
+#else
+	uintptr_t low = (uintptr_t)uc, high = (uintptr_t)(si + 1);
+#endif
+	__atomic_store_n(&s->low, low, __ATOMIC_SEQ_CST);
+	__atomic_store_n(&s->high, high, __ATOMIC_SEQ_CST);
 	look(s, sig, si, uc);
 	s->crash.applied = version;
 	wait_mask();

@@ -163,7 +163,7 @@ func (s *Session) Crashed() *Crash {
 	if raw == nil {
 		return nil // if the agent is gone, so is the program
 	}
-	return s.describe(raw)
+	return s.describe(crashedIn{raw: raw})
 }
 
 // LetEnd has threads not wait for hotcraft: those that crashed, and one in
@@ -186,8 +186,28 @@ func (s *Session) LetEnd() {
 // Crashed returns them first.
 func (s *Session) Early() int { return len(s.early) }
 
+// crashedIn is a crash with the functions that were known when it happened, if
+// a patch has replaced some since.
+type crashedIn struct {
+	raw *agent.Crash
+	was map[uint64]*function
+}
+
+// places returns where the calls of a thread that crashed are.
+func places(raw *agent.Crash) (pcs []uint64) {
+	for _, f := range raw.Frames {
+		pcs = append(pcs, inner(f))
+	}
+	for _, pc := range raw.Middle {
+		pcs = append(pcs, pc-1)
+	}
+	slices.Sort(pcs)
+	return slices.Compact(pcs)
+}
+
 // describe says where a thread crashed, by the code that the program has now.
-func (s *Session) describe(raw *agent.Crash) *Crash {
+func (s *Session) describe(in crashedIn) *Crash {
+	raw := in.raw
 	err := s.learnFor()
 	unknown := s.cut(err) // there is less to say then
 	s.names = map[uint64]string{}
@@ -197,15 +217,13 @@ func (s *Session) describe(raw *agent.Crash) *Crash {
 		}
 	}
 	c := &Crash{Signal: raw.Signal, raw: raw}
-	var pcs []uint64
-	for _, f := range raw.Frames {
-		pcs = append(pcs, inner(f))
+	fns := s.functions(places(raw))
+	for pc, f := range in.was {
+		if f.atom == nil {
+			s.study(f)
+		}
+		fns[pc] = f
 	}
-	for _, pc := range raw.Middle {
-		pcs = append(pcs, pc-1)
-	}
-	slices.Sort(pcs)
-	fns := s.functions(slices.Compact(pcs))
 	for _, f := range raw.Frames {
 		c.calls = append(c.calls, call{f, fns[inner(f)]})
 	}
@@ -286,7 +304,7 @@ func (s *Session) place(c *Crash, d *finder) {
 	case "?":
 		c.Library = "a library"
 	default:
-		names = append(names, c.Library)
+		names = append(names, symbol(c.Library))
 	}
 	names = demangle(names)
 	for i := range c.Calls {
@@ -448,7 +466,9 @@ func (s *Session) abandon(c *Crash) (int, error) {
 		if i := slices.IndexFunc(end, func(f call) bool { return f.fn != nil && obj.IsStartup(f.fn.name) }); i >= 0 {
 			return 0, again(end[i].fn)
 		}
-		return 0, errors.New("its stack is damaged")
+		return 0, errDamaged
+	} else if len(end) == 1 && end[0].fn != nil {
+		return 0, unknownCaller(end[0].fn)
 	}
 	for i, f := range c.calls {
 		if i > 0 && f.Exact {
@@ -477,7 +497,7 @@ func (s *Session) abandon(c *Crash) (int, error) {
 				return i, damaged(name)
 			}
 			if !harmless(name) {
-				return i, fmt.Errorf("it was in %s, which may hold a lock", demangle([]string{name})[0])
+				return i, fmt.Errorf("it was in %s, which may hold a lock", demangle([]string{symbol(name)})[0])
 			}
 		}
 		if why := s.holds(f.fn); why != "" {
@@ -488,7 +508,7 @@ func (s *Session) abandon(c *Crash) (int, error) {
 }
 
 func damaged(name string) error {
-	return fmt.Errorf("%s crashed, so the heap is damaged", strings.TrimPrefix(demangle([]string{name})[0], "__libc_"))
+	return fmt.Errorf("%s crashed, so the heap is damaged", strings.TrimPrefix(demangle([]string{symbol(name)})[0], "__libc_"))
 }
 
 // middle checks the calls between the innermost and the outermost ones.
@@ -523,9 +543,9 @@ func (s *Session) holds(f *function) string {
 		n := bare(r.Sym.Name)
 		switch {
 		case unlocks.MatchString(n):
-			return fmt.Sprintf("%s may hold a lock (it calls %s)", name(), demangle([]string{n})[0])
+			return fmt.Sprintf("%s may hold a lock (it calls %s)", name(), demangle([]string{r.Sym.Name})[0])
 		case destructor.MatchString(n) && !trivial(f.file, r.Sym, 0):
-			return fmt.Sprintf("%s has an object that must be destroyed (it calls %s)", name(), demangle([]string{n})[0])
+			return fmt.Sprintf("%s has an object that must be destroyed (it calls %s)", name(), demangle([]string{r.Sym.Name})[0])
 		}
 	}
 	guards, all := f.file.Guards(f.atom)
@@ -566,6 +586,10 @@ type Way struct {
 
 var errDamaged = errors.New("its stack is damaged")
 var errArguments = errors.New("its arguments may have changed since it was called")
+
+func unknownCaller(f *function) error {
+	return fmt.Errorf("nobody knows what called %s", demangle([]string{f.name})[0])
+}
 
 // Plan says how a thread can go on after a save. The function that the save
 // changed runs again: the innermost one if there are more. If the stack is
@@ -624,7 +648,7 @@ func (s *Session) unwind(c *Crash, i int) (*Way, uint64, error) {
 	}
 	w := &Way{Func: demangle([]string{f.fn.name})[0], crash: c}
 	if i+1 >= len(c.calls) || i+1 == c.raw.Inner && len(c.calls) > c.raw.Inner {
-		return nil, 0, fmt.Errorf("nobody knows what called %s", w.Func)
+		return nil, 0, unknownCaller(f.fn)
 	}
 	var err error
 	if w.catches, err = s.catches(c, i); err != nil {

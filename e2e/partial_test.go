@@ -332,7 +332,7 @@ func TestPartialMistakes(t *testing.T) {
 	fails("error: expected", "tests/shapes_test.cpp")
 	replace(t, a.dir+"/tests/shapes_test.cpp", "return area(3, 4)", "return nowhere();")
 	replace(t, a.dir+"/central.h", "int extra();", "int extra(); int nowhere();")
-	fails("undefined", "tests/shapes_test.cpp")
+	fails("ndefined ", "tests/shapes_test.cpp") // macOS: Undefined symbols
 	fails("no program is linked from "+a.dir+"/lib/area.cpp directly", "lib/area.cpp")
 	fails("central.h isn't in", "central.h")
 	replace(t, a.dir+"/tests/shapes_test.cpp", "return nowhere();", "return 1;")

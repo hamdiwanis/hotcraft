@@ -204,7 +204,7 @@ func TestComesBack(t *testing.T) {
 					patch.Commit()
 					names = nil
 					for _, r := range patch.Redirects {
-						names = append(names, strings.TrimPrefix(r.Name, "__"))
+						names = append(names, strings.TrimPrefix(r.Name, prefix()))
 					}
 				}
 				if got := slices.Contains(names, c.again); got != (c.again != "") || c.again == "" && len(names) > 0 {

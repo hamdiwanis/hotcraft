@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/hamdiwanis/hotcraft/internal/record"
 )
 
 const usage = `realworld fetches, builds and runs six programs under hcc, and edits them.
@@ -35,6 +37,7 @@ these libraries:
 `
 
 func main() {
+	record.Compile()
 	fs := flag.NewFlagSet("realworld", flag.ExitOnError)
 	fs.Usage = func() { fmt.Fprint(os.Stderr, usage) }
 	dir := fs.String("dir", "", "")

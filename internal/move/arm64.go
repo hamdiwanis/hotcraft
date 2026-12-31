@@ -1,5 +1,12 @@
 package move
 
+import (
+	"cmp"
+	"maps"
+	"math"
+	"slices"
+)
+
 // On arm64, the bits of regs.g are x0 to x30 and the stack pointer.
 const (
 	x29, x30, sp64 = 29, 30, 31
@@ -36,8 +43,11 @@ func decodeArm64(b []byte, off int) (ins, error) {
 		}
 	}
 	frame := func(off int64, size int64, a access) {
+		s := &slot{sp: rn == sp64, off: off, size: size, access: a}
 		if rn == sp64 || rn == x29 {
-			in.frame = &slot{sp: rn == sp64, off: off, size: size, access: a}
+			in.frame = s
+		} else {
+			in.mem, in.base = s, rn
 		}
 	}
 	mask := uint32(0) // of what isn't part of the key
@@ -102,9 +112,10 @@ func decodeArm64(b []byte, off int) (ins, error) {
 		case rd == x29:
 			frame(v, 0, addr)
 			mask = 0x3fff << 10
-		case rn == sp64 || rn == x29:
-			frame(v, 0, addr)
-			mask = 0x1fff<<10 | 1<<30
+		default:
+			if frame(v, 0, addr); in.frame != nil {
+				mask = 0x1fff<<10 | 1<<30
+			}
 		}
 	case w>>23&0x3f == 0x24: // and, orr, eor: immediate
 		uses(x(rn))
@@ -314,9 +325,8 @@ func decodeArm64(b []byte, off int) (ins, error) {
 				break
 			}
 			uses(x(rm))
-			if frame(0, 0, a); in.frame != nil {
-				in.frame.index = true
-			}
+			frame(0, 0, a)
+			cmp.Or(in.frame, in.mem).index = true
 		default:
 			v := sext(w>>12, 9)
 			switch w >> 10 & 3 {
@@ -356,9 +366,21 @@ func decodeArm64(b []byte, off int) (ins, error) {
 		in.odd = true
 	}
 	var k [4]byte
-	le.PutUint32(k[:], w&^mask)
+	le.PutUint32(k[:], canonical(w&^mask, &in))
 	in.key += string(k[:])
 	return in, nil
+}
+
+// canonical gives an access of the frame one form: clang takes the register and
+// the kind of offset that reach the place, which depends on the frame's size.
+func canonical(w uint32, in *ins) uint32 {
+	if in.frame == nil || in.sp != 0 || in.def.g&gpr(sp64).g != 0 {
+		return w
+	}
+	if w>>27&7 == 7 && w>>24&1 == 0 && w>>21&1 == 0 && w>>10&3 == 0 {
+		w |= 1 << 24
+	}
+	return w &^ (31 << 5)
 }
 
 // back notes that an instruction writes its address back to the register.
@@ -367,4 +389,84 @@ func (in *ins) back(r int, by int64) {
 	if r == sp64 {
 		in.sp = by
 	}
+}
+
+// bases finds the places in the frame that code reaches through another
+// register: clang keeps the address of a place in one if the frame is too large
+// for the offsets of its instructions, and may store it in the frame too.
+func (f *Func) bases() {
+	kept := map[int64]int64{} // what a place has the address of
+	for range 8 {
+		again := f.through(kept)
+		if maps.Equal(again, kept) {
+			return
+		}
+		kept = again
+	}
+	f.through(nil)
+}
+
+func (f *Func) through(kept map[int64]int64) map[int64]int64 {
+	type written struct{ at, size, to int64 }
+	var writes []written
+	var passed []int64
+	const other = math.MinInt64
+	for _, b := range f.blocks {
+		has := map[int]int64{}
+		for i := max(b.from, f.setup); i < b.to; i++ {
+			in, w := &f.ins[i], le.Uint32(f.Code[f.ins[i].off:])
+			rd, rm := int(w&31), int(w>>16&31)
+			if in.mem != nil {
+				in.frame = nil
+				if base, ok := has[in.base]; ok {
+					s := *in.mem
+					if s.off += base; f.hasFP {
+						s.off -= f.fp
+					} else if s.sp = f.known[i]; s.sp {
+						s.off -= f.sp[i]
+					}
+					in.frame = &s
+				}
+			}
+			at, s, ok := f.slot(i)
+			set, to := -1, int64(0)
+			switch {
+			case ok && s.access == addr && !s.index:
+				set, to = rd, at
+				passed = append(passed, at)
+			case ok && w>>22&0x3f8 == 0x3e0 && s.access == read && !s.index: // ldr, ldur: 8 bytes
+				if to, ok = kept[at]; ok {
+					set = rd
+				}
+			case w&^(31<<16|31) == 0xaa0003e0: // mov
+				if to, ok = has[rm]; ok {
+					set = rd
+				}
+			}
+			if at, s, ok := f.slot(i); ok && s.access&write != 0 {
+				v, known := has[rd]
+				if !known || w>>22&0x3f8 != 0x3e0 || s.access != write {
+					v = other
+				}
+				writes = append(writes, written{at, cmp.Or(s.size, 1<<20), v})
+			}
+			for r := range has {
+				if !in.def.and(gpr(r)).empty() {
+					delete(has, r)
+				}
+			}
+			if set >= 0 {
+				has[set] = to
+			}
+		}
+	}
+	out := map[int64]int64{}
+	for _, w := range writes {
+		if w.to != other && !slices.Contains(passed, w.at) && !slices.ContainsFunc(f.vars, func(v *variable) bool { return f.has(v, w.at) }) && !slices.ContainsFunc(writes, func(o written) bool {
+			return o.at < w.at+8 && w.at < o.at+o.size && (o.at != w.at || o.to != w.to)
+		}) {
+			out[w.at] = w.to
+		}
+	}
+	return out
 }

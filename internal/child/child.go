@@ -129,7 +129,11 @@ type id struct {
 func stop(pid int) {
 	known := map[id]bool{} // whether it was asked
 	for t := time.Now(); time.Since(t) < 2*Grace; time.Sleep(10 * time.Millisecond) {
+		late := time.Since(t) > Grace/2
 		left, first := family(processes(), pid, known), len(known) == 0
+		if first {
+			t = time.Now()
+		}
 		if len(left) == 0 {
 			return
 		}
@@ -138,7 +142,7 @@ func stop(pid int) {
 				syscall.Kill(p.pid, syscall.SIGKILL)
 			} else if !known[p] {
 				// One that comes later may be cleaning up.
-				if known[p] = first || time.Since(t) > Grace/2; known[p] {
+				if known[p] = first || late; known[p] {
 					syscall.Kill(p.pid, syscall.SIGTERM)
 				}
 			}

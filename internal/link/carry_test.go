@@ -1,6 +1,7 @@
 package link
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -66,6 +67,54 @@ func TestExceptionTable(t *testing.T) {
 					}
 					if got := strings.Join(moved, " "); got != c.moved {
 						t.Errorf("%q moved, want %q", got, c.moved)
+					}
+				}
+			})
+		}
+	}
+}
+
+// The destructor of an object that gets new memory leaves the old one alone,
+// wherever the compiler keeps the address while the constructor runs.
+func TestLeavesOldObject(t *testing.T) {
+	const src = `struct S { S(); ~S(); int n[LEN]; }; struct T { T(int); ~T(); int n; };
+T before(1); S hero; T after(2); int *address = hero.n;
+int f() { static S here; static T other(3); return here.n[0] + other.n; }
+T array[2] = {4, 5};`
+	const rest = `struct S { S(); ~S(); int n[1]; }; struct T { T(int); ~T(); int n; };
+S::S() {} S::~S() {} T::T(int) {} T::~T() {}
+extern "C" { int __cxa_atexit(void (*)(void *), void *, void *) { return 0; } int __cxa_guard_acquire(long *) { return 1; } void __cxa_guard_release(long *) {} void *__dso_handle; }`
+	for goos, cc := range compilers() {
+		for _, cc := range cc {
+			t.Run(cc[0]+" "+goos, func(t *testing.T) {
+				cc := append(slices.Clone(cc), "-x", "c++", "-fno-exceptions")
+				old := object(t, cc, strings.Replace(src, "LEN", "1", 1))
+				p := started(goos, map[string]*obj.File{"a.c": old, "b.c": object(t, cc, rest)})
+				fresh := object(t, cc, strings.Replace(src, "LEN", "9", 1))
+				var hero, here *obj.Atom
+				for _, a := range fresh.Atoms {
+					switch strings.TrimLeft(a.Name(), "_") {
+					case "hero":
+						hero = a
+					case "ZZ1fvE4here":
+						here = a
+					}
+				}
+				for _, moved := range []*obj.Atom{hero, here} {
+					l := &linker{Program: p, patch: &Patch{}, leave: map[uint64][][2]uint64{}}
+					k := p.find("a.c", moved)
+					l.abandon("a.c", old, moved.Name(), k)
+					if len(l.reasons) > 0 {
+						t.Fatalf("%s: refused: %q", moved.Name(), l.reasons)
+					}
+					want := map[uint64][][2]uint64{}
+					for n, d := range p.Globals {
+						if s := strings.TrimLeft(n, "_"); s == "ZN1SD1Ev" {
+							want[d.Addr] = [][2]uint64{{k.Addr, old.Defs[moved.Name()].Atom.Size}}
+						}
+					}
+					if len(l.leave) != 1 || !maps.EqualFunc(l.leave, want, slices.Equal[[][2]uint64]) {
+						t.Errorf("%s: %x is left alone, want %x", moved.Name(), l.leave, want)
 					}
 				}
 			})

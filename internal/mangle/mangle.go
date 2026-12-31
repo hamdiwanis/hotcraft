@@ -388,9 +388,17 @@ func (p *parser) name() named {
 func (p *parser) unscoped(scope *node) named {
 	n := named{node: scope}
 	n, _ = p.unqualified(n)
+	template := -1
 	if p.at(0) == 'I' {
+		template = len(p.subs)
 		p.push(n)
 		n = n.add(p.args(), 0)
+	}
+	if p.is("MUl") { // Apple's clang writes no N and E around a lambda of an inline variable
+		if template >= 0 && template < len(p.subs) {
+			p.subs = slices.Delete(p.subs, template, template+1)
+		}
+		n, _ = p.unqualified(n.add(p.take(1), 0))
 	}
 	return n
 }

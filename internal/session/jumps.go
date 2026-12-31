@@ -96,7 +96,9 @@ func (s *Session) enter(m *module, r link.Redirect, code []byte) (*gate, error) 
 	}
 	h, prefixes := &gate{name: r.Name, at: r.At}, 0
 	if m.prog.JumpSize == 4 {
-		if bytes.Equal(code[:4], brk) && len(r.Old) >= 4 {
+		if was := m.prog.Read(r.At, 4); bytes.Equal(code[:4], brk) && len(was) == 4 {
+			copy(code, was)
+		} else if bytes.Equal(code[:4], brk) && len(r.Old) >= 4 {
 			copy(code, r.Old[:4])
 		}
 	} else {

@@ -85,7 +85,7 @@ func sections(f *link.Loaded) ([]section, error) {
 	at := map[string]*section{}
 	base := make([]int, len(raw))
 	for i, s := range raw {
-		if !useful[s.Name] || f.File.MachO && strings.HasPrefix(s.Name, ".debug_loc") {
+		if !useful[s.Name] || f.File.MachO && s.Name == ".debug_loc" {
 			continue
 		}
 		t := at[s.Name]
@@ -98,6 +98,7 @@ func sections(f *link.Loaded) ([]section, error) {
 		t.data = append(t.data, s.Data...)
 	}
 	var starts []start
+	addrs := map[int]*obj.Sym{}
 	for i, s := range raw {
 		t := at[s.Name]
 		if t == nil {
@@ -125,6 +126,9 @@ func sections(f *link.Loaded) ([]section, error) {
 						empty(t.data, base[i]+int(r.Off))
 					}
 				}
+				if s.Name == ".debug_addr" {
+					addrs[base[i]+int(r.Off)] = r.Sym.Next(uint64(r.Add))
+				}
 				if s.Name == ".debug_line" && r.Size == 8 {
 					starts = append(starts, start{base[i] + int(r.Off), r.Sym.Next(uint64(r.Add))})
 				}
@@ -149,6 +153,17 @@ func sections(f *link.Loaded) ([]section, error) {
 			s.data = b
 		} else if f.File.MachO {
 			return nil, err
+		}
+	}
+	if f.File.MachO {
+		for _, n := range []string{".debug_loclists", ".debug_rnglists"} {
+			if s := at[n]; s == nil {
+				continue
+			} else if b, ok := lists(f, get, addrs, n); ok {
+				s.data = b
+			} else if n == ".debug_loclists" {
+				out = slices.DeleteFunc(out, func(o *section) bool { return o == s })
+			}
 		}
 	}
 	d, err := dwarf.New(get(".debug_abbrev"), nil, nil, get(".debug_info"), get(".debug_line"), nil, get(".debug_ranges"), get(".debug_str"))

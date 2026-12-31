@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -259,6 +260,13 @@ template <class T> int pass(T t) { return t.a; }
 	})
 }
 
+func prefix() string {
+	if runtime.GOOS == "darwin" {
+		return "_"
+	}
+	return ""
+}
+
 // The source is found wherever the build was started.
 func TestBuildElsewhere(t *testing.T) {
 	src := t.TempDir()
@@ -287,7 +295,7 @@ func TestBuildElsewhere(t *testing.T) {
 				t.Errorf("%s in %s: %v", cxx, dir, lambdas)
 			}
 			places, _, err := Places(out)
-			if p := places["_Z1fi"]; err != nil || p.File != in {
+			if p := places[prefix()+"_Z1fi"]; err != nil || p.File != in {
 				t.Errorf("%s in %s: f is in %s, %v", cxx, dir, p.File, err)
 			}
 		}

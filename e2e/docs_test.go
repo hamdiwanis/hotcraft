@@ -173,7 +173,7 @@ func TestRecipes(t *testing.T) {
 				if i == 0 && screen != nil {
 					a.poll("the new background", func() bool { return screen.grab().count(0x802040) > 50000 })
 				}
-				if strings.Contains(c[4], "layout") || strings.Contains(c[4], "can't go on") {
+				if strings.Contains(c[4], "layout") || strings.Contains(c[4], "a restart is needed") || strings.Contains(c[4], "can't go on") {
 					a.waitLogFrom(from, "● restarted")
 				}
 			}

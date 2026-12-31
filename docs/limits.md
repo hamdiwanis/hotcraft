@@ -65,6 +65,26 @@ it can't know, and what it can't do. The
 On Linux, a long `write`, `send` or `recv` can end early and return how much it did, as
 after Ctrl-Z. `epoll_wait` and sockets with a timeout wait their full time again.
 
+## On a Mac
+
+- **After you edit a loop that is running,** more changes need a restart than on Linux
+  x86-64: hcc can't move the variables of a running call on arm64.
+- **These need a build, or a restart:** the first thread-local variable of a program,
+  and with `-O3` a new static variable in a file that has others.
+- **`hcc deoptimize` and `-O3`:** a file with several static variables is refused,
+  unless it is compiled with `-mno-global-merge`.
+- **A breakpoint at the start of a very small function** is where hcc's jump must go.
+  Then hcc doesn't patch that function, and says so. The compiler's option
+  `-mno-omit-leaf-frame-pointer` avoids it.
+- **`hcc attach` can lose a signal** that the program gets while lldb attaches or
+  leaves, and end one waiting call early. The program's parent, if it waits for the
+  program's end, can hear at that moment that it has no such child. lldb does the
+  same without hcc. On an overloaded Mac, lldb itself can hang. hcc then gives up after
+  three minutes. After a patch, each later `hcc attach` has less room for new code.
+- **With `-build`, a rebuild can start up to a second later:** the `make` of macOS
+  only compares whole seconds.
+- **`sample`, Instruments and sanitizers** don't name patched functions.
+
 ## What never works
 
 - Patching a build with `-flto`, a source in assembly or Objective-C, or code that uses

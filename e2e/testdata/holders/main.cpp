@@ -1,3 +1,5 @@
+#define _XOPEN_SOURCE 700
+#define _DARWIN_C_SOURCE
 #include "rows.h"
 #include "tables.h"
 #include <cstdio>

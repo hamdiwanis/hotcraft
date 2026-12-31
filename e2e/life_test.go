@@ -25,6 +25,9 @@ var lifeFiles = map[string]string{
 #include <sys/time.h>
 #include <ucontext.h>
 #include <unistd.h>
+#ifdef __APPLE__
+int chroot(const char *); // _XOPEN_SOURCE hides it
+#endif
 
 int value(void) { return 1; }
 

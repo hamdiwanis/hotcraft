@@ -151,7 +151,7 @@ func TestLibraryRenamedHiddenBeforeLoad(t *testing.T) {
 	t.Parallel()
 	const g = "__attribute__((visibility(\"hidden\"))) int g() { return 1; }\nextern const int limits[2] = {1, 2};\nextern \"C\" int host() { return 0; }\n"
 	a := buildTargets(t, "late", nil,
-		target{library("part"), []string{"f.cpp", "g.cpp"}, []string{"-fPIC"}, nil},
+		target{library("part"), []string{"f.cpp", "g.cpp"}, []string{"-fPIC"}, borrows()},
 		target{"app", []string{"main.cpp"}, nil, nil})
 	a.write("g.cpp", g)
 	a.sh("sh", "build.sh")

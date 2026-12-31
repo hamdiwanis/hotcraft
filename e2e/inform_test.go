@@ -35,7 +35,7 @@ func TestOnPatch(t *testing.T) {
 			var lines []string
 			a.poll(want, func() bool {
 				lines = strings.Split(strings.TrimSpace(a.text(file)), "\n")
-				return len(lines) >= notes
+				return len(lines) >= notes && lines[notes-1] != ""
 			})
 			if !strings.HasPrefix(lines[notes-1], want) {
 				t.Errorf("%s: %q, want %q", file, lines[notes-1], want)

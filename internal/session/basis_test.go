@@ -156,7 +156,11 @@ func TestReplica(t *testing.T) {
 				}
 				os.Remove(s.empty())
 				s.lose(func(*result) bool { return true })
-				if left, _ := os.ReadDir(s.tmp); len(left) > 0 {
+				left, _ := os.ReadDir(s.tmp)
+				for end := time.Now().Add(20 * time.Second); len(left) > 0 && time.Now().Before(end); left, _ = os.ReadDir(s.tmp) {
+					time.Sleep(10 * time.Millisecond) // the replica goes in the background
+				}
+				if len(left) > 0 {
 					t.Errorf("%s: %v is left", name, left[0])
 				}
 			})
@@ -285,6 +289,9 @@ func TestReplicaModules(t *testing.T) {
 			options := []string{cxx, "-std=c++20", "-O0"}
 			if v, _ := exec.Command(cxx, "--version").Output(); strings.Contains(string(v), "clang") {
 				options = append(options, "-fprebuilt-module-path=.")
+				if strings.HasPrefix(string(v), "Apple") {
+					options = append(options, "-fcxx-modules")
+				}
 			} else {
 				options = append(options, "-fmodules-ts", "-x", "c++")
 			}
@@ -424,7 +431,7 @@ func TestReplicaManySaves(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if c.file == nil || c.file.Defs["a"] == nil {
+			if c.file == nil || c.file.Defs[symbol("a")] == nil {
 				t.Error("no code")
 			}
 		})
@@ -452,7 +459,77 @@ func TestReplicaDeletedHeader(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.file.Defs["first"] == nil || !slices.Contains(c.deps, filepath.Join(dir, "h.h")) {
+	if c.file.Defs[symbol("first")] == nil || !slices.Contains(c.deps, filepath.Join(dir, "h.h")) {
 		t.Errorf("compiled with %q", c.deps)
+	}
+}
+
+// The project is in a folder that is full of other things, such as /tmp.
+func TestReplicaInFullFolder(t *testing.T) {
+	t.Parallel()
+	top, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 2 * crowd {
+		write(t, filepath.Join(top, fmt.Sprintf("%d.h", i)), "enum { OTHER = 1 };\n")
+	}
+	dir := filepath.Join(top, "project")
+	for _, d := range []string{"src", "inc"} {
+		if err := os.MkdirAll(filepath.Join(dir, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	source := filepath.Join(dir, "src/a.c")
+	write(t, source, "#include \"h.h\"\n#define NAME(n) TOP/n.h\n#define TEXT(n) #n\n#define PATH(n) TEXT(n)\n#include PATH(NAME(7))\nint a = OTHER;\n")
+	write(t, filepath.Join(dir, "inc/h.h"), "")
+	u := &unit{Entry: compdb.Entry{Dir: dir, Source: source, Args: []string{"cc", "-I" + dir + "/inc", "-DTOP=" + top, "-c", "src/a.c"}}}
+	b := newBasis()
+	defer b.close()
+	b.add([]*unit{u})
+	m, err := b.reflect(t.TempDir(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if list, err := os.ReadDir(m.root + top); err != nil || len(list) != 1 {
+		t.Errorf("%d in the folder above, %v", len(list), err)
+	}
+	for path, in := range map[string]bool{source: true, filepath.Join(dir, "inc/h.h"): true, filepath.Join(dir, "new.h"): true, filepath.Join(top, "7.h"): false} {
+		if got := m.path(path); (got != path) != in || missing(got) && filepath.Base(path) != "new.h" {
+			t.Errorf("%s is %s", path, got)
+		}
+	}
+	if out, err := exec.Command("cc", "-I"+m.path(dir+"/inc"), "-DTOP="+top, "-c", m.path(source), "-o", os.DevNull).CombinedOutput(); err != nil {
+		t.Errorf("%v\n%s", err, out)
+	}
+}
+
+// Ending the first compiles doesn't wait until the replica is gone: hcc would
+// see nothing that happens until then.
+func TestReplicaOfFullFolder(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	for i := range 5000 {
+		write(t, filepath.Join(dir, fmt.Sprintf("%d.h", i)), "")
+	}
+	source := filepath.Join(dir, "a.c")
+	write(t, source, "int a;\n")
+	b := newBasis()
+	b.add([]*unit{{Entry: compdb.Entry{Dir: dir, Source: source, Args: []string{"cc", "-c", "a.c"}}}})
+	t0 := time.Now()
+	m, err := b.reflect(t.TempDir(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	made := time.Since(t0)
+	t0 = time.Now()
+	b.close()
+	if took := time.Since(t0); took > made/10 {
+		t.Errorf("it took %v to end, and %v to make the replica", took, made)
+	}
+	for end := time.Now().Add(time.Minute); !missing(filepath.Dir(m.root)); time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the replica is still there")
+		}
 	}
 }

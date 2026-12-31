@@ -212,7 +212,9 @@ func (o *operators) variable(d *data, e *dwarf.Entry, scope, name, in string, ou
 		d.owner = scope + name
 		o.spot(e, scope, name, in, loc)
 		t, err := typeName(d, typed, false, 0)
-		if err == nil && runtime.GOOS == "linux" && runtime.GOARCH == "amd64" { // the linker compares the sizes of the others there
+		at, _ := o.objects.address(loc)
+		// On x86-64, the linker compares the sizes of the others.
+		if err == nil && (runtime.GOOS == "linux" && runtime.GOARCH == "amd64" || runtime.GOOS == "darwin" && o.objects.constant[at]) {
 			t, err = table(d, typed, t)
 		}
 		out.add("variable "+scope+name, t, in)
@@ -439,11 +441,15 @@ func same(old, new string) bool {
 	return true
 }
 
+// holder is what libc++ keeps the lambda of a std::function in. Another lambda
+// has another one, though the name is the same.
+var holder = regexp.MustCompile(`^std::__\w+::__function::__\w+<\(lambda\)`)
+
 // Changed lists the types whose layout differs, among those both files have.
 func Changed(old, new Types) []string {
 	var out []string
 	for n, l := range new {
-		if o, ok := old[n]; ok && n != Compiler && !strings.HasPrefix(n, "object ") && compare(n, o, l) != alike {
+		if o, ok := old[n]; ok && n != Compiler && !strings.HasPrefix(n, "object ") && !holder.MatchString(n) && compare(n, o, l) != alike {
 			out = append(out, n)
 		}
 	}

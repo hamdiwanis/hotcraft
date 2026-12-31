@@ -16,11 +16,7 @@ func TestLeavesOnly(t *testing.T) {
 	t.Parallel()
 	a := project(t, "make")
 	home := t.TempDir()
-	tmp, err := os.MkdirTemp("", "hc") // short, for the sockets in it
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(tmp) })
+	tmp := temporary(t)
 	a.env = []string{"HOME=" + home, "TMPDIR=" + tmp, "XDG_CACHE_HOME="}
 	a.running("make")
 	a.patched(a.edit("main.cpp", `"v1"`, `"v2"`), "label()")

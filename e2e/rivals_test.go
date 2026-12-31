@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -12,6 +13,14 @@ import (
 const usesWho = "static int answer() { return who(); }"
 
 var exported = []string{"-rdynamic"}
+
+// needsOne links with libone though nothing there is used.
+func needsOne() []string {
+	if runtime.GOOS == "darwin" {
+		return []string{"-L.", "-lone"}
+	}
+	return []string{"-L.", "-Wl,--no-as-needed", "-lone"}
+}
 
 func buildRivals(t *testing.T, app []string, two ...string) *app {
 	t.Helper()
@@ -40,12 +49,25 @@ func (a *app) refuses(said, why string) {
 	}
 }
 
+// ownNames says that the loader looks for a name only in the library that the
+// linker found it in, so libraries that have the same one each keep their own.
+const ownNames = runtime.GOOS == "darwin"
+
 // The loader takes the program's function also for the library's calls.
 func TestSameNameAtStart(t *testing.T) {
 	t.Parallel()
 	a := buildRivals(t, nil)
 	a.startRivals("local")
 	first := a.next()
+	if ownNames {
+		a.patched(a.edit("first.cpp", "int first() { return 1; }", "int who() { return 7; }\nint first() { return who(); }"), "first()", "*")
+		a.patched(a.edit("main.cpp", "static int answer() { return 1; }", "int who() { return 3; }\n"+usesWho), "answer()", "*")
+		a.want(a.next(), "main", "3", "first", "7", "pid", first["pid"])
+		a.patched(a.edit("main.cpp", "int who() { return 3; }", "static int who() { return 3; }"), "answer()", "*")
+		a.restart()
+		a.want(a.next(), "main", "3", "first", "7")
+		return
+	}
 	const why = "who() is in main.cpp now, and libfirst.so has one too, which the loader may take"
 	if said := a.edit("first.cpp", "int first()", "int who() { return 7; }\nint first()"); strings.Contains(said, "not patched") {
 		t.Errorf("only one has it: %s", said)
@@ -76,6 +98,9 @@ func TestSameClass(t *testing.T) {
 		{"-Bsymbolic-functions", []string{"-Wl,-Bsymbolic-functions"}, timer, false},
 		{"hidden", nil, hidden, false},
 	} {
+		if c.with != nil && runtime.GOOS == "darwin" {
+			continue // only ELF has them
+		}
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			a := buildTargets(t, "rivals", nil,
@@ -102,7 +127,7 @@ func TestSameClass(t *testing.T) {
 			}
 			if c.one {
 				a.want(parse(line), "main", "1", "first", "1")
-				a.refuses(said, "first.cpp and main.cpp each have a function Timer::get(), and a new build would use only one of them, also in libfirst.so. Give one of them another name")
+				a.refuses(said, "first.cpp and main.cpp each have a function Timer::get(), and a new build would use only one of them, also in "+library("first")+". Give one of them another name")
 				return
 			}
 			a.want(parse(line), "main", "1", "first", "2")
@@ -121,6 +146,13 @@ func TestSameNameInOneSave(t *testing.T) {
 	a.change("first.cpp", "int first() { return 1; }", "int who() { return 7; }\nint first() { return who(); }")
 	a.change("main.cpp", "static int answer()", "int who() { return 3; }\nstatic int answer()")
 	a.waits("first.cpp", "main.cpp")
+	if ownNames {
+		if out, err := a.hcc("patch"); err != nil || !strings.Contains(out, "patched first") {
+			t.Errorf("hcc patch: %s", out)
+		}
+		a.want(a.next(), "first", "7")
+		return
+	}
 	if out, _ := a.hcc("patch"); !strings.Contains(out, "which the loader may take") || strings.Contains(out, "patched first") {
 		t.Errorf("hcc patch: %s", out)
 	}
@@ -139,12 +171,12 @@ func TestSameNameInPlugins(t *testing.T) {
 	}{
 		{"local", "local", nil, nil, false},
 		{"global", "global", nil, nil, true},
-		{"needed", "local", nil, []string{"-L.", "-Wl,--no-as-needed", "-lone"}, true},
+		{"needed", "local", nil, needsOne(), true},
 		{"later global", "later", nil, nil, true},
 		{"same names", "local", same, nil, false},
 		{"same names, global", "global", same, nil, true},
 		{"same names, later global", "later", same, nil, true},
-		{"same names, needed", "local", same, []string{"-L.", "-Wl,--no-as-needed", "-lone"}, true},
+		{"same names, needed", "local", same, needsOne(), true},
 		{"the program has them too", "global", append(same, "-DALSO"), nil, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -159,7 +191,7 @@ func TestSameNameInPlugins(t *testing.T) {
 				a.share()
 			}
 			said := a.edit("two.cpp", two...)
-			if c.shared {
+			if c.shared && !ownNames {
 				a.refuses(said, "who() is in two.cpp now, and libone.so has one too, which the loader may take")
 				a.want(a.next(), "one", "51", "two", "1")
 				a.notRestarted("who() is in two.cpp now")
@@ -185,7 +217,8 @@ func (a *app) share() {
 }
 
 // A plugin that is made global after another one was loaded isn't used by what
-// that one had by then, so hcc can't tell whether the two share a class.
+// that one had by then, so hcc can't tell whether the two share a class. On
+// macOS it never can.
 func TestSameClassInPlugins(t *testing.T) {
 	t.Parallel()
 	for mode, shared := range map[string]bool{"local": false, "later": true} {
@@ -202,7 +235,7 @@ func TestSameClassInPlugins(t *testing.T) {
 				a.share()
 			}
 			said := a.edit("two.cpp", "static int value()", class, "return 1", "Same *volatile s = new Same; return s->is() + 2")
-			if shared {
+			if shared || ownNames {
 				a.refuses(said, "can't tell")
 				a.want(a.next(), "two", "1")
 				return
@@ -237,14 +270,30 @@ func TestSameNameInLaterPlugin(t *testing.T) {
 			}
 			from := len(a.snapshot(&a.log))
 			a.touch("load")
+			if ownNames {
+				a.poll("the plugin", func() bool { return a.next()["two"] == "70" })
+				a.want(a.next(), "main", "3")
+				return
+			}
 			a.waitLogFrom(from, why)
 		})
 	}
 }
 
-func TestPluginInitialValue(t *testing.T) {
+// eachValue runs a test with an ordinary variable and with a thread-local one.
+func eachValue(t *testing.T, test func(*testing.T, *app)) {
 	t.Parallel()
-	a := buildRivals(t, exported)
+	for name, options := range map[string][]string{"static": nil, "thread-local": {"-DEACH=thread_local"}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			test(t, buildRivalsWith(t, options, exported))
+		})
+	}
+}
+
+func TestPluginInitialValue(t *testing.T) { eachValue(t, keepsValue) }
+
+func keepsValue(t *testing.T, a *app) {
 	a.startRivals("local")
 	a.next()
 	if said := a.edit("one.cpp", "count = 10", "count = 20", "count + 1", "count + 2"); !strings.Contains(said, "not in the running program now: one.cpp") || !strings.Contains(said, "the new initial value of count needs a build") {
@@ -254,16 +303,16 @@ func TestPluginInitialValue(t *testing.T) {
 	a.waitLog("kept the current value of count; the new initial value applies after a build and a restart")
 	a.poll("the plugin", func() bool { return a.next()["one"] == "12" })
 	pid := a.next()["pid"]
-	a.notRestarted("libone.so has the old initial value of count")
+	a.notRestarted(library("one") + " has the old initial value of count")
 	a.want(a.next(), "pid", pid)
 	a.sh("sh", "build.sh")
 	a.restart()
 	a.poll("the plugin", func() bool { return a.next()["one"] == "22" })
 }
 
-func TestPluginInitialValueBuild(t *testing.T) {
-	t.Parallel()
-	a := buildRivals(t, exported)
+func TestPluginInitialValueBuild(t *testing.T) { eachValue(t, buildsValue) }
+
+func buildsValue(t *testing.T, a *app) {
 	a.touch("load")
 	a.startRivals("local", "-build", "sh '"+a.dir+"/build.sh'")
 	a.next()

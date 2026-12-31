@@ -7,11 +7,10 @@ What changes for people who use hotcraft. The newest version comes first.
 This will be the first release.
 
 - `hcc run` patches a running C or C++ program on every save. It refuses what it
-  can't patch, and says why. It works on Linux x86-64. On macOS arm64, only
-  the basics have been tried so far.
+  can't patch, and says why. It works on Linux x86-64 and macOS arm64.
 - A second after a patch, hcc says if the new code hasn't run, or if a call that is
   still running uses old code or data.
-- `hcc attach` does that for a program that is already running, on Linux x86-64.
+- `hcc attach` does that for a program that is already running.
 - A loop that never ends, such as the one in `main`, goes on in the new code. If it
   can't, hotcraft says so, or restarts the program with `-build`.
 - A restart takes along what can't be patched, mostly without a build. With

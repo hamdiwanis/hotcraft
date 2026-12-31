@@ -184,7 +184,7 @@ int from_new_file(int x) {
 
 func TestLinkTimeOptimisation(t *testing.T) {
 	t.Parallel()
-	if strings.Contains(env("CXX", "c++"), "clang") {
+	if strings.Contains(env("CXX", "c++"), "clang") && runtime.GOOS != "darwin" {
 		t.Skip("clang needs a linker plugin for this")
 	}
 	a := buildWith(t, "opt", func(string) []string { return []string{"-g", "-O2", "-flto"} })

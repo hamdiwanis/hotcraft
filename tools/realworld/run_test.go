@@ -5,10 +5,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/hamdiwanis/hotcraft/internal/record"
 )
 
 // A run that was interrupted leaves its edits behind, also in files that git
@@ -147,5 +150,42 @@ func TestKilled(t *testing.T) {
 		return err != nil || strings.Contains(string(b), ") Z ")
 	}) {
 		t.Error("the program still runs")
+	}
+}
+
+// On macOS, a build that is recorded starts this tool in place of each compiler.
+func TestCompiler(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("only on macOS")
+	}
+	dir := t.TempDir()
+	tool := filepath.Join(dir, "tool")
+	if out, err := exec.Command("go", "build", "-o", tool, ".").CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "a.c"), []byte("int a;\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := record.Open(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := rec.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rec.End()
+	var link string
+	for _, v := range env {
+		if list, ok := strings.CutPrefix(v, "PATH="); ok {
+			link = filepath.Join(filepath.SplitList(list)[0], "cc")
+		}
+	}
+	cmd := &exec.Cmd{Path: tool, Args: []string{link, "-c", "a.c"}, Dir: dir, Env: append(os.Environ(), env...)}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "a.o")); err != nil {
+		t.Error(err)
 	}
 }

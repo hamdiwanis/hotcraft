@@ -11,7 +11,7 @@ const tmuxClient = `T='./tmux -S tmux.sock -f /dev/null'; `
 var tmux = &program{
 	name: "tmux", repo: "tmux/tmux", tag: "3.8a", commit: "f07aba2f99e150d262f28844c2ccd6a8a34fb809",
 	build: `[ -f configure ] || sh autogen.sh
-[ -f Makefile ] || ./configure CC="$CC" CFLAGS="-g -O0" $([ "$(uname)" != Darwin ] || echo --disable-utf8proc)
+[ -f Makefile ] || ./configure CC="$CC" CFLAGS="-g -O0" $([ "$(uname)" != Darwin ] || echo --disable-utf8proc --disable-jemalloc)
 make -j$JOBS CC="$CC" tmux`,
 	recorded: true,
 	exe:      "tmux",

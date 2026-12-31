@@ -2,6 +2,7 @@ package attach
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -31,11 +32,12 @@ type target struct {
 // nothing there.
 func Open(pid int) (*Target, error) {
 	t := &Target{PID: pid}
+	owner, _ := exec.Command("ps", "-o", "user=", "-p", strconv.Itoa(pid)).Output()
 	switch syscall.Kill(pid, 0) {
 	case syscall.ESRCH:
 		return nil, fmt.Errorf("there is no program with pid %d", pid)
 	case syscall.EPERM:
-		return nil, fmt.Errorf("pid %d belongs to another user: run hcc as that user or with sudo", pid)
+		return nil, fmt.Errorf("pid %d belongs to %s: run hcc as that user or with sudo", pid, strings.TrimSpace(string(owner)))
 	}
 	const procInfo, ofProcess, path = 336, 2, 11 // what proc_pidpath in libproc uses
 	var buf [4096]byte
@@ -45,6 +47,9 @@ func Open(pid int) (*Target, error) {
 	t.Exe = string(buf[:bytes.IndexByte(buf[:], 0)])
 	if _, err := os.Stat(t.Exe); err != nil {
 		return nil, fmt.Errorf("the file that the program was started from is gone: %w. Start the program again", err)
+	}
+	if pause.Stopped(pid) {
+		return nil, fmt.Errorf("the program is stopped; let it go on first, with fg or kill -CONT %d", pid)
 	}
 	out, err := exec.Command("ps", "-o", "uid=", "-p", strconv.Itoa(pid)).Output()
 	if err != nil {
@@ -92,32 +97,20 @@ func (t *Target) Load(stop context.Context, lib string) (*agent.Conn, error) {
 		}
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	start := time.Now()
-	out, err := lldb(ctx, t.PID, copied, sock).CombinedOutput()
-	t.Stopped = time.Since(start)
-	if err != nil && len(out) == 0 {
-		return nil, fmt.Errorf("lldb: %w; it comes with Apple's command line tools: xcode-select --install", err)
-	}
-	said := ""
-	for line := range strings.Lines(string(out)) {
-		if s, ok := strings.CutPrefix(line, "hotcraft: "); ok {
-			said = strings.TrimSpace(s)
-		} else {
-			t.Note = last(t.Note, []byte(line))
-		}
+	said, out, err := t.ask(copied, sock)
+	if err != nil {
+		return nil, err
 	}
 	switch said {
 	case "loaded":
 	case "":
-		return nil, fmt.Errorf("lldb can't look into the program. A program that is signed with the hardened runtime can't be edited; for others, macOS asks for your permission once\n%s", bytes.TrimSpace(out))
+		return nil, fmt.Errorf("lldb can't look into the program. A program that is signed with the hardened runtime can't be edited; for others, macOS asks for your permission once\n%s", out)
 	case "edited":
 		return nil, edited(t.Note)
 	case "patched":
 		return nil, left(t.Note)
 	default:
-		return nil, errors.New(said)
+		return nil, cmp.Or(refusal(stop, l, t.PID), errors.New(said))
 	}
 	l.(*net.UnixListener).SetDeadline(time.Now().Add(time.Second))
 	c, err := l.Accept()
@@ -133,6 +126,71 @@ func (t *Target) Load(stop context.Context, lib string) (*agent.Conn, error) {
 		return nil, err
 	}
 	return a, nil
+}
+
+// refusal returns why the agent has refused, if it could say so.
+func refusal(stop context.Context, l net.Listener, pid int) error {
+	l.(*net.UnixListener).SetDeadline(time.Now().Add(100 * time.Millisecond))
+	c, err := l.Accept()
+	if err != nil {
+		return nil
+	}
+	a, err := greet(stop, c, pid)
+	if err == nil {
+		a.Close()
+	} else if errors.Is(err, agent.ErrRefused) {
+		return err
+	}
+	return nil
+}
+
+// ask has lldb look at what earlier hccs have left in the program, and load a
+// library unless lib is "". It returns the script's answer and all of the output.
+func (t *Target) ask(lib, sock string) (said, out string, err error) {
+	const limit = 3 * time.Minute // it can need one to start on a busy machine
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	start := time.Now()
+	b, err := lldb(ctx, t.PID, lib, sock).CombinedOutput()
+	goOn(t.PID)
+	t.Stopped = time.Since(start)
+	if ctx.Err() != nil {
+		return "", "", fmt.Errorf("lldb wasn't ready after %v, so hcc has stopped it. Try again when the machine is less busy", limit)
+	}
+	if err != nil && len(b) == 0 {
+		return "", "", fmt.Errorf("lldb: %w; it comes with Apple's command line tools: xcode-select --install", err)
+	}
+	for line := range strings.Lines(string(b)) {
+		if s, ok := strings.CutPrefix(line, "hotcraft: "); ok {
+			said = strings.TrimSpace(s)
+		} else {
+			t.Note = last(t.Note, []byte(line))
+		}
+	}
+	return said, strings.TrimSpace(string(b)), nil
+}
+
+// Left fails if another hcc is editing the program, or has left it changed.
+func (t *Target) Left() error {
+	said, _, err := t.ask("", "")
+	switch said {
+	case "edited":
+		return edited(t.Note)
+	case "patched":
+		return left(t.Note)
+	}
+	return err
+}
+
+// goOn wakes the program. The signal that lldb stops it with may come after lldb
+// has left, and lldb leaves later than it ends if it was killed.
+func goOn(pid int) {
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if !pause.Traced(pid) || time.Now().After(end) {
+			syscall.Kill(pid, syscall.SIGCONT)
+			return
+		}
+	}
 }
 
 // unchanged fails if the program's code isn't what its file has: then the file

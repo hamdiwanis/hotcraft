@@ -362,13 +362,14 @@ type Unset struct {
 }
 
 func (l *linker) checkUnset(source string, f *obj.File, a *obj.Atom) {
-	old, name := l.Objects[source], guardOf(a.Name())
+	variable, thread := strings.CutSuffix(a.Name(), "$tlv$init")
+	old, name := l.Objects[source], guardOf(variable)
 	if old == nil || old.Defs[name] == nil || f.Defs[name] != nil {
 		return
 	}
 	k := l.table(source, old.Defs[name].Global)[name]
-	if k != nil && k.TLS {
-		l.reason("the initial value of %s is a constant now, and threads that haven't used it yet wouldn't get it", a.Name())
+	if k != nil && (k.TLS || thread) {
+		l.reason("the initial value of %s is a constant now, and threads that haven't used it yet wouldn't get it", variable)
 		return
 	}
 	l.patch.Unset = append(l.patch.Unset, Unset{a.Name(), k})
@@ -385,7 +386,7 @@ func Initials(was, is *obj.File) (out []string) {
 		switch a.Kind {
 		case obj.Data, obj.BSS, obj.TLS:
 			if !obj.IsVTable(n) && !obj.IsTypeInfo(n) && was.Fingerprint(old.Atom) != is.Fingerprint(a) {
-				out = append(out, strings.TrimSuffix(n, "$tlv$init"))
+				out = append(out, strings.TrimSuffix(n, tlvInit))
 			}
 		case obj.Text:
 			out = append(out, otherwise(was.Once(old.Atom), is.Once(a))...)

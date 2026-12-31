@@ -590,3 +590,23 @@ func TestInitials(t *testing.T) {
 		}
 	}
 }
+
+func TestKept(t *testing.T) {
+	const text = "int n = 4; static __thread int t = 4; int f(void) { return ++t + ++n; }"
+	for goos, cc := range compilers() {
+		for _, cc := range cc {
+			p := started(goos, map[string]*obj.File{"a.c": object(t, cc, text)})
+			l, err := p.Link([]Change{{Source: "a.c", New: object(t, cc, strings.ReplaceAll(text, "4", "7"))}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var kept []string
+			for _, n := range l.Kept {
+				kept = append(kept, strings.TrimPrefix(n, "_"))
+			}
+			if slices.Sort(kept); !slices.Equal(kept, []string{"n", "t"}) {
+				t.Errorf("%s: kept %q", goos, kept)
+			}
+		}
+	}
+}

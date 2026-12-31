@@ -1,6 +1,7 @@
 package code
 
 import (
+	"encoding/binary"
 	"fmt"
 	"maps"
 	"os"
@@ -257,5 +258,28 @@ func TestThrough(t *testing.T) {
 	stub = "\x10\x01\x00\xb0\x11\x46\x40\xf9\x10\x22\x02\x91\x20\x02\x1f\xd6"
 	if at, ok := Through("arm64", []byte(stub), 0x1050); at != 0x22088 || !ok {
 		t.Errorf("a stub goes through %#x, %v", at, ok)
+	}
+}
+
+// Shifts by a constant are encoded like vectors of constants.
+func TestVectorShifts(t *testing.T) {
+	for w, reads := range map[uint32][]int{
+		0x4f3f0420: {Vec + 1},      // sshr.4s v0, v1, #1
+		0x6f3f0420: {Vec, Vec + 1}, // ushr.4s v0, v1, #1
+		0x6f235420: {Vec, Vec + 1}, // sli.4s v0, v1, #3
+		0x4f3f1420: {Vec, Vec + 1}, // ssra.4s v0, v1, #1
+		0x4f3e8420: {Vec, Vec + 1}, // shrn2.4s v0, v1, #2
+		0x4f000420: nil,            // movi.4s v0, #1
+		0x6f000420: nil,            // mvni.4s v0, #1
+	} {
+		in, err := arm64(binary.LittleEndian.AppendUint32(nil, w))
+		if err != nil {
+			t.Errorf("%#x: %v", w, err)
+			continue
+		}
+		slices.Sort(in.reads)
+		if !slices.Equal(in.reads, reads) || !slices.Equal(in.writes, []int{Vec}) {
+			t.Errorf("%#x reads %v and writes %v, want %v", w, in.reads, in.writes, reads)
+		}
 	}
 }

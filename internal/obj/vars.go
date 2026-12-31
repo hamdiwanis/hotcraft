@@ -58,8 +58,10 @@ func (f *File) readVars(b []byte) error {
 	type found struct {
 		scope, name string
 		place       func() string
-		parts       []*Sym // what it is made of
-		atom        *Atom  // that is the whole variable
+		all, parts  []*Sym // what it is made of, and what of that has its name
+		further     uint64 // how far behind that it begins
+		size        uint64
+		atom        *Atom // that is the whole variable
 		fixed       bool
 	}
 	var vars []found
@@ -76,6 +78,12 @@ func (f *File) readVars(b []byte) error {
 				loc = bytes.TrimSuffix(loc, sameBit)
 			}
 			v.place, v.atom, v.parts = f.places.location(loc, uint64(e.Offset), base)
+			if at, ok := e.Val(dwarf.AttrType).(dwarf.Offset); ok {
+				if t, err := d.Type(at); err == nil {
+					v.size = uint64(max(t.Size(), 0))
+				}
+			}
+			v.further, v.size = further(loc, v.size)
 			v.fixed = v.fixed && !slices.ContainsFunc(v.parts, func(s *Sym) bool { return s.Atom == nil || s.Atom.Kind != ROData })
 		} else if e.Val(dwarf.AttrConstValue) != nil {
 			v.place = func() string { return Constant }
@@ -85,7 +93,9 @@ func (f *File) readVars(b []byte) error {
 		return err
 	}
 	functions, owners := map[string]string{}, map[*Atom]int{}
+	members := map[*Atom][]mergedPart{}
 	for i, v := range vars {
+		vars[i].all = v.parts
 		vars[i].parts = slices.DeleteFunc(slices.Clone(v.parts), func(s *Sym) bool { return s.Atom == nil || s.Off != 0 || !isOf(s.Atom.Name(), v.name) })
 		for _, s := range vars[i].parts {
 			if owners[s.Atom]++; functions[v.scope] == "" && nameless(v.scope) {
@@ -114,6 +124,16 @@ func (f *File) readVars(b []byte) error {
 			k += fmt.Sprint("#", seen[k])
 		}
 		vars[i].name = k
+		for _, s := range v.all {
+			if s.Atom != nil && merged.MatchString(s.Atom.Name()) {
+				members[s.Atom] = append(members[s.Atom], mergedPart{k, s.Off + v.further, v.size})
+			}
+		}
+	}
+	for _, a := range f.Atoms {
+		if a.Kind != Text && merged.MatchString(a.Name()) {
+			f.rename(a.Names[0], "__MergedGlobals@"+contents(members[a], a.Size))
+		}
 	}
 	if err := f.nameLiterals(b); err != nil {
 		return err
@@ -143,6 +163,52 @@ func (f *File) readVars(b []byte) error {
 	}
 	f.places = places{}
 	return nil
+}
+
+// merged matches the variables that clang makes of a file's static ones, for
+// arm64 macOS with -O3.
+var merged = regexp.MustCompile(`^__MergedGlobals(\.\d+)?$`)
+
+type mergedPart struct {
+	name      string
+	off, size uint64
+}
+
+// further returns how far behind an address a variable of that size begins, and
+// how many bytes it has there. An offset that can't be right stands for places
+// that say something else.
+func further(loc []byte, size uint64) (off, bytes uint64) {
+	if len(loc) == 0 {
+		return 0, size
+	}
+	loc = loc[min(1+operand(loc[0], loc[1:]), len(loc)):]
+	if len(loc) > 0 && loc[0] == 0x23 { // DW_OP_plus_uconst
+		v, n := readULEB(loc[1:])
+		off, loc = v, loc[1+n:]
+	}
+	if len(loc) == 0 {
+		return off, size
+	} else if len(loc) > 1 && loc[0] == 0x94 { // DW_OP_deref_size
+		return off, uint64(loc[1])
+	}
+	return 1 << 40, size
+}
+
+// contents says what is in a merged variable, or nothing if that isn't clear.
+func contents(in []mergedPart, size uint64) string {
+	slices.SortFunc(in, func(a, b mergedPart) int { return cmp.Or(cmp.Compare(a.off, b.off), cmp.Compare(a.name, b.name)) })
+	var sb strings.Builder
+	at := uint64(0)
+	for _, m := range append(in, mergedPart{off: size}) {
+		if m.off < at || m.off-at >= 8 { // the guard of a static has 8 bytes and no name
+			return ""
+		}
+		if m.size > 0 {
+			fmt.Fprintf(&sb, "%s+%d:%d,", m.name, m.off, m.size)
+		}
+		at = m.off + m.size
+	}
+	return strings.TrimSuffix(sb.String(), ",")
 }
 
 // Lookup returns what Vars has for a variable. If clang left its function out and

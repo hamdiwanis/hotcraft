@@ -79,15 +79,18 @@ func TestLoopConstGrows(t *testing.T) {
 	a.moves("level.c", "limits[2] = {1, 2}", "limits[2] = {1, 3}")
 	a.poll("the new constant", func() bool { return a.next()["limit"] == "3" })
 	last := a.next().num("tick")
-	a.moves("main.c", "usleep(3000);", "int more[40] = {tick};\n\t\tusleep(3000 + more[1]);", "enter=%d", "Enter=%d")
-	a.poll("the new loop", func() bool { return a.next()["Enter"] == "1" })
+	enter := "enter"
+	if a.shifts("main.c", "usleep(3000);", "int more[40] = {tick};\n\t\tusleep(3000 + more[1]);", "enter=%d", "Enter=%d") {
+		enter = "Enter"
+	}
+	a.poll("the loop", func() bool { return a.next()[enter] == "1" })
 	if now := a.next().num("tick"); now < last || now > last+10000 {
 		t.Errorf("tick is %d after %d", now, last)
 	}
 	a.want(a.next(), "limit", "3", "pid", before["pid"])
 	a.moves("level.c", "limits[2] = {1, 3}", "limits[2] = {1, 4}")
 	a.poll("the next constant", func() bool { return a.next()["limit"] == "4" })
-	a.want(a.next(), "Enter", "1", "pid", before["pid"])
+	a.want(a.next(), enter, "1", "pid", before["pid"])
 	a.ticks()
 }
 

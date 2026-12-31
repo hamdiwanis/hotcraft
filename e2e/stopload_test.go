@@ -3,6 +3,7 @@ package e2e
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -47,7 +48,11 @@ func (a *app) loading() {
 	a.touch("load")
 	time.Sleep(100 * time.Millisecond)
 	a.change("main.cpp", "return 1;", "return 2;")
-	a.waitLog("the program is loading a library")
+	if runtime.GOOS == "darwin" { // hcc doesn't need the loader's lock there
+		a.waitLog("patched step()")
+	} else {
+		a.waitLog("the program is loading a library")
+	}
 }
 
 func (a *app) loaded() { os.Remove(a.dir + "/load") }
@@ -128,8 +133,17 @@ func TestCrashLoading(t *testing.T) {
 	t.Parallel()
 	a := buildLate(t)
 	a.start(os.Getenv("HOTCRAFT_FAST"), nil, a.dir)
+	pid := a.next()["pid"]
 	a.patched(a.edit("main.cpp", "return 0;", null+" return 0;"), "called()")
 	a.touch("load")
+	if runtime.GOOS == "darwin" {
+		a.waitLog("It waits. The next save goes on from here")
+		a.edit("main.cpp", null, "")
+		a.loaded()
+		a.patched(a.edit("main.cpp", "return 1;", "return 2;"), "step()")
+		a.want(a.next(), "step", "2", "pid", pid)
+		return
+	}
 	a.waitLog("It can't go on: it was called by dlopen, which holds a lock that hcc needs too")
 	a.ends(139)
 }
@@ -153,9 +167,13 @@ func TestStopAttachSlowLibrary(t *testing.T) {
 			a.leavesNothing()
 			a.done = make(chan error, 1) // the program goes on
 			a.loaded()
-			a.want(a.next(), "step", "1", "pid", itoa(cmd.Process.Pid))
+			step, why := "1", "main.cpp is newer than the running program"
+			if runtime.GOOS == "darwin" {
+				step, why = "2", "step(). Only that one knew what the program runs now"
+			}
+			a.want(a.next(), "step", step, "pid", itoa(cmd.Process.Pid))
 			a.attach(cmd)
-			a.turnedAway("main.cpp is newer than the running program")
+			a.turnedAway(why)
 		})
 	}
 }
@@ -174,6 +192,9 @@ func TestStopAttachUnread(t *testing.T) {
 
 // The agent already waits for the loader's lock when the thread that holds it crashes.
 func TestCrashUnheard(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("only Linux calls a function while it holds that lock")
+	}
 	t.Parallel()
 	a := startProgram(t, "crash")
 	crash := strings.Replace(whileListing, null, `while (access("`+a.dir+`/crash", F_OK)) usleep(5000); `+null, 1)

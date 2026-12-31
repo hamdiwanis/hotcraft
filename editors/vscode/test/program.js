@@ -33,7 +33,8 @@ int main(void) {
 `;
 
 function program() {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(tmp, 'hc-')));
+  // On macOS, the usual folder leaves little room for the path of a socket.
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(process.platform === 'darwin' ? '/tmp' : tmp, 'hc-')));
   const hcc = path.join(dir, 'hcc');
   execFileSync('go', ['build', '-o', hcc, './cmd/hcc'], { cwd: path.join(__dirname, '../../..'), stdio: 'inherit' });
   process.env.TMPDIR = dir;

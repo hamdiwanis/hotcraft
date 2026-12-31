@@ -61,7 +61,10 @@ func TestCircle(t *testing.T) {
 func TestRead(t *testing.T) {
 	was := ours
 	defer func() { ours = was }()
-	dir := t.TempDir()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	folder := func(name string, mode fs.FileMode) string {
 		path := filepath.Join(dir, name)
 		if err := errors.Join(os.Mkdir(path, 0o700), os.WriteFile(filepath.Join(path, "f"), []byte("text"), 0o600), os.Chmod(path, mode)); err != nil {

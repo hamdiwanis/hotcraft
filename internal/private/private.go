@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"sync"
 	"syscall"
+	"time"
 )
 
 var (
@@ -86,6 +87,9 @@ func Restore(dir string) error {
 	if was == nil || is(was, dir) {
 		return nil
 	}
+	if fi, err := os.Lstat(dir); err == nil && fi.IsDir() && Owner(fi) == os.Geteuid() {
+		os.RemoveAll(dir) // clang makes the folder of what it writes
+	}
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		return err
 	}
@@ -98,14 +102,26 @@ func Restore(dir string) error {
 	return nil
 }
 
-// Remove deletes a folder that Temporary made.
+// patience is how long Remove waits for the disk.
+var patience = 20 * time.Second
+
+// Remove deletes a folder that Temporary made. If that takes long, it goes on
+// meanwhile, and Clean deletes what is left if this process ends before.
 func Remove(dir string) {
-	os.RemoveAll(dir)
-	mu.Lock()
-	defer mu.Unlock()
-	if f := held[dir]; f != nil {
-		f.Close()
-		delete(held, dir)
+	gone := make(chan struct{})
+	go func() {
+		defer close(gone)
+		os.RemoveAll(dir)
+		mu.Lock()
+		defer mu.Unlock()
+		if f := held[dir]; f != nil {
+			f.Close()
+			delete(held, dir)
+		}
+	}()
+	select {
+	case <-gone:
+	case <-time.After(patience):
 	}
 }
 

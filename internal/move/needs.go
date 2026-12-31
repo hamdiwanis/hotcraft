@@ -34,7 +34,7 @@ func (f *Func) Needs(at int, place, fp uint64) bool {
 	}
 	set, passed, used := false, false, false
 	for n, ran := range f.ran(i) {
-		a, _ := f.touches(n, off, v)
+		a, _ := f.touches(n, off, 8, v)
 		if ran {
 			set, passed = set || a&(write|addr) != 0, passed || a&addr != 0
 		}
@@ -48,7 +48,7 @@ func (f *Func) Needs(at int, place, fp uint64) bool {
 	}
 	needs := false
 	f.follow(i, 1, true, func(n int, old []bool) {
-		a, all := f.touches(n, off, v)
+		a, all := f.touches(n, off, 8, v)
 		needs = needs || old[0] && a&(read|addr) != 0
 		old[0] = old[0] && !(a == write && all)
 	})
@@ -127,10 +127,10 @@ func (f *Func) ran(at int) []bool {
 	return out
 }
 
-// touches returns what an instruction does with the 8 bytes at a place in the
+// touches returns what an instruction does with some bytes at a place in the
 // frame, which belong to v, or else to a temporary value. all means that it
 // writes all of them. If it isn't certain where it goes, it may be anything.
-func (f *Func) touches(n int, off int64, v *variable) (a access, all bool) {
+func (f *Func) touches(n int, off, size int64, v *variable) (a access, all bool) {
 	at, s, ok := f.slot(n)
 	if !ok {
 		if s = f.ins[n].frame; s == nil || !s.sp || n < f.setup {
@@ -141,10 +141,10 @@ func (f *Func) touches(n int, off int64, v *variable) (a access, all bool) {
 		at = f.sp[n] + s.off
 	}
 	if s.access&addr == 0 && !s.index && s.size > 0 {
-		if at >= off+8 || off >= at+s.size {
+		if at >= off+size || off >= at+s.size {
 			return 0, false
 		}
-		return s.access, at <= off && at+s.size >= off+8
+		return s.access, at <= off && at+s.size >= off+size
 	}
 	if v != nil {
 		if array := v.typ.Size != 8; s.index && array || f.has(v, at) || array && at > v.off && f.has(v, at-1) {
@@ -157,10 +157,25 @@ func (f *Func) touches(n int, off int64, v *variable) (a access, all bool) {
 			return 0, false
 		}
 	}
-	if s.index || at < off+8 {
+	if s.index || at < off+size {
 		return addr, false
 	}
 	return 0, false
+}
+
+// spare reports whether a value that the function put into its frame isn't
+// needed from instruction at on.
+func (f *Func) spare(at int, p place) bool {
+	if p.access&addr != 0 || p.index || p.size == 0 || slices.ContainsFunc(f.vars, func(v *variable) bool { return f.has(v, p.off) || f.has(v, p.off+p.size-1) }) {
+		return false
+	}
+	needs := false
+	f.follow(at, 1, true, func(n int, old []bool) {
+		a, all := f.touches(n, p.off, p.size, nil)
+		needs = needs || old[0] && a&(read|addr) != 0
+		old[0] = old[0] && !(a == write && all)
+	})
+	return !needs
 }
 
 // isText reports whether a variable is an array of char, which holds no pointers.

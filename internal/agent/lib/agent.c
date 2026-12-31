@@ -8,6 +8,7 @@
 // try again or give up (commit).
 #define _GNU_SOURCE
 #undef _FORTIFY_SOURCE // its __memcpy_chk isn't the one below
+#define _FORTIFY_SOURCE 0
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -23,13 +24,13 @@
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/uio.h>
 #include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
 #ifdef __linux__
 #include <sys/auxv.h>
-#include <sys/syscall.h>
 #endif
 
 #ifndef PTHREAD_RECURSIVE_MUTEX_INITIALIZER
@@ -112,9 +113,7 @@ static void crash_forget(void); // in a fork
 
 static int still; // hotcraft may have stopped the threads
 
-#ifdef __linux__
-// One of them may have a lock of ThreadSanitizer, whose own functions take it.
-#define UNLOCKED(call, ...) (still ? syscall(SYS_##call, __VA_ARGS__) : call(__VA_ARGS__))
+// The ones of the C library may belong to a sanitizer, which looks at what they get.
 #define HIDDEN __attribute__((visibility("hidden")))
 
 HIDDEN void *memcpy(void *restrict to, const void *restrict from, size_t n) {
@@ -139,6 +138,10 @@ HIDDEN int memcmp(const void *a, const void *b, size_t n) {
 		if (*p != *q) return *p - *q;
 	return 0;
 }
+
+#ifdef __linux__
+// One of them may have a lock of ThreadSanitizer, whose own functions take it.
+#define UNLOCKED(call, ...) (still ? syscall(SYS_##call, __VA_ARGS__) : call(__VA_ARGS__))
 
 HIDDEN char *(strchr)(const char *s, int c) {
 	while (*s != (char)c)
@@ -359,6 +362,9 @@ static int inside(uint64_t pc, const struct redirect *r, size_t n) {
 }
 
 static void *map_at(uint64_t at, uint64_t size); // or 0 if something is there
+#ifdef __APPLE__
+static int map_kept(uint64_t from, uint64_t to, uint64_t most, uint64_t size, uint64_t *out);
+#endif
 
 // pool_near finds memory that a jump reaches from anywhere in the range, and
 // the other way round.
@@ -370,6 +376,9 @@ static int pool_near(uint64_t from, uint64_t to, uint64_t size, uint64_t *out) {
 	// What a fork maps for itself goes right below the libraries, where the same
 	// memory has to be free: the first pool near a library is farther away.
 	uint64_t gap = 1u << 28, agent = (uint64_t)(uintptr_t)plan;
+#ifdef __APPLE__
+	if (map_kept(lo, hi, most, size, out)) return 0;
+#endif
 	int far = JUMP_SIZE != 4 && hi - lo < gap && (agent > lo ? agent - lo : lo - agent) < 1ull << 40;
 	for (int k = far ? 0 : 1; k < 3; k++) {
 		uint64_t bottom = hi > reach[k] ? hi - reach[k] : PAGE_MAX_SIZE, top = lo + reach[k];
@@ -396,6 +405,8 @@ struct image {
 	char *name;
 };
 
+static int neat; // pointers are only at multiples of 8 in the memory that memory_next is at
+
 typedef void each_image(const struct image *im, const char *name);
 static void each_loaded(each_image *f);
 static uint64_t adds(void);  // how many images were ever loaded
@@ -408,10 +419,23 @@ static uint64_t moves(void); // that, and how many were closed
 #include <mach-o/loader.h>
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
+#include <mach/shared_region.h>
 
 // The pool lives in the agent's own zero-filled data: dyld places the agent
-// right after the program, so the pool is in reach of a direct branch.
-static char pool_mem[POOL_SIZE + PAGE_MAX_SIZE];
+// right after the program, so the pool is in reach of a direct branch. The rest
+// is for more pools: malloc's own memory takes most of what follows, and macOS
+// gives none below the program.
+enum { MORE = 64 << 20 };
+static char pool_mem[POOL_SIZE + MORE + PAGE_MAX_SIZE];
+static unsigned char given[MORE / PAGE_MAX_SIZE];
+
+// An agent that is loaded later lands too far from the program. It uses what the
+// first one kept. The name changes with the struct: the first may be older.
+__attribute__((visibility("default"))) struct {
+	uint64_t at;
+	unsigned char *given;
+} hotcraft_kept_1 = {0, given};
+static __typeof__(hotcraft_kept_1) *kept = &hotcraft_kept_1;
 
 static int find_program(struct hello *h) {
 	for (uint32_t i = 0; i < _dyld_image_count(); i++) {
@@ -434,22 +458,30 @@ static void which_file(struct knock *k) {
 	k->changed = (uint64_t)st.st_mtimespec.tv_sec * 1000000000u + (uint64_t)st.st_mtimespec.tv_nsec;
 }
 
-static int make_pool(struct hello *h) {
-	mach_vm_address_t a = ((mach_vm_address_t)pool_mem + h->page - 1) & ~(h->page - 1);
-	// Fresh anonymous memory: unlike the library's own pages, it may become
-	// executable.
-	kern_return_t kr = mach_vm_allocate(mach_task_self(), &a, POOL_SIZE, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE);
-	if (kr) return FAIL("pool: mach_vm_allocate: %d", kr);
-	h->pool = a;
-	return 0;
-}
-
-static int fill_pool(uint64_t at, uint64_t n) { return (void)at, (void)n, 0; }
-static void drop_pool(void) {}
-
 static void *map_at(uint64_t at, uint64_t size) {
 	mach_vm_address_t a = at;
-	return mach_vm_allocate(mach_task_self(), &a, size, VM_FLAGS_FIXED) ? 0 : (void *)a;
+	uint64_t i = (at - kept->at) / PAGE_MAX_SIZE, n = (size + PAGE_MAX_SIZE - 1) / PAGE_MAX_SIZE;
+	if (at < kept->at || at - kept->at >= MORE)
+		return mach_vm_allocate(mach_task_self(), &a, size, VM_FLAGS_FIXED) ? 0 : (void *)a;
+	if ((at - kept->at) % PAGE_MAX_SIZE || n > sizeof given - i || memchr(kept->given + i, 1, n)) return 0;
+	if (mach_vm_allocate(mach_task_self(), &a, size, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE)) return 0;
+	memset(kept->given + i, 1, n);
+	return (void *)a;
+}
+
+static int reaches(uint64_t from, uint64_t to, uint64_t most, uint64_t at, uint64_t end) {
+	return (end > to ? end : to) - (at < from ? at : from) <= most;
+}
+
+// map_kept takes memory that an agent has kept for this, if a jump reaches it.
+static int map_kept(uint64_t from, uint64_t to, uint64_t most, uint64_t size, uint64_t *out) {
+	for (uint64_t i = 0; i < sizeof given; i++) {
+		uint64_t at = kept->at + i * PAGE_MAX_SIZE;
+		if (!reaches(from, to, most, at, at + size) || !map_at(at, size)) continue;
+		*out = at;
+		return 1;
+	}
+	return 0;
 }
 
 static void image_of(const struct mach_header *mh, intptr_t slide, struct image *im) {
@@ -463,6 +495,32 @@ static void image_of(const struct mach_header *mh, intptr_t slide, struct image 
 		if (end > im->hi) im->hi = end;
 		at += c->cmdsize;
 	}
+}
+
+static int make_pool(struct hello *h) {
+	mach_vm_address_t a = ((mach_vm_address_t)pool_mem + h->page - 1) & ~(h->page - 1);
+	struct image im;
+	image_of((const void *)(uintptr_t)h->exe, (intptr_t)h->slide, &im);
+	hotcraft_kept_1.at = a + POOL_SIZE;
+	if (!reaches(im.lo, im.hi, 1u << 27, a, a + POOL_SIZE)) {
+		__typeof__(kept) first = dlsym(RTLD_DEFAULT, "hotcraft_kept_1");
+		if (first && first->at) kept = first;
+		for (h->pool_size = 8u << 20; h->pool_size >= 1u << 20; h->pool_size /= 2)
+			if (!pool_near(im.lo, im.hi, h->pool_size, &h->pool)) return 0;
+		h->pool_size = POOL_SIZE;
+		if (!reaches(im.hi, im.hi, 1u << 27, a, a + POOL_SIZE)) return -1;
+	}
+	// Fresh anonymous memory: unlike the library's own pages, it may become
+	// executable.
+	kern_return_t kr = mach_vm_allocate(mach_task_self(), &a, POOL_SIZE, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE);
+	if (kr) return FAIL("pool: mach_vm_allocate: %d", kr);
+	h->pool = a;
+	return 0;
+}
+
+static int fill_pool(uint64_t at, uint64_t n) { return (void)at, (void)n, 0; }
+static void drop_pool(void) {
+	if (self.pool - kept->at < MORE) memset(kept->given + (self.pool - kept->at) / PAGE_MAX_SIZE, 0, self.pool_size / PAGE_MAX_SIZE);
 }
 
 // dyld's own list can change while it is read, so this is a copy.
@@ -509,6 +567,8 @@ static void each_loaded(each_image *f) {
 static int memory_open(void) { return 0; }
 static void memory_close(void) {}
 
+static int unused, blank; // nothing ever used that area; its pages are zero until something does
+
 // next_area goes on to the next writable memory, and says if it's a stack.
 static int next_area(uint64_t *from, uint64_t *to, int *stack) {
 	for (mach_vm_address_t a = *to;;) {
@@ -520,16 +580,50 @@ static int next_area(uint64_t *from, uint64_t *to, int *stack) {
 		*from = a;
 		*to = a += size;
 		*stack = info.user_tag == VM_MEMORY_STACK;
+		neat = info.user_tag == VM_MEMORY_MALLOC; // malloc's own data, not what it returns
+		unused = info.share_mode == SM_EMPTY;
+		blank = !info.external_pager && !info.shadow_depth;
 		if (info.protection & VM_PROT_WRITE) return 1;
 	}
 }
 
-// memory_next leaves out the stacks.
+// memory_next leaves out the stacks, the pages of the system's libraries that
+// nothing has written to, as there are hundreds of megabytes of those, and what
+// nothing has used yet: ThreadSanitizer reserves terabytes.
 static int memory_next(uint64_t *from, uint64_t *to) {
-	int stack;
-	while (next_area(from, to, &stack))
-		if (!stack) return 1;
-	return 0;
+	static uint64_t end;
+	static int pages[4096];
+	int stack = 0;
+	if (!*to) end = 0;
+	for (;;) {
+		if (*to >= end) {
+			if (!next_area(from, to, &stack)) return 0;
+			end = *to;
+			if (stack || unused) continue;
+			*to = *from;
+		}
+		*from = *to;
+		*to = end;
+		int system = *from - SHARED_REGION_BASE_ARM64 < SHARED_REGION_SIZE_ARM64;
+		if (!system && !blank) return 1;
+		neat |= system;
+		mach_vm_size_t n = (end - *from) / page_size;
+		if (n > sizeof pages / sizeof *pages) n = sizeof pages / sizeof *pages;
+		if (mach_vm_page_range_query(mach_task_self(), *from, n * page_size, (mach_vm_address_t)(uintptr_t)pages, &n) || !n) return 1;
+		const int own = VM_PAGE_QUERY_PAGE_DIRTY | VM_PAGE_QUERY_PAGE_COPIED | VM_PAGE_QUERY_PAGE_PAGED_OUT;
+#define WRITTEN(i) (pages[i] & own || (system ? !(pages[i] & VM_PAGE_QUERY_PAGE_EXTERNAL) : pages[i] & VM_PAGE_QUERY_PAGE_PRESENT))
+		mach_vm_size_t i = 0, j;
+		while (i < n && !WRITTEN(i)) i++;
+		for (j = i; j < n && WRITTEN(j);) j++;
+#undef WRITTEN
+		if (i == n) {
+			*to = *from + n * page_size;
+			continue;
+		}
+		*to = *from + j * page_size;
+		*from += i * page_size;
+		return 1;
+	}
 }
 
 static uint64_t memory_copy(uint64_t at, void *to, uint64_t n) {
@@ -675,6 +769,9 @@ static int state(size_t i, struct thread *t) {
 	return 0;
 }
 
+// Grand Central Dispatch keeps threads in reserve that never ran.
+static int never_ran(const struct thread *t) { return !t->pc && !t->sp; }
+
 // stop_threads suspends every other thread. Until resume_threads, nothing
 // may take a lock (malloc, stdio): a stopped thread could hold it.
 static int stop_threads(const struct redirect *r, size_t n) {
@@ -757,6 +854,7 @@ static size_t walk(void) {
 			unseen = 1;
 			continue;
 		}
+		if (never_ran(&t)) continue;
 		n += 6;
 		frames[n++] = t.pc;
 		frames[n++] = t.link;
@@ -826,6 +924,7 @@ static ssize_t threads(unsigned char *out) {
 	for (size_t i = 0; i < nstopped && !bad; i++) {
 		struct thread t = {0};
 		if ((bad = state(i, &t) != 0)) break;
+		if (never_ran(&t)) continue;
 		size_t k = 0;
 		while (k < nareas && (t.sp < areas[k].from || t.sp >= areas[k].to)) k++;
 		if ((bad = k == nareas)) break;
@@ -2083,10 +2182,17 @@ static int close_library(void *handle) {
 }
 
 #ifdef __APPLE__
-// dlopen takes the image that asks from its return address.
+// dlopen takes the image that asks from its return address. If another
+// library that is preloaded has its own, it is that one here.
 static void *load(const char *file, int mode, void *caller) {
 	static void *(*from)(const char *, int, void *);
-	if (!from) from = (void *(*)(const char *, int, void *))dlsym(RTLD_DEFAULT, "dlopen_from");
+	static int ready;
+	if (!__atomic_load_n(&ready, __ATOMIC_ACQUIRE)) {
+		Dl_info a, b;
+		void *f = dlsym(RTLD_DEFAULT, "dlopen_from");
+		if (f && dladdr(f, &a) && dladdr((void *)dlopen, &b) && a.dli_fbase == b.dli_fbase) from = (void *(*)(const char *, int, void *))f;
+		__atomic_store_n(&ready, 1, __ATOMIC_RELEASE);
+	}
 	return from ? from(file, mode, caller) : dlopen(file, mode);
 }
 
@@ -2561,7 +2667,12 @@ static ssize_t pointers(const struct piece *in, size_t nin) {
 	    {(uintptr_t)copy, (uintptr_t)(copy + sizeof copy)},
 	    {(uintptr_t)found, (uintptr_t)found + sizeof found},
 	    {(uintptr_t)&in - 65536, (uintptr_t)&in + 65536}, // this thread's stack
-#ifndef __APPLE__
+	    {(uintptr_t)plan, (uintptr_t)plan + sizeof plan},
+	    {(uintptr_t)expected, (uintptr_t)expected + sizeof expected},
+#ifdef __APPLE__
+	    {(uintptr_t)avoid, (uintptr_t)avoid + sizeof avoid},
+	    {(uintptr_t)frames, (uintptr_t)frames + sizeof frames},
+#else
 	    {(uintptr_t)exposed, (uintptr_t)exposed + sizeof exposed},
 #endif
 	};
@@ -2579,7 +2690,7 @@ static ssize_t pointers(const struct piece *in, size_t nin) {
 				uint64_t v;
 				memcpy(&v, copy + i, 8);
 				v &= ~0ull >> 16;
-				if (v - low >= high - low) continue;
+				if (v - low >= high - low || (neat && (at + i) % 8)) continue;
 				for (size_t j = 0; j < nin; j++) {
 					if (v - in[j].from >= in[j].to - in[j].from) continue;
 					int own = crash_owns(at + i);
@@ -2637,7 +2748,7 @@ static int uses(uint32_t op, const unsigned char *p, uint32_t n) {
 	memcpy(v, p, n < sizeof v ? n : sizeof v);
 	switch (op) {
 	case OP_WRITE:
-		return v[1] == 2 ? n != sizeof v || v[2] != self.at_frame : v[0] - self.pool >= POOL_SIZE;
+		return v[1] == 2 ? n != sizeof v || v[2] != self.at_frame : v[0] - self.pool >= self.pool_size;
 	case OP_COMMIT: case OP_APPLY:
 		return nplan > 0;
 	case OP_MARK:

@@ -65,8 +65,11 @@ func randomLoop(t *testing.T, seed uint64) {
 	moved, always := 0, true
 	was := p // before an edit that can't reach the running loop
 	const edits = 12
+	behind := false // the running loop has old code
+	texts := map[string]string{file: p.source(), "other-" + file: other(0)}
 	for i := range edits {
 		name, text, key, tag := file, "", "tag", ""
+		last, count := *p, len(versions)
 		if i%3 == 0 { // the loop's own code stays the same
 			name, text, key, tag = "other-"+file, other(i+1), "other", strconv.Itoa(i+1)
 		} else {
@@ -102,6 +105,13 @@ func randomLoop(t *testing.T, seed uint64) {
 			return i >= 0
 		})
 		stays := strings.Contains(said, "main keeps its old code")
+		if behind && strings.Contains(said, "a restart is needed") { // its old code may not go with the new
+			t.Logf("version %d: %s", p.tag, said)
+			versions, p, was = versions[:count], &last, &last
+			a.save(filepath.Join(a.dir, name), texts[name])
+			continue
+		}
+		texts[name] = text
 		if !stays && !strings.Contains(said, "✓ patched ") {
 			t.Fatalf("not patched: %s", said)
 		}
@@ -111,7 +121,7 @@ func randomLoop(t *testing.T, seed uint64) {
 			stays = strings.Contains(said, "still running its old code") && !strings.Contains(said, "leaves that loop")
 			t.Logf("version %d: %s", p.tag, said)
 		}
-		if stays {
+		if behind = stays; stays {
 			always = false
 			if next(0)[key] == tag {
 				t.Errorf("version %d runs, but hotcraft said %q", p.tag, said)
@@ -551,7 +561,7 @@ func (p *loopProg) source() string {
 #define CLOBBER(q) "mov %0, %%rbx; mov %%rbx, %%r13; lea 3(%%r13), %0" : "+r"(q) : : "rbx", "r13"
 #define REGISTERS(R) R(a, "rbx") R(b, "r12") R(c, "r13") R(d, "r14") R(e, "r15")
 #else
-#define CLOBBER(q) "mov x19, %0; add %0, x19, #3" : "+r"(q) : : "x19"
+#define CLOBBER(q) "mov x19, %0\n add %0, x19, #3" : "+r"(q) : : "x19"
 #define REGISTERS(R) R(a, "x19") R(b, "x20") R(c, "x21") R(d, "x22") R(e, "x23")
 #endif
 #define INLINE static inline __attribute__((always_inline))

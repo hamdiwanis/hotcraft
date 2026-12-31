@@ -66,7 +66,8 @@ func (s *Session) firstRoom(c *agent.Conn) {
 		s.gates.regions = []uint64{c.FirstPool + size}
 		m.useSlots(c.FirstPool + size)
 	}
-	s.roomSize, s.hookAt = size, c.FirstPool+size-hookRoom
+	s.hookSize = min(hookRoom, size/4)
+	s.roomSize, s.hookAt = size, c.FirstPool+size-s.hookSize
 	r := halves(c.FirstPool, limited(size))
 	r.dataEnd = min(r.dataEnd, s.hookAt)
 	m.moveIn(r)
@@ -304,7 +305,7 @@ func (s *Session) filled() []room {
 
 // placed reports whether code or data of hotcraft is at an address.
 func (s *Session) placed(at uint64) bool {
-	return at-s.hookAt < hookRoom || slices.ContainsFunc(s.filled(), func(r room) bool {
+	return at-s.hookAt < s.hookSize || slices.ContainsFunc(s.filled(), func(r room) bool {
 		return at >= r.code && at < r.codeEnd || at >= r.data && at < r.dataEnd
 	})
 }

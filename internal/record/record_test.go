@@ -181,7 +181,10 @@ func TestBuilds(t *testing.T) {
 				f.Setenv("REAL", f.which("CC"))
 				f.builds(script)
 				want, missing := map[string]string{"main.c": "", "sub dir/f.c": "-DF=1"}, ""
-				if name == "own PATH" && (runtime.GOOS == "darwin" || strings.HasSuffix(f.Name(), "links")) {
+				switch {
+				case name == "own PATH" && runtime.GOOS == "darwin":
+					want, missing = nil, "main.c sub dir/f.c" // nor does clang look for its linker in PATH
+				case name == "own PATH" && strings.HasSuffix(f.Name(), "links"):
 					delete(want, "sub dir/f.c") // its compiler comes before the links
 					missing = "sub dir/f.c"
 				}

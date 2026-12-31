@@ -15,7 +15,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/hamdiwanis/hotcraft/internal/agent"
 	"github.com/hamdiwanis/hotcraft/internal/child"
 	"github.com/hamdiwanis/hotcraft/internal/compdb"
 	"github.com/hamdiwanis/hotcraft/internal/image"
@@ -53,7 +52,7 @@ type basis struct {
 
 	real    *link.Program // without what those patches changed, as linked; nil if there were none
 	early   []*quick
-	crashed []*agent.Crash // meanwhile
+	crashed []crashedIn // meanwhile
 
 	reflecting sync.Mutex
 	replicas   []*replica
@@ -525,7 +524,7 @@ func (t *basis) close() {
 	t.stop()
 	t.halt(context.Background())
 	for _, m := range t.replicas {
-		os.RemoveAll(filepath.Dir(m.root))
+		go os.RemoveAll(filepath.Dir(m.root)) // thousands of links, if a folder around the project is full
 	}
 }
 
@@ -775,7 +774,8 @@ func (s *Session) late(b *build, in []*member, known []string) []string {
 	}
 	for _, e := range in {
 		u := e.of
-		if !u.used && e.locals == nil {
+		other := b.exe.prog.Unsure[e.Source]
+		if !u.used && e.locals == nil && (other == nil || other.File == nil || !b.exe.has(e.Source, other.File)) {
 			continue
 		}
 		add(u, newer(u.files(), b.exe.built))

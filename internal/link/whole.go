@@ -567,7 +567,7 @@ func (w *whole) stale(it *item) {
 	default:
 		it.state = placed
 		if it.a.Kind == obj.TLS && w.held.Threads.Size == 0 {
-			w.reason("new thread-local variable: %s", it.names[0].Name)
+			w.reason("new thread-local variable: %s", strings.TrimSuffix(it.names[0].Name, tlvInit))
 		} else if it.a.Kind == obj.TLS && it.a.Align > 64 {
 			w.reason("the alignment of the new thread-local %s is too large", it.names[0].Name)
 		}

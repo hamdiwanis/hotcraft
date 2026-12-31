@@ -1,6 +1,7 @@
 package image
 
 import (
+	"bytes"
 	"debug/dwarf"
 	"debug/elf"
 	"io"
@@ -10,15 +11,20 @@ import (
 	"strings"
 
 	"github.com/hamdiwanis/hotcraft/internal/compdb"
+	"github.com/hamdiwanis/hotcraft/internal/mac"
 	"github.com/hamdiwanis/hotcraft/internal/obj"
 )
 
-// source is a compiled file in the debug information of an ELF program.
+// source is a compiled file in the debug information of a program.
 type source struct {
-	at, size int64 // where its debug information is
+	at, size int64 // where its debug information is (ELF)
 	path     string
 	code     [][2]uint64
 	parts    []string // other sources that it includes
+
+	object string // macOS: what has the debug information, with its time
+	made   int64
+	read   bool
 }
 
 func within(code [][2]uint64, y Sym) bool {
@@ -166,7 +172,7 @@ func (im *Image) Splits() bool { return len(im.split) > 0 }
 // Knows reports whether the program names a source file, or its object file,
 // as something that it has.
 func (im *Image) Knows(src, object string) bool {
-	return im.Machine == 0 || im.Describes(src) || slices.ContainsFunc(im.split, func(n string) bool { return slices.Contains(splitNames(object), n) })
+	return im.Machine == 0 && !im.Named() || im.Describes(src) || slices.ContainsFunc(im.split, func(n string) bool { return slices.Contains(splitNames(object), n) })
 }
 
 // Mentions reports whether the program names a source file, or its object file. On
@@ -240,9 +246,54 @@ func splitOf(object string) (out []string) {
 // this one.
 func (im *Image) Shared(src string) bool {
 	return slices.ContainsFunc(im.sources, func(s *source) bool {
+		if s.object != "" && !s.read {
+			var ok bool
+			if s.parts, ok = im.partsOf(s); !ok {
+				return true // nobody knows
+			}
+			s.read = true
+		}
 		hits, _ := pick(s.parts, src)
 		return len(hits) > 0
 	})
+}
+
+// partsOf reads the sources that one includes from its object file, if that is
+// still the one that the program was linked from.
+func (im *Image) partsOf(s *source) (parts []string, ok bool) {
+	file, _, in := strings.Cut(s.object, ".a(")
+	if in {
+		file += ".a"
+	}
+	fi, err := os.Stat(file)
+	program, perr := os.Stat(im.Path)
+	if err != nil || perr != nil || fi.ModTime().After(program.ModTime()) || !in && fi.ModTime().Unix() != s.made {
+		return nil, false
+	}
+	b, err := readObject(s.object)
+	if err != nil {
+		return nil, false
+	}
+	m, err := mac.NewFile(bytes.NewReader(b))
+	if err != nil {
+		return nil, false
+	}
+	load := func(name string) []byte {
+		if s := m.Section(name); s != nil {
+			b, _ := s.Data()
+			return b
+		}
+		return nil
+	}
+	more := map[string][]byte{}
+	for _, n := range []string{"addr", "line_str", "str_offs", "rnglists"} {
+		more[".debug_"+strings.Replace(n, "offs", "offsets", 1)] = load("__debug_" + n)
+	}
+	is, _ := readSource(load("__debug_info"), load("__debug_abbrev"), load("__debug_line"), load("__debug_ranges"), load("__debug_str"), more)
+	if is == nil {
+		return nil, false
+	}
+	return is.parts, true
 }
 
 // Describes reports whether the program has debug information of a source file.
@@ -296,7 +347,7 @@ func pick(paths []string, src string) (hits []int, others int) {
 // surely isn't in the program.
 func (im *Image) Find(src string) (units []int, part bool) {
 	units, others := pick(im.paths(), src)
-	if len(units) > 0 || len(im.sources) == 0 && others == 0 {
+	if len(units) > 0 || !im.Named() && others == 0 {
 		return units, true
 	}
 	var paths []string
@@ -335,13 +386,20 @@ func (im *Image) Fits(object string, unit int) (n int, ok bool) {
 	}
 	for _, u := range o.units {
 		for name, y := range u.syms {
-			if unit >= 0 && im.units[unit].syms[name].Size != y.Size {
+			if p, ok := im.syms(unit)[name]; unit >= 0 && (!ok || o.sized && p.Size != y.Size) {
 				return 0, false
 			}
 			n++
 		}
 	}
 	return n, true
+}
+
+func (im *Image) syms(unit int) map[string]Sym {
+	if unit < 0 {
+		return nil
+	}
+	return im.units[unit].syms
 }
 
 // Has reports whether the program has functions of an object file, and whether

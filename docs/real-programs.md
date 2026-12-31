@@ -72,4 +72,25 @@ OpenTTD.
 OpenTTD has 485 large C++ files. That is why its first compile takes so long, and
 why `hcc` needs so much memory there. With `-now` it was 6.2 GB.
 
-The test hasn't run on a Mac yet.
+## Results on a Mac
+
+Measured on 31 December 2026 with Apple's clang 21 on macOS 27.2.1, on an Apple M3
+Pro with 12 cores and 36 GB of memory.
+
+| Program | Function edits live | Refused | No effect | Wrong | Typical save | Slowest save | Every file compiled after | Memory of `hcc` |
+|---|---|---|---|---|---|---|---|---|
+| Chocolate Doom 3.1.1 | 18 of 18 | 2 | 0 | 0 | 0.19 s | 1.1 s | 1.5 s | 134 MB |
+| SQLite 3.55.0 | 17 of 17 | 3 | 0 | 0 | 0.28 s | 2.1 s | 3.1 s | 211 MB |
+| Redis 8.12.2 | 18 of 18 | 2 | 0 | 0 | 0.41 s | 4.4 s | 5.2 s | 395 MB |
+| tmux 3.8a | 17 of 18 | 3 | 0 | 0 | 0.27 s | 4.9 s | 4.3 s | 307 MB |
+| Dear ImGui 1.93.1 | 16 of 17 | 3 | 1 | 0 | 1.1 s | 3.0 s | 1.1 s | 357 MB |
+| OpenTTD 16.0 | 16 of 18 | 2 | 2 | 0 | 3.7 s | 23.1 s | 110 s | 2.8 GB |
+
+That is 102 of 106 function edits, or 96%, and never a wrong "patched". The three
+that don't go live on Linux don't here either. One more is refused:
+
+- **OpenTTD, the main loop**: it goes on with its old code until it is called again,
+  and `hcc` says so. hcc can't move the variables of a running call on arm64.
+
+With `-now` the counts are the same. The first save of OpenTTD that needs all files
+takes about two minutes then.

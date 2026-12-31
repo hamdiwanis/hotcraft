@@ -292,7 +292,7 @@ func TestScriptRestarts(t *testing.T) {
 
 	const damage = `free((char *)calloc(8, 8) + 8); return "v2"` // in the heap, so it can't go on
 	a.edit("main.cpp", `return "v1"`, damage)
-	a.waitLog("the program crashed (aborted)")
+	a.waitLog("the program crashed (" + damaged + ")")
 	gone(t, second.num("pid"))
 	from := len(a.snapshot(&a.log))
 	a.edit("main.cpp", damage, `return "v3"`)

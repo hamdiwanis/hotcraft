@@ -29,6 +29,7 @@ type Known struct {
 
 	Picks  bool   // an ifunc: the code there picks the function to use
 	Bind   string // the name that references find it by, if the loader may have taken another module's
+	Open   bool   // a library exports it, so anybody may have looked it up
 	Added  bool   // by a patch
 	Shared bool   // other modules use it too, by a patch
 
@@ -493,7 +494,7 @@ func (l *linker) compare(source string, f *obj.File, a *obj.Atom) {
 		if l.Partial[source] && l.absent[source][a.Name()] {
 			l.reason("the program has no copy of %s that can be replaced", a.Name())
 		}
-		if !a.Names[0].Weak && l.objects[source] != nil && !isThreadInit(a) && !l.setsUp(f)[a] {
+		if !a.Names[0].Weak && l.objects[source] != nil && !isThreadInit(a) && !strings.HasPrefix(strings.TrimLeft(a.Name(), "_"), "ZTW") && !l.setsUp(f)[a] {
 			l.idle = append(l.idle, a)
 		}
 	}
@@ -525,7 +526,7 @@ func (l *linker) compare(source string, f *obj.File, a *obj.Atom) {
 	case a.Kind == obj.Data || a.Kind == obj.BSS || a.Kind == obj.TLS:
 		l.edited[k] = true
 		l.checkUnset(source, f, a)
-		l.patch.Kept = append(l.patch.Kept, a.Name())
+		l.patch.Kept = append(l.patch.Kept, strings.TrimSuffix(a.Name(), tlvInit))
 		l.patch.commit = append(l.patch.commit, func() { k.FP = fp })
 	case a.Kind == obj.ROData:
 		l.moveConst(f, source, a, k)

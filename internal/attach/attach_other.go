@@ -19,5 +19,6 @@ func Open(pid int) (*Target, error) {
 func (t *Target) Load(context.Context, string) (*agent.Conn, error) {
 	return nil, errors.ErrUnsupported
 }
-func (t *Target) Wait()  {}
-func (t *Target) Close() {}
+func (t *Target) Left() error { return nil }
+func (t *Target) Wait()       {}
+func (t *Target) Close()      {}

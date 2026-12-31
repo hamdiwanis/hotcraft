@@ -43,7 +43,7 @@ Objects in memory have the old layout, and new code would read them wrongly.
 | Message | Why | What helps |
 |---|---|---|
 | `the layout of App changed` | A struct or class got, lost or moved a field | [Hooks](hooks.md#change-a-struct-and-keep-its-objects) can carry the objects over |
-| `the type of speed changed`<br>`the size of table changed`<br>`table has to be at a multiple of 16 now` | A variable needs another place, more room, or means something else. Constant tables can get more or fewer rows, but not yet on macOS and arm64 | Give the new one another name: that is a new variable |
+| `the type of speed changed`<br>`the size of table changed`<br>`table has to be at a multiple of 16 now` | A variable needs another place, more room, or means something else. Constant tables can get more or fewer rows | Give the new one another name: that is a new variable |
 | `limit was a constant in the program, and is a variable now` | It is in a part of the memory that can't be written, or each thread has its own | The same |
 | `the initial value of table changed, perhaps because of the new layout` | A table that the compiler makes for a class isn't the same any more | |
 | `Pet stands for another type now: Dog, and not Cat` | `using Pet = Cat` or a `typedef` changed. The program may have objects that new code would take for the other type. hcc can't tell if there are any | |
@@ -392,6 +392,7 @@ to a new layout sees these:
 | `the objects in heroes are destroyed at exit, which can't be changed` | An array of a type with a destructor. Use a `std::vector`, or make them on the heap |
 | `hero has no old version to compare with` | The variable is new in this file. Save it before you change the type |
 | `the program has no copy of the destructor of Hero that can be replaced` | Build with `-O0` |
+| `hcc can't tell whether the program destroys heroes at exit` | On macOS, hcc reads that from the code that sets up the object, and here it couldn't. Make the object on the heap |
 | `the linker left the hook hero out of the program` | Nothing used the file's code. Link without `--gc-sections` |
 
 These come when a hook doesn't end or the program doesn't get to its safe moment:

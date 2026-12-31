@@ -25,6 +25,8 @@ type debugger struct {
 	mu   sync.Mutex
 	out  []string
 	n    int
+
+	ignored bool // the program shouldn't stop at the last breakpoint
 }
 
 func eachDebugger(t *testing.T, f func(t *testing.T, name string)) {
@@ -76,6 +78,10 @@ func (a *app) debug(name string) *debugger {
 		d.do("set debuginfod enabled off")
 	} else {
 		d.do("script lldb.debugger.SetAsync(False)")
+		if runtime.GOOS == "darwin" {
+			d.do("settings set plugin.jit-loader.gdb.enable on")
+			d.do("settings set platform.plugin.darwin.ignored-exceptions EXC_BAD_ACCESS")
+		}
 	}
 	said := ""
 	for range 10 { // hotcraft may just be pausing the program with ptrace
@@ -142,8 +148,29 @@ func (d *debugger) do(command string) string {
 func (d *debugger) run(f func()) string {
 	d.t.Helper()
 	from, mark := d.send("continue")
+	over, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for {
+			select {
+			case <-over:
+				return
+			case <-time.After(20 * time.Millisecond):
+			}
+			d.mu.Lock()
+			said := strings.Join(d.out[from:], "\n")
+			d.mu.Unlock()
+			// lldb stops there anyway if another thread is at its own breakpoint for new code.
+			if d.name == "lldb" && d.ignored && strings.Contains(said, mark) && strings.Contains(said, "stop reason = breakpoint") {
+				d.t.Log("lldb stopped at a breakpoint that it should ignore")
+				from, mark = d.send("continue")
+			}
+		}
+	}()
 	time.Sleep(100 * time.Millisecond)
 	f()
+	close(over)
+	<-stopped
 	syscall.Kill(d.pid, syscall.SIGINT)
 	return d.answer(from, mark)
 }
@@ -190,11 +217,13 @@ func (d *debugger) print(what string) int {
 
 func (d *debugger) breakAt(file string, line int) string {
 	d.t.Helper()
+	d.ignored = false
 	return d.do(map[string]string{"gdb": "break ", "lldb": "breakpoint set -y "}[d.name] + fmt.Sprintf("%s:%d", file, line))
 }
 
 func (d *debugger) breakIn(function string) string {
 	d.t.Helper()
+	d.ignored = false
 	return d.do(map[string]string{"gdb": "break ", "lldb": "breakpoint set -n "}[d.name] + function)
 }
 
@@ -335,6 +364,7 @@ func TestDebuggerNewFile(t *testing.T) {
 // ignore makes the last breakpoint count its hits without stopping.
 func (d *debugger) ignore() {
 	d.t.Helper()
+	d.ignored = true
 	if d.name == "gdb" {
 		d.do("ignore $bpnum 1000000")
 	} else {
@@ -391,6 +421,15 @@ int main() {
 }
 `
 
+// leafFrames gives small functions a prologue. Without one, a debugger's breakpoint is
+// at the start of the function, where the jump goes.
+func leafFrames() []string {
+	if runtime.GOARCH == "arm64" {
+		return []string{"-mno-omit-leaf-frame-pointer"}
+	}
+	return nil
+}
+
 func TestDebuggerOrders(t *testing.T) {
 	hot, err := os.ReadFile("testdata/app/hot.cpp")
 	if err != nil {
@@ -401,7 +440,7 @@ func TestDebuggerOrders(t *testing.T) {
 			if flag != "-g" && runtime.GOARCH != "amd64" {
 				continue
 			}
-			a := buildFiles(t, map[string]string{"main.cpp": ordersProgram, "hot.cpp": string(hot)}, func(string) []string { return []string{"-g", "-O0", flag, "-pthread"} })
+			a := buildFiles(t, map[string]string{"main.cpp": ordersProgram, "hot.cpp": string(hot)}, func(string) []string { return append([]string{"-g", "-O0", flag, "-pthread"}, leafFrames()...) })
 			a.start(os.Getenv("HOTCRAFT_FAST"), nil)
 			a.prepared("main.cpp") // at a low priority, which the breakpoints below leave no time for
 			d := a.debug(name)
@@ -601,11 +640,17 @@ func TestDebuggerOptimised(t *testing.T) {
 		d.deleteAll()
 		d.run(func() {
 			a.want(a.next(), "scaled", "2035", "how", "plain/plain")
+			if runtime.GOOS == "darwin" { // the agent can look at the threads itself there
+				a.switched("optimize", "work.cpp")
+				return
+			}
 			a.notSwitched("optimize", "work.cpp", "detach it and try again")
 			a.want(a.next(), "scaled", "2035", "how", "plain/plain")
 		})
 		d.detach()
-		a.switched("optimize", "work.cpp")
+		if runtime.GOOS != "darwin" {
+			a.switched("optimize", "work.cpp")
+		}
 		a.want(a.next(), "how", "fast/fast", "scaled", "2035")
 	})
 }

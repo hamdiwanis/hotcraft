@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -154,7 +155,11 @@ func TestWatchEvents(t *testing.T) {
 // temporary makes a folder in which no other hcc puts its own.
 func temporary(t *testing.T) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "hc") // t.TempDir is too long for a socket on macOS
+	in := ""
+	if runtime.GOOS == "darwin" {
+		in = "/tmp" // the usual folder leaves little room for the path of a socket
+	}
+	dir, err := os.MkdirTemp(in, "hc")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -334,7 +339,7 @@ func TestRestartEvents(t *testing.T) {
 	const crash = `static int calls; if (++calls > 200) free((char *)calloc(8, 8) + 8); return "v2";` // in the heap, so it can't go on
 	a.edit("main.cpp", `return "v1";`, crash)
 	next("patched")
-	if e := next("crashed"); e.Signal != "aborted" {
+	if e := next("crashed"); e.Signal != damaged {
 		t.Errorf("event %+v", e)
 	}
 	next("waiting")
@@ -369,7 +374,7 @@ func TestRestartEventsAlong(t *testing.T) {
 		t.Helper()
 		for _, kind := range kinds {
 			for last = range events.lines {
-				if k := last.Event.Event; k != "warning" && k != "message" && k != "still_running" {
+				if k := last.Event.Event; k != "warning" && k != "message" && k != "still_running" && (k != "moved" || kind == k || runtime.GOOS != "darwin") { // clang changes main's calls of label
 					break
 				}
 			}

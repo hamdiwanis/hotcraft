@@ -26,6 +26,9 @@ const blockModule = ^uint64(0)
 
 func blockOffset(v uint64) (uint64, bool) { return v &^ inBlock, v>>62 == 1 }
 
+// tlvInit ends the name of what such a variable starts with.
+const tlvInit = "$tlv$init"
+
 // isDescriptor recognizes what macOS code reaches a thread-local through.
 func isDescriptor(a *obj.Atom) bool { return a.Kind == obj.TLS && a.Section == "__thread_vars" }
 

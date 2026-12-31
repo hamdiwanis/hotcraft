@@ -139,6 +139,9 @@ static int divisor() {
 
 static int child_dies() {
 	pid_t pid = fork();
+#ifdef __APPLE__ // siglongjmp without a place to go to ends in the handler again there, forever
+	if (!pid) signal(SIGSEGV, SIG_DFL);
+#endif
 	if (!pid) *(volatile int *)16 = 1;
 	int status = 0;
 	waitpid(pid, &status, 0);

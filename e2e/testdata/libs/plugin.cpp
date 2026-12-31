@@ -2,7 +2,12 @@
 #include <stdexcept>
 
 static int counter = 900;
-static thread_local int own_tls = 70;
+#if !defined __APPLE__ || defined STAYS
+#define EACH_THREAD thread_local
+#else // or macOS never unloads the library
+#define EACH_THREAD
+#endif
+static EACH_THREAD int own_tls = 70;
 
 static Part part = {4};
 

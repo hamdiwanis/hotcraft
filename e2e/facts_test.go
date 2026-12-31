@@ -8,6 +8,9 @@ import (
 	"testing"
 )
 
+// apples gives std::atomic the name that it has on Linux.
+var apples = strings.NewReplacer("std::__1::", "std::")
+
 // Loops that never end call functions, and each edit breaks something that a
 // compiler can find out about one of those. In the same file, the old loop may
 // rely on it. From another file, which isn't compiled again, it can't. The last
@@ -55,7 +58,7 @@ func TestFacts(t *testing.T) {
 				for _, f := range facts {
 					before := a.next()
 					hints, also := len(a.snapshot(&a.notes)), ""
-					said := a.edit(f.file, f.old, f.new)
+					said := apples.Replace(a.edit(f.file, f.old, f.new))
 					t.Logf("%s: %s", f.name, said)
 					patched, loop := strings.HasPrefix(said, "hcc ✓ patched"), f.key+"_loop(std::atomic<int>&)"
 					switch {
@@ -67,7 +70,7 @@ func TestFacts(t *testing.T) {
 						t.Skip("hotcraft can't look at the program's stacks here")
 					case patched:
 						a.poll("the hint about "+loop, func() bool {
-							return strings.Contains(strings.Join(a.snapshot(&a.notes)[hints:], "\n"), loop)
+							return strings.Contains(apples.Replace(strings.Join(a.snapshot(&a.notes)[hints:], "\n")), loop)
 						})
 						if f.file == "facts.h" && where != "the same file" {
 							a.shows("beside", "79") // the old loop has its own copy of the callee

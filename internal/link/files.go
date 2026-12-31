@@ -502,6 +502,14 @@ func (l *linker) moves() []transfer {
 	}
 	for _, n := range slices.Sorted(maps.Keys(lost)) {
 		from := lost[n]
+		if k := l.Globals[n]; l.outlived[n] {
+			l.patch.commit = append(l.patch.commit, func() {
+				if delete(l.homeless, n); l.Globals[n] == k {
+					delete(l.Globals, n)
+				}
+			})
+			continue
+		}
 		if defines(l.objects[from], n) { // it's back
 			l.patch.commit = append(l.patch.commit, func() { delete(l.homeless, n) })
 			continue

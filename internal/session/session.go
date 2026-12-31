@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -191,7 +192,8 @@ type running struct {
 	frames   []pause.Frame // of the code that was loaded
 	starting []starting    // new globals that aren't set up yet
 	hooks    hooks
-	hookAt   uint64                  // memory for what they are told
+	hookAt   uint64 // memory for what they are told
+	hookSize uint64
 	roomSize uint64                  // of the program's
 	memo     agent.Note              // what the program knows about it
 	misfit   error                   // what Learn found out while nobody listened
@@ -1160,6 +1162,14 @@ func (s *Session) Over() <-chan struct{} {
 // Ended reports whether the program that was entered last has ended.
 func (s *Session) Ended() bool { return len(s.Done) > 0 || s.visit.ended() }
 
+// Lose is for a program that was killed, but that a debugger still holds.
+func (s *Session) Lose() {
+	select {
+	case s.Done <- pause.ErrHeld:
+	default:
+	}
+}
+
 // Signal sends a signal to the program, and to the command that started it.
 func (s *Session) Signal(sig os.Signal) {
 	s.Cmd.Process.Signal(sig)
@@ -1855,29 +1865,70 @@ func (s *Session) agree(stage int) error {
 	return s.Agree(s.ctx, stage == 2)
 }
 
+// asCPP has what c++filt said before: a program may load a patched library
+// many times a second, and each load waits for hcc.
+var asCPP = struct {
+	sync.Mutex
+	names map[string]string
+}{names: map[string]string{}}
+
 // demangle makes C++ names readable. It leaves them alone if c++filt is
 // missing.
 func demangle(names []string) []string {
 	if len(names) == 0 {
 		return nil
 	}
-	in := slices.Clone(names)
-	for i, n := range in {
-		if runtime.GOOS == "darwin" && strings.HasPrefix(n, "_Z") {
-			in[i] = "_" + n // c++filt expects the symbol, not the C++ name
+	asCPP.Lock()
+	defer asCPP.Unlock()
+	if len(asCPP.names) > 10000 {
+		clear(asCPP.names)
+	}
+	var unknown, in []string
+	for _, n := range names {
+		if _, ok := asCPP.names[n]; ok {
+			continue
+		}
+		unknown = append(unknown, n)
+		if runtime.GOOS == "darwin" {
+			if strings.HasPrefix(n, "_Z") {
+				n = "_" + n // c++filt expects the symbol, not the C++ name
+			} else {
+				n = inC(n)
+			}
+		}
+		in = append(in, n)
+	}
+	if len(unknown) > 0 {
+		cmd := exec.Command("c++filt")
+		cmd.Stdin = strings.NewReader(strings.Join(in, "\n") + "\n")
+		b, err := cmd.Output()
+		said := strings.Split(strings.TrimSpace(string(b)), "\n")
+		if err != nil || len(said) != len(unknown) {
+			return names
+		}
+		for i, n := range unknown {
+			asCPP.names[n] = said[i]
 		}
 	}
-	cmd := exec.Command("c++filt")
-	cmd.Stdin = strings.NewReader(strings.Join(in, "\n") + "\n")
-	b, err := cmd.Output()
-	out := strings.Split(strings.TrimSpace(string(b)), "\n")
-	if err != nil || len(out) != len(names) {
-		return names
-	}
-	for i := range out {
-		if runtime.GOOS == "darwin" && out[i] == in[i] {
-			out[i] = strings.TrimPrefix(names[i], "_") // a C function
-		}
+	out := make([]string, len(names))
+	for i, n := range names {
+		out[i] = asCPP.names[n]
 	}
 	return out
+}
+
+var (
+	symbolWord = regexp.MustCompile(`(^|[ (*&])_[A-Za-z0-9_][\w$]*(\.\w+)*`)
+	fileName   = regexp.MustCompile(`\.([chimoa]|ii|mm|cc|cp|cpp|cxx|c\+\+|cppm|ixx|hh|hpp|hxx|ipp|inl|dylib|so)$`)
+)
+
+// inC removes the underscore that macOS puts before the names of C in symbols.
+func inC(text string) string {
+	return symbolWord.ReplaceAllStringFunc(text, func(m string) string {
+		name := strings.TrimLeft(m, " (*&")
+		if strings.HasPrefix(name, "_Z") || strings.HasPrefix(name, "__Z") || fileName.MatchString(name) {
+			return m
+		}
+		return m[:len(m)-len(name)] + name[1:]
+	})
 }

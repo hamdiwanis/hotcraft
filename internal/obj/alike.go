@@ -2,6 +2,7 @@ package obj
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/hamdiwanis/hotcraft/internal/x86"
 )
@@ -21,7 +22,8 @@ func (a *Atom) Alike(code []byte, arm64 bool, address func(uint64) bool) bool {
 		threads = threads || r.ThreadLocal
 	}
 	if arm64 {
-		return !free || tableARM(code)
+		macOS := strings.HasPrefix(a.Section, "__") // hcc's options change no code there
+		return !free && !macOS || tableARM(code)
 	}
 	is, was := outline(a.Data, a.Relocs, address), outline(code, nil, address)
 	if is == nil || was == nil || was.table && !is.table {

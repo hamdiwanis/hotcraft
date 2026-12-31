@@ -66,6 +66,11 @@ func TestCommandsOfAnotherBuild(t *testing.T) {
 			}
 			contains(t, a.edit("far.c", "return 1;", "return *s.v;"), "↻", why)
 			a.want(a.next(), "far", "1")
+
+			from := len(a.snapshot(&a.log))
+			a.hcc("restart")
+			a.waitLogFrom(from, "not restarted: build the program again")
+			a.waitLogFrom(from, gives)
 		})
 	}
 }

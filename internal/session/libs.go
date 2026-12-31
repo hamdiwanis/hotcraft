@@ -240,6 +240,8 @@ func (s *Session) fill(m *module, in []*member, built func(*unit) (compiled, str
 			m.prog.Foreign[src] = s.differs(p, c)
 			p.other = m.prog.Foreign[src] != "" && p.unit.Repeats()
 			p.blind = p.other && m.im.Quiet()
+		} else if p.unit.merged() {
+			m.prog.Unsure[src] = &link.Unsure{Why: s.differs(p, c), File: c.file}
 		}
 		p.built = m.prog.Objects[src]
 	}
@@ -710,7 +712,7 @@ func (s *Session) fit(m *module, in []*member, why func(*unit) string) bool {
 	p := m.prog
 	p.Globals = m.known(m.im.Globals)
 	for n, k := range p.Globals {
-		if m.im.Library.Exports[n] {
+		if k.Open = m.im.Library.Names[n]; m.im.Library.Exports[n] {
 			k.Bind = n
 		}
 	}
@@ -1108,7 +1110,7 @@ func (s *Session) lacking() (out []string) {
 	list, _ := s.Conn.Images()
 	for _, l := range list {
 		fi, err := os.Stat(l.Path)
-		if _, ok := s.images[l.ID]; ok || err != nil || system(l.Path) {
+		if _, ok := s.images[l.ID]; ok || err != nil || system(l.Path) || l.From == s.Conn.Exe {
 			continue
 		}
 		m := &module{path: l.Path, built: fi.ModTime()}
@@ -2168,10 +2170,10 @@ func (s *Session) load(mods []*module, patches []*link.Patch, res *Result, old *
 	if before, err := s.Conn.CrashedBefore(); err == nil {
 		for _, c := range before {
 			if s.basis != nil {
-				s.basis.crashed = append(s.basis.crashed, c) // Learn has to know this patch
+				s.basis.crashed = append(s.basis.crashed, crashedIn{c, s.functions(places(c))}) // Learn has to know this patch
 				continue
 			}
-			s.early = append(s.early, s.describe(c))
+			s.early = append(s.early, s.describe(crashedIn{raw: c}))
 		}
 	}
 	for _, r := range append(jumps, back...) {

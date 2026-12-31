@@ -15,6 +15,16 @@ import (
 
 const null = "*(volatile int *)8 = 1;"
 
+// zero is a divisor that crashes ratio(), divided the name of the crash, and
+// dividing the exit code. damaged is the signal after a wrong call of free.
+var zero, divided, dividing, damaged = "(b - 2)", "floating point exception", 136, "aborted"
+
+func init() {
+	if runtime.GOARCH == "arm64" { // x / 0 is 0
+		zero, divided, dividing, damaged = "*(volatile int *)(long)(b - 2)", "segmentation fault", 139, "trace/BPT trap"
+	}
+}
+
 // matches checks a text for patterns.
 func (a *app) matches(said string, patterns ...string) {
 	a.t.Helper()
@@ -82,12 +92,17 @@ func (a *app) kept(before state) state {
 
 func TestCrashContinue(t *testing.T) {
 	t.Parallel()
-	a := startProgram(t, "crash")
+	files := sources(t, "crash")
+	if runtime.GOARCH == "arm64" { // a large argument is a copy of the caller's, which may have changed
+		files["main.cpp"] = strings.Replace(files["main.cpp"], "Pair p, Big big,", "Pair p, const Big &big,", 1)
+	}
+	a := buildFiles(t, files, func(string) []string { return []string{"-g", "-O0"} })
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil)
 	before := a.next()
 	for _, c := range []struct{ name, old, crash, said, goes string }{
 		{"arguments", "\tcounter++;\n", null + "\tcounter++;\n", `\(segmentation fault\) in args\(int, .*\) at main\.cpp:\d+, called by main at main\.cpp:\d+\n`, `args\(.*\) runs again`},
 		{"method", "size += steps[3];", null, `in Shape::grow\(int\) at main\.cpp`, `Shape::grow\(int\) runs again`},
-		{"division", "a / b", "a / (b - 2)", `\(floating point exception\) in ratio\(int, int\) at`, `ratio\(int, int\) runs again`},
+		{"division", "a / b", "a / " + zero, `\(` + divided + `\) in ratio\(int, int\) at`, `ratio\(int, int\) runs again`},
 		{"library", "strlen(text)", "strlen(text - (size_t)text)", `in \w*strlen\w*, called by length\(char const\*\) at main\.cpp:\d+, called by main at`, `length\(char const\*\) runs again`},
 		{"assert", "n < 8", "n < 7", `\((aborted|abort trap)\) in __assert\w+, called by checked\(int\) at main\.cpp`, `checked\(int\) runs again`},
 		{"exception", "n == 8", "n == 7", `\((aborted|abort trap)\) in __cxa_throw, called by thrower\(int\) at main\.cpp`, `thrower\(int\) runs again`},
@@ -106,16 +121,17 @@ func TestCrashAgain(t *testing.T) {
 	t.Parallel()
 	a := startProgram(t, "crash")
 	before := a.next()
-	a.crashes("a / b", "a / (b - 2)")
+	nought := strings.Replace(zero, "- 2", "* 0", 1)
+	a.crashes("a / b", "a / "+zero)
 
 	// These leave it waiting.
-	a.matches(a.saves("the program still waits", "main.cpp", "a / (b - 2)", "a / (b - 2) +"), "compile error")
-	a.matches(a.saves("the program still waits", "main.cpp", "a / (b - 2) +", "a / (b - 2)"), "no function changed")
+	a.matches(a.saves("the program still waits", "main.cpp", "a / "+zero, "a / "+zero+" +"), "compile error")
+	a.matches(a.saves("the program still waits", "main.cpp", "a / "+zero+" +", "a / "+zero), "no function changed")
 
-	a.matches(a.crashesAgain("a / (b - 2)", "a / (b * 0)"), `ratio\(int, int\) runs again`, `floating point exception\) in ratio`)
+	a.matches(a.crashesAgain("a / "+zero, "a / "+nought), `ratio\(int, int\) runs again`, divided+`\) in ratio`)
 	// The cause may be elsewhere.
-	a.matches(a.crashesAgain("return n + opened;", "int more = 0; return n + opened + more;"), `ratio\(int, int\) runs again`, `floating point exception\) in ratio`)
-	a.goesOn("a / (b * 0)", "a / b")
+	a.matches(a.crashesAgain("return n + opened;", "int more = 0; return n + opened + more;"), `ratio\(int, int\) runs again`, divided+`\) in ratio`)
+	a.goesOn("a / "+nought, "a / b")
 	a.kept(before)
 }
 
@@ -164,9 +180,9 @@ func TestCrashThread(t *testing.T) {
 	}
 
 	// Another one crashes meanwhile.
-	a.matches(a.crashesAgain("a / b", "a / (b - 2)"), `side\(int\) runs again`)
+	a.matches(a.crashesAgain("a / b", "a / "+zero), `side\(int\) runs again`)
 	a.waitLog("It waits like the one before")
-	said := a.saves(`ratio(int, int) runs again`, "main.cpp", "a / (b - 2)", "a / b", null+" side_runs++;", "\tside_runs++;")
+	said := a.saves(`ratio(int, int) runs again`, "main.cpp", "a / "+zero, "a / b", null+" side_runs++;", "\tside_runs++;")
 	a.matches(said, `side\(int\) runs again`)
 	a.kept(before)
 }
@@ -176,22 +192,21 @@ const crowd = `#include <pthread.h>
 #include <unistd.h>
 
 enum { N = 40 };
-static pthread_barrier_t all;
-static int done;
+static int ready, done;
 
 int work(int i) {
-	return 10 / (i - i);
+	return 10 / *(volatile int *)(long)(i - i);
 }
 
 static void *worker(void *arg) {
-	pthread_barrier_wait(&all);
+	__atomic_add_fetch(&ready, 1, __ATOMIC_SEQ_CST);
+	while (__atomic_load_n(&ready, __ATOMIC_SEQ_CST) < N) usleep(100);
 	work((int)(long)arg);
 	__atomic_add_fetch(&done, 1, __ATOMIC_SEQ_CST);
 	return 0;
 }
 
 int main(int argc, char **argv) {
-	pthread_barrier_init(&all, 0, N);
 	for (int tick = 1, begun = 0;; tick++) {
 		pthread_t t;
 		if (!begun && !access(argv[1], F_OK))
@@ -210,7 +225,7 @@ func TestCrashCrowd(t *testing.T) {
 	a.start("", nil, filepath.Join(a.dir, "begin"))
 	before := a.next()
 	a.touch("begin")
-	line := regexp.MustCompile(`^hcc ✗ (?:the program|(\d+) threads) crashed \(floating point exception\) in work at main\.c:\d+, called by worker at main\.c`)
+	line := regexp.MustCompile(`^hcc ✗ (?:the program|(\d+) threads) crashed \(segmentation fault\) in work at main\.c:\d+, called by worker at main\.c`)
 	messages := 0
 	a.poll("all threads to wait", func() bool {
 		messages = 0
@@ -227,7 +242,7 @@ func TestCrashCrowd(t *testing.T) {
 	if messages > 20 {
 		t.Errorf("%d messages about the same", messages)
 	}
-	a.matches(a.saves("the program goes on", "main.c", "(i - i)", "(i - i + 1)"), `the program goes on: work runs again in 40 threads`)
+	a.matches(a.saves("the program goes on", "main.c", "*(volatile int *)(long)(i - i)", "(i - i + 1)"), `the program goes on: work runs again in 40 threads`)
 	a.poll("all threads to go on", func() bool { return a.next()["done"] == "40" })
 	a.want(a.next(), "pid", before["pid"])
 }
@@ -268,7 +283,11 @@ func TestCrashLeaf(t *testing.T) {
 // The program crashes while the save that fixes it is compiled.
 func TestCrashDuringCompile(t *testing.T) {
 	t.Parallel()
-	a := build(t, "crash")
+	files := sources(t, "crash")
+	if runtime.GOARCH == "arm64" {
+		files["main.cpp"] = strings.Replace(files["main.cpp"], "a / b", "a / (b ? b : *(volatile int *)nullptr)", 1)
+	}
+	a := buildFiles(t, files, func(string) []string { return []string{"-g", "-O0"} })
 	zero, slow := filepath.Join(a.dir, "zero"), filepath.Join(a.dir, "slow")
 	compiler := filepath.Join(a.dir, "compiler")
 	os.WriteFile(compiler, []byte("#!/bin/sh\n[ ! -e '"+slow+"' ] || { rm '"+slow+"'; : > '"+zero+"'; sleep 1; }\nexec "+env("CXX", "c++")+" \"$@\"\n"), 0o755)
@@ -279,8 +298,8 @@ func TestCrashDuringCompile(t *testing.T) {
 	a.start("off", nil)
 	before := a.next()
 	os.WriteFile(slow, nil, 0o644)
-	said := a.goesOn("a / b", "b ? a / b : 42")
-	a.matches(said, `(?s)crashed \(floating point exception\) in ratio\(int, int\) at .*It waits.*✓ patched ratio.*goes on: ratio\(int, int\) runs again`)
+	said := a.goesOn("return a / ", "return b == 0 ? 42 : a / ")
+	a.matches(said, `(?s)crashed \(`+divided+`\) in ratio\(int, int\) at .*It waits.*✓ patched ratio.*goes on: ratio\(int, int\) runs again`)
 	a.kept(before)
 }
 
@@ -386,12 +405,12 @@ func TestCrashCommands(t *testing.T) {
 		t.Errorf("nothing to skip: %v, %s", err, out)
 	}
 	next := a.watch()
-	a.crashes("return a / b;", "return a == 85 ? 1 : a / (b - 2);")
+	a.crashes("return a / b;", "return a == 85 ? 1 : a / "+zero+";")
 	next("patched")
 	if e := next("crashed"); e.Signal == "" || !strings.Contains(e.Message, "in ratio(int, int) at main.cpp:") {
 		t.Errorf("event %+v", e)
 	}
-	a.says("status", "waiting after a crash", "last: the program crashed (floating point exception) in ratio(int, int)")
+	a.says("status", "waiting after a crash", "last: the program crashed ("+divided+") in ratio(int, int)")
 	if said, err := a.hcc("status"); err != nil || strings.Contains(said, "not run yet") {
 		t.Errorf("ratio(int, int) has run: %v %s", err, said)
 	}
@@ -411,15 +430,15 @@ func TestCrashCommands(t *testing.T) {
 	out := a.snapshot(&a.out)
 	a.want(parse(out[len(out)-1]), "quot", "0", "pid", before["pid"])
 
-	a.goesOn("a == 85 ? 1 : a / (b - 2)", "a / b")
+	a.goesOn("a == 85 ? 1 : a / "+zero, "a / b")
 	a.kept(before)
 
 	// The program starts again without a save too, with the code that crashes.
-	a.crashes("return a / b;", "return a / (b - 2);")
+	a.crashes("return a / b;", "return a / "+zero+";")
 	from = len(a.snapshot(&a.log))
 	a.restart()
 	a.waitLogFrom(from, "It waits")
-	a.matches(a.goesOn("return a / (b - 2);", "return a / b;"), `ratio\(int, int\) runs again`)
+	a.matches(a.goesOn("return a / "+zero+";", "return a / b;"), `ratio\(int, int\) runs again`)
 	if after := a.next(); after["pid"] == before["pid"] || after["quot"] != "42" || after.num("counter") != after.num("tick") {
 		t.Errorf("not a fresh start: %v", after)
 	}
@@ -437,6 +456,10 @@ func TestCrashHopeless(t *testing.T) {
 		{"heap", "return \"one\";", "free((void *)8); return \"one\";", "so the heap is damaged"},
 		{"stack", "return \"one\";", "volatile char b[8]; for (int i = 0; i < 64; i++) b[i] = 'A'; " + null + " return \"one\";", "its stack is damaged"},
 	}
+	if runtime.GOOS == "darwin" || runtime.GOARCH == "amd64" { // elsewhere, a frame is above what a function returns with
+		cases = append(cases, struct{ name, old, crash, why string }{"caller", "return \"one\";",
+			"volatile long b[1]; getpid(); b[1] = b[2] = b[3] = b[4] = b[5] = 0; " + null + " return \"one\";", "nobody knows what called title()"})
+	}
 	if runtime.GOOS == "linux" { // malloc finds the damage while it holds its lock
 		cases = append(cases, struct{ name, old, crash, why string }{"heap lock", "return \"one\";",
 			"char *p = (char *)malloc(40000); memset(p + 40000, 0xff, 32); return malloc(60000) ? \"one\" : \"\";", "malloc"},
@@ -448,6 +471,7 @@ func TestCrashHopeless(t *testing.T) {
 			a := startBuild(t, "crash")
 			before := a.next()
 			said := a.saves("The next save starts it again", "main.cpp", c.old, c.crash)
+			said = strings.ReplaceAll(said, "std::__1::", "std::")
 			a.matches(said, `the program crashed \(`, "It can't go on: .*"+regexp.QuoteMeta(c.why))
 			from := len(a.snapshot(&a.log))
 			a.edit("main.cpp", c.crash, c.old)
@@ -471,21 +495,28 @@ func TestCrashSmallStack(t *testing.T) {
 	a := build(t, "crash")
 	a.env = []string{"SMALL=1"}
 	a.start("", nil)
-	a.tryEdit("main.cpp", "a / b", "a / (b - 2)")
-	a.ends(136)
+	if runtime.GOOS == "darwin" { // the system takes no smaller one than hotcraft needs
+		before := a.next()
+		a.crashes("a / b", "a / "+zero)
+		a.goesOn("a / "+zero, "a / b")
+		a.kept(before)
+		return
+	}
+	a.tryEdit("main.cpp", "a / b", "a / "+zero)
+	a.ends(dividing)
 }
 
 func TestCrashRestart(t *testing.T) {
 	t.Parallel()
 	a := startRebuild(t, "crash")
 	before := a.next()
-	a.crashes("a / b", "a / (b - 2)")
+	a.crashes("a / b", "a / "+zero)
 	a.touch("broken")
 	from := len(a.snapshot(&a.log))
 	a.edit("main.cpp", "struct Big {\n\tlong v[4];", "struct Big {\n\tlong v[4], w;", "big = {{1, 2, 3, 4}}", "big = {{1, 2, 3, 4}, 5}")
 	a.waitLogFrom(from, "the build failed (exit status 3); the program still waits")
 	os.Remove(filepath.Join(a.dir, "broken"))
-	second := a.restarted(before, "main.cpp", "a / (b - 2)", "a / b")
+	second := a.restarted(before, "main.cpp", "a / "+zero, "a / b")
 
 	// Patched, but there is no way back into it.
 	a.crashes("while (n > 0) sum += n--;", "while (n > 0) sum += n--; "+null)
@@ -545,7 +576,7 @@ func TestCrashQuit(t *testing.T) {
 		sig   syscall.Signal
 		code  int
 	}{
-		{false, syscall.SIGINT, 136}, // the crash's own
+		{false, syscall.SIGINT, dividing}, // the crash's own
 		{true, syscall.SIGINT, 130},
 		{false, syscall.SIGTERM, 143},
 		{false, syscall.SIGKILL, -1},
@@ -558,7 +589,7 @@ func TestCrashQuit(t *testing.T) {
 			}
 			a := start(t, "crash")
 			pid := a.next().num("pid")
-			a.crashes("a / b", "a / (b - 2)")
+			a.crashes("a / b", "a / "+zero)
 			if !alive(pid) {
 				t.Fatal("the program doesn't wait")
 			}

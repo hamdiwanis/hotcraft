@@ -1,5 +1,15 @@
 package code
 
+// probes reports whether clang's code at an offset calls the Mac function that
+// touches a large frame, whose size is in x9. It keeps all other registers.
+func probes(code []byte, at int) bool {
+	if at < 12 || at+4 > len(code) || le.Uint32(code[at:]) != 0xd63f0200 { // blr x16
+		return false
+	}
+	set := le.Uint32(code[at-12:])
+	return set&0x1f == 9 && set>>23&0x3f == 0x25 && le.Uint32(code[at-8:])&0x9f00001f == 0x90000010 && le.Uint32(code[at-4:])&0xffc003ff == 0xf9400210
+}
+
 // arm64 decodes an arm64 instruction. What it doesn't know about, it takes for
 // something that reads and changes its operands.
 func arm64(b []byte) (insn, error) {
@@ -253,6 +263,13 @@ func arm64(b []byte) (insn, error) {
 		}
 	case w&0x5f000000 == 0x1f000000:
 		in.reads, in.writes = append(in.reads, Vec+n, Vec+m, Vec+a), append(in.writes, Vec+d)
+	case w&0xbfe0fc00 == 0x0ea01c00 && n == m: // mov of a vector
+		in.reads, in.writes = append(in.reads, Vec+n), append(in.writes, Vec+d)
+	case w&0x9f800400 == 0x0f000400 && w>>19&15 != 0: // a shift by an immediate
+		in.reads, in.writes = append(in.reads, Vec+n), append(in.writes, Vec+d)
+		if w>>29&1 == 1 || w>>12&1 == 1 || w>>15&1 == 1 && w>>30&1 == 1 { // some add to the register, or keep a part of it
+			in.reads = append(in.reads, Vec+d)
+		}
 	case w&0x9f800000 == 0x0f000000: // a vector of immediates
 		in.writes = append(in.writes, Vec+d)
 	case w&0x0e3e0c00 == 0x0e200800: // one operand

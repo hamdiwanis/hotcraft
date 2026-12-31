@@ -149,6 +149,10 @@ int into(int k) { static int n = 3; int *p = &n; *p += out(k); { static int n = 
 int f(int k) { %s return twice(k); }
 `
 	first := map[string]byte{}
+	under := ""
+	if runtime.GOOS == "darwin" {
+		under = "_"
+	}
 	for _, extra := range []string{"", `say("a"); say("b");`} {
 		f, had := compile(t, ".c", fmt.Sprintf(source, extra), "-O2"), 0
 		for _, a := range f.Atoms {
@@ -168,7 +172,7 @@ int f(int k) { %s return twice(k); }
 			t.Errorf("%d variables", had)
 		}
 	}
-	if a, b := first["n@twice"]+first["twice.n"], first["n@twice#2"]+first["twice.n@twice"]; a != 1 || b != 2 { // of gcc, of clang
+	if a, b := first["n@twice"]+first[under+"twice.n"], first["n@twice#2"]+first[under+"twice.n@"+under+"twice"]; a != 1 || b != 2 { // of gcc, of clang
 		t.Errorf("the statics are mixed up: %v", first)
 	}
 }
@@ -314,9 +318,6 @@ int *g(void) { more = 1; return &taken; }
 			t.Fatalf("no %s", n)
 		}
 		r, w := f.Uses(s.Atom)
-		if runtime.GOARCH != "amd64" {
-			want = [2]bool{true, true}
-		}
 		if r != want[0] || w != want[1] {
 			t.Errorf("%s: read %v, written %v, want %v", n, r, w, want)
 		}

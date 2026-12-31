@@ -157,7 +157,13 @@ func TestTakeAlong(t *testing.T) {
 // What a running program can't take in odd places, it takes before it starts.
 func TestTakeOddAlong(t *testing.T) {
 	t.Parallel()
-	a := startBuild(t, "odd")
+	a := buildWith(t, "odd", func(name string) []string {
+		if name == "" && runtime.GOOS == "darwin" {
+			return []string{"-g", "-Wl,-U,_maybe"}
+		}
+		return []string{"-g", "-O0"}
+	})
+	a.startBuild()
 	st := a.next()
 	along := func(want, file string, pairs ...string) {
 		t.Helper()

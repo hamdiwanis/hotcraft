@@ -199,3 +199,14 @@ void g(void) { __asm__("lea .Ltext(%rip), %rax"); }`
 		}
 	}
 }
+
+func TestFingerprintTypeName(t *testing.T) {
+	const text = "struct A { virtual ~A() {} virtual int n() { return 1; } }; int f() { A a; return a.n(); }\n"
+	print := func(more string) string {
+		f := compile(t, ".cpp", text+more, "-O0")
+		return f.Fingerprint(def(f, "_ZTS1A").Atom)
+	}
+	if print("") != print("struct B { long n[9] = {5}; }; B b() { return {}; }") {
+		t.Error("another constant changes the name of a type")
+	}
+}

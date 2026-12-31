@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -245,8 +246,23 @@ func TestVariablesStay(t *testing.T) {
 	t.Parallel()
 	g := startGame(t, "2", "3")
 	g.round("inner one")
-	r := g.save("\t\t\tint left = 1000;\n", "\t\t\tint more[40];\n\t\t\tint left = 1000;\n",
-		"tick++ ? \"inner one\"", "(more[1] = tick++) ? \"inner two\"")
+	edit := []string{"\t\t\tint left = 1000;\n", "\t\t\tint more[40];\n\t\t\tint left = 1000;\n",
+		"tick++ ? \"inner one\"", "(more[1] = tick++) ? \"inner two\""}
+	if runtime.GOARCH == "arm64" { // it can't move the variables of a running call
+		g.write("main.c", strings.NewReplacer(edit...).Replace(rounds))
+		_, err := g.Patch(t.Context(), map[string]bool{filepath.Join(g.dir, "main.c"): true}, nil)
+		if err == nil || !strings.Contains(err.Error(), "main runs until the program ends, and can't go on in its new code") {
+			t.Fatalf("not refused: %v", err)
+		}
+		g.round("inner one")
+		if r := g.save("inner one", "inner three"); r.Stays != "" {
+			t.Fatalf("it stays: %v", r.Why)
+		}
+		g.round("inner one")
+		g.round("inner three")
+		return
+	}
+	r := g.save(edit...)
 	if r.Stays != "" {
 		t.Fatalf("it stays: %v", r.Why)
 	}

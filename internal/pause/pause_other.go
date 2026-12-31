@@ -5,14 +5,35 @@ package pause
 import (
 	"errors"
 	"os/exec"
+	"runtime"
 	"syscall"
+	"time"
+	"unsafe"
 )
 
 // New returns nil: on this system the agent stops threads itself.
 func New(pid, except int) Pauser { return nil }
 
-// Wait waits for a program to end.
-func Wait(cmd *exec.Cmd) error { return cmd.Wait() }
+// Wait waits for a program to end. While a debugger is attached, the program is
+// the debugger's child, and an ordinary wait fails.
+func Wait(cmd *exec.Cmd) error {
+	if kq, err := PIDFD(cmd.Process.Pid); err == nil {
+		Over(cmd.Process.Pid, kq)
+		for t := time.Now(); runtime.GOOS == "darwin" && !ours(cmd.Process.Pid); time.Sleep(10 * time.Millisecond) {
+			if time.Since(t) > time.Second {
+				return ErrHeld
+			}
+		}
+	}
+	return cmd.Wait()
+}
+
+func ours(pid int) bool {
+	const waitid, byPID, exited, leave = 173, 1, 4, 0x20
+	var info [16]uint64
+	_, _, e := syscall.Syscall6(waitid, byPID, uintptr(pid), uintptr(unsafe.Pointer(&info)), exited|leave, 0, 0)
+	return e != syscall.ECHILD
+}
 
 // Ran returns 0: the agent says it with the stacks.
 func Ran(pid int, thread uint64) uint64 { return 0 }

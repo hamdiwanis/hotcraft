@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -350,7 +351,7 @@ func TestRestartStops(t *testing.T) {
 		})
 		during("the generate command", "v2", func(t *testing.T, a *app) {
 			a.put("in.txt", "one")
-			a.put("gen.sh", "[ -e done ] || { touch done; sleep 1000 & echo $$ $! > hung; wait; }; sed -i s/v1/v2/ main.cpp")
+			a.put("gen.sh", "[ -e done ] || { touch done; sleep 1000 & echo $$ $! > hung; wait; }; sed -i.old s/v1/v2/ main.cpp")
 			a.configured(settings{"generate": "sh gen.sh", "generate_from": []string{"in.txt"}})
 			a.put("in.txt", "the second one")
 		})
@@ -557,15 +558,19 @@ func TestStopDebugged(t *testing.T) {
 	eachDebugger(t, func(t *testing.T, name string) {
 		a := build(t, "app")
 		a.start("off", nil)
-		a.debug(name)
+		d := a.debug(name)
 		a.cmd.Process.Signal(syscall.SIGTERM)
 		a.waitLog("a debugger holds the program")
-		at := time.Now()
 		a.cmd.Process.Signal(syscall.SIGTERM)
-		a.ends(137)
-		if took := time.Since(at); took > 5*time.Second {
-			t.Errorf("it took %v to end", took)
+		select {
+		case <-a.over:
+		case <-time.After(5 * time.Second):
+			t.Error("hotcraft goes on")
 		}
+		if runtime.GOOS == "darwin" { // the program only dies now, and it has hotcraft's output
+			d.cmd.Process.Kill()
+		}
+		a.ends(137)
 	})
 }
 

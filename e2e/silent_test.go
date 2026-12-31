@@ -63,7 +63,7 @@ int main() {
 }
 `}, func(string) []string { return append([]string{"-g"}, options...) })
 			if strings.HasSuffix(name, "library") {
-				a.sh(env("CC", "cc"), "-shared", "-o", "libpoint.so", "point.c.o")
+				a.sh(append([]string{env("CC", "cc"), "-shared", "-o", "libpoint.so", "point.c.o"}, installed(a.dir+"/libpoint.so")...)...)
 				a.sh(env("CXX", "c++"), "-o", "app", "main.cpp.o", a.dir+"/libpoint.so")
 			}
 			a.start(os.Getenv("HOTCRAFT_FAST"), nil)
@@ -283,7 +283,7 @@ int main() {
 			})
 			parts := []string{"in_c.c.o", "in_cc.cpp.o", "before.c.o"}
 			if strings.HasSuffix(name, "library") {
-				a.sh(append([]string{env("CXX", "c++"), "-shared", "-o", "libsee.so"}, parts...)...)
+				a.sh(slices.Concat([]string{env("CXX", "c++"), "-shared", "-o", "libsee.so"}, installed(a.dir+"/libsee.so"), parts)...)
 				parts = []string{a.dir + "/libsee.so"}
 			}
 			a.sh(slices.Concat([]string{env("CXX", "c++"), "-o", "app", "main.cpp.o"}, parts, options)...)

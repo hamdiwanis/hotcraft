@@ -14,7 +14,8 @@ import (
 func starving(t *testing.T, files ...string) (s *Session, dir string) {
 	t.Helper()
 	s, dir = slowly(t, 0, files...)
-	now, err := exec.Command("nice").Output()
+	const nice = "ps -o nice= -p "
+	now, err := exec.Command("sh", "-c", nice+"$$").Output()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -23,7 +24,7 @@ func starving(t *testing.T, files ...string) (s *Session, dir string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	write(t, path, strings.NewReplacer("*/slow*", "*", "[ -e hang ]", `[ "$(nice)" -gt `+strings.TrimSpace(string(now))+" ]").Replace(string(b)))
+	write(t, path, strings.NewReplacer("*/slow*", "*", "[ -e hang ]", `[ "$(`+nice+`$$)" -gt `+strings.TrimSpace(string(now))+" ]").Replace(string(b)))
 	return s, dir
 }
 

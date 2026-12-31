@@ -262,7 +262,7 @@ func (s *Session) changes() (units []*unit, done func(yes bool), err error) {
 	if err != nil {
 		done(false)
 	}
-	return units, done, err
+	return units, done, readable(err)
 }
 
 // asBuilt describes the program as it is on disk.
@@ -431,7 +431,7 @@ func (s *Session) used() (why []string) {
 func (s *Session) sources() ([]*unit, error) {
 	var out, late []*unit
 	unsure := s.exe.prog.Unsure
-	named := slices.ContainsFunc(s.disk.in, func(m *member) bool { return m.locals != nil })
+	named := !s.disk.image.Mixed() && slices.ContainsFunc(s.disk.in, func(m *member) bool { return m.locals != nil })
 	for _, m := range s.disk.in {
 		u := m.of
 		if !s.disk.has[u.Source] {

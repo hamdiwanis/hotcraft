@@ -330,7 +330,11 @@ int works(int x) {
 
 	const helper, other = "return x ? 1 : 7;", "return x ? 2 : 7;"
 	said := a.both(map[string]string{"plain.cpp": a.read("plain.cpp", null, ""), "fast.cpp": a.read("fast.cpp", helper, other)})
-	contains(t, said, "a function that crashed is running, and its old code doesn't go with the new")
+	running := "a function that crashed"
+	if runtime.GOOS == "darwin" { // the agent looks behind the signal handler
+		running = "works(int)"
+	}
+	contains(t, said, running+" is running, and its old code doesn't go with the new")
 	printed := len(a.snapshot(&a.out))
 	a.matches(a.saves("the program goes on", "fast.cpp", other, helper), `plain\(int\) runs again`)
 	a.want(a.next(), "works", "1201", "pid", first["pid"])

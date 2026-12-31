@@ -56,6 +56,9 @@ func (f *File) Debug() (*dwarf.Data, error) {
 	if err != nil {
 		return nil, err
 	}
+	if m.Section("__debug_info") == nil && f.lines != nil {
+		return f.lines, nil // assembly code with only .loc
+	}
 	return m.DWARF()
 }
 

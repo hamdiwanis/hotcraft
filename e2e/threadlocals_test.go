@@ -194,7 +194,8 @@ func TestThreadLocalNamesake(t *testing.T) {
 	}
 }
 
-// A program without thread-locals gets one, and starts again without a build.
+// A program without thread-locals gets one, and starts again without a build. On
+// macOS that needs one.
 func TestFirstThreadLocalRestart(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct{ before, after string }{
@@ -208,10 +209,19 @@ func TestFirstThreadLocalRestart(t *testing.T) {
 				"count.cpp": "#include <vector>\nint count() { " + c.before + " return ++n; }\n",
 				"main.cpp":  "#include <cstdio>\n#include <thread>\n#include <unistd.h>\nint count();\nint main() {\n\tfor (int tick = 1;; tick++) {\n\t\tint other = 0;\n\t\tstd::thread([&] { other = count(); }).join();\n\t\tprintf(\"tick=%d count=%d other=%d pid=%d\\n\", tick, count(), other, (int)getpid());\n\t\tfflush(stdout);\n\t\tusleep(5000);\n\t}\n}\n",
 			}, func(string) []string { return []string{"-g", "-O0", "-pthread"} })
-			a.start(os.Getenv("HOTCRAFT_FAST"), nil)
-			a.next()
-			a.edit("count.cpp", c.before, c.after)
-			a.restart()
+			if runtime.GOOS == "darwin" {
+				a.startBuild()
+				if said := a.edit("count.cpp", c.before, c.after); strings.Contains(said, "✓ patched") {
+					a.restart()
+				}
+				a.waitLogFrom(0, "● restarted")
+				a.waitLogFrom(0, "this needs a build: new thread-local variable: ")
+			} else {
+				a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+				a.next()
+				a.edit("count.cpp", c.before, c.after)
+				a.restart()
+			}
 			if st := a.next(); st.num("count") != st.num("tick") || st["other"] != "1" {
 				t.Errorf("each thread has its own, and one that begins again: %v", st)
 			}

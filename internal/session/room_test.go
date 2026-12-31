@@ -26,7 +26,9 @@ type house struct {
 	give  []uint64
 }
 
-func newHouse(t *testing.T, jump, exe uint64) *house {
+func newHouse(t *testing.T, jump, exe uint64) *house { return housed(t, jump, exe, 64*mib) }
+
+func housed(t *testing.T, jump, exe, size uint64) *house {
 	t.Helper()
 	ours, theirs := net.Pipe()
 	t.Cleanup(func() { ours.Close() })
@@ -36,7 +38,7 @@ func newHouse(t *testing.T, jump, exe uint64) *house {
 		theirs.Write(append(le.AppendUint32(le.AppendUint32(nil, kind), uint32(len(b))), b...))
 	}
 	go func() {
-		first := agent.Hello{Exe: exe, FirstPool: exe - 80*mib, FirstSize: 64 * mib, Page: 4096}
+		first := agent.Hello{Exe: exe, FirstPool: exe - 80*mib, FirstSize: size, Page: 4096}
 		b, _ := binary.Append(nil, le, first)
 		answer(0, b)
 		var head [8]byte
@@ -232,6 +234,21 @@ func TestLibraryRooms(t *testing.T) {
 	h.vacate(two)
 	if len(h.closed) != 3 || !slices.Contains(h.closed, room{lib - 100*mib, lib - 98*mib, lib - 96*mib, lib - 95*mib + 4096}) {
 		t.Errorf("%#x", h.closed)
+	}
+}
+
+// There can be little memory near a program that was running already.
+func TestSmallPool(t *testing.T) {
+	const exe = 0x100000000
+	for size, want := range map[uint64]room{
+		mib:     {exe - 80*mib, exe - 80*mib + mib/2, exe - 80*mib + mib/2, exe - 79*mib - mib/4},
+		2 * mib: {exe - 80*mib, exe - 79*mib, exe - 79*mib, exe - 78*mib - mib/2},
+		8 * mib: {exe - 80*mib, exe - 76*mib, exe - 76*mib, exe - 73*mib},
+	} {
+		h := housed(t, 4, exe, size)
+		if got := h.exe.left(); got != want || h.hookAt != want.dataEnd || h.told(true)+h.hookSize/2 != exe-80*mib+size {
+			t.Errorf("%d MB: %+v, want %+v, hooks at %#x", size/mib, got, want, h.hookAt)
+		}
 	}
 }
 

@@ -222,7 +222,7 @@ func TestLibraryNewGlobals(t *testing.T) {
 	a.edit("shared.h", "int engine_tick();", "int engine_tick();\ninline std::string both = std::to_string(12345);")
 	a.patched(a.edit("engine.cpp", "return scale(7);", "return scale(7) + 100 * (int)both.size();"), "engine_scaled()")
 	var too []string
-	if strings.Contains(env("CXX", "c++"), "clang") {
+	if clang(t) {
 		too = []string{"*"} // clang gives main another stack frame then, and compiles functions of the library in another way
 	}
 	a.patched(a.edit("main.cpp", "int extra() { return 0; }", "int extra() { both.resize(9); return (int)both.size(); }"), append([]string{"extra()"}, too...)...)
@@ -886,13 +886,9 @@ func TestLibraryOfOtherProgram(t *testing.T) {
 	if err := os.WriteFile(p, b, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if runtime.GOOS == "linux" {
-		a.sh("strip", "app")
-	}
+	a.sh("strip", "app")
 	a.start(os.Getenv("HOTCRAFT_FAST"), nil, a.dir)
-	if runtime.GOOS == "linux" {
-		a.waitLog("app doesn't say what it was built from, so only edits of its libraries go live")
-	}
+	a.waitLog("app doesn't say what it was built from, so only edits of its libraries go live")
 	a.patched(a.edit("engine.cpp", "side * side", "side * side + 1"), "Square::area() const")
 	a.edit("plugin.cpp", "counter * 10 + 1", "counter * 10 + 2")
 	a.want(a.loadsPatched("plugin_tick"), "plugin", "9012", "area", "10")

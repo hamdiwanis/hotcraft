@@ -20,7 +20,7 @@ fi
 cd "$(dirname "$0")/.."
 
 root=(--owner=0 --group=0)
-if [[ $(tar --version) == bsdtar* ]]; then root=(--uid 0 --gid 0); fi
+if [[ $(tar --version) == bsdtar* ]]; then root=(--uid 0 --gid 0 --no-mac-metadata --no-xattrs); fi
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

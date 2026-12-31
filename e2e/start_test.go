@@ -515,11 +515,11 @@ func TestEarlyCrash(t *testing.T) {
 	a.start("off", nil)
 	before := a.next()
 	said := make(chan string)
-	go func() { said <- a.crashes("a / b", "a / (b - 2)") }()
+	go func() { said <- a.crashes("a / b", "a / "+zero) }()
 	time.Sleep(300 * time.Millisecond)
 	a.release()
 	a.matches(<-said, `ratio\(int, int\) at`)
-	a.matches(a.goesOn("a / (b - 2)", "a / b"), `ratio\(int, int\) runs again`)
+	a.matches(a.goesOn("a / "+zero, "a / b"), `ratio\(int, int\) runs again`)
 	a.kept(before)
 }
 

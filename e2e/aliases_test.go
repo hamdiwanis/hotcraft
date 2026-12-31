@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"os"
+	"runtime"
 	"testing"
 )
 
@@ -68,7 +69,11 @@ func TestAliasOfAnotherType(t *testing.T) {
 // clang's 64-bit form is one that Go can't read.
 func TestDwarf64(t *testing.T) {
 	t.Parallel()
-	a := buildAliases(t, "-gdwarf64")
+	form := "-gdwarf64"
+	if runtime.GOOS == "darwin" {
+		form = "-gdwarf-4" // Mach-O has no 64-bit form
+	}
+	a := buildAliases(t, form)
 	a.start(os.Getenv("HOTCRAFT_FAST"), nil)
 	a.patched(a.edit("main.cpp", "->b;", "->b + 10;"), "inside()")
 	a.want(a.next(), "first", "5", "count", "7", "inside", "16")

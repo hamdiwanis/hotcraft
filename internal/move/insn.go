@@ -51,6 +51,8 @@ type ins struct {
 	flow   flow
 	to     int // where a jump or branch goes, from the function's start
 	frame  *slot
+	mem    *slot // on arm64, the same from another register, which is base
+	base   int
 	use    regs
 	def    regs
 	key    string // what the instruction does, without its frame offset and its target

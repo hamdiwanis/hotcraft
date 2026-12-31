@@ -12,6 +12,14 @@ func (f *File) Uses(v *Atom) (read, written bool) {
 			if r.Sym.Atom != v {
 				continue
 			}
+			if a.Kind == Text && r.Kind == Page21 {
+				continue // another relocation has the rest of the address
+			}
+			if a.Kind == Text && r.Kind == PageOff12 {
+				load, store := access64(le.Uint32(a.Data[r.Off:]))
+				read, written = read || load, written || store
+				continue
+			}
 			if a.Kind != Text || r.Kind != PCRel32 {
 				return true, true
 			}
@@ -48,6 +56,16 @@ func (a *Atom) instructions() map[uint64]uint64 {
 		at += in.Len
 	}
 	return out
+}
+
+// access64 looks at an arm64 instruction.
+func access64(w uint32) (load, store bool) {
+	if w&0x3b000000 != 0x39000000 {
+		return true, true
+	}
+	opc, vector := w>>22&3, w>>26&1 == 1
+	store = opc == 0 || vector && opc == 2
+	return !store, store
 }
 
 // access looks at an x86-64 instruction up to the address of its operand in

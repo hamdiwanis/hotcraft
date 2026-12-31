@@ -30,12 +30,17 @@ func Stripped(path string) *Image {
 	if obj.Regular(path) != nil {
 		return nil
 	}
+	im := empty(path)
+	if m, err := mac.Open(path); err == nil {
+		m.Close()
+		im.Bare = true
+		return im
+	}
 	e, err := elf.Open(path)
 	if err != nil {
 		return nil
 	}
 	defer e.Close()
-	im := empty(path)
 	im.Bare, im.Static = true, static(e)
 	im.readDynamic(e)
 	return im

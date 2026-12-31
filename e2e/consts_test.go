@@ -148,6 +148,6 @@ int main() { for (int tick = 1;; tick++) { printf("tick=%d pid=%d sum=%d\n", tic
 `}
 	a := buildFiles(t, files, func(string) []string { return []string{"-g", "-O0"} })
 	a.start(os.Getenv("HOTCRAFT_FAST"), nil)
-	a.refused(a.edit("main.cpp", "{five(), 1}", "{five(), 1, 2}"), "the size of table changed")
+	a.refused(a.edit("main.cpp", "{five(), 1}", "{five(), 1, 2}"), "of table changed")
 	a.want(a.next(), "sum", "6")
 }

@@ -56,6 +56,20 @@ func (l *linker) abandon(source string, old *obj.File, name string, k *Known) {
 				return
 			}
 			atexit := strings.TrimLeft(r.Sym.Name, "_") == "cxa_atexit"
+			if l.JumpSize == 4 {
+				if !atexit {
+					continue
+				}
+				destructor, object := arguments(old, a, r.Off)
+				if r.Kind != obj.Call26 || destructor == nil || object == nil {
+					l.reason("hcc can't tell whether the program destroys %s at exit", name)
+					return
+				}
+				if object.Atom == d.Atom {
+					l.spare(source, name, []*obj.Sym{destructor}, [2]uint64{k.Addr, d.Atom.Size})
+				}
+				continue
+			}
 			if !atexit && r.Kind != obj.Call32 && r.Kind != obj.Call26 {
 				args = append(args, r.Sym)
 				continue
@@ -284,7 +298,10 @@ func (l *linker) moveConst(f *obj.File, source string, a *obj.Atom, k *Known) {
 	l.moved[k] = a.Name()
 	pl, size := l.load(f, source, a), max(k.Size, 1)
 	if old := l.Objects[source]; old != nil && old.Defs[a.Name()] != nil && old.Defs[a.Name()].Atom != nil {
-		size = max(size, old.Defs[a.Name()].Atom.Size)
+		n := old.Defs[a.Name()].Atom.Size
+		if size = max(size, n); l.JumpSize == 4 && k.since == 0 {
+			size = max(n, 1) // the program's symbols reach to the next one, over constants without a name
+		}
 	}
 	pl.least = max(pl.least, size)
 	l.patch.Moved = append(l.patch.Moved, Moved{a.Name(), k.Addr, k.Addr + size})

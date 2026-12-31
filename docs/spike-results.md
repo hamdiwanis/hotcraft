@@ -4,8 +4,7 @@
 
 **Verdict: go for `hcc run`.** An unmodified C or C++ debug build can be
 patched while it runs, on macOS arm64 and Linux x86-64, with its state kept.
-Attaching to a program that is already running works on Linux x86-64. On macOS
-it is written but has never run.
+So can a program that is already running, with `hcc attach`.
 
 | # | Criterion | macOS arm64 (clang) | Linux x86-64 (gcc 12 and 15, clang 21) |
 |---|---|---|---|
@@ -17,7 +16,7 @@ it is written but has never run.
 | 6 | 64 functions swapped at once under 8 threads | ✅ 5,000 swaps | ✅ about 2,500 swaps per run, 9 runs per compiler |
 | 7 | Save to live under 1 s | ✅ | ✅ mostly; 18 of 850 C++ saves took 1.0–1.7 s |
 | 8 | Same on Linux x86-64 | – | ✅ real Intel and AMD hardware |
-| 9 | Attach to a running program | ⏳ written, not tried | ✅ on one machine, with gcc 13 and clang 18 |
+| 9 | Attach to a running program | ✅ on one machine | ✅ on one machine, with gcc 13 and clang 18 |
 
 Where the time goes: linking takes about 1 ms and the program stands still
 for 50–100 µs (about 0.7 ms for 64 functions). The rest is the compiler: about
@@ -656,7 +655,8 @@ ends as it would have without it:
 - Only the main thread survives a full stack: it needs a second stack for the
   handler, and that of other threads is the program's business.
 
-The macOS side is written but hasn't run on a Mac.
+All of this works on macOS too. There, dividing a number by zero isn't a crash: the
+processor gives 0.
 
 ## New source files
 
@@ -829,7 +829,7 @@ program. A program whose loop calls a function of another file does better: 19
 edits that go against what the compilers worked out about a function
 ([contracts_test.go](../e2e/contracts_test.go)) are 15 to 19 that work, and the
 rest are refused. gcc 15 and clang 21 give the same numbers there, and gcc 15 also
-when it compiles for x86-64-v3. Neither has run on macOS yet.
+when it compiles for x86-64-v3. With Apple's clang 21 it's 16 or 17 of the 19.
 
 Before, hotcraft said "patched" for three to five of the nine, and the program
 kept using the old code: the compiler had copied the function into its callers,
@@ -907,8 +907,7 @@ the build compiles each file:
 - **macOS** doesn't let `make`, `sh` and its own compilers load a library. There,
   a folder with links to `hcc` stands in front of `PATH`, one for each compiler,
   `ar`, `ld`, `cp` and `mv`. Each writes down its command and becomes the real
-  one. This hasn't run on a Mac yet. On Linux it passes the same tests as the
-  library.
+  one. On both systems it passes the same tests as the library does on Linux.
 
 It also keeps the variables that change what a compiler does, such as `CPATH`,
 `SDKROOT`, `CCC_OVERRIDE_OPTIONS` and those that Nix's compilers read, and `PATH` for a
@@ -1278,7 +1277,13 @@ numbers:
 - The new way with 5,000 and 20,000 sources ran before the last change, which
   has hcc look at every file once more per save. The last two rows include it.
 
-To repeat it (building 5,000 sources took 3 minutes here, before the start):
+On an Apple M3 Pro with macOS 27.2, 5,000 sources and 5,000 headers: start 4.6 s,
+idle load 1.2%, a save noticed after 34 to 45 ms and live after 0.5 to 0.7 s, and
+199 MB of memory at the end. The idle load is above the goal of 1%: every 2 s hcc
+looks at all files, in case the system missed one.
+
+To repeat it (building 5,000 sources took 3 minutes on that Linux, and 20 s on the
+Mac):
 
 ```bash
 HOTCRAFT_LARGE=5000 HOTCRAFT_WAIT=30m go test ./e2e -run TestLarge -v -timeout 60m
@@ -1295,7 +1300,7 @@ HOTCRAFT_LARGE=5000 HOTCRAFT_WAIT=30m go test ./e2e -run TestLarge -v -timeout 6
   But it calls back into the program, which takes cgo, and it tells of a change
   only after a delay. With kqueue, each file and folder that hcc watches is an open
   file. If the limit is reached (`ulimit -n`, `kern.maxfilesperproc`), hcc checks
-  the rest itself. *Not run on a Mac yet.*
+  the rest itself.
 - **Some changes come without an event,** for example a write through a memory
   map, or by a second name (hard link) that a file got meanwhile. So hcc still
   looks at all files every 2 s, or less often if that takes more than 1/200 of
@@ -1801,12 +1806,11 @@ new code doesn't fit. If only the nested one changes, old code gets it too.
   reserves more, if some is free in reach of a jump: 2 GiB on x86-64, but only
   128 MiB on arm64, about 3,000 small saves on a Mac. After that it takes a
   restart. What a closed library didn't use goes to other libraries nearby.
-  `hcc status` shows the use of each. More than the first memory has not been
-  tried on a Mac.
+  `hcc status` shows the use of each.
 - **Ending hcc can take more than a second** while it changes the program, since
   that is never left half done: a [hook](hooks.md) has 5 seconds. A program that
   ignores the signal is killed after 3 seconds, or when you ask again. On a Mac,
-  `hcc attach` lets lldb finish first, which has a minute.
+  `hcc attach` lets lldb finish first, which has three minutes.
 - Intel Macs aren't supported yet. Linux arm64 has only run in emulation.
 - **Linux arm64:** a call such as `epoll_wait` may rarely return `EINTR` after
   a patch, probably if it had only just begun. In theory it could also be
@@ -1857,10 +1861,6 @@ new code doesn't fit. If only the nested one changes, old code gets it too.
   which patched functions haven't run: the fork may have run them.
 - Programs that share one `hcc` get a save within milliseconds of each other,
   not at the same instant. A message on its way then can meet the new code.
-
-## Next
-
-1. Run `hcc attach PID` on a Mac.
 
 ## Running the tests
 

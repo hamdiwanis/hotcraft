@@ -132,14 +132,16 @@ func TestQuickPair(t *testing.T) {
 
 // The compiles in the background get no processor time, as if other programs
 // took it all.
+const niceness = "ps -o ni= -p $$"
+
 func TestSaveInFront(t *testing.T) {
 	t.Parallel()
-	now, err := exec.Command("nice").Output()
+	now, err := exec.Command("sh", "-c", niceness).Output()
 	if err != nil {
 		t.Fatal(err)
 	}
 	a := build(t, "app")
-	a.wrap(`[ "$(nice)" -le ` + strings.TrimSpace(string(now)) + ` ] || exec sleep 1000`)
+	a.wrap(`[ "$(` + niceness + `)" -le ` + strings.TrimSpace(string(now)) + ` ] || exec sleep 1000`)
 	a.start("off", nil)
 	first := a.next()
 	a.patched(a.edit("util.c", `"c1"`, `"c2"`), "c_name")

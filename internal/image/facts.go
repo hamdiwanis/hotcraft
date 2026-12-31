@@ -94,8 +94,8 @@ func (f *Facts) macho(r io.ReaderAt) error {
 		for _, s := range m.Symtab.Syms {
 			switch {
 			case s.Type == nSO:
-				f.Bare = false
-			case s.Type&0xe0 == 0 && s.Type&0x0e == 0x0e && s.Name != "__mh_execute_header":
+				f.Bare, f.Stripped = false, false
+			case s.Type&0xe0 == 0 && s.Type&0x0e == 0x0e && s.Name == "_main": // strip leaves some weak ones
 				f.Stripped = false
 			}
 		}

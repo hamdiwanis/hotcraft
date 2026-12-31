@@ -151,6 +151,9 @@ func Read(arch string, code []byte, only Reads) (*Func, error) {
 		if err != nil {
 			return nil, fmt.Errorf("at %#x: %w", at, err)
 		}
+		if arch == "arm64" && probes(code, at) {
+			in = insn{size: 4, base: noReg, from: noReg, to: noReg}
+		}
 		r.meet(uint64(at))
 		if err := r.step(in, uint64(at)); err != nil {
 			return nil, fmt.Errorf("at %#x: %w", at, err)

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -827,7 +828,11 @@ func TestNewFileLayout(t *testing.T) {
 func TestNotStatic(t *testing.T) {
 	t.Parallel()
 	a := startProgram(t, "files")
-	a.patched(a.edit("util.c", "static int counter", "int counter"), "c_next")
+	if said := a.edit("util.c", "static int counter", "int counter"); runtime.GOOS == "darwin" { // the code is the same
+		contains(t, said, "no function changed")
+	} else {
+		a.patched(said, "c_next")
+	}
 	st := a.next()
 	if st.num("c") != 90+st.num("tick") {
 		t.Errorf("counter lost its value: %v", st)

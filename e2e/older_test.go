@@ -108,6 +108,8 @@ int main() {
 func TestNewHeaderAgain(t *testing.T) {
 	t.Parallel()
 	a := build(t, "versions")
+	a.rewrite("other.cpp", "int other() { return 1; }", "int more() { return 1; }\nint other() { return more(); }")
+	a.sh("sh", "build.sh")
 	a.wrap(`"$@"; code=$?; ! mv next now.$$ 2> /dev/null || cat now.$$ > late.h; exit $code`)
 	need(t, "c++filt")
 	tool, _ := exec.LookPath("c++filt")
@@ -120,11 +122,11 @@ func TestNewHeaderAgain(t *testing.T) {
 
 	a.put("late.h", "enum { LATE = 5 };\n")
 	a.put("next", "enum { LATE = 2 };\n")
-	a.patched(a.edit("other.cpp", "int other() { return 1; }", "#include \"late.h\"\nint other() { return LATE; }"), "other()")
-	a.want(a.next(), "other", "2")
+	a.patched(a.edit("other.cpp", "int more()", "#include \"late.h\"\nint more()", "return more();", "return more() + LATE;"), "other()")
+	a.want(a.next(), "other", "3")
 
 	a.put("later.h", "enum { LATER = 10 };\n")
 	a.put("soon", "enum { LATER = 20 };\n")
-	a.patched(a.edit("other.cpp", "\"late.h\"", "\"late.h\"\n#include \"later.h\"", "LATE;", "LATE + LATER;"), "other()")
+	a.patched(a.edit("other.cpp", "\"late.h\"", "\"late.h\"\n#include \"later.h\"", "return 1;", "return LATER;"), "more()")
 	a.see("other", "22")
 }

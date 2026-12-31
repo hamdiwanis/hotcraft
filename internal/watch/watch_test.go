@@ -338,17 +338,19 @@ func TestSoon(t *testing.T) {
 }
 
 // quietly returns a function that writes to a file without an event.
-func quietly(t *testing.T, path string) func(c byte) {
+func quietly(t *testing.T, path string) func(w *Files, c byte) {
 	write(t, path, strings.Repeat(" ", 100))
 	fd, err := os.OpenFile(path, os.O_RDWR, 0)
 	must(t, err)
 	t.Cleanup(func() { fd.Close() })
-	return func(c byte) {
+	return func(w *Files, c byte) {
 		t.Helper()
 		time.Sleep(20 * time.Millisecond)
+		defer mute(t, w)()
 		m, err := syscall.Mmap(int(fd.Fd()), 0, 100, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_SHARED)
 		must(t, err)
 		m[0] = c
+		flush(t, m)
 		must(t, syscall.Munmap(m))
 		must(t, fd.Sync())
 	}
@@ -359,7 +361,7 @@ func TestFresh(t *testing.T) {
 	change := quietly(t, files[0])
 	w := deaf(t)
 	before := w.Stamps(files)
-	change('a')
+	change(w, 'a')
 	now := plain(files)
 	if maps.Equal(before, now) {
 		t.Fatal("the test changed nothing")
@@ -385,7 +387,7 @@ func TestNet(t *testing.T) {
 	w.Stamps([]string{f})
 	for i, most := range []time.Duration{seldom + time.Second, time.Second} {
 		news, t0 := w.News(), time.Now()
-		change(byte('a' + i))
+		change(w, byte('a'+i))
 		for w.News() == news {
 			if time.Since(t0) > most {
 				t.Fatalf("save %d: no news after %v", i, most)
@@ -409,7 +411,7 @@ func TestLateEvent(t *testing.T) {
 	change := quietly(t, f)
 	w := deaf(t)
 	w.Stamps([]string{f})
-	change('a')
+	change(w, 'a')
 	w.lock(func() { w.net = time.Time{} })
 	w.News()
 	time.Sleep(grace / 2)

@@ -305,7 +305,9 @@ func TestFrameless(t *testing.T) {
 		hides bool
 		set   func()
 	}{
-		{"frame pointers aren't needed", false, func() { g.units[0].Args = append(slices.Clone(g.units[0].Args), "-fomit-frame-pointer") }},
+		{"frame pointers aren't needed", false, func() {
+			g.chained, g.units[0].Args = false, append(slices.Clone(g.units[0].Args), "-fomit-frame-pointer")
+		}},
 		{"they are", true, func() { g.chained = true }},
 		{"all code keeps them", false, func() {
 			g.units[0].Args = slices.DeleteFunc(g.units[0].Args, func(a string) bool { return a == "-fomit-frame-pointer" })
@@ -329,6 +331,34 @@ func TestFrameless(t *testing.T) {
 		var re *link.Restart
 		if _, err = g.rewrite(agent.Code{}, nil, some); errors.As(err, &re) != c.hides {
 			t.Errorf("%s, and a function must have ended: %v", c.name, err)
+		}
+	}
+}
+
+// On macOS, a stack goes on into the library that started the thread.
+func TestStandard(t *testing.T) {
+	s := &Session{exe: &module{prog: &link.Program{Globals: map[string]*link.Known{
+		"_ZNSt6threadC2Ev": {Addr: 0x1100, Size: 0x100}, "caller": {Addr: 0x1200, Size: 0x100},
+	}}}}
+	s.exe.at.From, s.exe.at.To = 0x1000, 0x2000
+	for pc, want := range map[uint64]bool{0x1180: true, 0x1280: false, 0x9000: true} {
+		if s.standard(pc) != want {
+			t.Errorf("%#x: %v", pc, !want)
+		}
+	}
+}
+
+func TestInC(t *testing.T) {
+	for text, want := range map[string]string{
+		"_main":                          "main",
+		"__private":                      "_private",
+		"_work refers to *_table (_far)": "work refers to *table (far)",
+		"__ZN3App3runEv calls _far":      "__ZN3App3runEv calls far",
+		"_part.c changed":                "_part.c changed",
+		"some_name stays":                "some_name stays",
+	} {
+		if got := inC(text); got != want {
+			t.Errorf("%s: %s, want %s", text, got, want)
 		}
 	}
 }

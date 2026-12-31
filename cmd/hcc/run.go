@@ -9,8 +9,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -522,6 +524,9 @@ func (r *runner) prepare() error {
 	}
 	if err != nil {
 		if r.pid != 0 && errors.As(err, &old) {
+			if err := r.target.Left(); err != nil {
+				return err
+			}
 			return fmt.Errorf("%s is newer than the running program. Build it, start it again, and attach to that", old.Files[0])
 		}
 		return r.advise(err)
@@ -651,7 +656,9 @@ func (r *runner) loads() <-chan uint32 {
 func (r *runner) start(came func()) error {
 	if r.pid != 0 {
 		err := r.during(nil, func(ctx context.Context) error { return r.s.Attach(ctx, r.target) })
-		if err != nil {
+		if errors.Is(err, pause.ErrGone) && pause.Ended(r.pid) {
+			return errors.New("the program ended while hcc attached to it")
+		} else if err != nil {
 			return err
 		}
 		if r.verbose {
@@ -1422,11 +1429,18 @@ func (r *runner) order(sig os.Signal) {
 	}
 	r.s.Signal(sig)
 	r.kill = time.After(patience)
+	if sig == os.Kill && runtime.GOOS == "darwin" {
+		r.killed, r.kill = true, time.After(time.Second)
+	}
 }
 
 // overdue is for a program that was told to end and still runs.
 func (r *runner) overdue() {
 	if r.s.Debugged() {
+		if r.killed && runtime.GOOS == "darwin" { // it only dies when the debugger lets it go
+			r.s.Lose()
+			return
+		}
 		if !r.held {
 			r.say("·", "a debugger holds the program, which can't end until it is let go")
 		}
@@ -1475,6 +1489,8 @@ func (r *runner) end(sig os.Signal) (err error) {
 	}
 }
 
+var builtAt atomic.Int64 // when the last build ended, in seconds
+
 // build runs the build command and returns its output, or shows it if live is
 // true. The program goes on meanwhile. If it ends by itself, or a signal asks
 // hotcraft to end, so does the build.
@@ -1485,6 +1501,14 @@ func (r *runner) build(live bool) (string, error) {
 	if old := r.team.overtook(r); len(old) > 0 {
 		r.s.Discard(old)
 	}
+	was := time.Unix(builtAt.Load(), 0)
+	if fi, err := os.Stat(r.exe); err == nil && fi.ModTime().Before(time.Now()) && fi.ModTime().After(was) {
+		was = fi.ModTime().Truncate(time.Second)
+	}
+	if runtime.GOOS == "darwin" {
+		time.Sleep(min(time.Until(was.Add(time.Second)), time.Second)) // its make only compares seconds: what is made now has to be newer than the program
+	}
+	defer func() { builtAt.Store(time.Now().Unix()) }()
 	cmd := exec.Command("sh", "-c", r.command)
 	if r.locked != nil {
 		// If hcc is killed, the outer shell keeps the lock until the build ends. What that leaves behind doesn't.

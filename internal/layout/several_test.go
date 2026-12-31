@@ -58,7 +58,7 @@ func TestSeveral(t *testing.T) {
 	} {
 		for _, cc := range [][]string{{"gcc", "g++"}, {"clang", "clang++"}, {"clang", "clang++", "-target", "arm64-apple-macos13"}} {
 			t.Run(c.name+"/"+strings.Join(cc[1:], " "), func(t *testing.T) {
-				if c.src == nested && cc[0] == "clang" {
+				if v, _ := exec.Command(cc[0], "--version").Output(); c.src == nested && strings.Contains(string(v), "clang") {
 					t.Skip("only gcc has them")
 				}
 				for i, ext := range []string{".c", ".cpp"} {

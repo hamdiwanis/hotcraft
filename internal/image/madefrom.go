@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"debug/elf"
 	"encoding/binary"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -21,6 +22,9 @@ func (im *Image) MadeFrom(object string, n int) (made, known bool) {
 		u = im.units[n]
 	}
 	if u.object != "" {
+		if fi, err := os.Stat(object); err == nil && u.made != 0 && fi.ModTime().Unix() != u.made {
+			return false, true
+		}
 		return u.object == object || strings.HasSuffix(u.object, "("+filepath.Base(object)+")"), true
 	}
 	o, err := elf.Open(object)

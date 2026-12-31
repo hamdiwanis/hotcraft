@@ -124,7 +124,7 @@ func TestKeeps(t *testing.T) {
 			for i, n := range fn.ins {
 				if n.flow == call {
 					got = append(got, fn.Keeps(fn.ins[i+1].off))
-					if format != "macOS" && (!fn.Called(fn.ins[i+1].off, uint64(1<<32+fn.sp[i]-8-fn.fp), 1<<32) || fn.Called(fn.ins[i+1].off, 1<<32, 1<<32)) {
+					if !fn.arm && (!fn.Called(fn.ins[i+1].off, uint64(1<<32+fn.sp[i]-8-fn.fp), 1<<32) || fn.Called(fn.ins[i+1].off, 1<<32, 1<<32)) {
 						t.Errorf("the return address of the call at %d", n.off)
 					}
 				}
@@ -224,7 +224,7 @@ func TestNeedsNot(t *testing.T) { onHost(t, testNeedsNot) }
 
 func testNeedsNot(t *testing.T, cc compiler) {
 	for _, option := range []string{"-fstack-protector-all", "-fno-stack-protector"} {
-		path, fn, err := cc.built(scribbled, option, "-lstdc++", "-lm")
+		path, fn, err := cc.built(scribbled, option, cc.library(), "-lm")
 		if err != nil {
 			t.Fatal(err)
 		}

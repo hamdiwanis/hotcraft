@@ -2,6 +2,7 @@
 # agent there, on a thread that can do it safely.
 import json
 import os
+import sys
 import time
 
 import lldb
@@ -30,8 +31,9 @@ def call(frame, expression):
     options.SetLanguage(lldb.eLanguageTypeC)
     options.SetIgnoreBreakpoints(True)
     options.SetUnwindOnError(True)
-    options.SetStopOthers(False)
+    options.SetStopOthers(True)  # macOS can lose a signal that a thread gets meanwhile
     options.SetTryAllThreads(True)
+    options.SetOneThreadTimeoutInMicroSeconds(1000000)
     options.SetTimeoutInMicroSeconds(20000000)
     return frame.EvaluateExpression(expression, options)
 
@@ -72,6 +74,8 @@ def load(debugger):
             return "edited"
         if any(n["Patched"] or n["More"] or n["Counting"] for n in left):
             return "patched"
+        if not os.environ["HOTCRAFT_ATTACH_LIB"]:
+            return None
         thread = next((t for t in process.threads if ready(t, program)), None)
         if thread:
             break
@@ -82,6 +86,12 @@ def load(debugger):
         time.sleep(0.005)
         process.Stop()
         debugger.SetAsync(False)
+    if sys.platform == "darwin":  # a signal to any thread would interrupt the calls
+        signals = process.GetUnixSignals()
+        for i in range(signals.GetNumSignals()):
+            signals.SetShouldStop(signals.GetSignalAtIndex(i), False)
+        # lldb's own, which can still come. The program must not get it.
+        signals.SetShouldSuppress(signals.GetSignalNumberFromName("SIGSTOP"), True)
     frame = thread.GetFrameAtIndex(0)
     lib = os.environ["HOTCRAFT_ATTACH_LIB"]
     connect = idle(target, lib)
@@ -99,7 +109,45 @@ def load(debugger):
     return "loaded"
 
 
+def stopped_by(process, number, after):
+    """Whether a signal has stopped the program since the stop with that number.
+    After a call, lldb shows again what had stopped the program before it."""
+    return process.GetState() == lldb.eStateStopped and process.GetStopID() > after and any(
+        t.GetStopReason() == lldb.eStopReasonSignal and t.GetStopReasonDataAtIndex(0) == number for t in process.threads
+    )
+
+
+def halt(debugger, process):
+    """Stops the program with a signal. Otherwise debugserver does that itself to
+    detach. If another signal comes meanwhile, it fails, and macOS kills the
+    program. So only the thread that gets the signal, the first, runs for it."""
+    signals = process.GetUnixSignals()
+    stop = signals.GetSignalNumberFromName("SIGSTOP")
+    signals.SetShouldStop(stop, True)
+    for t in process.threads[1:]:
+        t.Suspend()
+    last = process.GetStopID()
+    os.kill(process.GetProcessID(), stop)
+    debugger.SetAsync(True)
+    process.Continue()
+    end = time.time() + 10
+    while time.time() < end and not stopped_by(process, stop, last):
+        time.sleep(0.001)
+    if process.GetState() == lldb.eStateRunning:  # another thread has to take it
+        process.Stop()
+    debugger.SetAsync(False)
+    for t in process.threads:
+        t.Resume()
+    for _ in range(20):
+        if process.GetState() != lldb.eStateStopped or stopped_by(process, stop, last):
+            break
+        process.Continue()
+
+
 said = load(lldb.debugger)
-lldb.debugger.GetSelectedTarget().GetProcess().Detach()
+process = lldb.debugger.GetSelectedTarget().GetProcess()
+if sys.platform == "darwin" and process.GetState() == lldb.eStateStopped:
+    halt(lldb.debugger, process)
+process.Detach()
 if said:
     print("\nhotcraft: " + " ".join(said.split()), flush=True)

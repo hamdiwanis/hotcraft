@@ -25,9 +25,9 @@ and [release notes](https://liveplusplus.tech/releases.html).
 
 | | Live++ | hotcraft |
 |---|---|---|
-| Systems | Windows, Xbox, PlayStation. Linux is ["under investigation"](https://liveplusplus.tech/roadmap.html); its maker [wrote](https://github.com/MolecularMatters/lpp_public/issues/14) in 2025 that work on it would start in 2026 | Linux x86-64. macOS arm64, where [most of it hasn't been tried yet](../README.md) |
+| Systems | Windows, Xbox, PlayStation. Linux is ["under investigation"](https://liveplusplus.tech/roadmap.html); its maker [wrote](https://github.com/MolecularMatters/lpp_public/issues/14) in 2025 that work on it would start in 2026 | Linux x86-64 and macOS arm64 |
 | Change to the program | A few lines of code and build options | None |
-| Edit a program that is already running | Only with its agent in it | On Linux x86-64 |
+| Edit a program that is already running | Only with its agent in it | Yes |
 | A struct changes | Hooks that you write | Hooks that you write; without them it restarts, or refuses |
 | A function that never returns, such as a main loop | [Keeps its old code](https://liveplusplus.tech/docs/documentation.html#limitation_functions_on_the_stack) | Goes on in the new code if the change is inside the loop, otherwise it restarts or says so |
 | Changes that aren't safe | The documentation names no refusal | Refused with a reason, before anything is patched |

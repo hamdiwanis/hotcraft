@@ -32,6 +32,12 @@ func (f *File) Fingerprint(a *Atom) string {
 		// depends on its neighbours. A new size is a new type: layout sees it.
 		fmt.Fprintf(h, "%d ", a.Kind)
 		h.Write(bytes.TrimRight(a.Data, "\x00"))
+	case ROData:
+		if name, _, ok := bytes.Cut(a.Data, []byte{0}); ok && strings.HasPrefix(strings.TrimLeft(a.Name(), "_"), "ZTS") {
+			fmt.Fprintf(h, "%d %s", a.Kind, name) // Mach-O doesn't tell it from constants without a name after it
+			break
+		}
+		fallthrough
 	default:
 		b := f.unrooted(a.Data)
 		fmt.Fprintf(h, "%d %d ", a.Kind, a.Size-uint64(len(a.Data)-len(b)))

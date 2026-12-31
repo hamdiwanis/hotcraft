@@ -160,7 +160,11 @@ func (l *linker) outlive() {
 		if !isVariable(a) || a.Names[0].Global || stays {
 			return
 		}
-		for _, n := range spellings(Bare(a.Name())) {
+		names := spellings(Bare(a.Name()))
+		if path, ok := strings.CutPrefix(static.ReplaceAllString(a.Name(), "$1"), "__Z"); ok && a.Kind == obj.TLS {
+			names = append(names, "__ZTW"+path) // on macOS, other files only see this function
+		}
+		for _, n := range names {
 			if l.Globals[n] != nil && !l.used(n) {
 				l.outlived = with(l.outlived, n, true)
 			}
@@ -293,7 +297,7 @@ func (l *linker) reached() map[uint64]bool {
 		}
 	}
 	for fn := range l.homeless {
-		if k := l.Globals[fn]; k != nil && (k.Bind != "" || l.wanted(fn)) {
+		if k := l.Globals[fn]; k != nil && (k.Bind != "" || k.Open || l.wanted(fn)) {
 			reach(k.Addr)
 		}
 	}

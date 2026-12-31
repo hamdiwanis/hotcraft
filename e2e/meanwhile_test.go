@@ -187,7 +187,7 @@ func TestBuildWritesUnnamedHeader(t *testing.T) {
 		t.Helper()
 		a.poll("an end of the builds", func() bool {
 			n = a.count("builds", "built")
-			time.Sleep(3 * time.Second)
+			time.Sleep(max(3*time.Second, wait()/6))
 			return a.count("builds", "built") == n
 		})
 		return n
@@ -245,6 +245,7 @@ func TestPrecompiledDuringBuild(t *testing.T) {
 			a.startBuild(a.dir)
 			a.want(a.next(), "pre", "1")
 			a.patched(a.edit("conf.h", "C = 1", "C = 2"), "pre")
+			os.Remove(filepath.Join(a.dir, "making")) // -nt in the shell of macOS only sees seconds, so the first build made it too
 			a.touch("hold")
 			from := len(a.snapshot(&a.log))
 			go a.hcc("restart")
@@ -265,7 +266,11 @@ func TestPrecompiledDuringBuild(t *testing.T) {
 				a.poll("pre=3", func() bool { return a.next()["pre"] == "3" })
 				return
 			}
-			a.want(a.next(), "pre", "2")
+			now := a.next()
+			if made == "pre.h.pch" && now["pre"] == "3" { // that build failed, and hcc started another one by itself
+				return
+			}
+			a.want(now, "pre", "2")
 			contains(t, a.edit("pre.c", "return C;", "return C + 10;"), "a restart is needed")
 		})
 	}

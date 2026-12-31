@@ -87,21 +87,35 @@ echo $$ $a $b $(cat deaf) > new; mv new pids; wait`)
 }
 
 // The shell ends at once, and make still deletes the file that isn't complete.
-func TestTimeToCleanUp(t *testing.T) {
-	modes(t, func(t *testing.T, alone bool) {
-		dir := t.TempDir()
-		half := filepath.Join(dir, "half")
-		if err := os.WriteFile(half, nil, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		pids, stop := begin(t, alone, `sh -c 'trap "sh -c \"sleep 0.3; rm `+half+`\"; exit 1" TERM; echo $$ > new; mv new pids; while :; do sleep 0.01; done'; true`)
-		if err := stop(); err != errStop {
-			t.Errorf("Run returned %v", err)
-		}
-		if _, err := os.Stat(half); err == nil || running(pids[0]) {
-			t.Errorf("it had no time to clean up: %v, running: %v", err, running(pids[0]))
-		}
-	})
+func TestTimeToCleanUp(t *testing.T) { modes(t, cleansUp) }
+
+// On a busy Mac, ps takes a while.
+func TestTimeToCleanUpSlowly(t *testing.T) {
+	path, err := exec.LookPath("ps")
+	if err != nil {
+		t.Skip(err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "ps"), []byte("#!/bin/sh\nsleep 1.2\nexec "+path+" \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(filepath.ListSeparator)+os.Getenv("PATH"))
+	cleansUp(t, true)
+}
+
+func cleansUp(t *testing.T, alone bool) {
+	dir := t.TempDir()
+	half := filepath.Join(dir, "half")
+	if err := os.WriteFile(half, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pids, stop := begin(t, alone, `sh -c 'trap "sh -c \"sleep 0.3; rm `+half+`\"; exit 1" TERM; echo $$ > new; mv new pids; while :; do sleep 0.01; done'; true`)
+	if err := stop(); err != errStop {
+		t.Errorf("Run returned %v", err)
+	}
+	if _, err := os.Stat(half); err == nil || running(pids[0]) {
+		t.Errorf("it had no time to clean up: %v, running: %v", err, running(pids[0]))
+	}
 }
 
 func TestEnds(t *testing.T) {

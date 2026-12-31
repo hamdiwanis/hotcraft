@@ -5,9 +5,11 @@ package image
 import (
 	"cmp"
 	"debug/elf"
+	"debug/macho"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -36,7 +38,8 @@ type Image struct {
 	Bare    bool     // it has no symbol table
 	Makers  []string // the compilers of its files, if they say so (Linux)
 	units   []unit
-	sources []*source // of an ELF program with debug information
+	sources []*source // with debug information
+	mixed   bool      // macOS: some of its files have none, so nothing names them
 	split   []string  // files with the debug information of other units
 	sized   bool      // the symbols' sizes are exact
 	// Slots has the names of the pointers to other libraries' functions and
@@ -70,8 +73,9 @@ func (im *Image) Code(addr, n uint64) []byte {
 type unit struct {
 	path   string // a base name if the folder isn't known
 	object string // macOS: the file it was linked from
+	made   int64  // macOS: when that was written, in seconds
 	syms   map[string]Sym
-	code   [][2]uint64 // where its functions are (Linux, with debug information)
+	code   [][2]uint64 // where its functions are (on Linux only with debug information)
 }
 
 func Open(path string) (_ *Image, err error) {
@@ -104,7 +108,10 @@ func Open(path string) (_ *Image, err error) {
 
 func (im *Image) Listed() bool { return len(im.units) > 0 }
 
-func (im *Image) Named() bool { return len(im.sources) > 0 }
+func (im *Image) Named() bool { return len(im.sources) > 0 && !im.mixed }
+
+// Mixed reports whether nothing names some of its files, though others have names.
+func (im *Image) Mixed() bool { return im.mixed }
 
 // Locals returns the unexported symbols of a unit that Find returned.
 func (im *Image) Locals(unit int) map[string]Sym { return im.units[unit].syms }
@@ -225,12 +232,16 @@ func (im *Image) readSlots(e *elf.File) error {
 
 // Debugger symbol types: they group a Mach-O file's symbols by source file.
 const (
+	nGSYM  = 0x20
 	nFUN   = 0x24
 	nSTSYM = 0x26
 	nLCSYM = 0x28
 	nSO    = 0x64
 	nOSO   = 0x66
 )
+
+// merged matches the object files that the linker makes with -flto.
+var merged = regexp.MustCompile(`(^|[/._-])(thin)?lto\.o$`)
 
 func (im *Image) readMachO() error {
 	m, err := mac.Open(im.Path)
@@ -274,6 +285,8 @@ func (im *Image) readMachO() error {
 		return addrs[i] - a
 	}
 	var cur *unit
+	var local []uint64
+	data := map[string]bool{}
 	dir := ""
 	for _, s := range m.Symtab.Syms {
 		im.named(s.Name)
@@ -290,13 +303,32 @@ func (im *Image) readMachO() error {
 			im.units = append(im.units, unit{path: filepath.Clean(p), syms: map[string]Sym{}})
 			cur = &im.units[len(im.units)-1]
 		case s.Type == nOSO && cur != nil:
-			cur.object = s.Name
+			cur.object, cur.made = s.Name, int64(s.Value)
+		case s.Type == nGSYM:
+			data[s.Name] = true
 		case cur != nil && s.Name != "" && (s.Type == nFUN || s.Type == nSTSYM || s.Type == nLCSYM):
-			cur.syms[s.Name] = Sym{Addr: s.Value, Size: size(s.Value), Func: s.Type == nFUN}
+			y := Sym{Addr: s.Value, Size: size(s.Value), Func: s.Type == nFUN}
+			if cur.syms[s.Name] = y; y.Func {
+				cur.code = append(cur.code, [2]uint64{y.Addr, y.Addr + y.Size})
+			}
 		case s.Type&0xe0 == 0 && s.Type&0x0e == 0x0e:
-			v := Sym{Addr: s.Value, Size: size(s.Value), TLS: threads[s.Sect], Weak: s.Desc&0x80 != 0, Func: s.Sect > 0 && int(s.Sect) <= len(m.Sections) && m.Sections[s.Sect-1].Name == "__text"}
+			in := ""
+			if s.Sect > 0 && int(s.Sect) <= len(m.Sections) {
+				in = m.Sections[s.Sect-1].Name
+			}
+			v := Sym{Addr: s.Value, Size: size(s.Value), TLS: threads[s.Sect], Weak: s.Desc&0x80 != 0, Func: in == "__text"}
 			if s.Type&1 != 0 || s.Type&0x10 != 0 { // external, or hidden
 				im.Globals[s.Name] = v
+				if strings.HasPrefix(in, "__objc_") { // the linker makes some of it
+					data[s.Name] = true
+				}
+			} else if m.Type != macho.TypeObj && v.Func {
+				local = append(local, v.Addr)
+			} else if m.Type == macho.TypeObj && v.Func && !strings.HasPrefix(s.Name, "ltmp") {
+				if len(im.units) == 0 {
+					im.units = append(im.units, unit{syms: map[string]Sym{}})
+				}
+				im.units[0].syms[s.Name] = v
 			}
 			if s.Type&0x11 == 1 {
 				im.Library.Names[s.Name] = true
@@ -306,5 +338,37 @@ func (im *Image) readMachO() error {
 			}
 		}
 	}
+	if m.Type != macho.TypeObj {
+		if _, ok := im.Globals["_main"]; !ok && len(im.units) == 0 && m.Type == macho.TypeExec {
+			return fmt.Errorf("no symbols (is the program stripped?)")
+		}
+		if slices.ContainsFunc(im.units, func(u unit) bool { return merged.MatchString(u.object) }) {
+			im.units = nil // the linker made that file from all of them
+		}
+		im.nameSources(local, data)
+	}
 	return nil
+}
+
+// nameSources takes the addresses of the local functions, and the names of the
+// global variables that don't show that a file has no debug information.
+func (im *Image) nameSources(local []uint64, data map[string]bool) {
+	known := map[uint64]bool{}
+	for i := range im.units {
+		u := &im.units[i]
+		for _, y := range u.syms {
+			known[y.Addr] = true
+		}
+		im.sources = append(im.sources, &source{path: u.path, object: u.object, made: u.made, code: u.code})
+	}
+	for name, y := range im.Globals {
+		if y.Func {
+			local = append(local, y.Addr)
+		} else if !data[name] && !known[y.Addr] {
+			im.mixed = true
+		}
+	}
+	for _, at := range local {
+		im.mixed = im.mixed || !known[at] && len(im.Code(at, 1)) > 0
+	}
 }

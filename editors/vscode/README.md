@@ -79,6 +79,8 @@ there is no screen:
 VSCODE=/usr/share/code/code npm run test:vscode
 ```
 
+On a Mac, `VSCODE` is `/Applications/Visual Studio Code.app/Contents/MacOS/Code`.
+
 `npx @vscode/vsce package` makes the `.vsix`, and
 `code --install-extension hotcraft-0.1.0.vsix` installs it.
 

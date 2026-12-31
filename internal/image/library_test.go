@@ -2,21 +2,27 @@ package image
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/binary"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/hamdiwanis/hotcraft/internal/mac"
 )
 
-func build(t *testing.T, dir, src string, args ...string) {
+func elfOnly(t *testing.T) {
 	t.Helper()
 	if runtime.GOOS != "linux" {
 		t.Skip("ELF only")
 	}
+}
+
+func build(t *testing.T, dir, src string, args ...string) {
+	t.Helper()
 	if src != "" {
 		if err := os.WriteFile(filepath.Join(dir, "a.c"), []byte(src), 0o644); err != nil {
 			t.Fatal(err)
@@ -50,6 +56,7 @@ int work(int x) { return own(x) + call(ours) + theirs + their_tls + our_tls + hi
 `
 
 func TestLibrary(t *testing.T) {
+	elfOnly(t)
 	dir := t.TempDir()
 	build(t, dir, librarySource, "-O0", "-g", "-fPIC", `-DWHERE="a"`, "-shared", "-o", "lib.so", "a.c")
 	im, err := Open(filepath.Join(dir, "lib.so"))
@@ -90,6 +97,7 @@ func TestLibrary(t *testing.T) {
 }
 
 func TestMadeFrom(t *testing.T) {
+	elfOnly(t)
 	dir := t.TempDir()
 	for _, v := range []string{"a", "b"} {
 		build(t, dir, librarySource, "-O0", "-g", "-fPIC", `-DWHERE="`+v+`"`, "-c", "-o", v+".o", "a.c")
@@ -113,6 +121,7 @@ func TestMadeFrom(t *testing.T) {
 
 // The object is newer than the program, and only the end of a constant differs.
 func TestMadeFromConstant(t *testing.T) {
+	elfOnly(t)
 	const source = `struct T { int n[30]; };
 struct T table(void) { return (struct T){{1, 0, N}}; }
 float number(float a) { return a * N; }
@@ -179,6 +188,7 @@ func TestHas(t *testing.T) {
 }
 
 func TestNewerNames(t *testing.T) {
+	elfOnly(t)
 	dir := t.TempDir()
 	const source = `
 static int work(int) __asm__(BEFORE "4workEi");
@@ -261,5 +271,41 @@ _f: ret
 	}
 	if _, ok := im.Locals(units[0])["_loop.count"]; !ok || im.units[units[0]].object != "/src/_a.o" {
 		t.Errorf("%+v", im.units[units[0]])
+	}
+}
+
+// An inline function belongs to the file whose copy the linker took.
+func TestOwners(t *testing.T) {
+	dir := t.TempDir()
+	run := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command(cmp.Or(os.Getenv("CXX"), "c++"), args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+	}
+	const inline = "struct S { int n; int f() const { return n; } };\n"
+	for name, text := range map[string]string{"a.cpp": inline + "int a(S *s) { return s->f(); }", "b.cpp": inline + "int a(S *); int main() { S s = {0}; return s.f() + a(&s); }"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		run("-g", "-O0", "-c", name)
+	}
+	for _, order := range [][]string{{"a.o", "b.o"}, {"b.o", "a.o"}} {
+		run(append(order, "-o", "app")...)
+		im, err := Open(filepath.Join(dir, "app"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		under := ""
+		if runtime.GOOS == "darwin" {
+			under = "_"
+		}
+		unit, ok := im.Owners()[im.Globals[under+"_ZNK1S1fEv"].Addr]
+		want := strings.TrimSuffix(order[0], ".o") + ".cpp"
+		if !ok || runtime.GOOS == "darwin" && filepath.Base(im.units[unit].path) != want {
+			t.Errorf("%v: S::f() is from unit %d, want %s", order, unit, want)
+		}
 	}
 }

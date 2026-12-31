@@ -30,12 +30,33 @@ func (a *app) notSwitched(cmd, file, why string) {
 	}
 }
 
+// Clang for arm64 macOS makes one variable of a file's static ones with -O3.
+func TestDeoptimizeMerged(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("only on macOS")
+	}
+	t.Parallel()
+	a := buildWith(t, "opt", func(string) []string { return []string{"-g", "-O3", "-DFLAG=bool"} })
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+	a.want(a.next(), "how", "fast/fast")
+	a.notSwitched("deoptimize", "work.cpp", "keeps the variable counter in another form")
+	now := a.next()
+	a.want(now, "how", "fast/fast")
+	if now["counter"] != now["tick"] {
+		t.Errorf("counter is %s in tick %s", now["counter"], now["tick"])
+	}
+}
+
 func TestDeoptimize(t *testing.T) {
 	t.Parallel()
 	for _, l := range levels {
 		t.Run(l, func(t *testing.T) {
 			t.Parallel()
-			a := buildWith(t, "opt", func(string) []string { return []string{"-g", l, "-DFLAG=bool"} })
+			flags := []string{"-g", l, "-DFLAG=bool"}
+			if runtime.GOOS == "darwin" && l == "-O3" {
+				flags = append(flags, "-mno-global-merge")
+			}
+			a := buildWith(t, "opt", func(string) []string { return flags })
 			a.start(os.Getenv("HOTCRAFT_FAST"), nil)
 			first := a.next()
 			a.want(first, "how", "fast/fast")

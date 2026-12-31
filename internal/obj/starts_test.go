@@ -141,6 +141,10 @@ func TestModuleStarts(t *testing.T) {
 		t.Fatal(err)
 	}
 	clang := strings.Contains(string(b), "clang")
+	var module []string
+	if strings.Contains(string(b), "Apple clang") {
+		module = []string{"-fcxx-modules"}
+	}
 	starts := func(source, text string) (names, keys []string) {
 		t.Helper()
 		if err := os.WriteFile(filepath.Join(dir, source), []byte(text), 0o600); err != nil {
@@ -150,10 +154,10 @@ func TestModuleStarts(t *testing.T) {
 		case !clang:
 			run("-fmodules-ts", "-x", "c++", "-c", source, "-o", "a.o")
 		case source == "m.cppm":
-			run("-x", "c++-module", "--precompile", source, "-o", "m.pcm")
-			run("-x", "c++-module", "-c", source, "-o", "a.o")
+			run(append(module, "-x", "c++-module", "--precompile", source, "-o", "m.pcm")...)
+			run(append(module, "-x", "c++-module", "-c", source, "-o", "a.o")...)
 		default:
-			run("-fmodule-file=m=m.pcm", "-c", source, "-o", "a.o")
+			run(append(module, "-fmodule-file=m=m.pcm", "-c", source, "-o", "a.o")...)
 		}
 		f, err := Open(filepath.Join(dir, "a.o"))
 		if err != nil {

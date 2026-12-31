@@ -82,6 +82,9 @@ func TestCompilerOfWords(t *testing.T) {
 		if err != nil {
 			t.Fatalf("CC=%s: %v", cc, err)
 		}
+		if l, err := os.ReadDir(filepath.Dir(lib)); err != nil || len(l) != 1 && cc != filepath.Join(dir, "cc") {
+			t.Errorf("CC=%s made %v, %v", cc, l, err)
+		}
 		tmp := t.TempDir()
 		path, err := Preload(lib, tmp)
 		if runtime.GOOS == "darwin" {

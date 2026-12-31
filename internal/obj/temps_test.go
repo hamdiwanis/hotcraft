@@ -1,6 +1,7 @@
 package obj
 
 import (
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -69,6 +70,12 @@ func checkTemporaries(t *testing.T, compile func(t *testing.T, ext, text string,
 	}
 }
 
-func TestTemporaries(t *testing.T) { checkTemporaries(t, compile, "") }
+func TestTemporaries(t *testing.T) {
+	under := ""
+	if runtime.GOOS == "darwin" {
+		under = "_"
+	}
+	checkTemporaries(t, compile, under)
+}
 
 func TestMachOTemporaries(t *testing.T) { checkTemporaries(t, forMac, "_") }

@@ -185,7 +185,7 @@ func TestOtherCommands(t *testing.T) {
 	t.Parallel()
 	const gives = " isn't what the command for FILE in compile_commands.json gives"
 	const without = ", and hcc can't tell whether the program has FILE at all"
-	holds, bare := "the size of the program's held, 8 bytes,", map[string]string{"reads.cpp": "the program's code of _Z5readsPv"}
+	holds, bare := "the size of the program's held, 8 bytes,", map[string]string{"reads.cpp": "the program's code of " + symbol("_Z5readsPv")}
 	if runtime.GOOS == "darwin" { // its files don't have the sizes of variables
 		holds = "the layout of the program's S"
 	} else {
@@ -195,11 +195,11 @@ func TestOtherCommands(t *testing.T) {
 		name, options, later string
 		want                 map[string]string
 	}{
-		{"layout", "-g", "-DBIG", map[string]string{"reads.cpp": "the program's code of _Z5readsPv|the layout of the program's S", "holds.cpp": holds}},
+		{"layout", "-g", "-DBIG", map[string]string{"reads.cpp": "the program's code of " + symbol("_Z5readsPv") + "|the layout of the program's S", "holds.cpp": holds}},
 		{"layout without -g", "", "-DBIG", bare},
-		{"value", "-g", "-DSTEP=9", map[string]string{"steps.cpp": "the program's code of _Z5stepsi", "mode.cpp": "the layout of the program's Mode", "timed.cpp": "the program's code of _Z6besidei"}},
+		{"value", "-g", "-DSTEP=9", map[string]string{"steps.cpp": "the program's code of " + symbol("_Z5stepsi"), "mode.cpp": "the layout of the program's Mode", "timed.cpp": "the program's code of " + symbol("_Z6besidei")}},
 		{"time", "-g", `-Wno-builtin-macro-redefined -D__TIME__="12:34:56"`, nil},
-		{"layout, optimised", "-g -O2", "-DBIG", map[string]string{"reads.cpp": "the program's code of _Z5readsPv|the layout of the program's S", "holds.cpp": holds}},
+		{"layout, optimised", "-g -O2", "-DBIG", map[string]string{"reads.cpp": "the program's code of " + symbol("_Z5readsPv") + "|the layout of the program's S", "holds.cpp": holds}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

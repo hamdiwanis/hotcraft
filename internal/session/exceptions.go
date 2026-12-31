@@ -20,10 +20,13 @@ func (s *Session) catches(c *Crash, i int) (int, error) {
 	unsure := fmt.Errorf("hcc can't tell which exceptions %s was handling", demangle([]string{c.calls[i].fn.name})[0])
 	given, stay := c.split(i)
 	own, in := 0, false // begun by a thrower
+	again := 0          // what Apple's handler of std::terminate throws and catches once more
 	for j, f := range c.calls[:i+1] {
 		switch {
 		case f.fn != nil:
 			in = false
+		case f.Name == "_ZL15_objc_terminatev":
+			again++
 		case !in && throwers.MatchString(f.Name):
 			if in = true; c.raw.Signal != syscall.SIGABRT && !slices.ContainsFunc(c.calls[:j], func(f call) bool { return f.fn != nil }) {
 				return 0, unsure // it didn't get that far
@@ -42,10 +45,13 @@ func (s *Session) catches(c *Crash, i int) (int, error) {
 			resuming = true
 		}
 	}
-	if own == 0 && !catching && !(resuming && c.raw.Thrown > 0) {
+	if own+again == 0 && !catching && !(resuming && c.raw.Thrown > 0) {
 		return 0, nil
 	}
 	all, ok := s.caught(c.raw)
+	if all > 0 {
+		own += again
+	}
 	switch {
 	case !ok || own > all || c.raw.Thrown > 0:
 		return 0, unsure

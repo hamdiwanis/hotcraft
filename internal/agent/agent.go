@@ -60,12 +60,12 @@ func Compile(ctx context.Context, name string, source []byte) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	args := []string{"-std=gnu11", "-O1", "-g", "-x", "c", "-", "-shared", "-fPIC", "-pthread"}
+	args := []string{"-std=gnu11", "-O1", "-x", "c", "-", "-shared", "-fPIC", "-pthread"}
 	ext := ".so"
 	if runtime.GOOS == "darwin" {
-		ext = ".dylib"
+		ext = ".dylib" // -g would leave a .dSYM folder
 	} else {
-		args = append(args, "-ldl")
+		args = append(args, "-g", "-ldl")
 	}
 	sum := sha256.Sum256(append([]byte(cc+runtime.GOARCH), source...))
 	path := filepath.Join(cache, name+"-"+hex.EncodeToString(sum[:8])+ext)
@@ -744,7 +744,7 @@ func (a *Conn) within(jumps [][2]uint64, size uint64) pause.Busy {
 		if i == 0 || pc >= at[i-1][0]+size+at[i-1][1]>>62 {
 			return false
 		}
-		return on == 0 || !a.crashedAt(on)
+		return on == 0 || !a.CrashedAt(on)
 	}
 }
 

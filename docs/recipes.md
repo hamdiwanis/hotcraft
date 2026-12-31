@@ -14,7 +14,8 @@ The `hotcraft.json` in the folder names the program and the build. Make the
 changes in the tables one after the other, each with a save, and see what hcc
 says.
 
-All of this was run on Ubuntu 24.04 and 26.04 with gcc and clang, and on no Mac yet.
+All of this was run on Ubuntu 24.04 and 26.04 with gcc and clang, and on macOS 27.2
+with Apple's clang.
 
 Two things are the same everywhere:
 
@@ -88,7 +89,7 @@ with `_autogen`, and the list has your headers with `Q_OBJECT`, such as
 |---|---|---|---|
 | `window.cpp` | `0x203040` → `0x802040` | `patched Window::paintEvent()` | A red background |
 | `window.cpp` | `clicks++;` → `clicks += 10;` | `patched Window::click()` | Each click counts ten. The number goes on from where it was |
-| `window.h` | `void click();` → `void click(); void other() {}` | `the layout of ::qt_meta_stringdata_Window_t changed` | The program starts again: a new slot or signal changes the class's tables |
+| `window.h` | `void click();` → `void click(); void other() {}` | `not patched, a restart is needed` | The program starts again: a new slot or signal changes the class's tables |
 
 Text in a constructor, such as the button's, shows in windows that are opened
 after the save.

@@ -124,6 +124,13 @@ func (c compiler) object(args ...string) (*Func, error) {
 	return FromObject(c.file(args...))
 }
 
+func (c compiler) run(args ...string) {
+	c.t.Helper()
+	if out, err := exec.Command(c.args[0], slices.Concat(c.args[1:], []string{"-w", "-g", "-O0"}, args)...).CombinedOutput(); err != nil {
+		c.t.Fatalf("%v\n%s", err, out)
+	}
+}
+
 func (c compiler) file(args ...string) (*obj.File, *obj.Atom) {
 	c.t.Helper()
 	o := filepath.Join(c.t.TempDir(), "x.o")
@@ -152,6 +159,18 @@ func (c compiler) program(text string, args ...string) (*Func, error) {
 func (c compiler) built(text string, args ...string) (string, *Func, error) {
 	c.t.Helper()
 	p := filepath.Join(c.t.TempDir(), "x")
+	if strings.HasPrefix(c.name, "_") { // a Mac's programs leave the debug information in the object files
+		o := p + ".o"
+		link := func(l string) bool { return strings.HasPrefix(l, "-l") }
+		c.run(append(slices.DeleteFunc(slices.Clone(args), link), "-c", c.source(text), "-o", o)...)
+		c.run(append(args, o, "-o", p)...)
+		f, err := obj.OpenDebug(o)
+		if err != nil {
+			c.t.Fatal(err)
+		}
+		fn, err := FromObject(f, f.Defs[c.name].Atom)
+		return p, fn, err
+	}
 	if out, err := exec.Command(c.args[0], slices.Concat(c.args[1:], []string{"-w", "-g", "-O0", "-o", p, c.source(text)}, args)...).CombinedOutput(); err != nil {
 		c.t.Fatalf("%v\n%s", err, out)
 	}
@@ -187,6 +206,13 @@ func (c compiler) looseFile(text string, like *Func) (*obj.File, *obj.Atom) {
 		c.t.Fatal(err)
 	}
 	return c.file("-c", c.write("y.s", Loosen(string(b), c.name)))
+}
+
+func (c compiler) library() string {
+	if strings.HasPrefix(c.name, "_") {
+		return "-lc++"
+	}
+	return "-lstdc++"
 }
 
 func (c compiler) source(text string) string {
@@ -380,6 +406,7 @@ int run(int seed) {
 func TestArrangeObjects(t *testing.T) { onHost(t, testArrangeObjects) }
 
 func testArrangeObjects(t *testing.T, cc compiler) {
+	cc = cc.unguarded()
 	const text = `
 struct Text {
 	long size, room[5];

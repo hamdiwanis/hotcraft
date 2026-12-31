@@ -35,16 +35,18 @@ func TestFolderGone(t *testing.T) {
 	a.patched(a.edit("main.cpp", `"v2"`, `"v3"`), "label()")
 
 	clean()
-	a.poll("a new socket", func() bool {
-		all, _ := filepath.Glob(filepath.Join(tmp, "hotcraft-*", "control"))
-		return len(all) == 1
+	a.poll("an answer on a new socket", func() bool {
+		said, _ := a.in("status", "-pid", strconv.Itoa(a.cmd.Process.Pid))
+		return strings.Contains(said, second["pid"])
 	})
-	if said, _ := a.in("status", "-pid", strconv.Itoa(a.cmd.Process.Pid)); !strings.Contains(said, second["pid"]) {
-		t.Errorf("status: %s", said)
+	if all, _ := filepath.Glob(filepath.Join(tmp, "hotcraft-*", "control")); len(all) != 1 {
+		t.Errorf("sockets: %v", all)
 	}
 
-	// What hcc compiles in the background may just write there.
-	a.poll("no folder for temporary files", func() bool { return os.RemoveAll(tmp) == nil })
+	// What hcc compiles in the background may just write there, and clang would make the folder again.
+	a.poll("no folder for temporary files", func() bool {
+		return os.RemoveAll(tmp) == nil && os.WriteFile(tmp, nil, 0o600) == nil
+	})
 	said := a.edit("shape.h", "int side, more;", "int side, more, still;")
 	if !strings.Contains(said, "goes on with its old code") {
 		a.waitLog("goes on with its old code")

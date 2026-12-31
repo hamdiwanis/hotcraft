@@ -97,10 +97,12 @@ What to know:
 - On Ubuntu, only root may attach to a program that is running already, unless
   you allow it with `sudo sysctl kernel.yama.ptrace_scope=0`.
 - On macOS, tell lldb first to look for patched code:
-  `settings set plugin.jit-loader.gdb.enable on`. This hasn't been tried on a Mac yet.
+  `settings set plugin.jit-loader.gdb.enable on`. For a crash to reach hcc and not
+  stop lldb, also type
+  `settings set platform.plugin.darwin.ignored-exceptions EXC_BAD_ACCESS`.
 
 VS Code attaches with the same gdb. This is for `launch.json`, and hasn't been tried
-yet either:
+yet:
 
 ```json
 { "name": "attach", "type": "cppdbg", "request": "attach", "MIMode": "gdb",

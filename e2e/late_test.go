@@ -7,14 +7,22 @@ import (
 	"testing"
 )
 
+// borrows are the linker's options for a library that uses what the program has.
+func borrows() []string {
+	if runtime.GOOS != "darwin" {
+		return nil
+	}
+	return []string{"-undefined", "dynamic_lookup"}
+}
+
 func startLate(t *testing.T, loaded bool) *app {
 	t.Helper()
-	exports, borrows := []string{"-rdynamic"}, []string(nil)
-	if runtime.GOOS == "darwin" {
-		exports, borrows = nil, []string{"-undefined", "dynamic_lookup"}
+	var exports []string
+	if runtime.GOOS != "darwin" {
+		exports = []string{"-rdynamic"}
 	}
 	a := buildTargets(t, "late", nil,
-		target{library("part"), []string{"f.cpp", "g.cpp", "limits.cpp"}, []string{"-fPIC"}, borrows},
+		target{library("part"), []string{"f.cpp", "g.cpp", "limits.cpp"}, []string{"-fPIC"}, borrows()},
 		target{"app", []string{"main.cpp", "host.cpp", "side.cpp"}, nil, exports})
 	if loaded {
 		a.touch("load")

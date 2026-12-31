@@ -10,7 +10,7 @@ const addressBits = 1<<48 - 1 // the rest may be a signature
 // isCall reports whether the 8 bytes before an address end in a call.
 func isCall(b []byte) bool {
 	in := binary.LittleEndian.Uint32(b[4:])
-	return in>>26 == 0x25 || in&0xfffffc1f == 0xd63f0000 // bl, blr
+	return in>>26 == 0x25 || in&0xfffffc1f == 0xd63f0000 || in&0xfefff800 == 0xd63f0800 // bl, blr, blraa and its like
 }
 
 // interrupted is only for x86-64: here a jump is one instruction, so no thread

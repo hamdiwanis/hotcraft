@@ -51,7 +51,8 @@ func (s *machoSection) at(addr uint64) (*Atom, uint64) {
 
 // private reports whether a symbol is one the compiler numbers per file.
 func private(name string) bool {
-	return strings.HasPrefix(name, "l") || strings.HasPrefix(name, "L") || strings.HasPrefix(name, "GCC_except_table") || literal.MatchString(name)
+	return strings.HasPrefix(name, "l") || strings.HasPrefix(name, "L") || strings.HasPrefix(name, "GCC_except_table") ||
+		strings.HasPrefix(name, "___asan_global_") || strings.HasPrefix(name, "___asan_binder_") || literal.MatchString(name)
 }
 
 // readMachO splits each section into atoms at its symbols, as the linker

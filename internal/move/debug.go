@@ -165,6 +165,9 @@ func (f *Func) describe(d *dwarf.Data, addr uint64) error {
 			return err
 		}
 	}
+	if f.arm {
+		f.bases()
+	}
 	return f.readLines(d, cu, addr)
 }
 

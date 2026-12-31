@@ -55,6 +55,9 @@ func TestOlderObjects(t *testing.T) {
 		db = append(db, map[string]string{"directory": dir, "file": name, "command": cxx + " -g -c " + name + " -o " + name + ".o"})
 	}
 	run(objects...)
+	if runtime.GOOS == "darwin" {
+		time.Sleep(time.Second) // its programs only tell when an object file was made, in seconds
+	}
 	run("-g", "-O2", "-c", "other.cpp", "-o", "other.cpp.o")
 	run("-g", "-O2", "-c", "same.cpp", "-o", "same.cpp.o")
 	b, err := json.Marshal(db)
@@ -80,9 +83,6 @@ func TestOlderObjects(t *testing.T) {
 	}
 	slices.Sort(lacks)
 	want := []string{"first.cpp", "main.cpp", "table.cpp"}
-	if runtime.GOOS == "darwin" { // its programs only have the paths of their object files, so another build's isn't seen
-		want = slices.Insert(want, 2, "other.cpp")
-	}
 	if !slices.Equal(lacks, want) {
 		t.Errorf("%q lack a change, want %q", lacks, want)
 	}

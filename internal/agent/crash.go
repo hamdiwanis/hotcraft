@@ -144,9 +144,9 @@ func (a *Conn) anyCrashed() (bool, error) {
 	return err == nil && v[1] > 0, err
 }
 
-// crashedAt reports whether an address is in what the kernel wrote about a crash:
+// CrashedAt reports whether an address is in what the kernel wrote about a crash:
 // the thread doesn't go on where it says. It works while all are stopped.
-func (a *Conn) crashedAt(at uint64) bool {
+func (a *Conn) CrashedAt(at uint64) bool {
 	yes, err := a.number(opCrashed, le.AppendUint64(nil, at))
 	return err == nil && yes != 0
 }

@@ -33,6 +33,9 @@ func (a *app) made(folder string, commands ...string) {
 	var db []map[string]any
 	for _, c := range commands {
 		args := strings.Fields(strings.NewReplacer("CXX", env("CXX", "c++"), "DIR", a.dir).Replace(c))
+		if i := slices.Index(args, "-shared"); i > 0 {
+			args = append(args, installed(filepath.Join(dir, args[slices.Index(args, "-o")+1]))...)
+		}
 		cmd := exec.Command(args[0], args[1:]...)
 		cmd.Dir = dir
 		if out, err := cmd.CombinedOutput(); err != nil {
@@ -44,6 +47,14 @@ func (a *app) made(folder string, commands ...string) {
 	}
 	b, _ := json.Marshal(db)
 	a.write("compile_commands.json", string(b))
+}
+
+// installed has a program that is linked with a library load it from there.
+func installed(library string) []string {
+	if runtime.GOOS != "darwin" {
+		return nil
+	}
+	return []string{"-install_name", library}
 }
 
 func clang(t *testing.T) bool {
@@ -303,7 +314,7 @@ int main() {
 			a.patched(a.edit("part.cpp", "static int calls;", "static int calls, more;", "* 0 + 2", "* 0 + 3 + more"), "part()", "*")
 			a.want(a.next(), "part", "3")
 			new := []string{"int size(int n) { return n; }", "static std::string four(\"four\");\nint size(int n) { return n * (int)four.size(); }"}
-			if said := a.edit("main.cpp", new...); name != "undefined" && clang(t) {
+			if said := a.edit("main.cpp", new...); name != "undefined" && clang(t) && runtime.GOOS != "darwin" {
 				a.refused(said, "code that runs at startup changed")
 				a.edit("main.cpp", new[1], new[0])
 			} else {
@@ -323,7 +334,7 @@ int main() {
 				}
 			}
 			a.tryEdit("part.cpp", "* 0 + 3 + more", "* 0 + *(volatile int *)8")
-			if name == "undefined" && !clang(t) { // it leaves crashes alone
+			if name == "undefined" && (!clang(t) || runtime.GOOS == "darwin") { // it leaves crashes alone
 				a.waitLog("It waits")
 				a.patched(a.edit("part.cpp", "* 0 + *(volatile int *)8", "* 0 + 4"), "part()")
 				a.want(a.next(), "part", "4", "pid", first["pid"])
@@ -527,6 +538,9 @@ func builtModules(t *testing.T, how, options string) (*app, func(file string) st
 	with := "-fmodules-ts -x c++ "
 	if clang(t) {
 		with = "@SRC.o.modmap "
+		if runtime.GOOS == "darwin" {
+			with += "-fcxx-modules "
+		}
 		if how == "gcm.cache" {
 			t.Skip("only gcc has a default place")
 		}

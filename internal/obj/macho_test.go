@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -91,5 +92,55 @@ int leaf(int x) { return x + 1; }
 	f = forMac(t, ".cpp", code+"int calls(int x) { try { return plain(x); } catch (int) { return 1; } }", "-O0", other)
 	if w := f.Ways(f.Defs["__Z5callsi"].Atom); w["__Z5plaini"] != Unclear {
 		t.Errorf("exceptions with unknown unwind information: %v", w)
+	}
+}
+
+// With -O3, clang makes one variable of a file's static ones. The name says
+// what is in it, so another one can't get its place.
+func TestMergedGlobals(t *testing.T) {
+	const text = `
+static int first = 1, second = 2;
+static long zero, other;
+int work(int x) { first += x; second += first; zero += second; other += zero; return first + second + zero + other; }
+int next(int x) { first -= x; second -= first; zero -= second; other -= zero; return first + second + zero + other; }
+`
+	names := func(text string) (out []string) {
+		f := forMac(t, ".c", text, "-O3")
+		for _, a := range f.Atoms {
+			if strings.Contains(a.Name(), "Merged") {
+				out = append(out, a.Name())
+			}
+		}
+		slices.Sort(out)
+		return out
+	}
+	was := names(text)
+	if want := []string{"__MergedGlobals@first+0:4,second+4:4", "__MergedGlobals@zero+0:8,other+8:8"}; !slices.Equal(was, want) {
+		t.Fatalf("%q, want %q", was, want)
+	}
+	flag := strings.NewReplacer("static long zero,", "static int flag; static long zero,", "int work(int x) {", "int ask(void) { return flag ? 7 : 3; } int work(int x) { flag = 1;")
+	if is := names(flag.Replace(text)); len(is) != 2 || !strings.Contains(is[0]+is[1], "flag+") || !strings.Contains(is[0]+is[1], ":1") {
+		t.Errorf("a flag that fits into a byte: %q", is)
+	}
+	if is := names(strings.Replace(text, "first += x;", "first += x * 3;", 1)); !slices.Equal(is, was) {
+		t.Errorf("another body: %q", is)
+	}
+	if is := names(strings.ReplaceAll(text, "second", "third")); slices.Equal(is, was) {
+		t.Errorf("another variable: %q", is)
+	}
+	for _, c := range []struct {
+		in   []mergedPart
+		size uint64
+		want string
+	}{
+		{[]mergedPart{{"b", 8, 4}, {"a", 0, 4}}, 12, "a+0:4,b+8:4"},
+		{[]mergedPart{{"a", 0, 4}, {"b", 12, 4}}, 16, ""},
+		{[]mergedPart{{"a", 0, 8}, {"b", 4, 4}}, 8, ""},
+		{[]mergedPart{{"a", 0, 4}}, 12, ""},
+		{nil, 8, ""},
+	} {
+		if got := contents(c.in, c.size); got != c.want {
+			t.Errorf("%v in %d bytes: %q, want %q", c.in, c.size, got, c.want)
+		}
 	}
 }

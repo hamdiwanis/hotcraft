@@ -96,7 +96,11 @@ func startSource(t *testing.T, file, source string, args ...string) *app {
 func (a *app) moves(file string, pairs ...string) {
 	a.t.Helper()
 	notes := len(a.snapshot(&a.notes))
-	said := a.edit(file, pairs...)
+	a.moved(a.edit(file, pairs...), notes)
+}
+
+func (a *app) moved(said string, notes int) {
+	a.t.Helper()
 	if a.patched(said, "main", "*"); strings.Contains(said, " to the new code · ") {
 		return
 	}
@@ -105,6 +109,29 @@ func (a *app) moves(file string, pairs ...string) {
 	if n := a.snapshot(&a.notes)[notes]; !strings.Contains(n, "moved the running loop of main") {
 		a.t.Fatalf("not moved: %s", n)
 	}
+}
+
+// shifts makes an edit that may put main's variables elsewhere. On arm64 hcc can
+// refuse that: then the loop has to go on unharmed, and shifts takes the edit back.
+func (a *app) shifts(file string, pairs ...string) bool {
+	a.t.Helper()
+	if runtime.GOARCH != "arm64" {
+		a.moves(file, pairs...)
+		return true
+	}
+	before, text, notes := a.next(), a.text(file), len(a.snapshot(&a.notes))
+	said := a.edit(file, pairs...)
+	if !strings.Contains(said, "main keeps its old code") {
+		a.moved(said, notes)
+		return true
+	}
+	if !strings.Contains(said, "its variables would be in other places") {
+		a.t.Fatalf("hotcraft said %q", said)
+	}
+	a.want(a.next(), "pid", before["pid"])
+	now := a.text(file)
+	a.tryEdit(file, now, text)
+	return false
 }
 
 // ticks checks that no round of the loop is missing or was run twice.
@@ -152,10 +179,13 @@ func TestLoopC(t *testing.T) {
 	a.want(a.next(), "x", "0")
 	a.moves("main.c", "!closed()", "!closed() && score != 3")
 	check("lives", step("lives"), 2)
-	a.moves("main.c", "\t\tscore += points(8);\n", "\t\tint bonus = frames % 5;\n\t\tlong more[2] = {bonus, 1};\n\t\tscore += points(8) - bonus + (int)more[0] - (int)more[1];\n")
-	check("score", step("score"), 15)
+	each := 16
+	if a.shifts("main.c", "\t\tscore += points(8);\n", "\t\tint bonus = frames % 5;\n\t\tlong more[2] = {bonus, 1};\n\t\tscore += points(8) - bonus + (int)more[0] - (int)more[1];\n") {
+		each = 15
+	}
+	check("score", step("score"), each)
 	a.moves("main.c", "points(8)", "points(9)")
-	check("score", step("score"), 17)
+	check("score", step("score"), each+2)
 	a.ticks()
 
 	// The code after the loop is the new one too, and it finds the caller.
@@ -183,11 +213,14 @@ func TestLoopCpp(t *testing.T) {
 	a.moves("main.cpp", "i < 3", "i < 2")
 	a.moves("main.cpp", "\t\tseen.push_back(tick);\n", "\t\tseen.push_back(tick);\n\t\tif (tick % 2) {\n\t\t\tseen.pop_back();\n\t\t}\n")
 	// Objects that are made and destroyed in each round.
-	a.moves("main.cpp", "\t\tspeed = 1000 + tick;\n", "\t\tBox extra(twice(\"abc\"));\n\t\tspeed = 2000 + (int)extra.name.size();\n")
-	a.want(a.next(), "alive", "2", "speed", "2006.0", "name", "boxbox")
-	a.moves("main.cpp", "2000 + (int)", "3000 + (int)")
-	a.want(a.next(), "alive", "2", "speed", "3006.0")
-	a.moves("main.cpp", "\t\tBox extra(twice(\"abc\"));\n\t\tspeed = 3000 + (int)extra.name.size();\n", "\t\tspeed = 4;\n")
+	last := "\t\tspeed = 1000 + tick;\n"
+	if a.shifts("main.cpp", last, "\t\tBox extra(twice(\"abc\"));\n\t\tspeed = 2000 + (int)extra.name.size();\n") {
+		a.want(a.next(), "alive", "2", "speed", "2006.0", "name", "boxbox")
+		a.moves("main.cpp", "2000 + (int)", "3000 + (int)")
+		a.want(a.next(), "alive", "2", "speed", "3006.0")
+		last = "\t\tBox extra(twice(\"abc\"));\n\t\tspeed = 3000 + (int)extra.name.size();\n"
+	}
+	a.moves("main.cpp", last, "\t\tspeed = 4;\n")
 	a.want(a.next(), "alive", "1", "speed", "4.0", "name", "boxbox")
 	a.ticks()
 	if n := a.snapshot(&a.notes); strings.Contains(strings.Join(n, "\n"), "old code") {
@@ -221,8 +254,13 @@ int main(int argc, char **) {
 	pid := a.next()["pid"]
 	a.moves("main.cpp", "\t\tusleep(3000);\n", "\t\tusleep(3000);\n\t\tstd::string s = std::to_string(tick + 1000000);\n\t\tsize = s.size();\n")
 	a.want(a.next(), "size", "7")
-	a.moves("main.cpp", "size = s.size()", "size = tick ? (s + std::to_string(12345)).size() : 1")
-	a.want(a.next(), "size", "12", "pid", pid, "name", "x")
+	size := "7"
+	if a.shifts("main.cpp", "size = s.size()", "size = tick ? (s + std::to_string(12345)).size() : 1") {
+		size = "12"
+	}
+	a.want(a.next(), "size", size, "pid", pid, "name", "x")
+	a.moves("main.cpp", "tick + 1000000", "tick + 10000000")
+	a.want(a.next(), "size", map[string]string{"7": "8", "12": "13"}[size], "pid", pid, "name", "x")
 	a.ticks()
 }
 
@@ -256,6 +294,9 @@ int main`}},
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
+			if runtime.GOARCH == "arm64" && c.name == "size" {
+				c.why = "its variables would be in other places"
+			}
 			a := startSource(t, "main.c", strings.NewReplacer(c.first...).Replace(ballC))
 			said := a.edit("main.c", c.old, c.new)
 			if strings.Contains(said, "patched") || !strings.Contains(said, "main keeps its old code") || !strings.Contains(said, c.why) {
@@ -309,8 +350,8 @@ int main(void) {
 }
 `)
 	before := a.next()
-	a.saves("It waits", "main.c", "n / 2", "n / (n - n)")
-	a.matches(a.saves("the program goes on", "main.c", "n / (n - n)", "n / 2", "half=%d", "Half=%d"), `half runs again`)
+	a.saves("It waits", "main.c", "n / 2", null+" n / 2")
+	a.matches(a.saves("the program goes on", "main.c", null+" n / 2", "n / 2", "half=%d", "Half=%d"), `half runs again`)
 	a.poll("the new loop", func() bool { return a.next()["Half"] != "" })
 	after := a.next()
 	a.want(after, "pid", before["pid"])
@@ -482,7 +523,7 @@ int main(void) {
 			continue
 		}
 		a.poll("a word about the old code", func() bool { return len(a.snapshot(&a.notes)) > notes })
-		if note := a.snapshot(&a.notes)[notes]; !strings.Contains(note, "too large for the stack of its thread") {
+		if note := a.snapshot(&a.notes)[notes]; !strings.Contains(note, "too large for the stack of its thread") && (runtime.GOARCH != "arm64" || !strings.Contains(note, "its variables would be in other places")) {
 			t.Fatalf("hotcraft said %q", strings.Join(append(a.snapshot(&a.log)[from:], note), "\n"))
 		}
 		refused++
@@ -509,6 +550,9 @@ func TestLoopWaits(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
+			if runtime.GOARCH == "arm64" { // clang shares the 1 of tick++
+				c.hint = strings.Replace(c.hint, "line 19", "line 18", 1)
+			}
 			a := startSource(t, "main.c", `#include <stdio.h>
 #include <unistd.h>
 
@@ -578,10 +622,38 @@ func (a *app) inTime() {
 	}
 }
 
+// stays is what grows checks on arm64: the array would move the variable, so the
+// loop goes on in its old code until that edit is taken back.
+func (a *app) stays(file, key, pid string) {
+	a.t.Helper()
+	a.edit(file, "% 1000 ? 1 : -1;", "% 1000 ? 2 : -1;")
+	a.see(key, "2")
+	a.inTime()
+	notes := len(a.snapshot(&a.notes))
+	a.edit(file, "\t\tint left = 1000;\n", "\t\tint more[40];\n\t\tint left = 1000;\n", "\t\t\tstate = left", "\t\t\tmore[1] = 3;\n\t\t\tstate = left", "? 2 : -1;", "? more[1] : -1;")
+	a.poll("a word about the old code", func() bool { return len(a.snapshot(&a.notes)) > notes })
+	if n := a.snapshot(&a.notes)[notes]; !strings.Contains(n, "its variables would be in other places") {
+		a.t.Errorf("hotcraft said %q", n)
+	}
+	a.want(a.next(), key, "2", "pid", pid)
+	a.edit(file, "\t\tint more[40];\n", "", "\t\t\tmore[1] = 3;\n", "", "? more[1] : -1;", "? 4 : -1;")
+	a.want(a.see(key, "4"), "pid", pid)
+	for _, line := range a.snapshot(&a.out) {
+		if st := parse(line); st[key] == "-1" {
+			a.t.Fatalf("the loop lost its variable: %s", line)
+		}
+	}
+	a.ticks()
+}
+
 // grows gives the loop an array before that variable, and then another value.
 func (a *app) grows(file, key string) {
 	a.t.Helper()
 	pid := a.see(key, "1")["pid"]
+	if runtime.GOARCH == "arm64" {
+		a.stays(file, key, pid)
+		return
+	}
 	a.edit(file, "\t\tint left = 1000;\n", "\t\tint more[40];\n\t\tint left = 1000;\n",
 		"\t\t\tstate = left == 999 - spins++ % 1000 ? 1 : -1;\n", "\t\t\tmore[1] = 2;\n\t\t\tstate = left == 999 - spins++ % 1000 ? more[1] : -1;\n")
 	a.see(key, "2")

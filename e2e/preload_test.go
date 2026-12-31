@@ -51,6 +51,7 @@ __attribute__((constructor)) static void start(void) {
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
 #include <unistd.h>
 static int ask(const char *name) {
 	int (*f)(void) = (int (*)(void))dlsym(RTLD_DEFAULT, name);
@@ -67,11 +68,15 @@ int main(int argc, char **argv) {
 	void *volatile p = malloc(10);
 	free(p);
 	if (argc > 1 && !strcmp(argv[1], "child")) return printf("%d,%s\n", ask("malloc_calls") > 0, list ? list : "none") < 0;
-	char command[4096], child[4096] = "";
-	snprintf(command, sizeof command, "'%s' child", argv[0]);
-	FILE *f = popen(command, "r");
+	char child[4096] = "";
+	int fds[2];
+	if (pipe(fds)) return 1;
+	if (!fork()) dup2(fds[1], 1), execl(argv[0], argv[0], "child", (char *)0), _exit(1);
+	close(fds[1]);
+	FILE *f = fdopen(fds[0], "r");
 	if (!f || fscanf(f, "%4095s", child) != 1) return 1;
-	pclose(f);
+	fclose(f);
+	wait(0);
 	if (!dlopen(MATH, RTLD_NOW)) return 2;
 	for (int tick = 1;; tick++) {
 		printf("tick=%d pid=%d counted=%d opened=%d list=%s child=%s\n", tick, (int)getpid(), counted(0), ask("dlopen_calls") > 0, list ? list : "none", child);

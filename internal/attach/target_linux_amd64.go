@@ -75,6 +75,9 @@ func (t *Target) Close() {
 // Wait waits until the program ends.
 func (t *Target) Wait() { pause.WaitFD(t.fd) }
 
+// Left is for macOS: here, Open has looked at what an earlier hcc has left.
+func (t *Target) Left() error { return nil }
+
 // denied says why this user may not look into a program, and what to do.
 func denied(pid int) error {
 	if fi, err := os.Stat(fmt.Sprintf("/proc/%d", pid)); err == nil && os.Geteuid() != 0 {

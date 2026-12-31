@@ -126,6 +126,11 @@ func NewEdit(run, old, new *Func) (*Edit, error) {
 // borrow gives the old version the variables of the code that runs, if they
 // have the same places there.
 func (e *Edit) borrow() error {
+	if e.old.arm { // which places hold an address depends on the variables
+		e.old.vars = e.run.vars
+		e.old.bases()
+		e.old.vars = nil
+	}
 	places := func(f *Func, r int) (out []int64) { // not of temporary values
 		for _, p := range f.slots(r) {
 			if !slices.Contains(out, p.off) && slices.ContainsFunc(e.run.vars, func(v *variable) bool { return v.holds(p.off) }) {
@@ -230,6 +235,7 @@ type place struct {
 	index  bool
 	sp     bool
 	raw    int64
+	size   int64
 }
 
 // slots lists what a row uses of the frame, but for its set-up. How often
@@ -238,7 +244,7 @@ func (f *Func) slots(r int) []place {
 	var out []place
 	for i, to := f.span(r); i < to; i++ {
 		if off, s, ok := f.slot(i); ok && !f.setsUp(i) {
-			if p := (place{off, s.access, s.index, s.sp, s.off}); !slices.Contains(out, p) {
+			if p := (place{off, s.access, s.index, s.sp, s.off, s.size}); !slices.Contains(out, p) {
 				out = append(out, p)
 			}
 		}
@@ -314,6 +320,9 @@ func (e *Edit) same(i, r, j int) (point, error) {
 	beforeOld, beforeNew := e.old.before(i), e.new.before(j)
 	afterOld, afterNew := e.old.after(i), e.new.after(j)
 	early := func(f *Func, i int) error {
+		if f.arm && f.rowAt(f.ins[i].off) == 0 {
+			return ErrMoved // a larger frame is set up in another way
+		}
 		return fmt.Errorf("line %d changed, and its loop doesn't come back there", f.line(i))
 	}
 	if !e.inside(i, j) {
@@ -613,7 +622,8 @@ func (e *Edit) Direct(t *Func) (*Plan, error) {
 			}
 			n := e.new.rowAt(e.new.ins[e.to[i]].off)
 			if !slices.EqualFunc(e.run.slots(e.rows[r]), t.slots(rows[n]), func(a, b place) bool {
-				return a.off == b.off && a.access == b.access || t.arm && a.sp && b.sp && a.raw == b.raw && a.access == write && b.access == write
+				return a.off == b.off && a.access == b.access || t.arm && a.sp && b.sp && a.raw == b.raw && a.access == write && b.access == write ||
+					t.arm && a.size == b.size && a.access == b.access && a.index == b.index && t.spare(t.start(rows[p.new]), b)
 			}) {
 				return ErrMoved
 			}

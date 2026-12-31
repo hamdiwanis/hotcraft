@@ -145,7 +145,7 @@ func (s *Session) uses(old []link.Moved) (out []Use, err error) {
 			}
 		}
 		in := func(m link.Moved) bool { return f[0] >= m.From && f[0] < m.To }
-		if !known && (slices.ContainsFunc(s.old.vars, in) || s.placed(f[0]) || s.describes(f[0]) || s.atExit(f[0])) {
+		if !known && (slices.ContainsFunc(s.old.vars, in) || s.placed(f[0]) || s.describes(f[0]) || s.unwinds(f[0]) || s.atExit(f[0])) {
 			continue
 		} else if known {
 			out = append(out, Use{What: what(f[1]), in: name, from: f[0]})
@@ -208,6 +208,9 @@ func (s *Session) calling(into, places [][2]uint64, code program) (out []held, e
 		}
 		kept := t.Kept(int(s.Conn.PID), s.frames)
 		for _, f := range found {
+			if f[0] != 0 && s.Conn.CrashedAt(f[0]) {
+				continue // the thread goes on with other registers
+			}
 			i := slices.IndexFunc(calls, func(c pause.Call) bool { return f[0] < c.To })
 			if !ok || i < 0 {
 				above := ok && len(calls) > 0 && code.above(calls[len(calls)-1], f[0]) && f[0] < s.arguments()

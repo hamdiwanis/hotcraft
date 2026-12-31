@@ -20,16 +20,20 @@ import (
 	"github.com/hamdiwanis/hotcraft/internal/pause"
 )
 
+// merged reports whether the linker makes the code, with that of other files.
+func (u *unit) merged() bool {
+	i := slices.IndexFunc(u.Args, func(a string) bool { return a == "-flto" || strings.HasPrefix(a, "-flto=") })
+	return i >= 0 && slices.Index(u.Args, "-fno-lto") < i
+}
+
 // differs says why the module doesn't have the code that this result of an
 // optimised file gives, or "". Then nothing is known about what the compiler
 // made of its functions.
 func (s *Session) differs(p *part, c compiled) string {
 	u, m := p.unit, p.in
 	name := filepath.Base(u.Source)
-	if i := slices.IndexFunc(u.Args, func(a string) bool { return a == "-flto" || strings.HasPrefix(a, "-flto=") }); i >= 0 {
-		if j := slices.Index(u.Args, "-fno-lto"); j < i {
-			return name + " is built with -flto, which mixes the functions of different files"
-		}
+	if u.merged() {
+		return name + " is built with -flto, which mixes the functions of different files"
 	}
 	differs := func(f *obj.File) string {
 		return m.other(f, func(n *obj.Sym) (uint64, uint64) {
@@ -210,6 +214,9 @@ func inUse(avoid []link.Span, err error) error {
 // look for it then, which they can't do while a debugger is attached.
 func (s *Session) settle() {
 	if s.pauser == nil {
+		if runtime.GOOS == "darwin" {
+			s.settleHere()
+		}
 		return
 	}
 	var busy, old []link.Span
@@ -236,5 +243,30 @@ func (s *Session) settle() {
 			return
 		}
 		busy, old = append(busy, old[i]), slices.Delete(old, i, i+1)
+	}
+}
+
+// settleHere is settle for a program that only its agent can stop.
+func (s *Session) settleHere() {
+	var old []link.Span
+	for _, m := range s.modules() {
+		old = append(old, m.prog.Old()...)
+	}
+	if len(old) == 0 {
+		return
+	}
+	stacks, err := s.stacks()
+	in := func(from, to uint64) bool {
+		return slices.ContainsFunc(stacks, func(t pause.Stack) bool {
+			return slices.ContainsFunc(t.At, func(at uint64) bool { return at >= from && at <= to })
+		})
+	}
+	if err != nil || slices.ContainsFunc(stacks, func(t pause.Stack) bool { return t.Cut }) ||
+		slices.ContainsFunc(s.counting(), func(c pause.Code) bool { return in(c.From, c.To) }) || !s.Conn.Forks.None() {
+		return
+	}
+	busy := slices.DeleteFunc(old, func(o link.Span) bool { return !in(o.From, o.To) })
+	for _, m := range s.modules() {
+		m.prog.Left(busy)
 	}
 }

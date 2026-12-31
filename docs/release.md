@@ -48,8 +48,13 @@ that it didn't build.
 
 Homebrew on Linux x86-64 (its `main` of 24 December 2026) installs the formula
 from local archives, and `brew style`, `brew audit --strict` and `brew test`
-pass. On an unsupported processor it says which one is needed. The Mac archive
-has not run on a Mac.
+pass. On an unsupported processor it says which one is needed.
+
+On a Mac (macOS 27.2.1, Apple M3 Pro), `packaging/release.sh` builds the archives,
+and Homebrew installs the formula from a local tap. `brew style`, `brew audit
+--strict` and `brew test` pass, and the installed `hcc` patched a program.
+
+Not tried: the workflow on GitHub, and an install from a published release.
 
 The Mac program has only the signature that Go gives it. macOS refuses such a
 program if a browser downloaded it, not if `curl` or Homebrew did.

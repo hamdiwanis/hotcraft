@@ -28,7 +28,7 @@ const (
 const (
 	frameTime = time.Second
 	hookTime  = 5 * time.Second
-	hookRoom  = 1 << 20 // for what the hooks are told: one half if the patch got in, one if not
+	hookRoom  = 1 << 20 // for what the hooks are told, at most: one half if the patch got in, one if not
 )
 
 // ErrWaiting means that the program didn't call hotcraft_frame() in time. The
@@ -193,7 +193,7 @@ func (s *Session) release() {
 // told returns the address of what the hooks are told.
 func (s *Session) told(failed bool) uint64 {
 	if failed {
-		return s.hookAt + hookRoom/2
+		return s.hookAt + s.hookSize/2
 	}
 	return s.hookAt
 }
@@ -202,7 +202,11 @@ func (s *Session) told(failed bool) uint64 {
 func (s *Session) tell(a about) error {
 	for _, failed := range []bool{false, true} {
 		at := s.told(failed)
-		if err := s.Conn.Write(at, patchInfo(at, a, failed), false); err != nil {
+		info := patchInfo(at, a, failed, s.hookSize/2)
+		if uint64(len(info)) > s.hookSize/2 {
+			return errors.New("too many functions changed to tell the hooks about them")
+		}
+		if err := s.Conn.Write(at, info, false); err != nil {
 			return err
 		}
 	}
@@ -270,7 +274,8 @@ func (s *Session) runHooks(kind string, live map[hook]uint64, failed bool) error
 }
 
 // patchInfo is a struct hotcraft_patch at the address at, with what it points to.
-func patchInfo(at uint64, a about, failed bool) []byte {
+// Names that don't fit into the room are empty.
+func patchInfo(at uint64, a about, failed bool, room uint64) []byte {
 	le := binary.LittleEndian
 	const size = 40
 	names := append(slices.Clone(a.functions), a.types...)
@@ -285,7 +290,7 @@ func patchInfo(at uint64, a about, failed bool) []byte {
 		b = le.AppendUint64(b, v)
 	}
 	for _, n := range names {
-		if text+uint64(len(chars)+len(n)) >= at+hookRoom/2-uint64(len(names)) {
+		if text+uint64(len(chars)+len(n))+uint64(len(names)) >= at+room {
 			n = ""
 		}
 		b = le.AppendUint64(b, text+uint64(len(chars)))

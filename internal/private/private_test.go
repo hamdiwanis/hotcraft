@@ -2,15 +2,19 @@ package private
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func TestMain(m *testing.M) {
@@ -207,8 +211,39 @@ func TestRestore(t *testing.T) {
 	if Clean(func(string) {}); !exists(dir) {
 		t.Error("the new one isn't locked")
 	}
+	os.RemoveAll(dir)
+	os.MkdirAll(filepath.Join(dir, "p"), 0o750)
+	if err := Restore(dir); err != nil || !Only(dir) || exists(filepath.Join(dir, "p")) {
+		t.Errorf("a compiler has made it: %v", err)
+	}
 	os.RemoveAll(os.TempDir())
 	if err := Restore(dir); err == nil {
 		t.Error("there is no folder for temporary files")
+	}
+}
+
+func TestRemoveOnSlowDisk(t *testing.T) {
+	defer func(was time.Duration) { patience = was }(patience)
+	patience = 0
+	dir, err := Temporary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 3000 {
+		if err := os.Symlink("x", filepath.Join(dir, strconv.Itoa(i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	Remove(dir)
+	if _, err := os.Lstat(dir); err != nil {
+		t.Errorf("it waited: %v", err)
+	}
+	for end := time.Now().Add(time.Minute); slices.Contains(Held(), dir); time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("it still holds the folder")
+		}
+	}
+	if _, err := os.Lstat(dir); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the folder is still there: %v", err)
 	}
 }

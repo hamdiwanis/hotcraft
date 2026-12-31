@@ -108,7 +108,7 @@ It works on Linux x86-64 with a dynamically linked program and glibc 2.34 or new
 With an older glibc, the program has to be linked with `-pthread` and `-ldl`. Many
 systems let only root look into a program that is already running: use
 `sudo hcc attach`, or start the program with `hcc run`, which needs no rights. On
-macOS it goes through `lldb` and hasn't been tried yet. What it refuses is in
+macOS it goes through `lldb`, which stops the program for about a second. What it refuses is in
 [troubleshooting](troubleshooting.md#when-hcc-cant-attach).
 
 ## hcc test

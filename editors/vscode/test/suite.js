@@ -50,7 +50,7 @@ exports.run = async () => {
   await patched;
 
   await vscode.commands.executeCommand('hotcraft.restart');
-  await until('a restart', () => said()[0] !== pid && said()[1] === 1);
+  await until('a restart', () => said()[0] !== pid && said()[1] === 2);
   edit('int a, b;', 'int a, b, c;');
 
   for (const e of vscode.tasks.taskExecutions) e.terminate();

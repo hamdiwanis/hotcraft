@@ -6,6 +6,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"os/exec"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -41,6 +42,15 @@ func eachCompiler(t *testing.T, test func(t *testing.T, cxx string)) {
 			test(t, cxx)
 		})
 	}
+}
+
+func isClang(t *testing.T, cxx string) bool {
+	t.Helper()
+	b, err := exec.Command(cxx, "--version").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Contains(string(b), "clang")
 }
 
 // programOf makes a program that has all of the files.
@@ -94,6 +104,16 @@ func (p *Program) save(files map[string]*obj.File) []string {
 // their static variables.
 func marks(f *obj.File) map[int]string {
 	out := map[int]string{}
+	arm := func(b []byte, i int) int { // a move, or an addition or subtraction in two parts
+		w := le.Uint32(b[i:])
+		if w>>23&0xff == 0xa5 && w>>21&3 == 0 {
+			return int(w >> 5 & 0xffff)
+		}
+		if w>>22&0x7f != 0x45 || i+8 > len(b) || le.Uint32(b[i+4:])>>22&0x7f != 0x44 {
+			return 0
+		}
+		return int(w>>10&0xfff<<12 | le.Uint32(b[i+4:])>>10&0xfff)
+	}
 	all, _ := f.Unnamed()
 	for _, u := range all {
 		if len(u.Bodies) == 0 {
@@ -102,7 +122,11 @@ func marks(f *obj.File) map[int]string {
 		data := slices.DeleteFunc(slices.Clone(u.Symbols), func(s *obj.Sym) bool { return s.Atom.Kind != obj.Data })
 		for _, b := range append(data, u.Bodies...) {
 			for i := 0; i+4 <= len(b.Atom.Data); i++ {
-				if n := int(le.Uint32(b.Atom.Data[i:])); n >= 7000 && n < 8000 {
+				n := int(le.Uint32(b.Atom.Data[i:]))
+				if runtime.GOARCH == "arm64" && b.Atom.Kind == obj.Text && i%4 == 0 {
+					n = arm(b.Atom.Data, i)
+				}
+				if n >= 7000 && n < 8000 {
 					out[n] = u.ID
 				}
 			}
@@ -188,9 +212,9 @@ func TestLambdas(t *testing.T) {
 			},
 			"not clear": {
 				in("use([a](int x) { return x + a + 7001; });\nuse([a](int x) { return x * a - 7002; });"),
-				"refused:the captures of a lambda changed: _Z1fil\n" + in("use([a, b](int x) { return x + a + 7101; });\nuse([a](int x) { return x * a - 7002; });"),
-				"refused:the captures of a lambda changed: _Z1fil\n" + in("use([&a](int x) { return x + a + 7001; });\nuse([a](int x) { return x * a - 7002; });"),
-				"refused:the parameters of a lambda changed: _Z1fil\n" + in("use([a](long x) { return x + a + 7001; });\nuse([a](int x) { return x * a - 7002; });"),
+				"refused:the captures of a lambda changed: " + prefix() + "_Z1fil\n" + in("use([a, b](int x) { return x + a + 7101; });\nuse([a](int x) { return x * a - 7002; });"),
+				"refused:the captures of a lambda changed: " + prefix() + "_Z1fil\n" + in("use([&a](int x) { return x + a + 7001; });\nuse([a](int x) { return x * a - 7002; });"),
+				"refused:the parameters of a lambda changed: " + prefix() + "_Z1fil\n" + in("use([a](long x) { return x + a + 7001; });\nuse([a](int x) { return x * a - 7002; });"),
 				"refused:can't tell them apart\n" + in("use([a](int x) { return x - a - 7101; });\nuse([a](int x) { return x - a + 7102; });"),
 				"refused:can't tell them apart\n" + in("use([a](int x) { return x * a - 7102; });\nuse([a](int x) { return x + a + 7101; });"),
 				"refused:can't tell them apart\n" + in("use([a](int x) { return x + a + 7101; });\nuse([a](int x) { return x - a - 7003; });\nuse([a](int x) { return x * a - 7002; });"),
@@ -276,9 +300,9 @@ func TestLambdasNewLayout(t *testing.T) {
 			{"a field before them", "", src("n, u, v", u+v, ""), ""},
 			{"a new function", "", src("v, u", u+v, g), ""},
 			{"lambdas change places too", "", src("v, u", v+u, ""), "can't tell"},
-			{"one goes", "", src("v, u", u, ""), "can't tell the lambdas apart: _Z1fP1P"},
-			{"one comes", "", src("v, u", u+v+v, ""), "can't tell the lambdas apart: _Z1fP1P"},
-			{"one is gone", src("u, v", u, ""), src("v, u", u, ""), "a lambda that was removed may still use the old one: _Z1fP1P"},
+			{"one goes", "", src("v, u", u, ""), "can't tell the lambdas apart: " + prefix() + "_Z1fP1P"},
+			{"one comes", "", src("v, u", u+v+v, ""), "can't tell the lambdas apart: " + prefix() + "_Z1fP1P"},
+			{"one is gone", src("u, v", u, ""), src("v, u", u, ""), "a lambda that was removed may still use the old one: " + prefix() + "_Z1fP1P"},
 		} {
 			p := build("")
 			if c.before != "" {
@@ -293,7 +317,7 @@ func TestLambdasNewLayout(t *testing.T) {
 			}
 		}
 		p := build(g)
-		if why := p.Match([]Change{{Source: "a", New: compileWith(t, cxx, src("v, u", u+v, "")), Carry: true}}); len(why) != 1 || !strings.Contains(why[0], "removed may still use the old one: _Z1gP1P") {
+		if why := p.Match([]Change{{Source: "a", New: compileWith(t, cxx, src("v, u", u+v, "")), Carry: true}}); len(why) != 1 || !strings.Contains(why[0], "removed may still use the old one: "+prefix()+"_Z1gP1P") {
 			t.Errorf("a function goes: %q", why)
 		}
 		p, f := build(""), compileWith(t, cxx, src("v, u", u+v, ""))

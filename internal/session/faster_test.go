@@ -179,7 +179,7 @@ func TestFasterConstant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	q.write("cc", "#!/bin/sh\nfor a; do case $a in "+q.tmp+"/*/a.c) sed -i 's/return 1;/return 2;/' $a;; esac; done\nexec "+cc+" \"$@\"\n")
+	q.write("cc", "#!/bin/sh\nfor a; do case $a in "+q.tmp+"/*/a.c) sed -i.old 's/return 1;/return 2;/' $a;; esac; done\nexec "+cc+" \"$@\"\n")
 	q.u.Args[0] = filepath.Join(q.dir, "p/cc")
 	os.Chmod(q.u.Args[0], 0o755)
 	want := "f differs"

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -335,6 +336,9 @@ func TestStopMove(t *testing.T) {
 	old, new, _ := strings.Cut(fmt.Sprintf(wider, "main"), "|")
 	g.round("main one")
 	hangs := filepath.Dir(os.Getenv("CC")) + "/hangs"
+	if runtime.GOARCH == "arm64" { // needs no assembly code, as it can't move the variables of a running call
+		write(t, hangs, "")
+	}
 	g.write("main.c", strings.Replace(rounds, old, new, 1))
 	files := map[string]bool{filepath.Join(g.dir, "main.c"): true}
 	ctx, newer := Newer(t.Context())
@@ -357,6 +361,10 @@ func TestStopMove(t *testing.T) {
 
 // Once the program has changed, a newer save has to wait for the rest.
 func TestNewerTooLate(t *testing.T) {
+	if runtime.GOARCH == "arm64" { // no compile follows there that could wait, so the newer save comes at every moment
+		newerAnytime(t)
+		return
+	}
 	const loop = "for (long a = 4;;) {\n\t\tgate();\n\t\t"
 	text := strings.Replace(rounds, "for (;;) {\n\t\tgate();\n\t\tsay(\"play", loop+"say(a != 4 ? \"\" : \"play", 1)
 	g := loosely(t, text, "play")
@@ -380,4 +388,42 @@ func TestNewerTooLate(t *testing.T) {
 	}
 	g.round("play one")
 	g.round("play two")
+}
+
+func newerAnytime(t *testing.T) {
+	g := startText(t, rounds, "play")
+	files := map[string]bool{filepath.Join(g.dir, "main.c"): true}
+	g.round("play one")
+	was, stopped, late := "one", 0, 0
+	for n := 0; late < 5; n++ {
+		if n == 1000 {
+			t.Fatalf("a newer save stopped all %d", stopped)
+		}
+		is := fmt.Sprint("n", n)
+		g.write("main.c", strings.Replace(rounds, `say("play one");`, fmt.Sprintf(`volatile long b = 5, c = %d; say(b + c == %d ? "play %s" : "");`, n, n+5, is), 1))
+		ctx, newer := Newer(t.Context())
+		timer := time.AfterFunc(time.Duration(n)*2*time.Millisecond, newer)
+		r, err := g.Patch(ctx, files, nil)
+		came := !timer.Stop()
+		switch {
+		case err == ErrStale && r == nil:
+			stopped++
+			g.round("play " + was)
+			continue
+		case err != nil || !slices.Equal(r.Patched, []string{"play"}) || r.Stays != "":
+			t.Fatalf("%d: got %+v, %v", n, r, err)
+		case came:
+			late++
+		case late == 0:
+			t.Fatalf("%d: it was done before the newer save came", n)
+		default:
+			late = 5
+		}
+		g.round("play " + was)
+		g.round("play " + is)
+		was = is
+	}
+	if stopped == 0 {
+		t.Error("no save was stopped")
+	}
 }

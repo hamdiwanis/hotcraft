@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -56,6 +57,21 @@ func (s *Session) leavesBehind(patches []*link.Patch, hooked bool) error {
 			return &link.Restart{Reasons: demangle(slices.Compact(reasons))}
 		}
 	}
+}
+
+// unwinds reports whether a place belongs to Apple's list of the code that hcc
+// has registered for exceptions: a description, where the code begins and ends,
+// and the description again.
+func (s *Session) unwinds(at uint64) bool {
+	b, err := s.Conn.Read(at-16, 40)
+	if err != nil || runtime.GOOS != "darwin" {
+		return false
+	}
+	word := func(i int) uint64 { return binary.LittleEndian.Uint64(b[8*i:]) }
+	list := func(i int) bool {
+		return word(i) == word(i+3) && s.placed(word(i)) && word(i+1) < word(i+2) && s.placed(word(i+1)) && s.placed(word(i+2)-1)
+	}
+	return list(0) || list(1)
 }
 
 // atExit reports whether a place belongs to what the C library calls at exit:

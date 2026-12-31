@@ -64,7 +64,7 @@ func compile(t *testing.T, cc []string, text string) *obj.File {
 	if err := os.WriteFile(src, []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	args := append(cc[1:len(cc):len(cc)], "-O0", "-g", "-ffunction-sections", "-fdata-sections", "-c", "a.c", "-o", out)
+	args := append(append([]string{"-O0"}, cc[1:]...), "-g", "-ffunction-sections", "-fdata-sections", "-c", "a.c", "-o", out)
 	if strings.Contains(strings.Join(cc, " "), "apple") {
 		args = append(args, "-fno-stack-protector")
 	} else {
@@ -209,6 +209,68 @@ func TestObject(t *testing.T) {
 				t.Errorf("a function that wasn't loaded is at %s:%d", file, line)
 			}
 		})
+	}
+}
+
+// A parameter that is in a register has a list of places, which counts from the
+// start of the object's code in Mach-O.
+func TestPlacesOptimised(t *testing.T) {
+	cc := []string{"clang", "-target", "arm64-apple-macos13", "-gdwarf-5", "-O2"}
+	if _, err := exec.LookPath(cc[0]); err != nil {
+		t.Skip(err)
+	}
+	p := patch(t, cc)
+	b, err := Object(p, p.Loaded[0], []uint64{0x7004000000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := elf.NewFile(bytes.NewReader(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := e.Section(".debug_loclists")
+	if s == nil {
+		t.Fatal("no places")
+	}
+	lists, err := s.Data()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := e.DWARF()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen, low, high := 0, uint64(0), uint64(0)
+	for r := d.Reader(); ; {
+		x, err := r.Next()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if x == nil {
+			break
+		}
+		if x.Tag == dwarf.TagSubprogram {
+			low, _ = x.Val(dwarf.AttrLowpc).(uint64)
+			size, _ := x.Val(dwarf.AttrHighpc).(int64)
+			high = low + uint64(size)
+		}
+		f := x.AttrField(dwarf.AttrLocation)
+		if f == nil || f.Class != dwarf.ClassLocListPtr && f.Class != dwarf.ClassLocList || low != p.Redirects[0].To {
+			continue
+		}
+		at := int(binary.LittleEndian.Uint32(lists[12+4*int(f.Val.(uint64)):])) + 12
+		if lists[at] != 8 { // DW_LLE_start_length
+			t.Fatalf("a place of kind %d", lists[at])
+		}
+		from := binary.LittleEndian.Uint64(lists[at+1:])
+		size, _ := binary.Uvarint(lists[at+9:])
+		if from < low || size == 0 || from+size > high {
+			t.Errorf("%v is somewhere in %#x+%d, not in %#x to %#x", x.Val(dwarf.AttrName), from, size, low, high)
+		}
+		seen++
+	}
+	if seen == 0 {
+		t.Error("no variable has a list")
 	}
 }
 

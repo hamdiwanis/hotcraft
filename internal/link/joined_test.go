@@ -46,7 +46,7 @@ func ownNames(f *obj.File) *Program {
 	p := linked(f)
 	lookup := p.Lookup
 	p.Lookup = func(name string) (uint64, error) {
-		if strings.Contains(name, "fromNew") || strings.HasPrefix(name, "_Z1") {
+		if strings.Contains(name, "fromNew") || strings.HasPrefix(strings.TrimPrefix(name, prefix()), "_Z1") {
 			return 0, nil
 		}
 		return lookup(name)
@@ -129,12 +129,12 @@ func TestMovedGlobals(t *testing.T) {
 		file := func(parts ...string) *obj.File { return compileWith(t, cxx, value+strings.Join(parts, "")) }
 		start := func() (*Program, *Known) {
 			p := ownNames(file(v, w))
-			return p, p.Locals["a.cpp"]["_ZL1v"]
+			return p, p.Locals["a.cpp"][prefix()+"_ZL1v"]
 		}
 		kept := func(p *Program, k *Known, l *Patch, inits int) {
 			t.Helper()
-			if p.Locals["new.cpp"]["_ZL1v"] != k || len(l.Inits) != inits {
-				t.Errorf("v is %+v and was %+v; %d functions set up globals", p.Locals["new.cpp"]["_ZL1v"], k, len(l.Inits))
+			if p.Locals["new.cpp"][prefix()+"_ZL1v"] != k || len(l.Inits) != inits {
+				t.Errorf("v is %+v and was %+v; %d functions set up globals", p.Locals["new.cpp"][prefix()+"_ZL1v"], k, len(l.Inits))
 			}
 		}
 		gone := Change{Source: "a.cpp"}
@@ -150,7 +150,7 @@ func TestMovedGlobals(t *testing.T) {
 		p, k = start()
 		one := []Change{{Source: "a.cpp", New: file(w)}, {Source: "new.cpp", New: file(v), Stray: true}}
 		added := []Change{gone, {Source: "new.cpp", New: file(v, w, more), Stray: true}}
-		if cxx == "g++" { // one function sets up all globals of a file
+		if !isClang(t, cxx) { // one function sets up all globals of a file
 			p.fails(t, startupChanged, one...)
 			p.fails(t, "which the program may be using too", added...)
 			return
@@ -232,14 +232,14 @@ func TestMovedClass(t *testing.T) {
 	eachCompiler(t, func(t *testing.T, cxx string) {
 		for change, patched := range map[string]string{"return 1; }": "", "return 2; }": "ZN12_GLOBAL__N_11A3actEv", "return 1; } virtual int more() { return 0; }": "refused"} {
 			p := ownNames(compileWith(t, cxx, source))
-			was := p.Locals["a.cpp"]["_ZTVN12_GLOBAL__N_11AE"]
+			was := p.Locals["a.cpp"][prefix()+"_ZTVN12_GLOBAL__N_11AE"]
 			gone, there := Change{Source: "a.cpp"}, Change{Source: "new.cpp", New: compileWith(t, cxx, strings.Replace(source, "return 1; }", change, 1)), Stray: true}
 			if patched == "refused" {
 				p.fails(t, "the virtual functions of a class changed", gone, there)
 				continue
 			}
-			if l := p.goes(t, gone, there); symbols(l.Names()) != patched || was == nil || p.Locals["new.cpp"]["_ZTVN12_GLOBAL__N_11AE"] != was {
-				t.Errorf("%s: patched %q, the vtable is %+v and was %+v", change, l.Names(), p.Locals["new.cpp"]["_ZTVN12_GLOBAL__N_11AE"], was)
+			if l := p.goes(t, gone, there); symbols(l.Names()) != patched || was == nil || p.Locals["new.cpp"][prefix()+"_ZTVN12_GLOBAL__N_11AE"] != was {
+				t.Errorf("%s: patched %q, the vtable is %+v and was %+v", change, l.Names(), p.Locals["new.cpp"][prefix()+"_ZTVN12_GLOBAL__N_11AE"], was)
 			}
 		}
 	})

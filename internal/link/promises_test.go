@@ -249,14 +249,15 @@ func TestNewThrow(t *testing.T) {
 	const head = "extern int out(int);\nextern \"C\" int plain(int);\nstruct Lock { int &n; ~Lock() { n--; } };\n"
 	const lock = "for (;;) { Lock l{n}; n += step(n); }"
 	eachCompiler(t, func(t *testing.T, cxx string) {
+		clang := isClang(t, cxx)
 		build := func(src string) *obj.File {
-			if cxx == "clang++" { // it compiles static functions last
+			if clang { // it compiles static functions last
 				src = strings.ReplaceAll(src, "static ", "")
 			}
 			return builtBy(t, cxx, head+src)
 		}
 		aligned := "" // what doesn't align the stack for step yet
-		if cxx == "g++" && runtime.GOARCH == "amd64" {
+		if !clang && runtime.GOARCH == "amd64" {
 			aligned = "_Z4loopi"
 		}
 		for _, c := range []struct{ name, loop, step, avoid string }{
@@ -289,7 +290,7 @@ func TestNewThrow(t *testing.T) {
 				patch, err := p.Link([]Change{{Source: "a.cpp", New: build(c.step + loop)}})
 				if err != nil {
 					t.Errorf("%s: %v", c.name, err)
-				} else if got := names(patch.Avoid); got != c.avoid {
+				} else if got := strings.TrimPrefix(names(patch.Avoid), prefix()); got != c.avoid {
 					t.Errorf("%s, later %v: not while in %q, want %q", c.name, later, got, c.avoid)
 				}
 				for _, o := range p.old {
@@ -309,12 +310,12 @@ func TestReturnsNow(t *testing.T) {
 			return builtBy(t, cxx, "extern int out(int);\n__attribute__((optimize(\"O2\"))) static int stop(int n) { "+stop+" }\nint loop(int n) { for (;;) if (n > 9) n += stop(n); }\n")
 		}
 		p := linked(is("for (;;) out(n);"))
-		if !p.Objects["a.cpp"].Defs["_ZL4stopi"].Atom.Fitted {
+		if !p.Objects["a.cpp"].Defs[prefix()+"_ZL4stopi"].Atom.Fitted {
 			return // clang has no such attribute
 		}
 		for _, c := range [][2]string{{"for (;;) out(n + 1);", ""}, {"return out(n);", "_Z4loopi"}} {
 			patch, err := p.Link([]Change{{Source: "a.cpp", New: is(c[0])}})
-			if err != nil || names(patch.Avoid) != c[1] {
+			if err != nil || strings.TrimPrefix(names(patch.Avoid), prefix()) != c[1] {
 				t.Errorf("%s: %v, not while in %s, want %s", c[0], err, names(patch.Avoid), c[1])
 			}
 		}

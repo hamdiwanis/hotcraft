@@ -35,7 +35,6 @@ func checkPtrace(t *testing.T, signals bool) {
 func checkStuck(t *testing.T, st state) {
 	t.Helper()
 	switch {
-	case runtime.GOOS != "linux":
 	case st["acks"] == "0" && os.Getenv("CI") == "":
 		// Rosetta returns EINTR there but never runs the handler, with or
 		// without hotcraft.

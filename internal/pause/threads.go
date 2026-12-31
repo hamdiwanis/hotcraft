@@ -3,6 +3,7 @@ package pause
 import (
 	"encoding/binary"
 	"io"
+	"runtime"
 	"slices"
 )
 
@@ -171,6 +172,9 @@ func (t *Thread) Calls(c Functions) (out []Call, ok bool) {
 		}
 		if len(between(from, end)) == 0 {
 			return out, other == end
+		}
+		if runtime.GOOS == "darwin" && fp == 0 && from > t.From { // what's above is the thread's own record
+			return out, other >= from
 		}
 		if !frame(fp, from) {
 			if fp = saved(from); fp == 0 {
