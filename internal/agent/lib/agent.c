@@ -2403,7 +2403,7 @@ static int allowed(int fd) {
 
 // commit redirects all functions in one stop, so no thread sees half a save.
 static int commit(int fd, uint64_t *ns) {
-	int busy = 0;
+	int busy = 0, unseen = 0;
 	uint64_t stuck_since = 0, start = now_ns();
 	useconds_t t = 1000;
 	for (uint64_t give_up = start + 5000000000u; now_ns() < give_up; usleep(t), t = longer(t)) {
@@ -2417,6 +2417,7 @@ static int commit(int fd, uint64_t *ns) {
 		if (used >= 0 && t0 - start > 1000000000u) return FAIL("in use: %ld", used);
 		*ns = now_ns() - stopped_since;
 		if (!busy) return rc;
+		if (busy == UNSEEN) unseen = 1;
 		if (busy == CROWDED || busy == FILTERED) break;
 		// Signals are also blocked for a moment while a thread leaves a signal
 		// handler or starts another thread. Only one that keeps it up can't be stopped.
@@ -2424,7 +2425,7 @@ static int commit(int fd, uint64_t *ns) {
 		else if (!stuck_since) stuck_since = t0;
 		else if (t0 - stuck_since > 1000000000u) break;
 	}
-	return say(busy);
+	return say(busy == HERE && unseen ? UNSEEN : busy); // the one that lasts
 }
 
 // The program's hooks (include/hotcraft.h) run on the thread that is held in
