@@ -81,6 +81,8 @@ after Ctrl-Z. `epoll_wait` and sockets with a timeout wait their full time again
   program's end, can hear at that moment that it has no such child. lldb does the
   same without hcc. On an overloaded Mac, lldb itself can hang. hcc then gives up after
   three minutes. After a patch, each later `hcc attach` has less room for new code.
+- **With `-build`, a restart that wasn't needed:** in one test on a slow Mac, hcc took a
+  call that waited for input for a loop, and restarted the program. The cause isn't known.
 - **With `-build`, a rebuild can start up to a second later:** the `make` of macOS
   only compares whole seconds.
 - **`sample`, Instruments and sanitizers** don't name patched functions.

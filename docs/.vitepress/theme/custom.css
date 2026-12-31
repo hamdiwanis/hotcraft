@@ -1,0 +1,71 @@
+:root {
+  --vp-c-brand-1: #c25500;
+  --vp-c-brand-2: #ff7900;
+  --vp-c-brand-3: #d65f00;
+  --vp-c-brand-soft: rgba(255, 121, 0, 0.14);
+  --vp-home-hero-image-background-image: linear-gradient(135deg, rgba(255, 121, 0, 0.45) 30%, rgba(255, 196, 77, 0.35));
+  --vp-home-hero-image-filter: blur(64px);
+}
+
+.dark {
+  --vp-c-brand-1: #ff9a3d;
+  --vp-c-brand-2: #ff8f26;
+  --vp-c-bg: #0f0f12;
+  --vp-c-bg-alt: #141418;
+  --vp-c-bg-soft: #1b1b21;
+  --vp-c-bg-elv: #1b1b21;
+}
+
+.VPNavBarTitle .logo {
+  height: 30px;
+}
+
+.VPHero .text {
+  max-width: none;
+  font-size: clamp(28px, 4.2vw, 48px);
+  line-height: 1.2;
+}
+
+.VPHero .image-src {
+  width: 320px;
+}
+
+.hc-wordmark {
+  height: clamp(56px, 9vw, 92px);
+  width: auto;
+  margin-bottom: 20px;
+}
+
+.VPFeature .icon {
+  color: var(--vp-c-brand-1);
+  background: var(--vp-c-brand-soft);
+}
+
+.VPFeature .icon svg {
+  width: 24px;
+  height: 24px;
+}
+
+.hc-home {
+  max-width: 880px;
+  margin: 0 auto;
+  padding: 0 24px 96px;
+}
+
+.hc-home h2 {
+  border-top: none;
+  margin-top: 72px;
+  padding-top: 0;
+  font-size: 28px;
+  text-align: center;
+}
+
+.hc-home h2 + p {
+  text-align: center;
+  color: var(--vp-c-text-2);
+}
+
+.hc-home img {
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 12px;
+}

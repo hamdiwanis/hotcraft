@@ -8,8 +8,8 @@ link, no `update()` call, no splitting your program into a DLL.
 
 ![Three saves change a running platformer: higher jumps, an evening sky, and a hat for the hero](docs/demo.gif)
 
-**Status: early, no release yet.** It works for debug builds on Linux x86-64. Expect
-mistakes, and read [what doesn't work](docs/limits.md).
+**Status: early.** It works best with debug builds. Expect mistakes, and read [what
+doesn't work](docs/limits.md).
 
 ```bash
 hcc run -build "cmake --build build" -- build/app
@@ -39,18 +39,14 @@ on both. On a Mac, a few things [work less well](docs/limits.md#on-a-mac).
 - [Troubleshooting](docs/troubleshooting.md), which starts with `hcc doctor`
 - [How it works](docs/how-it-works.md), and how it [compares](docs/compared.md) with
   Live++ and others
-- [The whole manual](docs/README.md)
+- [The whole manual](docs/README.md), also as a
+  [website](https://hamdiwanis.github.io/hotcraft/)
 
 ## Install
 
-There is no release yet, so build it from source for now. It needs Go 1.25:
+<!-- #region install -->
 
-```bash
-git clone https://github.com/hamdiwanis/hotcraft && cd hotcraft
-go build -o bin/hcc ./cmd/hcc
-```
-
-From the first release on, there are three more ways. Homebrew:
+Homebrew:
 
 ```bash
 brew install hamdiwanis/tap/hotcraft
@@ -63,7 +59,14 @@ curl -fsSL https://github.com/hamdiwanis/hotcraft/releases/latest/download/hcc-l
 sudo mkdir -p /usr/local/bin && sudo install hcc /usr/local/bin/
 ```
 
-And Go: `go install github.com/hamdiwanis/hotcraft/cmd/hcc@latest`.
+With Go 1.25 or newer: `go install github.com/hamdiwanis/hotcraft/cmd/hcc@latest`.
+
+Or build it from source, also with Go:
+
+```bash
+git clone https://github.com/hamdiwanis/hotcraft && cd hotcraft
+go build -o bin/hcc ./cmd/hcc
+```
 
 hotcraft needs a C compiler too. At the first start it builds the small library
 that it loads into your program.
@@ -102,6 +105,8 @@ To uninstall it, end the programs that run under it, then delete:
 
 In your projects, there is only what you put there: `hotcraft.json`,
 `hcc-report.txt`, or the folder of `hcc try`.
+
+<!-- #endregion install -->
 
 ## More
 
