@@ -35,6 +35,7 @@ func (s *Session) sideBySide(files map[string]bool, units []*unit, current func(
 	if len(units) > s.settings.jobs() {
 		return nil, nil // nearly everything is needed anyway
 	}
+	s.shared().again()
 	made, errs := make([]*unit, len(units)), make([]error, len(units))
 	sem := make(chan struct{}, max(s.settings.jobs(), 2))
 	var wg sync.WaitGroup

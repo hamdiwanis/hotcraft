@@ -402,11 +402,12 @@ type astray string
 
 func (a astray) Error() string { return string(a) }
 
-// onlyOne returns a file that is only in one of the lists, or "".
+// onlyOne returns a file that is only in one of the lists, or "". Some versions of Apple's
+// clang name the settings of the SDK for one way of compiling and not for the other.
 func onlyOne(a, b []string) string {
 	for _, l := range [2][2][]string{{a, b}, {b, a}} {
 		for _, f := range l[0] {
-			if !slices.Contains(l[1], f) {
+			if !slices.Contains(l[1], f) && filepath.Base(f) != "SDKSettings.json" {
 				return f
 			}
 		}

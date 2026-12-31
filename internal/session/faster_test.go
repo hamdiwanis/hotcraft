@@ -227,3 +227,20 @@ func TestFasterKept(t *testing.T) {
 		})
 	}
 }
+
+func TestOnlyOne(t *testing.T) {
+	const sdk = "/SDKs/MacOSX.sdk/SDKSettings.json"
+	for _, c := range []struct {
+		a, b []string
+		want string
+	}{
+		{[]string{"a.c", sdk}, []string{"a.c"}, ""},
+		{[]string{"a.c"}, []string{sdk, "a.c"}, ""},
+		{[]string{"a.c", sdk}, []string{"a.c", "a.h"}, "a.h"},
+		{[]string{"a.c", "a.h"}, []string{"a.c", sdk}, "a.h"},
+	} {
+		if got := onlyOne(c.a, c.b); got != c.want {
+			t.Errorf("%q and %q: got %q, want %q", c.a, c.b, got, c.want)
+		}
+	}
+}
