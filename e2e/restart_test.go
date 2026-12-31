@@ -304,7 +304,7 @@ func TestSaveDuringCompile(t *testing.T) {
 		return err == nil && now.ModTime().After(was.ModTime())
 	})
 	time.Sleep(500 * time.Millisecond) // the other files
-	a.edit("main.cpp", `"v1"`, `"v2"`)
+	a.change("main.cpp", `"v1"`, `"v2"`)
 	os.Remove(filepath.Join(a.dir, "late"))
 	a.waitLogFrom(from, "● restarted")
 	a.want(a.next(), "label", "v2")
