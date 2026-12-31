@@ -1650,7 +1650,7 @@ func (s *Session) standIns(gone []*unit, files []string, t *hunt) map[*unit][]*u
 		with, others := likely(u, files)
 		named[u] = [2][]string{with, others}
 	}
-	tried := map[string]bool{}
+	tried, saved := map[string]bool{}, map[string]bool{} // saved: again, during its compile
 	for i := range 2 {
 		var late []*unit
 		turn := map[*unit]int{}
@@ -1677,9 +1677,9 @@ func (s *Session) standIns(gone []*unit, files []string, t *hunt) map[*unit][]*u
 			if !time.Now().Before(t.until) {
 				break
 			}
-			s.compile(some)
-			for _, v := range some {
-				tried[v.key], n.sought[v.key] = true, time.Now()
+			_, errs := s.compile(some)
+			for i, v := range some {
+				tried[v.key], n.sought[v.key], saved[v.key] = true, time.Now(), errs[i] == nil && !v.current()
 			}
 		}
 	}
@@ -1688,6 +1688,9 @@ func (s *Session) standIns(gone []*unit, files []string, t *hunt) map[*unit][]*u
 		news := false
 		var left []string
 		for _, v := range may[u] {
+			if saved[v.key] {
+				continue
+			}
 			if !v.current() {
 				if left = append(left, v.Source); !found(u) {
 					id := u.Source + "\n" + v.Source

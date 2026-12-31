@@ -505,3 +505,39 @@ func TestStandInsForSeveral(t *testing.T) {
 		}
 	}
 }
+
+func TestStandInSavedMeanwhile(t *testing.T) {
+	t.Parallel()
+	p := newTrial(t)
+	var said []string
+	p.Notice = func(s string) { said = append(said, s) }
+	p.around.settle(&build{})
+	p.write("a.cpp", "int value() { return 1; }\n")
+	p.compiles(true, 1)
+	path := func(name string) string { return filepath.Join(p.dir, name) }
+	for name, text := range map[string]string{
+		"new.cpp": "int other() { return 1; }\n",
+		"cc.sh":   "#!/bin/sh\n" + p.u.Args[0] + " \"$@\"\ncode=$?\n[ -e " + path("done") + " ] || echo >> " + path("new.cpp") + "\nexit $code\n",
+	} {
+		if err := os.WriteFile(path(name), []byte(text), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p.u.Args = append([]string{path("cc.sh")}, p.u.Args[1:]...)
+	find := func() int {
+		turn := &hunt{until: time.Now().Add(time.Minute), saved: func(string) bool { return true }}
+		defer p.hint(turn)
+		return len(p.standIns([]*unit{p.u}, []string{path("new.cpp")}, turn)[p.u])
+	}
+	if n := find(); n != 0 || len(said) != 0 {
+		t.Errorf("%d results of a file that changed meanwhile, and it says %q", n, said)
+	}
+	p.write("done", "")
+	if n := find(); n != 1 || len(said) != 0 {
+		t.Errorf("%d results after the next save, and it says %q", n, said)
+	}
+	p.write("new.cpp", "int other() { return nothing; }\n")
+	if find(); len(said) != 1 || !strings.Contains(said[0], "new.cpp") {
+		t.Errorf("nothing about the mistake: %q", said)
+	}
+}
