@@ -44,40 +44,40 @@ jobs:
       - run: test -z "$(gofmt -l .)" && go vet ./... && GOARCH=arm64 go vet ./... && GOOS=darwin GOARCH=arm64 go vet ./...
       - run: go test ./internal/... ./cmd/... -count=1 -v
       - name: VS Code extension
-        if: always()
+        if: ${{ !cancelled() }}
         run: npm test
         working-directory: editors/vscode
       - name: edits
-        if: always()
+        if: ${{ !cancelled() }}
         run: go test ./e2e -count=1 -v -timeout 75m -skip 'Threads|Flips|Waiting|Exit|Ended|Attach|Levels|Contracts|Deoptimize|Facts'
         env:
           HOTCRAFT_WANT: ptrace
           HOTCRAFT_FAST: all
       - name: edits, without precompiled headers
-        if: always()
+        if: ${{ !cancelled() }}
         run: go test ./e2e -count=1 -v -timeout 45m -run 'Header|Library|Plugin|Loop|New|Undo|Lambdas|Closures|Const|Carry|Early|DebuggerRan|Fork|Pair' -skip 'Threads|Attach|Levels|Contracts|Deoptimize|Facts|Precompiled|Soak'
         env:
           HOTCRAFT_WANT: ptrace
           HOTCRAFT_FAST: "off"
           HOTCRAFT_POOL: "0" # new code never goes to the first memory for it
       - name: optimised builds
-        if: always()
+        if: ${{ !cancelled() }}
         run: go test ./e2e -count=1 -v -timeout 30m -run 'Levels|Contracts|Deoptimize|Facts'
         env:
           HOTCRAFT_WANT: ptrace
           HOTCRAFT_FAST: all
       - name: threads
-        if: always()
+        if: ${{ !cancelled() }}
         run: go test ./e2e -count=3 -v -timeout 15m -run 'Threads|Flips|Waiting|Exit|Ended'
         env:
           HOTCRAFT_WANT: ptrace
       - name: threads, paused with signals
-        if: always()
+        if: ${{ !cancelled() }}
         run: go test ./e2e -count=1 -v -timeout 15m -run 'Threads|Flips|Waiting|Exit|Ended|Deaf|Running|Loop|Unrun|Forked'
         env:
           HOTCRAFT_PAUSE: signals
       - name: attach
-        if: always()
+        if: ${{ !cancelled() }}
         run: |
           sudo sysctl -w kernel.yama.ptrace_scope=1
           go test ./e2e -count=1 -v -run AttachForbidden
@@ -87,7 +87,7 @@ jobs:
         env:
           HOTCRAFT_WANT: ptrace
       - name: tests that need root
-        if: always()
+        if: ${{ !cancelled() }}
         run: >-
           sudo env "PATH=$PATH" CC=$CC CXX=$CXX HOTCRAFT_WAIT=$HOTCRAFT_WAIT HOTCRAFT_WANT=ptrace
           go test ./internal/... ./e2e -count=1 -v -timeout 15m
@@ -99,7 +99,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-24.04-arm]
+        os: [macos-latest, ubuntu-26.04-arm]
     runs-on: ${{ matrix.os }}
     continue-on-error: ${{ matrix.os != 'macos-latest' }} # Linux on ARM is only partly done
     timeout-minutes: 150
@@ -119,9 +119,9 @@ jobs:
       - run: go vet ./...
       - run: go test ./internal/... ./cmd/... -count=1 -v
       - name: VS Code extension
-        if: always()
+        if: ${{ !cancelled() }}
         run: npm test
         working-directory: editors/vscode
       - name: edits
-        if: always()
+        if: ${{ !cancelled() }}
         run: go test ./e2e -count=1 -v -timeout 120m

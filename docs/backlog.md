@@ -28,7 +28,7 @@ After this, hotcraft is an honest alternative for debug builds.
 | 5 | **A window on Linux** | No program with a window has run there yet. | The demo game takes its three edits on Linux. | S | done |
 | 6 | **Shared libraries** | Engines and larger programs are split into them. | An edit in a `.so` or `.dylib` goes live, also if it was loaded later. | L | done |
 | 7 | **Debugger** | Nobody gives up breakpoints. | gdb and lldb stop, step and show variables in patched code. | L | done, on macOS with lldb. `step` from a caller into a patched function only works in gdb with gcc builds |
-| 8 | **Release** | C and C++ developers may not have Go. | Ready-made downloads, a Homebrew package and install steps in the README. The repository is public. | S | partly done: everything is prepared. The repository is public. What is left: publish 0.1.0 and create the Homebrew tap, see [release.md](release.md) |
+| 8 | **Release** | C and C++ developers may not have Go. | Ready-made downloads, a Homebrew package and install steps in the README. The repository is public. | S | partly done: everything is prepared. What is left: publish 0.1.0 and create the Homebrew tap, see [release.md](release.md) |
 
 ## Step 2: what Live++ is known for
 
