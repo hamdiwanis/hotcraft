@@ -51,6 +51,11 @@ func (a *app) touch(name string) {
 // ends waits for hotcraft to end with an exit status.
 func (a *app) ends(code int) {
 	a.t.Helper()
+	a.endsWithin(wait(), code)
+}
+
+func (a *app) endsWithin(limit time.Duration, code int) {
+	a.t.Helper()
 	select {
 	case err := <-a.done:
 		a.done <- err
@@ -62,7 +67,7 @@ func (a *app) ends(code int) {
 		if got != code {
 			a.t.Errorf("hotcraft ended with %d, want %d", got, code)
 		}
-	case <-time.After(wait()):
+	case <-time.After(limit):
 		a.t.Error("hotcraft goes on")
 	}
 }

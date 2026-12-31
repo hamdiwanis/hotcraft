@@ -184,7 +184,7 @@ func TestStopAttachUnread(t *testing.T) {
 	cmd := a.alone(a.dir)
 	a.unread(func() { a.attach(cmd) })
 	a.cmd.Process.Signal(syscall.SIGINT)
-	a.ends(0)
+	a.endsWithin(3*time.Minute+wait(), 0) // lldb may take so long, and nothing stops it halfway
 	a.leavesNothing()
 	a.done = make(chan error, 1) // the program goes on
 	a.want(a.next(), "pid", itoa(cmd.Process.Pid))
