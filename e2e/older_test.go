@@ -110,10 +110,10 @@ func TestNewHeaderAgain(t *testing.T) {
 	a := build(t, "versions")
 	a.rewrite("other.cpp", "int other() { return 1; }", "int more() { return 1; }\nint other() { return more(); }")
 	a.sh("sh", "build.sh")
-	a.wrap(`"$@"; code=$?; ! mv next now.$$ 2> /dev/null || cat now.$$ > late.h; exit $code`)
+	a.wrap(`"$@"; code=$?; ! mv next now.$$ 2> /dev/null || { cat now.$$ > whole.$$ && mv whole.$$ late.h; }; exit $code`)
 	need(t, "c++filt")
 	tool, _ := exec.LookPath("c++filt")
-	a.write("bin/c++filt", "#!/bin/sh\n[ ! -e '"+a.dir+"/soon' ] || { cat '"+a.dir+"/soon' > '"+a.dir+"/later.h'; rm '"+a.dir+"/soon'; }\nexec "+tool+" \"$@\"\n")
+	a.write("bin/c++filt", "#!/bin/sh\n[ ! -e '"+a.dir+"/soon' ] || { cat '"+a.dir+"/soon' > '"+a.dir+"/whole'; mv '"+a.dir+"/whole' '"+a.dir+"/later.h'; rm '"+a.dir+"/soon'; }\nexec "+tool+" \"$@\"\n")
 	if err := os.Chmod(filepath.Join(a.dir, "bin/c++filt"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -129,4 +129,15 @@ func TestNewHeaderAgain(t *testing.T) {
 	a.put("soon", "enum { LATER = 20 };\n")
 	a.patched(a.edit("other.cpp", "\"late.h\"", "\"late.h\"\n#include \"later.h\"", "return 1;", "return LATER;"), "more()")
 	a.see("other", "22")
+}
+
+func TestNewHeaderEmpty(t *testing.T) {
+	t.Parallel()
+	a := build(t, "versions")
+	a.wrap(`! mv next now 2> /dev/null || { : > late.h; (sleep 0.5; cat now > late.h) > /dev/null 2>&1 & }`)
+	a.ready(os.Getenv("HOTCRAFT_FAST"), nil)
+	a.put("late.h", "enum { LATE = 5 };\n")
+	a.put("next", "enum { LATE = 2 };\n")
+	a.edit("other.cpp", "int other() { return 1; }", "#include \"late.h\"\nint other() { return LATE; }")
+	a.see("other", "2")
 }
