@@ -367,8 +367,8 @@ static int map_kept(uint64_t from, uint64_t to, uint64_t most, uint64_t size, ui
 #endif
 
 // pool_near finds memory that a jump reaches from anywhere in the range, and
-// the other way round.
-static int pool_near(uint64_t from, uint64_t to, uint64_t size, uint64_t *out) {
+// the other way round. taken is what forks have elsewhere, from and to each.
+static int pool_near(uint64_t from, uint64_t to, uint64_t size, const uint64_t *taken, size_t n, uint64_t *out) {
 	uint64_t lo = from & ~(uint64_t)(PAGE_MAX_SIZE - 1);
 	uint64_t hi = (to + PAGE_MAX_SIZE - 1) & ~(uint64_t)(PAGE_MAX_SIZE - 1);
 	uint64_t most = JUMP_SIZE == 4 ? 1u << 27 : 0x7ff00000; // on x86-64 also the highest address in a -no-pie program
@@ -387,7 +387,9 @@ static int pool_near(uint64_t from, uint64_t to, uint64_t size, uint64_t *out) {
 			// Below it first: the program's heap grows above it.
 			uint64_t try[2] = {lo >= bottom + d + size ? lo - d - size : 0, top - d - size};
 			for (int i = 0; i < 2; i++) {
-				if (!try[i] || !map_at(try[i], size)) continue;
+				size_t t = 0;
+				while (t < n && (taken[2 * t] >= try[i] + size || taken[2 * t + 1] <= try[i])) t++;
+				if (!try[i] || t < n || !map_at(try[i], size)) continue;
 				*out = try[i];
 				return 0;
 			}
@@ -506,7 +508,7 @@ static int make_pool(struct hello *h) {
 		__typeof__(kept) first = dlsym(RTLD_DEFAULT, "hotcraft_kept_1");
 		if (first && first->at) kept = first;
 		for (h->pool_size = 8u << 20; h->pool_size >= 1u << 20; h->pool_size /= 2)
-			if (!pool_near(im.lo, im.hi, h->pool_size, &h->pool)) return 0;
+			if (!pool_near(im.lo, im.hi, h->pool_size, 0, 0, &h->pool)) return 0;
 		h->pool_size = POOL_SIZE;
 		if (!reaches(im.hi, im.hi, 1u << 27, a, a + POOL_SIZE)) return -1;
 	}
@@ -1123,7 +1125,7 @@ static void *map_at(uint64_t at, uint64_t size) {
 // all that it has, or have a limit.
 static int make_pool(struct hello *h) {
 	uint64_t at;
-	if (pool_near(prog.lo, prog.hi, POOL_SIZE, &at) && pool_near(prog.lo, prog.lo, POOL_SIZE, &at)) return -1;
+	if (pool_near(prog.lo, prog.hi, POOL_SIZE, 0, 0, &at) && pool_near(prog.lo, prog.lo, POOL_SIZE, 0, 0, &at)) return -1;
 	munmap((void *)at, POOL_SIZE);
 	h->pool = at;
 	return 0;
@@ -3059,11 +3061,11 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 		uint64_t v = keep(a) != 0;
 		return reply(fd, 0, &v, 8);
 	}
-	case OP_POOL: { // from, to or 0 = right there, size
+	case OP_POOL: { // from, to or 0 = right there, size, what forks have
 		uint64_t v = a, size = 0;
 		if (n >= 24) memcpy(&size, p + 16, 8);
 		pthread_mutex_lock(&changing);
-		int rc = changed(b ? pool_near(a, b, size, &v) : map_at(a, size) ? 0 : FAIL("the memory for new code is in use"));
+		int rc = changed(b ? pool_near(a, b, size, (const uint64_t *)(const void *)(p + 24), n < 24 ? 0 : (n - 24) / 16, &v) : map_at(a, size) ? 0 : FAIL("the memory for new code is in use"));
 		return reply(fd, rc, &v, 8);
 	}
 	case OP_HOLD_LOADS:

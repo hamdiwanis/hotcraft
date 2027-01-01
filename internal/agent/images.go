@@ -99,7 +99,11 @@ func (a *Conn) NewPool(from, to, size uint64) (uint64, error) {
 	body := func(from, to uint64) []byte {
 		return le.AppendUint64(le.AppendUint64(le.AppendUint64(nil, from), to), size)
 	}
-	at, err := a.number(opPool, body(from, to))
+	ask := body(from, to)
+	for _, r := range a.Forks.taken(from, to) {
+		ask = le.AppendUint64(le.AppendUint64(ask, r[0]), r[1])
+	}
+	at, err := a.number(opPool, ask)
 	if err != nil {
 		return 0, err
 	}

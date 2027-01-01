@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -99,6 +101,33 @@ func (f *Forks) add(c change) {
 			f.drop(n)
 		}
 	}
+}
+
+// taken returns the memory near a range that forks use: they need the program's new
+// memory at the same address.
+func (f *Forks) taken(from, to uint64) (out [][2]uint64) {
+	const far = 1 << 31
+	if f == nil {
+		return nil
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for k := range f.all {
+		b, _ := os.ReadFile(pause.Proc(int(k.PID), "maps"))
+		last := -1
+		for l := range strings.Lines(string(b)) {
+			var r [2]uint64
+			if _, err := fmt.Sscanf(l, "%x-%x", &r[0], &r[1]); err != nil || r[1]+far < from || r[0] > to+far {
+				continue
+			}
+			if last >= 0 && out[last][1] == r[0] {
+				out[last][1] = r[1]
+				continue
+			}
+			last, out = len(out), append(out, r)
+		}
+	}
+	return out
 }
 
 // drop forgets the first changes. The lock is held.

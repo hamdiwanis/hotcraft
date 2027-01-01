@@ -179,11 +179,17 @@ func (s *Session) find(m *module, need uint64) (room, error) {
 	}
 	const unit = 1 << 16
 	size = max(size, 2*need+unit-1) &^ (unit - 1)
-	at, err := s.Conn.NewPool(in.from, in.to, size)
-	if err != nil {
-		return room{}, err
+	for {
+		at, err := s.Conn.NewPool(in.from, in.to, size)
+		if err == nil {
+			return halves(at, size), nil
+		}
+		less := max(size/2, 2*need+unit-1) &^ (unit - 1)
+		if !errors.Is(err, agent.ErrRefused) || less >= size {
+			return room{}, err
+		}
+		size = less
 	}
-	return halves(at, size), nil
 }
 
 // reach reports whether jumps lead from anywhere in a range to anywhere in it.
