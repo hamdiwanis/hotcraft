@@ -1009,33 +1009,69 @@ static int first_object(struct dl_phdr_info *info, size_t size, void *arg) {
 static struct span prog;
 
 static FILE *maps;
-static int mem;
+static int mem, pagemap;
+static uint64_t pages[4096];
 
 static int memory_open(void) {
 	if ((mem = open("/proc/thread-self/mem", O_RDONLY | O_CLOEXEC)) < 0) return FAIL("/proc/thread-self/mem: %s", strerror(errno));
+	pagemap = open("/proc/thread-self/pagemap", O_RDONLY | O_CLOEXEC);
 	if ((maps = fopen("/proc/thread-self/maps", "re"))) return 0;
+	int error = errno;
 	close(mem);
-	return FAIL("/proc/thread-self/maps: %s", strerror(errno));
+	close(pagemap);
+	return FAIL("/proc/thread-self/maps: %s", strerror(error));
 }
 
 static void memory_close(void) {
 	fclose(maps);
 	close(mem);
+	close(pagemap);
 }
 
-// memory_next goes on to the next writable memory. The main thread's stack
-// doesn't count, nor do the huge reservations of sanitizers.
-static int memory_next(uint64_t *from, uint64_t *to) {
+// next_area goes on to the next writable memory, and says if its pages are
+// zero until something uses them. The main thread's stack doesn't count, nor
+// do the huge reservations of sanitizers.
+static int next_area(uint64_t *from, uint64_t *to, int *blank) {
 	char line[512];
 	while (fgets(line, sizeof line, maps)) {
-		unsigned long a, b;
+		unsigned long a, b, file;
 		char perm[5];
-		if (sscanf(line, "%lx-%lx %4s", &a, &b, perm) != 3 || perm[1] != 'w' || strstr(line, "[stack]") || b - a >= 1ul << 40) continue;
+		if (sscanf(line, "%lx-%lx %4s %*s %*s %lu", &a, &b, perm, &file) != 4) continue;
+		if (perm[1] != 'w' || strstr(line, "[stack]") || b - a >= 1ul << 40) continue;
 		*from = a;
 		*to = b;
+		*blank = perm[3] == 'p' && !file;
 		return 1;
 	}
 	return 0;
+}
+
+// memory_next leaves out what nothing has used yet: a sanitizer's reservation
+// may be in pieces, each below the limit of next_area.
+static int memory_next(uint64_t *from, uint64_t *to) {
+	static uint64_t end;
+	if (!*to) end = 0;
+	for (;;) {
+		if (*to >= end) {
+			int blank;
+			if (!next_area(from, to, &blank)) return 0;
+			if (!blank) return 1;
+			end = *to;
+			*to = *from;
+		}
+		*from = *to;
+		*to = end;
+		uint64_t n = (end - *from) / page_size, i = 0, j;
+		if (n > sizeof pages / sizeof *pages) n = sizeof pages / sizeof *pages;
+		ssize_t got = pread(pagemap, pages, n * sizeof *pages, (off_t)(*from / page_size * sizeof *pages));
+		if (got < (ssize_t)sizeof *pages) return 1;
+		n = (uint64_t)got / sizeof *pages;
+		while (i < n && !(pages[i] >> 62)) i++; // in memory, or swapped out
+		for (j = i; j < n && pages[j] >> 62;) j++;
+		*to = *from + j * page_size;
+		*from += i * page_size;
+		if (i < n) return 1;
+	}
 }
 
 // memory_copy reads through the kernel: the program may free the memory
@@ -2744,6 +2780,7 @@ static ssize_t pointers(const struct piece *in, size_t nin) {
 	    {(uintptr_t)frames, (uintptr_t)frames + sizeof frames},
 #else
 	    {(uintptr_t)exposed, (uintptr_t)exposed + sizeof exposed},
+	    {(uintptr_t)pages, (uintptr_t)pages + sizeof pages},
 #endif
 	};
 	size_t n = 0;
@@ -2753,8 +2790,8 @@ static ssize_t pointers(const struct piece *in, size_t nin) {
 		if (in[j].to > high) high = in[j].to;
 	}
 	if (memory_open()) return -1;
-	for (uint64_t from = 0, to = 0; memory_next(&from, &to);)
-		for (uint64_t at = from, got; at < to; at += got) {
+	for (uint64_t from = 0, to = 0, last = 0; memory_next(&from, &to); last = to)
+		for (uint64_t at = from == last ? from - 7 : from, got; at < to; at += got) { // one may begin before this piece
 			got = memory_copy(at, copy, to - at < sizeof copy ? to - at : sizeof copy);
 			for (uint64_t i = 0; i + 8 <= got; i++) {
 				uint64_t v;
