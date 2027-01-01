@@ -37,6 +37,12 @@ func (f *File) fit(b []byte) error {
 			at[a.Addr] = a
 		}
 	}
+	// Only optimised code jumps to another function instead of calling it.
+	leaves := func(a *Atom) bool {
+		return slices.ContainsFunc(a.Relocs, func(r Reloc) bool {
+			return r.Kind == Call26 && a.Data[r.Off+3]>>2 == 5 && r.Sym.Atom != a
+		})
+	}
 	gnu, omits := false, false
 	var in []*Atom
 	r := d.Reader()
@@ -64,7 +70,7 @@ func (f *File) fit(b []byte) error {
 					a = at[rs[0][0]]
 				}
 			}
-			if a != nil && gnu && !omits && bare(a) {
+			if a != nil && gnu && (!omits && bare(a) || f.arm64 && leaves(a)) {
 				a.Fitted = true
 			}
 		case dwarf.TagVariable, dwarf.TagFormalParameter:

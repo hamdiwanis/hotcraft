@@ -71,7 +71,7 @@ var pure = regexp.MustCompile(`^(__|__isoc23_)?(` +
 	`ato(i|l|ll|f)|(str|wcs)to(l|ll|ul|ull|d|f|ld|imax|umax)|abs|labs|div|ldiv|bsearch|qsort(_r)?|` +
 	`abort|raise|assert_fail|assert_perror_fail|assert_rtn|assert|cxa_(re)?throw|cxa_bad_cast|cxa_bad_typeid|cxa_pure_virtual|cxa_call_terminate|cxa_throw_bad_array_new_length)(_chk)?$` +
 	`|^_ZSt(9terminate|\d+__throw_|21__glibcxx_assert_fail)|^_ZNSt3__1\d+(__throw_|__libcpp_verbose_abort)|^_Unwind_Resume$` +
-	`|^_ZNK?(Ss|St7__cxx1112basic_string|St3__112basic_string)`)
+	`|^__aarch64_(cas|swp|ld)|^_ZNK?(Ss|St7__cxx1112basic_string|St3__112basic_string)`)
 
 // onlyReads reports whether a function leaves alone what its pointers and
 // references point to. A C++ name says it: all of them are to const. this says

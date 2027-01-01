@@ -62,9 +62,10 @@ func (f *File) readVars(b []byte) error {
 		further     uint64 // how far behind that it begins
 		size        uint64
 		atom        *Atom // that is the whole variable
-		fixed       bool
+		fixed, gone bool
 	}
 	var vars []found
+	lost := map[string]int{} // how many of a name have no place
 	f.Funcs, f.Void = map[string]bool{}, map[string]bool{}
 	if err := eachVariable(d, func(e *dwarf.Entry, n string) {
 		f.Funcs[n] = true
@@ -87,10 +88,19 @@ func (f *File) readVars(b []byte) error {
 			v.fixed = v.fixed && !slices.ContainsFunc(v.parts, func(s *Sym) bool { return s.Atom == nil || s.Atom.Kind != ROData })
 		} else if e.Val(dwarf.AttrConstValue) != nil {
 			v.place = func() string { return Constant }
+		} else {
+			v.gone = true
+			lost[n]++
 		}
 		vars = append(vars, v)
 	}); err != nil {
 		return err
+	}
+	for i := range vars {
+		v := &vars[i]
+		if s := f.threadLocal(v.name); v.gone && lost[v.name] == 1 && s != nil {
+			v.place, v.atom, v.parts, v.size = func() string { return fmt.Sprintf("at %s+0", s.Atom.Name()) }, s.Atom, []*Sym{s}, s.Atom.Size
+		}
 	}
 	functions, owners := map[string]string{}, map[*Atom]int{}
 	members := map[*Atom][]mergedPart{}
@@ -163,6 +173,28 @@ func (f *File) readVars(b []byte) error {
 	}
 	f.places = places{}
 	return nil
+}
+
+// threadLocal finds a variable that the debug information has no place for: gcc doesn't write
+// those of thread-locals for arm64.
+func (f *File) threadLocal(name string) (one *Sym) {
+	if !f.arm64 {
+		return nil
+	}
+	in := fmt.Sprint(len(name), name)
+	for _, a := range f.Atoms {
+		if a.Kind != TLS || len(a.Names) == 0 {
+			continue
+		}
+		if n := a.Name(); n != name && (!isOf(n, name) || mangled(n) && !strings.HasSuffix(n, in)) {
+			continue
+		}
+		if one != nil {
+			return nil
+		}
+		one = a.Names[0]
+	}
+	return one
 }
 
 // merged matches the variables that clang makes of a file's static ones, for

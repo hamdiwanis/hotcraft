@@ -380,6 +380,9 @@ func harmless(name string) bool {
 			return true
 		}
 	}
+	if strings.HasPrefix(name, "__aarch64_") { // atomic instructions, if the processor has them
+		return true
+	}
 	switch strings.TrimLeft(name, "_") {
 	case "cxa_atexit", "cxa_guard_acquire", "cxa_guard_release", "cxa_guard_abort", "cxa_throw_bad_array_new_length", "cxa_begin_catch", "cxa_end_catch", "cxa_rethrow",
 		"cxa_allocate_exception", "cxa_free_exception", "cxa_throw", "cxa_pure_virtual",

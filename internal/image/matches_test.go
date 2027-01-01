@@ -121,7 +121,11 @@ func TestMatches(t *testing.T) {
 			t.Errorf("%s: of %d functions these differ: %v", level, n, differ)
 		}
 	}
-	if _, differ := compare("-O2", "-DEXTRA", "-fno-tree-vectorize", "-funroll-all-loops", "-fno-omit-frame-pointer"); len(differ) == 0 {
+	others := []string{"-DEXTRA", "-fno-tree-vectorize", "-funroll-all-loops", "-fno-omit-frame-pointer"}
+	if runtime.GOARCH == "arm64" {
+		others = append(others, "-fstack-protector-all") // clang makes the same code with the rest
+	}
+	if _, differ := compare("-O2", others...); len(differ) == 0 {
 		t.Error("a program built with other options looks the same")
 	}
 }

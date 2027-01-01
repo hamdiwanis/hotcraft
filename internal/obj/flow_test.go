@@ -73,6 +73,12 @@ void flow(int x) {
 		case 3: x = out(1) + 9; break;
 		case 4: x = out(3) - 4; break;
 		case 5: x = out(9) / 3; break;
+		case 6: x = out(6); break;
+		case 7: x = one(out(7)); break;
+		case 8: x = out(x + 8) * 3; break;
+		case 9: x = out(2) + 7; break;
+		case 10: x = out(5) - 9; break;
+		case 11: x = out(8) / 5; break;
 		}
 	}
 }

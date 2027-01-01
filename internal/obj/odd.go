@@ -249,7 +249,9 @@ func (f *File) Guards(fn *Atom) (guards []*Sym, all bool) {
 	takes := 0
 	for _, r := range fn.Relocs {
 		if strings.TrimLeft(r.Sym.Name, "_") == "cxa_guard_acquire" {
-			takes++
+			if r.Kind != GOTPage21 { // another reference has the rest of its address
+				takes++
+			}
 		} else if g := f.leadsTo(fn, r); g != nil && g.Atom.Kind != TLS && strings.HasPrefix(strings.TrimLeft(g.Name, "_"), "ZGV") && !slices.Contains(guards, g) {
 			guards = append(guards, g)
 		}

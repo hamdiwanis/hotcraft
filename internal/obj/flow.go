@@ -401,7 +401,7 @@ func Pure(s *Sym) bool {
 }
 
 var pure = regexp.MustCompile(`^(str(len|nlen|n?cmp|r?chr|str|spn|cspn|pbrk|n?casecmp|coll|chrnul)|mem(cmp|r?chr|mem)|bcmp|rawmemchr|r?index|ffsl{0,2}|l{0,2}abs|imaxabs|l{0,2}div` +
-	`|_*(w?mem(p?cpy|move|set|ccpy)|(str|wcs|stp)n?(cpy|cat))(_chk)?|b(zero|copy)|frexp[fl]?|modf[fl]?|sincos[fl]?|remquo[fl]?` +
+	`|_aarch64_(cas|swp|ld)[a-z0-9_]*|_*(w?mem(p?cpy|move|set|ccpy)|(str|wcs|stp)n?(cpy|cat))(_chk)?|b(zero|copy)|frexp[fl]?|modf[fl]?|sincos[fl]?|remquo[fl]?` +
 	`|wcs(len|nlen|n?cmp|r?chr|str|spn|cspn|pbrk)|wmem(cmp|chr)|ato(i|ll?|f)|(is|to)[a-z]{5,6}|_+(ctype|toupper|tolower)[a-z_]*` +
 	`|(a?(sin|cos|tan)h?|atan2|exp(2|10|m1)?|log(2|10|1p|b)?|pow|sqrt|cbrt|hypot|fmod|remainder|drem|ldexp|scalbl?n|ceil|floor|trunc|l{0,2}r(int|ound)|nearbyint|round(even)?` +
 	`|copysign|nextafter|nexttoward|fdim|fma|fmax|fmin|fabs|erfc?|[lt]gamma|significand|j[01n]|y[01n]|ilogb|nan|finite|isinf|isnan)[fl]?(_finite)?` +
