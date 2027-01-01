@@ -31,7 +31,7 @@ func cfile(t *testing.T, src string) *obj.File {
 func running(t *testing.T, files map[string]string, without ...string) *Program {
 	t.Helper()
 	p := &Program{Globals: map[string]*Known{}, Locals: map[string]map[string]*Known{}, Objects: map[string]*obj.File{}, Partial: map[string]bool{}, Fresh: map[string]bool{},
-		Page: 4096, Code: 1 << 20, CodeEnd: 2 << 20, DataAt: 2 << 20, DataEnd: 3 << 20, JumpSize: hostJump()}
+		Page: 4096, Code: 1 << 20, CodeEnd: 2 << 20, DataAt: 2 << 20, DataEnd: 3 << 20, JumpSize: hostJump(), Sizeless: runtime.GOOS == "darwin"}
 	p.Lookup = func(name string) (uint64, error) {
 		if name == "library" || name == "_library" {
 			return 9 << 20, nil

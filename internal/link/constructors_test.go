@@ -48,7 +48,7 @@ func linked(f *obj.File) *Program {
 		Module: Module{Thread: func(name string) (uint64, uint64, error) {
 			return 0, 0, fmt.Errorf("the program has no thread-local variable %s", name)
 		}},
-		Page: 4096, Code: code, CodeEnd: data, DataAt: data, DataEnd: data + 0x1000000, JumpSize: hostJump()}
+		Page: 4096, Code: code, CodeEnd: data, DataAt: data, DataEnd: data + 0x1000000, JumpSize: hostJump(), Sizeless: runtime.GOOS == "darwin"}
 	at := uint64(0x11000)
 	for _, a := range f.Atoms {
 		for _, n := range a.Names {
