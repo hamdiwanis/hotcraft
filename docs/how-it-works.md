@@ -10,7 +10,8 @@ When you save a file:
 
 1. **Compile.** hcc finds the source files that use it, and compiles each with the
    command of your own build. The result is a normal object file. If your compiler
-   allows it, hcc has the headers precompiled by the second save. If it compiled the same
+   allows it, hcc has the headers precompiled by the second save. Of a unity file it then
+   compiles [only a part](spike-results.md#parts-of-unity-files). If it compiled the same
    text not long ago, it takes that result.
 2. **Compare.** hcc compares each function and variable with the version that the
    program has. If only addresses differ, it is the same.

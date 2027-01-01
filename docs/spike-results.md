@@ -230,6 +230,76 @@ How it works:
   folder, and at most 1 GB. They are deleted at the end, or by the next run if
   hotcraft was killed.
 
+## Parts of unity files
+
+For the compiler a unity file is one source, so a save of any file in it took as long
+as all of them. What could be won, in CPU seconds for one unity file with 8 sources, a
+debug build on a busy x86-64 machine, best of 3 or 4:
+
+| | the whole file | its headers precompiled | one source's part |
+|---|---|---|---|
+| yaml-cpp, gcc 13 | 1.58 | 1.22 | 0.35 to 0.91 |
+| yaml-cpp, clang 18 | 1.37 | 0.91 | 0.23 to 0.63 |
+| leveldb, gcc 13 | 1.20 | 0.87 | 0.26 to 0.70 |
+| leveldb, clang 18 | 0.85 | 0.57 | 0.12 to 0.40 |
+
+In box2d, which is written like C and includes little, the whole file takes 0.2 s. There
+is nothing to win.
+
+A complete save with `hcc`, for an edit in yaml-cpp's `emitter.cpp` after the first one,
+best of 10 to 15 with a load of 27 to 57 on 4 cores:
+
+| | Before | Now |
+|---|---|---|
+| gcc 13 | 2.4 s | 1.1 s |
+| clang 18 | 1.9 s | 0.8 s |
+
+0.1 to 0.2 s of each is the link. To prepare a part took 5 to 14 s in the background there.
+The first save of a source, and one that comes before its part is ready, take as long as
+before.
+
+How it works:
+
+- **A part** is the unity file without the bodies of the other sources' functions. Each
+  of those calls a function that doesn't exist instead. Everything else stays: types,
+  macros, templates, variables, and the names that one source has from another. What
+  comes before the source is precompiled.
+- hotcraft prepares it in the background: at the start for the source that changed
+  last, for others after their first save. It keeps up to 4 parts of a unity file.
+- **The part is compiled twice,** before the edit and after it. Only the functions that differ
+  between these two go into a copy of the last compile of the whole file, with the data that
+  they use. From there on, a save is checked and linked like any other. So
+  hotcraft never compares a part with the whole.
+- **The edit has to be inside the body of a plain function.** A body may matter elsewhere
+  if the function is a template, `inline`, `constexpr`, in a class, or has no written result
+  type (`auto`). If it has a new macro, a pragma or `__COUNTER__`, it isn't plain either.
+- **Compilers do look at other functions,** even without optimisation. gcc and clang leave
+  out the clean-up for exceptions in a caller if they see that nothing is thrown. gcc doesn't
+  align the stack for a function that doesn't need it. If an edit changes that,
+  and a caller's body isn't in the part, the whole file is compiled.
+- In all other cases too: a header or a second source changed that has no part, the part
+  doesn't compile, a type has another layout in it, or a source uses `__COUNTER__` or
+  `__INCLUDE_LEVEL__`. Optimised unity files, and those with sanitizers or modules, are
+  never split. `-v` says why.
+
+To check it, a test that isn't in the repository edited up to 3 functions in each source of
+yaml-cpp and leveldb, with gcc 13 and clang 18. The edits added static variables,
+lambdas, texts and classes with virtual functions. 281 of them only needed a part, and the
+result of each had the same functions, variables, types and lines as a compile of the whole
+file. 34 took the whole file. Nearly all of these edits were in an empty body, which
+hotcraft took for a change outside of it, or the test had put them into an initialiser
+such as `m_stream{}`. The first is fixed since, but the two projects weren't tried again
+after that. No part of `exceptions.cpp` could be prepared: it only has empty destructors.
+`TestUnityDecision` makes the same comparison for small files.
+
+This ran on Linux x86-64 only, not on arm64 and not on a Mac.
+
+Two things remain. A part can only be more careful than the whole: a function in it may
+align the stack or clean up where that isn't needed. When the whole file is compiled
+later, such a function can be patched once more without an edit. And clang before 17 numbers the
+lambdas of a whole file in one row, so a new lambda can get another number in a part. If
+the whole file has that number for another one, it is compiled.
+
 ## Fast start
 
 hotcraft starts to watch before it has compiled anything. It still compiles every
@@ -1396,7 +1466,8 @@ middle of three saves, on a busy machine:
 to a file in it is an edit to that source. With 8 files of 30 functions in one, a
 save took 3.0 s with gcc and 3.1 s with clang. The project's own compile of the
 file took 2.7 s and 3.0 s, its build with the link 3.7 s and 2.9 s. hotcraft's
-own part was under 0.1 s, so splitting the file up again isn't worth it.
+own part was under 0.1 s. Since then, hotcraft can compile
+[only a part](#parts-of-unity-files).
 
 **C++20 modules** work the same way: hotcraft compiles the interfaces itself. An
 edit to one reaches every file that imports it, also through another module.

@@ -18,6 +18,9 @@ What changes for people who use hotcraft. The newest version comes first.
 - A changed C++20 coroutine goes live. Those that began before the save go on in their old code
   until they end, and hcc says so. Until now, hcc asked for a restart. What is still refused is
   in [When hcc refuses](docs/refusals.md).
+- In a unity build, a save compiles only the part of the unity file that you edited, if the
+  edit is inside plain functions. Until now, every save compiled all of it. What still
+  compiles all of it is in [build systems](docs/build-systems.md#precompiled-headers-unity-builds-and-modules).
 
 ## 0.2.0 (1 January 2027)
 

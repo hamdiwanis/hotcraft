@@ -116,7 +116,12 @@ These need no setting:
 
 - **Precompiled headers:** hcc makes its own from the same header, and leaves
   those of your build alone.
-- **Unity builds:** a save compiles the whole unity file, as your build does.
+- **Unity builds:** hcc compiles only the part of the source that you saved, if the
+  edit is inside plain functions. The first save of a source usually still compiles the
+  whole unity file. So does a change that other sources in it may depend on: a macro, a
+  template, an `inline` function, a variable, a new function or a header. Optimised unity
+  files and those with sanitizers are always compiled whole. With `-v`, hcc says what it
+  compiled and why. [How it works](spike-results.md#parts-of-unity-files).
 - **C++20 modules:** an edit to a module reaches every file that imports it. If a
   file imports another module than before, that needs a restart. Header units
   (`import <vector>;`) don't work.
