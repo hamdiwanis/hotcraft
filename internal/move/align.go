@@ -56,7 +56,12 @@ func (f *Func) setsUp(i int) bool {
 		return true
 	}
 	if f.arm {
-		return false
+		if f.ins[i].guard || f.checks != nil && f.checks[i] || f.gnu && (f.ins[i].sp > 0 || f.ins[i].spSet) && f.leaves(i) {
+			return true
+		}
+		off, s, ok := f.slot(i)
+		return f.gnu && ok && (f.ins[i].loose && f.ins[i].n == 8 && off == 0 && f.ins[i].def == gpr(16) ||
+			s.access == read && slices.ContainsFunc(f.saved, func(s saved) bool { return s.off == off }))
 	}
 	if f.is(i, 0xf3, 0x0f, 0x1e, 0xfa) { // endbr64, wherever a handler starts
 		return true

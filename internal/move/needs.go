@@ -25,7 +25,7 @@ func (f *Func) Needs(at int, place, fp uint64) bool {
 			continue
 		} else if f.has(o, off) || f.has(o, off+7) {
 			v = o
-		} else if o.lost {
+		} else if o.lost && !o.callers {
 			return true
 		}
 	}

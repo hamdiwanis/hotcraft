@@ -60,6 +60,7 @@ type ins struct {
 	odd    bool   // hotcraft doesn't know what it does
 
 	guard bool // it reads the stack protector's value
+	loose bool // on arm64, its first two instructions have room for any offset
 
 	push  int // register that is pushed, plus 1
 	sp    int64

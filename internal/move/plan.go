@@ -745,6 +745,9 @@ func (e *Edit) size(j Jump) int { return e.jump + j.Prefixes }
 func (e *Edit) Reaches(p *Plan, at int) (can, sure bool) {
 	r := e.run
 	i := r.index(at)
+	if n := slices.IndexFunc(r.ins, func(n ins) bool { return r.gnu && n.off < at && at < n.end() }); n >= 0 {
+		i = n + 1 // it's in the middle of several that count as one
+	}
 	if i < 0 {
 		return false, false
 	}
