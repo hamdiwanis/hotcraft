@@ -85,11 +85,13 @@ func (r *runner) home() error {
 func (r *runner) insist() {
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, append(ends(), os.Interrupt)...)
-	<-sig
-	time.Sleep(patience)
-	go r.say("·", "pid %d goes on with the code it has now", r.pid)
-	session.Clean()
-	os.Exit(0)
+	go func() {
+		<-sig
+		time.Sleep(patience)
+		go r.say("·", "pid %d goes on with the code it has now", r.pid)
+		session.Clean()
+		os.Exit(0)
+	}()
 }
 
 // during does work that can take long. The work's ctx ends when there is

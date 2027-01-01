@@ -30,6 +30,11 @@ import (
 // maxFast is how much disk space the precompiled headers may take.
 const maxFast = 1 << 30
 
+// settled is how long a file has to stay unchanged before the compiler reads it.
+const settled = 50 * time.Millisecond
+
+const changedMeanwhile = "its files changed meanwhile"
+
 // fast is what a source's faster compile needs.
 type fast struct {
 	preamble string // the part of the source it stands for
@@ -89,6 +94,14 @@ func (s *Session) startFaster() {
 				f.mu.Unlock()
 				t := time.Now()
 				done, why, err := s.precompile(u)
+				for tries := 1; why == changedMeanwhile && tries < 3; tries++ {
+					select {
+					case <-f.ctx.Done():
+						return
+					case <-time.After(settled):
+					}
+					done, why, err = s.precompile(u)
+				}
 				if s.Notice == nil || f.ctx.Err() != nil {
 					continue
 				}
@@ -212,7 +225,6 @@ func (s *Session) precompile(u *unit) (done bool, why string, err error) {
 	if ok && r.preamble == pre && r.stamp == stamp(r.headers) {
 		return false, "", nil
 	}
-	const changed = "its files changed meanwhile"
 	var normal compiled
 	var dir string
 	refuse := func(format string, args ...any) (bool, string, error) {
@@ -289,7 +301,7 @@ func (s *Session) precompile(u *unit) (done bool, why string, err error) {
 	changing := func() bool {
 		return stamp(f.all) != f.stamp || slices.ContainsFunc(f.all, func(d string) bool {
 			t := max(at(d).changed, touched(d))
-			return t == 0 || t > began.Add(-50*time.Millisecond).UnixNano()
+			return t == 0 || t > began.Add(-settled).UnixNano()
 		})
 	}
 	open := compdb.Open(expanded)
@@ -312,7 +324,7 @@ func (s *Session) precompile(u *unit) (done bool, why string, err error) {
 		}
 		c, err := s.compileWith(q.ctx, u, f, string(src), "")
 		if changing() {
-			return false, changed, nil
+			return false, changedMeanwhile, nil
 		}
 		if errors.As(err, new(astray)) {
 			return refuse("%v", err)
@@ -323,7 +335,7 @@ func (s *Session) precompile(u *unit) (done bool, why string, err error) {
 		latest := stamp([]string{u.Source})
 		again, err := os.ReadFile(u.Source)
 		if err != nil || compdb.Preamble(string(again)) != pre {
-			return false, changed, nil
+			return false, changedMeanwhile, nil
 		}
 		if latest != saved { // even if a second save has undone the first
 			src, saved = again, latest
@@ -342,7 +354,7 @@ func (s *Session) precompile(u *unit) (done bool, why string, err error) {
 			if same, err = s.sameTokens(u, f, src, dir); err != nil {
 				return refuse("it can't be preprocessed: %s", first(err))
 			} else if changing() || stamp([]string{u.Source}) != saved {
-				return false, changed, nil
+				return false, changedMeanwhile, nil
 			} else if !same {
 				why = "the preprocessed text differs"
 			}
@@ -366,7 +378,7 @@ func (s *Session) precompile(u *unit) (done bool, why string, err error) {
 		}
 		var ok bool
 		if f.found, ok = s.found(&u.Entry, append([]string{u.Source}, f.all...), began); !ok {
-			return false, changed, nil
+			return false, changedMeanwhile, nil
 		}
 		f.used = time.Now()
 		if fi, err := os.Stat(out); err == nil {
@@ -375,7 +387,7 @@ func (s *Session) precompile(u *unit) (done bool, why string, err error) {
 		s.keep(u, f)
 		return true, "", nil
 	}
-	return false, changed, nil
+	return false, changedMeanwhile, nil
 }
 
 // sameTokens compares what the compiler reads both ways.

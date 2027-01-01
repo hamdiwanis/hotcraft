@@ -2,6 +2,20 @@
 
 What changes for people who use hotcraft. The newest version comes first.
 
+## 0.1.1 (1 January 2027)
+
+If you use `hcc attach` on a Mac, install this version.
+
+- On a Mac, `hcc attach` could, rarely, make the program start its `main` a second time. That
+  could crash or hang the attach, or change the program's data. It can't happen anymore.
+- hcc tries again to precompile headers that were saved a moment before. Until now, saves of
+  such a file could stay on the slower compile until the next save.
+- If an assembly file is saved again after hcc refused it, hcc answers that save too.
+- An attached hcc always ends after Ctrl-C, also if that comes right after the start and nobody
+  reads what hcc says.
+- On Linux, `hcc status` no longer says that a debugger has stopped the program when it was hcc
+  itself, for a moment.
+
 ## 0.1.0 (1 January 2027)
 
 The first release.

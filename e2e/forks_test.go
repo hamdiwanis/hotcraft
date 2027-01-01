@@ -253,6 +253,10 @@ func TestForkDuringPatch(t *testing.T) {
 		}
 		patched := time.Now().UnixMilli()
 		time.Sleep(100 * time.Millisecond)
+		a.poll("a process to print", func() bool {
+			out := a.snapshot(&a.out)
+			return parse(out[len(out)-1]).num("t") > int(patched)
+		})
 		n := 0
 		for _, l := range a.snapshot(&a.out) {
 			st := parse(l)

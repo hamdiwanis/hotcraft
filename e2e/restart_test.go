@@ -51,6 +51,11 @@ func (a *app) touch(name string) {
 // ends waits for hotcraft to end with an exit status.
 func (a *app) ends(code int) {
 	a.t.Helper()
+	a.endsWithin(wait(), code)
+}
+
+func (a *app) endsWithin(limit time.Duration, code int) {
+	a.t.Helper()
 	select {
 	case err := <-a.done:
 		a.done <- err
@@ -62,7 +67,7 @@ func (a *app) ends(code int) {
 		if got != code {
 			a.t.Errorf("hotcraft ended with %d, want %d", got, code)
 		}
-	case <-time.After(wait()):
+	case <-time.After(limit):
 		a.t.Error("hotcraft goes on")
 	}
 }
@@ -299,7 +304,7 @@ func TestSaveDuringCompile(t *testing.T) {
 		return err == nil && now.ModTime().After(was.ModTime())
 	})
 	time.Sleep(500 * time.Millisecond) // the other files
-	a.edit("main.cpp", `"v1"`, `"v2"`)
+	a.change("main.cpp", `"v1"`, `"v2"`)
 	os.Remove(filepath.Join(a.dir, "late"))
 	a.waitLogFrom(from, "● restarted")
 	a.want(a.next(), "label", "v2")
@@ -545,12 +550,20 @@ func TestBuildWritesHeader(t *testing.T) {
 	a.waitLog("app.h changes during every build")
 	a.waitLog("watching")
 
+	known := func(times int) {
+		t.Helper()
+		a.poll("hotcraft to know what the program was built from", func() bool {
+			return strings.Count(strings.Join(a.snapshot(&a.fast), "\n"), "compiled every file once") == times
+		})
+	}
+	known(1)
 	from := len(a.snapshot(&a.log))
 	now := a.restarted(a.next(), "app.h", "int a, b;", "int a, b, c;")
 	said := strings.Join(a.snapshot(&a.log)[from:], "\n")
 	if n := strings.Count(said, "building"); n != 2 || !strings.Contains(said, "app.h changes during every build") {
 		t.Errorf("%d builds: %s", n, said)
 	}
+	known(2)
 	a.patched(a.edit("main.cpp", `"v1"`, `"v2"`), "label()")
 	a.want(a.next(), "label", "v2", "pid", now["pid"])
 }

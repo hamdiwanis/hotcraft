@@ -9,8 +9,7 @@ maintainer sees it. Say what somebody could do with it, and how to reproduce it.
 
 ## Supported versions
 
-Only the latest release gets fixes. Until there is one, that is the `main`
-branch.
+Only the latest release gets fixes.
 
 ## What to know
 

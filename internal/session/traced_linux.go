@@ -11,7 +11,7 @@ import (
 func traced(pid int) bool {
 	tracer := 0
 	fmt.Sscan(status(pid, "TracerPid"), &tracer)
-	return tracer != 0 && tracer != os.Getpid()
+	return tracer != 0 && missing(fmt.Sprintf("/proc/self/task/%d", tracer)) // it's a thread, and may be one of hcc's
 }
 
 func stopped(pid int) bool {

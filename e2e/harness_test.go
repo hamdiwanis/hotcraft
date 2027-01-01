@@ -506,6 +506,8 @@ func pause() time.Duration { return wait() / 500 }
 // where the next line will be. The answer to a save starts there.
 func (a *app) settled() (from int) {
 	a.t.Helper()
+	for end := time.Now().Add(5 * time.Second); a.unannounced() && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+	}
 	a.poll("hotcraft to finish", func() bool {
 		a.mu.Lock()
 		defer a.mu.Unlock()
@@ -513,6 +515,25 @@ func (a *app) settled() (from int) {
 		return time.Since(a.heard) > pause()
 	})
 	return from
+}
+
+var runs = regexp.MustCompile(`^hcc ● .* · pid (\d+)`)
+
+// unannounced reports whether a restarted program already prints, but hotcraft
+// hasn't said yet that it runs.
+func (a *app) unannounced() bool {
+	log, out := a.snapshot(&a.log), a.snapshot(&a.out)
+	if len(out) == 0 {
+		return false
+	}
+	pid := parse(out[len(out)-1])["pid"]
+	for i, restarts := len(log)-1, false; pid != "" && i >= 0; i-- {
+		if m := runs.FindStringSubmatch(log[i]); m != nil {
+			return restarts && m[1] != pid
+		}
+		restarts = restarts || strings.HasPrefix(log[i], "hcc ↻") || strings.HasPrefix(log[i], "hcc › building")
+	}
+	return false
 }
 
 // prepared waits until hotcraft has done what it can for the next save.

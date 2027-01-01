@@ -82,6 +82,37 @@ exec `+cxx+` "$@"
 	}
 }
 
+func TestPrecompileAfterSave(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cxx := os.Getenv("CXX")
+	if cxx == "" {
+		cxx = "c++"
+	}
+	source, said := filepath.Join(dir, "a.cpp"), make(chan string, 8)
+	u := &unit{Entry: compdb.Entry{Dir: dir, Source: source, Args: []string{cxx, "-O0", "-c", source, "-o", "a.o"}}}
+	s := &Session{tmp: t.TempDir(), units: []*unit{u}, Notice: func(m string) { said <- m }}
+	s.startFaster()
+	defer s.faster.wg.Wait()
+	defer s.faster.stop()
+	for name, text := range map[string]string{"a.cpp": "#include \"a.h\"\nint f() { return N; }\n", "a.h": "#define N 1\n"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.speedUp(u)
+	select {
+	case m := <-said:
+		if !strings.Contains(m, "are faster now") {
+			t.Error(m)
+		}
+	case <-time.After(time.Minute):
+		t.Error("hcc says nothing")
+	}
+}
+
 func TestFullNames(t *testing.T) {
 	dir := t.TempDir()
 	os.Mkdir(filepath.Join(dir, "src"), 0o755)
@@ -120,27 +151,28 @@ func TestPrecompileSays(t *testing.T) {
 		set              func(*compdb.Entry)
 	}{
 		{"mistake", "#include <cstddef>\nint f( { return 1; }\n", "take the normal compile for now: it doesn't compile now", func(*compdb.Entry) {}},
-		{"changing", "#include \"a.h\"\nint f() { return 1; }\n", "take the normal compile for now: its files changed meanwhile", func(*compdb.Entry) {}},
+		{"changing", "#include \"a.h\"\nint f() { return 1; }\n", "take the normal compile for now: its files changed meanwhile", func(e *compdb.Entry) {
+			e.Args[0] = filepath.Join(e.Dir, "compiler")
+		}},
 		{"modules", "import a;\n", "take the normal compile: it uses modules", func(e *compdb.Entry) { e.Modular = true }},
 		{"own", "#include <cstddef>\n", "take the normal compile: the project precompiles its headers itself", func(e *compdb.Entry) { e.PCH = "all.h" }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			dir := t.TempDir()
+			dir, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
 			source := filepath.Join(dir, "a.cpp")
-			for name, text := range map[string]string{source: c.text, filepath.Join(dir, "a.h"): "int g();\n"} {
-				if err := os.WriteFile(name, []byte(text), 0o644); err != nil {
+			for name, text := range map[string]string{source: c.text, filepath.Join(dir, "a.h"): "int g();\n",
+				filepath.Join(dir, "compiler"): "#!/bin/sh\necho >> '" + dir + "/a.h'\nexec " + cxx + " \"$@\"\n"} {
+				if err := os.WriteFile(name, []byte(text), 0o755); err != nil {
 					t.Fatal(err)
 				}
 			}
-			at := time.Now().Add(-time.Hour)
-			if c.name == "changing" {
-				at = time.Now().Add(time.Hour)
-			}
-			os.Chtimes(filepath.Join(dir, "a.h"), at, at)
 			u := &unit{Entry: compdb.Entry{Dir: dir, Source: source, Args: []string{cxx, "-O0", "-c", source, "-o", "a.o"}}}
 			c.set(&u.Entry)
 			said := make(chan string, 1)
-			s := &Session{tmp: dir, units: []*unit{u}, Notice: func(text string) { said <- text }}
+			s := &Session{tmp: t.TempDir(), units: []*unit{u}, Notice: func(text string) { said <- text }}
 			s.startFaster()
 			defer s.faster.wg.Wait()
 			defer s.faster.stop()

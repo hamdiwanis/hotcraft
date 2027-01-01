@@ -225,7 +225,7 @@ static void *forks(void *p) {
 	}
 	if (!strcmp(how, "a filter")) filter(SECCOMP_RET_KILL_PROCESS);
 	close(open(getenv("READY"), O_CREAT | O_WRONLY, 0600));
-	poll(0, 0, 500);
+	poll(0, 0, 2000);
 	for (int i = 0; i < 250; i++) poll(0, 0, 10); // one look may find it running
 	if (alone && write(1, "0", 1) != 1) _exit(4);
 	_exit(0);

@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -173,6 +174,22 @@ func TestStopStuck(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestInsist(t *testing.T) {
+	if os.Getenv("HCC_TEST_INSIST") != "" {
+		runtime.GOMAXPROCS(1)
+		(&runner{}).insist()
+		syscall.Kill(os.Getpid(), syscall.SIGINT)
+		time.Sleep(3 * patience)
+		os.Exit(1)
+	}
+	t.Parallel()
+	cmd := exec.Command(os.Args[0], "-test.run=TestInsist$")
+	cmd.Env = append(os.Environ(), "HCC_TEST_INSIST=1")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Errorf("the signal was lost: %v\n%s", err, out)
 	}
 }
 
