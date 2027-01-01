@@ -88,6 +88,7 @@ func TestNoLoop(t *testing.T) {
 	a.patched(a.edit("main.cpp", "running = 1;", "running = 2;"), "run()")
 	a.patched(a.edit("main.cpp", "running = 2;", "running = 1;"), "run()")
 	time.Sleep(7 * time.Second)
+	a.see("slows", "2") // after 200 naps, which are longer on a busy machine
 	a.want(a.next(), "pid", first["pid"], "runs", "1", "asks", "1", "slows", "2", "dives", "2")
 	hints := strings.Join(a.snapshot(&a.notes), "\n")
 	if !strings.Contains(hints, "ask()") || strings.Contains(hints, "run()") {
