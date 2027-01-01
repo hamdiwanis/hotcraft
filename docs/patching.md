@@ -51,8 +51,9 @@ function of its own, you can change all of it.
 A coroutine that waits has its variables where its old code put them. So it goes on with
 the old code until it ends, and those that begin after the save have the new code. hcc
 says so with the patch: `coroutines that began before go on in their old code until they
-end: load()`. One that never ends gets the edit with a restart. To change more without
-one, have it call normal functions: those change for all coroutines.
+end: load()`. One that never ends gets the edit with a restart, and so does one that
+[crashed](restart.md#crash). To change more without one, have it call normal functions:
+those change for all coroutines.
 
 ## New files
 
