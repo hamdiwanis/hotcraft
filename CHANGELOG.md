@@ -19,6 +19,8 @@ What changes for people who use hotcraft. The newest version comes first.
   "it was changed meanwhile".
 - On Linux, a save was rarely refused with "hcc can't see where a thread comes back to", for no
   reason.
+- A program that crashed while it was loading a library ended only after 10 seconds, and on a
+  busy machine after far more. Now it is 10 seconds there too.
 
 ## 0.1.1 (1 January 2027)
 
