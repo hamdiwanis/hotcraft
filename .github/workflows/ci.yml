@@ -104,6 +104,10 @@ jobs:
       matrix:
         os: [macos-latest, ubuntu-26.04-arm]
         part: [units, edits 1, edits 2, edits 3]
+        cc: [cc, clang]
+        exclude:
+          - os: macos-latest # cc is clang there
+            cc: clang
     runs-on: ${{ matrix.os }}
     continue-on-error: ${{ matrix.os != 'macos-latest' }} # Linux on ARM is only partly done
     timeout-minutes: 75
@@ -115,11 +119,16 @@ jobs:
         with:
           go-version: "1.27.x"
           cache: false
-      - run: uname -a && c++ --version | head -1
+      - if: matrix.cc == 'clang'
+        run: printf 'CC=clang\nCXX=clang++\n' >> "$GITHUB_ENV"
       - if: runner.os == 'macOS'
         run: brew install --quiet ninja meson pkgconf sdl3 lld
       - if: runner.os == 'Linux'
         run: sudo apt-get update -qq && sudo apt-get install -yqq --no-install-recommends cmake ninja-build meson pkg-config libsdl3-dev xvfb gdb lldb lld && sudo sysctl kernel.yama.ptrace_scope=0
+      - name: clang's sanitizers
+        if: runner.os == 'Linux' && matrix.cc == 'clang'
+        run: sudo apt-get install -yqq clang && sudo apt-get install -yqq "libclang-rt-$(clang -dumpversion | cut -d. -f1)-dev"
+      - run: uname -a && ${CXX:-c++} --version | head -1
       - if: matrix.part == 'units'
         run: go vet ./...
       - if: matrix.part == 'units'
