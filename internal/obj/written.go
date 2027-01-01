@@ -38,19 +38,24 @@ func (f *File) Written(a *Atom) (surely, may Registers, calls []*Sym) {
 	if !f.arm64 || !ok {
 		return surely, AllRegisters, nil
 	}
-	tables := len(f.Cases(a)) > 0
+	tables, constants := len(f.Cases(a)) > 0, false
 	for _, s := range steps {
 		if s.call != nil || s.kind == x86.CallAny || s.kind == x86.JumpAny && !tables {
 			calls = append(calls, s.call)
 			continue
 		}
-		w, known := written(binary.LittleEndian.Uint32(s.atom.Data[s.at:]))
+		code := binary.LittleEndian.Uint32(s.atom.Data[s.at:])
+		constants = constants || code&0x3b000000 == 0x18000000 // a load from the code itself: what looks like an instruction may be a number
+		w, known := written(code)
 		if !known {
 			may = AllRegisters
 			continue
 		}
 		surely.Add(w)
 		may.Add(w)
+	}
+	if constants {
+		surely = Registers{}
 	}
 	return surely, may, calls
 }
@@ -79,6 +84,7 @@ func written(w uint32) (r Registers, known bool) {
 		case is(0xfffff01f, 0xd503201f):
 		case is(0xfff00000, 0xd5300000):
 			general(first)
+			r.flags = is(0xffffffc0, 0xd53b2400) // random numbers
 		case is(0xfff00000, 0xd5100000):
 			r.flags = is(0xffffffe0, 0xd51b4200)
 		default:

@@ -24,6 +24,7 @@ func TestWritten(t *testing.T) {
 		{"paciasp", 0xd503233f, 0, 0, false},
 		{"pacia1716", 0xd503211f, 1 << 17, 0, false},
 		{"mrs x2, tpidr_el0", 0xd53bd042, 1 << 2, 0, false},
+		{"mrs x2, rndr", 0xd53b2402, 1 << 2, 0, flags},
 		{"msr nzcv, x2", 0xd51b4202, 0, 0, flags},
 		{"msr fpcr, x2", 0xd51b4402, 0, 0, false},
 		{"ldr w1, [x2, #4]", 0xb9400441, 1 << 1, 0, false},
@@ -61,5 +62,25 @@ func TestWritten(t *testing.T) {
 		if _, known := written(w); known {
 			t.Errorf("%s: nobody knows", code)
 		}
+	}
+}
+
+// TestWrittenConstants is about code with numbers in it, which may look like instructions.
+func TestWrittenConstants(t *testing.T) {
+	code := func(words ...uint32) *Atom {
+		a := &Atom{Kind: Text}
+		for _, w := range words {
+			a.Data = le.AppendUint32(a.Data, w)
+		}
+		a.Size = uint64(len(a.Data))
+		return a
+	}
+	const add, ret, literal, looksLikeMov = 0x11000820, 0xd65f03c0, 0x18000041, 0xaa0003e5 // literal: ldr w1, 8 bytes on
+	f := &File{arm64: true}
+	if surely, may, _ := f.Written(code(add, ret)); surely != (Registers{general: 1}) || may != surely {
+		t.Errorf("without: surely %+v, maybe %+v", surely, may)
+	}
+	if surely, may, _ := f.Written(code(literal, ret, looksLikeMov)); surely != (Registers{}) || may.general&(1<<1) == 0 {
+		t.Errorf("with a constant: surely %+v, maybe %+v", surely, may)
 	}
 }
