@@ -188,7 +188,7 @@ func (f *File) readELF(b []byte) error {
 				if !ok {
 					k, r.Type = Unknown, uint32(t)
 				}
-				r.Kind, r.ThreadLocal = k, k == TPPage21 || k == TPPageOff12
+				r.Kind, r.ThreadLocal = k, k.ThreadLocal()
 				rs = append(rs, r)
 				continue
 			}

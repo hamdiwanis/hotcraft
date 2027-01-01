@@ -91,6 +91,33 @@ func (t *basis) read(path string) []byte {
 	return t.texts[path]
 }
 
+// keep returns a basis for units whose results still hold, with only the texts
+// that these were made from.
+func keep(units []*unit, jobs int) *basis {
+	t := newBasis()
+	t.units = units
+	for _, u := range units {
+		maps.Copy(t.files, u.made)
+	}
+	var mu sync.Mutex
+	var all sync.WaitGroup
+	turn := make(chan bool, jobs)
+	for f, v := range maps.Clone(t.files) {
+		all.Go(func() {
+			turn <- true
+			defer func() { <-turn }()
+			if b, err := os.ReadFile(f); err == nil && at(f) == v {
+				mu.Lock()
+				defer mu.Unlock()
+				t.texts[f] = b
+			}
+		})
+	}
+	all.Wait()
+	maps.DeleteFunc(t.files, func(f string, v version) bool { return t.texts[f] == nil && v != version{} })
+	return t
+}
+
 // touched returns when a file was changed or put in its place, whatever time it
 // has.
 func touched(path string) int64 {
@@ -476,6 +503,7 @@ func (s *Session) Learn() (err error) {
 	}
 	s.basis, s.learned = nil, t
 	defer t.close()
+	defer s.disk.drop()
 	defer func() { s.learned = nil }()
 	s.accept(t, why)
 	left := s.exe.left()

@@ -24,6 +24,7 @@ type variable struct {
 	line      int
 	scope     []span // where it can be used
 	lost      bool   // hotcraft can't tell where it is
+	callers   bool   // it's in the caller's frame, and only a register tells where
 	file      int    // in the line table
 	elsewhere bool   // declared in another file than the function
 	loc       []byte // where the debug information says so
@@ -50,7 +51,8 @@ func FromObject(f *obj.File, a *obj.Atom) (*Func, error) {
 	if err != nil {
 		return nil, err
 	}
-	fn := &Func{Name: a.Name(), Code: a.Data, refs: f.Refs(a), pads: pads, arm: f.Arm64()}
+	fn := &Func{Name: a.Name(), Code: a.Data, refs: f.Refs(a), pads: pads, arm: f.Arm64(), mach: f.MachO}
+	fn.gcc = slices.ContainsFunc(f.Makers, func(s string) bool { return strings.HasPrefix(s, "GCC: ") })
 	return fn, fn.describe(d, a.Addr)
 }
 
@@ -69,7 +71,7 @@ func FromProgram(path, name string, addr, size uint64) (*Func, error) {
 		return nil, err
 	}
 	defer e.Close()
-	fn := &Func{Name: name, arm: e.Machine == elf.EM_AARCH64}
+	fn := &Func{Name: name, addr: addr, arm: e.Machine == elf.EM_AARCH64}
 	for _, s := range e.Sections {
 		if s.Type == elf.SHT_PROGBITS && s.Flags&elf.SHF_EXECINSTR != 0 && addr >= s.Addr && addr+size <= s.Addr+s.Size {
 			fn.Code = make([]byte, size)
@@ -99,15 +101,25 @@ func FromProgram(path, name string, addr, size uint64) (*Func, error) {
 
 // Loose reports whether there is a way to compile the function so that its
 // variables can be moved.
-func (f *Func) Loose() bool { return !f.arm }
+func (f *Func) Loose() bool { return !f.arm || f.gnu }
 
 // LooseOptions returns the compiler's options for that. gcc's functions save no
 // registers then, and no two variables share a place. -fstack-reuse=none would do
 // the latter too, but it also changes the order of the code.
 func (f *Func) LooseOptions() []string {
 	out := []string{"-fno-stack-protector", "-fno-stack-clash-protection"}
-	if f.gcc {
-		out = append(out, "--param=min-size-for-stack-sharing=2147483647", "-ffixed-rbx", "-ffixed-r12", "-ffixed-r13", "-ffixed-r14", "-ffixed-r15")
+	if !f.gcc {
+		return out
+	}
+	out = append(out, "--param=min-size-for-stack-sharing=2147483647")
+	if !f.arm {
+		return append(out, "-ffixed-rbx", "-ffixed-r12", "-ffixed-r13", "-ffixed-r14", "-ffixed-r15")
+	}
+	for _, r := range []int{16, 17, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28} {
+		out = append(out, fmt.Sprint("-ffixed-x", r))
+	}
+	for r := 8; r < 16; r++ {
+		out = append(out, fmt.Sprint("-ffixed-v", r))
 	}
 	return out
 }
@@ -120,6 +132,14 @@ func (f *Func) Breakpoint(code []byte, off int) bool {
 			return len(b) >= 4 && le.Uint32(b)&^(0xffff<<5) == 0xd4200000
 		}
 		return len(b) > 0 && b[0] == 0xcc
+	}
+	if f.arm {
+		for at := (off + 3) &^ 3; at < min(off+len(code), len(f.Code)); at += 4 {
+			if is(code[at-off:]) && !is(f.Code[at:]) {
+				return true
+			}
+		}
+		return false
 	}
 	return slices.ContainsFunc(f.ins, func(in ins) bool {
 		return in.off >= off && in.off < off+len(code) && is(code[in.off-off:]) && !is(f.Code[in.off:])
@@ -147,16 +167,20 @@ func (f *Func) Is(code []byte, skip int) bool {
 }
 
 func (f *Func) describe(d *dwarf.Data, addr uint64) error {
+	r := d.Reader()
+	cu, err := r.Next()
+	if err == nil && cu != nil {
+		if made, ok := cu.Val(dwarf.AttrProducer).(string); ok { // not if there are only line numbers
+			f.gcc = strings.HasPrefix(made, "GNU C")
+		}
+	}
+	f.gnu = f.gcc && f.arm && !f.mach
 	if err := f.analyse(); err != nil {
 		return err
 	}
-	r := d.Reader()
-	cu, err := r.Next()
 	if err != nil || cu == nil {
 		return errors.New("it has no debug information")
 	}
-	made, _ := cu.Val(dwarf.AttrProducer).(string)
-	f.gcc = strings.HasPrefix(made, "GNU C")
 	if n, err := r.Next(); err == nil && n != nil { // not just line numbers
 		if cu, err = r.SeekPC(addr); err != nil {
 			return errors.New("it has no debug information")
@@ -405,6 +429,7 @@ func (f *Func) variable(d *dwarf.Data, e *dwarf.Entry, base int64) (*variable, e
 	switch rest := loc[min(1+n, len(loc)):]; {
 	case n == 0:
 		v.lost = true
+		v.callers = f.gnu && e.Tag == dwarf.TagFormalParameter && v.typ.Size > 16 && len(loc) == 2 && loc[0] >= breg0+19 && loc[0] <= breg0+28 && loc[1] == 0
 	case len(rest) == 0:
 	case rest[0] == deref && (len(rest) == 1 || slices.ContainsFunc(f.vars, pointer)): // a pointer to it, or to a closure that has it
 		v.typ.Name, v.typ.Size = "&"+v.typ.Name, 8
@@ -419,7 +444,7 @@ func (f *Func) variable(d *dwarf.Data, e *dwarf.Entry, base int64) (*variable, e
 // d has the function at addr. A place that needs more bytes than there are is
 // replaced with an expression that debuggers call an error.
 func (f *Func) Correct(d *dwarf.Data, addr uint64) error {
-	g := &Func{Name: f.Name, Code: f.Code, refs: f.refs, pads: f.pads, arm: f.arm}
+	g := &Func{Name: f.Name, Code: f.Code, refs: f.refs, pads: f.pads, arm: f.arm, mach: f.mach}
 	if err := g.describe(d, addr); err != nil {
 		return err
 	}

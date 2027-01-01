@@ -119,6 +119,7 @@ cmp -s new.inc label.inc || mv new.inc label.inc
 	a.want(a.next(), "label", "g2", "pid", first["pid"])
 	a.edit("labels/label.txt", "g2\n", "g2\n\n")
 	next("unchanged")
+	a.waitLog("· no function changed")
 
 	a.touch("broken")
 	if said := a.edit("labels/label.txt", "g2\n\n", "g3\n"); !strings.Contains(said, "the generate command failed (exit status 3)") {

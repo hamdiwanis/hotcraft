@@ -60,6 +60,8 @@ func arguments(f *obj.File, a *obj.Atom, call uint64) (first, second *obj.Sym) {
 		switch {
 		case w&0x7f800000 == 0x52800000: // mov of a constant
 			set(d, number)
+		case w&0xffe0ffe0 == 0xaa0003e0 && m == 31: // mov of 0
+			set(d, number)
 		case w&0xffe0ffe0 == 0xaa0003e0: // mov
 			set(d, regs[m])
 		case w&0xff800000 == 0x91000000 && d != 31: // add of a constant, also in an object

@@ -28,6 +28,7 @@ type frame struct {
 	own    uint64 // where the thread keeps its own data, or 0
 	saved  []slot // where the call below keeps registers of this one
 	back   byte   // the kind of rule that pc comes from
+	rough  bool   // the stack pointer may be higher than that
 }
 
 type slot struct {
@@ -296,7 +297,12 @@ func (u *unwinder) caller(f *frame) (up frame, ok bool, err error) {
 		}
 		// A coroutine returns to the start of a function that never called it.
 	}
-	return u.callerAt(f, f.pc)
+	if up, ok, err = u.callerAt(f, f.pc); err == errNoTable && !f.inner {
+		if before, is := beforeSignal(f, u.mem); is {
+			return before, true, nil
+		}
+	}
+	return up, ok, err
 }
 
 func (u *unwinder) callerAt(f *frame, pc uint64) (up frame, ok bool, err error) {
@@ -378,7 +384,9 @@ func (u *unwinder) step(f *frame, pc, record uint64) (up frame, ok bool, err err
 	}
 
 	var stack uint64
-	if r := now.frame; r.kind == isValue {
+	if r := now.frame; f.rough && (r.kind == isValue || r.reg == stackReg) {
+		return up, false, errNoTable
+	} else if r.kind == isValue {
 		stack, err = r.expr.eval(f, nil)
 	} else {
 		stack = f.reg[r.reg] + uint64(r.off)

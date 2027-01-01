@@ -412,7 +412,7 @@ func (l *linker) settled(g holder, gone, came []holder, inside bool) bool {
 		}
 		return true
 	}
-	if g.atom.Size != h.atom.Size && l.JumpSize == 5 { // Mach-O doesn't say
+	if g.atom.Size != h.atom.Size && !l.Sizeless {
 		l.reason("the size of %s changed", h.atom.Name())
 		return true
 	}

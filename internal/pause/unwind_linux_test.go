@@ -144,6 +144,90 @@ func TestKept(t *testing.T) {
 	}
 }
 
+// The tables have to lead to where the thread started. Functions of the C library
+// can have nothing on the stack (arm64).
+func TestKeptAll(t *testing.T) {
+	const text = `
+#include <signal.h>
+#include <stdio.h>
+#include <unistd.h>
+void waits(void) { for (;;) pause(); }
+void hidden(void);
+#ifdef __aarch64__
+#define CALL "bl"
+#else
+#define CALL "call"
+#endif
+__asm__(".text\nhidden: " CALL " waits\nnext: .cfi_startproc\nret\n.cfi_endproc\n");
+static void handler(int sig) { waits(); }
+int main(int argc, char **argv) {
+	printf("%p\n", (void *)waits); fflush(stdout);
+	if (argc > 2) hidden();
+	if (argc > 1) { signal(SIGUSR1, handler); raise(SIGUSR1); }
+	waits();
+}
+`
+	for name, c := range map[string]struct {
+		flags, args []string
+		found, all  bool
+	}{
+		"library":  {nil, nil, true, true},
+		"signal":   {nil, []string{"signal"}, true, false},
+		"gap":      {nil, []string{"into", "hidden"}, true, false},
+		"no table": {[]string{"-fno-asynchronous-unwind-tables", "-fno-unwind-tables"}, nil, false, false},
+	} {
+		t.Run(name, func(t *testing.T) { keptAll(t, text, c.flags, c.args, c.found, c.all) })
+	}
+}
+
+func keptAll(t *testing.T, text string, flags, args []string, found, all bool) {
+	dir := t.TempDir()
+	app, source := filepath.Join(dir, "app"), filepath.Join(dir, "app.c")
+	if err := os.WriteFile(source, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cc := os.Getenv("CC")
+	if cc == "" {
+		cc = "cc"
+	}
+	if out, err := exec.Command(cc, append(slices.Clone(flags), "-o", app, source)...).CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	cmd := exec.Command(app, args...)
+	out, _ := cmd.StdoutPipe()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer Wait(cmd)
+	defer cmd.Process.Kill()
+	var waits uint64 // the function that calls pause
+	if _, err := fmt.Fscanf(out, "0x%x\n", &waits); err != nil {
+		t.Fatal(err)
+	}
+	p := New(cmd.Process.Pid, 0)
+	defer p.Close()
+	end := time.Now().Add(20 * time.Second)
+	for right := 0; right < 5; time.Sleep(10 * time.Millisecond) {
+		threads, err := p.Threads()
+		if errors.Is(err, ErrUnavailable) {
+			t.Skip(err)
+		}
+		if err != nil || len(threads) != 1 {
+			t.Fatalf("%d threads, %v", len(threads), err)
+		}
+		kept, whole := threads[0].Kept(cmd.Process.Pid, nil)
+		is := false
+		for to, k := range kept {
+			is = is || k.PC > waits && k.PC <= waits+16 && k.FP > 0 && k.SP >= threads[0].SP && k.SP < to
+		}
+		if is == found && whole == all {
+			right++
+		} else if whole && !all && is == found || time.Now().After(end) {
+			t.Fatalf("the function at %#x isn't among %x (all: %v), from %x", waits, kept, whole, threads[0].Regs)
+		}
+	}
+}
+
 func kept(t *testing.T, linker string) {
 	dir := t.TempDir()
 	app, source := filepath.Join(dir, "app"), filepath.Join(dir, "app.c")
@@ -182,7 +266,7 @@ func kept(t *testing.T, linker string) {
 			t.Fatalf("%d threads, %v", len(threads), err)
 		}
 		all = nil
-		kept := threads[0].Kept(cmd.Process.Pid, nil)
+		kept, _ := threads[0].Kept(cmd.Process.Pid, nil)
 		var calls []uint64
 		for to := range kept {
 			calls = append(calls, to)

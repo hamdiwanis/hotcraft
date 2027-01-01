@@ -1,18 +1,23 @@
 package session
 
 import (
+	"cmp"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/agent"
+	"github.com/hamdiwanis/hotcraft/internal/compdb"
 	"github.com/hamdiwanis/hotcraft/internal/link"
 	"github.com/hamdiwanis/hotcraft/internal/pause"
 )
@@ -20,7 +25,7 @@ import (
 const rounds = `#include <stdio.h>
 #include <unistd.h>
 
-static void gate(void) { while (unlink("go")) usleep(1000); }
+static void gate(void) { while (unlink("go")) unlink("waits"), usleep(1000); }
 static void say(const char *s) { FILE *f = fopen("out", "a"); fprintf(f, "%s\n", s); fclose(f); }
 
 static void play(void) {
@@ -137,7 +142,36 @@ func (g *game) round(want string) {
 			return
 		}
 	}
-	g.t.Fatal("the program doesn't go on")
+	g.t.Fatalf("the program doesn't go on: %s", g.stuck())
+}
+
+// waits returns once the program waits for the next round.
+func (g *game) waits() {
+	g.t.Helper()
+	g.write("waits", "")
+	for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
+		if _, err := os.Stat(filepath.Join(g.dir, "waits")); err != nil {
+			return
+		}
+	}
+	g.t.Fatalf("the program doesn't wait: %s", g.stuck())
+}
+
+// stuck says all that helps to find out why a program stands still.
+func (g *game) stuck() string {
+	pid := strconv.Itoa(g.Cmd.Process.Pid)
+	_, err := os.Stat(filepath.Join(g.dir, "go"))
+	out, _ := os.ReadFile(filepath.Join(g.dir, "out"))
+	s := fmt.Sprintf("it has seen the file: %v. It said:\n%s", err != nil, out)
+	if c := g.Conn.Crashed(); c != nil {
+		s += fmt.Sprintf("It crashed: %+v\n", *c)
+	}
+	for _, c := range [][]string{{"ps", "-o", "stat,time,command", "-p", pid}, {"sample", pid, "1", "-mayDie", "-file", "/dev/stdout"}} {
+		if b, err := exec.Command(c[0], c[1:]...).CombinedOutput(); !errors.Is(err, exec.ErrNotFound) {
+			s += string(b)
+		}
+	}
+	return s
 }
 
 func (g *game) function(name string) *replaced {
@@ -189,6 +223,7 @@ func TestBreakpointInLoop(t *testing.T) {
 
 			g = startGame(t, args...)
 			g.round(one)
+			g.waits() // not on its way through the breakpoints
 			for i := range code {
 				code[i][0] += g.Conn.Slide - slide
 				g.put(breakpoint(code[i], g.exe.prog.JumpSize))
@@ -239,6 +274,16 @@ func TestCodeChangedMeanwhile(t *testing.T) {
 	g.round("main one")
 }
 
+// rearranges reports whether hcc can move the variables of a running call.
+func rearranges(t *testing.T) bool {
+	t.Helper()
+	clang, err := (&Session{}).isClang(t.Context(), &compdb.Entry{Source: "a.c", Args: []string{cmp.Or(os.Getenv("CC"), "cc")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return runtime.GOARCH != "arm64" || !clang
+}
+
 // The new variable comes before one that is in use, so that every compiler
 // gives that another place. What the running loop needs is compiled for it
 // before the save is live.
@@ -248,7 +293,7 @@ func TestVariablesStay(t *testing.T) {
 	g.round("inner one")
 	edit := []string{"\t\t\tint left = 1000;\n", "\t\t\tint more[40];\n\t\t\tint left = 1000;\n",
 		"tick++ ? \"inner one\"", "(more[1] = tick++) ? \"inner two\""}
-	if runtime.GOARCH == "arm64" { // it can't move the variables of a running call
+	if !rearranges(t) {
 		g.write("main.c", strings.NewReplacer(edit...).Replace(rounds))
 		_, err := g.Patch(t.Context(), map[string]bool{filepath.Join(g.dir, "main.c"): true}, nil)
 		if err == nil || !strings.Contains(err.Error(), "main runs until the program ends, and can't go on in its new code") {

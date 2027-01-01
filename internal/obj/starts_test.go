@@ -43,6 +43,38 @@ func TestDriver(t *testing.T) {
 	}
 }
 
+func TestDriverARM(t *testing.T) {
+	const push, frame, pop, ret, sign, check, target = "fd7bbfa9", "fd030091", "fd7bc1a8", "c0035fd6", "3f2303d5", "bf2303d5", "5f2403d5"
+	for _, c := range []struct{ code, want string }{
+		{push + frame + "feffff97 3f000094" + pop + ret, "[8>0 12>264]"},
+		{sign + push + frame + "00000094" + pop + check + ret, "[12>12]"},
+		{target + push + "00000094" + pop + "01000014", "[8>8 16>20]"},
+		{"02000014", "[0>8]"},
+		{ret, "[]"},
+		{push + frame + "00000094 1f2003d5" + pop + ret, "[]"},
+		{push + frame + "00000094" + ret, "[]"},
+		{sign + push + frame + "00000094" + pop + ret, "[]"},
+		{push + frame + "00000094" + pop, "[]"},
+		{push + frame + "000000", "[]"},
+		{push + frame + "08000090 08014039 08010035 01000014 28008052 09000090 28010039 e9ffff97 ef000094 01000014" + pop + ret, "[36>-56 40>996]"},
+		{push + frame + "08000090 09014039 89000035 29008052 09010039 00000094" + pop + ret, "[28>28]"},
+		{push + frame + "08000090 09014039 c9000035 29008052 09010039 00000094" + pop + ret, "[]"},
+		{push + frame + "08000090 09014039 89000035 49008052 09010039 00000094" + pop + ret, "[]"},
+	} {
+		b, err := hex.DecodeString(strings.ReplaceAll(c.code, " ", ""))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, r := range driverARM(b, 0) {
+			got = append(got, fmt.Sprintf("%d>%d", r.Off, int64(r.Sym.Off)))
+		}
+		if s := fmt.Sprint(got); s != c.want {
+			t.Errorf("%s: %s, want %s", c.code, s, c.want)
+		}
+	}
+}
+
 // TestStarts adds a global before others. With clang, what sets those up
 // stays the same.
 func TestStarts(t *testing.T) {

@@ -65,8 +65,8 @@ func (l *linker) staleIn(source string, replaced map[*Known]bool) {
 			continue
 		}
 		of := ""
-		pieces, parts := old.Past(a, func(s *obj.Sym) bool {
-			is := s.Atom != nil && changed[s.Atom] || other(s)
+		call := func(s *obj.Sym) bool {
+			is := s.Atom != nil && (changed[s.Atom] || changed[atomOf(old, s.Atom.Name())]) || other(s)
 			if is {
 				of = s.Name
 				if s.Atom != nil {
@@ -74,7 +74,16 @@ func (l *linker) staleIn(source string, replaced map[*Known]bool) {
 				}
 			}
 			return is
-		})
+		}
+		pieces, parts := old.Past(a, call)
+		if of != "" && !l.cameFrom(source, a.Name(), k, func(f *obj.File, a *obj.Atom, shifts []obj.Shift) {
+			pieces, parts = f.Past(a, call)
+			for i, p := range pieces {
+				pieces[i] = [2]uint64{uint64(obj.Shifted(shifts, int(p[0]), false)), uint64(obj.Shifted(shifts, int(p[1]), true))}
+			}
+		}) {
+			pieces, parts = [][2]uint64{{0, max(k.Size, 1) - 1}}, true
+		}
 		now := l.retire(swap{k, &place{atom: a}, source})
 		if of != "" && l.built(source, k) {
 			pieces, parts = [][2]uint64{{0, max(k.Size, 1) - 1}}, true

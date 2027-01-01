@@ -36,14 +36,86 @@ func (c Functions) Registers(pc uint64) bool { return saves(c.Plain(pc), c.Mem) 
 type Call struct {
 	Below    uint64 // a library that it called has what is between this and From
 	From, To uint64
-	PC       []uint64 // where it is. More than one if old addresses lie around
+	FP       uint64   // its frame pointer
+	PC       []uint64 // where it goes on, which can be at its end. More than one if old addresses lie around
 	At       []uint64 // where on the stack those are, if a library was called
 }
 
-// Kept is what a call does with the registers that it has to leave as they were.
+// Kept is what the unwind tables tell about a call, also what it does with the
+// registers that it has to leave as they were.
 type Kept struct {
+	PC, FP uint64   // where it goes on, and its frame pointer there
+	SP     uint64   // its stack pointer there, if it has called something
 	Values []uint64 // what those hold that it uses itself
 	Slots  []uint64 // where it has saved what its caller had in them
+}
+
+// Real returns the calls that the unwind tables know too, as far as those tell:
+// an old address on the stack can look like a call.
+func Real(calls []Call, kept map[uint64]Kept) (out []Call) {
+	known := uint64(0)
+	for to := range kept {
+		known = max(known, to)
+	}
+	for _, c := range calls {
+		real := c.To >= known
+		for _, k := range kept {
+			if k.FP == c.FP && slices.Contains(c.PC, k.PC) {
+				real, c.PC, c.At, c.From = true, []uint64{k.PC}, nil, max(c.From, k.SP)
+			}
+		}
+		if real {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// Missing reports whether the unwind tables know a call of the program that isn't
+// among calls. What called main doesn't count.
+func (c Functions) Missing(calls []Call, kept map[uint64]Kept) bool {
+	main := ^uint64(0)
+	if n := len(calls); n > 0 && c.Main != nil && c.Main(calls[n-1].PC[0]-1) {
+		main = calls[n-1].To
+	}
+	for _, k := range kept {
+		in := k.PC
+		if k.SP != 0 {
+			in--
+		}
+		if (c.Plain(in) != 0 || c.Other(in)) && k.SP < main && !slices.ContainsFunc(calls, func(a Call) bool { return a.FP == k.FP && slices.Contains(a.PC, k.PC) }) {
+			return true
+		}
+	}
+	return false
+}
+
+// Known lists the calls as Calls does, which can't always be sure. kept has to
+// have all of them.
+func (t *Thread) Known(c Functions, kept map[uint64]Kept) (out []Call, ok bool) {
+	if c.Other(t.PC) || c.Plain(t.PC) != 0 && !settled(t.PC, c) {
+		return nil, false
+	}
+	var ends []uint64
+	for to := range kept {
+		ends = append(ends, to)
+	}
+	slices.Sort(ends)
+	below := t.From
+	for _, to := range ends {
+		k := kept[to]
+		in := k.PC
+		if k.SP != 0 {
+			in--
+		}
+		if c.Other(in) {
+			return nil, false
+		} else if c.Plain(in) != 0 {
+			out = append(out, Call{Below: below, From: max(below, k.SP), To: to, FP: k.FP, PC: []uint64{k.PC}})
+		}
+		below = to
+	}
+	return out, true
 }
 
 const untagged = 1<<48 - 1
@@ -106,7 +178,9 @@ func (t *Thread) Calls(c Functions) (out []Call, ok bool) {
 		seen[v] = n == 8 && isCall(b)
 		return seen[v]
 	}
-	plain := func(pc uint64) bool { return c.Plain(pc) != 0 }
+	// A call that never returns can be the last instruction of a function: the
+	// address behind it isn't in the next one.
+	plain := func(back uint64) bool { return c.Plain(back-1) != 0 }
 	end := t.From + uint64(len(t.Stack))
 	at := func(a uint64) uint64 { return t.at(int(a - t.From)) }
 
@@ -114,7 +188,7 @@ func (t *Thread) Calls(c Functions) (out []Call, ok bool) {
 	var calls []uint64
 	other := end // the first one into code that can't be followed
 	for a := (t.SP + 7) &^ 7; a+8 <= end; a += 8 {
-		if v := at(a) & addressBits; c.Other(v) && returns(v) {
+		if v := at(a) & addressBits; c.Other(v-1) && returns(v) {
 			other = min(other, a)
 		} else if plain(v) && returns(v) {
 			calls = append(calls, a)
@@ -146,11 +220,11 @@ func (t *Thread) Calls(c Functions) (out []Call, ok bool) {
 
 	first := func(fp uint64, in ...uint64) bool {
 		by := at(fp+8) & addressBits
-		return !plain(by) && !c.Other(by) && c.Main != nil && !slices.ContainsFunc(in, func(pc uint64) bool { return !c.Main(pc) })
+		return !plain(by) && !c.Other(by-1) && c.Main != nil && !slices.ContainsFunc(in, func(pc uint64) bool { return !c.Main(pc - 1) })
 	}
 
-	pc, fp := t.PC, t.FP
-	if plain(pc) && !settled(pc, c) { // the frame pointer is still the caller's, or again
+	pc, fp, inside := t.PC, t.FP, c.Plain(t.PC) != 0
+	if inside && !settled(pc, c) { // the frame pointer is still the caller's, or again
 		pc = t.Link & addressBits
 		if !plain(pc) || !returns(pc) {
 			return nil, false
@@ -159,14 +233,36 @@ func (t *Thread) Calls(c Functions) (out []Call, ok bool) {
 	if pc == 0 || c.Other(pc) {
 		return nil, false
 	}
-	for from, below := t.From, t.From; ; from, fp, pc = fp+16, at(fp), at(fp+8)&addressBits {
-		if plain(pc) {
-			if !frame(fp, from) {
+	from, to := t.From, uint64(0)
+	link := t.Link & addressBits
+	if inside || link == 0 || !returns(link) {
+		link = 0
+	} else if c.Other(link - 1) {
+		return nil, false
+	}
+	// A library function may have put the address that it returns to in its frame
+	// record. An old one can be anywhere.
+	if link != 0 && plain(link) && !(frame(fp, from) && at(fp+8)&addressBits == link) {
+		size, sure := above(c.Plain(link-1), c.Mem)
+		if !frame(fp, from) || !sure || slices.ContainsFunc(between(from, fp), func(a uint64) bool { return at(a)&addressBits == link }) {
+			return nil, false
+		}
+		to = fp + 16 + size
+		if out = append(out, Call{Below: from, From: from, To: to, FP: fp, PC: []uint64{link}}); first(fp, link) {
+			return out, other >= fp+16
+		}
+		from, fp, pc = to, at(fp), at(fp+8)&addressBits
+	}
+	for below := from; ; from, fp, pc = to, at(fp), at(fp+8)&addressBits {
+		if inside = inside || from > t.From; inside && plain(pc) {
+			size, sure := above(c.Plain(pc-1), c.Mem)
+			if !frame(fp, from) || !sure {
 				return nil, false
 			}
-			out = append(out, Call{Below: below, From: from, To: fp + 16, PC: []uint64{pc}})
-			if below = fp + 16; first(fp, pc) {
-				return out, other >= below
+			to = fp + 16 + size
+			out = append(out, Call{Below: below, From: from, To: to, FP: fp, PC: []uint64{pc}})
+			if below = to; first(fp, pc) {
+				return out, other >= fp+16
 			}
 			continue
 		}
@@ -181,14 +277,22 @@ func (t *Thread) Calls(c Functions) (out []Call, ok bool) {
 				return nil, false
 			}
 		}
+		to = fp + 16
 		if in := between(from, fp); len(in) > 0 {
-			f := Call{Below: below, From: in[0], To: fp + 16, At: in}
-			for _, a := range in {
-				f.PC = append(f.PC, at(a)&addressBits)
+			f := Call{Below: below, From: in[0], FP: fp, At: in}
+			for n, a := range in {
+				pc := at(a) & addressBits
+				f.PC = append(f.PC, pc)
+				if size, sure := above(c.Plain(pc-1), c.Mem); !sure || n > 0 && to != fp+16+size {
+					return nil, false
+				} else {
+					to = fp + 16 + size
+				}
 			}
+			f.To = to
 			out = append(out, f)
-			if below = fp + 16; first(fp, f.PC...) {
-				return out, other >= below
+			if below = to; first(fp, f.PC...) {
+				return out, other >= fp+16
 			}
 		}
 	}

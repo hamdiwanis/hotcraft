@@ -65,10 +65,22 @@ it can't know, and what it can't do. The
 On Linux, a long `write`, `send` or `recv` can end early and return how much it did, as
 after Ctrl-Z. `epoll_wait` and sockets with a timeout wait their full time again.
 
+## Linux on ARM
+
+- **`hcc attach` doesn't work there yet.** Start the program with hcc.
+- **With clang, after you edit a loop that is running,** more changes need a restart than on
+  x86-64: hcc can't move the variables of a running call.
+- **With clang and `-O3`,** a new static variable in a file that has others needs a build, or a
+  restart. `hcc deoptimize` refuses a file with several static variables, unless it is compiled
+  with `-mno-global-merge`.
+- **A breakpoint at the start of a very small function** is where hcc's jump must go.
+  Then hcc doesn't patch that function, and says so.
+- **A large program leaves less room for new code:** a jump only reaches 128 MiB.
+
 ## On a Mac
 
 - **After you edit a loop that is running,** more changes need a restart than on Linux
-  x86-64: hcc can't move the variables of a running call on arm64.
+  x86-64: hcc can't move the variables of a running call.
 - **These need a build, or a restart:** the first thread-local variable of a program,
   and with `-O3` a new static variable in a file that has others.
 - **`hcc deoptimize` and `-O3`:** a file with several static variables is refused,

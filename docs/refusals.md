@@ -87,10 +87,11 @@ use.
 
 | Message | Why | What helps |
 |---|---|---|
-| `new thread-local variable: cache`<br>`new thread-local variable in a library: cache`<br>`new thread-local variable in an optimised file: cache`<br>`draw uses the new thread-local variable cache in a way that only works for those of the build` | New ones work in the program itself, but not in libraries, and on Linux not in optimised files or on arm64 | |
+| `new thread-local variable: cache`<br>`new thread-local variable in a library: cache`<br>`new thread-local variable in an optimised file: cache`<br>`draw uses the new thread-local variable cache in a way that only works for those of the build` | New ones work in the program itself, but not in libraries, and on Linux not in optimised files | |
 | `there is no room for more thread-locals`<br>`the alignment of the new thread-local cache is too large` | There are 256 KiB for each thread | Put large ones on the heap |
 | `the code that sets up thread-locals changed, and running threads have done that`<br>`the code that sets up new thread-locals uses cache, which the program has already` | Each thread sets up all of a file's thread-locals at once, and only once | Put the new one inside a function, or in a new file |
 | `hcc doesn't know where the thread-local variable cache of a library is` | The program hasn't used it so far | |
+| `the agent can't find thread-local variables` | On macOS, the program has used up its thread-specific keys (`pthread_key_create`) | |
 
 ## Something is missing, or there twice
 

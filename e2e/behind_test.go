@@ -136,3 +136,37 @@ HOTCRAFT_AFTER_PATCH(hero) {
 		})
 	}
 }
+
+// An optimised loop has a constant's address in a register while it's in a
+// library function, which on arm64 puts nothing on the stack.
+func TestBehindLibrary(t *testing.T) {
+	t.Parallel()
+	a := buildFiles(t, map[string]string{
+		"text.c": "const char text[] = \"" + strings.Repeat("a", 200) + "\";\n",
+		"main.c": "extern const char text[];\nvoid spin(const char *);\nint main(void) {\n\tspin(text);\n}\n",
+		"spin.c": `#include <stdio.h>
+#include <unistd.h>
+unsigned long strlen(const char *);
+void spin(const char *s) {
+	for (int tick = 1;; tick++) {
+		unsigned long total = 0;
+		for (int i = 0; i < 100000; i++) total += strlen(s);
+		printf("tick=%d pid=%d size=%lu\n", tick, (int)getpid(), total / 100000);
+		fflush(stdout);
+	}
+}
+`}, func(name string) []string {
+		if name == "spin.c" {
+			return []string{"-g", "-O2", "-fno-builtin"}
+		}
+		return []string{"-g", "-O0"}
+	})
+	a.start("off", nil)
+	first := a.next()
+	for range 5 {
+		a.refused(a.edit("text.c", "aaaa\";", "aaaabbbb\";"), "text", "changed") // or the loop goes on with the old one
+		a.edit("text.c", "aaaabbbb\";", "aaaa\";")
+	}
+	a.want(a.next(), "size", "200", "pid", first["pid"])
+	a.ticks()
+}

@@ -982,40 +982,29 @@ patched can't be edited any more, but the program and other libraries can.
 
 ## Linux arm64
 
-There was no ARM machine to test on. These ran on an emulated one, Ubuntu 26.04 with
-its own kernel, with `ptrace`, in December 2026. It is so slow that one save takes
-up to four minutes.
+All tests, but for those of `hcc attach`, run in CI on a real machine with Ubuntu 26.04, with
+gcc 15 and with clang 21. They ran on an emulated machine before. What only the real one
+showed, all of it fixed:
 
-| Test | gcc 15 | clang 21 |
-|---|---|---|
-| `TestBody`: every kind of edit in one program | passes | passes |
-| `TestExceptions`, `TestOptimisedBuild` | passes | passes |
-| `TestStoredLambdas`: closures the program holds, with `-O2` | passes, but for one part | the two parts that ran pass |
-| `TestRestart` | passes | the test program ended by itself before the slow save was done |
-| `TestWaiting`: 20 patches of a program whose threads all wait | passes | see below |
-| `TestWaits`, `TestStacks`: threads that are stopped | pass | pass |
+- **A search for pointers could take minutes** in a program with ThreadSanitizer. That
+  reserves terabytes and uses little of them, and the agent read pieces of it. It now asks the
+  kernel which pages exist. How large the pieces are is chance, and differs from start to
+  start. That helps any program that reserves a lot, on x86-64 too.
+- **The list of a thread's calls ended early** at a call whose frame has an unknown size. hcc
+  says so now.
+- **After a crash, the save with the fix was refused** if it changed a constant that the
+  crashed code uses. hcc took the kernel's copy of the registers for a stored pointer.
 
-- **`TestWaiting` with clang** saw signals that hadn't arrived yet when it counted
-  them. That also happens there before the first patch, and a longer run with
-  both compilers showed that all of them arrive. No call returned early.
-- **"static variables" of `TestStoredLambdas`** counts on a certain speed, and fails for
-  that reason.
-- **Earlier faults that showed up here and are fixed:** optimised files were refused
-  if they were built without `-fdata-sections`, or if the compiler had filled up
-  the space in front of a loop in another way.
-- **Known limit:** optimised code that uses thread-local variables is refused.
+Kernels from 2026 no longer tell a debugger the first argument of a call it interrupted, and
+letting go of a thread that makes a call ends that call. So hcc reads the argument before it
+stops the thread, has it make the call again, and lets go of it once it waits there.
+`TestWaits` and `TestRepeat` check that.
 
-The other end-to-end tests haven't run on Linux arm64. Kernels from 2026 no longer tell
-a debugger the first argument of a call it interrupted, and letting go of a thread
-that makes a call ends that call. `TestWaits` checks that hcc copes with both. In an
-earlier series it failed once in five runs: one of 200 calls returned early.
+`tools/linux-arm64.sh` makes the emulated Ubuntu machine and runs tests there. It is slow,
+but good for a look at a single test. Emulation can't show mistakes in cache flushing or
+memory order.
 
-`tools/linux-arm64.sh` makes the Ubuntu machine and runs all tests there. It
-needs a computer with little else to do: with four busy cores, one C++ file
-took over two minutes.
-
-Emulation can't show mistakes in cache flushing or memory order. Those need a
-real machine, and so do pages of 16 and 64 KiB.
+Nothing has run with pages of 16 or 64 KiB yet.
 
 ## What ran?
 
@@ -1232,10 +1221,9 @@ in all three.
 - **The address of a new inline function** is the same in all those modules too.
   Constants have one address in each. So has a function that a patch added and
   that a library built later has as well: that matters only if they compare it.
-- **Thread-local variables** of a library loaded later have no fixed place. On
-  x86-64, patched code asks `__tls_get_addr` for all of them, which is a little
-  slower than what the compiler makes for a program. On Linux arm64, a function
-  that uses one isn't patched, only those of libraries that the program starts with.
+- **Thread-local variables** of a library loaded later have no fixed place. Patched
+  code asks `__tls_get_addr` for all of them on x86-64, and the agent on arm64. That is
+  a little slower than what the compiler makes for a program.
 - **New source files** only join the program itself. An edit of a library that
   needs one is refused, and a file that the build puts into a library is never
   added to the program instead.
@@ -1348,10 +1336,10 @@ destroyed at exit like the others. Only its own startup code runs, once.
 
 The loader can't add thread-locals to threads that run. Each thread gets a block
 of memory for the new ones when it first uses one. On x86-64, patched code calls
-the agent for them instead of `__tls_get_addr`. On macOS, the variable's
-descriptor names the agent's function instead of dyld's. There is room for
-256 KiB. New thread-locals are still refused on Linux arm64, in libraries, and on
-Linux in optimised files and with a `tls_model` of their own.
+the agent for them instead of `__tls_get_addr`. On arm64, the variable's
+descriptor names the agent's function instead of the loader's. There is room for
+256 KiB. New thread-locals are still refused in libraries, and on Linux in optimised
+files and with a `tls_model` of their own.
 
 A file has one function that sets up all its thread-locals with a constructor,
 and each thread runs it once. So the first such variable of a file can be added,
@@ -1694,8 +1682,8 @@ new code doesn't fit. If only the nested one changes, old code gets it too.
   the old constant, and hcc names them a second after the patch.
 - **A constant table with fewer rows keeps the room of the old one**, filled with
   zeros: the program may have an index that it got from the longer table. After a
-  restart, that room is gone. On macOS and arm64 a table can't change its length
-  yet: hcc compares the sizes of the other variables only on x86-64 Linux.
+  restart, that room is gone. On macOS a table can't change its length
+  yet: a Mac's files don't say how large the other variables are.
 - **What that search can't find:** a pointer that is stored as something else,
   such as an offset, a number with fewer than 48 bits or in encrypted form, and
   one that only points to the end of the constant. It would lead to the old
@@ -1811,7 +1799,7 @@ new code doesn't fit. If only the nested one changes, old code gets it too.
   that is never left half done: a [hook](hooks.md) has 5 seconds. A program that
   ignores the signal is killed after 3 seconds, or when you ask again. On a Mac,
   `hcc attach` lets lldb finish first, which has three minutes.
-- Intel Macs aren't supported yet. Linux arm64 has only run in emulation.
+- Intel Macs aren't supported yet.
 - **Linux arm64:** a call such as `epoll_wait` may rarely return `EINTR` after
   a patch, probably if it had only just begun. In theory it could also be
   repeated with the first argument of an earlier call. The compiler must know

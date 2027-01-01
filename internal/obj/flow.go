@@ -105,6 +105,22 @@ func (f *File) Again(a *Atom) bool {
 	})
 }
 
+// Restarts is Again for the code of a linked function that no object file shows. It also
+// returns true if that isn't sure.
+func (f *File) Restarts(code []byte) bool {
+	for at := 0; at < len(code); {
+		in, ok := f.decode(code[at:])
+		if !ok || in.Kind == x86.JumpAny {
+			return true
+		}
+		at += in.Len
+		if to := int64(at) + in.Rel; (in.Kind == x86.Jump || in.Kind == x86.JumpIf) && (to <= 0 || to >= int64(len(code))) {
+			return true
+		}
+	}
+	return len(code) == 0
+}
+
 // Stays reports whether a function surely never returns to its caller.
 func (f *File) Stays(a *Atom) bool {
 	steps, ok := f.steps(a)
@@ -401,7 +417,7 @@ func Pure(s *Sym) bool {
 }
 
 var pure = regexp.MustCompile(`^(str(len|nlen|n?cmp|r?chr|str|spn|cspn|pbrk|n?casecmp|coll|chrnul)|mem(cmp|r?chr|mem)|bcmp|rawmemchr|r?index|ffsl{0,2}|l{0,2}abs|imaxabs|l{0,2}div` +
-	`|_*(w?mem(p?cpy|move|set|ccpy)|(str|wcs|stp)n?(cpy|cat))(_chk)?|b(zero|copy)|frexp[fl]?|modf[fl]?|sincos[fl]?|remquo[fl]?` +
+	`|_aarch64_(cas|swp|ld)[a-z0-9_]*|_*(w?mem(p?cpy|move|set|ccpy)|(str|wcs|stp)n?(cpy|cat))(_chk)?|b(zero|copy)|frexp[fl]?|modf[fl]?|sincos[fl]?|remquo[fl]?` +
 	`|wcs(len|nlen|n?cmp|r?chr|str|spn|cspn|pbrk)|wmem(cmp|chr)|ato(i|ll?|f)|(is|to)[a-z]{5,6}|_+(ctype|toupper|tolower)[a-z_]*` +
 	`|(a?(sin|cos|tan)h?|atan2|exp(2|10|m1)?|log(2|10|1p|b)?|pow|sqrt|cbrt|hypot|fmod|remainder|drem|ldexp|scalbl?n|ceil|floor|trunc|l{0,2}r(int|ound)|nearbyint|round(even)?` +
 	`|copysign|nextafter|nexttoward|fdim|fma|fmax|fmin|fabs|erfc?|[lt]gamma|significand|j[01n]|y[01n]|ilogb|nan|finite|isinf|isnan)[fl]?(_finite)?` +

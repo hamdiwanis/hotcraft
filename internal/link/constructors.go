@@ -278,7 +278,7 @@ func folded(apart, main *obj.File, a *obj.Atom) string {
 				continue
 			}
 			for _, r := range b.Relocs {
-				if r.Sym.Atom == m.Atom {
+				if r.Sym.Atom == m.Atom && r.Kind != obj.Page21 { // another reference has the rest of its address
 					uses++
 				}
 			}
@@ -570,7 +570,7 @@ func (t *trace) target(n node, s *obj.Sym) (node, bool) {
 var destructor = regexp.MustCompile(`D[012]Ev$`)
 
 // quiet are library functions that don't call back.
-var quiet = regexp.MustCompile(`^(Zn|Zd|cxa_|Unwind_|stack_chk_fail|mem|str|ZNK?S[abs]|ZNK?St7__cxx1112basic_string|ZSt\d+__throw_)`)
+var quiet = regexp.MustCompile(`^(Zn|Zd|aarch64_|cxa_|Unwind_|stack_chk_fail|mem|str|ZNK?S[abs]|ZNK?St7__cxx1112basic_string|ZSt\d+__throw_)`)
 
 // indirect reports whether code may call through a pointer.
 func indirect(a *obj.Atom, arm bool) bool {

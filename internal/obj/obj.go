@@ -75,31 +75,38 @@ type Sym struct {
 type RelocKind uint8
 
 const (
-	Abs64        RelocKind = iota
-	PCRel32                // S + A - P
-	PCRel64                // S + A - P
-	Call32                 // S + A - P, may go through a stub
-	Call26                 // arm64 B/BL, may go through a stub
-	Page21                 // arm64 ADRP
-	PageOff12              // arm64 ADD or LDR/STR offset
-	GOTPage21              // ADRP of a pointer to S
-	GOTPageOff12           // LDR offset of a pointer to S
-	GOTPCRel32             // PC-relative address of a pointer to S
-	TPOffGOT32             // PC-relative address of S's offset from the thread pointer
-	Diff32                 // S + A - Sub
-	Diff64                 // S + A - Sub
-	Offset32               // S + A - P in arm64 data, where no instruction shifts P
-	TPPage21               // ADRP of S's offset from the thread pointer
-	TPPageOff12            // LDR offset of S's offset from the thread pointer
-	Abs32                  // S + A, below 4 GiB
-	Abs32S                 // S + A, sign-extended
-	TPOff32                // S's offset from the thread pointer + A
-	Unknown                // can't be linked
-	TLSPair32              // PC-relative address of S's module and its offset there
-	TLSModule32            // PC-relative address of the file's module and 0
-	TLSOff32               // S's offset in its module
-	GOTOff64               // S + A - the program's global offset table
-	GOTSlot64              // the same for a pointer to S
+	Abs64         RelocKind = iota
+	PCRel32                 // S + A - P
+	PCRel64                 // S + A - P
+	Call32                  // S + A - P, may go through a stub
+	Call26                  // arm64 B/BL, may go through a stub
+	Page21                  // arm64 ADRP
+	PageOff12               // arm64 ADD or LDR/STR offset
+	GOTPage21               // ADRP of a pointer to S
+	GOTPageOff12            // LDR offset of a pointer to S
+	GOTPCRel32              // PC-relative address of a pointer to S
+	TPOffGOT32              // PC-relative address of S's offset from the thread pointer
+	Diff32                  // S + A - Sub
+	Diff64                  // S + A - Sub
+	Offset32                // S + A - P in arm64 data, where no instruction shifts P
+	TPPage21                // ADRP of S's offset from the thread pointer
+	TPPageOff12             // LDR offset of S's offset from the thread pointer
+	Abs32                   // S + A, below 4 GiB
+	Abs32S                  // S + A, sign-extended
+	TPOff32                 // S's offset from the thread pointer + A
+	Unknown                 // can't be linked
+	TLSPair32               // PC-relative address of S's module and its offset there
+	TLSModule32             // PC-relative address of the file's module and 0
+	TLSOff32                // S's offset in its module
+	GOTOff64                // S + A - the program's global offset table
+	GOTSlot64               // the same for a pointer to S
+	TPHigh12                // arm64 ADD of bits 12 to 23 of S's offset from the thread pointer
+	TPOff12                 // arm64 ADD or LDR/STR offset: its lower bits
+	TLSDescPage21           // ADRP of S's descriptor
+	TLSDescOff12            // its ADD or LDR offset
+	TLSDescCall             // marks the call of the function in the descriptor
+	TLSPairPage21           // ADRP of S's module and its offset there
+	TLSPairOff12            // its ADD offset
 )
 
 // Wide reports whether it's for 8 bytes.

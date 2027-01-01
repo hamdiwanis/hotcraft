@@ -65,7 +65,7 @@ func Copy(pid int, own [][2]uint64, loaded []Frame, regs []uint64) (func() []Sta
 func CopyThreads(pid int, regs []uint64) ([]Thread, error) { return nil, errors.ErrUnsupported }
 
 // Kept is only for Linux.
-func (t *Thread) Kept(pid int, loaded []Frame) map[uint64]Kept { return nil }
+func (t *Thread) Kept(pid int, loaded []Frame) (kept map[uint64]Kept, all bool) { return nil, false }
 
 // PIDFD returns a file that stands for a process. Unlike the number, it never
 // means another one later.

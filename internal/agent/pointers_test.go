@@ -35,6 +35,22 @@ int main(void) {
 }
 `
 
+var underscore = map[bool]string{true: "_"}[runtime.GOOS == "darwin"] // before the name of each symbol
+
+// begun waits until the program has stored an address at at.
+func begun(t *testing.T, c *Conn, at uint64) uint64 {
+	t.Helper()
+	for end := time.Now().Add(20 * time.Second); ; time.Sleep(time.Millisecond) {
+		b, err := c.Read(at, 8)
+		if err != nil || time.Now().After(end) {
+			t.Fatalf("the program doesn't begin: %v", err)
+		}
+		if v := le.Uint64(b); v != 0 {
+			return v
+		}
+	}
+}
+
 // Pointers can be at any address, also where one of the pieces ends that the
 // agent copies, and at the end of the memory.
 func TestPointersAnywhere(t *testing.T) {
@@ -44,21 +60,8 @@ func TestPointersAnywhere(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	at := func(name string) uint64 {
-		if runtime.GOOS == "darwin" {
-			name = "_" + name
-		}
-		return im.Globals[name].Addr + c.Slide
-	}
-	var base uint64
-	for end := time.Now().Add(20 * time.Second); base == 0; time.Sleep(time.Millisecond) {
-		b, err := c.Read(at("base"), 8)
-		if err != nil || time.Now().After(end) {
-			t.Fatalf("the program doesn't begin: %v", err)
-		}
-		base = le.Uint64(b)
-	}
-	target := at("target")
+	at := func(name string) uint64 { return im.Globals[underscore+name].Addr + c.Slide }
+	base, target := begun(t, c, at("base")), at("target")
 	got, err := c.Pointers([][2]uint64{{target, target + 64}, {base + 512, base + 513}})
 	if err != nil {
 		t.Fatal(err)
@@ -84,6 +87,34 @@ func TestPointersAnywhere(t *testing.T) {
 	}
 }
 
+// One can be across the end of the pages that the agent asks about together.
+func TestPointersFull(t *testing.T) {
+	c, exe, _ := start(t, door(t), `#include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
+char target[64], *volatile base, *v = target;
+int main(void) {
+	char *m = mmap(0, 80 << 20, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	memset(m, 1, 80 << 20);
+	memcpy(m + (16 << 20) - 3, &v, 8);
+	memcpy(m + (64 << 20) - 3, &v, 8);
+	for (base = m;;) usleep(1000);
+}
+`, nil)
+	im, err := image.Open(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := begun(t, c, im.Globals[underscore+"base"].Addr+c.Slide)
+	target := im.Globals[underscore+"target"].Addr + c.Slide
+	got, err := c.Pointers([][2]uint64{{target, target + 64}})
+	for _, at := range []uint64{base + 16<<20 - 3, base + 64<<20 - 3} {
+		if want := [2]uint64{at, target}; err != nil || !slices.Contains(got, want) {
+			t.Errorf("want %#x, got %#x: %v", want, got, err)
+		}
+	}
+}
+
 // Hundreds of megabytes of the system's libraries can be written to, and by
 // chance, something there looks like a pointer to the program.
 func TestPointersUnwritten(t *testing.T) {
@@ -97,33 +128,28 @@ func TestPointersUnwritten(t *testing.T) {
 	}
 }
 
+// Reading all of it would take minutes.
 func TestPointersReserved(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("Linux leaves large reservations out")
+	size := "1ul << 43"
+	if runtime.GOOS == "linux" { // it leaves larger ones out
+		size = "1ul << 39"
 	}
-	c, exe, _ := start(t, door(t), `#include <sys/mman.h>
+	c, exe, _ := start(t, door(t), strings.Replace(`#include <sys/mman.h>
 #include <unistd.h>
 char target[64], **volatile base;
 int main(void) {
-	char **m = mmap(0, 1ul << 43, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+	char **m = mmap(0, SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
 	if (m == MAP_FAILED) return 1;
 	m[1 << 20] = target;
 	for (base = m;;) usleep(1000);
 }
-`, nil)
+`, "SIZE", size, 1), nil)
 	im, err := image.Open(exe)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var base uint64
-	for end := time.Now().Add(20 * time.Second); base == 0; time.Sleep(time.Millisecond) {
-		b, err := c.Read(im.Globals["_base"].Addr+c.Slide, 8)
-		if err != nil || time.Now().After(end) {
-			t.Fatalf("the program doesn't begin: %v", err)
-		}
-		base = le.Uint64(b)
-	}
-	target := im.Globals["_target"].Addr + c.Slide
+	base := begun(t, c, im.Globals[underscore+"base"].Addr+c.Slide)
+	target := im.Globals[underscore+"target"].Addr + c.Slide
 	got, err := c.Pointers([][2]uint64{{target, target + 64}})
 	if want := [2]uint64{base + 8<<20, target}; err != nil || !slices.Contains(got, want) {
 		t.Errorf("want %#x, got %#x: %v", want, got, err)

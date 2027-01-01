@@ -213,8 +213,8 @@ func (o *operators) variable(d *data, e *dwarf.Entry, scope, name, in string, ou
 		o.spot(e, scope, name, in, loc)
 		t, err := typeName(d, typed, false, 0)
 		at, _ := o.objects.address(loc)
-		// On x86-64, the linker compares the sizes of the others.
-		if err == nil && (runtime.GOOS == "linux" && runtime.GOARCH == "amd64" || runtime.GOOS == "darwin" && o.objects.constant[at]) {
+		// On Linux, the linker compares the sizes of the others.
+		if err == nil && (runtime.GOOS == "linux" || o.objects.constant[at]) {
 			t, err = table(d, typed, t)
 		}
 		out.add("variable "+scope+name, t, in)

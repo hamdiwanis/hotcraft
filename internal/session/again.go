@@ -39,7 +39,7 @@ func openDisk(exe string) (*disk, error) {
 	d := &disk{path: exe, version: versions([]string{exe})[exe], built: map[string]compiled{}, proof: &proof{}}
 	var err error
 	d.image, err = image.Open(exe)
-	d.proof.im, d.proof.built = d.image, time.Unix(0, d.version.changed)
+	d.proof.im, d.proof.built, d.proof.version = d.image, time.Unix(0, d.version.changed), d.version
 	return d, err
 }
 

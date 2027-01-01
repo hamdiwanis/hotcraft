@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"runtime"
 	"slices"
@@ -196,17 +197,27 @@ func (s *Session) calling(into, places [][2]uint64, code program) (out []held, e
 		}
 	}
 	fns := pause.Functions{Plain: code.plain, Other: code.other, Mem: code, Main: code.main}
-	in := func(c pause.Call) uint64 { return c.PC[len(c.PC)-1] }
+	in := func(c pause.Call) uint64 { return c.PC[len(c.PC)-1] - 1 }
 	for _, t := range threads {
 		found := t.Pointers(into)
 		if len(found) == 0 {
 			continue
 		}
 		calls, ok := t.Calls(fns)
+		kept, all := t.Kept(int(s.Conn.PID), s.frames)
+		if calls = pause.Real(calls, kept); !ok || fns.Missing(calls, kept) {
+			calls, ok = nil, false
+			if all {
+				calls, ok = t.Known(fns, kept)
+			}
+		}
+		top := ^uint64(0) // from there on, the stack has the thread's own data
+		if all && len(kept) > 0 {
+			top = slices.Max(slices.Collect(maps.Keys(kept)))
+		}
 		for i := range calls {
 			calls[i] = code.settle(calls[i])
 		}
-		kept := t.Kept(int(s.Conn.PID), s.frames)
 		for _, f := range found {
 			if f[0] != 0 && s.Conn.CrashedAt(f[0]) {
 				continue // the thread goes on with other registers
@@ -214,7 +225,11 @@ func (s *Session) calling(into, places [][2]uint64, code program) (out []held, e
 			i := slices.IndexFunc(calls, func(c pause.Call) bool { return f[0] < c.To })
 			if !ok || i < 0 {
 				above := ok && len(calls) > 0 && code.above(calls[len(calls)-1], f[0]) && f[0] < s.arguments()
-				out = append(out, held{at: f[1], Use: Use{runs: true, Ends: above, done: above}})
+				u := held{at: f[1], Use: Use{runs: true, Ends: above, done: above}}
+				if ok && !above && f[0] >= top {
+					u.Use = Use{from: f[0]}
+				}
+				out = append(out, u)
 				continue
 			}
 			brief := f[0] < calls[i].From || slices.Contains(kept[calls[i].To].Slots, f[0])
@@ -288,7 +303,7 @@ func (p program) code(call pause.Call) (fn *move.Func, at int) {
 	if len(call.PC) > 1 {
 		return nil, 0
 	}
-	c := p.find(call.PC[0])
+	c := p.find(call.PC[0] - 1)
 	v := c.body()
 	fn, err := v.run()
 	if like, lerr := v.like(); err != nil || lerr != nil || like.Reenters() {
@@ -301,13 +316,13 @@ func (p program) code(call pause.Call) (fn *move.Func, at int) {
 // what nobody uses.
 func (p program) above(call pause.Call, place uint64) bool {
 	fn, _ := p.code(call)
-	return fn != nil && p.main(call.PC[0]) && fn.Above(place, call.To-16)
+	return fn != nil && p.main(call.PC[0]-1) && fn.Above(place, call.FP)
 }
 
 // needs reports whether a call may still use a pointer at a place in its frame.
 func (p program) needs(call pause.Call, place uint64) bool {
 	fn, at := p.code(call)
-	return fn == nil || fn.Needs(at, place, call.To-16)
+	return fn == nil || fn.Needs(at, place, call.FP)
 }
 
 // keeps reports whether a call may have a pointer in a register while it calls
@@ -324,10 +339,10 @@ func (p program) settle(call pause.Call) pause.Call {
 		if len(call.At) < 2 {
 			break
 		}
-		c := p.find(call.PC[n])
+		c := p.find(call.PC[n] - 1)
 		if fn, err := c.body().run(); err != nil {
 			return call
-		} else if fn.Called(int(call.PC[n]-c.at), at, call.To-16) {
+		} else if fn.Called(int(call.PC[n]-c.at), at, call.FP) {
 			if len(own.PC) == 1 {
 				return call
 			}

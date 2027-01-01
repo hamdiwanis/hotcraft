@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -29,7 +30,7 @@ type asked struct {
 	*macros
 }
 
-var ofPosition = []string{"__PIC__", "__PIE__", "__pic__", "__pie__"}
+var ofPosition = []string{"__PIC__", "__PIE__", "__pic__", "__pie__", "__AARCH64_CMODEL_SMALL__"}
 
 // macros asks the compiler, in front, because a save may wait for the answer.
 func (s *Session) macros(ctx context.Context, e *compdb.Entry) (macros, error) {
@@ -119,6 +120,9 @@ func (s *Session) more(ctx context.Context, e *compdb.Entry) ([]string, error) {
 	more := slices.Clone(m.options)
 	if e.Alters() {
 		more = append(more, "-fno-semantic-interposition")
+	}
+	if runtime.GOARCH == "arm64" && !e.Exact && e.Optimised() != "" {
+		more = append(more, compdb.NoSharing) // the program's functions may not be what it takes them for
 	}
 	if !e.Exact {
 		more = append(more, "-fmerge-constants") // without -O, nothing says where one string ends

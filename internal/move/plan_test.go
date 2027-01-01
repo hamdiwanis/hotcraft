@@ -299,8 +299,12 @@ func TestPlan(t *testing.T) {
 					if err == nil {
 						err = p.Why // of the loop that the edit is in the way of
 					}
-					if err == nil || !strings.Contains(err.Error(), c.why) {
-						t.Errorf("error %v, want %q", err, c.why)
+					why := c.why
+					if c.name == "large alignment" && old != nil && old.gnu { // it has the address in x19, and the frame keeps its size
+						why = "a register has a value there"
+					}
+					if err == nil || !strings.Contains(err.Error(), why) {
+						t.Errorf("error %v, want %q", err, why)
 					}
 					return
 				}
@@ -624,7 +628,11 @@ func TestSwitch(t *testing.T) {
 			cc.t = t
 			program := format != "macOS" && runtime.GOOS == "linux"
 			var cases strings.Builder
-			for i := range 6 {
+			few := 6
+			if program && runtime.GOARCH == "arm64" { // fewer get no table there
+				few = 16
+			}
+			for i := range few {
 				fmt.Fprintf(&cases, "\t\tcase %d: total += rest(%d); break;\n", i, i)
 			}
 			was := change(t, source, []string{"\t\tcalls++;\n", "\t\tswitch (calls++) {\n" + cases.String() + "\t\t}\n"})
@@ -708,8 +716,12 @@ func testArrange(t *testing.T, cc compiler) {
 		if d := p.Deeper; d.More < 0 || n == 2 && d.More < 12 || d.Extra <= 0 {
 			t.Errorf("edit %d makes the frame deeper by %+v", n, d)
 		}
-		if len(p.Back) != len(run.saved) {
-			t.Errorf("edit %d gives back %v of %v", n, p.Back, run.saved)
+		back := run.saved
+		if run.arm { // the new code gives back x29 and x30 itself
+			back = slices.DeleteFunc(slices.Clone(back), func(s saved) bool { return s.reg == x29 || s.reg == x30 })
+		}
+		if len(p.Back) != len(back) {
+			t.Errorf("edit %d gives back %v of %v", n, p.Back, back)
 		}
 		run, was = p.Target, new
 		text = change(t, text, []string{fmt.Sprintf("total += %d", n), fmt.Sprintf("total += %d", n+1)})
@@ -729,11 +741,20 @@ func testArrangeRegisters(t *testing.T, cc compiler) {
 	if !old.Loose() {
 		t.Skip("only for x86-64")
 	}
-	for _, c := range []struct{ code, why string }{
+	type test struct{ code, why string }
+	tests, reg := []test{
 		{`"mov %0, %%r12; mov %%r12, %0" : "+r"(more[1])`, "changes a register"},
 		{`"vaddps %%zmm1, %%zmm2, %%zmm3" :`, "doesn't know"},
-	} {
-		is := change(t, source, []string{"\t\tcalls++;\n", "\t\tlong more[4] = {total};\n\t\t__asm__ volatile(" + c.code + ` : : "r12");` + "\n"})
+	}, "r12"
+	if old.arm {
+		tests, reg = []test{
+			{`"mov x20, %0; mov %0, x20" : "+r"(more[1])`, "changes a register"},
+			{`"fmov d9, %0; fmov %0, d9" : "+r"(more[1])`, "changes a register"},
+			{`".inst 0x04a20020" :`, "doesn't know"}, // add z0.s, z1.s, z2.s
+		}, "x20"
+	}
+	for _, c := range tests {
+		is := change(t, source, []string{"\t\tcalls++;\n", "\t\tlong more[4] = {total};\n\t\t__asm__ volatile(" + c.code + ` : : "` + reg + `");` + "\n"})
 		p, _, err := cc.plan(source, is)
 		if err == nil || old.gcc && !strings.Contains(err.Error(), c.why) {
 			t.Errorf("%s: plan %v, error %v", c.code, p, err)
@@ -803,14 +824,14 @@ func testCorrect(t *testing.T, cc compiler) {
 	if err := p.Target.Correct(d, atom.Addr); err != nil {
 		t.Fatal(err)
 	}
-	says := &Func{Name: base.Name, Code: p.Target.Code, refs: base.refs, pads: base.pads}
+	says := &Func{Name: base.Name, Code: p.Target.Code, refs: base.refs, pads: base.pads, arm: base.arm}
 	if err := says.describe(d, atom.Addr); err != nil {
 		t.Fatal(err)
 	}
 	moved, lost := 0, 0
 	for i, v := range says.vars {
 		is := p.Target.vars[i]
-		if v.loc[0] == breg7 {
+		if v.loc[0] == breg7 && !base.arm {
 			v.off += p.Target.body - says.body
 		}
 		switch {

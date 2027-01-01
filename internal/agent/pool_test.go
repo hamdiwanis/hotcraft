@@ -49,7 +49,7 @@ func connect(t *testing.T, text string, options ...string) *Conn {
 	return welcome(t, l)
 }
 
-// TestNewPool takes pools until no more is in reach.
+// TestNewPool takes pools until no more is in reach, smaller ones at the end.
 func TestNewPool(t *testing.T) {
 	for _, option := range []string{"-fPIE", "-no-pie"} {
 		if option == "-no-pie" && runtime.GOOS != "linux" {
@@ -67,27 +67,31 @@ func newPools(t *testing.T, option string) {
 	}
 	lo, hi := min(a.Exe, a.FirstPool), max(a.Exe+1<<16, a.FirstPool+a.FirstSize)
 	pools := [][2]uint64{{a.FirstPool, a.FirstPool + a.FirstSize}}
-	for {
-		at, err := a.NewPool(lo, hi, a.FirstSize)
-		if err != nil {
+	all := a.FirstSize
+	for size := a.FirstSize; ; {
+		at, err := a.NewPool(lo, hi, size)
+		if err != nil && size > 8<<20 {
+			size /= 2
+			continue
+		} else if err != nil {
 			t.Log(err)
 			break
 		}
 		for _, p := range pools {
-			if at < p[1] && p[0] < at+a.FirstSize {
+			if at < p[1] && p[0] < at+size {
 				t.Fatalf("%#x is in the pool at %#x", at, p[0])
 			}
 		}
-		if err := a.Write(at+a.FirstSize-a.Page, make([]byte, a.Page), true); err != nil {
+		if err := a.Write(at+size-a.Page, make([]byte, a.Page), true); err != nil {
 			t.Fatal(err)
 		}
-		pools = append(pools, [2]uint64{at, at + a.FirstSize})
-		if lo, hi = min(lo, at), max(hi, at+a.FirstSize); hi-lo > reach || a.Exe < 1<<31 && hi > 1<<31 {
+		pools, all = append(pools, [2]uint64{at, at + size}), all+size
+		if lo, hi = min(lo, at), max(hi, at+size); hi-lo > reach || a.Exe < 1<<31 && hi > 1<<31 {
 			t.Fatalf("a jump from %#x doesn't reach %#x", lo, hi)
 		}
 	}
-	t.Logf("%d pools of %d MiB, over %d MiB", len(pools), a.FirstSize>>20, (hi-lo)>>20)
-	if uint64(len(pools)) < reach/a.FirstSize*3/4 {
+	t.Logf("%d pools, %d MiB in all, over %d MiB", len(pools), all>>20, (hi-lo)>>20)
+	if all < reach*3/4 {
 		t.Error("that is less than there is room for")
 	}
 }

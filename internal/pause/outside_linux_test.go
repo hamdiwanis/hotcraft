@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -147,6 +148,9 @@ func TestAtTheStart(t *testing.T) {
 	fmt.Sscanf(f[len(f)-1], "0x%x", &pc)
 	if pc == 0 {
 		t.Fatalf("%q", b)
+	}
+	if runtime.GOARCH == "arm64" {
+		pc -= 4 // a thread that is stopped is about to make the call again
 	}
 	for at, want := range map[uint64]bool{pc: true, pc - 1: true, pc + 1: false} {
 		var out error

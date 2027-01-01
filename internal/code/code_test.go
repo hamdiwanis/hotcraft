@@ -54,6 +54,7 @@ func TestRead(t *testing.T) {
 		"passed":   {[]int{7}, []int{0}, true},
 		"element":  {[]int{2, 6, 7}, []int{0, 1, 2}, true},
 		"method":   {[]int{Vec}, []int{Vec, Vec + 1}, true},
+		"box":      {[]int{7, Vec, Vec + 1}, []int{0, Vec, Vec + 1, Vec + 2, Vec + 3}, false},
 		"none":     {nil, nil, false},
 		"large":    {[]int{7}, []int{0}, false},
 		"array":    {[]int{7}, []int{0}, false},
@@ -70,6 +71,8 @@ func TestRead(t *testing.T) {
 	if cxx == "" {
 		cxx = "c++"
 	}
+	version, _ := exec.Command(cxx, "--version").Output()
+	gcc := !strings.Contains(string(version), "clang")
 	all := []compiler{{runtime.GOARCH, []string{cxx}}}
 	levels := []string{"-march=x86-64", "-march=x86-64-v3", "-march=x86-64-v4"}
 	if runtime.GOARCH == "amd64" {
@@ -86,6 +89,7 @@ func TestRead(t *testing.T) {
 	for _, c := range all {
 		t.Run(fmt.Sprint(c.args), func(t *testing.T) {
 			fns := compile(t, c.args...)
+			elf := c.arch == "arm64" && len(c.args) == 1 && runtime.GOOS == "linux"
 			for name, w := range wants {
 				if fns[name] == nil && name == "row" {
 					continue // it takes AVX
@@ -95,8 +99,14 @@ func TestRead(t *testing.T) {
 					t.Errorf("%s: %v", name, err)
 					continue
 				}
-				if f.Lost() != w.lost {
-					t.Errorf("%s: lost %v, want %v: %+v", name, f.Lost(), w.lost, f)
+				lost := w.lost
+				if elf && gcc {
+					lost = lost || name == "whole" || name == "lend" // only a register has the address of the object
+				} else if elf {
+					lost = (lost || name == "large") && name != "lend" // the frame has the address of the argument; an object looks like a pointer
+				}
+				if f.Lost() != lost {
+					t.Errorf("%s: lost %v, want %v: %+v", name, f.Lost(), lost, f)
 				}
 				regs := w.amd64
 				if c.arch == "arm64" {
@@ -125,7 +135,13 @@ func TestRead(t *testing.T) {
 			if !read("store").Writes {
 				t.Error("store writes nothing")
 			}
-			if f := read("stacked"); f.Stack != 28 && f.Stack != 8 {
+			stack := int64(28)
+			if elf {
+				stack = 12 // each has 8 bytes there, but on a Mac
+			} else if c.arch == "arm64" {
+				stack = 8
+			}
+			if f := read("stacked"); f.Stack != stack {
 				t.Errorf("stacked reads %d bytes from the stack", f.Stack)
 			}
 			if read("stacked").Fits(read("plain")) || read("store").Fits(read("array")) || !read("array").Fits(read("early")) || read("floats").Fits(read("early")) {
@@ -225,6 +241,34 @@ func TestGuard(t *testing.T) {
 	f, err := Read("amd64", []byte(code), nil)
 	if err != nil || f.Lost() || len(f.Used) != 1 || f.Used[7] != 4 {
 		t.Errorf("%+v, %v", f, err)
+	}
+}
+
+// gcc leaves the address of an object that was passed in a register that calls
+// keep, and the code after the first call reads it from there.
+func TestKept(t *testing.T) {
+	code := []uint32{
+		0xa9be7bfd, 0x910003fd, 0xf9000bf3, // stp x29, x30, [sp, #-32]!; mov x29, sp; str x19, [sp, #16]
+		0xaa0003f3, 0x94000000, 0xf9400260, // mov x19, x0; bl; ldr x0, [x19]
+		0xf9400bf3, 0xa8c27bfd, 0xd65f03c0, // ldr x19, [sp, #16]; ldp x29, x30, [sp], #32; ret
+	}
+	var b []byte
+	for _, w := range code {
+		b = le.AppendUint32(b, w)
+	}
+	if f, err := Read("arm64", b, nil); err != nil || f.Used[0] != 8 || !f.Lost() {
+		t.Errorf("%+v, %v", f, err)
+	}
+}
+
+func TestSystemRegisters(t *testing.T) {
+	// mrs x0, tpidr_el0; ldr w0, [x0]; ret
+	if f, err := Read("arm64", []byte("\x40\xd0\x3b\xd5\x00\x00\x40\xb9\xc0\x03\x5f\xd6"), nil); err != nil || len(f.Used) != 0 {
+		t.Errorf("the thread pointer is read: %+v, %v", f, err)
+	}
+	// msr nzcv, x1; ret
+	if f, err := Read("arm64", []byte("\x01\x42\x1b\xd5\xc0\x03\x5f\xd6"), nil); err != nil || f.Used[1] != 8 {
+		t.Errorf("an argument goes to a system register: %+v, %v", f, err)
 	}
 }
 

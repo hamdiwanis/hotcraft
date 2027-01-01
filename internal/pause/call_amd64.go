@@ -23,11 +23,15 @@ func isCall(b []byte) bool {
 
 // interrupted returns where the stack was when a signal came, if the word at i of
 // a stack is the last of the registers that the kernel put there: rsp, rip, flags,
-// segments. The handler may run on a stack of its own, which ends at end.
-func interrupted(b []byte, i int) (sp, start, end uint64, ok bool) {
+// segments. The handler may run on a stack of its own, which ends at end. It returns
+// to the address below all that: without one, this only looks like a signal.
+func interrupted(b []byte, i int, text []span) (sp, start, end uint64, ok bool) {
 	const code, always = 0x33, 0x202
 	word := func(back int) uint64 { return binary.LittleEndian.Uint64(b[i-8*back:]) }
 	if i < 21*8 || uint16(word(0)) != code || word(1)&always != always || word(1)>>22 != 0 {
+		return 0, 0, 0, false
+	}
+	if i >= 24*8 && !in(text, word(24)) {
 		return 0, 0, 0, false
 	}
 	return word(3), word(21), word(21) + word(19), true
@@ -45,6 +49,11 @@ func settled(pc uint64, c Functions) bool {
 	n, _ := c.Mem.ReadAt(b, int64(start))
 	return bytes.Contains(b[:n], []byte{0x48, 0x89, 0xe5}) // mov rbp, rsp
 }
+
+func begin(pc uint64, mem io.ReaderAt) uint64 { return 0 }
+
+// above returns how much of a call's frame is above its return address.
+func above(start uint64, mem io.ReaderAt) (size uint64, ok bool) { return 0, true }
 
 // saves reports whether a function saves registers of its caller, to use them
 // itself.

@@ -349,6 +349,8 @@ static void on_crash(int sig, siginfo_t *si, void *arg) {
 	s->thread = pthread_self();
 #ifdef __APPLE__
 	uintptr_t low = (uintptr_t)si, high = (uintptr_t)uc->uc_mcontext + uc->uc_mcsize;
+#elif defined __aarch64__
+	uintptr_t low = (uintptr_t)si, high = (uintptr_t)(uc + 1);
 #else
 	uintptr_t low = (uintptr_t)uc, high = (uintptr_t)(si + 1);
 #endif

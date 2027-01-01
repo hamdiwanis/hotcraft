@@ -406,6 +406,62 @@ func (f *Func) bases() {
 	f.through(nil)
 }
 
+// join adds to an instruction those after it that belong to it: gcc puts the
+// size of a large frame into a register first, and takes two to get the address
+// of a far place. Loosen makes three of each access.
+func (f *Func) join(in *ins) {
+	word := func(n int) uint32 {
+		if at := in.off + 4*n; at+4 <= len(f.Code) {
+			return le.Uint32(f.Code[at:])
+		}
+		return 0
+	}
+	w, n := word(0), 1
+	rd, rn := w&31, w>>5&31
+	switch {
+	case w&0xffc00000 == 0x91400000 && rd != 31 && in.frame != nil && word(1)&0xffc003ff == 0x91000000|rd<<5|rd: // add, add
+		in.frame.off += int64(word(1) >> 10 & 0xfff)
+		in.n, in.loose = 8, true
+		if rd != 16 {
+			return
+		}
+		far, err := decodeArm64(f.Code, in.off+8)
+		if err != nil || far.mem == nil || far.base != 16 || far.mem.off != 0 || far.mem.index || far.mem.access == addr || far.def.g&gpr(16).g != 0 {
+			return
+		}
+		s := *far.mem
+		s.sp, s.off = rn == 31, in.frame.off
+		far.off, far.n, far.loose, far.frame, far.mem = in.off, 12, true, &s, nil
+		far.use, far.def = far.use.minus(gpr(16)).or(in.use), far.def.or(gpr(16))
+		*in = far
+	case w&0xff800000 == 0xd2800000: // mov, or mov and movk
+		v := int64(w>>5&0xffff) << (w >> 21 & 3 * 16)
+		if k := word(1); k&0xffe0001f == 0xf2a00000|rd {
+			v, n = v|int64(k>>5&0xffff)<<16, 2
+		}
+		switch word(n) {
+		case 0xcb2063ff | rd<<16:
+			v = -v
+		case 0x8b2063ff | rd<<16:
+		default:
+			return
+		}
+		*in = ins{off: in.off, n: 4*n + 4, to: -1, sp: v, use: gpr(sp64), def: gpr(sp64).or(gpr(int(rd))), key: "frame"}
+	}
+}
+
+// stretch writes the offset from the stack pointer into the code of an access
+// that has room for it.
+func (f *Func) stretch(at int, off int64) error {
+	if off < 0 || off >= 1<<24 {
+		return errFrame
+	}
+	first, second := le.Uint32(f.Code[at:]), le.Uint32(f.Code[at+4:])
+	le.PutUint32(f.Code[at:], first&^(0xfff<<10|31<<5)|uint32(off>>12)<<10|31<<5)
+	le.PutUint32(f.Code[at+4:], second&^(0xfff<<10)|uint32(off&0xfff)<<10)
+	return nil
+}
+
 func (f *Func) through(kept map[int64]int64) map[int64]int64 {
 	type written struct{ at, size, to int64 }
 	var writes []written
@@ -414,7 +470,7 @@ func (f *Func) through(kept map[int64]int64) map[int64]int64 {
 	for _, b := range f.blocks {
 		has := map[int]int64{}
 		for i := max(b.from, f.setup); i < b.to; i++ {
-			in, w := &f.ins[i], le.Uint32(f.Code[f.ins[i].off:])
+			in, w := &f.ins[i], le.Uint32(f.Code[f.ins[i].end()-4:])
 			rd, rm := int(w&31), int(w>>16&31)
 			if in.mem != nil {
 				in.frame = nil
@@ -457,6 +513,9 @@ func (f *Func) through(kept map[int64]int64) map[int64]int64 {
 			}
 			if set >= 0 {
 				has[set] = to
+			}
+			if in.loose && in.n == 12 {
+				has[16] = at
 			}
 		}
 	}

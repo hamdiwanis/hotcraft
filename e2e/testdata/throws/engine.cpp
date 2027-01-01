@@ -16,3 +16,7 @@ int engine_catches(Step *s) {
 	}
 }
 }
+
+#ifdef __x86_64__
+int engine_fast() { return __builtin_cpu_supports("sse2"); } // the compiler adds code that runs when this is loaded
+#endif

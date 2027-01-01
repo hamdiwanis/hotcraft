@@ -19,6 +19,8 @@ type Func struct {
 
 	arm  bool
 	gcc  bool
+	mach bool // for a Mac
+	gnu  bool // from gcc for Linux on arm64
 	ins  []ins
 	rows []row
 	vars []*variable
@@ -29,6 +31,7 @@ type Func struct {
 
 	refs map[uint64]string // what it refers to, by offset; nil for the program's own code
 	pads []obj.Pad         // unknown for that, too
+	addr uint64            // where the program has the code
 	data func(int) []byte  // what the program has at an offset from the code, or nil
 	wild bool              // it has a jump, and hotcraft doesn't know where to
 
@@ -110,6 +113,9 @@ func (f *Func) analyse() error {
 		in, err := decode(f.Code, off)
 		if err != nil {
 			return fmt.Errorf("%w at %d % x", errUnknown, off, f.Code[off:min(off+12, len(f.Code))])
+		}
+		if f.gnu {
+			f.join(&in)
 		}
 		f.ins = append(f.ins, in)
 		off = in.end()
@@ -203,7 +209,7 @@ loop:
 		s := in.frame
 		switch {
 		case w>>12 == 0xd5032: // bti, paciasp
-		case s != nil && s.sp && s.access == write && !f.hasFP:
+		case s != nil && s.sp && s.access == write && !in.loose && (!f.hasFP || f.gnu && w&31 != 31):
 			rt, rt2 := int(w&31), int(w>>10&31)
 			pair, vec := w>>27&7 == 5, w>>26&1 == 1
 			if in.sp < 0 && s.off == in.sp {
@@ -215,7 +221,7 @@ loop:
 				regs = append(regs, rt2)
 			}
 			for n, r := range regs {
-				if vec && (r < 8 || r > 15) || !vec && (r < 19 || r > 30) {
+				if vec && (r < 8 || r > 15) || !vec && (r < 19 || r > 30 || f.hasFP && r > 28) {
 					break loop
 				}
 				if vec {
@@ -233,6 +239,61 @@ loop:
 		}
 	}
 	f.setup, f.body = i, at
+	if f.gnu {
+		f.guards()
+	}
+}
+
+// guards finds what gcc adds on arm64 to check the frame.
+func (f *Func) guards() {
+	word := func(i int) uint32 { return le.Uint32(f.Code[f.ins[i].off:]) }
+	got := func(i int, reg uint32) bool { // adrp and ldr or add
+		return i >= f.setup && word(i)&0x9f00001f == 0x90000000|reg &&
+			(word(i+1)&0xffc003ff == 0xf9400000|reg<<5|reg || word(i+1)&0xffc003ff == 0x91000000|reg<<5|reg)
+	}
+	for i := f.setup; i < min(f.setup+24, len(f.ins)-2) && f.ins[i].flow == next; i++ {
+		load, s := word(i), f.ins[i+1].frame
+		r := load & 31
+		if load&0xfffffc00 != 0xf9400000 || s == nil || s.access != write || s.size != 8 || word(i+1)&31 != r || word(i+2) != 0xd2800000|r || !got(i-2, load>>5&31) {
+			continue
+		}
+		f.guard = s
+		for n := i - 2; n <= i+2; n++ {
+			f.ins[n].guard = true
+		}
+		break
+	}
+	if f.guard == nil {
+		return
+	}
+	f.checks = make([]bool, len(f.ins))
+	for i := f.setup; i < len(f.ins)-5; i++ {
+		s, load := f.ins[i].frame, word(i+1)
+		a, b := word(i)&31, load&31
+		if s == nil || s.access != read || s.size != 8 || s.sp != f.guard.sp || s.off != f.guard.off ||
+			load&0xfffffc00 != 0xf9400000 || word(i+2) != 0xeb000000|b<<16|a<<5|a || word(i+3) != 0xd2800000|b ||
+			f.ins[i+4].flow != branch || !got(i-2, load>>5&31) {
+			continue
+		}
+		fail := i + 5 // the call, or a jump to it
+		if f.ins[fail].flow == jump {
+			fail = f.index(f.ins[fail].to)
+		}
+		if fail < 0 || f.ins[fail].flow != call {
+			continue
+		}
+		for n := i - 2; n <= i+5; n++ {
+			f.checks[n] = true
+		}
+		f.checks[fail] = true
+		// The value that the function returns is in another register meanwhile.
+		if i-3 >= f.setup && i+6 < len(f.ins) {
+			before, after := word(i-3), word(i+6)
+			if before&^(31<<16|31|1<<31) == 0x2a0003e0 && after == before&^(31<<16|31)|before&31<<16|before>>16&31 {
+				f.checks[i-3], f.checks[i+6] = true, true
+			}
+		}
+	}
 }
 
 // graph finds the blocks of the function and how they follow each other. If
@@ -343,11 +404,14 @@ func (f *Func) graph() error {
 	return nil
 }
 
-// cases returns where a jump through a table goes: in x86-64 programs, that of
-// a switch has offsets from its start. It may return more than that.
+// cases returns where a jump through a table goes: in programs, that of a switch
+// has offsets, from its start on x86-64. It may return more than that.
 func (f *Func) cases(i int) (to []int) {
-	if f.data == nil || f.arm {
+	if f.data == nil {
 		return nil
+	}
+	if f.arm {
+		return f.casesArm64(i)
 	}
 	for n := i - 1; n >= max(i-8, 0) && f.ins[n].flow == next; n-- {
 		in := &f.ins[n]
@@ -362,6 +426,44 @@ func (f *Func) cases(i int) (to []int) {
 			}
 			return nil
 		}
+	}
+	return nil
+}
+
+// casesArm64 knows the code of gcc and clang: adrp and add find the table, adr
+// finds what its offsets count from, and gcc's are numbers of instructions.
+func (f *Func) casesArm64(i int) (to []int) {
+	table, base, scale := -1, -1, 0
+	for n := i - 1; n > max(i-8, 0) && f.ins[n].flow == next; n-- {
+		in := &f.ins[n]
+		w := le.Uint32(f.Code[in.off:])
+		far := int(sext(w>>5, 19)<<2 | int64(w>>29&3))
+		switch {
+		case w&0xffe0fc00 == 0x8b20c800: // add x, x, w, sxtw #2
+			scale = 4
+		case w&0xffe0fc00 == 0x8b000000: // add x, x, x
+			scale = 1
+		case w&0x9f000000 == 0x10000000:
+			base = in.off + far
+		case w&0x9f000000 == 0x90000000:
+			next := le.Uint32(f.Code[in.end():])
+			if r := w & 31; next&0xffc003ff == 0x91000000|r<<5|r {
+				table = int(int64((f.addr+uint64(in.off))&^0xfff) + int64(far)<<12 + int64(next>>10&0xfff) - int64(f.addr))
+			}
+		}
+		if table >= 0 {
+			break
+		}
+	}
+	if table < 0 || base < 0 || scale == 0 {
+		return nil
+	}
+	for b := f.data(table); len(b) >= 4; b = b[4:] {
+		t := f.index(base + int(int32(le.Uint32(b)))*scale)
+		if t < 0 {
+			return to
+		}
+		to = append(to, t)
 	}
 	return nil
 }

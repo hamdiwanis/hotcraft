@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"debug/elf"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hamdiwanis/hotcraft/internal/compdb"
 	"github.com/hamdiwanis/hotcraft/internal/image"
 	"github.com/hamdiwanis/hotcraft/internal/layout"
 	"github.com/hamdiwanis/hotcraft/internal/link"
@@ -29,8 +31,10 @@ import (
 
 // proof is what was found out about the files of a program or a library.
 type proof struct {
-	im    *image.Image
-	built time.Time
+	im      *image.Image
+	built   time.Time
+	version version // of its file, if known
+	kept    *basis  // the texts of units that are compiled already, until Learn
 
 	once   sync.Once
 	owners map[uint64]int
@@ -62,6 +66,26 @@ type proved struct {
 	object version
 }
 
+// sameKey stands for a module and a compile of one of its files. To compare them can
+// take another compile, which the next change of the file makes impossible.
+type sameKey struct {
+	module  string
+	version version
+	entry   string
+	made    [sha256.Size]byte // the files that the compile read
+}
+
+func (s *Session) noted(p *proof, e *compdb.Entry, c compiled) (by *link.Rebuilt, is bool, note func(*link.Rebuilt)) {
+	if p.version == (version{}) || len(c.made) == 0 {
+		return nil, false, func(*link.Rebuilt) {}
+	}
+	all := &s.shared().same
+	key := sameKey{p.im.Path, p.version, e.Key(), sha256.Sum256(fmt.Append(nil, c.made))}
+	v, is := all.Load(key)
+	by, _ = v.(*link.Rebuilt)
+	return by, is, func(by *link.Rebuilt) { all.Store(key, by) }
+}
+
 func (p *proof) of(f *obj.File) *finding {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -84,6 +108,28 @@ func (p *proof) forget() {
 	p.details, p.names, p.threads = nil, nil, nil
 }
 
+// drop frees the texts of units that were compiled already.
+func (d *disk) drop() {
+	if d != nil && d.proof != nil && d.proof.kept != nil {
+		d.proof.kept.close()
+		d.proof.kept = nil
+	}
+}
+
+// textsOf returns what has the texts of a unit that a module was built from.
+func (s *Session) textsOf(m *module, u *unit) *basis {
+	all := []*basis{m.proof.kept}
+	if s.disk != nil {
+		all = append(all, s.disk.proof.kept)
+	}
+	for _, t := range all {
+		if t != nil && slices.Contains(t.units, u) {
+			return t
+		}
+	}
+	return cmp.Or(s.basis, s.learned)
+}
+
 // proves finds out whether a module can be from the command of a file. c is what
 // that gives, for the text that the module was built from. What looks different
 // because of hotcraft's own options is compiled once more without them.
@@ -103,7 +149,13 @@ func (s *Session) proves(ctx context.Context, t *basis, p *proof, e *member, c c
 	is := p.types(e)
 	f.mute = is == nil
 	what := p.differs(e, c, is, false, nil)
+	note := func(*link.Rebuilt) {}
 	if what != "" && e.Optimised() == "" {
+		var same bool
+		if _, same, note = s.noted(p, &e.of.Entry, c); same {
+			f.done = true
+			return f, nil
+		}
 		b, err := s.compileAsBuilt(ctx, t, e.of, c)
 		if ctx.Err() != nil {
 			return nil, cmp.Or(err, context.Cause(ctx))
@@ -122,7 +174,9 @@ func (s *Session) proves(ctx context.Context, t *basis, p *proof, e *member, c c
 			f.why = fmt.Sprintf("%s isn't what the command for %s in compile_commands.json gives, and hcc can't tell whether the program has %[2]s at all", what, filepath.Base(e.Source))
 		}
 		f.is = is
-	} else if now.object.changed <= p.built.UnixNano() && now.object == at(e.Made()) {
+		return f, nil
+	}
+	if note(nil); now.object.changed <= p.built.UnixNano() && now.object == at(e.Made()) {
 		s.proved.Store(key, now)
 	}
 	return f, nil
@@ -169,7 +223,7 @@ func (s *Session) proofs(m *module, is map[*member]compiled) map[*member]*findin
 			defer all.Done()
 			turn <- true
 			defer func() { <-turn }()
-			f, err := s.proves(ctx, s.basis, m.proof, e, c)
+			f, err := s.proves(ctx, s.textsOf(m, e.of), m.proof, e, c)
 			if err != nil {
 				f = &finding{why: fmt.Sprintf("hcc couldn't compare %s with the program: %v", filepath.Base(e.Source), err), mute: true}
 			}

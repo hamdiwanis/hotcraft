@@ -185,7 +185,7 @@ func (im *Image) readELF() error {
 			cur = &im.units[len(im.units)-1]
 			continue
 		}
-		if s.Section == elf.SHN_UNDEF || s.Section >= elf.SHN_LORESERVE || t == elf.STT_SECTION || s.Name == "" || obj.Mapping(e.Machine, s.Name) {
+		if s.Section == elf.SHN_UNDEF || s.Section >= elf.SHN_LORESERVE || t == elf.STT_SECTION || s.Name == "" || s.Name == "_TLS_MODULE_BASE_" || obj.Mapping(e.Machine, s.Name) {
 			continue
 		}
 		v := Sym{Addr: s.Value, Size: s.Size, TLS: t == elf.STT_TLS, Weak: elf.ST_BIND(s.Info) == elf.STB_WEAK, Func: t == elf.STT_FUNC, Picks: t == elf.STT_GNU_IFUNC}

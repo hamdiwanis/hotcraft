@@ -1,8 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 
-# Add linux/arm64 here once hcc supports it, and to homebrew/hotcraft.rb.
-platforms="linux/amd64 darwin/arm64"
+# homebrew/hotcraft.rb has them too.
+platforms="linux/amd64 linux/arm64 darwin/arm64"
 
 version=${1:-}
 out=${2:-dist}

@@ -15,6 +15,11 @@ extern int (*kept)(void);
 static int crowd(int all) {
 #ifdef __linux__
 	const uintptr_t mib = 1 << 20, here = (uintptr_t)crowd & ~(mib - 1);
+#ifdef __aarch64__
+	const uintptr_t first = 32 * mib;
+#else
+	const uintptr_t first = 64 * mib;
+#endif
 	uintptr_t pool = 0;
 	char line[512], rights[5];
 	FILE *maps = all ? 0 : fopen("/proc/self/maps", "r");
@@ -25,7 +30,7 @@ static int crowd(int all) {
 	if (maps) fclose(maps);
 	if (!pool && !all) return 0;
 	for (uintptr_t at = here > 2048 * mib ? here - 2048 * mib : mib; at < here + 2048 * mib; at += mib)
-		if (all || at + mib <= pool || at >= pool + 64 * mib)
+		if (all || at + mib <= pool || at >= pool + first)
 			mmap((void *)at, mib, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
 #endif
 	return 1;

@@ -6,7 +6,7 @@ import (
 )
 
 // TrampolineSize is more than a trampoline ever takes.
-const TrampolineSize = 64
+const TrampolineSize = 128
 
 // Trampoline returns the code that a jump leads to: at is where it goes, to
 // is where the new code goes on, and flag gets a 1.
@@ -51,13 +51,23 @@ func (p *Plan) arm64(j Jump, at, to, flag uint64) ([]byte, error) {
 	if fp>>24 != 0 {
 		return nil, errFrame
 	}
+	for _, r := range p.Back { // ldr reg, [x29, #off]
+		off, op := r.Off-p.Target.fp, uint32(0xf9400000)
+		if r.Reg >= 64 {
+			op = 0xfd400000
+		}
+		if off < 0 || off > 4095*8 || off%8 != 0 {
+			return nil, errFrame
+		}
+		ws = append(ws, op|uint32(off/8)<<10|29<<5|uint32(r.Reg&31))
+	}
 	ws = append(ws, 0xd1400000|uint32(fp>>12)<<10|29<<5|16)   // sub x16, x29, #high, lsl #12
 	ws = append(ws, 0xd1000000|uint32(fp&0xfff)<<10|16<<5|31) // sub sp, x16, #low
 	ws = append(ws, 0, 0xd61f0200)                            // ldr x16, to; br x16
 	lit := (len(ws) + 1) &^ 1
 	ldr := func(n, word int) { ws[n] = 0x58000000 | uint32(word-n)<<5 | 16 }
 	ldr(1, lit)
-	ldr(5, lit+2)
+	ldr(len(ws)-2, lit+2)
 	var b []byte
 	for _, w := range ws {
 		b = le.AppendUint32(b, w)

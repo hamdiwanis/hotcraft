@@ -16,7 +16,11 @@ func (f *File) Uses(v *Atom) (read, written bool) {
 				continue // another relocation has the rest of the address
 			}
 			if a.Kind == Text && r.Kind == PageOff12 {
-				load, store := access64(le.Uint32(a.Data[r.Off:]))
+				w := le.Uint32(a.Data[r.Off:])
+				load, store := access64(w)
+				if w&0x7f800000 == 0x11000000 { // add
+					load, store = a.through(r.Off)
+				}
 				read, written = read || load, written || store
 				continue
 			}

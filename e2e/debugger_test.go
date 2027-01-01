@@ -273,8 +273,14 @@ func TestDebugger(t *testing.T) {
 			d.breakAt("main.cpp", call)
 			d.want(d.do("continue"), fmt.Sprintf("main.cpp:%d", call))
 			d.deleteAll()
-			said := d.do("step") + d.do("step") + d.do("step")
-			d.want(said, "step (x=", "int doubled = x * 2;")
+			if runtime.GOARCH == "arm64" { // there gdb goes past it without a breakpoint
+				d.breakAt("main.cpp", a.line("main.cpp", "int doubled = x * 2;"))
+				d.want(d.do("step"), "step (x=", "int doubled = x * 2;")
+				d.deleteAll()
+			} else {
+				said := d.do("step") + d.do("step") + d.do("step")
+				d.want(said, "step (x=", "int doubled = x * 2;")
+			}
 		}
 
 		d.run(func() { a.patched(a.editBeside("other.cpp", "counter += 1;", "counter += 20;"), "other_bump()") })
@@ -424,13 +430,14 @@ int main() {
 }
 `
 
-// leafFrames gives small functions a prologue. Without one, a debugger's breakpoint is
-// at the start of the function, where the jump goes.
-func leafFrames() []string {
+// leafFrames gives small functions a prologue, and a line of its own for what comes
+// after it. Without them, a debugger's breakpoint is at the start of the function, where
+// the jump goes.
+func leafFrames(program string) (string, []string) {
 	if runtime.GOARCH == "arm64" {
-		return []string{"-mno-omit-leaf-frame-pointer"}
+		return regexp.MustCompile(`(?m)^(.*\)) \{ (return .*;) \}$`).ReplaceAllString(program, "$1 {\n\t$2\n}"), []string{"-mno-omit-leaf-frame-pointer"}
 	}
-	return nil
+	return program, nil
 }
 
 func TestDebuggerOrders(t *testing.T) {
@@ -443,7 +450,8 @@ func TestDebuggerOrders(t *testing.T) {
 			if flag != "-g" && runtime.GOARCH != "amd64" {
 				continue
 			}
-			a := buildFiles(t, map[string]string{"main.cpp": ordersProgram, "hot.cpp": string(hot)}, func(string) []string { return append([]string{"-g", "-O0", flag, "-pthread"}, leafFrames()...) })
+			program, options := leafFrames(ordersProgram)
+			a := buildFiles(t, map[string]string{"main.cpp": program, "hot.cpp": string(hot)}, func(string) []string { return append([]string{"-g", "-O0", flag, "-pthread"}, options...) })
 			a.start(os.Getenv("HOTCRAFT_FAST"), nil)
 			a.prepared("main.cpp") // at a low priority, which the breakpoints below leave no time for
 			d := a.debug(name)

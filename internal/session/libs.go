@@ -134,11 +134,11 @@ func alone(patches []*link.Patch, carried bool) string {
 }
 
 func newModule(path string, im *image.Image) *module {
-	p := &link.Program{Globals: map[string]*link.Known{}, Locals: map[string]map[string]*link.Known{}, Objects: map[string]*obj.File{}, Partial: map[string]bool{}, Unsure: map[string]*link.Unsure{}, Optimised: map[string]bool{}, Fresh: map[string]bool{}, Foreign: map[string]string{}, ExecStack: im.ExecStack, JumpSize: 4}
+	p := &link.Program{Globals: map[string]*link.Known{}, Locals: map[string]map[string]*link.Known{}, Objects: map[string]*obj.File{}, Partial: map[string]bool{}, Unsure: map[string]*link.Unsure{}, Optimised: map[string]bool{}, Fresh: map[string]bool{}, Foreign: map[string]string{}, Rebuilt: map[string]*link.Rebuilt{}, ExecStack: im.ExecStack, JumpSize: 4}
 	if runtime.GOARCH == "amd64" {
 		p.JumpSize = 5
 	}
-	p.First = runtime.GOOS != "darwin"
+	p.First, p.Sizeless = runtime.GOOS != "darwin", runtime.GOOS == "darwin"
 	p.Exports = im.Library.Names["main"] || im.Library.Names["_main"]
 	m := &module{path: path, im: im, prog: p, parts: map[string]*part{}, past: map[string]layout.Types{}, proof: &proof{im: im}}
 	p.Read = func(addr, n uint64) []byte { return im.Code(addr-m.at.Slide, n) }
@@ -238,12 +238,17 @@ func (s *Session) fill(m *module, in []*member, built func(*unit) (compiled, str
 		m.prog.Partial[src] = p.lost || m.prog.Optimised[src]
 		if p.used && m.prog.Optimised[src] {
 			m.prog.Foreign[src] = s.differs(p, c)
-			p.other = m.prog.Foreign[src] != "" && p.unit.Repeats()
-			p.blind = p.other && m.im.Quiet()
 		} else if p.unit.merged() {
 			m.prog.Unsure[src] = &link.Unsure{Why: s.differs(p, c), File: c.file}
 		}
 		p.built = m.prog.Objects[src]
+	}
+	s.rebuild(m, was)
+	for src := range was {
+		if p := m.parts[src]; m.prog.Foreign[src] != "" {
+			p.other = p.unit.Repeats()
+			p.blind = p.other && m.im.Quiet()
+		}
 	}
 	for _, e := range in {
 		if src := e.Source; !m.prog.Library && was[src].file != nil && e.locals == nil && !m.parts[src].used && !m.prog.Partial[src] && m.prog.Shelve(src) {
@@ -545,7 +550,7 @@ func (s *Session) open(l agent.Loaded) (*module, error) {
 	}
 	m := newModule(l.Path, im)
 	m.at, m.built, m.fresh = l.Image, fi.ModTime(), true
-	m.proof.built = m.built
+	m.proof.built, m.proof.version = m.built, version{fi.Size(), fi.ModTime().UnixNano()}
 	st, _ := fi.Sys().(*syscall.Stat_t)
 	why := ""
 	if s.joined && !s.loadedFrom(l) || st == nil || uint64(st.Ino) != l.Inode || uint64(fi.Size()) != l.Size || uint64(fi.ModTime().UnixNano()) != l.ModifiedAt {
@@ -1070,6 +1075,13 @@ func (s *Session) thread(m *module, name string) (uint64, uint64, error) {
 			found = append(found, o)
 		}
 	}
+	if at, ok := m.im.Library.Found[name]; ok && len(found) > 1 {
+		b, err := s.Conn.Read(at+m.at.Slide, 16)
+		if err != nil {
+			return 0, 0, err
+		}
+		found = slices.DeleteFunc(found, func(o *module) bool { return !s.leadsTo(binary.LittleEndian.Uint64(b[8:]), o, name) })
+	}
 	switch len(found) {
 	case 0:
 		return 0, 0, fmt.Errorf("the program has no thread-local variable %s, nor do its libraries", name)
@@ -1078,6 +1090,17 @@ func (s *Session) thread(m *module, name string) (uint64, uint64, error) {
 		return found[0].at.TLSModule, found[0].im.Globals[name].Addr, nil
 	}
 	return 0, 0, fmt.Errorf("several libraries have the thread-local variable %s", name)
+}
+
+// leadsTo reports whether the loader has written v into a descriptor for the module's
+// thread-local: its offset from the thread pointer, or where its module and its offset there are.
+func (s *Session) leadsTo(v uint64, m *module, name string) bool {
+	own := m.im.Globals[name].Addr
+	if m.at.TLSOffset != 0 && v == m.at.TLSOffset+own {
+		return true
+	}
+	b, err := s.Conn.Read(v, 16)
+	return err == nil && binary.LittleEndian.Uint64(b) == m.at.TLSModule && binary.LittleEndian.Uint64(b[8:]) == own
 }
 
 // Behind means that a library runs without the latest changes until something is

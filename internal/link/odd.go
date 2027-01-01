@@ -296,8 +296,8 @@ func (l *linker) checkKind(source string, a *obj.Atom) {
 // checkPlace refuses a variable that doesn't fit where it is. The debug
 // information doesn't have those that compilers make.
 func (l *linker) checkPlace(k *Known, source string, a *obj.Atom) {
-	if l.JumpSize != 5 || a.Kind == obj.Text || a.Kind == obj.ROData {
-		return // Mach-O doesn't say how large and how aligned they are
+	if l.Sizeless || a.Kind == obj.Text || a.Kind == obj.ROData {
+		return
 	}
 	l.checkSize(source, a)
 	align := uint64(1) // it was in another file

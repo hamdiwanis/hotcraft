@@ -183,7 +183,7 @@ func (p *Program) linker() *linker {
 	return &linker{Program: p, objects: map[string]*obj.File{}, patch: &Patch{},
 		given: map[string]map[string]*Known{}, found: map[string]found{}, edited: map[*Known]bool{}, joints: map[string]*joint{}, lent: map[string]*joint{}, spent: map[*obj.File]map[*obj.Atom]bool{}, begins: map[*obj.File]map[*obj.Atom]bool{},
 		placed: map[*obj.Atom]*place{}, slots: map[uint64]uint64{}, stubs: map[uint64]uint64{}, uses: map[string][]uint64{},
-		externs: map[string]uint64{}, pairs: map[[2]uint64]uint64{}, bound: map[*Known]uint64{},
+		externs: map[string]uint64{}, pairs: map[[2]uint64]uint64{}, described: map[[2]uint64]uint64{}, bound: map[*Known]uint64{},
 		several: map[string]*place{}, apart: map[*obj.File]*obj.File{}, once: map[*obj.Atom]bool{}, blocks: p.Blocks, finds: map[uint64]bool{},
 		moved: map[*Known]string{}, leave: map[uint64][][2]uint64{}}
 }
@@ -372,25 +372,37 @@ func (l *linker) beyond(name string, before bool) (uint64, bool, error) {
 
 // target is resolve for all references but those that pair is about.
 func (l *linker) target(pl *place, s *obj.Sym, r obj.Reloc, unwind bool) (uint64, error) {
-	if r.Kind != obj.TPOffGOT32 && r.Kind != obj.TPOff32 && r.Kind != obj.TPPage21 && r.Kind != obj.TPPageOff12 {
+	if !r.Kind.ThreadLocal() {
 		return l.resolve(pl, s, r, unwind)
 	}
 	module, off, err := l.thread(pl, s, r)
 	if err == nil && module == blockModule {
 		return off | inBlock, nil
 	}
-	if err == nil && l.TLSModule == 0 && l.tlsRoom.Module != 0 && module == l.tlsRoom.Module {
-		return l.tlsRoom.Base + off, nil
-	}
-	if err == nil && (module != l.TLSModule || l.Late) {
+	at, ok := l.fixed(module, off)
+	if err == nil && !ok {
 		err = fmt.Errorf("hcc doesn't know where the thread-local variable %s of a library is", s.Name)
 	}
-	return l.TLSBase + off, err
+	return at, err
+}
+
+// fixed returns a thread-local's offset from the thread pointer, if it's the same in all
+// threads.
+func (l *linker) fixed(module, off uint64) (uint64, bool) {
+	if l.TLSModule == 0 && l.tlsRoom.Module != 0 && module == l.tlsRoom.Module {
+		return l.tlsRoom.Base + off, true
+	}
+	return l.TLSBase + off, module == l.TLSModule && !l.Late
 }
 
 // pair reports whether a reference is to a thread-local's module and offset.
 func pair(k obj.RelocKind) bool {
-	return k == obj.TLSPair32 || k == obj.TLSModule32 || k == obj.TLSOff32
+	return k == obj.TLSPair32 || k == obj.TLSModule32 || k == obj.TLSOff32 || k == obj.TLSPairPage21 || k == obj.TLSPairOff12 || described(k)
+}
+
+// described reports whether a reference is to a thread-local's descriptor.
+func described(k obj.RelocKind) bool {
+	return k == obj.TLSDescPage21 || k == obj.TLSDescOff12 || k == obj.TLSDescCall
 }
 
 func (l *linker) thread(pl *place, s *obj.Sym, r obj.Reloc) (module, offset uint64, err error) {
@@ -461,17 +473,54 @@ func (l *linker) applyPair(pl *place, r obj.Reloc, at uint64) error {
 	if err != nil {
 		return err
 	}
-	if module == blockModule && r.Kind != obj.TLSOff32 {
+	if module == blockModule && r.Kind != obj.TLSOff32 && !described(r.Kind) {
 		call, _ := finder(pl.atom, r)
 		l.finds[at-r.Off+call] = true
 	}
 	switch r.Kind {
+	case obj.TLSDescCall:
+		return nil
+	case obj.TLSDescPage21, obj.TLSDescOff12:
+		d, err := l.threadDescriptor(module, off+uint64(r.Add))
+		if err != nil {
+			return err
+		}
+		return l.pageOrOffset(r, at, d)
+	case obj.TLSPairPage21, obj.TLSPairOff12:
+		return l.pageOrOffset(r, at, l.pair(module, off+uint64(r.Add)))
 	case obj.TLSOff32:
 		return l.put32(at, int64(off)+r.Add)
 	case obj.TLSModule32:
 		off = 0
 	}
 	return l.put32(at, int64(l.pair(module, off)+uint64(r.Add)-at))
+}
+
+// threadDescriptor returns the address of what arm64 code finds a thread-local with: a
+// function of the agent, a module, and an offset there. The function takes module 0 for the
+// offset from the thread pointer.
+func (l *linker) threadDescriptor(module, off uint64) (uint64, error) {
+	if module != blockModule {
+		if at, ok := l.fixed(module, off); ok {
+			module, off = 0, at
+		}
+	}
+	key := [2]uint64{module, off}
+	if a, ok := l.described[key]; ok {
+		return a, nil
+	}
+	find, err := l.agent()
+	if err == nil && find == 0 {
+		err = errors.New("the agent can't find thread-local variables")
+	}
+	if err != nil {
+		return 0, err
+	}
+	l.patch.Data = pad(l.patch.Data, 16)
+	a := l.patch.DataAddr + uint64(len(l.patch.Data))
+	l.patch.Data = le.AppendUint64(le.AppendUint64(le.AppendUint64(l.patch.Data, find), module), off)
+	l.described[key] = a
+	return a, nil
 }
 
 func (l *linker) pair(module, off uint64) uint64 {

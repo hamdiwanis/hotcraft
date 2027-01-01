@@ -244,8 +244,11 @@ func (l *linker) again(c swap) bool {
 	if f == nil || c.k.jumps {
 		return false
 	}
-	s := f.Defs[c.pl.atom.Name()]
-	return s != nil && s.Atom != nil && f.Again(s.Atom)
+	again := true
+	if !l.cameFrom(c.source, c.pl.atom.Name(), c.k, func(f *obj.File, a *obj.Atom, _ []obj.Shift) { again = f.Again(a) }) && l.Read != nil {
+		again = f.Restarts(l.Bytes(c.k.Addr, c.k.Size)) // it can be another file's copy of an inline function
+	}
+	return again
 }
 
 // Old lists the replaced code that a thread may still be in.

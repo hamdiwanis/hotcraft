@@ -15,7 +15,19 @@ import (
 
 // built reports whether a function still has the code of such a build.
 func (l *linker) built(source string, k *Known) bool {
-	return !l.Optimised[source] && !k.jumps && l.written[k.Addr] == nil
+	return !l.Optimised[source] && l.original(k)
+}
+
+// original reports whether a function has the code of the build.
+func (l *linker) original(k *Known) bool { return !k.jumps && l.written[k.Addr] == nil }
+
+// newest is for Rebuilt.
+func (l *linker) newest(c Change, name string) (*obj.File, *obj.Atom) {
+	k := l.known(c.Source, name)
+	if k != nil && l.original(k) && !slices.ContainsFunc(l.funcs, func(f swap) bool { return f.k == k }) {
+		return nil, nil
+	}
+	return c.New, atomOf(c.New, name)
 }
 
 // refit replaces the fitted functions that call one that changes, and those that
@@ -24,6 +36,11 @@ func (l *linker) refit() bool {
 	n := len(l.funcs)
 	for _, c := range l.changes {
 		old := l.Objects[c.Source]
+		if r := l.Rebuilt[c.Source]; r != nil && c.New != nil {
+			for _, n := range r.upset(func(n string) (*obj.File, *obj.Atom) { return l.newest(c, n) }, l.Library) {
+				l.renew(c, n)
+			}
+		}
 		if c.New == nil || old == nil || !slices.ContainsFunc(old.Atoms, func(a *obj.Atom) bool { return a.Fitted }) {
 			continue
 		}
@@ -53,8 +70,17 @@ func (l *linker) refit() bool {
 }
 
 func (l *linker) replace(c Change, name string) {
+	if k := l.known(c.Source, name); k != nil && l.built(c.Source, k) {
+		l.renew(c, name)
+	}
+}
+
+func (l *linker) renew(c Change, name string) {
 	s, k := c.New.Defs[name], l.known(c.Source, name)
-	if s != nil && s.Atom != nil && k != nil && l.moved[k] == "" && l.built(c.Source, k) {
+	if k == nil {
+		l.reason("the program has no copy of %s that can be replaced", name)
+	}
+	if s != nil && s.Atom != nil && k != nil && l.moved[k] == "" {
 		l.change(k, c.Source, c.Source, c.New, s.Atom)
 	}
 }

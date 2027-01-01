@@ -3,7 +3,7 @@
 # Getting started
 
 You need gcc or clang, [`hcc`](../README.md#install), hotcraft's command, and Linux on
-x86-64 or a Mac with Apple silicon.
+x86-64 or ARM, or a Mac with Apple silicon.
 hotcraft's automatic tests run with gcc 15 and clang 21 on Ubuntu 26.04. gcc 13 and
 clang 18 were tested by hand, and so was Apple's clang 21 on macOS 27. Other versions
 may work less well.

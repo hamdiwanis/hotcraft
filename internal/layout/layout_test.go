@@ -139,9 +139,6 @@ func TestVariables(t *testing.T) {
 
 // The length of a constant array says nothing about memory that stays.
 func TestTables(t *testing.T) {
-	if runtime.GOOS == "linux" && runtime.GOARCH != "amd64" {
-		t.Skip("the linker can't tell the sizes of variables there")
-	}
 	read := func(text string) Types {
 		dir := t.TempDir()
 		src, out := filepath.Join(dir, "a.c"), filepath.Join(dir, "a.o")

@@ -21,7 +21,10 @@ var zero, divided, dividing, damaged = "(b - 2)", "floating point exception", 13
 
 func init() {
 	if runtime.GOARCH == "arm64" { // x / 0 is 0
-		zero, divided, dividing, damaged = "*(volatile int *)(long)(b - 2)", "segmentation fault", 139, "trace/BPT trap"
+		zero, divided, dividing = "*(volatile int *)(long)(b - 2)", "segmentation fault", 139
+	}
+	if runtime.GOOS == "darwin" {
+		damaged = "trace/BPT trap"
 	}
 }
 
@@ -454,7 +457,7 @@ func TestCrashHopeless(t *testing.T) {
 		{"lock", "l(mutex);", "l(mutex); " + null, "std::lock_guard<std::mutex>"},
 		{"object", "g(&opened);", "g(&opened); " + null, "guarded(int) has an object that must be destroyed (it calls Guard::~Guard())"},
 		{"heap", "return \"one\";", "free((void *)8); return \"one\";", "so the heap is damaged"},
-		{"stack", "return \"one\";", "volatile char b[8]; for (int i = 0; i < 64; i++) b[i] = 'A'; " + null + " return \"one\";", "its stack is damaged"},
+		{"stack", "return \"one\";", "volatile char b[8]; getpid(); for (int i = 0; i < 64; i++) b[i] = 'A'; " + null + " return \"one\";", "its stack is damaged"},
 	}
 	if runtime.GOOS == "darwin" || runtime.GOARCH == "amd64" { // elsewhere, a frame is above what a function returns with
 		cases = append(cases, struct{ name, old, crash, why string }{"caller", "return \"one\";",
@@ -656,7 +659,11 @@ func TestCrashOthers(t *testing.T) {
 	t.Setenv("CHILD", "1")
 	a := startProgram(t, "crash")
 	st := a.next()
-	a.want(st, "rescued", "0", "child", "11")
+	died := "11"
+	if runtime.GOOS == "linux" && runtime.GOARCH == "arm64" && st["child"] == "7" {
+		died = "7" // its handler jumps to a random address, and code can't be at an odd one
+	}
+	a.want(st, "rescued", "0", "child", died)
 	a.patched(a.edit("main.cpp", "\tcounter++;\n", null+"\tcounter++;\n"), "args", "*")
 	a.poll("the program's handler", func() bool { return a.next().num("rescued") > 0 })
 	syscall.Kill(st.num("pid"), syscall.SIGFPE)

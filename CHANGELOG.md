@@ -2,6 +2,22 @@
 
 What changes for people who use hotcraft. The newest version comes first.
 
+## Not released yet
+
+- hotcraft runs on Linux on ARM (arm64), with gcc and clang. What works differently there is
+  in [the limits](docs/limits.md#linux-on-arm).
+- In an optimised program, a running loop could keep the old result of a function that you
+  changed, although hcc said "patched". That could happen if the build doesn't use
+  `-ffunction-sections`. hcc now asks for a restart there, or does it itself with `-build`.
+- A library with start-up code of the compiler, such as that of `__builtin_cpu_supports`, now
+  also restarts with your changes instead of needing a build.
+- On Linux, a save could take minutes in a program that reserves far more memory than it uses,
+  such as one with ThreadSanitizer. hcc now only looks at the pages that exist.
+- A save right after your start script had built and started the program again was refused with
+  "it was changed meanwhile".
+- On Linux, a save was rarely refused with "hcc can't see where a thread comes back to", for no
+  reason.
+
 ## 0.1.1 (1 January 2027)
 
 If you use `hcc attach` on a Mac, install this version.

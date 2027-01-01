@@ -237,6 +237,7 @@ func (t *tracer) stop() ([]*thread, error) {
 			if e == 0 {
 				seen[th.tid] = true
 				all = append(all, th)
+				th.look(t.pid, th.tid)
 			} else if e != syscall.ESRCH && !ended(t.pid, th.tid) {
 				// If it ended just now, another one may have its number, as after an exec.
 				if refused++; refused > 3 {
@@ -246,6 +247,10 @@ func (t *tracer) stop() ([]*thread, error) {
 			}
 		}
 		fresh := all[first:]
+		runs := slices.Clone(fresh) // or is about to wait
+		for end := time.Now().Add(100 * time.Microsecond); len(runs) > 0 && time.Now().Before(end); {
+			runs = slices.DeleteFunc(runs, func(th *thread) bool { return th.look(t.pid, th.tid) })
+		}
 		for _, th := range fresh {
 			th.look(t.pid, th.tid)
 			ptrace(ptraceInterrupt, th.tid, 0)
@@ -560,6 +565,7 @@ func (t *tracer) settle() {
 		if th.gone || th.stopped && t.release(th) {
 			continue
 		}
+		th.arrive(t.pid, th.tid)
 		left = append(left, th)
 	}
 	t.late = left

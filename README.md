@@ -22,8 +22,9 @@ for your fix and goes on.
 
 Use a debug build (`-g -O0`) if you can. Nothing else about your program changes.
 
-It works on Linux x86-64 and on a Mac with Apple silicon. The automatic tests run
-on both. On a Mac, a few things [work less well](docs/limits.md#on-a-mac).
+It works on Linux, on x86-64 and ARM, and on a Mac with Apple silicon. The automatic tests
+run on all three. A few things work less well [on ARM](docs/limits.md#linux-on-arm) and
+[on a Mac](docs/limits.md#on-a-mac).
 
 ## Read on
 
@@ -52,7 +53,8 @@ Homebrew:
 brew install hamdiwanis/tap/hotcraft
 ```
 
-A download for Linux x86-64. For a Mac with Apple silicon, take `darwin-arm64`:
+A download for Linux x86-64. For a Mac with Apple silicon, take `darwin-arm64`, and for
+Linux on ARM `linux-arm64`, which comes with the version after 0.1.1:
 
 ```bash
 curl -fsSL https://github.com/hamdiwanis/hotcraft/releases/latest/download/hcc-linux-amd64.tar.gz | tar -xzf - hcc

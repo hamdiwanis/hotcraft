@@ -1,6 +1,9 @@
 package pause
 
-import "syscall"
+import (
+	"io"
+	"syscall"
+)
 
 // native reports whether these are the registers of an x86-64 thread. Under
 // an emulator such as Rosetta they are another CPU's, in the wrong places.
@@ -11,9 +14,10 @@ type repeat struct {
 	resumes bool // the kernel would go on with the call through restart_syscall
 }
 
-func (repeat) look(pid, tid int) {}
-func (repeat) underway() bool    { return false }
-func (repeat) inside() bool      { return false }
+func (repeat) look(pid, tid int) bool { return true }
+func (repeat) arrive(pid, tid int)    {}
+func (repeat) underway() bool         { return false }
+func (repeat) inside() bool           { return false }
 
 // repeatable makes a stopped thread repeat the system call that stopping it
 // interrupted. The kernel does so on its own for most calls, such as poll
@@ -95,6 +99,10 @@ var restartable = map[uint64]bool{
 
 // DWARF's numbers of registers.
 const frameReg, stackReg, pcReg = 6, 7, 16
+
+// beforeSignal is for arm64: here the C library has the code that comes after a
+// signal handler, with an unwind table.
+func beforeSignal(f *frame, mem io.ReaderAt) (up frame, ok bool) { return up, false }
 
 const registerCount = 17 // with the program counter
 

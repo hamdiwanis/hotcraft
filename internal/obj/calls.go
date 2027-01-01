@@ -133,6 +133,11 @@ func (f *File) Pointed() map[string]bool {
 
 // Cases returns the places in a function that its jump tables lead to.
 func (f *File) Cases(a *Atom) []int64 {
+	if f.arm64 {
+		if out := a.casesARM(); out != nil {
+			return out
+		}
+	}
 	tables := map[*Atom][]int64{}
 	for _, r := range a.Relocs {
 		if t := r.Sym.Atom; t != nil && t.Kind == ROData {

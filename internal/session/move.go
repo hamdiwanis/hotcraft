@@ -707,6 +707,9 @@ func breakpointIn(f *replaced) error {
 func (s *Session) copy(l *lead) (*body, error) {
 	a := l.loose.atom
 	a.Data = l.plan.Target.Code
+	for _, fr := range l.loose.file.Frames[a] {
+		l.plan.Target.Unwind(fr.FDE.Data)
+	}
 	var progs []*link.Program
 	for _, m := range s.modules() {
 		progs = append(progs, m.prog)

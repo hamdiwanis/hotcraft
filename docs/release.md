@@ -38,7 +38,8 @@ that it didn't build.
 
 Homebrew on Linux x86-64 (its `main` of 24 December 2026) installs the formula
 from local archives, and `brew style`, `brew audit --strict` and `brew test`
-pass. On an unsupported processor it says which one is needed.
+pass. On an unsupported processor it says which one is needed. That was before the
+formula had Linux on ARM, which nobody has installed from Homebrew yet.
 
 On a Mac (macOS 27.2.1, Apple M3 Pro), `packaging/release.sh` builds the archives,
 and Homebrew installs the formula from a local tap. `brew style`, `brew audit

@@ -240,7 +240,8 @@ func (w *walker) above(f *frame) (up frame, ok bool, err error) {
 	}
 	i := int(at - w.sp)
 	up = frame{pc: w.address(i + 8), reg: f.reg}
-	up.reg[frameReg], up.reg[stackReg] = w.at(i), at+16
+	size, sure := above(begin(f.pc, w.mem), w.mem)
+	up.reg[frameReg], up.reg[stackReg], up.rough = w.at(i), at+16+size, !sure
 	return up, true, nil
 }
 

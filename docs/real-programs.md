@@ -90,7 +90,7 @@ That is 102 of 106 function edits, or 96%, and never a wrong "patched". The thre
 that don't go live on Linux don't here either. One more is refused:
 
 - **OpenTTD, the main loop**: it goes on with its old code until it is called again,
-  and `hcc` says so. hcc can't move the variables of a running call on arm64.
+  and `hcc` says so. hcc can't move the variables of a running call on a Mac.
 
 With `-now` the counts are the same. The first save of OpenTTD that needs all files
 takes about two minutes then.

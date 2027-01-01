@@ -73,6 +73,12 @@ void flow(int x) {
 		case 3: x = out(1) + 9; break;
 		case 4: x = out(3) - 4; break;
 		case 5: x = out(9) / 3; break;
+		case 6: x = out(6); break;
+		case 7: x = one(out(7)); break;
+		case 8: x = out(x + 8) * 3; break;
+		case 9: x = out(2) + 7; break;
+		case 10: x = out(5) - 9; break;
+		case 11: x = out(8) / 5; break;
 		}
 	}
 }
@@ -199,6 +205,35 @@ int once(volatile int *p) { return *p + 1; }
 	for name, want := range map[string]bool{"waits": true, "waits2": false, "once": false} {
 		if got := f.Again(def(f, name).Atom); got != want {
 			t.Errorf("%s: %v", name, got)
+		}
+	}
+}
+
+// TestRestarts is about code that only the program has.
+func TestRestarts(t *testing.T) {
+	arm := func(words ...uint32) (b []byte) {
+		for _, w := range words {
+			b = le.AppendUint32(b, w)
+		}
+		return b
+	}
+	for name, c := range map[string]struct {
+		x86, arm []byte
+		want     bool
+	}{
+		"it returns":       {[]byte{0x90, 0xc3}, arm(0xd503201f, 0xd65f03c0), false},
+		"a loop in it":     {[]byte{0x90, 0x90, 0xeb, 0xfd}, arm(0xd503201f, 0xd503201f, 0x17ffffff), false},
+		"all of it":        {[]byte{0x90, 0xeb, 0xfd}, arm(0xd503201f, 0x17ffffff), true},
+		"it goes away":     {[]byte{0x90, 0xeb, 0x20}, arm(0xd503201f, 0x14000008), true},
+		"through a table":  {[]byte{0x90, 0xff, 0xe0}, arm(0xd503201f, 0xd61f0000), true},
+		"a call of itself": {[]byte{0x90, 0xe8, 0xfa, 0xff, 0xff, 0xff, 0xc3}, arm(0xd503201f, 0x97ffffff, 0xd65f03c0), false},
+		"nothing":          {nil, nil, true},
+	} {
+		if got := (&File{}).Restarts(c.x86); got != c.want {
+			t.Errorf("x86-64, %s: %v", name, got)
+		}
+		if got := (&File{arm64: true}).Restarts(c.arm); got != c.want {
+			t.Errorf("arm64, %s: %v", name, got)
 		}
 	}
 }
