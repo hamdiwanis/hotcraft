@@ -32,6 +32,8 @@ What changes for people who use hotcraft. The newest version comes first.
 - With `-build`, hcc deleted object files that the build had to make again, and some makefiles,
   such as PostgreSQL's, then never made them. The next build failed until a `make clean`. Now
   hcc only gives them an old date.
+- On Linux on ARM, a save could, very rarely, make a program miss a signal that it waited for in
+  `epoll_pwait` or a similar call.
 
 ## 0.2.0 (1 January 2027)
 
