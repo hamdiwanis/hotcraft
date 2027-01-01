@@ -3,6 +3,7 @@ package pause
 import (
 	"errors"
 	"os"
+	"reflect"
 	"runtime"
 	"slices"
 	"syscall"
@@ -197,5 +198,40 @@ func TestReturnsUnknown(t *testing.T) {
 	f.reg[stackReg] = 0x1000
 	if err := (&tracer{pid: os.Getpid()}).returns([]frame{f}, func(_, _ uint64) bool { return false }); !errors.Is(err, errHidden) {
 		t.Errorf("a stack that can't be read: %v", err)
+	}
+}
+
+// Old flags on a stack can lie next to a number that is the same as what the kernel puts
+// there for a signal.
+func TestReturnsNoSignal(t *testing.T) {
+	if runtime.GOARCH != "amd64" {
+		t.Skip("no thread comes back into the middle of a jump")
+	}
+	page := os.Getpagesize()
+	b, err := syscall.Mmap(-1, 0, 3*page, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_PRIVATE|syscall.MAP_ANON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Munmap(b)
+	syscall.Mprotect(b[:page], syscall.PROT_NONE)
+	syscall.Mprotect(b[2*page:], syscall.PROT_NONE)
+	stack := unsafe.Slice((*uint64)(unsafe.Pointer(&b[page])), page/8)
+	sp := uint64(uintptr(unsafe.Pointer(&stack[0])))
+	code := uint64(reflect.ValueOf(TestReturnsNoSignal).Pointer())
+	for _, c := range []struct {
+		name         string
+		back, before uint64 // where the handler returns to, and the stack before the signal
+		sure         bool
+	}{
+		{"flags", 0, 0, true},
+		{"a signal", code, sp, true},
+		{"a signal on a stack that isn't there", code, 0, false},
+	} {
+		stack[100-24], stack[100-3], stack[100-1], stack[100] = c.back, c.before, 0x286, 0x33
+		var f frame
+		f.reg[stackReg] = sp
+		if err := (&tracer{pid: os.Getpid()}).returns([]frame{f}, never); c.sure != (err == nil) {
+			t.Errorf("%s: %v", c.name, err)
+		}
 	}
 }

@@ -267,6 +267,12 @@ func beforeSignal(f *frame, mem io.ReaderAt) (up frame, ok bool) {
 	return up, true
 }
 
+// interrupted is only for x86-64: here a jump is one instruction, so no thread
+// comes back into the middle of one.
+func interrupted(b []byte, i int, text []span) (sp, start, end uint64, ok bool) {
+	return 0, 0, 0, false
+}
+
 // link is where a function returns to that has no frame, because it calls
 // nothing.
 func (f *frame) link() uint64 {

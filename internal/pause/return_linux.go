@@ -16,7 +16,7 @@ func (t *tracer) returns(threads []frame, busy Busy) error {
 		return fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
 	defer mem.Close()
-	regions, _, _, _ := maps(t.pid, nil)
+	regions, _, text, _ := maps(t.pid, nil)
 	u := &unwinder{mem: mem, regions: regions, tables: map[uint64]span{}, loaded: t.loaded}
 	left := budget(largest)
 	var room []byte
@@ -43,7 +43,7 @@ func (t *tracer) returns(threads []frame, busy Busy) error {
 				if busy(binary.LittleEndian.Uint64(b[i:]), sp+uint64(i)) {
 					return errStays
 				}
-				was, low, high, ok := interrupted(b, i)
+				was, low, high, ok := interrupted(b, i, text)
 				if !ok {
 					continue
 				}

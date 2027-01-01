@@ -15,6 +15,8 @@ What changes for people who use hotcraft. The newest version comes first.
   such as one with ThreadSanitizer. hcc now only looks at the pages that exist.
 - A save right after your start script had built and started the program again was refused with
   "it was changed meanwhile".
+- On Linux, a save was rarely refused with "hcc can't see where a thread comes back to", for no
+  reason.
 
 ## 0.1.1 (1 January 2027)
 
