@@ -175,6 +175,12 @@ func TestExternThreadLocalOnMacOS(t *testing.T) {
 	patch, err := p.Link([]Change{user, {Source: "b.cpp", New: macOS(t, "__thread int there = 5;\n")}})
 	if err != nil || len(patch.ThreadLocals) != 1 {
 		t.Errorf("a new one from another file: %+v, %v", patch, err)
+	} else if patch.Stays {
+		t.Error("the program can't be unloaded")
+	}
+	p.Library = true
+	if patch, err = p.Link([]Change{{Source: "a.cpp", New: macOS(t, "static __thread int own = 5;\nint f() { return own; }\n")}}); err != nil || !patch.Stays || len(patch.ThreadLocals) != 1 {
+		t.Errorf("in a library: %+v, %v", patch, err)
 	}
 }
 

@@ -56,6 +56,9 @@ func (l *linker) newThreadLocal(f *obj.File, source string, a *obj.Atom) (uint64
 	if a.Align > 4096 {
 		return 0, fmt.Errorf("the alignment of the new thread-local %s is too large", a.Name())
 	}
+	if l.Library && isDescriptor(a) { // macOS never unloads a library that has one
+		l.patch.Stays = true
+	}
 	pl := l.load(f, source, a)
 	if isDescriptor(a) {
 		return pl.addr, nil
