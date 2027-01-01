@@ -97,6 +97,7 @@ func TestExecsItself(t *testing.T) {
 			t.Errorf("%d: pid %s, want %s", i, now, pid)
 		}
 		a.poll("the patch", func() bool { st := a.of(pid); return st["value"] == "2" })
+		a.waitLogFrom(from, "patched value")
 	}
 	a.patched(a.edit("main.c", "return 2;", "return 3;"), "value")
 	a.want(a.next(), "value", "3", "pid", pid)
