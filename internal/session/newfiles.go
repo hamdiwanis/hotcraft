@@ -576,7 +576,7 @@ func (s *Session) Patch(ctx context.Context, files map[string]bool, current func
 	if err != nil {
 		again := err.Error() == n.said
 		n.said = err.Error()
-		if again && len(hit) == 0 && !n.strayed && (!later || !s.Rebuilds || !errors.As(err, &re)) {
+		if again && len(hit) == 0 && len(s.refused(files)) == 0 && !n.strayed && (!later || !s.Rebuilds || !errors.As(err, &re)) {
 			return nil, &Repeated{err}
 		}
 		n.refused = began

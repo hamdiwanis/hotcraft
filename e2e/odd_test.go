@@ -197,9 +197,12 @@ func TestOddFiles(t *testing.T) {
 	a.want(a.next(), "low", "1")
 
 	low := oddFiles["low.S"]
+	a.refused(a.hears(func() { a.put("low.S", strings.Replace(low, "movl $1", "movl $3", 1)) }), "low.S is assembly, which hotcraft can't patch")
 	contains(t, a.hears(func() {
-		a.put("low.S", strings.Replace(low, "movl $1", "movl $3", 1))
+		a.cmd.Process.Signal(syscall.SIGSTOP) // or it may take them for two saves
+		a.put("low.S", strings.Replace(low, "movl $1", "movl $4", 1))
 		a.put("unpack.c", "int unpack(int n) { return n }\n")
+		a.cmd.Process.Signal(syscall.SIGCONT)
 	}), "compile error")
 	a.refused(a.hears(func() { a.put("unpack.c", oddFiles["unpack.c"]) }), "low.S is assembly, which hotcraft can't patch")
 }
