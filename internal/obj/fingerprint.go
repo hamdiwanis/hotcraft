@@ -268,6 +268,9 @@ func (f *File) Constant(r Reloc) []byte {
 		return nil
 	}
 	b, start := r.Sym.Atom.merged(r, r.Sym)
+	if a := r.Sym.Atom; a.CStrings {
+		b, start = Merged(a.Data, 0, 1, true), 0
+	}
 	if at := constant(r, r.Sym) - start; at >= 0 && at < int64(len(b)) {
 		return b[at:]
 	}

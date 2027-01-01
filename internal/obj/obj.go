@@ -47,6 +47,7 @@ type Atom struct {
 	Names    []*Sym // named symbols at offset 0
 	EntSize  uint64 // of a section whose constants the linker merges
 	Strings  bool   // each of those ends with a zero, and EntSize is that of a character
+	CStrings bool   // it's one text, as in a Mac's object file
 	Group    string // of all files' sections with this name, a linker takes one file's
 	Index    int
 	Addr     uint64 // in the debug information
