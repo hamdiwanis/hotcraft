@@ -483,7 +483,11 @@ func (r *runner) detach(sig os.Signal) error {
 	default:
 	}
 	r.wait(func() { r.s.Ran() }) // after a count, hcc can only attach again if the code is as before
-	r.say("·", "pid %d goes on with the code it has now", r.pid)
+	if len(r.crashes) > 0 {
+		r.say("·", "pid %d ends now: it crashed, and only waited for hcc", r.pid)
+	} else {
+		r.say("·", "pid %d goes on with the code it has now", r.pid)
+	}
 	return ended{0}
 }
 
@@ -808,6 +812,9 @@ func (r *runner) over(err error) error {
 	r.life = life{}
 	if r.first != nil {
 		return r.departed(hopeless)
+	}
+	if r.pid != 0 && hopeless != nil {
+		r.tell(control.Event{Event: "crashed", Signal: hopeless.Signal.String()}, "✗", "%s\nIt can't go on: %s", what(hopeless, r.verbose), hopeless.Hopeless)
 	}
 	if r.pid != 0 {
 		r.say("·", "the program ended")

@@ -102,7 +102,11 @@ functions were patched and when: start the program again first. If only your
 libraries were patched, it attaches and leaves those alone. You can attach as often
 as you like, but patched libraries and `hcc ran` each leave some memory in use: after
 about 60 such times, the program needs a restart. hcc never restarts a
-program that it didn't start, and such a program doesn't wait after a crash.
+program that it didn't start.
+
+After a [crash](restart.md), such a program waits for the next save too. If you end hcc
+then, the program ends. It also ends if its stack is full, and if it crashes when no hcc
+is there.
 
 On Linux the program has to be dynamically linked, with glibc 2.34 or newer. With an
 older glibc, it also has to be linked with `-pthread` and `-ldl`. Many systems let only

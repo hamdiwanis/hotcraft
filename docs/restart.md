@@ -62,8 +62,8 @@ one that your program has made itself, such as a loop around an atomic variable.
 function may crash while it holds one, start the program again.
 
 A program that handles crashes itself, as those with a crash reporter or
-AddressSanitizer do, goes on doing that. One that `hcc attach` edits ends after a
-crash, as it would without hcc.
+AddressSanitizer do, goes on doing that. One that `hcc attach` edits waits too, until
+you end hcc: then it ends, as it would without hcc.
 
 ## Debugger
 

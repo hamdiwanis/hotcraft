@@ -815,19 +815,80 @@ func TestAttachEnd(t *testing.T) {
 	}
 }
 
-// hotcraft doesn't have its memory, so it ends as it would without.
+// caught returns which signals the program handles, as the kernel says it.
+func caught(t *testing.T, pid int) string {
+	t.Helper()
+	if runtime.GOOS != "linux" {
+		return ""
+	}
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+	_, after, ok := strings.Cut(string(b), "\nSigCgt:")
+	if err != nil || !ok {
+		t.Fatalf("no signals in the status of %d: %v", pid, err)
+	}
+	return strings.Fields(after)[0]
+}
+
 func TestAttachCrash(t *testing.T) {
 	t.Parallel()
 	a, cmd := alone(t, "crash")
+	own := caught(t, cmd.Process.Pid)
 	a.attach(cmd)
 	a.waitLog("watching")
-	a.tryEdit("main.cpp", "\tcounter++;\n", null+"\tcounter++;\n")
-	a.ends(0)
+	a.detach()
+	a.poll("the agent to take its handlers back", func() bool { return caught(t, cmd.Process.Pid) == own })
+
+	a.attach(cmd)
+	a.waitLog("watching")
+	before := a.next()
+	a.matches(a.crashes("\tcounter++;\n", null+"\tcounter++;\n"), `\(segmentation fault\) in args\(int, .*\) at main\.cpp:\d+, called by main at`)
+	a.says("status", "waiting after a crash")
+	a.matches(a.goesOn(null, ""), `args\(.*\) runs again`)
+	before = a.kept(before)
+	a.want(before, "pid", strconv.Itoa(cmd.Process.Pid))
+	a.matches(a.crashes("n < 8", "n < 7"), `in __assert\w+, called by checked\(int\)`)
+	a.matches(a.goesOn("n < 7", "n < 8"), `checked\(int\) runs again`)
+	a.kept(before)
+
+	a.crashes("\tcounter++;\n", null+"\tcounter++;\n")
+	a.detach()
+	crashed(t, cmd)
+	if log := strings.Join(a.snapshot(&a.log), "\n"); !strings.Contains(log, "ends now: it crashed") || strings.Contains(log, "goes on with the code it has") {
+		t.Errorf("hotcraft said %s", log)
+	}
+}
+
+func crashed(t *testing.T, cmd *exec.Cmd) {
+	t.Helper()
 	if err := cmd.Wait(); err == nil || err.Error() != "signal: segmentation fault" && err.Error() != "signal: segmentation fault (core dumped)" {
 		t.Errorf("the program ended with %v", err)
 	}
-	if log := strings.Join(a.snapshot(&a.log), "\n"); !strings.Contains(log, "the program ended") || strings.Contains(log, "waits") {
-		t.Errorf("hotcraft said %s", log)
+}
+
+// The main thread of a program that was running has no second stack for a signal.
+func TestAttachCrashFull(t *testing.T) {
+	t.Parallel()
+	attachedCrash(t, "depth(here - 1)", "depth(here + 1)", "the program ended")
+}
+
+func TestAttachCrashHopeless(t *testing.T) {
+	t.Parallel()
+	attachedCrash(t, "l(mutex);", "l(mutex); "+null, "the program crashed (segmentation fault) in ", "It can't go on: ", "the program ended")
+}
+
+func attachedCrash(t *testing.T, old, crash string, said ...string) {
+	t.Helper()
+	a, cmd := alone(t, "crash")
+	a.attach(cmd)
+	a.waitLog("watching")
+	a.tryEdit("main.cpp", old, crash)
+	a.ends(0)
+	crashed(t, cmd)
+	log := strings.Join(a.snapshot(&a.log), "\n")
+	for _, s := range said {
+		if !strings.Contains(log, s) || strings.Contains(log, "It waits") {
+			t.Errorf("want %q in %s", s, log)
+		}
 	}
 }
 

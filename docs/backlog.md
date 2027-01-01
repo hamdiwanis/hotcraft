@@ -50,8 +50,7 @@ After this, hotcraft is an honest alternative for debug builds.
 - *Done.* **Change a loop while it runs,** without a restart. Live++ says its way of
   patching can't do this. [What moves and what doesn't](spike-results.md#functions-that-never-return).
   With clang on arm64, hcc can't move the variables of a running call.
-- *Done, on Linux and macOS. An attached program still ends after a crash; 9 isn't there
-  for it. To test together once it is there: attached programs with 16.*
+- *Done, on Linux and macOS. An attached program also waits after a crash.*
   **`hcc attach PID`** for programs that are already running. Live++ needs its
   agent in the program, so this isn't needed to match it.
 - *Not started, and only worth it if someone misses it.* **Go on after hcc was killed.**

@@ -651,9 +651,9 @@ ends as it would have without it:
   doing so, and hotcraft sees nothing of the crash. With AddressSanitizer you get
   its report, and the program ends. With gcc's `-fsanitize=undefined` the program
   waits as usual.
-- A program that hcc attached to ends after a crash, as it would without hcc.
 - Only the main thread survives a full stack: it needs a second stack for the
-  handler, and that of other threads is the program's business.
+  handler, and that of other threads is the program's business. After `hcc attach`,
+  the main thread doesn't either.
 
 All of this works on macOS too. There, dividing a number by zero isn't a crash: the
 processor gives 0.

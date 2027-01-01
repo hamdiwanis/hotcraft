@@ -3343,7 +3343,7 @@ static int enter(int fd) {
 	if (greet(fd)) return -1;
 	if (held && !requests(fd)) return -1;
 	sigset_t mask;
-	if (!joined && !pthread_sigmask(SIG_SETMASK, 0, &mask)) crash_init(&mask);
+	if (!pthread_sigmask(SIG_SETMASK, 0, &mask)) crash_init(&mask);
 	int rc = start_serving(fd);
 	if (rc) crash_end();
 	return rc;
@@ -3418,7 +3418,7 @@ static void follow_forks(void) {
 }
 
 // hotcraft_connect is what a debugger calls after loading the agent into a
-// program that is already running. Its crashes stay its own.
+// program that is already running.
 __attribute__((visibility("default"))) int hotcraft_connect(const char *path) {
 	hotcraft_idle = 0;
 	snprintf(link_to.path, sizeof link_to.path, "%s", path);
@@ -3440,6 +3440,7 @@ __attribute__((visibility("default"))) void *hotcraft_attach(const struct attach
 	char c;
 	hotcraft_idle = 0;
 	if (greet(on_link(a.fd))) return 0;
+	crash_init(0);
 	// The first request comes when hotcraft is done with the memory it used.
 	if (recv(a.fd, &c, 1, MSG_PEEK) == 1) munmap(a.mem, a.size);
 	return serve((void *)(intptr_t)a.fd);
