@@ -211,6 +211,9 @@ func startChild(t *testing.T, life int) (*exec.Cmd, *[counters + 1]atomic.Uint64
 	}
 	cmd := exec.Command(os.Args[0])
 	cmd.Env = append(os.Environ(), "PAUSE_TEST_CHILD="+name, "PAUSE_TEST_LIFE="+strconv.Itoa(life))
+	if os.Getenv("PAUSE_TEST_WAITS") != "" {
+		cmd.Env = append(cmd.Env, "GODEBUG=asyncpreemptoff=1") // Go's own signals also end a waiting call early
+	}
 	cmd.Stderr = os.Stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
