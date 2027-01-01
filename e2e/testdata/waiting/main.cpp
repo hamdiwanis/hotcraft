@@ -123,11 +123,16 @@ KEEP Task sum(std::string name, int n) {
 	co_return all + (int)name.size();
 }
 
+KEEP Gen numbered() {
+	static int n;
+	n++;
+	co_yield n;
+}
+
 template <class F> KEEP static int first(F begin) {
 	Gen g = begin();
 	return g.next();
 }
-
 
 int main() {
 	Scale scale{3};
@@ -158,9 +163,9 @@ int main() {
 			last = tasks.front().h.promise().v;
 			tasks.pop_front();
 		}
-		printf("tick=%d old=%d new=%d member=%d lambda=%d inside=%d deep=%d sum=%d caught=%d waiting=%d live=%d bad=%d olds=%d pid=%d\n", tick, old.next() - tick,
+		printf("tick=%d old=%d new=%d member=%d lambda=%d inside=%d deep=%d sum=%d caught=%d waiting=%d live=%d bad=%d olds=%d order=%d pid=%d\n", tick, old.next() - tick,
 			first([] { return count(2000); }), first([&] { return scale.times("four", std::make_unique<int>(5), {}); }), first([] { return closure(7); }),
-			first([] { return inside(50); }), deep.next(), last, caught, (int)failing.size(), live, bad, member.next() + lambda.next() - tick, (int)getpid());
+			first([] { return inside(50); }), deep.next(), last, caught, (int)failing.size(), live, bad, member.next() + lambda.next() - tick, first(numbered) - tick, (int)getpid());
 		fflush(stdout);
 		usleep(5000);
 	}

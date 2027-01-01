@@ -81,7 +81,7 @@ hcc that it is about:
 | `moved` | Functions whose running loop went on in the new code. |
 | `added` | New functions and variables. |
 | `kept` | Variables whose new initial value waits for a restart, or for a build if they are in a library. |
-| `unsure` | Why a part of the save has no effect, such as a function that is removed but may still run. In `ran`, why functions that ran may be missing. |
+| `unsure` | Why a part of the save has no effect, such as a function that is removed but may still run, or a coroutine that goes on in its old code. In `ran`, why functions that ran may be missing. |
 | `reasons` | Why the save can't be patched in, why the program restarts, or why a running loop keeps its old code. |
 | `files` | Full paths of the saved files. |
 | `duration_ms` | Milliseconds since the save was seen, or since the restart was asked for. |

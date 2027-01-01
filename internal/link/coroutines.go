@@ -26,13 +26,14 @@ func (l *linker) coroutines() {
 		for more := true; more; {
 			more = false
 			for of, atoms := range is {
-				if !changed[of] && slices.ContainsFunc(atoms, func(a *obj.Atom) bool { return resumes(a, changed, 0) }) {
+				if !changed[of] && len(was[of]) > 0 && slices.ContainsFunc(atoms, func(a *obj.Atom) bool { return resumes(c.New, a, changed) }) {
 					changed[of], more = true, true
 				}
 			}
 		}
 		for _, of := range slices.Sorted(maps.Keys(changed)) {
-			if !changed[of] || l.pinned(c, of, is[of]) {
+			has := slices.ContainsFunc(was[of], func(a *obj.Atom) bool { return l.Program.find(c.Source, a) != nil })
+			if !changed[of] || !has || l.pinned(c, of, is[of]) {
 				continue
 			}
 			if !l.canBegin(c.New, of) {
@@ -73,17 +74,20 @@ func (l *linker) alike(c Change, a *obj.Atom) bool {
 
 // resumes reports whether code knows the functions of one of these coroutines: an
 // optimising compiler may have put that one's frame into its own.
-func resumes(a *obj.Atom, of map[string]bool, depth int) bool {
-	return slices.ContainsFunc(a.Relocs, func(r obj.Reloc) bool {
-		t := r.Sym.Atom
-		switch {
-		case t == nil || t == a || depth > 8:
-			return false
-		case coroutine(t) != "":
-			return of[coroutine(t)]
+func resumes(f *obj.File, a *obj.Atom, of map[string]bool) bool {
+	knows := func(r obj.Reloc) bool { return r.Sym.Atom != nil && of[coroutine(r.Sym.Atom)] }
+	seen := []*obj.Atom{a}
+	for i := 0; i < len(seen); i++ {
+		for _, r := range seen[i].Relocs {
+			if knows(r) || slices.ContainsFunc(f.Behind(seen[i], r), knows) {
+				return true
+			}
+			if t := r.Sym.Atom; t != nil && obj.IsPart(t.Name()) && !slices.Contains(seen, t) {
+				seen = append(seen, t)
+			}
 		}
-		return (obj.IsPart(t.Name()) || t.Kind != obj.Text) && resumes(t, of, depth+1)
-	})
+	}
+	return false
 }
 
 // pinned reports whether a coroutine can't have two versions. In an unoptimised
@@ -102,7 +106,7 @@ func (l *linker) pinned(c Change, of string, atoms []*obj.Atom) bool {
 // does that without a call.
 func (l *linker) canBegin(f *obj.File, of string) bool {
 	return slices.ContainsFunc(f.Atoms, func(a *obj.Atom) bool {
-		return a.Kind == obj.Text && !obj.IsStartup(a.Name()) && !obj.IsPart(a.Name()) && coroutine(a) != of && !l.isSpent(f, a) && resumes(a, map[string]bool{of: true}, 0)
+		return a.Kind == obj.Text && !obj.IsStartup(a.Name()) && !obj.IsPart(a.Name()) && coroutine(a) != of && !l.isSpent(f, a) && resumes(f, a, map[string]bool{of: true})
 	})
 }
 
@@ -111,6 +115,7 @@ func (l *linker) begin(c Change, of string, was, is []*obj.Atom) {
 	for _, a := range was {
 		if k := l.Program.find(c.Source, a); k != nil {
 			l.begun = append(l.begun, swap{k, &place{file: l.Objects[c.Source], source: c.Source, atom: a}, c.Source})
+			l.patch.Waiting = append(l.patch.Waiting, Redirect{At: k.Addr, Name: a.Name(), Source: c.Source, Size: k.Size})
 		}
 	}
 	for _, a := range is {

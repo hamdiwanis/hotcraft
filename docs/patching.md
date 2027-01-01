@@ -8,6 +8,7 @@ These changes go live at the next save, and the program keeps its memory:
 - new functions, and functions with other parameters
 - new variables, constants and texts, also objects such as a `std::string`
 - lambdas: new ones, changed ones, moved and removed
+- [coroutines](#coroutines), for those that begin after the save
 - functions that move to another file, and [new files](#new-files)
 - your [shared libraries](#shared-libraries), also those that the program loads later
 - a [loop that never ends](#a-loop-that-never-ends), such as the one in `main`
@@ -44,6 +45,14 @@ A main loop is never called again, so hcc leads it to the new code while it runs
 That works if the change is inside the loop. A change in front of it has no effect
 any more, so that needs a restart. If you put what happens in one round into a
 function of its own, you can change all of it.
+
+## Coroutines
+
+A coroutine that waits has its variables where its old code put them. So it goes on with
+the old code until it ends, and those that begin after the save have the new code. hcc
+says so with the patch: `coroutines that began before go on in their old code until they
+end: load()`. One that never ends gets the edit with a restart. To change more without
+one, have it call normal functions: those change for all coroutines.
 
 ## New files
 

@@ -442,6 +442,7 @@ func (s *Session) gone(m *module) {
 	moved := func(o link.Moved) bool { return inside(o.From) }
 	s.old.all, s.old.vars = slices.DeleteFunc(s.old.all, moved), slices.DeleteFunc(s.old.vars, moved)
 	maps.DeleteFunc(s.replaced, func(at uint64, _ *replaced) bool { return inside(at) })
+	maps.DeleteFunc(s.resumes, func(_ uint64, f *function) bool { return f.in == m })
 	s.patched = slices.DeleteFunc(s.patched, func(f Function) bool { return f.of.in == m })
 	maps.DeleteFunc(s.calls.stubs, func(at [2]uint64, _ stub) bool { return inside(at[0]) })
 	maps.DeleteFunc(s.calls.on, func(f *counted, _ bool) bool { return f.in == m })
@@ -2104,6 +2105,14 @@ func (s *Session) change(mods []*module, patches []*link.Patch, units map[*part]
 	s.old.add(patches)
 	res.Patched, res.Added, res.Fresh, res.Kept, res.Old = about.functions, unique(added), unique(fresh), unique(kept), unique(old)
 	res.Begun = unique(begun)
+	for i, p := range patches {
+		for _, r := range p.Waiting {
+			if s.resumes == nil {
+				s.resumes = map[uint64]*function{}
+			}
+			s.resumes[r.At] = &function{in: mods[i], name: r.Name, source: r.Source, at: r.At, from: r.At, to: r.At + r.Size, patched: s.added(r.At), old: true}
+		}
+	}
 	res.Filling = append(res.Filling, s.filling()...)
 	// A library that is closed from here on doesn't matter.
 	if err := s.arm(); err != nil && !errors.Is(err, agent.ErrClosed) {

@@ -68,6 +68,16 @@ func (f *File) base(a *Atom, off int64) int64 {
 	return base
 }
 
+// Behind lists the references in the part of an atom that one from a function leads to.
+func (f *File) Behind(a *Atom, r Reloc) []Reloc {
+	t := r.Sym.Atom
+	if t == nil || t.Kind == Text {
+		return nil
+	}
+	from := f.base(t, f.At(a, r, r.Sym))
+	return slices.DeleteFunc(slices.Clone(t.Relocs), func(r Reloc) bool { return f.base(t, int64(r.Off)) != from })
+}
+
 // direct reports whether a function calls or jumps to what r names, and
 // doesn't take its address.
 func (a *Atom) direct(r Reloc) bool {

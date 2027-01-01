@@ -445,8 +445,8 @@ func same(old, new string) bool {
 // has another one, though the name is the same.
 var holder = regexp.MustCompile(`^std::__\w+::__function::__\w+<\(lambda\)`)
 
-// frame matches what compilers call a coroutine's. Only its own functions know that layout,
-// and each coroutine stays with those that it began with.
+// frame matches the name of a coroutine's frame. Only its own functions use one,
+// and a coroutine stays with those that it began with.
 var frame = regexp.MustCompile(`\.(Frame|coro_frame_ty)\b`)
 
 // Changed lists the types whose layout differs, among those both files have.
@@ -721,7 +721,9 @@ func walk(d *data, r *dwarf.Reader, scope string, out Types, calls *operators) e
 			calls.member = false
 			spec, ok := e.Val(dwarf.AttrSpecification).(dwarf.Offset)
 			symbol := calls.symbol(e)
-			if e.Val(dwarf.AttrLowpc) != nil {
+			// clang gives all functions of a coroutine the name of the one that begins it.
+			at, code := e.Val(dwarf.AttrLowpc).(uint64)
+			if of, _ := obj.Coroutine(calls.objects.names[at]); code && of == "" {
 				calls.later = append(calls.later, func() error { return function(d, e, symbol, in, out) })
 			}
 			if ok && symbol != "" {

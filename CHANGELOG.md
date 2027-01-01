@@ -15,6 +15,9 @@ What changes for people who use hotcraft. The newest version comes first.
 - With `-children`, hcc also edits the processes of the same program that your program starts
   itself, and goes on with a program that starts itself again with `exec`. See
   [the manual](docs/processes.md#a-program-that-starts-itself-again).
+- A changed C++20 coroutine goes live. Those that began before the save go on in their old code
+  until they end, and hcc says so. Until now, hcc asked for a restart. What is still refused is
+  in [When hcc refuses](docs/refusals.md).
 
 ## 0.2.0 (1 January 2027)
 

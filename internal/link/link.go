@@ -196,6 +196,7 @@ type Patch struct {
 	Recast             []Redirect // functions whose parameters or result changed: At, Name and Source
 	Nested             []Redirect // likewise, those that weren't redirected because old code has other frames
 	Begun              []string   // changed coroutines: those that began before go on in their old code
+	Waiting            []Redirect // that code: At, Name, Source and Size
 
 	recast []string // functions that weren't redirected: old callers need the old ones
 

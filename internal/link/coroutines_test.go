@@ -36,7 +36,7 @@ int sum() { Gen a = all(1), b = other(2); return a.next() + b.next(); }
 
 func TestCoroutines(t *testing.T) {
 	eachCompiler(t, func(t *testing.T, cxx string) {
-		clang := isClang(t, cxx)
+		clang, count, all := isClang(t, cxx), prefix()+"_ZL5counti", prefix()+"_Z3alli"
 		for _, level := range []string{"-O0", "-O2"} {
 			open := obj.Open
 			if level == "-O2" {
@@ -73,9 +73,9 @@ func TestCoroutines(t *testing.T) {
 				}
 				return out
 			}
-			along := []string{"_ZL5counti"}
+			along := []string{count}
 			if level == "-O2" { // the one around it begins it
-				along = []string{"_Z3alli", "_ZL5counti"}
+				along = []string{all, count}
 			}
 			p, src, old := start(), generators, map[uint64]string{}
 			for _, e := range []struct {
@@ -85,12 +85,12 @@ func TestCoroutines(t *testing.T) {
 				{"a body", "co_yield i;", "co_yield -i;", along},
 				{"again", "co_yield -i;", "co_yield i * 5;", along},
 				{"a variable more", "for (int i = 0;; i++) {", "for (long i = 0, j = from;; i++, j--) { co_yield j;", along},
-				{"only the one around it", "in.next() * 10", "in.next() * 20", []string{"_Z3alli"}},
+				{"only the one around it", "in.next() * 10", "in.next() * 20", []string{all}},
 				{"another function", "x + calls++", "x - calls++", nil},
 				{"back", "for (long i = 0, j = from;; i++, j--) { co_yield j;", "for (int i = 0;; i++) {", along},
 			} {
 				if src = strings.Replace(src, e.from, e.to, 1); e.name == "another function" && level == "-O2" {
-					refused(t, p, "a coroutine that began in the old code of _ZL5counti may still wait", Change{Source: "a.c", New: read(src)})
+					refused(t, p, "a coroutine that began in the old code of "+count+" may still wait", Change{Source: "a.c", New: read(src)})
 					src = strings.Replace(src, e.to, e.from, 1)
 					continue
 				}
@@ -130,11 +130,11 @@ func TestCoroutines(t *testing.T) {
 				t.Error("the old code is forgotten")
 			}
 			carried := Change{Source: "a.c", New: read(strings.Replace(generators, "co_yield i;", "co_yield -i;", 1)), Carry: true}
-			refused(t, p, "a layout changed, and a coroutine that waits may still use the old one: _ZL5counti", carried)
+			refused(t, p, "a layout changed, and a coroutine that waits may still use the old one: "+count, carried)
 			refused(t, start(), "a coroutine changed, and one that waits would go on in the new code", carried)
 
+			head, _, _ := strings.Cut(generators, "int calls;")
 			if level == "-O2" {
-				head, _, _ := strings.Cut(generators, "__attribute__")
 				p := started("linux", map[string]*obj.File{"a.c": read(head + "Gen one() { co_yield 1; }\n")})
 				p.Optimised, p.Lookup = map[string]bool{"a.c": true}, func(string) (uint64, error) { return 9 << 20, nil }
 				p.live(t, Change{Source: "a.c", New: read(head + "Gen one() { co_yield 2; }\n")})
@@ -142,6 +142,28 @@ func TestCoroutines(t *testing.T) {
 				p.live(t, none)
 				if _, err := Deoptimize([]Part{{p, []Change{none}}}); err == nil || !strings.Contains(err.Error(), "_Z3onev is a coroutine") {
 					t.Errorf("without optimisation: %v", err)
+				}
+			}
+
+			p = start()
+			for n := range p.Locals["a.c"] {
+				if of, _ := obj.Coroutine(n); of != "" && strings.HasSuffix(obj.Begins(of), "_ZL5counti") {
+					delete(p.Locals["a.c"], n)
+				}
+			}
+			another := strings.NewReplacer("co_yield i;", "co_yield -i;", "int sum()", "Gen added(int from) { Gen in = count(from); co_yield in.next(); }\nint sum()").Replace(generators)
+			if l := p.live(t, Change{Source: "a.c", New: read(another)}); slices.Contains(l.Begun, count) || slices.Contains(l.Begun, prefix()+"_Z5addedi") {
+				t.Errorf("the program didn't have all of %q", l.Begun)
+			}
+
+			if level == "-O0" {
+				const moves = "__attribute__((noinline)) Gen other(int from) { for (;;) co_yield from * 3; }\n"
+				p = started("linux", map[string]*obj.File{"a.c": read(generators), "b.c": read(head)})
+				p.Lookup = func(string) (uint64, error) { return 9 << 20, nil }
+				left := Change{Source: "a.c", New: read(strings.Replace(generators, moves, "Gen other(int from);\n", 1))}
+				refused(t, p, "a coroutine changed, and one that waits would go on in the new code", left, Change{Source: "b.c", New: read(head + strings.Replace(moves, "from * 3", "from * 4", 1))})
+				if l := p.live(t, left, Change{Source: "b.c", New: read(head + moves)}); len(l.Begun) > 0 {
+					t.Errorf("moved to another file: new ones of %q", l.Begun)
 				}
 			}
 

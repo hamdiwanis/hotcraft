@@ -185,6 +185,7 @@ type running struct {
 	stopped  map[*Crash]bool      // threads that wait after a crash
 	early    []*Crash             // those that crashed before the last patch, until Crashed returns them
 	replaced map[uint64]*replaced // by the address of the program's own copy
+	resumes  map[uint64]*function // that coroutines which began before a patch go on with, by address
 	calls    calls
 	patched  []Function
 	old      olds

@@ -98,7 +98,7 @@ func (s *Session) functions(pcs []uint64) map[uint64]*function {
 			r.source = "" // the function may be in another file now
 		}
 		if s.added(r.live.at) {
-			add(function{in: r.in, name: r.name, source: r.source, at: at, from: r.live.at, to: r.live.to, patched: true, entered: r.entered()})
+			add(function{in: r.in, name: r.name, source: r.source, at: at, from: r.live.at, to: r.live.to, patched: true, old: s.resumes[at] != nil, entered: r.entered()})
 		}
 		for _, o := range r.old {
 			add(function{in: r.in, name: r.name, source: r.source, at: at, from: o.at, to: o.to, old: true})
@@ -106,6 +106,9 @@ func (s *Session) functions(pcs []uint64) map[uint64]*function {
 		for _, v := range r.moved {
 			add(function{in: r.in, name: r.name, source: r.source, at: at, from: v.at, to: v.to, old: true})
 		}
+	}
+	for _, f := range s.resumes {
+		add(*f)
 	}
 	for _, m := range s.modules() {
 		known := func(source string, t map[string]*link.Known) {
@@ -358,7 +361,7 @@ func (d *finder) module(m *module) *dwarf.Data {
 }
 
 func (d *finder) find(f *function, pc uint64) (layout.Code, bool) {
-	if f.old && f.from != f.at {
+	if f.old && (f.from != f.at || f.patched) {
 		return layout.Code{}, false // the object file has newer code
 	}
 	if runtime.GOOS == "linux" && (!f.patched && f.from == f.at || f.patched && f.built()) {
@@ -601,11 +604,15 @@ func (s *Session) Plan(c *Crash, r *Result) (*Way, error) {
 		changed = r.funcs
 	}
 	i := c.pick(func(f *function) bool { return slices.Contains(changed, f.at) })
-	if i < 0 {
+	direct := i >= 0
+	if !direct {
 		i = c.pick(func(f *function) bool { return !library.MatchString(bare(f.name)) && again(f) == nil })
 	}
 	if i < 0 {
 		return nil, errors.New("no function on its stack can run again")
+	}
+	if n, name := c.outdated(s.resumes); r != nil && n >= 0 && (n <= i || !direct && slices.Contains(r.Begun, name)) {
+		return nil, fmt.Errorf("%s is a coroutine that goes on in its old code", name)
 	}
 	w, err := s.rerun(c, i)
 	if errors.Is(err, errArguments) {
@@ -614,6 +621,16 @@ func (s *Session) Plan(c *Crash, r *Result) (*Way, error) {
 		}
 	}
 	return w, err
+}
+
+// outdated finds the innermost call of a coroutine that has new code, but not for this one.
+func (c *Crash) outdated(resumes map[uint64]*function) (int, string) {
+	n := slices.IndexFunc(c.calls, func(f call) bool { return f.fn != nil && resumes[f.fn.at] != nil })
+	if n < 0 {
+		return n, ""
+	}
+	of, _ := obj.Coroutine(c.calls[n].fn.name)
+	return n, demangle([]string{obj.Begins(of)})[0]
 }
 
 func (c *Crash) pick(want func(*function) bool) int {

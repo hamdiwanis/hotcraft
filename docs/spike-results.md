@@ -1664,8 +1664,15 @@ new code doesn't fit. If only the nested one changes, old code gets it too.
   optimised file, only the code of a lambda can change: adding, removing or moving
   one is refused, because such a file doesn't have the code of each. If several of
   a function change in one save, the source must show that each stayed in its place.
-- **A changed coroutine is refused:** one that waits would go on in the new code
-  with the variables of the old.
+- **A coroutine that waits keeps its old code until it ends.** Its frame has the
+  addresses of its functions, and its variables where those expect them. So hcc leaves
+  them as they are, and gives new copies of all of them to the coroutines that begin
+  after the save. hcc doesn't move a waiting one to the new code, even if its frame looks the
+  same: a variable that the new code sets before the place where it waits would have no
+  value. It can't see whether one still waits either. In an optimised file, old code may be
+  fitted to what it calls, so a later change of such a function is refused. That was
+  tested with gcc 13 and clang 18 on x86-64, at `-O0` and `-O2`. Other versions of
+  them, and clang for arm64, were only tested with object files.
 - **Some edits of a function that never returns need a restart,** see
   [Functions that never return](#functions-that-never-return). Moving the loop's
   body into a function of its own makes all of it editable. In an optimised

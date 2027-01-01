@@ -119,5 +119,6 @@ after Ctrl-Z. `epoll_wait` and sockets with a timeout wait their full time again
 - Counting patched functions with `--coverage` or `-fprofile-generate`
 - Windows and Intel Macs
 
-These need a restart: a new field in a struct without [hooks](hooks.md), a changed
-coroutine, and new parameters of `main`.
+These need a restart: a new field in a struct without [hooks](hooks.md), a new field in
+the `promise_type` of a coroutine, an edit for a [coroutine](patching.md#coroutines) that
+waits already, and new parameters of `main`.
