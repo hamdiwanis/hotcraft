@@ -278,7 +278,7 @@ func folded(apart, main *obj.File, a *obj.Atom) string {
 				continue
 			}
 			for _, r := range b.Relocs {
-				if r.Sym.Atom == m.Atom {
+				if r.Sym.Atom == m.Atom && r.Kind != obj.Page21 { // another reference has the rest of its address
 					uses++
 				}
 			}
