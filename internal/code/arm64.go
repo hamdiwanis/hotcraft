@@ -70,9 +70,10 @@ func arm64(b []byte) (insn, error) {
 		}
 	case w&0xff000000 == 0xd4000000:
 		in.flow = jump
+	case w&0xff200000 == 0xd5200000: // mrs
+		write(d)
 	case w&0xff000000 == 0xd5000000:
 		read(d)
-		write(d)
 
 	case w&0x1f000000 == 0x10000000: // adr, adrp
 		write(d)

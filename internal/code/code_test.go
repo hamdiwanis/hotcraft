@@ -261,6 +261,17 @@ func TestKept(t *testing.T) {
 	}
 }
 
+func TestSystemRegisters(t *testing.T) {
+	// mrs x0, tpidr_el0; ldr w0, [x0]; ret
+	if f, err := Read("arm64", []byte("\x40\xd0\x3b\xd5\x00\x00\x40\xb9\xc0\x03\x5f\xd6"), nil); err != nil || len(f.Used) != 0 {
+		t.Errorf("the thread pointer is read: %+v, %v", f, err)
+	}
+	// msr nzcv, x1; ret
+	if f, err := Read("arm64", []byte("\x01\x42\x1b\xd5\xc0\x03\x5f\xd6"), nil); err != nil || f.Used[1] != 8 {
+		t.Errorf("an argument goes to a system register: %+v, %v", f, err)
+	}
+}
+
 func TestBits(t *testing.T) {
 	// mulx %rdi,%rax,%rcx writes rcx, so what is saved isn't an argument.
 	code := "\x55\x48\x89\xe5\xc4\xe2\xfb\xf6\xcf\x48\x89\x4d\xf8\x5d\xc3"
