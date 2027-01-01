@@ -5,7 +5,7 @@
 
 void spin(void **stack);
 #ifdef __aarch64__
-#define LOOP "mov sp,x0\n1: yield\nb 1b\nnop\n"
+#define LOOP ".cfi_def_cfa sp,16\n.cfi_offset x30,-16\nmov sp,x0\n1: yield\nb 1b\nnop\n"
 #else
 #define LOOP "mov %rdi,%rsp\n1: pause\njmp 1b\nnop\n"
 #endif
