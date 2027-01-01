@@ -30,10 +30,10 @@ func (a *app) notSwitched(cmd, file, why string) {
 	}
 }
 
-// Clang for arm64 macOS makes one variable of a file's static ones with -O3.
+// Clang for arm64 makes one variable of a file's static ones with -O3.
 func TestDeoptimizeMerged(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("only on macOS")
+	if runtime.GOARCH != "arm64" || !clang(t) {
+		t.Skip("only with clang for arm64")
 	}
 	t.Parallel()
 	a := buildWith(t, "opt", func(string) []string { return []string{"-g", "-O3", "-DFLAG=bool"} })
@@ -53,7 +53,7 @@ func TestDeoptimize(t *testing.T) {
 		t.Run(l, func(t *testing.T) {
 			t.Parallel()
 			flags := []string{"-g", l, "-DFLAG=bool"}
-			if runtime.GOOS == "darwin" && l == "-O3" {
+			if runtime.GOARCH == "arm64" && l == "-O3" && clang(t) {
 				flags = append(flags, "-mno-global-merge")
 			}
 			a := buildWith(t, "opt", func(string) []string { return flags })

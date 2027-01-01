@@ -148,7 +148,7 @@ int main(int argc, char **argv) {
 	if (is("static")) in_static();
 	if (is("object")) in_object();
 	if (is("each")) each_round();
-	pthread_t t;
+	pthread_t t = 0; // or it has what an earlier call left there
 	if (is("thread")) pthread_create(&t, nullptr, watch, &get());
 	if (is("main")) {
 		Hero &h = get();

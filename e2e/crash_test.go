@@ -457,7 +457,7 @@ func TestCrashHopeless(t *testing.T) {
 		{"lock", "l(mutex);", "l(mutex); " + null, "std::lock_guard<std::mutex>"},
 		{"object", "g(&opened);", "g(&opened); " + null, "guarded(int) has an object that must be destroyed (it calls Guard::~Guard())"},
 		{"heap", "return \"one\";", "free((void *)8); return \"one\";", "so the heap is damaged"},
-		{"stack", "return \"one\";", "volatile char b[8]; for (int i = 0; i < 64; i++) b[i] = 'A'; " + null + " return \"one\";", "its stack is damaged"},
+		{"stack", "return \"one\";", "volatile char b[8]; getpid(); for (int i = 0; i < 64; i++) b[i] = 'A'; " + null + " return \"one\";", "its stack is damaged"},
 	}
 	if runtime.GOOS == "darwin" || runtime.GOARCH == "amd64" { // elsewhere, a frame is above what a function returns with
 		cases = append(cases, struct{ name, old, crash, why string }{"caller", "return \"one\";",
