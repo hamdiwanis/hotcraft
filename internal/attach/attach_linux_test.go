@@ -494,6 +494,11 @@ func TestEveryThread(t *testing.T) {
 				}
 				return nil
 			})
+			for _, th := range tasks { // what comes next may stop them at once
+				if by := status(target.proc("task/"+th.Name()+"/status"), "TracerPid"); by != "0" && by != "" {
+					t.Errorf("thread %s is let go, but %s still holds thread %s", task.Name(), by, th.Name())
+				}
+			}
 			if err == nil {
 				borrowed[fn]++
 			} else if err != gone {

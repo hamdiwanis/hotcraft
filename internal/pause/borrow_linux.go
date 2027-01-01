@@ -70,7 +70,7 @@ func stub() []byte { return unsafe.Slice((*byte)(address()), StubRoom) }
 // nothing uses. room is how much memory use needs.
 func Borrow(ctx context.Context, pid int, room uint64, pick func([]Stopped) (int, uint64, error), use func(*Borrowed) error) (d time.Duration, err error) {
 	t := newTracer(pid, 0)
-	defer t.Close()
+	defer t.end()
 	for end := time.Now().Add(10 * time.Second); ; time.Sleep(time.Duration(1+rand.IntN(5)) * time.Millisecond) {
 		t.call(func() {
 			if t.settle(); len(t.late) > 0 {
