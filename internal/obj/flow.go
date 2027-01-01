@@ -105,6 +105,22 @@ func (f *File) Again(a *Atom) bool {
 	})
 }
 
+// Restarts is Again for the code of a linked function that no object file shows. It also
+// returns true if that isn't sure.
+func (f *File) Restarts(code []byte) bool {
+	for at := 0; at < len(code); {
+		in, ok := f.decode(code[at:])
+		if !ok || in.Kind == x86.JumpAny {
+			return true
+		}
+		at += in.Len
+		if to := int64(at) + in.Rel; (in.Kind == x86.Jump || in.Kind == x86.JumpIf) && (to <= 0 || to >= int64(len(code))) {
+			return true
+		}
+	}
+	return len(code) == 0
+}
+
 // Stays reports whether a function surely never returns to its caller.
 func (f *File) Stays(a *Atom) bool {
 	steps, ok := f.steps(a)

@@ -240,11 +240,14 @@ func (l *linker) check(changes []Change, funcs []swap) {
 
 // again reports whether old code that runs would get to the jump.
 func (l *linker) again(c swap) bool {
-	if l.Objects[c.source] == nil || c.k.jumps {
+	f := l.Objects[c.source]
+	if f == nil || c.k.jumps {
 		return false
 	}
 	again := true
-	l.cameFrom(c.source, c.pl.atom.Name(), c.k, func(f *obj.File, a *obj.Atom, _ []obj.Shift) { again = f.Again(a) })
+	if !l.cameFrom(c.source, c.pl.atom.Name(), c.k, func(f *obj.File, a *obj.Atom, _ []obj.Shift) { again = f.Again(a) }) && l.Read != nil {
+		again = f.Restarts(l.Bytes(c.k.Addr, c.k.Size)) // it can be another file's copy of an inline function
+	}
 	return again
 }
 

@@ -208,3 +208,32 @@ int once(volatile int *p) { return *p + 1; }
 		}
 	}
 }
+
+// TestRestarts is about code that only the program has.
+func TestRestarts(t *testing.T) {
+	arm := func(words ...uint32) (b []byte) {
+		for _, w := range words {
+			b = le.AppendUint32(b, w)
+		}
+		return b
+	}
+	for name, c := range map[string]struct {
+		x86, arm []byte
+		want     bool
+	}{
+		"it returns":       {[]byte{0x90, 0xc3}, arm(0xd503201f, 0xd65f03c0), false},
+		"a loop in it":     {[]byte{0x90, 0x90, 0xeb, 0xfd}, arm(0xd503201f, 0xd503201f, 0x17ffffff), false},
+		"all of it":        {[]byte{0x90, 0xeb, 0xfd}, arm(0xd503201f, 0x17ffffff), true},
+		"it goes away":     {[]byte{0x90, 0xeb, 0x20}, arm(0xd503201f, 0x14000008), true},
+		"through a table":  {[]byte{0x90, 0xff, 0xe0}, arm(0xd503201f, 0xd61f0000), true},
+		"a call of itself": {[]byte{0x90, 0xe8, 0xfa, 0xff, 0xff, 0xff, 0xc3}, arm(0xd503201f, 0x97ffffff, 0xd65f03c0), false},
+		"nothing":          {nil, nil, true},
+	} {
+		if got := (&File{}).Restarts(c.x86); got != c.want {
+			t.Errorf("x86-64, %s: %v", name, got)
+		}
+		if got := (&File{arm64: true}).Restarts(c.arm); got != c.want {
+			t.Errorf("arm64, %s: %v", name, got)
+		}
+	}
+}
