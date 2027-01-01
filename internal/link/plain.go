@@ -138,7 +138,7 @@ func (l *linker) deoptimize(c Change) (show func()) {
 		if o.calls == nil {
 			o.calls = map[string]bool{}
 		}
-		relied := c.Relies(n) && slices.ContainsFunc(slices.Collect(maps.Keys(o.calls)), func(c string) bool { return replaced[p.known(source, c)] })
+		relied := (c.Relies(n) || l.leans(source, n, this.k)) && slices.ContainsFunc(slices.Collect(maps.Keys(o.calls)), func(c string) bool { return replaced[p.known(source, c)] })
 		if relied || replaced[this.k] && l.again(this) {
 			l.patch.Avoid = append(l.patch.Avoid, o.spans...)
 		}

@@ -1,6 +1,7 @@
 package link
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"slices"
@@ -74,6 +75,15 @@ func built(f *obj.File, funcs map[string]fn) *Program {
 		p.table(source, a.Names[0].Global)[a.Name()] = k
 	}
 	p.Baseline(source, f)
+	p.Read = func(at, n uint64) []byte {
+		code := bytes.Repeat([]byte{0x90}, int(n))
+		for _, a := range f.Atoms {
+			if k := p.Globals[a.Name()]; k != nil && k.Addr == at || p.Locals[source][a.Name()] != nil && p.Locals[source][a.Name()].Addr == at {
+				copy(code, a.Data)
+			}
+		}
+		return code
+	}
 	return p
 }
 

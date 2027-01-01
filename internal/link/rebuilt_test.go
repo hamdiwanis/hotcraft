@@ -2,6 +2,7 @@ package link
 
 import (
 	"errors"
+	"maps"
 	"os/exec"
 	"runtime"
 	"slices"
@@ -60,6 +61,7 @@ func TestRebuilt(t *testing.T) {
 			p := &Program{Globals: map[string]*Known{}, Locals: map[string]map[string]*Known{source: {}}, Objects: map[string]*obj.File{},
 				Partial: map[string]bool{source: true}, Optimised: map[string]bool{source: true}, Foreign: map[string]string{},
 				Lookup: func(n string) (uint64, error) { return 0, errors.New("no " + n) },
+				Read:   func(at, n uint64) []byte { return was.Atoms[(at-0x400000)/0x1000].Data[:n] },
 				Page:   4096, Code: 0x500000, CodeEnd: 0x510000, DataAt: 0x510000, DataEnd: 0x520000, JumpSize: 4}
 			for i, a := range was.Atoms {
 				if a.Name() != "" {
@@ -72,7 +74,7 @@ func TestRebuilt(t *testing.T) {
 				}
 			}
 			p.Baseline(source, old)
-			p.Rebuilt = map[string]*Rebuilt{source: NewRebuilt(was, open(leaning, "-fno-ipa-ra"))}
+			p.Rebuilt = map[string]*Rebuilt{source: NewRebuilt(was, open(leaning, "-fno-ipa-ra"), nil, nil)}
 			patch, err := p.Link([]Change{{Source: source, New: open(strings.Replace(leaning, c.old, c.new, 1), own...)}})
 			if err != nil {
 				t.Fatal(err)
@@ -102,5 +104,52 @@ func TestRebuilt(t *testing.T) {
 				t.Errorf("%q must not run, want %q", got, c.avoid)
 			}
 		})
+	}
+}
+
+// TestRebuiltCopies is about files with code that the program doesn't have from them.
+func TestRebuiltCopies(t *testing.T) {
+	leaf := fn{body: "1", global: true}
+	was := funcs{"f": {body: "1", calls: "leaf", global: true}, "inline": {body: "1", calls: "leaf", global: true, weak: true}, "hidden": {body: "1", calls: "leaf"}, "leaf": leaf}
+	now := maps.Clone(was)
+	now["leaf"] = fn{body: "2", global: true}
+	for _, c := range []struct {
+		name         string
+		others, lost map[string]bool
+		careful      bool
+		patched, err string
+	}{
+		{"nothing expected", nil, nil, true, "leaf", ""},
+		{"another file's copy", map[string]bool{"inline": true}, nil, true, "inline leaf", ""},
+		{"nothing known", nil, nil, false, "f hidden inline leaf", ""},
+		{"no symbol", nil, map[string]bool{"hidden": true}, false, "", "the program has no copy of hidden that can be replaced"},
+	} {
+		f := file(nil, was)
+		p := built(f, was)
+		for n := range c.lost {
+			delete(p.Locals[source], n)
+		}
+		careful := f
+		if !c.careful {
+			careful = nil
+		}
+		p.Rebuilt = map[string]*Rebuilt{source: NewRebuilt(f, careful, c.others, c.lost)}
+		patch, err := p.Link([]Change{{Source: source, New: file(nil, now)}})
+		if c.err != "" {
+			if err == nil || !strings.Contains(err.Error(), c.err) {
+				t.Errorf("%s: %v", c.name, err)
+			}
+		} else if err != nil || redirected(patch) != c.patched {
+			t.Errorf("%s: %v, replaced %q", c.name, err, redirected(patch))
+		}
+
+		if c.err == "" {
+			p = built(f, was)
+			p.Rebuilt = map[string]*Rebuilt{source: NewRebuilt(f, careful, c.others, c.lost)}
+			patch, err = deoptimize(p, file(nil, now), never)
+			if want := strings.TrimSpace(strings.TrimSuffix(c.patched, "leaf")); err != nil || names(patch.Avoid) != want {
+				t.Errorf("%s: %v, without optimisation not while in %q, want %q", c.name, err, names(patch.Avoid), want)
+			}
+		}
 	}
 }

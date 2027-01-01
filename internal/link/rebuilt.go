@@ -14,18 +14,20 @@ type Rebuilt struct {
 	mu    sync.Mutex // several programs can have the same file
 	file  *obj.File
 	leans map[string]bool // functions that expect such a thing
+	lost  map[string]bool
 }
 
 // NewRebuilt also gets the file as it is if no function expects anything about registers, or
-// nil if that isn't known.
-func NewRebuilt(file, careful *obj.File) *Rebuilt {
-	r := &Rebuilt{file: file, leans: map[string]bool{}}
+// nil if that isn't known. others are inline functions of which the program has another file's
+// copy, and lost those that it doesn't have, or not under their name.
+func NewRebuilt(file, careful *obj.File, others, lost map[string]bool) *Rebuilt {
+	r := &Rebuilt{file: file, leans: map[string]bool{}, lost: lost}
 	same := func(a *obj.Atom) bool {
-		if careful == nil {
+		if careful == nil || others[a.Name()] {
 			return false
 		}
 		s := careful.Defs[a.Name()]
-		return s != nil && s.Atom != nil && careful.Fingerprint(s.Atom) == file.Fingerprint(a)
+		return careful == file || s != nil && s.Atom != nil && careful.Fingerprint(s.Atom) == file.Fingerprint(a)
 	}
 	for _, a := range file.Atoms {
 		if a.Kind != obj.Text || a.Name() == "" || obj.IsPart(a.Name()) {
@@ -48,16 +50,38 @@ func atomOf(f *obj.File, name string) *obj.Atom {
 	return nil
 }
 
-// past is obj's Past for the program's code of a function. ok is false if that isn't known.
-func (r *Rebuilt) past(name string, call func(*obj.Sym) bool) (pieces [][2]uint64, parts, ok bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	a := atomOf(r.file, name)
-	if a == nil {
-		return nil, true, false
+// cameFrom shows look what the code of a function was compiled from, and where its instructions
+// are. It returns false if that isn't known.
+func (l *linker) cameFrom(source, name string, k *Known, look func(f *obj.File, a *obj.Atom, shifts []obj.Shift)) bool {
+	f := l.Objects[source]
+	if r := l.Rebuilt[source]; r != nil && l.original(k) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		f = r.file
 	}
-	pieces, parts = r.file.Past(a, call)
-	return pieces, parts, true
+	a := atomOf(f, name)
+	if a == nil {
+		return false
+	}
+	var shifts []obj.Shift
+	if l.original(k) && l.Optimised[source] {
+		if l.Read == nil {
+			return false
+		}
+		is := false
+		if shifts, is = f.Shifts(a, l.Read(k.Addr, k.Size)); !is {
+			return false
+		}
+	}
+	look(f, a, shifts)
+	return true
+}
+
+// leans reports whether code of the build expects functions that it calls to leave
+// registers alone.
+func (l *linker) leans(source, name string, k *Known) bool {
+	r := l.Rebuilt[source]
+	return r != nil && l.original(k) && r.leans[name]
 }
 
 // latest returns the code that a function has in place of that of the build, or nil.
@@ -68,11 +92,17 @@ type latest func(name string) (*obj.File, *obj.Atom)
 func (r *Rebuilt) upset(new latest, library bool) []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	u := &usages{r, new, library, map[*obj.Atom]usage{}}
+	now := func(name string) (*obj.File, *obj.Atom) {
+		if r.lost[name] {
+			return nil, nil
+		}
+		return new(name)
+	}
+	u := &usages{r, now, library, map[*obj.Atom]usage{}}
 	upsets := map[string]bool{}
 	var out []string
 	for name, leans := range r.leans {
-		if _, a := new(name); !leans || a != nil {
+		if _, a := now(name); !leans || a != nil {
 			continue
 		}
 		for _, t := range obj.Calls(atomOf(r.file, name)) {

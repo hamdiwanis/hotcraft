@@ -77,6 +77,9 @@ func (l *linker) replace(c Change, name string) {
 
 func (l *linker) renew(c Change, name string) {
 	s, k := c.New.Defs[name], l.known(c.Source, name)
+	if k == nil {
+		l.reason("the program has no copy of %s that can be replaced", name)
+	}
 	if s != nil && s.Atom != nil && k != nil && l.moved[k] == "" {
 		l.change(k, c.Source, c.Source, c.New, s.Atom)
 	}

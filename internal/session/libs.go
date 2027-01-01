@@ -227,7 +227,6 @@ func (s *Session) fill(m *module, in []*member, built func(*unit) (compiled, str
 	for src, c := range was {
 		m.prog.Promote(src, c.file)
 	}
-	var unlike []string
 	for src, c := range was {
 		p := m.parts[src]
 		m.prog.Baseline(src, c.file)
@@ -238,15 +237,13 @@ func (s *Session) fill(m *module, in []*member, built func(*unit) (compiled, str
 		m.prog.Optimised[src] = p.unit.Optimised() != ""
 		m.prog.Partial[src] = p.lost || m.prog.Optimised[src]
 		if p.used && m.prog.Optimised[src] {
-			if m.prog.Foreign[src] = s.differs(p, c); m.prog.Foreign[src] != "" && !p.unit.merged() {
-				unlike = append(unlike, src)
-			}
+			m.prog.Foreign[src] = s.differs(p, c)
 		} else if p.unit.merged() {
 			m.prog.Unsure[src] = &link.Unsure{Why: s.differs(p, c), File: c.file}
 		}
 		p.built = m.prog.Objects[src]
 	}
-	s.rebuild(m, unlike, was)
+	s.rebuild(m, was)
 	for src := range was {
 		if p := m.parts[src]; m.prog.Foreign[src] != "" {
 			p.other = p.unit.Repeats()
