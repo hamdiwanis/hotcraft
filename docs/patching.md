@@ -51,8 +51,9 @@ function of its own, you can change all of it.
 ## Initial values
 
 If the program only reads a variable, a new initial value goes live at once. So you can
-tune numbers such as `static float speed = 5;`, and tables and structs of numbers. hcc
-says `speed has its new initial value now`.
+tune numbers such as `static float speed = 5;`, texts such as
+`static const char *title = "one";`, and tables and structs of them. hcc says
+`speed has its new initial value now`.
 
 Otherwise the variable keeps the value it has until a restart, because the new one could
 undo what the program did. That is so if
@@ -60,10 +61,13 @@ undo what the program did. That is so if
 - code sets the variable, or passes its address on. A pointer to it in a local variable, as
   in `struct enemy *e = &enemies[i];`, is fine if the function only reads through that. hcc
   looks at all code that could use the variable, not only at what ran
-- it holds a pointer, such as `static const char *title = "one";`
-- it is larger than 1 KiB, thread-local, or in a file that is built with optimisation
+- it gets a pointer to a new function or variable
+- it is larger than 64 KiB, thread-local, or in a file that is built with optimisation
 - a function that still runs its old code uses it, and changed in the same save
 - something that hcc has no source of uses it, or could find it by its name.
+
+What the program has copied from the variable before, such as a pointer to the old text,
+stays as it is.
 
 ## Coroutines
 

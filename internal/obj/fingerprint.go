@@ -254,6 +254,26 @@ func (f *File) caught(w *text, r Reloc) string {
 	return fmt.Sprint(f.neutral(w, t.Name()), " ", off)
 }
 
+// Target says where a pointer in a variable leads, to compare it with that in another version.
+func (f *File) Target(a *Atom, r Reloc) string {
+	h := &text{Writer: sha256.New()}
+	f.target(h, a, r, r.Sym)
+	return h.sum()
+}
+
+// Constant returns what a reference is to, up to its end, if that is a text or a constant that
+// the linker merges with others.
+func (f *File) Constant(r Reloc) []byte {
+	if r.Sym.Atom == nil {
+		return nil
+	}
+	b, start := r.Sym.Atom.merged(r, r.Sym)
+	if at := constant(r, r.Sym) - start; at >= 0 && at < int64(len(b)) {
+		return b[at:]
+	}
+	return nil
+}
+
 // constant returns where in its section a reference points. An x86 addend is
 // relative to the end of the instruction, at least 4 bytes on.
 func constant(r Reloc, s *Sym) int64 {

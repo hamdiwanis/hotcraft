@@ -252,6 +252,7 @@ type linker struct {
 	outlived map[string]bool // variables that nothing has or uses, and a static one of that name goes on
 	waits    []holder        // variables that no file has, for strand
 	missing  []string
+	images   []valueImage
 	twice    bool                         // two files define the same
 	bare     map[string]map[string]string // by source: its static symbols, by bare name
 	aliases  map[uint64][]symbol          // by address
@@ -754,6 +755,7 @@ func (l *linker) finish() {
 	}
 	p := l.Program
 	l.patch.Loaded = l.loaded()
+	l.readImages()
 	for _, pl := range l.order {
 		l.publish(pl)
 	}

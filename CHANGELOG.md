@@ -16,8 +16,8 @@ What changes for people who use hotcraft. The newest version comes first.
   itself, and goes on with a program that starts itself again with `exec`. See
   [the manual](docs/processes.md#a-program-that-starts-itself-again).
 - A new initial value, such as another number in `static float speed = 5`, goes live at once if
-  the program only reads the variable. That also works for tables. Until now, it always needed a
-  restart. [When it does](docs/patching.md#initial-values) is in the manual.
+  the program only reads the variable. That also works for texts, and for tables and structs.
+  Until now, it always needed a restart. [When it does](docs/patching.md#initial-values) is in the manual.
 - A changed C++20 coroutine goes live. Those that began before the save go on in their old code
   until they end, and hcc says so. Until now, hcc asked for a restart. What is still refused is
   in [When hcc refuses](docs/refusals.md).

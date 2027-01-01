@@ -11,12 +11,22 @@ import (
 // Value is a new initial value that a running program can have, as all that hotcraft
 // knows of it only reads the variable.
 type Value struct {
-	Name    string
-	At      []uint64 // and the program's own copy of it
-	Was, Is []byte
+	Name     string
+	At       []uint64 // and the program's own copy of it
+	Was, Is  []byte
+	Pointers []Pointer // those in Was
+	Stay     []uint64  // where Is gets the pointers that the program has there
 }
 
-const maxValue = 1 << 10
+// Pointer is one in a variable, and what it leads to: a constant text, or something that
+// the program has.
+type Pointer struct {
+	Off  uint64
+	Text []byte
+	To   uint64
+}
+
+const maxValue = 1 << 16
 
 // tune notes the new initial value of a variable if nothing could have set it.
 func (l *linker) tune(source string, f *obj.File, a *obj.Atom, k *Known) {
@@ -25,10 +35,15 @@ func (l *linker) tune(source string, f *obj.File, a *obj.Atom, k *Known) {
 		return
 	}
 	d := old.Defs[a.Name()]
-	if d == nil || d.Atom == nil || d.Off != 0 || d.Atom.Size != a.Size || d.Atom.Kind != obj.Data && d.Atom.Kind != obj.BSS || len(d.Atom.Relocs)+len(a.Relocs) > 0 {
+	if d == nil || d.Atom == nil || d.Off != 0 || d.Atom.Size != a.Size || d.Atom.Kind != obj.Data && d.Atom.Kind != obj.BSS {
 		return
 	}
-	if !l.onlyReads(source, old, d.Atom) || !l.onlyReads(source, f, a) {
+	was, ok := l.leads(source, old, d.Atom)
+	if !ok {
+		return
+	} else if _, ok := l.leads(source, f, a); !ok {
+		return
+	} else if !l.onlyReads(source, old, d.Atom) || !l.onlyReads(source, f, a) {
 		return
 	}
 	if a.Names[0].Global {
@@ -52,7 +67,76 @@ func (l *linker) tune(source string, f *obj.File, a *obj.Atom, k *Known) {
 	value := func(a *obj.Atom) []byte {
 		return append(slices.Clone(a.Data), make([]byte, a.Size-uint64(len(a.Data)))...)
 	}
-	l.patch.Values = append(l.patch.Values, Value{a.Name(), at, value(d.Atom), value(a)})
+	v := Value{Name: a.Name(), At: at, Was: value(d.Atom), Is: value(a), Pointers: was}
+	image := &obj.Atom{Kind: obj.Data, Data: v.Is, Size: a.Size, Align: 8}
+	texts := map[string]*obj.Atom{}
+	for _, r := range a.Relocs {
+		if slices.ContainsFunc(d.Atom.Relocs, func(o obj.Reloc) bool { return o.Off == r.Off && old.Target(d.Atom, o) == f.Target(a, r) }) {
+			v.Stay = append(v.Stay, r.Off)
+			continue
+		}
+		if b := f.Constant(r); b != nil {
+			t := texts[string(b)]
+			if t == nil {
+				t = &obj.Atom{Kind: obj.ROData, Data: b, Size: uint64(len(b)), Align: max(r.Sym.Atom.Align, 1)}
+				texts[string(b)] = t
+			}
+			r = obj.Reloc{Off: r.Off, Kind: r.Kind, Sym: &obj.Sym{Atom: t}}
+		}
+		image.Relocs = append(image.Relocs, r)
+	}
+	if len(image.Relocs) > 0 {
+		l.images = append(l.images, valueImage{len(l.patch.Values), l.load(f, source, image)})
+	}
+	l.patch.Values = append(l.patch.Values, v)
+}
+
+// valueImage is where a new initial value gets its pointers.
+type valueImage struct {
+	value int
+	pl    *place
+}
+
+func (l *linker) readImages() {
+	for _, i := range l.images {
+		v := &l.patch.Values[i.value]
+		v.Is = slices.Clone(l.bytes(i.pl.addr)[:len(v.Is)])
+	}
+}
+
+// leads lists the pointers in a variable. It reports false if one isn't to a text or to
+// something that the program has.
+func (l *linker) leads(source string, f *obj.File, a *obj.Atom) (out []Pointer, ok bool) {
+	for _, r := range a.Relocs {
+		if r.Kind != obj.Abs64 || r.Sub != nil || r.Sym == nil || r.ThreadLocal || r.Off+8 > a.Size {
+			return nil, false
+		}
+		p := Pointer{Off: r.Off}
+		if t := r.Sym.Atom; t != nil && t.Kind == obj.ROData && t.Name() == "" {
+			if p.Text = f.Constant(r); p.Text == nil {
+				return nil, false
+			}
+		} else if p.To, ok = l.there(source, f, r); !ok {
+			return nil, false
+		}
+		out = append(out, p)
+	}
+	return out, true
+}
+
+// there returns the address of a function or a variable of the program that a pointer leads to.
+func (l *linker) there(source string, f *obj.File, r obj.Reloc) (uint64, bool) {
+	s := r.Sym
+	k := l.Globals[s.Name]
+	if s.Atom != nil {
+		k = l.find(source, s.Atom)
+	}
+	off := s.Off + uint64(r.Add)
+	if k == nil || k.TLS || k.Picks || l.moved[k] != "" || k.Kind == obj.Text && off != 0 || k.Kind == obj.ROData && (s.Atom == nil || k.FP != f.Fingerprint(s.Atom)) {
+		return 0, false
+	}
+	at, err := l.at(k, off)
+	return at, err == nil
 }
 
 // instances returns where a variable is: a program can have its own copy of a library's.

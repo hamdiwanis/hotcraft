@@ -76,7 +76,7 @@ func TestInitialValues(t *testing.T) {
 				{main, "speed = 5", "speed = 6", "speed", []string{"speed", "6"}},
 				{main, "counter = 100", "counter = 2000000", "", []string{"counted", "1"}},
 				{main, "given = 7", "given = 8", "", []string{"given", "7"}},
-				{main, `"one"`, `"two"`, "", []string{"word", "one"}},
+				{main, `"one"`, `"two"`, "word", []string{"word", "two"}},
 				{main, "{1, 2, 3, 4}", "{1, 20, 30, 40}", "table", []string{"table", "30"}},
 				{main, `{1, 2.5, "abc"}`, `{2, 3.5, "xyz"}`, "settings", []string{"settings", "2,3.5,y"}},
 				{main, "{{1, 1}, {2, 2}}", "{{3, 4}, {5, 6}}", "places", []string{"places", "5,4"}},
@@ -115,6 +115,77 @@ func TestInitialValues(t *testing.T) {
 			a.want(a.next(), "speed", "10", "table", "30", "gravity", "1.5", "twice", "3.0", "far", "60", "step", "4", "life", "20", "given", "8", "word", "two", "once", "7")
 			a.edit(main, "speed = 10", "speed = 11")
 			a.want(a.next(), "speed", "11")
+		})
+	}
+}
+
+const tunedPointers = `#include <stdio.h>
+#include <unistd.h>
+static int one(void) { return 1; }
+static int two(void) { return 2; }
+static int low = 10, high = 20;
+static const char *title = "first";
+static const char *const fixed[] = {"a", "b"};
+static struct command { const char *name; int (*run)(void); int n; const char *help; } commands[] = {{"get", one, 1, "gets it"}, {"set", two, 2, "sets it"}};
+static int *limit = &low;
+static const char *middle = "abcdef" + 2;
+static const char *last = "last";
+static const char *shown = "shown";
+static int same;
+static const char *kept;
+int main(void) {
+	kept = commands[1].name;
+	for (int tick = 1;; tick++) {
+		struct command *c = &commands[0];
+		if (tick == -1) shown = "other";
+		same = kept == commands[1].name;
+		low += high / 20;
+		printf("tick=%d pid=%d title=%s name=%s run=%d n=%d help=%s second=%s limit=%d middle=%s last=%s shown=%s same=%d fixed=%s\n", tick, (int)getpid(), title, c->name, c->run(), c->n, c->help, commands[1].name, *limit > 20 ? 1 : 0, middle, last, shown, same, fixed[1]);
+		fflush(stdout);
+		usleep(20000);
+	}
+}
+`
+
+// New initial values can have pointers to texts, and to what the program has.
+func TestInitialPointers(t *testing.T) {
+	t.Parallel()
+	for _, ext := range []string{"c", "cpp"} {
+		t.Run(ext, func(t *testing.T) {
+			t.Parallel()
+			main := "main." + ext
+			a := buildFiles(t, map[string]string{main: tunedPointers}, func(string) []string { return []string{"-g", "-O0"} })
+			a.startBuild()
+			a.poll("a while", func() bool { return a.next().num("tick") > 15 })
+			pid := a.next()["pid"]
+			for _, c := range []struct {
+				old, new string
+				set      string // what goes live, if it does
+				pairs    []string
+			}{
+				{`"first"`, `"second one"`, "title", []string{"title", "second"}},
+				{`"second one"`, `"3"`, "title", []string{"title", "3"}},
+				{`"get"`, `"fetch"`, "commands", []string{"name", "fetch", "second", "set", "same", "1"}},
+				{"one, 1,", "two, 5,", "commands", []string{"name", "fetch", "run", "2", "n", "5"}},
+				{`"gets it"`, `""`, "commands", []string{"help", "", "run", "2"}},
+				{`{"set", two`, `{"put", one`, "commands", []string{"second", "put", "same", "0"}},
+				{"&low", "&high", "limit", []string{"limit", "0"}},
+				{`"abcdef" + 2`, `"abcdef" + 3`, "middle", []string{"middle", "def"}},
+				{`last = "last"`, `last = 0 ? "" : "the_last"`, "last", []string{"last", "the_last"}},
+				{`"shown"`, `"seen"`, "", []string{"shown", "shown"}},
+			} {
+				said := a.edit(main, c.old, c.new)
+				if c.set == "" {
+					contains(t, said, "kept the current value of ")
+				} else if line, _, _ := strings.Cut(said, "\n"); !strings.Contains(line, "✓ "+c.set+" has its new initial value now · ") || strings.Contains(said, "kept the current value") {
+					t.Errorf("%s: %s", c.new, said)
+				}
+				a.want(a.next(), append(c.pairs, "pid", pid)...)
+			}
+
+			// A new function in a table, and a table with one more entry.
+			contains(t, a.edit(main, "static int low", "static int three(void) { return 3; }\nstatic int low", "two, 5", "three, 5"), "kept the current value of commands")
+			a.want(a.next(), "run", "2", "pid", pid)
 		})
 	}
 }
@@ -162,12 +233,13 @@ func TestInitialValueInLibrary(t *testing.T) {
 
 func testInitialValueInLibrary(t *testing.T, pic string) {
 	a := buildFiles(t, map[string]string{
-		"a.c": "static int own = 1; int ours = 2; int sets = 3; int theirs = 4; int own_and_ours(void) { return own * 100 + ours * 10; }\n",
+		"a.c": "static int own = 1; int ours = 2; int sets = 3; int theirs = 4; static const char *word = \"one\"; const char *text(void) { return word; } int own_and_ours(void) { return own * 100 + ours * 10; }\n",
 		"main.c": `#include <stdio.h>
 #include <unistd.h>
 extern int ours, sets, theirs;
 int own_and_ours(void);
-int main(void) { for (int tick = 1;; tick++) { if (tick == -1) sets = 4; printf("tick=%d read=%d ours=%d sets=%d theirs=%d\n", tick, own_and_ours(), ours, sets, theirs); fflush(stdout); usleep(20000); } }
+const char *text(void);
+int main(void) { for (int tick = 1;; tick++) { if (tick == -1) sets = 4; printf("tick=%d read=%d ours=%d sets=%d theirs=%d text=%s\n", tick, own_and_ours(), ours, sets, theirs, text()); fflush(stdout); usleep(20000); } }
 `,
 	}, func(name string) []string {
 		if name == "main.c" {
@@ -187,7 +259,8 @@ int main(void) { for (int tick = 1;; tick++) { if (tick == -1) sets = 4; printf(
 	contains(t, a.edit("a.c", "ours = 2", "ours = 6"), "✓ ours has its new initial value now")
 	contains(t, a.edit("a.c", "sets = 3", "sets = 7"), "kept the current value of sets")
 	contains(t, a.edit("a.c", "theirs = 4", "theirs = 8"), "✓ theirs has its new initial value now")
-	a.want(a.next(), "read", "560", "ours", "6", "sets", "3", "theirs", "8")
+	contains(t, a.edit("a.c", `"one"`, `"another"`), "✓ word has its new initial value now")
+	a.want(a.next(), "read", "560", "ours", "6", "sets", "3", "theirs", "8", "text", "another")
 }
 
 // The old code of a loop that goes on may not stand the value for the new one.
@@ -232,12 +305,13 @@ func TestInitialValueInForks(t *testing.T) {
 #include <unistd.h>
 static int speed = 1;
 static int scale[2] = {10, 20};
+static const char *word = "one";
 int main(void) {
 	const char *name = fork() ? "main" : "child";
 	pid_t parent = getppid();
 	for (int tick = 1; getppid() == parent; tick++) {
 		char line[200];
-		int n = snprintf(line, sizeof line, "tick=%d name=%s speed=%d scale=%d\n", tick, name, speed, scale[1]);
+		int n = snprintf(line, sizeof line, "tick=%d name=%s speed=%d scale=%d word=%s\n", tick, name, speed, scale[1], word);
 		if (write(1, line, n) != n) return 1;
 		usleep(20000);
 	}
@@ -247,8 +321,9 @@ int main(void) {
 	a.named("child")
 	contains(t, a.edit("main.c", "speed = 1", "speed = 2"), "✓ speed has its new initial value now")
 	contains(t, a.edit("main.c", "{10, 20}", "{10, 30}"), "✓ scale has its new initial value now")
+	contains(t, a.edit("main.c", `"one"`, `"another"`), "✓ word has its new initial value now")
 	for _, n := range []string{"main", "child"} {
-		a.want(a.named(n), "speed", "2", "scale", "30")
+		a.want(a.named(n), "speed", "2", "scale", "30", "word", "another")
 	}
 }
 
