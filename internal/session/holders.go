@@ -205,8 +205,11 @@ func (s *Session) calling(into, places [][2]uint64, code program) (out []held, e
 		}
 		calls, ok := t.Calls(fns)
 		kept, all := t.Kept(int(s.Conn.PID), s.frames)
-		if calls = pause.Real(calls, kept); !ok && all {
-			calls, ok = t.Known(fns, kept)
+		if calls = pause.Real(calls, kept); !ok || fns.Missing(calls, kept) {
+			calls, ok = nil, false
+			if all {
+				calls, ok = t.Known(fns, kept)
+			}
 		}
 		top := ^uint64(0) // from there on, the stack has the thread's own data
 		if all && len(kept) > 0 {

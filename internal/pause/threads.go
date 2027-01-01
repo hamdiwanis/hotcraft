@@ -71,6 +71,25 @@ func Real(calls []Call, kept map[uint64]Kept) (out []Call) {
 	return out
 }
 
+// Missing reports whether the unwind tables know a call of the program that isn't
+// among calls. What called main doesn't count.
+func (c Functions) Missing(calls []Call, kept map[uint64]Kept) bool {
+	main := ^uint64(0)
+	if n := len(calls); n > 0 && c.Main != nil && c.Main(calls[n-1].PC[0]-1) {
+		main = calls[n-1].To
+	}
+	for _, k := range kept {
+		in := k.PC
+		if k.SP != 0 {
+			in--
+		}
+		if (c.Plain(in) != 0 || c.Other(in)) && k.SP < main && !slices.ContainsFunc(calls, func(a Call) bool { return a.FP == k.FP && slices.Contains(a.PC, k.PC) }) {
+			return true
+		}
+	}
+	return false
+}
+
 // Known lists the calls as Calls does, which can't always be sure. kept has to
 // have all of them.
 func (t *Thread) Known(c Functions, kept map[uint64]Kept) (out []Call, ok bool) {
@@ -215,10 +234,17 @@ func (t *Thread) Calls(c Functions) (out []Call, ok bool) {
 		return nil, false
 	}
 	from, to := t.From, uint64(0)
-	if link := t.Link & addressBits; !inside && link != 0 && plain(link) && returns(link) && !slices.ContainsFunc(calls, func(a uint64) bool { return at(a)&addressBits == link }) {
-		// The library function hasn't put the address that it returns to on the stack.
+	link := t.Link & addressBits
+	if inside || link == 0 || !returns(link) {
+		link = 0
+	} else if c.Other(link - 1) {
+		return nil, false
+	}
+	// A library function may have put the address that it returns to in its frame
+	// record. An old one can be anywhere.
+	if link != 0 && plain(link) && !(frame(fp, from) && at(fp+8)&addressBits == link) {
 		size, sure := above(c.Plain(link-1), c.Mem)
-		if !frame(fp, from) || !sure {
+		if !frame(fp, from) || !sure || slices.ContainsFunc(between(from, fp), func(a uint64) bool { return at(a)&addressBits == link }) {
 			return nil, false
 		}
 		to = fp + 16 + size

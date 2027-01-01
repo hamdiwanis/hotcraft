@@ -124,7 +124,14 @@ func TestCalls(t *testing.T) {
 				[]uint64{0, at(3), inRun, at(6), inMain, 0, at(8), lib, 0, 0},
 				"run 0 3 5, main 5 5 8", inRun},
 			walk{"one that uses the register", lib, 0x7777,
-				[]uint64{0, 0, at(5), 0, inMain, at(7), lib, 0, 0}, "?", inRun})
+				[]uint64{0, 0, at(5), 0, inMain, at(7), lib, 0, 0}, "?", inRun},
+			walk{"one that code without frame pointers called", lib, at(1),
+				[]uint64{0, at(4), inMain, 0, at(6), lib, 0, 0}, "?", other + 8},
+			walk{"with an old address above", lib, at(1),
+				[]uint64{0, at(7), inRun, 1, inDeep, 3, 4, at(10), inMain, 0, at(12), lib, 0, 0},
+				"deep 0 0 7, run 7 7 9, main 9 9 12", inDeep},
+			walk{"with one below, which may be old", lib, at(3),
+				[]uint64{0, inDeep, 0, at(10), inMain, 1, 2, 3, 4, 0, at(13), lib, 0, 0}, "?", inDeep})
 	}
 	for _, v := range walks {
 		th := Thread{PC: v.pc, SP: sp, FP: v.fp, Link: v.link, From: sp, Stack: words(v.stack...)}
@@ -179,6 +186,41 @@ func TestReal(t *testing.T) {
 	} {
 		if got := Real(c.calls, c.kept); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s: %x, want %x", name, got, c.want)
+		}
+	}
+}
+
+func TestMissing(t *testing.T) {
+	const inRun, inMain, other, lib = 0x340, 0x440, 0x600, 0x1100
+	c := Functions{Other: func(pc uint64) bool { return pc&^0xff == other }, Main: func(pc uint64) bool { return pc&^0xff == 0x400 },
+		Plain: func(pc uint64) uint64 {
+			if at := pc &^ 0xff; at == 0x300 || at == 0x400 {
+				return at
+			}
+			return 0
+		}}
+	run, main := Call{To: 0x1100, FP: 0x10e0, PC: []uint64{inRun}}, Call{From: 0x1100, To: 0x1200, FP: 0x11e0, PC: []uint64{inMain}}
+	both := Call{To: 0x1200, FP: 0x11e0, PC: []uint64{inRun, inMain}}
+	kept := func(more uint64, k Kept) map[uint64]Kept {
+		return map[uint64]Kept{0x1040: {PC: lib, FP: 0x1030}, 0x1100: {PC: inRun, FP: 0x10e0, SP: 0x1050}, 0x1200: {PC: inMain, FP: 0x11e0, SP: 0x1100}, more: k}
+	}
+	for name, v := range map[string]struct {
+		calls []Call
+		kept  map[uint64]Kept
+		want  bool
+	}{
+		"all":                         {[]Call{run, main}, kept(0x1300, Kept{PC: lib, SP: 0x1200}), false},
+		"no tables":                   {[]Call{run, main}, nil, false},
+		"none of the program":         {nil, map[uint64]Kept{0x1040: {PC: lib}}, false},
+		"what called main":            {[]Call{run, main}, kept(0x1300, Kept{PC: other + 8, SP: 0x1200}), false},
+		"the latest":                  {[]Call{main}, kept(0x1300, Kept{PC: lib, SP: 0x1200}), true},
+		"the first":                   {[]Call{run}, kept(0x1300, Kept{PC: lib, SP: 0x1200}), true},
+		"one of two calls of run":     {[]Call{run, main}, kept(0x1180, Kept{PC: inRun, FP: 0x1160, SP: 0x1100}), true},
+		"code without frame pointers": {[]Call{run, main}, kept(0x1080, Kept{PC: other + 8, SP: 0x1040}), true},
+		"run and main look like one":  {Real([]Call{both}, kept(0x1300, Kept{PC: lib, SP: 0x1200})), kept(0x1300, Kept{PC: lib, SP: 0x1200}), true},
+	} {
+		if got := c.Missing(v.calls, v.kept); got != v.want {
+			t.Errorf("%s: %v", name, got)
 		}
 	}
 }
