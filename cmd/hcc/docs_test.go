@@ -355,7 +355,7 @@ func refusals(t *testing.T) (out []*regexp.Regexp) {
 	for _, dir := range []string{"internal/link", "internal/session", "internal/move"} {
 		files := parse(t, dir)
 		for _, other := range []string{
-			"fast.go",                   // only leads to a slower compile
+			"fast.go", "unity.go", "relies.go", // only leads to a slower compile
 			"crash.go", "exceptions.go", // docs/restart.md has these
 			"x86.go", // code.go says it in its own words
 		} {
