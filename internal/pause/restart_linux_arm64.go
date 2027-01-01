@@ -107,7 +107,7 @@ func (t *tracer) restart(th *thread) bool {
 			if syscall.PtraceSetRegs(th.tid, &r) != nil {
 				return false
 			}
-			th.entered = false
+			th.entered, th.waiting = false, false // letting go now would hide that signal from the call
 			ptrace(syscall.PTRACE_SYSCALL, th.tid, 0)
 			return true
 		}
