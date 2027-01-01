@@ -124,7 +124,7 @@ func (f *folder) load(program string) (known map[string]string, missing string) 
 		f.Fatal(err)
 	}
 	name := func(p string) string {
-		rel, _ := filepath.Rel(f.dir, p)
+		rel, _ := filepath.Rel(real(f.dir), real(p)) // a build may say it with a link or without
 		return rel
 	}
 	known = map[string]string{}
