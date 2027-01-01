@@ -111,11 +111,18 @@ func (a *app) moved(said string, notes int) {
 	}
 }
 
-// shifts makes an edit that may put main's variables elsewhere. On arm64 hcc can
-// refuse that: then the loop has to go on unharmed, and shifts takes the edit back.
+// rearranges reports whether hcc can move the variables of a running call.
+func rearranges(t *testing.T) bool {
+	t.Helper()
+	return runtime.GOARCH != "arm64" || !clang(t)
+}
+
+// shifts makes an edit that may put main's variables elsewhere. With clang's code
+// for arm64, hcc can refuse that: then the loop has to go on unharmed, and shifts
+// takes the edit back.
 func (a *app) shifts(file string, pairs ...string) bool {
 	a.t.Helper()
-	if runtime.GOARCH != "arm64" {
+	if rearranges(a.t) {
 		a.moves(file, pairs...)
 		return true
 	}
@@ -294,7 +301,7 @@ int main`}},
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			if runtime.GOARCH == "arm64" && c.name == "size" {
+			if !rearranges(t) && c.name == "size" {
 				c.why = "its variables would be in other places"
 			}
 			a := startSource(t, "main.c", strings.NewReplacer(c.first...).Replace(ballC))
@@ -523,12 +530,12 @@ int main(void) {
 			continue
 		}
 		a.poll("a word about the old code", func() bool { return len(a.snapshot(&a.notes)) > notes })
-		if note := a.snapshot(&a.notes)[notes]; !strings.Contains(note, "too large for the stack of its thread") && (runtime.GOARCH != "arm64" || !strings.Contains(note, "its variables would be in other places")) {
+		if note := a.snapshot(&a.notes)[notes]; !strings.Contains(note, "too large for the stack of its thread") && (rearranges(t) || !strings.Contains(note, "its variables would be in other places")) {
 			t.Fatalf("hotcraft said %q", strings.Join(append(a.snapshot(&a.log)[from:], note), "\n"))
 		}
 		refused++
 	}
-	if runtime.GOARCH == "amd64" && refused == 0 {
+	if rearranges(t) && refused == 0 {
 		t.Error("every save got a piece of the stack")
 	}
 	a.want(a.next(), "pid", pid)
@@ -550,7 +557,7 @@ func TestLoopWaits(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			if runtime.GOARCH == "arm64" { // clang shares the 1 of tick++
+			if runtime.GOARCH == "arm64" && clang(t) { // it shares the 1 of tick++
 				c.hint = strings.Replace(c.hint, "line 19", "line 18", 1)
 			}
 			a := startSource(t, "main.c", `#include <stdio.h>
@@ -622,8 +629,8 @@ func (a *app) inTime() {
 	}
 }
 
-// stays is what grows checks on arm64: the array would move the variable, so the
-// loop goes on in its old code until that edit is taken back.
+// stays is what grows checks with clang's code for arm64: the array would move the
+// variable, so the loop goes on in its old code until that edit is taken back.
 func (a *app) stays(file, key, pid string) {
 	a.t.Helper()
 	a.edit(file, "% 1000 ? 1 : -1;", "% 1000 ? 2 : -1;")
@@ -650,7 +657,7 @@ func (a *app) stays(file, key, pid string) {
 func (a *app) grows(file, key string) {
 	a.t.Helper()
 	pid := a.see(key, "1")["pid"]
-	if runtime.GOARCH == "arm64" {
+	if !rearranges(a.t) {
 		a.stays(file, key, pid)
 		return
 	}

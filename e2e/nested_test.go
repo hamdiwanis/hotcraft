@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -53,7 +54,11 @@ func TestNestedFunctions(t *testing.T) {
 	a.patched(a.edit("main.c", "return x + msg[1] + k;", "return x + msg[2] + k;"), "add.1")
 	a.shows("work", "3547")
 
-	a.patched(a.edit("main.c", "return n + x;", "return n + 2 * x;"), "next.4")
+	next := "next.4"
+	if runtime.GOARCH == "arm64" { // gcc gives them numbers in another order
+		next = "next.3"
+	}
+	a.patched(a.edit("main.c", "return n + x;", "return n + 2 * x;"), next)
 	a.shows("seen", "14")
 	const kept = "main keeps its old code"
 	said := a.edit("main.c", "return n + 2 * x;", "return msg[1] + n + x;")
@@ -64,7 +69,7 @@ func TestNestedFunctions(t *testing.T) {
 		a.want(a.next(), "work", "3547", "next", "7", "seen", "14", "msg", "A")
 	}
 	a.edit("main.c", "return msg[1] + n + x;", "return msg[1] + n + 3 * x;")
-	a.unrun(0, "not run since the patch: next.4")
+	a.unrun(0, "not run since the patch: "+next)
 	for range 20 {
 		a.want(a.next(), "work", "3547", "next", "7", "seen", "14", "msg", "A")
 	}

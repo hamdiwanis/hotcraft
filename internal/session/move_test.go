@@ -1,6 +1,7 @@
 package session
 
 import (
+	"cmp"
 	"encoding/binary"
 	"encoding/json"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/agent"
+	"github.com/hamdiwanis/hotcraft/internal/compdb"
 	"github.com/hamdiwanis/hotcraft/internal/link"
 	"github.com/hamdiwanis/hotcraft/internal/pause"
 )
@@ -239,6 +241,16 @@ func TestCodeChangedMeanwhile(t *testing.T) {
 	g.round("main one")
 }
 
+// rearranges reports whether hcc can move the variables of a running call.
+func rearranges(t *testing.T) bool {
+	t.Helper()
+	clang, err := (&Session{}).isClang(t.Context(), &compdb.Entry{Source: "a.c", Args: []string{cmp.Or(os.Getenv("CC"), "cc")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return runtime.GOARCH != "arm64" || !clang
+}
+
 // The new variable comes before one that is in use, so that every compiler
 // gives that another place. What the running loop needs is compiled for it
 // before the save is live.
@@ -248,7 +260,7 @@ func TestVariablesStay(t *testing.T) {
 	g.round("inner one")
 	edit := []string{"\t\t\tint left = 1000;\n", "\t\t\tint more[40];\n\t\t\tint left = 1000;\n",
 		"tick++ ? \"inner one\"", "(more[1] = tick++) ? \"inner two\""}
-	if runtime.GOARCH == "arm64" { // it can't move the variables of a running call
+	if !rearranges(t) {
 		g.write("main.c", strings.NewReplacer(edit...).Replace(rounds))
 		_, err := g.Patch(t.Context(), map[string]bool{filepath.Join(g.dir, "main.c"): true}, nil)
 		if err == nil || !strings.Contains(err.Error(), "main runs until the program ends, and can't go on in its new code") {

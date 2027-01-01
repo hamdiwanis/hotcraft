@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -336,7 +335,7 @@ func TestStopMove(t *testing.T) {
 	old, new, _ := strings.Cut(fmt.Sprintf(wider, "main"), "|")
 	g.round("main one")
 	hangs := filepath.Dir(os.Getenv("CC")) + "/hangs"
-	if runtime.GOARCH == "arm64" { // needs no assembly code, as it can't move the variables of a running call
+	if !rearranges(t) { // needs no assembly code
 		write(t, hangs, "")
 	}
 	g.write("main.c", strings.Replace(rounds, old, new, 1))
@@ -361,7 +360,7 @@ func TestStopMove(t *testing.T) {
 
 // Once the program has changed, a newer save has to wait for the rest.
 func TestNewerTooLate(t *testing.T) {
-	if runtime.GOARCH == "arm64" { // no compile follows there that could wait, so the newer save comes at every moment
+	if !rearranges(t) { // no compile follows that could wait, so the newer save comes at every moment
 		newerAnytime(t)
 		return
 	}
