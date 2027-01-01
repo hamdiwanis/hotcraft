@@ -45,14 +45,19 @@ func (t *Thread) Kept(pid int, loaded []Frame) map[uint64]Kept {
 	out := map[uint64]Kept{}
 	for {
 		up, ok, err := u.caller(&f)
-		if err != nil || up.reg[stackReg] <= f.reg[stackReg] {
+		if err != nil || up.reg[stackReg] < f.reg[stackReg] || !f.inner && up.reg[stackReg] == f.reg[stackReg] {
 			return out
 		}
-		var k Kept
+		k := Kept{PC: f.pc & addressBits, FP: f.reg[frameReg]}
+		if !f.inner {
+			k.SP = f.reg[stackReg]
+		}
 		for _, s := range up.saved {
 			k.Values, k.Slots = append(k.Values, f.reg[s.reg]&untagged), append(k.Slots, s.at)
 		}
-		out[up.reg[stackReg]] = k
+		if up.reg[stackReg] > f.reg[stackReg] { // or it has nothing on the stack
+			out[up.reg[stackReg]] = k
+		}
 		if !ok {
 			return out
 		}

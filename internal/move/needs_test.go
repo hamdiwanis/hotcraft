@@ -237,13 +237,16 @@ func testNeedsNot(t *testing.T, cc compiler) {
 		}
 		const fp = 1 << 32
 		var free []string
-		all := 0
+		all, top := 0, fn.fp
+		if fn.arm { // its variables can be above that
+			top = 0
+		}
 		for i, n := range fn.ins[:len(fn.ins)-1] {
 			if n.flow != call {
 				continue
 			}
 			at := fn.ins[i+1].off
-			for off := fn.body; off < fn.fp; off += 8 {
+			for off := fn.body; off < top; off += 8 {
 				if all++; !fn.Needs(at, uint64(fp+off-fn.fp), fp) {
 					free = append(free, fmt.Sprint(at, ":", off-fn.fp))
 				}

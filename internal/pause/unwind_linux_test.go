@@ -144,6 +144,54 @@ func TestKept(t *testing.T) {
 	}
 }
 
+// Functions of the C library can have nothing on the stack (arm64).
+func TestKeptLibrary(t *testing.T) {
+	dir := t.TempDir()
+	app, source := filepath.Join(dir, "app"), filepath.Join(dir, "app.c")
+	text := "#include <stdio.h>\n#include <unistd.h>\nint main(void) { printf(\"%p\\n\", (void *)main); fflush(stdout); for (;;) pause(); }\n"
+	if err := os.WriteFile(source, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cc := os.Getenv("CC")
+	if cc == "" {
+		cc = "cc"
+	}
+	if out, err := exec.Command(cc, "-g", "-o", app, source).CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	cmd := exec.Command(app)
+	out, _ := cmd.StdoutPipe()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer Wait(cmd)
+	defer cmd.Process.Kill()
+	var main uint64
+	if _, err := fmt.Fscanf(out, "0x%x\n", &main); err != nil {
+		t.Fatal(err)
+	}
+	p := New(cmd.Process.Pid, 0)
+	defer p.Close()
+	for end := time.Now().Add(20 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		threads, err := p.Threads()
+		if errors.Is(err, ErrUnavailable) {
+			t.Skip(err)
+		}
+		if err != nil || len(threads) != 1 {
+			t.Fatalf("%d threads, %v", len(threads), err)
+		}
+		kept := threads[0].Kept(cmd.Process.Pid, nil)
+		for to, k := range kept {
+			if k.PC > main && k.PC < main+200 && k.FP > 0 && k.SP >= threads[0].SP && k.SP < to {
+				return
+			}
+		}
+		if time.Now().After(end) {
+			t.Fatalf("main at %#x isn't among %x, from %x", main, kept, threads[0].Regs)
+		}
+	}
+}
+
 func kept(t *testing.T, linker string) {
 	dir := t.TempDir()
 	app, source := filepath.Join(dir, "app"), filepath.Join(dir, "app.c")

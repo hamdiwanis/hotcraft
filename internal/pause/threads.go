@@ -41,10 +41,34 @@ type Call struct {
 	At       []uint64 // where on the stack those are, if a library was called
 }
 
-// Kept is what a call does with the registers that it has to leave as they were.
+// Kept is what the unwind tables tell about a call, also what it does with the
+// registers that it has to leave as they were.
 type Kept struct {
+	PC, FP uint64   // where it goes on, and its frame pointer there
+	SP     uint64   // its stack pointer there, if it has called something
 	Values []uint64 // what those hold that it uses itself
 	Slots  []uint64 // where it has saved what its caller had in them
+}
+
+// Real returns the calls that the unwind tables know too, as far as those tell:
+// an old address on the stack can look like a call.
+func Real(calls []Call, kept map[uint64]Kept) (out []Call) {
+	known := uint64(0)
+	for to := range kept {
+		known = max(known, to)
+	}
+	for _, c := range calls {
+		real := c.To >= known
+		for _, k := range kept {
+			if k.FP == c.FP && slices.Contains(c.PC, k.PC) {
+				real, c.PC, c.At, c.From = true, []uint64{k.PC}, nil, max(c.From, k.SP)
+			}
+		}
+		if real {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 const untagged = 1<<48 - 1
@@ -162,8 +186,20 @@ func (t *Thread) Calls(c Functions) (out []Call, ok bool) {
 	if pc == 0 || c.Other(pc) {
 		return nil, false
 	}
-	to := uint64(0)
-	for from, below := t.From, t.From; ; from, fp, pc = to, at(fp), at(fp+8)&addressBits {
+	from, to := t.From, uint64(0)
+	if link := t.Link & addressBits; !inside && link != 0 && plain(link) && returns(link) && !slices.ContainsFunc(calls, func(a uint64) bool { return at(a)&addressBits == link }) {
+		// The library function hasn't put the address that it returns to on the stack.
+		size, sure := above(c.Plain(link-1), c.Mem)
+		if !frame(fp, from) || !sure {
+			return nil, false
+		}
+		to = fp + 16 + size
+		if out = append(out, Call{Below: from, From: from, To: to, FP: fp, PC: []uint64{link}}); first(fp, link) {
+			return out, other >= fp+16
+		}
+		from, fp, pc = to, at(fp), at(fp+8)&addressBits
+	}
+	for below := from; ; from, fp, pc = to, at(fp), at(fp+8)&addressBits {
 		if inside = inside || from > t.From; inside && plain(pc) {
 			size, sure := above(c.Plain(pc-1), c.Mem)
 			if !frame(fp, from) || !sure {

@@ -203,10 +203,11 @@ func (s *Session) calling(into, places [][2]uint64, code program) (out []held, e
 			continue
 		}
 		calls, ok := t.Calls(fns)
+		kept := t.Kept(int(s.Conn.PID), s.frames)
+		calls = pause.Real(calls, kept)
 		for i := range calls {
 			calls[i] = code.settle(calls[i])
 		}
-		kept := t.Kept(int(s.Conn.PID), s.frames)
 		for _, f := range found {
 			if f[0] != 0 && s.Conn.CrashedAt(f[0]) {
 				continue // the thread goes on with other registers

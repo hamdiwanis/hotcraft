@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"reflect"
 	"runtime"
 	"slices"
 	"testing"
@@ -60,64 +61,73 @@ func TestCalls(t *testing.T) {
 		pc, fp uint64
 		stack  []uint64
 		want   string // the functions, with the words where a frame's library part, its own and its end are
+		link   uint64
 	}
 	walks := []walk{
 		{"in the program", inTick, at(1),
 			[]uint64{0, at(4), inRun, 0, at(7), inMain, 0, 0, lib, 0, 0},
-			"tick 0 0 3, run 3 3 6, main 6 6 9"},
+			"tick 0 0 3, run 3 3 6, main 6 6 9", 0},
 		{"with old addresses above main", inTick, at(1),
 			[]uint64{0, at(4), inMain, 0, 0x7777, lib, inRun, other + 8, 0},
-			"tick 0 0 3, main 3 3 6"},
+			"tick 0 0 3, main 3 3 6", 0},
 		{"main, of a program that calls it", inMain, at(1),
 			[]uint64{0, at(4), inRun, 0, at(7), inMain, 0, 0, lib, 0},
-			"main 0 0 3, run 3 3 6, main 6 6 9"},
+			"main 0 0 3, run 3 3 6, main 6 6 9", 0},
 		{"in a library that main called", lib, at(5),
 			[]uint64{0, 0, inMain, 0, 0, 0, lib2, 0, 0},
-			"main 0 2 7"},
+			"main 0 2 7", 0},
 		{"with an old address below", lib, at(6),
 			[]uint64{0, inTick, 0, inMain, 0, 0, 0, lib2, 0, 0},
-			"tick+main 0 1 8"},
+			"tick+main 0 1 8", 0},
 		{"library with frame pointers", lib, at(1),
 			[]uint64{0, at(4), lib2, 0, at(8), inRun, 0, 0, at(10), inMain, 0, lib, 0},
-			"run 0 6 10, main 10 10 12"},
+			"run 0 6 10, main 10 10 12", 0},
 		{"library uses the register", lib, 0x7777,
 			[]uint64{0, 0, at(6), 0, inRun, 0, at(9), inMain, 0, 0, lib2, 0},
-			"run 0 4 8, main 8 8 11"},
+			"run 0 4 8, main 8 8 11", 0},
 		{"a library called a function", inTick, at(1),
 			[]uint64{0, at(6), lib, 0, inMain, 0, 0, lib2, 0, 0},
-			"tick 0 0 3, main 3 4 8"},
+			"tick 0 0 3, main 3 4 8", 0},
 		{"a library has main's address", lib, at(1),
 			[]uint64{0, at(5), lib2, 0x400, 0, at(8), inRun, 0, at(11), inMain, 0, 0, lib, 0},
-			"run 0 3 7, run 7 7 10, main 10 10 13"},
+			"run 0 3 7, run 7 7 10, main 10 10 13", 0},
 		{"a call at the end of main", inTick, at(1),
 			[]uint64{0, at(4), 0x500, 0, at(7), lib, 0, 0, lib, 0},
-			"tick 0 0 3, main 3 3 6"},
-		{"only a library", lib, at(2), []uint64{0, 0, 0, lib2, 0}, ""},
-		{"code that may keep no frame pointer", lib, at(4), []uint64{0, other + 8, inMain, 0, 0, lib2, 0}, "?"},
-		{"in such code", other + 8, at(1), []uint64{0, 0, lib2, 0}, "?"},
-		{"a signal handler", inTick, at(1), []uint64{0, at(4), handler, 0, at(7), inMain, 0, 0, lib, 0}, "?"},
+			"tick 0 0 3, main 3 3 6", 0},
+		{"only a library", lib, at(2), []uint64{0, 0, 0, lib2, 0}, "", 0},
+		{"code that may keep no frame pointer", lib, at(4), []uint64{0, other + 8, inMain, 0, 0, lib2, 0}, "?", 0},
+		{"in such code", other + 8, at(1), []uint64{0, 0, lib2, 0}, "?", 0},
+		{"a signal handler", inTick, at(1), []uint64{0, at(4), handler, 0, at(7), inMain, 0, 0, lib, 0}, "?", 0},
 		{"a frame that isn't found counts as its caller's", lib, 0x7777,
 			[]uint64{0, 0, inRun, 0, 0, at(9), inMain, 0, 0, 0, lib2, 0},
-			"run+main 0 2 11"},
-		{"no frame is found", lib, 0x7777, []uint64{0, 0, inMain, 0, 0, lib2, 0}, "?"},
-		{"no thread", 0, 0, []uint64{0, 0}, "?"},
+			"run+main 0 2 11", 0},
+		{"no frame is found", lib, 0x7777, []uint64{0, 0, inMain, 0, 0, lib2, 0}, "?", 0},
+		{"no thread", 0, 0, []uint64{0, 0}, "?", 0},
 	}
 	if runtime.GOARCH == "arm64" {
 		walks = append(walks,
 			walk{"variables above the frame pointer", inDeep, at(1),
 				[]uint64{0, at(7), inMain, 1, 2, 3, 4, at(10), lib, 0},
-				"deep 0 0 7, main 7 7 9"},
+				"deep 0 0 7, main 7 7 9", 0},
 			walk{"such a call between others", inTick, at(1),
 				[]uint64{0, at(3), inDeep, at(10), inMain, 1, 2, 3, 4, 0, at(13), lib, 0, 0},
-				"tick 0 0 3, deep 3 3 9, main 9 9 12"},
+				"tick 0 0 3, deep 3 3 9, main 9 9 12", 0},
 			walk{"a library that it called", lib, at(3),
 				[]uint64{0, inDeep, 0, at(10), inMain, 1, 2, 3, 4, 0, at(13), lib, 0, 0},
-				"deep 0 1 9, main 9 9 12"},
+				"deep 0 1 9, main 9 9 12", 0},
 			walk{"where it can't be told whose they are", lib, at(4),
-				[]uint64{0, inDeep, inTick, 0, at(10), inMain, 1, 2, 3, 4, at(13), lib, 0, 0}, "?"})
+				[]uint64{0, inDeep, inTick, 0, at(10), inMain, 1, 2, 3, 4, at(13), lib, 0, 0}, "?", 0},
+			walk{"a library function that puts nothing on the stack", lib, at(1),
+				[]uint64{0, at(7), inRun, 1, 2, 3, 4, at(10), inMain, 0, at(12), lib, 0, 0},
+				"deep 0 0 7, run 7 7 9, main 9 9 12", inDeep},
+			walk{"one that has saved the address", lib, at(1),
+				[]uint64{0, at(3), inRun, at(6), inMain, 0, at(8), lib, 0, 0},
+				"run 0 3 5, main 5 5 8", inRun},
+			walk{"one that uses the register", lib, 0x7777,
+				[]uint64{0, 0, at(5), 0, inMain, at(7), lib, 0, 0}, "?", inRun})
 	}
 	for _, v := range walks {
-		th := Thread{PC: v.pc, SP: sp, FP: v.fp, From: sp, Stack: words(v.stack...)}
+		th := Thread{PC: v.pc, SP: sp, FP: v.fp, Link: v.link, From: sp, Stack: words(v.stack...)}
 		if v.pc == 0 {
 			th.SP = 0
 		}
@@ -140,6 +150,35 @@ func TestCalls(t *testing.T) {
 		}
 		if got != v.want {
 			t.Errorf("%s: %q, want %q", v.name, got, v.want)
+		}
+	}
+}
+
+// A thread is in a library that run called, which has old addresses on the stack.
+func TestReal(t *testing.T) {
+	const inRun, inMain, inTick, lib = 0x340, 0x440, 0x240, 0x1100
+	kept := map[uint64]Kept{
+		0x1040: {PC: lib, FP: 0x1030},
+		0x1100: {PC: inRun, FP: 0x10e0, SP: 0x1050},
+		0x1200: {PC: inMain, FP: 0x11e0, SP: 0x1100},
+	}
+	run, main := Call{From: 0x1050, To: 0x1100, FP: 0x10e0, PC: []uint64{inRun}}, Call{From: 0x1100, To: 0x1200, FP: 0x11e0, PC: []uint64{inMain}}
+	for name, c := range map[string]struct {
+		calls []Call
+		kept  map[uint64]Kept
+		want  []Call
+	}{
+		"as it is":                       {[]Call{run, main}, kept, []Call{run, main}},
+		"an old address in the library":  {[]Call{{From: 0x1010, To: 0x1040, FP: 0x1030, PC: []uint64{inTick}}, run, main}, kept, []Call{run, main}},
+		"two that it can be":             {[]Call{{From: 0x1020, To: 0x1100, FP: 0x10e0, PC: []uint64{inTick, inRun}, At: []uint64{0x1020, 0x1048}}, main}, kept, []Call{run, main}},
+		"the library has more below it":  {[]Call{{From: 0x1040, To: 0x1100, FP: 0x10e0, PC: []uint64{inRun}}, main}, kept, []Call{run, main}},
+		"its frame ends elsewhere":       {[]Call{{From: 0x1050, To: 0x10f0, FP: 0x10e0, PC: []uint64{inRun}}, main}, kept, []Call{{From: 0x1050, To: 0x10f0, FP: 0x10e0, PC: []uint64{inRun}}, main}},
+		"the tables don't tell the rest": {[]Call{run, main}, map[uint64]Kept{0x1040: kept[0x1040]}, []Call{run, main}},
+		"no tables":                      {[]Call{run, main}, nil, []Call{run, main}},
+		"the thread is in run":           {[]Call{{From: 0xf80, To: 0x1100, FP: 0x10e0, PC: []uint64{inRun}}}, map[uint64]Kept{0x1100: {PC: inRun, FP: 0x10e0}}, []Call{{From: 0xf80, To: 0x1100, FP: 0x10e0, PC: []uint64{inRun}}}},
+	} {
+		if got := Real(c.calls, c.kept); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: %x, want %x", name, got, c.want)
 		}
 	}
 }
