@@ -4,6 +4,7 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/pause"
 )
@@ -25,7 +26,11 @@ func TestTaken(t *testing.T) {
 	other := &fork{Conn: &Conn{}}
 	other.PID = uint64(cmd.Process.Pid)
 	f := &Forks{all: map[*fork]bool{other: true}}
-	if got := f.taken(0, 1<<47); len(got) < 3 {
+	got := f.taken(0, 1<<48)
+	for end := time.Now().Add(10 * time.Second); len(got) < 3 && time.Now().Before(end); time.Sleep(time.Millisecond) {
+		got = f.taken(0, 1<<48) // it may only just have begun
+	}
+	if len(got) < 3 {
 		t.Errorf("the memory of %s: %x", pause.Proc(cmd.Process.Pid, "maps"), got)
 	}
 	if got := f.taken(1<<40, 1<<40); len(got) > 0 {

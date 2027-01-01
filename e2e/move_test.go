@@ -497,13 +497,18 @@ func TestLoopSmallStack(t *testing.T) {
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+#ifdef __aarch64__
+#define STACK 131072 /* the least there */
+#else
+#define STACK 65536
+#endif
 static void *work(void *x) {
-	char buffer[8000];
+	char buffer[STACK / 8];
 	int i = 0;
 	memset(buffer, 0, sizeof buffer);
 	for (;;) {
 		i++;
-		printf("tick=%d v=0 pid=%d\n", i + buffer[i % 8000], (int)getpid());
+		printf("tick=%d v=0 pid=%d\n", i + buffer[i % sizeof buffer], (int)getpid());
 		fflush(stdout);
 		usleep(2000);
 	}
@@ -513,7 +518,7 @@ int main(void) {
 	pthread_t t;
 	pthread_attr_t a;
 	pthread_attr_init(&a);
-	pthread_attr_setstacksize(&a, 65536);
+	if (pthread_attr_setstacksize(&a, STACK)) return 1;
 	pthread_create(&t, &a, work, 0);
 	pthread_join(t, 0);
 }
