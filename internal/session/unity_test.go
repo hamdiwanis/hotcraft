@@ -132,6 +132,7 @@ int folded() { auto f = [](int n) { return n + 1; }; return f(1); }
 int other() { return 1; }
 #endif
 int last() { return 9; }
+void nothing() {}
 `
 	const c = `int main() { Shape s; try { return s.area() + first() + second(1) + uses() + leaf(); } catch (...) { return 1; } }
 `
@@ -151,6 +152,7 @@ int last() { return 9; }
 		{"a new instance", "b.cpp", "return 9;", "return larger(2.5, 1.0);", ""},
 		{"a new lambda", "b.cpp", "return 9;", "auto f = [] { return 4; }; return f();", ""},
 		{"in a lambda", "b.cpp", "return n + 1; }", "return n + 2; }", ""},
+		{"an empty body", "b.cpp", "nothing() {}", "nothing() { static int n = 3; ++n; }", ""},
 		{"a method", "b.cpp", "side * side", "side + side", ""},
 		{"a destructor", "b.cpp", "{ see(); }", "{ see(); see(); }", ""},
 		{"a name of an earlier file", "b.cpp", "return 9;", "return lent(count) + STEP;", ""},

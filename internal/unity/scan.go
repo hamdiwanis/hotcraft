@@ -419,7 +419,8 @@ func (s *Source) skeleton(without func(i int) bool) string {
 		if n < len(s.Functions) && t.from >= s.Functions[n].from && without(n) {
 			continue
 		}
-		if t.apart {
+		closes := n > 0 && t.from == s.Functions[n-1].to && without(n-1)
+		if t.apart && !closes {
 			b.WriteByte(' ')
 		}
 		if b.WriteString(t.text); t.directive() {

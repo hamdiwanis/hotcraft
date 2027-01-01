@@ -169,9 +169,9 @@ func TestPlain(t *testing.T) {
 
 func TestOnly(t *testing.T) {
 	v := Look("#define OPEN if (1) {\n#define NEXT __COUNTER__\n#define OPENS OPEN\n#define PACK _Pragma(\"pack(1)\")\n#define TEXT(x) _Pragma(#x)\n#define QUIET _Pragma(\"GCC diagnostic push\")\n", "/p", nil)
-	const text = "#include <a>\nint x;\nint f() {\n  return 1;\n}\ninline int g() { return 2; }\nint h() { return 3; }\n"
+	const text = "#include <a>\nint x;\nint f() {\n  return 1;\n}\ninline int g() { return 2; }\nint h() { return 3; }\nvoid k() {}\n"
 	was, _ := Scan(text)
-	plain := []bool{true, false, true}
+	plain := []bool{true, false, true, true}
 	for _, c := range []struct {
 		old, new string
 		only     bool
@@ -179,6 +179,9 @@ func TestOnly(t *testing.T) {
 		{"return 1;", "// more\n  int y = 2;\n  return y;", true},
 		{"return 3;", "return 4;", true},
 		{"return 3;", "return [] { return 4; }();", true},
+		{"k() {}", "k() { x++; }", true},
+		{" return 3; }", "}", true},
+		{"k() {}", "k() {} int l;", false},
 		{"return 2;", "return 4;", false},
 		{"int x;", "int x = 1;", false},
 		{"int x;", "int x; // why", true},
