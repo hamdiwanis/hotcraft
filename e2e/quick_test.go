@@ -90,9 +90,9 @@ func TestQuickNot(t *testing.T) {
 			}
 			a.release()
 			if edit[3] == "" {
-				if s := <-said; !strings.Contains(s, "kept the current value of next_id") {
-					t.Error(s)
-				}
+				contains(t, <-said, "✓ next_id has its new initial value now")
+				st := a.next()
+				a.want(st, "c", itoa(8000+st.num("tick"))+"/c1")
 				return
 			}
 			a.patched(<-said, edit[3])

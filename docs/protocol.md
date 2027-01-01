@@ -45,7 +45,7 @@ hcc that it is about:
 |---|---|---|
 | `attached` | First, for each hcc. Again if `hcc watch` fell so far behind that events are missing: forget what you knew. | `status` |
 | `compiling` | A save was seen. It comes again if another save follows before the result. | `files` |
-| `patched` | The save is live. | `functions`, `moved`, `added`, `kept`, `unsure`, `files`, `duration_ms`, `errors` |
+| `patched` | The save is live. `functions` is empty if only initial values changed. | `functions`, `moved`, `added`, `set`, `kept`, `unsure`, `files`, `duration_ms`, `errors` |
 | `unchanged` | The save compiled, and no function is different, or only those of a library that the program hasn't loaded. After `restarting`: the old code returned, so the program goes on. | `kept`, `unsure`, `files`, `duration_ms`, `errors` |
 | `compile_error` | A save, the build or the [`generate`](settings.md) command has mistakes. The program goes on. | `errors`, `files`, `duration_ms` |
 | `refused` | The save can't be patched in. It needs a restart, or something is missing or there twice. The program goes on. | `reasons`, `files`, `duration_ms`, `errors` |
@@ -80,6 +80,7 @@ hcc that it is about:
 | `functions` | Names, as a C++ programmer would write them. |
 | `moved` | Functions whose running loop went on in the new code. |
 | `added` | New functions and variables. |
+| `set` | Variables that have their new initial value. |
 | `kept` | Variables whose new initial value waits for a restart, or for a build if they are in a library. |
 | `unsure` | Why a part of the save has no effect, such as a function that is removed but may still run, or a coroutine that goes on in its old code. In `ran`, why functions that ran may be missing. |
 | `reasons` | Why the save can't be patched in, why the program restarts, or why a running loop keeps its old code. |

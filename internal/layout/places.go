@@ -36,6 +36,7 @@ func readPlaces(path string) (places map[string]obj.Place, inlined map[string][]
 	var all []*dwarf.LineFile
 	var unit *dwarf.Entry
 	var opening map[uint64]obj.Place
+	known := map[dwarf.Offset]bool{}
 	r := d.Reader()
 	for {
 		e, err := r.Next()
@@ -71,12 +72,14 @@ func readPlaces(path string) (places map[string]obj.Place, inlined map[string][]
 				p, ok = opening[pc]
 			}
 			if ok {
+				p.Number = number(d, e, known)
 				for _, n := range names[pc] {
 					places[n] = p
 				}
 			}
 		case dwarf.TagInlinedSubroutine:
 			if p, ok := place(d, e, all); ok {
+				p.Number = number(d, e, known)
 				for _, n := range around {
 					if !slices.Contains(inlined[n], p) {
 						inlined[n] = append(inlined[n], p)
@@ -85,6 +88,48 @@ func readPlaces(path string) (places map[string]obj.Place, inlined map[string][]
 			}
 		}
 	}
+}
+
+// number reports whether a function has no result, or one that can't be an address.
+func number(d *dwarf.Data, e *dwarf.Entry, known map[dwarf.Offset]bool) bool {
+	for ; e != nil; e = origin(d, e) {
+		if at, ok := e.Val(dwarf.AttrType).(dwarf.Offset); ok {
+			n, ok := known[at]
+			if !ok {
+				n = small(d, at)
+				known[at] = n
+			}
+			return n
+		}
+	}
+	return true
+}
+
+func small(d *dwarf.Data, at dwarf.Offset) bool {
+	const float, boolean = 4, 2
+	r := d.Reader()
+	for range 20 {
+		r.Seek(at)
+		e, err := r.Next()
+		if err != nil || e == nil {
+			return false
+		}
+		size, _ := e.Val(dwarf.AttrByteSize).(int64)
+		kind, _ := e.Val(dwarf.AttrEncoding).(int64)
+		switch e.Tag {
+		case dwarf.TagTypedef, dwarf.TagConstType, dwarf.TagVolatileType:
+			if at, _ = e.Val(dwarf.AttrType).(dwarf.Offset); at == 0 {
+				return e.Tag != dwarf.TagTypedef
+			}
+			continue
+		case dwarf.TagBaseType:
+			return kind == float || kind == boolean || size > 0 && size < 8
+		case dwarf.TagEnumerationType:
+			return size > 0 && size < 8
+		}
+		return false
+	}
+	return false
 }
 
 // files returns the files that a unit's entries refer to by number.

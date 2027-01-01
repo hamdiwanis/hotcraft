@@ -247,6 +247,8 @@ func (h *runner) report(r *session.Result, err error, changed map[string]bool, w
 		h.tell(e, "↻", "%s", h.stays(r))
 	case len(r.Moved) > 0:
 		h.tell(e, "✓", "moved %s to the new code · %dms", loops(r.Moved, false, h.verbose), took.Milliseconds())
+	case len(r.Set) > 0:
+		h.tell(e, "✓", "%s · %dms", set(r), took.Milliseconds())
 	case len(notes) > 0:
 		h.tell(e, "·", "%s", notes[0])
 		notes = notes[1:]
@@ -308,6 +310,9 @@ func (h *runner) moved(r *session.Result) string {
 
 func (h *runner) notes(r *session.Result) []string {
 	notes := append(h.newFiles(r), r.Notes...)
+	if len(r.Set) > 0 && len(r.Patched)+len(r.Moved) > 0 {
+		notes = append([]string{set(r)}, notes...)
+	}
 	if len(r.Away) > 0 {
 		notes = append(notes, fmt.Sprintf("not in the running program now: %s. The changes go live when it loads a library made from it", files(r.Away, 0, false)))
 	}
@@ -318,6 +323,13 @@ func (h *runner) notes(r *session.Result) []string {
 		notes = append([]string{"set up the new " + strings.Join(r.Fresh, ", ")}, notes...)
 	}
 	return notes
+}
+
+func set(r *session.Result) string {
+	if len(r.Set) == 1 {
+		return r.Set[0] + " has its new initial value now"
+	}
+	return strings.Join(r.Set, ", ") + " have their new initial values now"
 }
 
 func (h *runner) fills(r *session.Result) {

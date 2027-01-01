@@ -225,7 +225,7 @@ prefixes:
 		return in, err
 	}
 	if index != noReg {
-		in.some = true
+		in.some, in.at = true, index+1
 		in.reads = append(in.reads, index)
 	}
 

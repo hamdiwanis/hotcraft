@@ -1,0 +1,120 @@
+package link
+
+import (
+	"cmp"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/hamdiwanis/hotcraft/internal/layout"
+	"github.com/hamdiwanis/hotcraft/internal/obj"
+)
+
+func TestOnlyReads(t *testing.T) {
+	t.Parallel()
+	targets := [][]string{{cmp.Or(os.Getenv("CC"), "cc")}}
+	if _, err := exec.LookPath("clang"); err == nil && runtime.GOOS == "linux" {
+		targets = append(targets, []string{"clang", "-target", "x86_64-linux-gnu"}, []string{"clang", "-target", "aarch64-linux-gnu"}, []string{"clang", "-target", "arm64-apple-macos13"})
+	}
+	if _, err := exec.LookPath("aarch64-linux-gnu-gcc"); err == nil {
+		targets = append(targets, []string{"aarch64-linux-gnu-gcc"})
+	}
+	const number, table, large = "STATIC int v = 1;", "STATIC int v[4] = {1, 2, 3, 4};", "STATIC struct S { int a; double b; char c[8]; } v = {1, 2, \"abc\"};"
+	for _, c := range []struct {
+		name, text string
+		reads      bool
+	}{
+		{"result", number + "int f(void) { return v; }", true},
+		{"sum", number + "int f(int i) { return v * i + v; }", true},
+		{"into a number", number + "static int to; void f(void) { to = v; }", true},
+		{"branch", number + "void g(void); void h(void); void f(void) { if (v > 3) g(); else h(); }", true},
+		{"loop", number + "void g(void); void f(void) { while (v) g(); }", true},
+		{"argument", number + "void g(int, int); void f(void) { g(v, v + 1); }", true},
+		{"switch", number + "int f(void) { switch (v) { case 1: return 2; case 5: return 7; } return 0; }", true},
+		{"both", number + "int f(int i) { return i ? v : -v; }", true},
+		{"float", "STATIC float v = 1; static float to; float f(float x) { to += v; return x * v; }", true},
+		{"double", "STATIC double v = 1; double f(int x) { return x < v ? v : x / v; }", true},
+		{"flag", "STATIC _Bool v = 1; int f(void) { return !v; }", true},
+		{"byte", "STATIC signed char v = 1; int f(void) { return v; }", true},
+		{"bits", "STATIC struct { int a : 3, b : 5; } v = {1, 2}; int f(void) { return v.b; }", true},
+		{"table", table + "int f(int i) { return v[i] + v[2]; }", true},
+		{"bytes", "STATIC char v[8] = \"abc\"; int f(int i) { return v[i]; }", true},
+		{"floats", "STATIC float v[2][2] = {{1, 2}, {3, 4}}; float f(int i, int j) { return v[i][j]; }", true},
+		{"all of a table", table + "int f(void) { int s = 0; for (int i = 0; i < 4; i++) s += v[i]; return s; }", true},
+		{"structs", "STATIC struct { int x; short y; } v[3] = {{1, 2}}; int f(int i) { return v[i].x + v[i].y; }", true},
+		{"fields", large + "double f(int i) { return v.a + v.b + v.c[i]; }", true},
+
+		{"set", number + "void f(void) { v = 2; }", false},
+		{"more", number + "void f(void) { v++; }", false},
+		{"added", number + "void f(int i) { v += i; }", false},
+		{"shifted", number + "void f(int i) { v <<= 2; }", false},
+		{"read, then set", number + "int f(void) { int was = v; v = 3; return was; }", false},
+		{"set elsewhere", number + "int f(void) { return v; } void g(int i) { if (i) v = i; }", false},
+		{"address as an argument", number + "void g(int *); void f(void) { g(&v); }", false},
+		{"value and address as arguments", number + "void g(int, int *); void f(void) { g(v, &v); }", false},
+		{"address and value as arguments", number + "void g(int *, int); void f(void) { g(&v, v); }", false},
+		{"address as a result", number + "int *f(void) { return &v; }", false},
+		{"read, and its address as a result", number + "static int to; int *f(void) { to = v; return &v; }", false},
+		{"address as a number", number + "long f(void) { return (long)&v; }", false},
+		{"address in a variable", number + "static int *p; void f(void) { p = &v; }", false},
+		{"address in a local one", number + "void f(void) { int *p = &v; *p = 3; }", false},
+		{"address in data", number + "int *p = &v; int f(void) { return v; }", false},
+		{"address in a constant", number + "int *const p = &v; int f(void) { return v; }", false},
+		{"one of two", number + "static int w; void f(int i) { *(i ? &v : &w) = 3; }", false},
+		{"atomic", number + "void f(void) { __atomic_fetch_add(&v, 1, __ATOMIC_SEQ_CST); }", false},
+		{"exchange", number + "int f(int i) { return __atomic_exchange_n(&v, i, __ATOMIC_SEQ_CST); }", false},
+		{"compare and swap", number + "int f(int i) { return __sync_bool_compare_and_swap(&v, 1, i); }", false},
+		{"assembly", number + "void f(void) { __asm__(\"\" : \"+m\"(v)); }", true}, // which has no instruction
+		{"assembly with the address", number + "void f(void) { __asm__(\"\" : : \"r\"(&v)); }", true},
+		{"element", table + "void f(int i) { v[i] = 2; }", false},
+		{"more of an element", table + "void f(int i) { v[i]++; }", false},
+		{"second element", table + "void f(void) { v[1] = 2; }", false},
+		{"table as an argument", table + "void g(int *); void f(void) { g(v); }", false},
+		{"rest of a table", table + "int *f(int i) { return v + i; }", false},
+		{"pointer along a table", table + "void f(void) { for (int *p = v; p < v + 4; p++) *p = 0; }", false},
+		{"field", large + "void f(void) { v.c[1] = 2; }", false},
+		{"field by a pointer", large + "void f(void) { struct S *s = &v; s->b = 1; }", false},
+		{"bit", "STATIC struct { int a : 3, b : 5; } v = {1, 2}; void f(void) { v.b = 3; }", false},
+		{"all of a struct", large + "void f(struct S *s) { v = *s; }", false},
+		{"float set", "STATIC float v = 1; void f(float x) { v = x; }", false},
+		{"float added", "STATIC float v = 1; void f(float x) { v += x; }", false},
+	} {
+		for _, static := range []string{"static", ""} {
+			for _, cc := range targets {
+				t.Run(strings.Join(append(cc, c.name, static), " "), func(t *testing.T) {
+					dir := t.TempDir()
+					src, o := filepath.Join(dir, "a.c"), filepath.Join(dir, "a.o")
+					if err := os.WriteFile(src, []byte(strings.ReplaceAll(c.text, "STATIC", static)), 0o600); err != nil {
+						t.Fatal(err)
+					}
+					args := append(cc[1:len(cc):len(cc)], "-g", "-w", "-O0", "-fno-inline", "-fno-jump-tables", "-ffunction-sections", "-fdata-sections", "-fPIC", "-c", src, "-o", o)
+					if out, err := exec.Command(cc[0], args...).CombinedOutput(); err != nil {
+						t.Fatalf("%v\n%s", err, out)
+					}
+					f, err := obj.Open(o)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if f.Places, _, err = layout.Places(o); err != nil {
+						t.Fatal(err)
+					}
+					n := "v"
+					if f.MachO {
+						n = "_v"
+					}
+					v := f.Defs[n]
+					if v == nil || v.Atom == nil {
+						t.Fatal("no variable")
+					}
+					if got := onlyReads(f, func(s *obj.Sym) bool { return s.Atom == v.Atom || s.Name == n }); got != c.reads {
+						t.Error(fmt.Sprintf("only reads: %v", got))
+					}
+				})
+			}
+		}
+	}
+}

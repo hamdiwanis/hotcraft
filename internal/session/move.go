@@ -33,6 +33,7 @@ type body struct {
 	of        *part
 	since     map[uint64]int // what link.Program.Renewed says
 	optimised bool
+	uses      func(variable string) bool
 	run       func() (*move.Func, error)
 	like      func() (*move.Func, error) // the same version, compiled as a save is
 	loose     func() (loose, error)      // and for move.Arrange
@@ -78,6 +79,12 @@ func (s *Session) newBody(p *part, f *obj.File, name, code string, renewed map[u
 	v := &body{span: span{at, at + size}, at: at, code: code, of: p, since: renewed, run: get, like: get}
 	if a := find(f, name); a != nil {
 		v.optimised = a.Fitted
+	}
+	v.uses = func(n string) bool {
+		a := find(f, name)
+		return a == nil || slices.ContainsFunc(a.Relocs, func(r obj.Reloc) bool {
+			return r.Sym.Name == n || r.Sym.Atom != nil && r.Sym.Atom.Name() == n
+		})
 	}
 	v.loose = sync.OnceValues(func() (loose, error) { return s.compileLoose(v, f, name) })
 	return v

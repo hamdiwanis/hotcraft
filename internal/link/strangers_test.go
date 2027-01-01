@@ -37,8 +37,29 @@ func TestStranger(t *testing.T) {
 		{"arm64: a call through a slot and a stub", 4, []Stretch{at("__stubs", code, arm(0xd0000010, 0xf9400210, 0xd61f0200)), at("__text", code+0x200, arm(0x97ffff80))}, []Stretch{at("__got", code+0x2000, word(step))}, step, code + 0x203},
 	} {
 		p := &Program{JumpSize: c.jump, ours: ranges{{from: 0x1100, to: 0x1110, name: "known"}}}
-		if got := p.Stranger(c.code, c.data, code-0x1000, c.to); got != c.want {
+		if got := p.Stranger(c.code, c.data, code-0x1000, 1, c.to); got != c.want {
 			t.Errorf("%s: %x, want %x", c.what, got, c.want)
+		}
+	}
+}
+
+func TestStrangerInside(t *testing.T) {
+	const v, other = 0x555500001200, 0x555500009000
+	word := func(v uint64) []byte { return le.AppendUint64(nil, v) }
+	for _, c := range []struct {
+		to   uint64
+		code bool
+		want bool
+	}{{v, false, true}, {v + 15, false, true}, {v + 16, false, false}, {v - 1, false, false}, {v, true, true}, {v + 8, true, true}, {v + 16, true, false}} {
+		var code, data []Stretch
+		if c.code {
+			code = []Stretch{{".text", other, append([]byte{0x48, 0x8d, 0x05}, le.AppendUint32(nil, uint32(c.to-other-7))...)}}
+		} else {
+			data = []Stretch{{".data", other, word(c.to)}}
+		}
+		p := &Program{JumpSize: 5}
+		if got := p.Stranger(code, data, 0, 16, v); (got != 0) != c.want {
+			t.Errorf("%x, in code %v: %x", c.to, c.code, got)
 		}
 	}
 }

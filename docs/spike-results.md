@@ -1410,8 +1410,8 @@ destroyed at exit like the others. Only its own startup code runs, once.
   the program's copy does the same.
 - If it crashes or throws, the program ends, as it would at the start. If it
   takes more than 10 seconds, nothing is patched; the next save looks again.
-- A changed initial value still needs a restart, and so does a change to a lambda
-  or a static function that only computes one: it has run already. So does
+- A changed initial value that code computes still needs a restart, and so does a
+  change to a lambda or a static function that only computes one: it has run already. So does
   removing a global with gcc, unless that undoes a change.
 - A function with the attribute `constructor` or `destructor` can't be added: it
   would never run. A removed `destructor` function is refused too, as it still

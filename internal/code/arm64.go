@@ -179,7 +179,7 @@ func arm64(b []byte) (insn, error) {
 			in.off = int64(w>>10&0xfff) << scale
 		case w>>21&1 == 1:
 			read(m)
-			in.some = true
+			in.some, in.at = true, m+1
 		default:
 			in.off = int64(int32(w<<11) >> 23)
 			switch w >> 10 & 3 {

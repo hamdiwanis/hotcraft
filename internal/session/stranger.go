@@ -17,7 +17,7 @@ import (
 func (s *Session) strangers(mods []*module, patches []*link.Patch) (reasons []string, err error) {
 	for i, p := range patches {
 		for _, r := range p.Recast {
-			if who, err := s.stranger(mods[i], r); err != nil {
+			if who, err := s.stranger(mods[i], r.Name, r.At, 1); err != nil {
 				return nil, err
 			} else if who != "" {
 				reasons = append(reasons, fmt.Sprintf("the parameters or the result of %s changed, and %s", r.Name, who))
@@ -28,7 +28,7 @@ func (s *Session) strangers(mods []*module, patches []*link.Patch) (reasons []st
 	return slices.Compact(reasons), nil
 }
 
-func (s *Session) stranger(m *module, r link.Redirect) (string, error) {
+func (s *Session) stranger(m *module, name string, addr, size uint64) (string, error) {
 	loads := false
 	for _, o := range s.modules() {
 		loads = loads || o.im.Loads
@@ -45,18 +45,18 @@ func (s *Session) stranger(m *module, r link.Redirect) (string, error) {
 			}
 			data[i] = link.Stretch{Name: p.Name, Addr: p.Addr + o.at.Slide, Bytes: b}
 		}
-		to := []uint64{r.At}
-		if at, ok := o.im.Library.Slots[r.Name]; ok {
+		to := []uint64{addr}
+		if at, ok := o.im.Library.Slots[name]; ok {
 			to = append(to, at+o.at.Slide) // the loader may not have written it yet
 		}
-		if at := o.prog.Stranger(code, data, o.at.Slide, to...); at != 0 {
+		if at := o.prog.Stranger(code, data, o.at.Slide, size, to...); at != 0 {
 			if n, ok := o.prog.Variable(at); ok {
 				return n + ", which hcc has no source of, uses it", nil
 			}
 			return "something that hcc has no source of uses it", nil
 		}
 	}
-	if !m.im.Library.Names[r.Name] {
+	if !m.im.Library.Names[name] {
 		return "", nil
 	} else if loads {
 		return "other code may have found it by its name (dlsym, dlopen)", nil
@@ -65,7 +65,7 @@ func (s *Session) stranger(m *module, r link.Redirect) (string, error) {
 		if !filepath.IsAbs(l.Path) || runtime.GOOS == "darwin" && system(l.Path) || slices.ContainsFunc(s.modules(), func(o *module) bool { return o.at.From == l.From }) {
 			continue
 		}
-		if image.Imports(l.Path, r.Name) {
+		if image.Imports(l.Path, name) {
 			return filepath.Base(l.Path) + " may call it", nil
 		}
 	}

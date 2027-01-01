@@ -821,7 +821,7 @@ func apart(parts []*part) {
 
 // idle reports whether a save did nothing at all.
 func idle(r *runner, res *session.Result) bool {
-	return len(res.Patched)+len(res.Moved) == 0 && res.Stays == "" && len(r.notes(res)) == 0
+	return len(res.Patched)+len(res.Moved)+len(res.Set) == 0 && res.Stays == "" && len(r.notes(res)) == 0
 }
 
 // watching tells the team which files a program is built from.

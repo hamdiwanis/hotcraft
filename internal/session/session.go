@@ -221,6 +221,7 @@ type Result struct {
 	Added   []string
 	Fresh   []string // new variables that needed code to set them up
 	Kept    []string // variables that keep their value although their initial value changed
+	Set     []string // variables that have their new initial value, as the program only reads them
 	Old     []string // those of libraries, whose files have the old one
 	Stay    []string // functions that Deoptimize had to leave as they are
 	Compile time.Duration

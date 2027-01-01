@@ -1912,8 +1912,9 @@ func (s *Session) follow(mods []*module, patches []*link.Patch, res *Result, sav
 		res.Patched = slices.DeleteFunc(res.Patched, func(n string) bool { return n == res.Stays })
 		res.funcs = slices.DeleteFunc(res.funcs, func(at uint64) bool { return at == s.main() })
 	}
+	err := s.tune(mods, patches, res)
 	s.note(mods, patches, res.Stays, saved)
-	return cmp.Or(s.partly(), s.needed(res))
+	return cmp.Or(err, s.partly(), s.needed(res))
 }
 
 // partly asks for a restart if the program has only a part of a change.

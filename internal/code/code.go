@@ -70,6 +70,7 @@ type insn struct {
 	base int // sp, fp, another register, or noReg
 	off  int64
 	some bool  // it's somewhere in an array that begins there
+	at   int   // the register that says where + 1
 	n    int   // how many bytes of memory, or of a register that is copied
 	regs []int // what a plain load or store moves, n bytes each
 

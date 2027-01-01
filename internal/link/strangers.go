@@ -8,8 +8,8 @@ import (
 
 // Stranger finds what refers to one of these addresses, though it's in no
 // source: where that is, or 0. code is what the program or library was built
-// with, and data what it has in memory now.
-func (p *Program) Stranger(code, data []Stretch, slide uint64, to ...uint64) uint64 {
+// with, and data what it has in memory now. size is that of what is at the first one.
+func (p *Program) Stranger(code, data []Stretch, slide, size uint64, to ...uint64) uint64 {
 	ours, targets := slices.Clone(p.ours), targetsX86
 	for i := range ours {
 		ours[i].from, ours[i].to = ours[i].from+slide, ours[i].to+slide
@@ -19,9 +19,13 @@ func (p *Program) Stranger(code, data []Stretch, slide uint64, to ...uint64) uin
 		targets = targetsARM64
 	}
 	for n := 0; n < len(to); n++ {
+		size := size
+		if n > 0 {
+			size = 1
+		}
 		for _, s := range data {
 			for i := int(-s.Addr & 7); i+8 <= len(s.Bytes); i += 8 {
-				if at := s.Addr + uint64(i); le.Uint64(s.Bytes[i:]) != to[n] || ours.at(at) != nil {
+				if at := s.Addr + uint64(i); le.Uint64(s.Bytes[i:])-to[n] >= size || ours.at(at) != nil {
 					continue
 				} else if !slots(s.Name) {
 					return at
@@ -32,7 +36,7 @@ func (p *Program) Stranger(code, data []Stretch, slide uint64, to ...uint64) uin
 		}
 		for _, s := range code {
 			has := func(from, end int) (yes bool) {
-				targets(s.Bytes[from:end], s.Addr+uint64(from), func(v uint64) { yes = yes || v == to[n] })
+				targets(s.Bytes[from:end], s.Addr+uint64(from), func(v uint64) { yes = yes || v-to[n] < size })
 				return yes
 			}
 			if stubs := strings.HasPrefix(s.Name, ".plt") || strings.HasPrefix(s.Name, "__stubs") || s.Name == "__auth_stubs"; stubs {

@@ -279,11 +279,13 @@ func (r *runner) outcome(res *session.Result, err error, changed map[string]bool
 	case len(res.Patched) == 0 && res.Stays != "":
 		e.Event, e.Reasons = "refused", []string{r.stays(res)}
 	case len(res.Patched) == 0 && len(res.Moved) > 0:
-		e.Event, e.Functions, e.Moved = "patched", res.Moved, res.Moved
+		e.Event, e.Functions, e.Moved, e.Set = "patched", res.Moved, res.Moved, res.Set
+	case len(res.Patched) == 0 && len(res.Set) > 0:
+		e.Event, e.Functions, e.Set, e.Kept, e.Unsure = "patched", []string{}, res.Set, res.Kept, r.unsure(res)
 	case len(res.Patched) == 0:
 		e.Event, e.Kept, e.Unsure = "unchanged", res.Kept, r.unsure(res)
 	default:
-		e.Event, e.Functions, e.Moved, e.Added, e.Kept, e.Unsure = "patched", res.Patched, res.Moved, res.Added, res.Kept, r.unsure(res)
+		e.Event, e.Functions, e.Moved, e.Added, e.Set, e.Kept, e.Unsure = "patched", res.Patched, res.Moved, res.Added, res.Set, res.Kept, r.unsure(res)
 	}
 	return e
 }

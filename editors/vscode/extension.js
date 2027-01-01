@@ -148,7 +148,7 @@ function enter(s, e) {
       if (s.phase === 'restarting') return false; // the reasons matter more
       break;
     case 'patched':
-      e.functions.forEach((f) => s.patched.add(f));
+      (e.functions || []).forEach((f) => s.patched.add(f));
       break;
     case 'restarting':
     case 'refused':

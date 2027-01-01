@@ -116,6 +116,23 @@ test('the status bar follows the program', async () => {
   assert.equal(ui.messages.length, 0);
 });
 
+test('only a new initial value', async () => {
+  begin();
+  send(status());
+  await says('watching');
+  send({ event: 'compiling' });
+  await says('compiling');
+  send({ event: 'patched', functions: [], set: ['speed'], message: 'speed has its new initial value now · 5ms', mark: '✓' });
+  await says('watching');
+  assert.match(ui.bars['hotcraft.status'].tooltip, /speed has its new initial value now/);
+  send({ event: 'patched', functions: ['f()'] });
+  await says('patched 1 function');
+  send({ event: 'patched', set: ['speed'] });
+  await says('patched 1 function');
+  send({ event: 'exited' });
+  await says('');
+});
+
 test('events in pieces', async () => {
   begin();
   for (const b of Buffer.from(`${JSON.stringify({ hcc: 7, version: 1, ...status() })}\n${JSON.stringify({ hcc: 7, version: 1, event: 'error', message: 'größer als 中' })}\n`)) {

@@ -2840,8 +2840,17 @@ static int list_images(int fd) {
 
 // To ThreadSanitizer, memcpy would be a write by the program.
 static void put(void *to, const void *from, size_t n) {
-	volatile unsigned char *t = to;
-	for (const unsigned char *f = from; n--;) *t++ = *f++;
+	unsigned char *t = to;
+	const unsigned char *f = from;
+	for (size_t w; n; t += w, f += w, n -= w) { // a thread that reads a number gets a whole one
+		for (w = 8; w > n || (uintptr_t)t % w;) w /= 2;
+		uint64_t v = 0;
+		memcpy(&v, f, w);
+		if (w == 8) *(volatile uint64_t *)t = v;
+		else if (w == 4) *(volatile uint32_t *)t = (uint32_t)v;
+		else if (w == 2) *(volatile uint16_t *)t = (uint16_t)v;
+		else *(volatile unsigned char *)t = (unsigned char)v;
+	}
 }
 
 // The next hcc that attaches reads this from outside, and uses this copy of the

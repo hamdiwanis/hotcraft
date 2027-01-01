@@ -7,6 +7,7 @@ These changes go live at the next save, and the program keeps its memory:
 - the body of any function, also in headers, templates and classes
 - new functions, and functions with other parameters
 - new variables, constants and texts, also objects such as a `std::string`
+- the [initial value](#initial-values) of a variable that the program only reads
 - lambdas: new ones, changed ones, moved and removed
 - [coroutines](#coroutines), for those that begin after the save
 - functions that move to another file, and [new files](#new-files)
@@ -21,8 +22,9 @@ doesn't notice.
 
 Three things surprise people at first:
 
-- **A variable keeps its value.** If you change `int speed = 5;` to `7`, the
-  program goes on with the value it has. hcc says `kept the current value of`.
+- **A variable keeps its value** if the program may have changed it. If you change
+  `int lives = 3;` to `5`, the program goes on with the value it has, and hcc says
+  `kept the current value of`. See [initial values](#initial-values).
 - **What ran once doesn't run again.** A change in the code that opens a window is
   patched, but the window is open already.
 - **hcc doesn't know what a number was used for.** After `#define SLOTS 4` becomes
@@ -45,6 +47,22 @@ A main loop is never called again, so hcc leads it to the new code while it runs
 That works if the change is inside the loop. A change in front of it has no effect
 any more, so that needs a restart. If you put what happens in one round into a
 function of its own, you can change all of it.
+
+## Initial values
+
+If the program only reads a variable, a new initial value goes live at once. So you can
+tune numbers such as `static float speed = 5;`, and tables and structs of numbers. hcc
+says `speed has its new initial value now`.
+
+Otherwise the variable keeps the value it has until a restart, because the new one could
+undo what the program did. That is so if
+
+- code sets the variable, or passes on or keeps its address. hcc looks at all code that
+  could use it, not only at what ran
+- it holds a pointer, such as `static const char *title = "one";`
+- it is larger than 1 KiB, thread-local, or in a file that is built with optimisation
+- a function that still runs its old code uses it, and changed in the same save
+- something that hcc has no source of uses it, or could find it by its name.
 
 ## Coroutines
 
