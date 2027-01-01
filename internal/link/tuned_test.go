@@ -60,6 +60,8 @@ func TestOnlyReads(t *testing.T) {
 		{"handled exception", structs + "void g(void); int f(int i) { struct P *p = &v[i]; try { g(); } catch (...) { return p->y; } return p->x; }", true},
 		{"cleaned up", structs + "struct C { ~C(); }; void g(void); int f(int i) { struct P *p = &v[i]; C c; g(); return p->x; }", true},
 
+		{"address kept above the arguments", structs + "int h(void); static int same; void many(int, int, int, int, int, int, int, int, int, int, int, int, int, int); void f(void) { for (int n = 0; n < 3; n++) { struct P *p = &v[0]; same = v[1].x == n; many(n, h(), 3, 4, 5, 6, 7, 8, same, h(), p->x, v[1].y, p->y, 14); } }", true},
+
 		{"set", number + "void f(void) { v = 2; }", false},
 		{"more", number + "void f(void) { v++; }", false},
 		{"added", number + "void f(int i) { v += i; }", false},
@@ -102,6 +104,7 @@ func TestOnlyReads(t *testing.T) {
 		{"pointer in a large result", structs + "struct Q { long n[4]; struct P *p; }; struct Q f(int i) { struct Q q = {{1}, &v[i]}; return q; }", false},
 		{"pointer in a copy of a struct", structs + "struct Q { long n[6]; struct P *p; }; void g(struct Q); void f(int i) { struct Q q = {{1}, &v[i]}; g(q); }", false},
 		{"tenth argument", structs + "void g(int, int, int, int, int, int, int, int, int, struct P *); void f(int i) { g(1, 2, 3, 4, 5, 6, 7, 8, 9, &v[i]); }", false},
+		{"argument after a gap", structs + "void g(int, int, int, int, int, int, int, int, int, __int128, struct P *); void f(int i) { struct P *p = &v[i]; g(1, 2, 3, 4, 5, 6, 7, 8, 9, i, p); }", false},
 		{"ninth argument", structs + "void g(int, int, int, int, int, int, int, int, struct P *, int); int h(int); void f(int i) { struct P *p = &v[i]; g(1, 2, 3, 4, 5, 6, 7, 8, p, h(i) ? 3 : 4); }", false},
 		{"variable argument", structs + "void g(int, ...); void f(int i) { g(1, &v[i]); }", false},
 		{"set after an exception", structs + "void g(void); void f(int i) { struct P *p = &v[i]; try { g(); } catch (...) { p->x = 2; } }", false},

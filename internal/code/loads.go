@@ -99,14 +99,14 @@ type walk struct {
 	decode func([]byte) (insn, error)
 	seen   map[int][]held
 
-	frames map[int]frame   // before each instruction
-	odd    bool            // it's another one after another way there
-	body   *frame          // after the function's start
-	moves  bool            // the stack pointer goes somewhere that only the program knows
-	taken  []int64         // places in the frame whose addresses the function takes
-	puts   map[int64]int64 // what it stores from the stack pointer on, and the sizes
-	sets   map[int]uint64  // before each instruction, the registers that got something since the last jump or call
-	plain  map[int64]bool  // where variables are that are nothing but a pointer
+	frames map[int]frame  // before each instruction
+	odd    bool           // it's another one after another way there
+	body   *frame         // after the function's start
+	moves  bool           // the stack pointer goes somewhere that only the program knows
+	taken  []int64        // places in the frame whose addresses the function takes
+	sets   map[int]uint64 // before each instruction, the registers that got something since the last jump or call
+	begins map[int]int    // for each instruction, the first one since then
+	plain  map[int64]bool // where variables are that are nothing but a pointer
 }
 
 func (w *walk) from(at int, h held) bool {
@@ -249,7 +249,7 @@ func (w *walk) local(in insn, at int, h held, got *[]int) (ok, result bool) {
 		return true, false
 	}
 	where, ok := w.place(in, at)
-	if !ok || puts && (in.some || in.n != 8 || !w.keeps(in, at, where)) {
+	if !ok || puts && (in.some || in.n != 8 || !w.keeps(in)) {
 		return false, false
 	}
 	if in.some {
@@ -299,27 +299,50 @@ func (w *walk) local(in insn, at int, h held, got *[]int) (ok, result bool) {
 	return true, false
 }
 
-// keeps reports whether a store to the frame is to a variable, and isn't an argument.
-func (w *walk) keeps(in insn, at int, where int64) bool {
-	f := w.frames[at]
-	if in.base == fp {
-		return true
-	} else if w.arch != "arm64" || in.push {
-		return false
-	}
-	return !f.hasFP || f.fp == -16 || where >= f.fp // gcc has arguments below the frame pointer, and clang all
-}
+// keeps reports whether a store to the frame may be to a variable.
+func (w *walk) keeps(in insn) bool { return in.base == fp || w.arch == "arm64" && !in.push }
 
-// argument reports whether a place in the frame may be an argument of a call.
+// argument reports whether a place in the frame may be an argument of a call. They
+// are stored right before that, from the stack pointer on.
 func (w *walk) argument(at int, where int64) bool {
 	f := w.frames[at]
 	if !f.hasSP {
 		return true
 	}
+	if w.sets == nil {
+		w.fill()
+	}
+	puts := map[int64]int64{}
+	through := noReg // another register with the stack pointer
+	for i := w.begins[at]; i < at; {
+		in, err := w.decode(w.code[i:])
+		if err != nil || in.size == 0 {
+			return true
+		}
+		if w.lends(in, i) {
+			through = in.writes[0]
+		} else if in.mem == store && (in.base == sp || through != noReg && in.base == through) {
+			to, known := f.sp+in.off, true
+			if in.base == sp {
+				to, known = w.frames[i].place(in)
+			}
+			if !known {
+				return true
+			}
+			n := int64(in.n)
+			for k := range int64(max(len(in.regs), 1)) {
+				puts[to+k*n] = max(puts[to+k*n], n)
+			}
+		}
+		i += in.size
+	}
 	for p := f.sp; p <= where; {
-		n, ok := w.puts[p]
+		n, ok := puts[p]
 		if !ok && p%8 != 0 {
 			p = (p + 7) &^ 7
+			continue
+		} else if !ok && (p-f.sp)%16 == 8 { // one of 16 bytes may follow
+			p += 8
 			continue
 		} else if !ok {
 			return false
@@ -327,6 +350,28 @@ func (w *walk) argument(at int, where int64) bool {
 			return true
 		}
 		p += n
+	}
+	return false
+}
+
+// lends reports whether an instruction copies the stack pointer to a register that
+// only stores arguments of the next call, as clang does.
+func (w *walk) lends(in insn, at int) bool {
+	if w.arch != "arm64" || in.mem != address || in.base != sp || in.off != 0 || in.some || len(in.writes) != 1 || in.writes[0] < 8 || in.writes[0] > 17 {
+		return false
+	}
+	r := in.writes[0]
+	for at += in.size; at < len(w.code); at += in.size {
+		var err error
+		if in, err = w.decode(w.code[at:]); err != nil || in.size == 0 || in.at-1 == r || in.from == r || slices.Contains(in.regs, r) && in.mem == store {
+			return false
+		} else if in.base == r && in.mem != store || in.base != r && slices.Contains(in.reads, r) {
+			return false
+		} else if in.flow == call {
+			return true
+		} else if in.flow != next || slices.Contains(in.writes, r) || in.to == r || slices.Contains(in.regs, r) {
+			return false
+		}
 	}
 	return false
 }
@@ -354,7 +399,7 @@ func (f frame) place(in insn) (int64, bool) {
 
 // survey finds out where the frame is at each instruction, and what has its address.
 func (w *walk) survey() {
-	w.frames, w.puts = map[int]frame{}, map[int64]int64{}
+	w.frames = map[int]frame{}
 	w.lay(0, frame{hasSP: true})
 	var f frame // where exceptions and tables lead to
 	if w.body != nil {
@@ -453,15 +498,11 @@ func (w *walk) uses(in insn, at int, f frame) {
 		reads = append(reads, in.regs...)
 	}
 	switch {
+	case w.lends(in, at):
 	case in.mem == address && framed && known && !in.lost:
 		w.taken = append(w.taken, where)
 	case in.mem == address && framed && !in.lost, w.arch == "arm64" && w.adds(at), slices.ContainsFunc(pointers, func(r int) bool { return slices.Contains(reads, r) }):
 		w.taken = append(w.taken, -inFrame/2)
-	case in.mem == store && in.base == sp && known:
-		n := int64(in.n)
-		for i := range int64(max(len(in.regs), 1)) {
-			w.puts[where+i*n] = max(w.puts[where+i*n], n)
-		}
 	}
 }
 
@@ -509,10 +550,10 @@ func (w *walk) passed(r, at int) bool {
 }
 
 func (w *walk) fill() {
-	w.sets = map[int]uint64{}
-	set := uint64(0)
+	w.sets, w.begins = map[int]uint64{}, map[int]int{}
+	set, begin := uint64(0), 0
 	for at := 0; at < len(w.code); {
-		w.sets[at] = set
+		w.sets[at], w.begins[at] = set, begin
 		in, err := w.decode(w.code[at:])
 		if err != nil || in.size == 0 {
 			set = ^uint64(0)
@@ -528,10 +569,10 @@ func (w *walk) fill() {
 				set |= 1 << r
 			}
 		}
-		if in.flow != next {
-			set = 0
-		}
 		at += in.size
+		if in.flow != next {
+			set, begin = 0, at
+		}
 	}
 }
 
