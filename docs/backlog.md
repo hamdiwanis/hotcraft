@@ -36,20 +36,20 @@ After this, hotcraft is an honest alternative for debug builds.
 |---|---|---|---|---|---|
 | 9 | **Crash, fix, continue** | Hot-Fix | The crashed program waits. You save the fix, and it goes on by running the function again or leaving it. | L, a small experiment first | done |
 | 10 | **Fast restart** | Hot-Restart | A restart takes the patches along and skips the build. A key restarts on demand. | M | done, but on macOS new thread-locals still need a build. What else needs one is in [spike-results.md](spike-results.md#restart-with-the-changes) |
-| 11 | **Fewer refusals** | – | New globals with a constructor, new thread-locals, safe lambda changes and new source files go live. | L, one at a time | New globals with a constructor: done, except those that use variables the program has, and with gcc before 13. New thread-locals: done on x86-64, except in libraries, in optimised files, and a second one with a constructor in the same file; on macOS the first one needs a build. Lambda changes: done. New source files: done, except in libraries. |
+| 11 | **Fewer refusals** | – | New globals with a constructor, new thread-locals, safe lambda changes and new source files go live. | L, one at a time | New globals with a constructor: done, except those that use variables the program has, and with gcc before 13. New thread-locals: done, except in libraries, on Linux in optimised files, and a second one with a constructor in the same file; on macOS the first one needs a build. Lambda changes: done. New source files: done, except in libraries. |
 | 12 | **Hooks and a safe moment** | Hooks, synchronized agent | A small optional header: run code before and after a patch, and patch only between two frames. | M | done |
 | 13 | **Changed structs** | Structural changes | With hooks from 12, a program can carry its objects over to a new layout. | M | done |
 | 14 | **Optimised builds** | – | The nine test edits work at `-O2`, or are refused. Never silently without effect. | L | done. An edit that gets into `main()` is refused, and so are `-flto` builds. A type of a function pointer that loses `noexcept` or `noreturn` isn't noticed |
 | 15 | **Turn off optimisation for one file** | Hot-Deoptimize | One command makes a file easy to debug in the running program, and another puts it back. | M, after 14 | done: `hcc deoptimize FILE` and `hcc optimize FILE`. On macOS with `-O3`, a file with several statics needs `-mno-global-merge`. Copies of the file's functions inside of other files stay optimised. With clang, a file with a static number that only has two values is refused |
 | 16 | **Several processes** | Multi-process editing | One save patches client and server together. | M | done for programs that share one `hcc`, for forked processes, and for all instances that a script starts, see [the manual](processes.md). Missing: programs that a program starts itself with `exec`, and instances that are started without `hcc`. hotcraft names those that run the same executable. This is on purpose for the first: the agent keeps its variables out of the program's environment, or it would be loaded into everything that the program starts |
 | 17 | **VS Code** | Visual Studio and Rider support | Errors show in the editor, with buttons for restart and "what is patched". | M | done, not published: [the extension](../editors/vscode), and [`hcc watch`](protocol.md) for other editors |
-| 18 | **Linux on ARM** | – | The test suite passes on Linux arm64. | M | partly done: written, and the main tests pass in emulation with gcc and clang, see [the results](spike-results.md#linux-arm64). Missing: the whole suite, and any run on a real ARM machine |
+| 18 | **Linux on ARM** | – | The test suite passes on Linux arm64. | M | done, but for `hcc attach`: the whole suite runs on a real ARM machine with gcc and clang, see [the results](spike-results.md#linux-arm64) |
 
 ## Step 3: what Live++ doesn't have
 
 - *Done.* **Change a loop while it runs,** without a restart. Live++ says its way of
   patching can't do this. [What moves and what doesn't](spike-results.md#functions-that-never-return).
-  Missing: new variables with gcc on arm64, and a run on Linux arm64.
+  With clang on arm64, hcc can't move the variables of a running call.
 - *Partly done: works on Linux x86-64 and macOS. Missing: Linux arm64,
   where hcc refuses. That needs more than another stub: the kernel decides earlier how an
   interrupted call goes on, a thread can only restore itself through a signal frame, and

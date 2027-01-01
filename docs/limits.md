@@ -70,6 +70,9 @@ after Ctrl-Z. `epoll_wait` and sockets with a timeout wait their full time again
 - **`hcc attach` doesn't work there yet.** Start the program with hcc.
 - **With clang, after you edit a loop that is running,** more changes need a restart than on
   x86-64: hcc can't move the variables of a running call.
+- **With clang and `-O3`,** a new static variable in a file that has others needs a build, or a
+  restart. `hcc deoptimize` refuses a file with several static variables, unless it is compiled
+  with `-mno-global-merge`.
 - **A breakpoint at the start of a very small function** is where hcc's jump must go.
   Then hcc doesn't patch that function, and says so.
 - **A large program leaves less room for new code:** a jump only reaches 128 MiB.

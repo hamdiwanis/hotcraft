@@ -11,6 +11,10 @@ What changes for people who use hotcraft. The newest version comes first.
   `-ffunction-sections`. hcc now asks for a restart there, or does it itself with `-build`.
 - A library with start-up code of the compiler, such as that of `__builtin_cpu_supports`, now
   also restarts with your changes instead of needing a build.
+- On Linux, a save could take minutes in a program that reserves far more memory than it uses,
+  such as one with ThreadSanitizer. hcc now only looks at the pages that exist.
+- A save right after your start script had built and started the program again was refused with
+  "it was changed meanwhile".
 
 ## 0.1.1 (1 January 2027)
 
