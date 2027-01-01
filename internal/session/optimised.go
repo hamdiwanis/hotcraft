@@ -10,9 +10,11 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/agent"
+	"github.com/hamdiwanis/hotcraft/internal/compdb"
 	"github.com/hamdiwanis/hotcraft/internal/image"
 	"github.com/hamdiwanis/hotcraft/internal/layout"
 	"github.com/hamdiwanis/hotcraft/internal/link"
@@ -35,41 +37,92 @@ func (s *Session) differs(p *part, c compiled) string {
 	if u.merged() {
 		return name + " is built with -flto, which mixes the functions of different files"
 	}
-	differs := func(f *obj.File) string {
-		return m.other(f, func(n *obj.Sym) (uint64, uint64) {
-			k := m.prog.Locals[u.Source][n.Name]
-			if n.Global {
-				k = m.prog.Globals[n.Name]
-			}
-			if k == nil {
-				return 0, 0
-			}
-			return k.Addr, k.Size
-		})
-	}
-	n := differs(c.file)
+	n := m.unlike(u.Source, c.file)
 	if n != "" && c.fast && c.file == u.last.file && u.current() {
 		if c, err := s.compileWith(s.ctx, u, nil, "", ""); err == nil {
 			c.made, c.object = u.made, nil
 			u.last, u.past[len(u.past)-1] = c, c
 			m.prog.Baseline(u.Source, c.file)
-			n = differs(c.file)
-		}
-	}
-	if n != "" && m.im.Machine == elf.EM_AARCH64 {
-		is, note := s.noted(m.proof, &u.Entry, c)
-		if is {
-			return ""
-		}
-		if b, err := s.compileAsBuilt(s.despite(), cmp.Or(s.basis, s.learned), u, c); err == nil && differs(b.file) == "" {
-			note()
-			return ""
+			n = m.unlike(u.Source, c.file)
 		}
 	}
 	if n == "" {
 		return ""
 	}
 	return fmt.Sprintf("the program's code of %s isn't what the command for %s in compile_commands.json gives", n, name)
+}
+
+// unlike returns a function of a source that the module has other code of than f, or "".
+func (m *module) unlike(source string, f *obj.File) string {
+	return m.other(f, func(n *obj.Sym) (uint64, uint64) {
+		k := m.prog.Locals[source][n.Name]
+		if n.Global {
+			k = m.prog.Globals[n.Name]
+		}
+		if k == nil {
+			return 0, 0
+		}
+		return k.Addr, k.Size
+	})
+}
+
+// rebuild looks whether the options of the build alone give the code of the program,
+// for optimised files where hcc's own don't.
+func (s *Session) rebuild(m *module, sources []string, is map[string]compiled) {
+	if m.im.Machine != elf.EM_AARCH64 {
+		return
+	}
+	var mu sync.Mutex
+	var all sync.WaitGroup
+	turn := make(chan bool, max(s.settings.jobs()/2, 1))
+	for _, src := range sources {
+		all.Go(func() {
+			turn <- true
+			defer func() { <-turn }()
+			u, c := m.parts[src].unit, is[src]
+			by, known, note := s.noted(m.proof, &u.Entry, c)
+			if !known {
+				by = s.rebuilt(u, c, func(f *obj.File) bool { return m.unlike(src, f) == "" })
+			}
+			if by == nil {
+				return
+			}
+			note(by)
+			mu.Lock()
+			defer mu.Unlock()
+			m.prog.Foreign[src], m.prog.Rebuilt[src] = "", by
+		})
+	}
+	all.Wait()
+}
+
+// rebuilt compiles a file with just the options of the build, and returns nil if that
+// doesn't give the code of the program either.
+func (s *Session) rebuilt(u *unit, c compiled, same func(*obj.File) bool) *link.Rebuilt {
+	clang, err := s.isClang(s.ctx, &u.Entry)
+	if err != nil {
+		return nil
+	}
+	var is, careful compiled
+	var cerr error
+	var both sync.WaitGroup
+	compile := func(more ...string) (compiled, error) {
+		return s.compileAsBuilt(s.despite(), cmp.Or(s.basis, s.learned), u, c, more...)
+	}
+	both.Go(func() { is, err = compile() })
+	if !clang {
+		both.Go(func() { careful, cerr = compile(compdb.NoSharing) })
+	}
+	both.Wait()
+	switch {
+	case err != nil || !same(is.file):
+		return nil
+	case clang:
+		return link.NewRebuilt(is.file, is.file)
+	case cerr != nil:
+		return link.NewRebuilt(is.file, nil)
+	}
+	return link.NewRebuilt(is.file, careful.file)
 }
 
 // other returns a function of a file that the module has other code of, or "".

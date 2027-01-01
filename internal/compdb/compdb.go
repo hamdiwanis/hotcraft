@@ -324,6 +324,9 @@ func (e *Entry) options() []string {
 	return args
 }
 
+// NoSharing has gcc expect nothing about which registers a function leaves alone.
+const NoSharing = "-fno-ipa-ra"
+
 func (e *Entry) flags() []string {
 	args := append(e.profiled(e.options()), "-g", "-fno-lto")
 	if e.Unsplit {

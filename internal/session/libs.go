@@ -134,7 +134,7 @@ func alone(patches []*link.Patch, carried bool) string {
 }
 
 func newModule(path string, im *image.Image) *module {
-	p := &link.Program{Globals: map[string]*link.Known{}, Locals: map[string]map[string]*link.Known{}, Objects: map[string]*obj.File{}, Partial: map[string]bool{}, Unsure: map[string]*link.Unsure{}, Optimised: map[string]bool{}, Fresh: map[string]bool{}, Foreign: map[string]string{}, ExecStack: im.ExecStack, JumpSize: 4}
+	p := &link.Program{Globals: map[string]*link.Known{}, Locals: map[string]map[string]*link.Known{}, Objects: map[string]*obj.File{}, Partial: map[string]bool{}, Unsure: map[string]*link.Unsure{}, Optimised: map[string]bool{}, Fresh: map[string]bool{}, Foreign: map[string]string{}, Rebuilt: map[string]*link.Rebuilt{}, ExecStack: im.ExecStack, JumpSize: 4}
 	if runtime.GOARCH == "amd64" {
 		p.JumpSize = 5
 	}
@@ -227,6 +227,7 @@ func (s *Session) fill(m *module, in []*member, built func(*unit) (compiled, str
 	for src, c := range was {
 		m.prog.Promote(src, c.file)
 	}
+	var unlike []string
 	for src, c := range was {
 		p := m.parts[src]
 		m.prog.Baseline(src, c.file)
@@ -237,13 +238,20 @@ func (s *Session) fill(m *module, in []*member, built func(*unit) (compiled, str
 		m.prog.Optimised[src] = p.unit.Optimised() != ""
 		m.prog.Partial[src] = p.lost || m.prog.Optimised[src]
 		if p.used && m.prog.Optimised[src] {
-			m.prog.Foreign[src] = s.differs(p, c)
-			p.other = m.prog.Foreign[src] != "" && p.unit.Repeats()
-			p.blind = p.other && m.im.Quiet()
+			if m.prog.Foreign[src] = s.differs(p, c); m.prog.Foreign[src] != "" && !p.unit.merged() {
+				unlike = append(unlike, src)
+			}
 		} else if p.unit.merged() {
 			m.prog.Unsure[src] = &link.Unsure{Why: s.differs(p, c), File: c.file}
 		}
 		p.built = m.prog.Objects[src]
+	}
+	s.rebuild(m, unlike, was)
+	for src := range was {
+		if p := m.parts[src]; m.prog.Foreign[src] != "" {
+			p.other = p.unit.Repeats()
+			p.blind = p.other && m.im.Quiet()
+		}
 	}
 	for _, e := range in {
 		if src := e.Source; !m.prog.Library && was[src].file != nil && e.locals == nil && !m.parts[src].used && !m.prog.Partial[src] && m.prog.Shelve(src) {

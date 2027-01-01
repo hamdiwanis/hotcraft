@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -119,6 +120,9 @@ func (s *Session) more(ctx context.Context, e *compdb.Entry) ([]string, error) {
 	more := slices.Clone(m.options)
 	if e.Alters() {
 		more = append(more, "-fno-semantic-interposition")
+	}
+	if runtime.GOARCH == "arm64" && !e.Exact && e.Optimised() != "" {
+		more = append(more, compdb.NoSharing) // the program's functions may not be what it takes them for
 	}
 	if !e.Exact {
 		more = append(more, "-fmerge-constants") // without -O, nothing says where one string ends

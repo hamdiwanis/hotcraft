@@ -62,6 +62,7 @@ type Program struct {
 	Unsure    map[string]*Unsure          // source files that may not be what the program has
 	Optimised map[string]bool             // source files that were compiled with optimisation
 	Foreign   map[string]string           // and those that weren't compiled as expected, with a function that shows it
+	Rebuilt   map[string]*Rebuilt         // and those of which the program has other code than hcc's options give
 	Read      func(addr, n uint64) []byte // the program's own code
 	taken     map[string]map[string]bool  // by source file: functions that the program may have pointers to
 	ours      ranges                      // what the objects described when the program was built, as linked

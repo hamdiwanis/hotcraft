@@ -20,7 +20,7 @@ type pchs struct {
 	mu    sync.Mutex
 	all   map[string]*making
 	round int
-	same  sync.Map // by sameKey: a module has what a file was compiled to
+	same  sync.Map // by sameKey: a module has what a file was compiled to, and what shows its code, or nil
 }
 
 type making struct {

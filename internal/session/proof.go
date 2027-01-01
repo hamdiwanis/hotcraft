@@ -74,14 +74,15 @@ type sameKey struct {
 	made    [sha256.Size]byte // the files that the compile read
 }
 
-func (s *Session) noted(p *proof, e *compdb.Entry, c compiled) (is bool, note func()) {
+func (s *Session) noted(p *proof, e *compdb.Entry, c compiled) (by *link.Rebuilt, is bool, note func(*link.Rebuilt)) {
 	if p.version == (version{}) || len(c.made) == 0 {
-		return false, func() {}
+		return nil, false, func(*link.Rebuilt) {}
 	}
 	all := &s.shared().same
 	key := sameKey{p.im.Path, p.version, e.Key(), sha256.Sum256(fmt.Append(nil, c.made))}
-	_, is = all.Load(key)
-	return is, func() { all.Store(key, true) }
+	v, is := all.Load(key)
+	by, _ = v.(*link.Rebuilt)
+	return by, is, func(by *link.Rebuilt) { all.Store(key, by) }
 }
 
 func (p *proof) of(f *obj.File) *finding {
@@ -125,10 +126,10 @@ func (s *Session) proves(ctx context.Context, t *basis, p *proof, e *member, c c
 	is := p.types(e)
 	f.mute = is == nil
 	what := p.differs(e, c, is, false, nil)
-	note := func() {}
+	note := func(*link.Rebuilt) {}
 	if what != "" && e.Optimised() == "" {
 		var same bool
-		if same, note = s.noted(p, &e.of.Entry, c); same {
+		if _, same, note = s.noted(p, &e.of.Entry, c); same {
 			f.done = true
 			return f, nil
 		}
@@ -152,7 +153,7 @@ func (s *Session) proves(ctx context.Context, t *basis, p *proof, e *member, c c
 		f.is = is
 		return f, nil
 	}
-	if note(); now.object.changed <= p.built.UnixNano() && now.object == at(e.Made()) {
+	if note(nil); now.object.changed <= p.built.UnixNano() && now.object == at(e.Made()) {
 		s.proved.Store(key, now)
 	}
 	return f, nil

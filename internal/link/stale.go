@@ -65,8 +65,8 @@ func (l *linker) staleIn(source string, replaced map[*Known]bool) {
 			continue
 		}
 		of := ""
-		pieces, parts := old.Past(a, func(s *obj.Sym) bool {
-			is := s.Atom != nil && changed[s.Atom] || other(s)
+		call := func(s *obj.Sym) bool {
+			is := s.Atom != nil && (changed[s.Atom] || changed[atomOf(old, s.Atom.Name())]) || other(s)
 			if is {
 				of = s.Name
 				if s.Atom != nil {
@@ -74,7 +74,14 @@ func (l *linker) staleIn(source string, replaced map[*Known]bool) {
 				}
 			}
 			return is
-		})
+		}
+		pieces, parts := old.Past(a, call)
+		if r := l.Rebuilt[source]; of != "" && r != nil && l.original(k) {
+			was, in, ok := r.past(a.Name(), call)
+			if pieces, parts = was, in; !ok {
+				pieces = [][2]uint64{{0, max(k.Size, 1) - 1}}
+			}
+		}
 		now := l.retire(swap{k, &place{atom: a}, source})
 		if of != "" && l.built(source, k) {
 			pieces, parts = [][2]uint64{{0, max(k.Size, 1) - 1}}, true
