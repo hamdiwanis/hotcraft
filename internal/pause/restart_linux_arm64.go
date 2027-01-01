@@ -92,7 +92,7 @@ func (t *tracer) restart(th *thread) bool {
 	if dropped {
 		th.signal = 0 // it only came because the thread is traced
 	}
-	if th.begun && dropped && r.Pc == c[8]-4 {
+	if th.begun && (dropped || th.asked) && r.Pc == c[8]-4 { // asked: a signal had stopped it just before
 		ptrace(syscall.PTRACE_SYSCALL, th.tid, 0)
 		return true
 	}
