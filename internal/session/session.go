@@ -224,9 +224,11 @@ type Result struct {
 	Old     []string // those of libraries, whose files have the old one
 	Stay    []string // functions that Deoptimize had to leave as they are
 	Compile time.Duration
-	Sources int // how many were compiled
-	Fast    int // how many of them with precompiled headers
-	Again   int // and how many weren't, as they had been compiled before
+	Sources int      // how many were compiled
+	Fast    int      // how many of them with precompiled headers
+	Again   int      // and how many weren't, as they had been compiled before
+	Parts   []string // sources in unity files that were compiled without the others
+	Whole   []string // why other unity files were compiled as a whole
 	Link    time.Duration
 	Load    time.Duration
 	Stopped time.Duration  // how long the program stood still
@@ -1316,6 +1318,8 @@ type compiled struct {
 	object []byte
 	by     *fast     // the faster compile that it's from
 	copy   string    // of the source, which that one had
+	part   []string  // of a unity file, the only sources that were compiled; nil if all were
+	whole  string    // why all of them were
 	again  bool      // it's the result of an earlier compile
 	kept   bool      // by an earlier hcc
 	since  time.Time // as in unit
@@ -1417,7 +1421,7 @@ func (s *Session) attempt(ctx context.Context, u *unit, more ...string) (c compi
 		c.object = nil
 		made := unchanged(append([]string{u.Source}, c.deps...), before, began)
 		c.began = began
-		if c.made = made; made != nil && !c.again {
+		if c.made = made; made != nil && !c.again && c.part == nil {
 			s.store(u, c, object, began, false)
 		}
 		take = func() {
@@ -1442,6 +1446,11 @@ func (s *Session) attempt(ctx context.Context, u *unit, more ...string) (c compi
 
 // compileAny compiles a unit, the fast way if it can.
 func (s *Session) compileAny(ctx context.Context, u *unit, keep string) (c compiled, err error) {
+	part, ok, err := s.compilePart(ctx, u, keep)
+	if ok {
+		return part, err
+	}
+	defer func() { c.whole = part.whole }()
 	if f, src := s.usable(u); f != nil {
 		s.show(ctx, u)
 		if c, err = s.compileWith(ctx, u, f, src, keep); err == nil || ctx.Err() != nil {
@@ -1837,14 +1846,18 @@ func (s *Session) save(files map[string]bool, hit map[*unit]bool, waiting bool, 
 		s.together(units, err)
 	}()
 	for i, u := range units {
-		u.edited = u.edited || files[u.Source]
+		u.edited = u.edited || files[u.Source] || u.unites(files)
 		if objs[i].fast {
 			did.Fast++
 		}
 		if objs[i].again {
 			did.Again++
 		}
-		if u.edited && (objs[i].again || !objs[i].fast) {
+		did.Parts = append(did.Parts, objs[i].part...)
+		if objs[i].whole != "" {
+			did.Whole = append(did.Whole, demangle([]string{fmt.Sprintf("all of %s, as %s", filepath.Base(u.Source), objs[i].whole)})[0])
+		}
+		if u.edited && (objs[i].again || !objs[i].fast && objs[i].part == nil) {
 			defer s.speedUp(u)
 		}
 	}

@@ -492,6 +492,102 @@ int main() {
 	}
 }
 
+func TestUnityParts(t *testing.T) {
+	t.Parallel()
+	a := scratch(t, map[string]string{
+		"shared.h": "#pragma once\n#include <cstdio>\n#include <string>\ninline int scale() { return 10; }\nstruct Held { ~Held(); };\n",
+		"first.cpp": `#include "shared.h"
+#define STEP 1
+namespace first { namespace { int calls; int step() { return calls += STEP; } } }
+static int lent(int n) { return n + 1; }
+int quiet() { return 5; }
+int first_value() { static int seen; seen++; return first::step() * scale() / seen; }
+int first_seen() { static int seen; return ++seen; }
+`,
+		"second.cpp": `#include "shared.h"
+namespace second { namespace { int calls; int step() { return calls += STEP; } } }
+static int released;
+Held::~Held() { released++; }
+int second_value() { static int seen; seen++; return second::step() * scale() / seen; }
+int borrowed() { return lent(STEP); }
+static int guarded() { Held h; return quiet(); }
+int tried() { try { return guarded(); } catch (int n) { return n + released * 0; } }
+int let_go() { int n = released; released = 0; return n; }
+`,
+		"main.cpp": `#include <cstdio>
+#include <unistd.h>
+int first_value(); int first_seen(); int second_value(); int borrowed(); int tried(); int let_go();
+int main() {
+  try { throw 1; } catch (int) {} // or the program has nothing for exceptions
+  for (int n = 1;; n++) {
+    std::printf("n=%d first=%d seen=%d second=%d borrowed=%d tried=%d", n, first_value(), first_seen() - n, second_value(), borrowed(), tried());
+    std::printf(" released=%d\n", let_go());
+    std::fflush(stdout);
+    usleep(20000);
+  }
+}
+`,
+		"build/unity_0.cxx": "#include \"DIR/first.cpp\"\n#include \"DIR/second.cpp\"\n",
+	})
+	a.made("build", "CXX -g -std=gnu++17 -o unity_0.o -c DIR/build/unity_0.cxx", "CXX -g -std=gnu++17 -o main.o -c ../main.cpp", "CXX -g -o ../app main.o unity_0.o")
+	old := time.Now().Add(-time.Hour)
+	for _, f := range []string{"second.cpp", "main.cpp"} {
+		os.Chtimes(filepath.Join(a.dir, f), old, old) // hcc prepares the latest first
+	}
+	a.start("", nil)
+	ready := func() int {
+		return strings.Count(strings.Join(a.snapshot(&a.fast), "\n"), "compile only its part of unity_0.cxx now")
+	}
+	had := 0
+	save := func(whole, file, old, new string, funcs ...string) { // whole is why it isn't only the part
+		t.Helper()
+		a.poll("a part of the unity file", func() bool { return ready() > had })
+		if whole != "" {
+			had = ready()
+		}
+		from := len(a.snapshot(&a.log))
+		a.patched(a.edit(file, old, new), funcs...)
+		how := a.waitLogFrom(from, "waited ")
+		want := "(only the part of " + file + ")"
+		if whole != "" {
+			want = "(all of unity_0.cxx, as " + whole
+		}
+		if !strings.Contains(how, want) {
+			t.Errorf("%q to %q in %s: %s, want %s", old, new, file, how, want)
+		}
+	}
+	was := a.next()
+	a.want(was, "first", "10", "seen", "0", "second", "10", "borrowed", "2", "tried", "5", "released", "1")
+
+	save("", "first.cpp", "return first::step() * scale()", "return first::step() * 2 * scale()", "first_value()")
+	a.want(a.next(), "first", "20", "seen", "0", "second", "10", "borrowed", "2")
+	save("", "first.cpp", "return ++seen;", "seen++; return seen + 100;", "first_seen()")
+	a.want(a.next(), "first", "20", "seen", "100", "second", "10", "borrowed", "2")
+	save("nothing was prepared for second.cpp", "second.cpp", "return second::step() * scale()", "return second::step() * 3 * scale()", "second_value()")
+	a.want(a.next(), "first", "20", "seen", "100", "second", "30", "borrowed", "2")
+	save("", "second.cpp", "return lent(STEP);", "return lent(STEP) * 100 + STEP;", "borrowed()")
+	a.want(a.next(), "first", "20", "seen", "100", "second", "30", "borrowed", "201")
+	save("", "first.cpp", "return calls += STEP;", "calls += STEP; return calls * 2;", "first::(anonymous namespace)::step()")
+	a.want(a.next(), "first", "40", "seen", "100", "second", "30", "borrowed", "201")
+	save("", "second.cpp", "return calls += STEP;", "calls += STEP; return calls * 2;", "second::(anonymous namespace)::step()")
+	a.want(a.next(), "first", "40", "seen", "100", "second", "60", "borrowed", "201")
+
+	unseen := ""
+	if out, _ := exec.Command(env("CXX", "c++"), "--version").Output(); strings.Contains(string(out), "clang") {
+		unseen = "other files may depend on what changed" // it leaves out a static function that nothing calls
+	}
+	save(unseen, "first.cpp", "return n + 1;", "return n + 2;", "lent(int)")
+	a.want(a.next(), "first", "40", "seen", "100", "second", "60", "borrowed", "301")
+	save("guarded() may have to handle exceptions of quiet()", "first.cpp", "int quiet() { return 5; }", "int quiet() { throw 6; }", "quiet()", "*")
+	a.want(a.next(), "first", "40", "seen", "100", "second", "60", "borrowed", "301", "tried", "6", "released", "1")
+	save("other files may depend on what changed", "first.cpp", "#define STEP 1", "#define STEP 2", "borrowed()", "*")
+	a.want(a.next(), "seen", "100", "borrowed", "402", "released", "1")
+	save("shared.h changed", "shared.h", "return 10;", "return 1000;", "scale()", "*")
+	if st := a.next(); st.num("first") < 4000 || st.num("second") < 6000 || st["seen"] != "100" || st["pid"] != was["pid"] {
+		t.Errorf("after an edit of the header: %v", st)
+	}
+}
+
 var modules = map[string]string{
 	"base.cppm": "export module base;\nexport inline constexpr int step = 5;\n",
 	"calc.cppm": `export module calc;

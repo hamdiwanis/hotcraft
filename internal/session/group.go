@@ -113,7 +113,7 @@ func (g *Group) compile(ctx context.Context, s *Session, u *unit, keep string, d
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if made := unchanged(files, before, began); final(ctx, err) && (err != nil || p.store(s, c)) {
+	if made := unchanged(files, before, began); final(ctx, err) && (err != nil || c.part == nil && p.store(s, c)) {
 		p.files, p.err = made, err
 	}
 	return c, err

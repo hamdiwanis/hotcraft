@@ -199,6 +199,9 @@ type File struct {
 	fps        map[*Atom]string
 	lines      *dwarf.Data // only line numbers
 	raw        []byte      // the whole file, or nil
+	homes      []*File     // see Graft
+
+	Later func() []byte // the whole file, for who needs it after all
 }
 
 // rank puts the names that other files use first: gcc gives some functions a

@@ -184,7 +184,7 @@ func unpack(r io.Reader, path string) error {
 // toShelf keeps an object file for the next run.
 func (s *Session) toShelf(u *unit, c compiled, object []byte, is [sha256.Size]byte) {
 	path := s.spot(s.ctx, u)
-	if path == "" || c.kept {
+	if path == "" || c.kept || c.part != nil {
 		return
 	}
 	line, err := json.Marshal(tag{is[:], c.deps, c.all, s.hidesCxx(u)})

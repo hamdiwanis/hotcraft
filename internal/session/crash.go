@@ -331,9 +331,25 @@ type compiledIn struct {
 	patched bool
 }
 
-type lines struct {
+// lines has where the debug information of an object file has its functions.
+type lines map[string]struct {
 	data *dwarf.Data
-	at   map[string]uint64
+	at   uint64
+}
+
+// read adds the functions of an object file that it is meant for.
+func (o lines) read(f *keptFile, name func(string) string, mine func(string) bool) {
+	b := f.read()
+	if b == nil {
+		return
+	}
+	data, at, _ := layout.Debug(b)
+	for n, pc := range at {
+		if l := o[name(n)]; data != nil && mine(n) {
+			l.data, l.at = data, pc
+			o[name(n)] = l
+		}
+	}
 }
 
 func (d *finder) close() {
@@ -372,11 +388,11 @@ func (d *finder) find(f *function, pc uint64) (layout.Code, bool) {
 		return layout.Find(data, runtime.GOARCH, f.at+pc-f.from-f.in.at.Slide)
 	}
 	o := d.object(f)
-	at, ok := o.at[f.name]
-	if o.data == nil || !ok {
+	at, ok := o[f.name]
+	if !ok {
 		return layout.Code{}, false
 	}
-	return layout.Find(o.data, runtime.GOARCH, at+pc-f.from)
+	return layout.Find(at.data, runtime.GOARCH, at.at+pc-f.from)
 }
 
 // built reports whether its source has the code of the build. After a restart
@@ -393,17 +409,16 @@ func (d *finder) object(f *function) lines {
 	if o, ok := d.files[key]; ok || p == nil {
 		return o
 	}
-	o := lines{at: map[string]uint64{}}
-	b, name := p.debug.read(), f.in.prog.Objects[f.source].Current
+	o := lines{}
+	kept, name := p.debug, f.in.prog.Objects[f.source].Current
 	if !f.patched || f.built() {
-		b, _ = os.ReadFile(cmp.Or(p.unit.Product, p.unit.Object()))
-		name = func(n string) string { return n }
+		b, _ := os.ReadFile(cmp.Or(p.unit.Product, p.unit.Object()))
+		kept, name = &keptFile{b: b}, func(n string) string { return n }
 	}
-	if b != nil {
-		data, at, _ := layout.Debug(b)
-		o.data = data
-		for n, pc := range at {
-			o.at[name(n)] = pc
+	o.read(kept, name, func(n string) bool { return kept.parts[n] == nil })
+	if kept != nil {
+		for _, one := range kept.all() {
+			o.read(one, name, func(n string) bool { return kept.parts[n] == one })
 		}
 	}
 	if d.files == nil {

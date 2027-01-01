@@ -13,6 +13,11 @@ import (
 
 var unity = regexp.MustCompile(`["<][^">]*\.(c|cc|cp|cxx|cpp|CPP|c\+\+|C)[">]`)
 
+var unityFile = regexp.MustCompile(`(?m)^[ \t]*#[ \t]*include[ \t]*"[^"\n]*\.(c|cc|cp|cxx|cpp|CPP|c\+\+|C)"`)
+
+// Unity reports whether a file includes sources.
+func Unity(src []byte) bool { return unityFile.Match(src) }
+
 // Preamble returns the start of a source file, up to its last include. Only
 // comments, blank lines and directives come before that, and no #if is left
 // open. It is empty if the file doesn't start with an include.
@@ -254,6 +259,15 @@ func (e *Entry) CommandWith(header, src, out, deps string, clang bool) []string 
 	} else {
 		args = append(args, "-include", header) // gcc finds the .gch next to it
 	}
+	return e.from(args, src, out, deps)
+}
+
+// CommandFrom is Command for src, which has what the entry's file has.
+func (e *Entry) CommandFrom(src, out, deps string, clang bool) []string {
+	return e.from(e.quote(e.flags(), clang), src, out, deps)
+}
+
+func (e *Entry) from(args []string, src, out, deps string) []string {
 	args = append(args, "-fdebug-prefix-map="+filepath.Dir(src)+"="+filepath.Dir(e.Source))
 	return append(args, "-MD", "-MF", deps, "-c", src, "-o", out)
 }

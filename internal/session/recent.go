@@ -342,7 +342,7 @@ func (s *Session) store(u *unit, c compiled, object []byte, began time.Time, fir
 	v := s.view()
 	u = u.real()
 	a := &result{u: u, size: int64(len(object)), compiled: c, root: c.file.Root, lambdas: c.file.Lambdas, places: c.file.Places, inlined: c.file.Inlined, names: c.file.Made, source: v.text(u.Source).is}
-	a.compiled.file, a.compiled.debug, a.compiled.object = nil, nil, nil
+	a.compiled.file, a.compiled.debug, a.compiled.object, a.compiled.whole = nil, nil, nil, ""
 	is, ok := v.of(u, c.deps, c.all)
 	if !ok || v.latest > began.Add(-coarse).UnixNano() || !maps.Equal(c.made, versions(slices.Collect(maps.Keys(c.made)))) {
 		if !first {

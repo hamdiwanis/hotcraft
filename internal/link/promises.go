@@ -107,14 +107,9 @@ func (l *linker) open(c Change, was *obj.File, olds []retired) {
 		s, is := was.Defs[n], c.New.Defs[n]
 		return s != nil && s.Atom != nil && s.Atom.Fitted && was.Stays(s.Atom) && is != nil && is.Atom != nil && !c.New.Stays(is.Atom)
 	}
+	own := func(n string) bool { return l.Globals[n] != nil }
 	throws := func(n string) bool {
-		old := l.throwers(was, n)
-		for t := range l.throwers(c.New, n) {
-			if !old[t] {
-				return true
-			}
-		}
-		return false
+		return more(throwers(c.New, n, own), throwers(was, n, own))
 	}
 	for _, o := range olds {
 		if !o.simple || o.source != c.Source {
@@ -171,9 +166,19 @@ func lacks(name string, was, now obj.Way) bool {
 // if the program wants that, or if there is no memory.
 var harmless = regexp.MustCompile(`^_?_Z(NSo|Stls|St4(cout|cerr|clog|endl)|St5flush|St16__ostream_insert|n[wa]|d[la])`)
 
+func more(now, was map[string]bool) bool {
+	for t := range now {
+		if !was[t] {
+			return true
+		}
+	}
+	return false
+}
+
 // throwers lists where exceptions from a function can begin, as far as its file
-// shows: functions of other files, and "" for what a pointer leads to.
-func (l *linker) throwers(f *obj.File, name string) map[string]bool {
+// shows: functions of other files, and "" for what a pointer leads to. own says
+// which C functions are the program's.
+func throwers(f *obj.File, name string, own func(string) bool) map[string]bool {
 	out, seen := map[string]bool{}, map[string]bool{name: true}
 	for todo := []string{name}; len(todo) > 0; {
 		n := todo[0]
@@ -195,7 +200,7 @@ func (l *linker) throwers(f *obj.File, name string) map[string]bool {
 			continue
 		}
 		bare := strings.TrimLeft(n, "_")
-		if bare == "cxa_throw" || bare == "cxa_rethrow" || l.Globals[n] != nil || strings.HasPrefix(bare, "Z") && !harmless.MatchString(n) {
+		if bare == "cxa_throw" || bare == "cxa_rethrow" || own(n) || strings.HasPrefix(bare, "Z") && !harmless.MatchString(n) {
 			out[n] = true
 		}
 	}

@@ -85,6 +85,9 @@ func (p *part) took() {
 type keptFile struct {
 	path string
 	b    []byte
+
+	whole *keptFile            // the file, if only parts of it were compiled since
+	parts map[string]*keptFile // those, by function
 }
 
 var keptFiles atomic.Int64
@@ -103,10 +106,22 @@ func keepFile(from, dir string) *keptFile {
 	return w
 }
 
+// all returns the object files of the parts.
+func (w *keptFile) all() (out []*keptFile) {
+	for _, f := range w.parts {
+		if f != nil && !slices.Contains(out, f) {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
 // read returns nil if it isn't known.
 func (w *keptFile) read() []byte {
 	if w == nil {
 		return nil
+	} else if w.whole != nil {
+		return w.whole.read()
 	} else if w.path == "" {
 		return w.b
 	}

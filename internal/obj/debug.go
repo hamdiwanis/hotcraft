@@ -77,6 +77,15 @@ func (f *File) Lines() (map[uint64]Line, error) {
 		return nil, err
 	}
 	out := map[uint64]Line{}
+	for i, h := range f.homes {
+		lines, err := h.Lines()
+		if err != nil {
+			return nil, err
+		}
+		for at, l := range lines {
+			out[at+uint64(i+1)*home] = l
+		}
+	}
 	for r := d.Reader(); ; r.SkipChildren() {
 		cu, err := r.Next()
 		if err != nil || cu == nil {
