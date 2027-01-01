@@ -2,8 +2,11 @@ package pause
 
 import (
 	"errors"
+	"fmt"
 	"io"
+	"os"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -90,6 +93,65 @@ func testIgnored(t *testing.T, args ...string) {
 	out.Scan()
 	t.Logf("%s children", out.Text())
 	if early != "0" {
+		t.Errorf("epoll_wait returned early %s times", early)
+	}
+}
+
+// A thread that stops for such a signal just before hotcraft stops it does so twice.
+func TestIgnoredJustBefore(t *testing.T) {
+	cmd, out, in := compileWith(t, ignoring)
+	pid := cmd.Process.Pid
+	out.Scan()
+	tr := newTracer(pid, 0)
+	defer tr.Close()
+	waiting := func(tid int) bool {
+		b, _ := os.ReadFile(fmt.Sprintf("/proc/%d/task/%d/syscall", pid, tid))
+		nr, _, _ := strings.Cut(string(b), " ")
+		n, err := strconv.ParseUint(nr, 10, 64)
+		return err == nil && restartable[n] && state(pid, tid) == "S"
+	}
+	var err error
+	tr.call(func() {
+		var tids []int
+		if tids, err = tr.tids(); err != nil {
+			return
+		}
+		for _, tid := range tids {
+			if tid == pid {
+				continue
+			}
+			for end := time.Now().Add(patience()); !waiting(tid) && time.Now().Before(end); {
+				time.Sleep(time.Millisecond)
+			}
+			th := &thread{tid: tid}
+			if e := tr.seize(tid, nil); e != 0 {
+				err = e
+				return
+			}
+			th.look(pid, tid)
+			syscall.Tgkill(pid, tid, syscall.SIGWINCH)
+			for end := time.Now().Add(patience()); state(pid, tid) != "t" && time.Now().Before(end); {
+				time.Sleep(20 * time.Microsecond)
+			}
+			ptrace(ptraceInterrupt, tid, 0)
+			if err = tr.wait(th); err != nil {
+				return
+			}
+			tr.resume([]*thread{th})
+			tr.repeat()
+		}
+	})
+	if errors.Is(err, syscall.EPERM) {
+		t.Skip(err)
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tr.Do(never, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	io.WriteString(in, "\n")
+	out.Scan()
+	if early := out.Text(); early != "0" {
 		t.Errorf("epoll_wait returned early %s times", early)
 	}
 }

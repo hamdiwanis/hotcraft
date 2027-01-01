@@ -6,7 +6,7 @@
 Windows, Xbox and PlayStation. Linux is
 ["under investigation"](https://liveplusplus.tech/roadmap.html) there, and macOS
 isn't mentioned. So the goal is: **what Live++ does, for Linux and macOS,
-without changing your program.**
+without changing your program.** Windows comes [last](#step-4-windows-after-all-the-rest).
 
 Sizes compare with work that is already done. **S** is like the check for
 optimised builds, **M** like automatic restart, **L** is several of those.
@@ -78,9 +78,29 @@ After this, hotcraft is an honest alternative for debug builds.
   builds and starts a famous program, ready to edit. Another one is a new entry
   in `internal/try/programs.go`.
 
+## Step 4: Windows, after all the rest
+
+*Not started.* This begins when everything above is done, except what says that it is only
+worth it if someone misses it. Windows has Live++, the Hot Reload of Visual Studio and blink
+already, so hotcraft helps more on Linux and macOS first. What it would bring there: a free
+tool that needs no change to the program and refuses what isn't safe.
+
+Watching files, the settings, the messages, the editor extension and `hcc mcp` can mostly
+stay. What reads object files or touches the running program has to be written again. It
+starts with x86-64 and debug builds.
+
+| # | Part | Done when | Size |
+|---|---|---|---|
+| 19 | **An experiment** | One function of a running program is replaced, once built with Microsoft's compiler and once with clang-cl. Then it is clear how hard the rest is, which of the two comes first, and whether to go on. | S |
+| 20 | **Object files and debug info** | hcc reads COFF, PE and PDB, and refuses a changed struct as it does on Linux. | L |
+| 21 | **The agent** | It gets into a program without a change to it, stops the threads, and puts in new code. | L |
+| 22 | **The build** | hcc knows the compile commands of CMake with Ninja, and of a Visual Studio project. | M |
+| 23 | **Trust** | The end-to-end tests pass on Windows in CI, and ordinary edits of real programs, as in 4, are never wrongly called "patched". | L |
+| 24 | **The other features** | Crash, fix, continue; restart; `hcc attach`; breakpoints in Visual Studio. One at a time. | L |
+| 25 | **Release** | A download for Windows, and install steps. | S |
+
 ## Not planned
 
-- **Windows.** Live++ is at home there.
 - **Consoles.** They need contracts with their makers.
 - **Editing over a network,** until someone asks for it.
 - **An app with its own window.** The terminal and the editor are enough.

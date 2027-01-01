@@ -53,7 +53,8 @@ type thread struct {
 	told    bool // the kernel asks it whether the program ignores a signal
 	stopped bool
 	gone    bool
-	signal  int // to deliver when it goes on
+	signal  int  // to deliver when it goes on
+	asked   bool // it stopped only because hotcraft told it to
 	repeat
 }
 
@@ -398,7 +399,9 @@ func (t *tracer) poll(th *thread) error {
 		return err
 	}
 	th.stopped = true
-	if uint32(ws)>>16 != eventStop {
+	event := uint32(ws)>>16 == eventStop
+	th.asked = event && ws.StopSignal() == syscall.SIGTRAP // otherwise, something like Ctrl-Z stopped the program
+	if !event {
 		// It stopped because a signal arrived first. That one is handed
 		// on when the thread is let go.
 		th.signal = int(ws.StopSignal())

@@ -362,9 +362,10 @@ static void on_crash(int sig, siginfo_t *si, void *arg) {
 	__atomic_store_n(&s->state, WAITING, __ATOMIC_SEQ_CST);
 	call_agent();
 	int state, looks = 0;
+	uint64_t give_up = now_ns() + 10000000000u;
 	while ((state = __atomic_load_n(&s->state, __ATOMIC_SEQ_CST)) == WAITING || state == TOLD) {
 		if (!connected) break;
-		if (state == WAITING && ++looks > 2000) break; // the agent may wait for a lock that this thread holds
+		if (state == WAITING && ++looks > 200 && now_ns() > give_up) break; // the agent may wait for a lock that this thread holds
 		struct timespec ts = {0, 5000000};
 		nanosleep(&ts, 0);
 	}
