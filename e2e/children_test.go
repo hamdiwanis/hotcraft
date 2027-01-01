@@ -2,6 +2,8 @@ package e2e
 
 import (
 	"os"
+	"os/exec"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -34,6 +36,12 @@ int main(int argc, char **argv) {
 }
 `
 
+// unprotected reports whether this Mac loads hcc's library into its own programs too.
+func unprotected() bool {
+	out, _ := exec.Command("csrutil", "status").Output()
+	return runtime.GOOS == "darwin" && strings.Contains(string(out), "disabled")
+}
+
 func buildFamily(t *testing.T) *app {
 	t.Helper()
 	a := buildFiles(t, map[string]string{"main.c": family}, func(string) []string { return []string{"-g", "-O0"} })
@@ -53,8 +61,15 @@ func TestChildren(t *testing.T) {
 	a := startFamily(t)
 	first := a.next()["pid"]
 	a.patched(a.edit("main.c", "return 1;", "return 2;"), "value")
-	a.touch("shell")
-	a.poll("the shell", func() bool { return a.has("said") })
+	if unprotected() {
+		a.waitLog("system integrity protection is off")
+	} else {
+		a.touch("shell")
+		a.poll("the shell", func() bool { return a.has("said") })
+		if a.logged("system integrity protection") > 0 {
+			t.Error("the shell runs, but hcc says that it doesn't")
+		}
+	}
 	a.touch("spawn")
 	second := a.watched(0, "app 2: watching")
 	if first == second {

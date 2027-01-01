@@ -99,6 +99,9 @@ after Ctrl-Z. `epoll_wait` and sockets with a timeout wait their full time again
   call that waited for input for a loop, and restarted the program. The cause isn't known.
 - **If your build changes a header every time,** hcc compiles again after each build to check
   what the program was made from. A save during that check can cost one more build or restart.
+- **`-children` without system integrity protection:** macOS then loads hcc's library into
+  its own programs too, such as `sh`, and they end at once, as it isn't built for them. hcc
+  says so at the start. On a Mac with the normal settings they run.
 - **With `-build`, a rebuild can start up to a second later:** the `make` of macOS
   only compares whole seconds.
 - **`sample`, Instruments and sanitizers** don't name patched functions.

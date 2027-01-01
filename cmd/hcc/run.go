@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/hamdiwanis/hotcraft/internal/agent"
 	"github.com/hamdiwanis/hotcraft/internal/attach"
 	"github.com/hamdiwanis/hotcraft/internal/child"
 	"github.com/hamdiwanis/hotcraft/internal/config"
@@ -299,6 +300,9 @@ func (r *runner) begin() error {
 		r.addNew()
 		r.watching(0, "watching %s · pid %d", count(len(r.seen), "file"), r.s.Conn.PID)
 		r.warn()
+		if r.settings.Children && !agent.ForAll(context.Background()) {
+			r.say("!", "system integrity protection is off, so programs of macOS, such as sh, end at once if yours starts them. If it does, run hcc without -children")
+		}
 		if r.ready != nil {
 			r.ready()
 		}

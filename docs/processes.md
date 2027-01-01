@@ -73,7 +73,8 @@ than a second, they get the earlier patches first, a save goes to all of them or
 and a restart ends all of them and needs a build.
 
 hcc's library is then also loaded into everything else that your program starts, such as
-a shell or a compiler. There it does nothing. A process that the program starts with
+a shell or a compiler. There it does nothing, except on [a Mac without system integrity
+protection](limits.md#on-a-mac). A process that the program starts with
 other environment variables than its own doesn't have it, and isn't edited.
 
 ## A script that starts the program several times
