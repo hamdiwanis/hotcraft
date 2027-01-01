@@ -113,7 +113,7 @@ help either. Make a clean build then.
 | `the program is built for another kind of CPU than hcc` | hcc and the program must be for the same |
 | `the program uses musl; hotcraft's agent needs glibc` | Start the program with `hcc run`, which works with musl |
 | `the program restricts its own system calls (seccomp) and could be killed for loading the agent` | Turn that off in the debug build |
-| `the program runs with a shadow stack (CET), which could end it for loading the agent. Start it with hcc run` | Do that |
+| `the program runs with a shadow stack (CET), which could end it for loading the agent. Start it with hcc run`<br>On ARM it says `GCS` | Do that |
 | `the memory near the program is full: 61 times, hcc attach has left something there that may still be in use. Start the program again` | Do that. These were times with a patched library or `hcc ran` |
 | `the program runs in a PID namespace of its own, most likely a container. Run hcc in there`<br>`the program sees other files than hcc (it has a mount namespace of its own), most likely in a container. Run hcc in there` | See [containers](containers.md#attach) |
 | `the program doesn't load the agent: it may still be loading another library`<br>`the program is loading a library` | Try again |
@@ -127,7 +127,6 @@ help either. Make a clean build then.
 | `the program has no room for a few more instructions`<br>`the program can't be found in its own memory` | Start the program with `hcc run` |
 | `hcc attach needs Linux 5.6 or newer` | Start the program with `hcc run` |
 | `the program's main thread has ended, and hcc attach needs Linux 6.9 for such a program: invalid argument` | Start the program with `hcc run` |
-| `hcc attach doesn't work on this kind of machine yet; start the program with hcc run` | Do that |
 
 ## Report a problem
 

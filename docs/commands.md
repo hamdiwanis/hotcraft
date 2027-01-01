@@ -104,11 +104,10 @@ as you like, but patched libraries and `hcc ran` each leave some memory in use: 
 about 60 such times, the program needs a restart. hcc never restarts a
 program that it didn't start, and such a program doesn't wait after a crash.
 
-On Linux it works on x86-64, not on ARM yet, with a dynamically linked program and glibc 2.34 or newer.
-With an older glibc, the program has to be linked with `-pthread` and `-ldl`. Many
-systems let only root look into a program that is already running: use
-`sudo hcc attach`, or start the program with `hcc run`, which needs no rights. On
-macOS it goes through `lldb`, which stops the program for about a second. What it refuses is in
+On Linux the program has to be dynamically linked, with glibc 2.34 or newer. With an
+older glibc, it also has to be linked with `-pthread` and `-ldl`. Many systems let only
+root look into a program that is already running: use `sudo hcc attach`, or start the
+program with `hcc run`, which needs no rights. On macOS it goes through `lldb`, which stops the program for about a second. What it refuses is in
 [troubleshooting](troubleshooting.md#when-hcc-cant-attach).
 
 ## hcc test

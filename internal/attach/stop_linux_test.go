@@ -97,7 +97,7 @@ func TestStrange(t *testing.T) {
 				if !alive(cmd) || status(fmt.Sprintf("/proc/%d/status", cmd.Process.Pid), "TracerPid") != "0" {
 					t.Errorf("%s: the program doesn't go on as before", c.source)
 				}
-			case <-time.After(pause.Longest + 20*time.Second):
+			case <-time.After(pause.Longest + 20*slowness()):
 				t.Fatalf("%s: hcc and the program hang", c.source)
 			}
 		})

@@ -67,7 +67,6 @@ after Ctrl-Z. `epoll_wait` and sockets with a timeout wait their full time again
 
 ## Linux on ARM
 
-- **`hcc attach` doesn't work there yet.** Start the program with hcc.
 - **With clang, after you edit a loop that is running,** more changes need a restart than on
   x86-64: hcc can't move the variables of a running call.
 - **With clang and `-O3`,** a new static variable in a file that has others needs a build, or a

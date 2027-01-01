@@ -17,22 +17,6 @@ import (
 	"time"
 )
 
-func canAttach(t *testing.T) {
-	t.Helper()
-	if runtime.GOOS == "linux" && runtime.GOARCH != "amd64" {
-		t.Skip("hcc attach works on x86-64 and macOS only; TestAttachOtherCPU is for the rest")
-	}
-}
-
-func TestAttachOtherCPU(t *testing.T) {
-	if runtime.GOOS != "linux" || runtime.GOARCH == "amd64" {
-		t.Skip("for CPUs that hcc attach doesn't know")
-	}
-	a := &app{t: t, done: make(chan error, 1)}
-	a.begin("", "attach", strconv.Itoa(os.Getpid()))
-	a.turnedAway("doesn't work on this kind of machine yet")
-}
-
 // alone starts a program without hotcraft.
 func alone(t *testing.T, program string, args ...string) (*app, *exec.Cmd) {
 	t.Helper()
@@ -43,7 +27,6 @@ func alone(t *testing.T, program string, args ...string) (*app, *exec.Cmd) {
 func (a *app) alone(args ...string) *exec.Cmd {
 	t := a.t
 	t.Helper()
-	canAttach(t)
 	if t.Failed() {
 		t.FailNow()
 	}
@@ -641,7 +624,6 @@ func TestAttachRan(t *testing.T) {
 // patch, and attaches another one.
 func TestAttachKilled(t *testing.T) {
 	t.Parallel()
-	canAttach(t)
 	a := build(t, "app")
 	a.start(os.Getenv("HOTCRAFT_FAST"), nil)
 	pid := a.next().num("pid")
@@ -678,7 +660,6 @@ func TestAttachKilled(t *testing.T) {
 // Whatever hcc changed, the program goes on without it, and the next hcc knows.
 func TestKilledAfter(t *testing.T) {
 	t.Parallel()
-	canAttach(t)
 	plain := func(t *testing.T) *app { return start(t) }
 	ball := func(t *testing.T) *app { return startSource(t, "main.c", ballC) }
 	optimised := func(t *testing.T) *app {
@@ -853,7 +834,6 @@ func TestAttachCrash(t *testing.T) {
 // TestAttachRecorded attaches with the commands that an earlier -build showed.
 func TestAttachRecorded(t *testing.T) {
 	t.Parallel()
-	canAttach(t)
 	a := project(t, "make")
 	a.running("make")
 	a.end()
@@ -890,7 +870,6 @@ func TestAttachRefused(t *testing.T) {
 // TestAttachForbidden attaches to a program of another user, and to one that
 // the system protects.
 func TestAttachForbidden(t *testing.T) {
-	canAttach(t)
 	if os.Geteuid() != 0 {
 		a := &app{t: t, done: make(chan error, 1)}
 		a.begin("", "attach", "1")

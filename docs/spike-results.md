@@ -982,9 +982,8 @@ patched can't be edited any more, but the program and other libraries can.
 
 ## Linux arm64
 
-All tests, but for those of `hcc attach`, run in CI on a real machine with Ubuntu 26.04, with
-gcc 15 and with clang 21. They ran on an emulated machine before. What only the real one
-showed, all of it fixed:
+All tests run in CI on a real machine with Ubuntu 26.04, with gcc 15 and with clang 21. They
+ran on an emulated machine before. What only the real one showed, all of it fixed:
 
 - **A search for pointers could take minutes** in a program with ThreadSanitizer. That
   reserves terabytes and uses little of them, and the agent read pieces of it. It now asks the
@@ -999,6 +998,12 @@ Kernels from 2026 no longer tell a debugger the first argument of a call it inte
 letting go of a thread that makes a call ends that call. So hcc reads the argument before it
 stops the thread, has it make the call again, and lets go of it once it waits there.
 `TestWaits` and `TestRepeat` check that.
+
+`hcc attach` borrows a thread there as on x86-64, with three differences. Only the return
+from a signal handler sets all registers at once, so the thread's way back without hcc is
+made like one. It keeps the registers of SVE too if the thread uses them; one that uses SME
+isn't borrowed. And the C library passes `read` and `recv` on without a trace on the stack,
+so hcc goes by the system call there.
 
 `tools/linux-arm64.sh` makes the emulated Ubuntu machine and runs tests there. It is slow,
 but good for a look at a single test. Emulation can't show mistakes in cache flushing or
@@ -1602,13 +1607,12 @@ new code doesn't fit. If only the nested one changes, old code gets it too.
   stand still.
 - **`hcc attach` refuses** programs that are statically linked, stopped or held
   by a debugger, that restrict their own system calls (seccomp), that run with a
-  shadow stack (CET), that use musl or ThreadSanitizer, that were patched
+  shadow stack (CET, or GCS on ARM), that use musl or ThreadSanitizer, that were patched
   before, or whose file was built again since they started. No machine with a
   shadow stack was there to try: that check is only tested on the text the
   kernel writes. It needs Linux 5.6 (6.9 if the
   program's main thread has ended) and glibc 2.34. With an older glibc, a
   program linked with `-pthread -ldl` should do too, but that hasn't been tried.
-  Linux arm64 is refused.
 - **What an attached program can do to hcc:** hcc reads the files of its libraries
   before the program stands still, and only regular ones. If such a file is on a
   network that doesn't answer, hcc waits, the program doesn't, and Ctrl-C ends it.

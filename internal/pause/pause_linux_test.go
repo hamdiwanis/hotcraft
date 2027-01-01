@@ -141,7 +141,7 @@ func inner() {
 
 // TestStacks looks for a function that is waiting for one it called.
 func TestStacks(t *testing.T) {
-	cmd, c, p := startChild(t, 60000)
+	cmd, c, p := startChild(t, int((12 * patience()).Milliseconds()))
 	defer p.Close()
 	defer Wait(cmd)
 	defer cmd.Process.Kill()
@@ -173,7 +173,7 @@ func TestStacks(t *testing.T) {
 // TestReturns finds code that a thread goes back to only later, as from a signal
 // handler.
 func TestReturns(t *testing.T) {
-	cmd, c, p := startChild(t, 60000)
+	cmd, c, p := startChild(t, int((12 * patience()).Milliseconds()))
 	defer p.Close()
 	defer Wait(cmd)
 	defer cmd.Process.Kill()
@@ -272,7 +272,7 @@ func sum(c *[counters + 1]atomic.Uint64) (n uint64) {
 // TestStandsStill checks that nothing runs during a pause, and that
 // everything runs after it.
 func TestStandsStill(t *testing.T) {
-	cmd, c, p := startChild(t, 60000)
+	cmd, c, p := startChild(t, int((12 * patience()).Milliseconds()))
 	defer p.Close()
 	defer Wait(cmd)
 	defer cmd.Process.Kill()
@@ -335,7 +335,7 @@ func killWhileStopped(t *testing.T, pid int) {
 // must go on, and none may notice.
 func TestKilled(t *testing.T) {
 	t.Run("running", func(t *testing.T) {
-		cmd, c, p := startChild(t, 60000)
+		cmd, c, p := startChild(t, int((12 * patience()).Milliseconds()))
 		p.Close()
 		defer Wait(cmd)
 		defer cmd.Process.Kill()

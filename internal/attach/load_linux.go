@@ -20,16 +20,15 @@ import (
 )
 
 const (
-	sysMemfdCreate = 319
-	sysPidfdGetfd  = 438
-	memfdCloexec   = 1
-	memfdExec      = 0x10
+	sysPidfdGetfd = 438
+	memfdCloexec  = 1
+	memfdExec     = 0x10
 )
 
 func address() unsafe.Pointer
 
 // loader is what the new thread needs to load the agent. The first part is for
-// loader in load_linux_amd64.s, the rest is the agent's struct attached.
+// loader in assembly, the rest is the agent's struct attached.
 type loader struct {
 	Lib, Name, Format                        uint64
 	Dlopen, Dlsym, Dlerror, Dprintf, CloseFD uint64
@@ -54,8 +53,8 @@ var locks = strings.Fields(`pthread_mutex_lock pthread_mutex_timedlock pthread_c
 // ready returns nil if a thread is where the program could start another thread
 // itself: not inside the C library's or an allocator's code, whose data may be
 // half changed, nor in a signal handler that may have interrupted it.
-func (p *process) ready(r *syscall.PtraceRegs, until time.Time) error {
-	calls, err := p.calls(r, until)
+func (p *process) ready(th *pause.Stopped, until time.Time) error {
+	calls, err := p.calls(&th.Regs, until)
 	if err != nil {
 		return err
 	}
@@ -72,7 +71,7 @@ func (p *process) ready(r *syscall.PtraceRegs, until time.Time) error {
 		has := func(list []string) bool {
 			return slices.ContainsFunc(fn, func(n string) bool { return slices.Contains(list, n) })
 		}
-		if !waiting(r) || !has(waits) && (own || !has(locks) && !handedOn(r)) {
+		if !th.Waits || !has(waits) && !passedOn(th, calls[:i]) && (own || !has(locks) && !handedOn(th)) {
 			return fmt.Errorf("it is in %s", append(fn, filepath.Base(calls[i-1].mod.path))[0])
 		}
 	} else if own {
@@ -99,19 +98,24 @@ func (p *process) ready(r *syscall.PtraceRegs, until time.Time) error {
 // handedOn reports whether a thread waits the way that sem_wait, pthread_join
 // and their like do. They may leave the wait to a function without a name. The
 // C library's own locks use another kind.
-func handedOn(r *syscall.PtraceRegs) bool {
+func handedOn(th *pause.Stopped) bool {
 	const waitBitset = 9
-	return r.Orig_rax == syscall.SYS_FUTEX && r.Rsi&0x7f == waitBitset
+	return (th.Call == syscall.SYS_FUTEX || th.Call == syscall.SYS_RESTART_SYSCALL) && th.Arg&0x7f == waitBitset
 }
 
-// waiting reports whether a thread was stopped inside a system call.
-func waiting(r *syscall.PtraceRegs) bool {
-	switch -int64(r.Rax) {
-	case int64(syscall.EINTR), 512, 513, 514, 516:
-		return int64(r.Orig_rax) >= 0
-	}
-	return false
+// passedOn reports whether the program called one of waits, which went on to what
+// makes all system calls and left no trace, as read and recv do on arm64. That takes
+// up to three functions, and none has a name.
+func passedOn(th *pause.Stopped, calls []call) bool {
+	return len(calls) <= 3 && slices.Contains(waitCalls, th.Call) &&
+		!slices.ContainsFunc(calls, func(c call) bool { return len(c.mod.names(c.pc)) > 0 })
 }
+
+var waitCalls = []uint64{syscall.SYS_PPOLL, syscall.SYS_PSELECT6, syscall.SYS_EPOLL_PWAIT, syscall.SYS_NANOSLEEP, syscall.SYS_CLOCK_NANOSLEEP,
+	syscall.SYS_RT_SIGSUSPEND, syscall.SYS_RT_SIGTIMEDWAIT, syscall.SYS_ACCEPT, syscall.SYS_ACCEPT4, syscall.SYS_CONNECT,
+	syscall.SYS_RECVFROM, syscall.SYS_RECVMSG, syscall.SYS_SENDTO, syscall.SYS_SENDMSG, syscall.SYS_MSGRCV, syscall.SYS_MSGSND,
+	syscall.SYS_SEMOP, syscall.SYS_SEMTIMEDOP, syscall.SYS_WAIT4, syscall.SYS_WAITID, syscall.SYS_READ, syscall.SYS_READV,
+	syscall.SYS_WRITE, syscall.SYS_WRITEV, syscall.SYS_IOCTL, syscall.SYS_FLOCK, syscall.SYS_FSYNC}
 
 type call struct {
 	pc  uint64
@@ -120,7 +124,7 @@ type call struct {
 
 // calls returns where a thread is, from the inside out. It gives up at until.
 func (p *process) calls(r *syscall.PtraceRegs, until time.Time) (out []call, err error) {
-	at := pause.Registers{r.Rax, r.Rdx, r.Rcx, r.Rbx, r.Rsi, r.Rdi, r.Rbp, r.Rsp, r.R8, r.R9, r.R10, r.R11, r.R12, r.R13, r.R14, r.R15, r.Rip}
+	at := pause.NewRegisters(r)
 	for more := true; more; {
 		pc := at[len(at)-1]
 		m := p.module(pc)
@@ -131,7 +135,7 @@ func (p *process) calls(r *syscall.PtraceRegs, until time.Time) (out []call, err
 		if len(out) > 1 {
 			pc-- // a return address may belong to the next function
 		}
-		if more, err = at.Caller(p.mem, m.unwind, pc, until); err != nil {
+		if more, err = at.Caller(p.mem, m.unwind, pc, len(out) == 1, until); err != nil {
 			return nil, err
 		}
 	}
@@ -175,7 +179,7 @@ func (t *Target) Load(ctx context.Context, lib string) (*agent.Conn, error) {
 		why = ""
 		until := time.Now().Add(pause.Longest)
 		for i, th := range threads {
-			err := p.ready(&th.Regs, until)
+			err := p.ready(&th, until)
 			if errors.Is(err, pause.ErrLong) {
 				return 0, 0, err
 			}

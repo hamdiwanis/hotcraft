@@ -20,7 +20,10 @@ import (
 	"github.com/hamdiwanis/hotcraft/internal/pause"
 )
 
-var le = binary.LittleEndian
+var (
+	le       = binary.LittleEndian
+	pageSize = uint64(os.Getpagesize())
+)
 
 // process is what can be seen of a program from outside.
 type process struct {
@@ -219,11 +222,11 @@ func (p *process) read(from uint64, path string) (m *module, page []byte) {
 	for _, s := range progs {
 		if elf.ProgType(s.Type) == elf.PT_LOAD {
 			if first {
-				m.base, first = from-s.Vaddr&^4095, false
+				m.base, first = from-s.Vaddr&^(pageSize-1), false
 			}
 			end := m.base + s.Vaddr + s.Memsz
 			m.to = max(m.to, end)
-			if s.Flags&uint32(elf.PF_X|elf.PF_W) == uint32(elf.PF_X) && -end&4095 >= pause.StubRoom {
+			if s.Flags&uint32(elf.PF_X|elf.PF_W) == uint32(elf.PF_X) && -end&(pageSize-1) >= pause.StubRoom {
 				m.tail = end
 			}
 		}
@@ -338,7 +341,7 @@ func (p *process) module(pc uint64) *module {
 func (p *process) unused() uint64 {
 	for _, m := range p.mods {
 		if m.tail != 0 && m.path != "[vdso]" {
-			return -(-m.tail &^ 4095) - pause.StubRoom
+			return -(-m.tail &^ (pageSize - 1)) - pause.StubRoom
 		}
 	}
 	return 0

@@ -1,5 +1,5 @@
-// Computes without calling anything, with a known value in every register and
-// below the stack pointer. It ends with 1 if one of them changed, and with 0
+// Computes without calling anything, with a known value in every register and, on
+// x86-64, below the stack pointer. It ends with 1 if one of them changed, and with 0
 // after SIGTERM. It says which vector registers it has.
 #include <signal.h>
 #include <stdint.h>
@@ -10,6 +10,75 @@
 static volatile sig_atomic_t stop;
 static void on_term(int s) { (void)s; stop = 1; }
 
+#ifdef __aarch64__
+#include <asm/hwcap.h>
+#include <sys/auxv.h>
+
+int spin(const uint64_t *in, uint64_t *out, uint64_t rounds);
+#define NUMBERS "1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30"
+#define VECTORS "0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31"
+__asm__(".text\n .globl spin\n .type spin, %function\n"
+	"spin:\n"
+	".cfi_startproc\n"
+	"stp x29, x30, [sp, #-176]!\n .cfi_def_cfa_offset 176\n .cfi_offset 29, -176\n .cfi_offset 30, -168\n"
+	"stp x19, x20, [sp, #16]\n stp x21, x22, [sp, #32]\n stp x23, x24, [sp, #48]\n stp x25, x26, [sp, #64]\n stp x27, x28, [sp, #80]\n"
+	"stp d8, d9, [sp, #96]\n stp d10, d11, [sp, #112]\n stp d12, d13, [sp, #128]\n stp d14, d15, [sp, #144]\n str x1, [sp, #160]\n"
+	".irp n, " VECTORS "\n ldr q\\n, [x0, #16*\\n]\n .endr\n"
+	".set at, 512\n"
+	".irp n, " NUMBERS "\n ldr x\\n, [x0, #at]\n .set at, at + 8\n .endr\n"
+	"1: subs x2, x2, #1\n b.ne 1b\n"
+	"ldr x2, [sp, #160]\n"
+	".irp n, " VECTORS "\n str q\\n, [x2, #16*\\n]\n .endr\n"
+	".set at, 512\n"
+	".irp n, " NUMBERS "\n str x\\n, [x2, #at]\n .set at, at + 8\n .endr\n"
+	"str x0, [x2, #at]\n"
+	"ldp x19, x20, [sp, #16]\n ldp x21, x22, [sp, #32]\n ldp x23, x24, [sp, #48]\n ldp x25, x26, [sp, #64]\n ldp x27, x28, [sp, #80]\n"
+	"ldp d8, d9, [sp, #96]\n ldp d10, d11, [sp, #112]\n ldp d12, d13, [sp, #128]\n ldp d14, d15, [sp, #144]\n"
+	"ldp x29, x30, [sp], #176\n .cfi_def_cfa_offset 0\n .cfi_restore 29\n .cfi_restore 30\n"
+	"ret\n"
+	".cfi_endproc\n");
+
+static uint64_t values[2][32 * 32 + 64];
+
+// SVE has up to 256 bytes in a vector, and a bit for each of them in a predicate.
+__attribute__((noinline)) static int keeps(uint64_t seed) {
+	for (uint64_t i = 0; i < 32 * 32 + 64; i++) values[0][i] = (seed * 2048 + i) * 0x9e3779b97f4a7c15u;
+	memset(values[1], 0, sizeof values[1]);
+	uint64_t rounds = 10000000, length = 0;
+	const void *in = values[0], *in2 = values[0] + 1024;
+	void *out = values[1], *out2 = values[1] + 1024;
+	__asm__ volatile(
+		".arch armv8-a+sve\n"
+		"cntb %1\n"
+		".irp n, 0, 1, 2, 3, 4, 5, 6, 7\n ldr z\\n, [%2, #\\n, mul vl]\n ldr z1\\n, [%2, #1\\n, mul vl]\n ldr z2\\n, [%2, #2\\n, mul vl]\n .endr\n"
+		".irp n, 8, 9, 18, 19, 28, 29, 30, 31\n ldr z\\n, [%2, #\\n, mul vl]\n .endr\n"
+		".irp n, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15\n ldr p\\n, [%3, #\\n, mul vl]\n .endr\n"
+		"1: subs %0, %0, #1\n b.ne 1b\n"
+		".irp n, 0, 1, 2, 3, 4, 5, 6, 7\n str z\\n, [%4, #\\n, mul vl]\n str z1\\n, [%4, #1\\n, mul vl]\n str z2\\n, [%4, #2\\n, mul vl]\n .endr\n"
+		".irp n, 8, 9, 18, 19, 28, 29, 30, 31\n str z\\n, [%4, #\\n, mul vl]\n .endr\n"
+		".irp n, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15\n str p\\n, [%5, #\\n, mul vl]\n .endr\n"
+		: "+r"(rounds), "+r"(length) : "r"(in), "r"(in2), "r"(out), "r"(out2)
+		: "memory", "cc", "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11", "v12", "v13", "v14", "v15", "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23", "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31");
+	return !memcmp(in, out, 32 * length) && !memcmp(in2, out2, 2 * length);
+}
+
+int main(void) {
+	int sve = (getauxval(AT_HWCAP) & HWCAP_SVE) != 0;
+	puts(sve ? "sve" : "fp ");
+	fflush(stdout);
+	signal(SIGTERM, on_term);
+	prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY, 0, 0, 0);
+	uint64_t in[96] = {0}, out[96] = {0};
+	for (uint64_t seed = 1; !stop; seed++) {
+		for (uint64_t i = 0; i < 92; i++) in[i] = (seed * 128 + i) * 0x9e3779b97f4a7c15u;
+		in[92] = (uint64_t)in;
+		spin(in, out, 10000000);
+		if (memcmp(in, out, sizeof in)) return 1;
+		if (sve && !keeps(seed)) return 2;
+	}
+	return 0;
+}
+#else
 int wide; // the CPU has the upper halves of ymm0 to ymm15
 int spin(const uint64_t *in, uint64_t *out, uint64_t rounds);
 __asm__(".text\n .globl spin\n"
@@ -78,3 +147,4 @@ int main(void) {
 	}
 	return 0;
 }
+#endif

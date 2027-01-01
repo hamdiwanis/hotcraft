@@ -43,18 +43,15 @@ After this, hotcraft is an honest alternative for debug builds.
 | 15 | **Turn off optimisation for one file** | Hot-Deoptimize | One command makes a file easy to debug in the running program, and another puts it back. | M, after 14 | done: `hcc deoptimize FILE` and `hcc optimize FILE`. On macOS with `-O3`, a file with several statics needs `-mno-global-merge`. Copies of the file's functions inside of other files stay optimised. With clang, a file with a static number that only has two values is refused |
 | 16 | **Several processes** | Multi-process editing | One save patches client and server together. | M | done for programs that share one `hcc`, for forked processes, and for all instances that a script starts, see [the manual](processes.md). Missing: programs that a program starts itself with `exec`, and instances that are started without `hcc`. hotcraft names those that run the same executable. This is on purpose for the first: the agent keeps its variables out of the program's environment, or it would be loaded into everything that the program starts |
 | 17 | **VS Code** | Visual Studio and Rider support | Errors show in the editor, with buttons for restart and "what is patched". | M | done, not published: [the extension](../editors/vscode), and [`hcc watch`](protocol.md) for other editors |
-| 18 | **Linux on ARM** | – | The test suite passes on Linux arm64. | M | done, but for `hcc attach`: the whole suite runs on a real ARM machine with gcc and clang, see [the results](spike-results.md#linux-arm64) |
+| 18 | **Linux on ARM** | – | The test suite passes on Linux arm64. | M | done: the whole suite runs on a real ARM machine with gcc and clang, see [the results](spike-results.md#linux-arm64) |
 
 ## Step 3: what Live++ doesn't have
 
 - *Done.* **Change a loop while it runs,** without a restart. Live++ says its way of
   patching can't do this. [What moves and what doesn't](spike-results.md#functions-that-never-return).
   With clang on arm64, hcc can't move the variables of a running call.
-- *Partly done: works on Linux x86-64 and macOS. Missing: Linux arm64,
-  where hcc refuses. That needs more than another stub: the kernel decides earlier how an
-  interrupted call goes on, a thread can only restore itself through a signal frame, and
-  return addresses may be signed. An attached program ends after a crash; 9 isn't there for
-  it. To test together once it is there: attached programs with 16.*
+- *Done, on Linux and macOS. An attached program still ends after a crash; 9 isn't there
+  for it. To test together once it is there: attached programs with 16.*
   **`hcc attach PID`** for programs that are already running. Live++ needs its
   agent in the program, so this isn't needed to match it.
 - *Not started, and only worth it if someone misses it.* **Go on after hcc was killed.**
