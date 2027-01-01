@@ -149,19 +149,24 @@ func (l *linker) users(saved map[string]bool) (out []user) {
 		sources = append(sources, s)
 	}
 	slices.Sort(sources)
-	// refers lists what moves among the things that an atom refers to, also
+	// among lists what moves among the things that references of an atom are to, also
 	// through constants without a name.
-	var refers func(source string, a *obj.Atom, depth int) []reference
-	refers = func(source string, a *obj.Atom, depth int) (out []reference) {
-		for _, r := range a.Relocs {
+	var among func(source string, a *obj.Atom, refs []obj.Reloc, depth int) []reference
+	among = func(source string, a *obj.Atom, refs []obj.Reloc, depth int) (out []reference) {
+		for _, r := range refs {
 			if n := l.moved[l.present(source, r.Sym)] + l.moved[l.present(source, r.Sub)]; n != "" {
 				out = append(out, reference{n, r.Kind == obj.Call32 || r.Kind == obj.Call26})
 			} else if t := r.Sym.Atom; t != nil && t != a && (t.Kind == obj.ROData && t.Name() == "" || t.Kind == obj.Text && obj.IsPart(t.Name())) && depth < 8 {
-				out = append(out, refers(source, t, depth+1)...)
+				to := t.Relocs
+				if a.Kind == obj.Text && t.Kind == obj.ROData {
+					to = l.objects[source].Behind(a, r)
+				}
+				out = append(out, among(source, t, to, depth+1)...)
 			}
 		}
 		return out
 	}
+	refers := func(source string, a *obj.Atom) []reference { return among(source, a, a.Relocs, 0) }
 	recast := func(r reference) bool { return slices.Contains(l.patch.recast, r.to) }
 	for n := 0; n != len(l.patch.Moved); {
 		n = len(l.patch.Moved)
@@ -172,7 +177,7 @@ func (l *linker) users(saved map[string]bool) (out []user) {
 					continue
 				}
 				if k := l.was(source, a); k != nil && l.moved[k] == "" {
-					if to := refers(source, a, 0); len(to) == 0 || slices.ContainsFunc(to, recast) {
+					if to := refers(source, a); len(to) == 0 || slices.ContainsFunc(to, recast) {
 						continue
 					} else if a.Kind == obj.ROData {
 						l.moveConst(f, source, a, k)
@@ -198,7 +203,7 @@ func (l *linker) users(saved map[string]bool) (out []user) {
 				continue
 			}
 			what := ""
-			for _, r := range refers(source, a, 0) {
+			for _, r := range refers(source, a) {
 				what = r.to
 				if a.Kind != obj.Text || !recast(r) {
 					continue

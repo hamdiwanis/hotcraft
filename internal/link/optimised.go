@@ -228,9 +228,14 @@ func (l *linker) check(changes []Change, funcs []swap) {
 	l.retired = olds
 	for _, o := range slices.Concat(l.old, olds) {
 		// The compiler may have relied on what the functions it calls did.
-		for n := range calls(l.Objects[o.source], o.calls) {
+		from := o.calls
+		if of, _ := obj.Coroutine(o.name); o.begun { // it still has its own ones
+			from = maps.Clone(from)
+			maps.DeleteFunc(from, func(n string, _ bool) bool { to, _ := obj.Coroutine(n); return to == of })
+		}
+		for n := range calls(l.Objects[o.source], from) {
 			if k := l.known(o.source, n); k != nil && replaced[k] {
-				l.vacate(o)
+				l.vacate(o, n)
 				break
 			}
 		}

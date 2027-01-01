@@ -147,12 +147,15 @@ func (l *linker) goOn(source string) (out []retired) {
 	return out
 }
 
-// vacate has old code leave before what it relies on changes.
-func (l *linker) vacate(o retired) {
+// vacate has old code leave before what it relies on changes, which is in function n.
+func (l *linker) vacate(o retired, n string) {
 	switch {
 	case o.begun:
 		of, _ := obj.Coroutine(o.name)
-		l.reason("a coroutine that began in the old code of %s may still wait, and that code doesn't go with the change", obj.Begins(of))
+		if other, _ := obj.Coroutine(n); other != "" {
+			n = obj.Begins(other)
+		}
+		l.reason("a coroutine that began in the old code of %s may still wait, and that code can't go on with the new %s", obj.Begins(of), n)
 	case o.gone:
 		l.reason("the program may still call %s, which the new code doesn't have, and which was compiled to fit what changed", o.name)
 	default:

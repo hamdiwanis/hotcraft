@@ -71,19 +71,22 @@ func promises(ls []*linker, replaced map[*Known]bool) {
 		})
 		l.patch.commit = append(l.patch.commit, func() { l.old = olds })
 		for _, o := range olds {
-			held := !o.simple && slices.ContainsFunc(slices.Collect(maps.Keys(o.uses)), func(n string) bool {
+			changed := ""
+			held := !o.simple && slices.ContainsFunc(slices.Sorted(maps.Keys(o.uses)), func(n string) bool {
+				changed = n
 				return decl.Has(o.declared.Fixed(), n) && l.varies(n, replaced)
 			})
 			if !held && !slices.ContainsFunc(ls, func(m *linker) bool {
 				return slices.ContainsFunc(m.funcs, func(f swap) bool {
 					return slices.ContainsFunc(f.pl.atom.Names, func(n *obj.Sym) bool {
+						changed = n.Name
 						return (n.Global || m == l && f.source == o.source) && (o.uses[n.Name] || o.pointer) && o.relies(n.Name)
 					})
 				})
 			}) {
 				continue
 			}
-			l.vacate(o)
+			l.vacate(o, changed)
 		}
 	}
 }
@@ -120,15 +123,19 @@ func (l *linker) open(c Change, was *obj.File, olds []retired) {
 		if s != nil && s.Atom != nil {
 			now = c.New.Ways(s.Atom)
 		}
+		changed := ""
 		if slices.ContainsFunc(l.funcs, func(f swap) bool {
-			return f.source == o.source && slices.ContainsFunc(f.pl.atom.Names, func(n *obj.Sym) bool { return o.unaligned[n.Name] })
+			return f.source == o.source && slices.ContainsFunc(f.pl.atom.Names, func(n *obj.Sym) bool {
+				changed = n.Name
+				return o.unaligned[n.Name]
+			})
 		}) && (s == nil || s.Atom == nil || !l.unaligned(c.New, s.Atom, false)) {
-			l.vacate(o)
+			l.vacate(o, changed)
 			continue
 		}
 		for n, w := range o.ways {
 			if returns(n) || lacks(o.name, w, now[n]) && throws(n) {
-				l.vacate(o)
+				l.vacate(o, n)
 				break
 			}
 		}
