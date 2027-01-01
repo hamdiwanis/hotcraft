@@ -4,11 +4,14 @@ import (
 	"cmp"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -139,7 +142,24 @@ func (g *game) round(want string) {
 			return
 		}
 	}
-	g.t.Fatal("the program doesn't go on")
+	g.t.Fatalf("the program doesn't go on: %s", g.stuck())
+}
+
+// stuck says all that helps to find out why a program stands still.
+func (g *game) stuck() string {
+	pid := strconv.Itoa(g.Cmd.Process.Pid)
+	_, err := os.Stat(filepath.Join(g.dir, "go"))
+	out, _ := os.ReadFile(filepath.Join(g.dir, "out"))
+	s := fmt.Sprintf("it has seen the file: %v. It said:\n%s", err != nil, out)
+	if c := g.Conn.Crashed(); c != nil {
+		s += fmt.Sprintf("It crashed: %+v\n", *c)
+	}
+	for _, c := range [][]string{{"ps", "-o", "stat,time,command", "-p", pid}, {"sample", pid, "1", "-mayDie", "-file", "/dev/stdout"}} {
+		if b, err := exec.Command(c[0], c[1:]...).CombinedOutput(); !errors.Is(err, exec.ErrNotFound) {
+			s += string(b)
+		}
+	}
+	return s
 }
 
 func (g *game) function(name string) *replaced {
