@@ -119,6 +119,21 @@ func (l *linker) unset(source string, f *obj.File, a *obj.Atom, k *Known) (*obj.
 	return d.Atom, Value{Name: a.Name(), At: at, Was: contents(d.Atom), Pointers: was}, ok
 }
 
+// steady reports whether the program only reads a variable, and this save doesn't change it.
+func (l *linker) steady(source, name string) bool {
+	f := l.objects[source]
+	if f == nil || f.Defs[name] == nil || f.Defs[name].Atom == nil {
+		return false
+	}
+	a := f.Defs[name].Atom
+	k := l.find(source, a)
+	if k == nil || k.FP != f.Fingerprint(a) {
+		return false
+	}
+	_, _, ok := l.unset(source, f, a, k)
+	return ok
+}
+
 // valueImage is where a new initial value gets its pointers.
 type valueImage struct {
 	value int

@@ -39,7 +39,7 @@ and [release notes](https://liveplusplus.tech/releases.html).
 | C++20 modules | Its documentation doesn't mention them | Yes, without header units |
 | Optimised builds | Yes, but not with link-time optimisation | Refuses more changes than in a debug build. Not with link-time optimisation |
 | Optimisation off for one file | Yes | Yes, with [`hcc deoptimize`](restart.md#optimised-code-in-a-debugger) |
-| New globals with a constructor | Not with Clang | Restarts if they use other variables of the program |
+| New globals with a constructor | Not with Clang | Restarts if they use variables that the program changes |
 | Choose the moment of the patch | Yes | Yes, with an [optional header](hooks.md#choose-the-moment) |
 | Breakpoints in patched code | Yes | Yes, with gdb and lldb |
 | After a crash | Skips the instruction or leaves the function, and goes on | Runs the corrected function again or leaves it, and goes on. Starts again if that isn't safe |

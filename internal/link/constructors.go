@@ -496,7 +496,7 @@ func (t *trace) variable(n node, loud bool) {
 	if was, ok := t.data[n.atom]; ok && (was || !loud) {
 		return
 	}
-	if n.atom.Kind != obj.ROData && (n.in.find(n.source, n.atom) != nil || n.in.absent[n.source][name]) {
+	if n.atom.Kind != obj.ROData && (n.in.find(n.source, n.atom) != nil && !n.in.steady(n.source, name) || n.in.absent[n.source][name]) {
 		t.why = "it uses " + name + ", which the program may be using too"
 		return
 	}

@@ -87,6 +87,40 @@ func TestNewGlobals(t *testing.T) {
 	}
 }
 
+// A new global may use variables of the program that nothing changes.
+func TestGlobalsFromSettled(t *testing.T) {
+	t.Parallel()
+	a := buildFiles(t, map[string]string{"main.cpp": `#include <cstdio>
+#include <string>
+#include <unistd.h>
+#include <vector>
+static int width = 3;
+static int sizes[] = {1, 2};
+static const char *root = "/data";
+static int used = 1;
+static int value() { return 0; }
+static std::string text() { return std::string(root) + std::to_string(width + sizes[0]); }
+int main() {
+	for (int tick = 1;; tick++) {
+		used++;
+		std::printf("tick=%d pid=%d value=%d text=%s used=%d\n", tick, (int)getpid(), value(), text().c_str(), used > 0);
+		std::fflush(stdout);
+		usleep(20000);
+	}
+}
+`}, func(string) []string { return []string{"-g", "-O0"} })
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+	pid := a.next()["pid"]
+	a.patched(a.edit("main.cpp", "static int value() { return 0; }", `static std::vector<int> cells(width, 7);
+static std::string path = std::string(root) + "/x";
+static int total = cells[2] + sizes[1];
+static int value() { return (int)(cells.size() * 100 + path.size() * 10) + total; }`), "value()")
+	a.want(a.next(), "value", "379", "pid", pid)
+	contains(t, a.edit("main.cpp", "width = 3", "width = 4"), "✓ width has its new initial value now")
+	a.want(a.next(), "value", "379", "text", "/data5", "pid", pid)
+	a.refused(a.edit("main.cpp", "static int value()", "static std::vector<int> more(used);\nstatic int value()"), "it uses used, which the program may be using too")
+}
+
 func TestRefusedGlobals(t *testing.T) {
 	t.Parallel()
 	a := startProgram(t, "globals")

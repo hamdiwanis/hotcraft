@@ -74,7 +74,7 @@ use.
 
 | Message | Why | What helps |
 |---|---|---|
-| `the new global names can't be set up while the program runs: it uses count, which the program may be using too` | Another thread could change `count` at that moment | A `static` in a function |
+| `the new global names can't be set up while the program runs: it uses count, which the program may be using too` | Another thread could change `count` at that moment. It may use variables that the program [only reads](patching.md#initial-values) | A `static` in a function |
 | `the new global names can't be set up while the program runs: it uses count, which the program may have in another form` | The compiler gave `count` another shape in the program | The same |
 | `it uses count, which is new too; save them one after the other`<br>`it uses table, which changed too; save them one after the other`<br>`the new global names can't be set up together with a changed constant or new parameters: add it in a save of its own` | One needs the other to be there already | Two saves |
 | `the new global limit can't be set up apart from the file's others: it is const, and they use it`<br>`the new global names can't be set up apart from the file's others: the file is optimised` | gcc makes one function for all globals of a file, and most of it ran already. The end of the message says why hcc can't cut the new part out | A `static` in a function |
