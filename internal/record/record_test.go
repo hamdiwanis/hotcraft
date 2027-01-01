@@ -229,6 +229,19 @@ func TestFolders(t *testing.T) {
 	})
 }
 
+func TestLinkedFolder(t *testing.T) {
+	both(t, func(f *folder) {
+		f.write("a.c", mainFile, "b.c", "int f(void) { return B; }\n")
+		link := filepath.Join(filepath.Dir(f.dir), "link")
+		if err := os.Symlink(f.dir, link); err != nil {
+			f.Fatal(err)
+		}
+		f.dir = link
+		f.builds(`cd ../link && $CC -g -DB=2 a.c b.c -o app`)
+		f.wants("app", map[string]string{"a.c": "-DB=2", "b.c": "-DB=2"}, "")
+	})
+}
+
 func TestTransparent(t *testing.T) {
 	both(t, func(f *folder) {
 		f.write("bad.c", "int x = ;\n", "sleep.c", "int main(void) { return 7; }\n")

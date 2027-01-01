@@ -111,6 +111,7 @@ func Load(path, exe string, sources []string, jobs int, files compdb.Files, run 
 		if !w.how.Linked {
 			e.Args[len(e.Args)-1] = w.made
 		}
+		e.Freeze(files, w.Files)
 		entries = append(entries, e)
 	}
 	slices.SortFunc(entries, func(a, b compdb.Entry) int { return cmp.Compare(a.Source, b.Source) })
@@ -119,9 +120,6 @@ func Load(path, exe string, sources []string, jobs int, files compdb.Files, run 
 		if p.Header != "" {
 			headers[path] = p.Header
 		}
-	}
-	for i := range entries {
-		entries[i].Freeze(files, good[entries[i].Source].Files)
 	}
 	compdb.Resolve(entries, headers)
 	return entries, slices.Sorted(maps.Keys(lost)), nil
