@@ -247,15 +247,12 @@ func TestTentativeSizes(t *testing.T) {
 	}
 }
 
-// After a build, only what it compiled is compared again.
-func TestComparedOnce(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	cc := os.Getenv("CC")
-	if cc == "" {
-		cc = "cc"
-	}
-	run := func(args ...string) {
+// built makes a program from C files, and returns what runs the compiler there.
+func built(t *testing.T, files map[string]string) (s *Session, dir string, run func(args ...string)) {
+	t.Helper()
+	dir = t.TempDir()
+	cc := cmp.Or(os.Getenv("CC"), "cc")
+	run = func(args ...string) {
 		t.Helper()
 		cmd := exec.Command(cc, args...)
 		cmd.Dir = dir
@@ -264,23 +261,65 @@ func TestComparedOnce(t *testing.T) {
 		}
 		time.Sleep(2 * coarse)
 	}
-	db := []map[string]any{}
-	for name, text := range map[string]string{"main.c": "int two(void);\nint main(void) { return two(); }\n", "two.c": "#ifndef N\n#define N 2\n#endif\nint two(void) { return N; }\n"} {
+	db, link := []map[string]any{}, []string{"-o", "app"}
+	for name, text := range files {
 		write(t, filepath.Join(dir, name), text)
 		run("-g", "-c", name, "-o", name+".o")
+		link = append(link, name+".o")
 		db = append(db, map[string]any{"directory": dir, "file": name, "arguments": []string{cc, "-g", "-c", name, "-o", name + ".o"}})
 	}
 	b, _ := json.Marshal(db)
 	write(t, filepath.Join(dir, "compile_commands.json"), string(b))
-	run("-o", "app", "main.c.o", "two.c.o")
+	run(link...)
 	s, err := Prepare(context.Background(), filepath.Join(dir, "compile_commands.json"), filepath.Join(dir, "app"), Settings{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
+	t.Cleanup(s.Close)
 	if err := s.Learn(); err != nil {
 		t.Fatal(err)
 	}
+	return s, dir, run
+}
+
+// A save may come right after the program was built again, before hcc has compared
+// what it compiled earlier.
+func TestSavedBeforeCompared(t *testing.T) {
+	t.Parallel()
+	// On arm64, gcc's code for this isn't what hcc's own compile gives.
+	const next = "int next(int *n) { return __atomic_fetch_add(n, 8, 5); }\n"
+	s, dir, run := built(t, map[string]string{"main.c": "int next(int *);\nint main(void) { int n = 0; return next(&n); }\n", "next.c": next})
+	write(t, filepath.Join(dir, "main.c"), "int next(int *);\nint main(void) { int n = 1; return next(&n); }\n")
+	run("-g", "-c", "main.c", "-o", "main.c.o")
+	run("-g", "-c", "next.c", "-o", "next.c.o")
+	run("-o", "app", "main.c.o", "next.c.o")
+	if n, err := s.Read(t.Context(), filepath.Join(dir, "compile_commands.json"), filepath.Join(dir, "app")); n != 1 || err != nil {
+		t.Fatalf("%d files to compile, %v", n, err)
+	}
+	s.use()
+	u := s.disk.in[slices.IndexFunc(s.disk.in, func(e *member) bool { return filepath.Base(e.Source) == "next.c" })].of
+	was := func() compiled {
+		c, err := s.compileAsBuilt(t.Context(), s.textsOf(s.exe, u), u, u.last)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	before := was()
+	write(t, filepath.Join(dir, "next.c"), strings.Replace(next, "8", "4", 1))
+	alike(t, "next.c", before, was())
+	if err := s.Learn(); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Unsure(); len(got) > 0 {
+		t.Errorf("got %q", got)
+	}
+}
+
+// After a build, only what it compiled is compared again.
+func TestComparedOnce(t *testing.T) {
+	t.Parallel()
+	s, dir, run := built(t, map[string]string{"main.c": "int two(void);\nint main(void) { return two(); }\n", "two.c": "#ifndef N\n#define N 2\n#endif\nint two(void) { return N; }\n"})
 	again := func(want ...string) {
 		t.Helper()
 		d, err := openDisk(filepath.Join(dir, "app"))

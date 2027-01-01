@@ -458,6 +458,14 @@ func (s *Session) Read(ctx context.Context, db, exe string) (int, error) {
 		b.basis.add(stale)
 		b.basis.reuse(s.basis)
 	}
+	if len(stale) < len(b.units) {
+		d.proof.kept = keep(slices.DeleteFunc(slices.Clone(b.units), func(u *unit) bool { return slices.Contains(stale, u) }), s.settings.jobs())
+		defer func() {
+			if b.basis == nil || s.next != b {
+				d.drop()
+			}
+		}()
+	}
 	var more []string
 	if b.foreign, more, err = foreign(db, append(libs, im)); err != nil {
 		return 0, err
@@ -762,6 +770,7 @@ func (s *Session) use() {
 	if s.basis != nil {
 		s.basis.close()
 	}
+	s.disk.drop()
 	s.basis = n.basis
 	s.units, s.entries, s.others, s.unread, s.foreign, s.exe, s.disk = n.units, n.entries, n.others, n.unread, n.foreign, n.exe, n.disk
 	s.next, s.tried, s.untold, s.traceless = nil, nil, nil, nil
@@ -885,6 +894,7 @@ func (s *Session) Close() {
 	if s.basis != nil {
 		s.basis.close()
 	}
+	s.disk.drop()
 	g := s.group.Load()
 	if s.guest {
 		s.Leave()

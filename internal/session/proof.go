@@ -34,6 +34,7 @@ type proof struct {
 	im      *image.Image
 	built   time.Time
 	version version // of its file, if known
+	kept    *basis  // the texts of units that are compiled already, until Learn
 
 	once   sync.Once
 	owners map[uint64]int
@@ -105,6 +106,28 @@ func (p *proof) forget() {
 		p.details.Close()
 	}
 	p.details, p.names, p.threads = nil, nil, nil
+}
+
+// drop frees the texts of units that were compiled already.
+func (d *disk) drop() {
+	if d != nil && d.proof != nil && d.proof.kept != nil {
+		d.proof.kept.close()
+		d.proof.kept = nil
+	}
+}
+
+// textsOf returns what has the texts of a unit that a module was built from.
+func (s *Session) textsOf(m *module, u *unit) *basis {
+	all := []*basis{m.proof.kept}
+	if s.disk != nil {
+		all = append(all, s.disk.proof.kept)
+	}
+	for _, t := range all {
+		if t != nil && slices.Contains(t.units, u) {
+			return t
+		}
+	}
+	return cmp.Or(s.basis, s.learned)
 }
 
 // proves finds out whether a module can be from the command of a file. c is what
@@ -200,7 +223,7 @@ func (s *Session) proofs(m *module, is map[*member]compiled) map[*member]*findin
 			defer all.Done()
 			turn <- true
 			defer func() { <-turn }()
-			f, err := s.proves(ctx, s.basis, m.proof, e, c)
+			f, err := s.proves(ctx, s.textsOf(m, e.of), m.proof, e, c)
 			if err != nil {
 				f = &finding{why: fmt.Sprintf("hcc couldn't compare %s with the program: %v", filepath.Base(e.Source), err), mute: true}
 			}

@@ -1,7 +1,6 @@
 package session
 
 import (
-	"cmp"
 	"debug/elf"
 	"errors"
 	"fmt"
@@ -146,7 +145,7 @@ func (s *Session) rebuilt(m *module, u *unit, c compiled, clang bool) *link.Rebu
 	var err, cerr error
 	var both sync.WaitGroup
 	compile := func(more ...string) (compiled, error) {
-		return s.compileAsBuilt(s.despite(), cmp.Or(s.basis, s.learned), u, c, more...)
+		return s.compileAsBuilt(s.despite(), s.textsOf(m, u), u, c, more...)
 	}
 	both.Go(func() { is, err = compile() })
 	if !clang {
