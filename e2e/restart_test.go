@@ -550,12 +550,20 @@ func TestBuildWritesHeader(t *testing.T) {
 	a.waitLog("app.h changes during every build")
 	a.waitLog("watching")
 
+	known := func(times int) {
+		t.Helper()
+		a.poll("hotcraft to know what the program was built from", func() bool {
+			return strings.Count(strings.Join(a.snapshot(&a.fast), "\n"), "compiled every file once") == times
+		})
+	}
+	known(1)
 	from := len(a.snapshot(&a.log))
 	now := a.restarted(a.next(), "app.h", "int a, b;", "int a, b, c;")
 	said := strings.Join(a.snapshot(&a.log)[from:], "\n")
 	if n := strings.Count(said, "building"); n != 2 || !strings.Contains(said, "app.h changes during every build") {
 		t.Errorf("%d builds: %s", n, said)
 	}
+	known(2)
 	a.patched(a.edit("main.cpp", `"v1"`, `"v2"`), "label()")
 	a.want(a.next(), "label", "v2", "pid", now["pid"])
 }

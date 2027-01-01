@@ -83,6 +83,8 @@ after Ctrl-Z. `epoll_wait` and sockets with a timeout wait their full time again
   three minutes. After a patch, each later `hcc attach` has less room for new code.
 - **With `-build`, a restart that wasn't needed:** in one test on a slow Mac, hcc took a
   call that waited for input for a loop, and restarted the program. The cause isn't known.
+- **If your build changes a header every time,** hcc compiles again after each build to check
+  what the program was made from. A save during that check can cost one more build or restart.
 - **With `-build`, a rebuild can start up to a second later:** the `make` of macOS
   only compares whole seconds.
 - **`sample`, Instruments and sanitizers** don't name patched functions.
