@@ -101,7 +101,7 @@ func FromProgram(path, name string, addr, size uint64) (*Func, error) {
 
 // Loose reports whether there is a way to compile the function so that its
 // variables can be moved.
-func (f *Func) Loose() bool { return !f.arm }
+func (f *Func) Loose() bool { return !f.arm || f.gnu }
 
 // LooseOptions returns the compiler's options for that. gcc's functions save no
 // registers then, and no two variables share a place. -fstack-reuse=none would do

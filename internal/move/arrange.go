@@ -19,18 +19,27 @@ const maxFrame = 128 << 10
 // version needs gets a place below the frame of the call.
 func (e *Edit) Arrange(base *Func) (*Plan, error) {
 	rows, err := match(e.new, base)
-	if err != nil || base.arm || base.guard != nil {
+	if err != nil || base.guard != nil {
 		return nil, errCompiled
 	}
-	if slices.ContainsFunc(base.saved, func(s saved) bool { return s.reg != r10 }) { // clang does so for a call with many arguments
+	if slices.ContainsFunc(base.saved, func(s saved) bool { return s.reg != r10 && !base.linked(s) }) { // clang does so for a call with many arguments
+		return nil, ErrMoved
+	}
+	if base.arm && !(base.links() && e.run.links()) { // it calls nothing
 		return nil, ErrMoved
 	}
 	for i := range base.ins {
+		if base.arm {
+			if err := base.movable(i); err != nil {
+				return nil, err
+			}
+			continue
+		}
 		if s := base.ins[i].frame; s != nil && (!s.sp || base.bySP) && i >= base.setup && s.width != 4 || base.ins[i].flow == ret && !(i > 0 && base.is(i-1, 0xc9)) {
 			return nil, errFrame
 		}
 		if n := base.ins[i].def; !n.and(gpr(rbx).or(gpr(12)).or(gpr(13)).or(gpr(14)).or(gpr(15))).empty() {
-			return nil, errors.New("its assembly code changes a register that the function doesn't save here")
+			return nil, errChanges
 		}
 	}
 	owners, err := e.owners(base, rows)
@@ -47,7 +56,7 @@ func (e *Edit) Arrange(base *Func) (*Plan, error) {
 	}
 	// The next edit often needs the same places as the last one.
 	if e.run.moved != nil {
-		if t, err := base.arrange(e.run.moved, owners, runs); err == nil {
+		if t, err := base.arrange(e.run.moved, e.run.fp, owners, runs); err == nil {
 			if p, err := e.Direct(t); err == nil {
 				p.Deeper = e.deeper(t)
 				return p, nil
@@ -74,7 +83,11 @@ func (e *Edit) Arrange(base *Func) (*Plan, error) {
 		}
 		e.points[n] = good
 	}
-	t, err := base.arrange(append(pins, shift{math.MinInt64, -16, -room}), owners, runs)
+	end := int64(-16)
+	if base.arm {
+		end = 0
+	}
+	t, err := base.arrange(append(pins, shift{math.MinInt64, end, -room}), e.run.fp, owners, runs)
 	if err != nil {
 		return nil, err
 	}
@@ -89,7 +102,7 @@ func (e *Edit) Arrange(base *Func) (*Plan, error) {
 	}
 	plan.Deeper = e.deeper(t)
 	for _, s := range e.run.saved {
-		if s.reg == r10 {
+		if s.reg == r10 || e.run.linked(s) {
 			continue
 		}
 		plan.Back = append(plan.Back, Register(struct {
@@ -98,6 +111,55 @@ func (e *Edit) Arrange(base *Func) (*Plan, error) {
 		}{s.reg, s.off}))
 	}
 	return plan, nil
+}
+
+var errChanges = errors.New("its assembly code changes a register that the function doesn't save here")
+
+// linked reports whether a register that the function saved is part of the list
+// of calls that x29 begins on arm64, and links whether the function adds to it.
+func (f *Func) linked(s saved) bool {
+	return f.arm && f.hasFP && (s == saved{x29, f.fp} || s == saved{x30, f.fp + 8})
+}
+
+func (f *Func) links() bool {
+	n := 0
+	for _, s := range f.saved {
+		if f.linked(s) {
+			n++
+		}
+	}
+	return n == 2
+}
+
+// movable checks an instruction of a compile for Arrange on arm64.
+func (f *Func) movable(i int) error {
+	in := &f.ins[i]
+	if i < f.setup {
+		return nil
+	}
+	if in.odd {
+		return errUnknown
+	}
+	if in.flow == ret { // mov sp, x16 before it, as Loosen has it
+		n := i - 1
+		for n > 0 && le.Uint32(f.Code[f.ins[n].off:])>>12 == 0xd5032 {
+			n--
+		}
+		if n < 0 || le.Uint32(f.Code[f.ins[n].off:]) != 0x9100021f {
+			return errFrame
+		}
+	}
+	for r := 19; r < 29; r++ {
+		if !in.def.and(gpr(r)).empty() {
+			return errChanges
+		}
+	}
+	for r := 8; r < 16; r++ {
+		if !in.def.and(xmm(r)).empty() {
+			return errChanges
+		}
+	}
+	return nil
 }
 
 func (e *Edit) deeper(t *Func) Depth {
@@ -154,7 +216,7 @@ func (e *Edit) owners(base *Func, rows []int) (map[int][]*variable, error) {
 	hard := func(f *Func, r int) []int {
 		var out []int
 		for i, to := f.span(r); i < to; i++ {
-			if _, s, ok := f.slot(i); ok && (s.access&addr != 0 || s.index) && !f.setsUp(i) && !f.ins[i].spSet {
+			if _, s, ok := f.slot(i); ok && (s.access&addr != 0 || s.index) && !f.setsUp(i) && !f.ins[i].spSet && !f.reaches(i) {
 				out = append(out, i)
 			}
 		}
@@ -183,11 +245,17 @@ func (e *Edit) owners(base *Func, rows []int) (map[int][]*variable, error) {
 				}
 				own = append(own, v)
 			}
+			// gcc gets to the end of an array only where the array can be used, also
+			// to destroy it. Elsewhere, it's what starts there.
+			pc := base.ins[i].off
+			if base.gcc && slices.ContainsFunc(own, func(v *variable) bool { return v.off == off && inside(v.scope, pc) }) {
+				own = slices.DeleteFunc(own, func(v *variable) bool { return v.off+v.typ.Size == off && !inside(v.scope, pc) })
+			}
 			out[i] = own
 		}
 	}
 	for i := range base.ins {
-		if off, s, ok := base.slot(i); ok && out[i] == nil && s.access&addr == 0 && !s.index {
+		if off, s, ok := base.slot(i); ok && out[i] == nil && (s.access&addr == 0 && !s.index || base.reaches(i)) {
 			for _, v := range base.vars {
 				if v.holds(off) {
 					out[i] = []*variable{v}
@@ -198,12 +266,34 @@ func (e *Edit) owners(base *Func, rows []int) (map[int][]*variable, error) {
 	return out, nil
 }
 
+// reaches reports whether an address is only for the next instruction, which
+// uses the place. gcc does that on arm64 if the place is far away.
+func (f *Func) reaches(i int) bool {
+	in := &f.ins[i]
+	if !f.gnu || in.frame.access != addr || i+1 == len(f.ins) || f.of[i+1] != f.of[i] {
+		return false
+	}
+	next := &f.ins[i+1]
+	if next.mem == nil || in.def != gpr(next.base) || next.mem.off != 0 || next.mem.index || next.mem.access&addr != 0 {
+		return false
+	}
+	used := false
+	if next.def.and(in.def).empty() && i+2 < len(f.ins) {
+		f.follow(i+2, 1, true, func(n int, old []bool) {
+			used = used || old[0] && (f.ins[n].odd || !f.ins[n].use.and(in.def).empty())
+			old[0] = old[0] && f.ins[n].def.and(in.def).empty()
+		})
+	}
+	return !used
+}
+
 var errOwner = errors.New("hotcraft can't tell which variables it uses")
 
 // arrange returns the function with other places in its frame. The first shift
 // that applies counts. runs tells which instructions a moved call can get to:
-// for the others, it doesn't matter which variable they use.
-func (f *Func) arrange(shifts []shift, owners map[int][]*variable, runs []bool) (*Func, error) {
+// for the others, it doesn't matter which variable they use. On arm64, fp is
+// where the frame pointer of the running call points.
+func (f *Func) arrange(shifts []shift, fp int64, owners map[int][]*variable, runs []bool) (*Func, error) {
 	by := func(off int64) (int64, bool) {
 		for _, s := range shifts {
 			if off >= s.from && off < s.to {
@@ -220,9 +310,22 @@ func (f *Func) arrange(shifts []shift, owners map[int][]*variable, runs []bool) 
 		}
 	}
 	below, _ := by(math.MinInt64) // where the stack pointer goes
-	t := &Func{Name: f.Name, Code: slices.Clone(f.Code), rows: f.rows, lines: f.lines, refs: f.refs, pads: f.pads, inlined: f.inlined, moved: shifts}
+	t := &Func{Name: f.Name, Code: slices.Clone(f.Code), rows: f.rows, lines: f.lines, refs: f.refs, pads: f.pads, inlined: f.inlined, moved: shifts, arm: f.arm, gcc: f.gcc, gnu: f.gnu}
+	derived := map[int]int64{} // where accesses through another register should go
 	for i := range f.ins {
 		off, s, ok := f.slot(i)
+		if f.arm && i >= f.setup && !ok && f.ins[i].frame != nil && runs[i] {
+			return nil, errFrame
+		}
+		if ok && f.ins[i].loose && (f.setsUp(i) || off >= f.fp && off < f.fp+16) { // the list of calls, or the caller's frame
+			if off != 0 {
+				off += fp - f.fp
+			}
+			if err := t.stretch(f.ins[i].off, off-f.sp[i]-below); err != nil {
+				return nil, err
+			}
+			continue
+		}
 		if !ok || f.setsUp(i) {
 			continue
 		}
@@ -235,6 +338,21 @@ func (f *Func) arrange(shifts []shift, owners map[int][]*variable, runs []bool) 
 		}
 		if len(owners[i]) == 0 && pinned && runs[i] {
 			return nil, errOwner
+		}
+		if f.arm {
+			switch at := off + d; {
+			case f.ins[i].mem != nil:
+				derived[i] = at
+			case f.ins[i].loose:
+				if err := t.stretch(f.ins[i].off, at-f.sp[i]-below); err != nil {
+					return nil, err
+				}
+			case s.sp && d != below, !s.sp && at-fp != s.off:
+				if runs[i] {
+					return nil, errFrame
+				}
+			}
+			continue
 		}
 		if s.sp {
 			d -= below
@@ -253,6 +371,19 @@ func (f *Func) arrange(shifts []shift, owners map[int][]*variable, runs []bool) 
 	t.body += below
 	for i := range t.sp {
 		t.sp[i] += below
+	}
+	if !f.arm {
+		return t, nil
+	}
+	for i := range t.saved {
+		t.saved[i].off += fp - f.fp
+	}
+	t.fp = fp
+	t.bases()
+	for i, at := range derived {
+		if off, _, ok := t.slot(i); runs[i] && (!ok || off != at) {
+			return nil, errOwner
+		}
 	}
 	return t, nil
 }
@@ -431,6 +562,9 @@ func (f *Func) follow(at, n int, throws bool, visit func(i int, facts []bool)) {
 // can change its frame: every offset gets 4 bytes, and the end of the function
 // doesn't count on the size of the frame.
 func Loosen(asm, name string) string {
+	if strings.Contains(asm, ", %function") {
+		return loosenArm64(asm, name)
+	}
 	var out strings.Builder
 	inside := false
 	held := "" // a line that may have to change with the next one

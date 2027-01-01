@@ -21,6 +21,9 @@ func TestTrampoline(t *testing.T) {
 		{"arm64", Plan{Target: &Func{fp: -16, arm: true}}, -0x13d0,
 			// mov w17, 1; ldr x16, flag; str w17, [x16]; sub sp, x29, 0x13c0; ldr x16, to; br x16
 			"31008052 f0000058 110200b9 b00740d1 1f020fd1 b0000058 00021fd6 00000000 0008010000000000 4023010000000000"},
+		{"arm64 with registers", Plan{Target: &Func{fp: -48, arm: true}, Back: []Register{{19, -32}, {64 + 9, -24}}}, -0x40,
+			// mov w17, 1; ldr x16, flag; str w17, [x16]; ldr x19, [x29, 16]; ldr d9, [x29, 24]; sub sp, x29, 16; ldr x16, to; br x16
+			"31008052 30010058 110200b9 b30b40f9 a90f40fd b00340d1 1f4200d1 b0000058 00021fd6 00000000 0008010000000000 4023010000000000"},
 	} {
 		b, err := c.plan.Trampoline(Jump{SP: c.sp}, run, at, to, flag)
 		if got := fmt.Sprintf("%x", b); err != nil || got != strings.ReplaceAll(c.want, " ", "") {
@@ -48,6 +51,41 @@ func TestLoosen(t *testing.T) {
 		if got != strings.ReplaceAll(want, "run", n[0]) {
 			t.Errorf("%s", got)
 		}
+	}
+}
+
+func TestLoosenArm64(t *testing.T) {
+	const start = "\t.type\trun, %function\nrun:\n.LFB0:\n\t.cfi_startproc\n"
+	const asm = start + "\tstp\tx29, x30, [sp, -288]!\n\t.cfi_def_cfa_offset 288\n\t.cfi_offset 29, -288\n\t.cfi_offset 30, -280\n\tmov\tx29, sp\n" +
+		"\tstr\tw0, [sp, 28]\n\tldp\tq0, q1, [sp, 32]\n\tldr\tw0, [x1, x0, lsl 2]\n\tadd\tx1, sp, 8192\n\tadd\tx1, x1, 20\n\tmov\tx2, sp\n" +
+		"#APP\n\tldr\tw3, [sp, 28]\n#NO_APP\n" +
+		"\tldp\tx29, x30, [sp], 288\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_def_cfa_offset 0\n\thint\t29 // autiasp\n\t.cfi_negate_ra_state\n\tret\n" +
+		"\t.cfi_endproc\n\t.size\trun, .-run\nother:\n\tstr\tw0, [sp, 28]\n"
+	const want = start + "\t.cfi_escape 0x0c, 0x1d, 0xa0, 0x82, 0x80, 0x00, 0x10, 0x1d, 0x02, 0x8d, 0x00, 0x10, 0x1e, 0x02, 0x8d, 0x08\n" +
+		"\tstp\tx29, x30, [sp, -288]!\n\tmov\tx29, sp\n" +
+		"\tadd\tx16, sp, 0, lsl 12\n\tadd\tx16, x16, 28\n\tstr\tw0, [x16]\n\tadd\tx16, sp, 0, lsl 12\n\tadd\tx16, x16, 32\n\tldp\tq0, q1, [x16]\n" +
+		"\tldr\tw0, [x1, x0, lsl 2]\n\tadd\tx1, sp, 2, lsl 12\n\tadd\tx1, x1, 20\n\tadd\tx2, sp, 0, lsl 12\n\tadd\tx2, x2, 0\n" +
+		"#APP\n\tldr\tw3, [sp, 28]\n#NO_APP\n" +
+		"\t.cfi_remember_state\n\tadd\tx16, x29, 0, lsl 12\n\tadd\tx16, x16, 288\n\tldp\tx29, x30, [x29]\n\t.cfi_def_cfa 16, 0\n\t.cfi_restore 29\n\t.cfi_restore 30\n" +
+		"\tmov\tsp, x16\n\t.cfi_def_cfa 31, 0\n\thint\t29 // autiasp\n\t.cfi_negate_ra_state\n\tret\n\t.cfi_restore_state\n" +
+		"\t.cfi_endproc\n\t.size\trun, .-run\nother:\n\tstr\tw0, [sp, 28]\n"
+	if got := Loosen(asm, "run"); got != want {
+		t.Errorf("%s", got)
+	}
+	for _, no := range []string{
+		strings.Replace(asm, "mov\tx2, sp", "mov\tx16, x2", 1),                    // it has a value of its own in x16
+		strings.Replace(asm, "\tret\n", "\tbr\tx1\n\tret\n", 1),                   // it ends in another way
+		strings.ReplaceAll(asm, "\t.cfi_offset 29, -288\n", ""),                   // it has no frame pointer
+		strings.Replace(asm, "\thint\t29", "\tldr\tx19, [sp, 16]\n\thint\t29", 1), // it saved a register
+	} {
+		if Loosen(no, "run") != no {
+			t.Errorf("changed:\n%s", no)
+		}
+	}
+	fde := append([]byte("the start of it"), callers(288)...)
+	(&Func{gnu: true, fp: -5000, moved: []shift{{}}}).Unwind(fde)
+	if want := append([]byte("the start of it"), callers(5000)...); string(fde) != string(want) {
+		t.Errorf("unwind information % x, want % x", fde, want)
 	}
 }
 
