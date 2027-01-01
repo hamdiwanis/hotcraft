@@ -18,6 +18,9 @@ var apples = strings.NewReplacer("std::__1::", "std::")
 func TestFacts(t *testing.T) {
 	t.Parallel()
 	refused := regexp.MustCompile(`_loop\(std::atomic<int>&\) (is running|has a loop at its very start)`)
+	if runtime.GOARCH == "arm64" { // gcc's main has the same call with other registers then
+		refused = regexp.MustCompile(refused.String() + `|^an argument that is always the same: .*\n.* the change is also in main\(\), which is running`)
+	}
 	facts := []struct{ name, old, new, key, after, file string }{
 		{"no effects", "return x * x;", "return ++effects % 2 ? 100 : 200;", "computes", "300", "callees.cpp"},
 		{"which variables it writes", "other += x;", "other += x, watched += x;", "writes", "1", "callees.cpp"},
@@ -77,7 +80,7 @@ func TestFacts(t *testing.T) {
 							also = "beside"
 						}
 						fallthrough
-					case refused.MatchString(said):
+					case refused.MatchString(f.name + ": " + said):
 						relied++
 						a.next()
 						unchanged(a.next(), before, also)

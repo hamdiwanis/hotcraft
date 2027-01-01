@@ -21,7 +21,10 @@ var zero, divided, dividing, damaged = "(b - 2)", "floating point exception", 13
 
 func init() {
 	if runtime.GOARCH == "arm64" { // x / 0 is 0
-		zero, divided, dividing, damaged = "*(volatile int *)(long)(b - 2)", "segmentation fault", 139, "trace/BPT trap"
+		zero, divided, dividing = "*(volatile int *)(long)(b - 2)", "segmentation fault", 139
+	}
+	if runtime.GOOS == "darwin" {
+		damaged = "trace/BPT trap"
 	}
 }
 

@@ -45,8 +45,8 @@ func TestOlderObjects(t *testing.T) {
 		{"table.cpp", "extern const int table[]; const int table[] = {one, 2};"},
 		{"empty.cpp", "#ifdef NEVER\nint more() { return one; }\n#endif"},
 		{"declared.cpp", "extern int more; struct S { int a() { return one; } };"},
-		{"other.cpp", "int other() { return one; }"},
-		{"same.cpp", "int same() { return 3; }"},
+		{"other.cpp", "int other(int x) { return one + x; }"},
+		{"same.cpp", "int same(int x) { return x + 3; }"},
 	} {
 		name := f[0]
 		write(t, filepath.Join(dir, name), "#include \"a.h\"\n"+f[1]+"\n")

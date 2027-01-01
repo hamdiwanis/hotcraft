@@ -29,7 +29,7 @@ type asked struct {
 	*macros
 }
 
-var ofPosition = []string{"__PIC__", "__PIE__", "__pic__", "__pie__"}
+var ofPosition = []string{"__PIC__", "__PIE__", "__pic__", "__pie__", "__AARCH64_CMODEL_SMALL__"}
 
 // macros asks the compiler, in front, because a save may wait for the answer.
 func (s *Session) macros(ctx context.Context, e *compdb.Entry) (macros, error) {
