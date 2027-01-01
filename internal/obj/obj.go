@@ -13,6 +13,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unsafe"
 
@@ -387,12 +388,35 @@ var part = regexp.MustCompile(`\.cold(\.\d+)?$`)
 // suspended, or "". With clang, an optimised object doesn't say what such a
 // coroutine keeps (hidden).
 func Coroutine(name string) (of string, hidden bool) {
-	for _, suffix := range []string{".resume", ".destroy", ".cleanup", ".actor"} {
-		if of, ok := strings.CutSuffix(name, suffix); ok {
-			return of, suffix != ".actor"
+	m := resumes.FindStringSubmatch(name)
+	if m == nil {
+		return "", false
+	}
+	return m[1], m[2] != "actor"
+}
+
+// clang's noalloc begins a coroutine in the frame of another one.
+var resumes = regexp.MustCompile(`^(.+)\.(resume|destroy|cleanup|noalloc|actor)(?:\.(?:part|isra|constprop|localalias)(?:\.\d+)?)*$`)
+
+// Begins returns the function that begins a coroutine which Coroutine returned. gcc
+// has that name in the one of the frame: _Z1fPZ1fvE8_Z1fv.Frame is for _Z1fv.
+func Begins(of string) string {
+	s, _ := strings.CutSuffix(of, ".Frame")
+	for i := 1; i < len(s); i++ {
+		if n := len(s) - i + len(".Frame"); strings.HasPrefix(s[i:], "_Z") && strings.HasSuffix(s[:i], strconv.Itoa(n)) {
+			return s[i:]
 		}
 	}
-	return "", false
+	return s
+}
+
+// Coroutine reports whether a function begins a coroutine, or goes on with one.
+func (a *Atom) Coroutine() bool {
+	resumes := func(a *Atom) bool {
+		of, _ := Coroutine(a.Name())
+		return of != "" && a.Kind == Text
+	}
+	return resumes(a) || slices.ContainsFunc(a.Relocs, func(r Reloc) bool { return r.Sym.Atom != nil && resumes(r.Sym.Atom) })
 }
 
 // IsVTable and IsTypeInfo recognize the Itanium C++ ABI's special data, with
@@ -405,12 +429,6 @@ func IsVTable(name string) bool {
 func IsTypeInfo(name string) bool {
 	n := "_" + strings.TrimLeft(name, "_")
 	return strings.HasPrefix(n, "_ZTI") || strings.HasPrefix(n, "_ZTS")
-}
-
-// IsCoroutine reports whether a function goes on with a coroutine that waits.
-func IsCoroutine(name string) bool {
-	of, _ := Coroutine(name)
-	return strings.HasPrefix(strings.TrimLeft(of, "_"), "Z")
 }
 
 // Sanitizers and coverage tell their libraries about a file's variables with these.

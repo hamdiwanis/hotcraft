@@ -64,7 +64,7 @@ func (f *File) simple(s *Sym) bool {
 	_, lambda := f.Lambdas[s.Name]
 	others := slices.ContainsFunc(s.Atom.Names, func(o *Sym) bool { return o != s && !f.again(o.Name) })
 	return !s.Weak && !s.Picks && s.Off == 0 && !others && s.Atom.Group == "" && len(f.Parts(s.Atom)) <= 1 &&
-		strings.TrimPrefix(s.Name, "_") != "main" && !IsPart(s.Name) && !IsCoroutine(s.Name) && of == "" && !lambda && len(f.Mentions(s.Name)) == 0
+		strings.TrimPrefix(s.Name, "_") != "main" && !IsPart(s.Name) && of == "" && !lambda && len(f.Mentions(s.Name)) == 0
 }
 
 // catches lists the types in a function's exception table. It starts with an

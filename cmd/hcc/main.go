@@ -321,6 +321,9 @@ func (h *runner) fills(r *session.Result) {
 // unsure says which part of a patch has no effect, or "".
 func (h *runner) unsure(r *session.Result) string {
 	text := strings.TrimSpace(behind(r) + "\n" + left(r.Left))
+	if len(r.Begun) > 0 {
+		text = strings.TrimSpace("coroutines that began before go on in their old code until they end: " + list(r.Begun, h.verbose) + "\n" + text)
+	}
 	if r.Stays != "" && len(r.Patched) > 0 {
 		text = strings.TrimSpace(h.stays(r) + "\n" + text)
 	}

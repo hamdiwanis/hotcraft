@@ -81,6 +81,7 @@ type Program struct {
 	tlsRoom  Threads                    // the room that the first thread-locals got at a restart
 	orphans  map[string]bool            // variables of the program that no file defines anymore
 	homeless map[string]string          // functions of the program that no file defines anymore, and the last that did
+	waiting  map[string]bool            // coroutines that may still go on in old code
 	adrift   map[string]holder          // variables that it still uses, but no file defines anymore, by id
 	loose    map[string]string          // what was loaded from a new file that didn't go live then, and that file
 
@@ -194,6 +195,7 @@ type Patch struct {
 	Rivals             []Rival    // that the program has from elsewhere, or did without
 	Recast             []Redirect // functions whose parameters or result changed: At, Name and Source
 	Nested             []Redirect // likewise, those that weren't redirected because old code has other frames
+	Begun              []string   // changed coroutines: those that began before go on in their old code
 
 	recast []string // functions that weren't redirected: old callers need the old ones
 
@@ -290,6 +292,7 @@ type linker struct {
 	bound     map[*Known]uint64 // where references to Known.Bind go
 	funcs     []swap
 	retired   []retired
+	begun     []swap // the old functions of changed coroutines
 	whole     *whole // set if the program hasn't begun
 }
 
@@ -448,6 +451,14 @@ func (l *linker) compareAll() {
 			l.edit(t.k, t.from, t.source, f, t.atom)
 		}
 	}
+	if !l.carry {
+		l.coroutines()
+	}
+	for _, n := range slices.Sorted(maps.Keys(l.waiting)) {
+		if l.carry {
+			l.reason("a layout changed, and a coroutine that waits may still use the old one: %s", n)
+		}
+	}
 	if l.carry && len(l.patch.Moves) > 0 {
 		l.reason("a layout changed, and functions or variables moved to another file in the same save")
 	}
@@ -548,7 +559,7 @@ func (l *linker) edit(k *Known, from, source string, f *obj.File, a *obj.Atom) {
 		l.reason("the parameters or the result of main changed, and nothing calls it again")
 	}
 	switch {
-	case obj.IsCoroutine(a.Name()):
+	case coroutine(a) != "":
 		l.reason("a coroutine changed, and one that waits would go on in the new code: %s", a.Name())
 	case isThreadInit(a):
 		l.reason("the code that sets up thread-locals changed, and running threads have done that")
@@ -794,7 +805,7 @@ func (l *linker) publish(pl *place) {
 	if k != nil && a.Kind != obj.ROData {
 		return // a changed function: it keeps its address, which now jumps here
 	}
-	if a.Kind == obj.Text && !slices.Contains(l.patch.recast, a.Name()) && !slices.ContainsFunc(l.patch.Nested, func(r Redirect) bool { return r.Name == a.Name() }) {
+	if a.Kind == obj.Text && !l.resumed(pl.source, a) && !slices.Contains(l.patch.recast, a.Name()) && !slices.ContainsFunc(l.patch.Nested, func(r Redirect) bool { return r.Name == a.Name() }) {
 		l.patch.Added = append(l.patch.Added, a.Name())
 	}
 	kind := a.Kind

@@ -64,6 +64,9 @@ type way struct {
 func (s *Session) newBody(p *part, f *obj.File, name, code string, renewed map[uint64]int, at, size uint64) *body {
 	get := sync.OnceValues(func() (*move.Func, error) {
 		if a := find(f, name); a != nil {
+			if a.Coroutine() {
+				return nil, errors.New("it is a coroutine")
+			}
 			fn, err := move.FromObject(f, a)
 			if err == nil {
 				fn.Renew(renewed)

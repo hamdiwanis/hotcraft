@@ -113,15 +113,29 @@ func TestEquateRenumbered(t *testing.T) {
 	}
 }
 
-func TestIsCoroutine(t *testing.T) {
-	for _, n := range strings.Fields("_Z1fv.actor __Z1fv.resume _ZZ1fvENKUlvE_clEv.destroy _Z1fv.cleanup _ZZ3lamiENUliE_clEPZZ3lamiENKS_clEiE26_ZZ3lamiENKUliE_clEi.Frame.actor") {
-		if !IsCoroutine(n) {
-			t.Error(n)
+func TestCoroutine(t *testing.T) {
+	for n, begins := range map[string]string{
+		"_Z1fv.actor":                 "_Z1fv",
+		"__Z1fv.resume":               "__Z1fv",
+		"_ZZ1fvENKUlvE_clEv.destroy":  "_ZZ1fvENKUlvE_clEv",
+		"_Z1fv.cleanup":               "_Z1fv",
+		"_Z1fv.noalloc":               "_Z1fv",
+		"_Z1fv.resume.constprop.0":    "_Z1fv",
+		"f.destroy":                   "f",
+		"f.actor.isra.0.constprop.12": "f",
+		"_ZZ3lamiENUliE_clEPZZ3lamiENKS_clEiE26_ZZ3lamiENKUliE_clEi.Frame.actor":                      "_ZZ3lamiENKUliE_clEi",
+		"_Z5countPZ5countiE15_Z5counti.Frame.destroy":                                                 "_Z5counti",
+		"_ZN12_GLOBAL__N_12anEPZNS_2anEiE28_ZN12_GLOBAL__N_12anEi.Frame.actor.part.0":                 "_ZN12_GLOBAL__N_12anEi",
+		"_Z3topPZ3topNSt7__cxx1112basic_stringIcEEE41_Z3topNSt7__cxx1112basic_stringIcEE.Frame.actor": "_Z3topNSt7__cxx1112basic_stringIcEE",
+	} {
+		of, _ := Coroutine(n)
+		if of == "" || Begins(of) != begins {
+			t.Errorf("%s: %q, %q", n, of, Begins(of))
 		}
 	}
-	for _, n := range strings.Fields("_Z1fv _Z5actorv _Z1fv.cold actor") {
-		if IsCoroutine(n) {
-			t.Error(n)
+	for _, n := range strings.Fields("_Z1fv _Z5actorv _Z1fv.cold actor _Z1fv.actor.cold .resume _Z1fv.resumed _Z1fv.part.0") {
+		if of, _ := Coroutine(n); of != "" {
+			t.Errorf("%s: %q", n, of)
 		}
 	}
 }

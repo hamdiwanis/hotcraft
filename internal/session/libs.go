@@ -1970,14 +1970,14 @@ func (s *Session) change(mods []*module, patches []*link.Patch, units map[*part]
 			return err
 		}
 	}
-	var names, added, fresh, kept, old []string
+	var names, added, fresh, kept, old, begun []string
 	avoid := false
 	for i, p := range patches {
 		if mods[i] != s.exe {
 			old = append(old, p.Kept...)
 		}
 		names, added, fresh, kept = append(names, p.Names()...), append(added, p.Added...), append(fresh, p.Fresh...), append(kept, p.Kept...)
-		avoid = avoid || len(p.Avoid) > 0
+		begun, avoid = append(begun, p.Begun...), avoid || len(p.Avoid) > 0
 	}
 	if avoid {
 		for _, m := range mods {
@@ -2103,6 +2103,7 @@ func (s *Session) change(mods []*module, patches []*link.Patch, units map[*part]
 	live()
 	s.old.add(patches)
 	res.Patched, res.Added, res.Fresh, res.Kept, res.Old = about.functions, unique(added), unique(fresh), unique(kept), unique(old)
+	res.Begun = unique(begun)
 	res.Filling = append(res.Filling, s.filling()...)
 	// A library that is closed from here on doesn't matter.
 	if err := s.arm(); err != nil && !errors.Is(err, agent.ErrClosed) {

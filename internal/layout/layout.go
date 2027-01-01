@@ -445,11 +445,15 @@ func same(old, new string) bool {
 // has another one, though the name is the same.
 var holder = regexp.MustCompile(`^std::__\w+::__function::__\w+<\(lambda\)`)
 
+// frame matches what compilers call a coroutine's. Only its own functions know that layout,
+// and each coroutine stays with those that it began with.
+var frame = regexp.MustCompile(`\.(Frame|coro_frame_ty)\b`)
+
 // Changed lists the types whose layout differs, among those both files have.
 func Changed(old, new Types) []string {
 	var out []string
 	for n, l := range new {
-		if o, ok := old[n]; ok && n != Compiler && !strings.HasPrefix(n, "object ") && !holder.MatchString(n) && compare(n, o, l) != alike {
+		if o, ok := old[n]; ok && n != Compiler && !strings.HasPrefix(n, "object ") && !holder.MatchString(n) && !frame.MatchString(n) && compare(n, o, l) != alike {
 			out = append(out, n)
 		}
 	}

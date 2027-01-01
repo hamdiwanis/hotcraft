@@ -699,8 +699,7 @@ func TestDeoptimizeRefused(t *testing.T) {
 			t.Errorf("another function than %s: %v", resumes, err)
 		}
 		was[resumes] = fn{body: "2"}
-		_, err := p.Link([]Change{{Source: source, New: file(nil, was)}})
-		if hidden := resumes == "f.resume"; hidden != (err != nil && strings.Contains(err.Error(), "f is a coroutine")) {
+		if l, err := p.Link([]Change{{Source: source, New: file(nil, was)}}); err != nil || !slices.Equal(l.Begun, []string{"f"}) || !slices.Equal(l.Names(), []string{"f", "g"}) {
 			t.Errorf("a change to %s: %v", resumes, err)
 		}
 	}

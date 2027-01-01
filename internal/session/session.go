@@ -243,6 +243,7 @@ type Result struct {
 	Without   []string // libraries loaded just now that lack changes, as the program does
 	Late      bool     // the program didn't wait for a library's patches
 	Left      []Left   // functions that no file has any more, but may still run
+	Begun     []string // coroutines: those that began before go on in their old code
 	Ahead     bool     // a library has changes that the program lacks
 	Away      []string // saved sources of libraries that the program hasn't loaded
 	Later     []string // variables in them with another initial value now

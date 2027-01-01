@@ -26,19 +26,26 @@ func promises(ls []*linker, replaced map[*Known]bool) {
 			if was == nil || c.New == nil {
 				continue
 			}
+			simple := func(o retired) {
+				if s := was.Defs[o.name]; s != nil && s.Atom != nil {
+					if throws(was) {
+						o.ways = was.Ways(s.Atom)
+					}
+					if l.unaligned(was, s.Atom, true) {
+						o.unaligned = o.calls
+					}
+				}
+				o.calls, o.declared, o.simple = nil, nil, true
+				olds = append(olds, o)
+			}
 			for _, f := range l.funcs {
 				if f.source == c.Source && !l.Fitted(c.Source, f.pl.atom.Name()) {
-					o := l.retire(f)
-					if s := was.Defs[o.name]; s != nil && s.Atom != nil {
-						if throws(was) {
-							o.ways = was.Ways(s.Atom)
-						}
-						if l.unaligned(was, s.Atom, true) {
-							o.unaligned = o.calls
-						}
-					}
-					o.calls, o.declared, o.simple = nil, nil, true
-					olds = append(olds, o)
+					simple(l.retire(f))
+				}
+			}
+			if !l.Optimised[c.Source] {
+				for _, o := range l.goOn(c.Source) {
+					simple(o)
 				}
 			}
 			l.open(c, was, olds)
@@ -60,7 +67,7 @@ func promises(ls []*linker, replaced map[*Known]bool) {
 			}
 		}
 		olds = slices.DeleteFunc(olds, func(o retired) bool {
-			return !o.waits() && len(o.ways)+len(o.unaligned) == 0
+			return !o.begun && !o.waits() && len(o.ways)+len(o.unaligned) == 0
 		})
 		l.patch.commit = append(l.patch.commit, func() { l.old = olds })
 		for _, o := range olds {
@@ -76,11 +83,7 @@ func promises(ls []*linker, replaced map[*Known]bool) {
 			}) {
 				continue
 			}
-			if o.gone {
-				l.reason("the program may still call %s, which the new code doesn't have, and which was compiled to fit what changed", o.name)
-			} else {
-				l.patch.Avoid = append(l.patch.Avoid, o.spans...)
-			}
+			l.vacate(o)
 		}
 	}
 }
@@ -125,12 +128,12 @@ func (l *linker) open(c Change, was *obj.File, olds []retired) {
 		if slices.ContainsFunc(l.funcs, func(f swap) bool {
 			return f.source == o.source && slices.ContainsFunc(f.pl.atom.Names, func(n *obj.Sym) bool { return o.unaligned[n.Name] })
 		}) && (s == nil || s.Atom == nil || !l.unaligned(c.New, s.Atom, false)) {
-			l.patch.Avoid = append(l.patch.Avoid, o.spans...)
+			l.vacate(o)
 			continue
 		}
 		for n, w := range o.ways {
 			if returns(n) || lacks(o.name, w, now[n]) && throws(n) {
-				l.patch.Avoid = append(l.patch.Avoid, o.spans...)
+				l.vacate(o)
 				break
 			}
 		}
