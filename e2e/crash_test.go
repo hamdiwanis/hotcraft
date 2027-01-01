@@ -93,13 +93,18 @@ func (a *app) kept(before state) state {
 	return after
 }
 
-func TestCrashContinue(t *testing.T) {
-	t.Parallel()
+func buildCrash(t *testing.T) *app {
+	t.Helper()
 	files := sources(t, "crash")
 	if runtime.GOARCH == "arm64" { // a large argument is a copy of the caller's, which may have changed
 		files["main.cpp"] = strings.Replace(files["main.cpp"], "Pair p, Big big,", "Pair p, const Big &big,", 1)
 	}
-	a := buildFiles(t, files, func(string) []string { return []string{"-g", "-O0"} })
+	return buildFiles(t, files, func(string) []string { return []string{"-g", "-O0"} })
+}
+
+func TestCrashContinue(t *testing.T) {
+	t.Parallel()
+	a := buildCrash(t)
 	a.start(os.Getenv("HOTCRAFT_FAST"), nil)
 	before := a.next()
 	for _, c := range []struct{ name, old, crash, said, goes string }{

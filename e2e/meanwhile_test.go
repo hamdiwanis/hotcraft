@@ -294,7 +294,7 @@ func TestBuildFileSaved(t *testing.T) {
 	a.waitLog("watching")
 	first := a.next()
 	a.want(first, "other", "1")
-	time.Sleep(100 * time.Millisecond)
+	time.Sleep(1100 * time.Millisecond) // a Mac's make only looks at whole seconds
 	replace(t, a.dir+"/flags.mk", "STEP=1", "STEP=2")
 	a.waitLog("flags.mk saved. That counts from the next build on: type hcc restart")
 	a.want(a.next(), "pid", first["pid"], "other", "1")

@@ -28,7 +28,9 @@ func TestSecondStart(t *testing.T) {
 				}
 			}
 		}
-		if slices.Sort(got); !slices.Equal(got, want) {
+		slices.Sort(got)
+		// What hcc's own options change is compiled once more without them.
+		if got = slices.Compact(got); !slices.Equal(got, want) {
 			t.Errorf("it compiled %q at the start, want %q:\n%s", got, want, strings.Join(a.snapshot(&a.cc), "\n"))
 		}
 	}

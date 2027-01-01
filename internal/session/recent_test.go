@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -461,6 +462,9 @@ func TestStandInsForSeveral(t *testing.T) {
 	p.compiles(true, 1)
 	path := func(name string) string { return filepath.Join(p.dir, name) }
 	write := func(name, text string) string {
+		// A process that another test starts meanwhile would have the file open, and nothing could run it.
+		syscall.ForkLock.RLock()
+		defer syscall.ForkLock.RUnlock()
 		if err := os.WriteFile(path(name), []byte(text), 0o755); err != nil {
 			t.Fatal(err)
 		}

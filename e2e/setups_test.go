@@ -589,6 +589,8 @@ int main() {
 }
 
 // startUnity starts a program of one unity file, with the part for main.cpp ready.
+// Its loop begins with an instruction that is long enough for a jump, which hcc needs if it
+// stops threads with signals.
 func startUnity(t *testing.T) *app {
 	t.Helper()
 	a := scratch(t, map[string]string{
@@ -596,7 +598,7 @@ func startUnity(t *testing.T) *app {
 #include <unistd.h>
 static int ratio(int a, int b) { return a / b; }
 int main() {
-  int kept = 0;
+  static int kept;
   for (int n = 1;; n++) {
     kept++;
     std::printf("n=%d pid=%d kept=%d ratio=%d other=%d\n", n, (int)getpid(), kept - n, ratio(6, 3), other());

@@ -831,7 +831,8 @@ func caught(t *testing.T, pid int) string {
 
 func TestAttachCrash(t *testing.T) {
 	t.Parallel()
-	a, cmd := alone(t, "crash")
+	a := buildCrash(t)
+	cmd := a.alone()
 	own := caught(t, cmd.Process.Pid)
 	a.attach(cmd)
 	a.waitLog("watching")
@@ -858,9 +859,9 @@ func TestAttachCrash(t *testing.T) {
 	}
 }
 
-func crashed(t *testing.T, cmd *exec.Cmd) {
+func crashed(t *testing.T, cmd *exec.Cmd, or ...string) {
 	t.Helper()
-	if err := cmd.Wait(); err == nil || err.Error() != "signal: segmentation fault" && err.Error() != "signal: segmentation fault (core dumped)" {
+	if err := cmd.Wait(); err == nil || !slices.Contains(append(or, "segmentation fault"), strings.TrimSuffix(strings.TrimPrefix(err.Error(), "signal: "), " (core dumped)")) {
 		t.Errorf("the program ended with %v", err)
 	}
 }
@@ -883,7 +884,11 @@ func attachedCrash(t *testing.T, old, crash string, said ...string) {
 	a.waitLog("watching")
 	a.tryEdit("main.cpp", old, crash)
 	a.ends(0)
-	crashed(t, cmd)
+	var or []string
+	if runtime.GOOS == "darwin" {
+		or = []string{"illegal instruction"} // that's how macOS ends one whose stack has no room for the signal
+	}
+	crashed(t, cmd, or...)
 	log := strings.Join(a.snapshot(&a.log), "\n")
 	for _, s := range said {
 		if !strings.Contains(log, s) || strings.Contains(log, "It waits") {
