@@ -238,7 +238,7 @@ func (f *File) splitStartup(whole *Atom) {
 			continue
 		}
 		// What destroys an array goes with what sets it up and refers to it.
-		if from, ok := whole.mention(s.Off); ok && strings.HasPrefix(s.Name, "__cxx_global_array_dtor") {
+		if from, ok := whole.mention(s.Off, f.arm64); ok && strings.HasPrefix(s.Name, "__cxx_global_array_dtor") {
 			if from < at[len(at)-1] {
 				return
 			}
@@ -260,6 +260,9 @@ func (f *File) splitStartup(whole *Atom) {
 			to = at[i+1]
 		}
 		rs := driver(data[:to], from)
+		if f.arm64 {
+			rs = driverARM(data[:to], from)
+		}
 		if rs == nil {
 			return
 		}
@@ -333,7 +336,16 @@ func (f *File) splitStartup(whole *Atom) {
 
 // mention finds the code before a place in the atom that takes its address,
 // without a relocation.
-func (a *Atom) mention(to uint64) (from uint64, ok bool) {
+func (a *Atom) mention(to uint64, arm bool) (from uint64, ok bool) {
+	if arm {
+		i := slices.IndexFunc(a.Relocs, func(r Reloc) bool {
+			return r.Kind == Page21 && r.Sym != nil && r.Sym.Atom == a && r.Sym.Off+uint64(r.Add) == to
+		})
+		if i < 0 {
+			return 0, false
+		}
+		return a.Relocs[i].Off, true
+	}
 	for i := uint64(0); i+7 <= min(to, uint64(len(a.Data))); i++ {
 		b := a.Data[i:]
 		if (b[0] == 0x48 || b[0] == 0x4c) && b[1] == 0x8d && b[2]&0xc7 == 5 && i+7+uint64(le.Uint32(b[3:])) == to {
@@ -394,6 +406,66 @@ func driver(b []byte, i uint64) []Reloc {
 	for call("\xe8", 4) {
 	}
 	if once && i != done || !skip(pop) || !skip("\xc3") && !call("\xe9", 4) && !call("\xeb", 1) {
+		return nil
+	}
+	return calls
+}
+
+// driverARM is driver for arm64.
+func driverARM(b []byte, i uint64) []Reloc {
+	skip := func(code uint32) bool {
+		ok := i+4 <= uint64(len(b)) && le.Uint32(b[i:]) == code
+		if ok {
+			i += 4
+		}
+		return ok
+	}
+	calls := []Reloc{}
+	call := func(op uint32) bool {
+		if i+4 > uint64(len(b)) || le.Uint32(b[i:])>>26 != op {
+			return false
+		}
+		to := i + uint64(int64(int32(le.Uint32(b[i:])<<6)>>4))
+		calls = append(calls, Reloc{Off: i, Kind: Call26, Sym: &Sym{Off: to}})
+		le.PutUint32(b[i:], op<<26)
+		i += 4
+		return true
+	}
+	signed := skip(0xd503233f) // paciasp
+	if !signed {
+		skip(0xd503245f) // bti c
+	}
+	framed := skip(0xa9bf7bfd) // stp x29, x30, [sp, #-16]!
+	if framed {
+		skip(0x910003fd) // mov x29, sp
+	}
+	like := func(mask, code uint32) bool {
+		return i+4 <= uint64(len(b)) && le.Uint32(b[i:])&mask == code && skip(le.Uint32(b[i:]))
+	}
+	done := uint64(0)                 // a module does it only once
+	if like(0x9f000000, 0x90000000) { // adrp
+		if !like(0xffc00000, 0x39400000) || !like(0x7f000000, 0x35000000) { // ldrb, cbnz
+			return nil
+		}
+		done = i - 4 + uint64(le.Uint32(b[i-4:])>>5&0x7ffff)*4
+		skip(0x14000001)                           // b to the next one
+		mov := like(0xffffffe0, 0x52800020)        // of 1
+		like(0x9f000000, 0x90000000)               // adrp
+		if !mov || !like(0xffc00000, 0x39000000) { // strb
+			return nil
+		}
+	}
+	for call(0x25) {
+	}
+	if done != 0 {
+		if i+4 == done {
+			skip(0x14000001)
+		}
+		if i != done {
+			return nil
+		}
+	}
+	if framed && !skip(0xa8c17bfd) || signed && !skip(0xd50323bf) || !skip(0xd65f03c0) && !call(5) {
 		return nil
 	}
 	return calls
