@@ -33,7 +33,7 @@ type body struct {
 	of        *part
 	since     map[uint64]int // what link.Program.Renewed says
 	optimised bool
-	uses      func(variable string) bool
+	data      []string // the names of all that it uses but functions and constants of its file, or nil if that's unknown
 	run       func() (*move.Func, error)
 	like      func() (*move.Func, error) // the same version, compiled as a save is
 	loose     func() (loose, error)      // and for move.Arrange
@@ -79,16 +79,23 @@ func (s *Session) newBody(p *part, f *obj.File, name, code string, renewed map[u
 	v := &body{span: span{at, at + size}, at: at, code: code, of: p, since: renewed, run: get, like: get}
 	if a := find(f, name); a != nil {
 		v.optimised = a.Fitted
-	}
-	v.uses = func(n string) bool {
-		a := find(f, name)
-		return a == nil || slices.ContainsFunc(a.Relocs, func(r obj.Reloc) bool {
-			return r.Sym.Name == n || r.Sym.Atom != nil && r.Sym.Atom.Name() == n
-		})
+		v.data = []string{}
+		for _, r := range a.Relocs {
+			if t := r.Sym.Atom; t == nil || t.Kind != obj.Text && t.Kind != obj.ROData {
+				v.data = append(v.data, r.Sym.Name)
+				if t != nil {
+					v.data = append(v.data, t.Name())
+				}
+			}
+		}
+		slices.Sort(v.data)
+		v.data = slices.Clip(slices.Compact(v.data))
 	}
 	v.loose = sync.OnceValues(func() (loose, error) { return s.compileLoose(v, f, name) })
 	return v
 }
+
+func (v *body) uses(variable string) bool { return v.data == nil || slices.Contains(v.data, variable) }
 
 func (v *body) in(at []uint64) bool { return v.last(at) >= 0 }
 
@@ -271,7 +278,7 @@ func (s *Session) firstCopy(from *part, r link.Redirect) *body {
 // drop frees the object file that a copy was made from.
 func (v *body) drop() {
 	gone := errors.New("no call was left in it")
-	v.gone = true
+	v.gone, v.data = true, nil
 	v.run = func() (*move.Func, error) { return nil, gone }
 	v.like, v.loose = v.run, func() (loose, error) { return loose{}, gone }
 	if v.way != nil {
