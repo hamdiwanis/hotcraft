@@ -46,6 +46,8 @@ func settled(pc uint64, c Functions) bool {
 	return bytes.Contains(b[:n], []byte{0x48, 0x89, 0xe5}) // mov rbp, rsp
 }
 
+func begin(pc uint64, mem io.ReaderAt) uint64 { return 0 }
+
 // above returns how much of a call's frame is above its return address.
 func above(start uint64, mem io.ReaderAt) (size uint64, ok bool) { return 0, true }
 

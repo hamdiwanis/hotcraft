@@ -1,7 +1,9 @@
 package pause
 
 import (
+	"encoding/binary"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -27,15 +29,16 @@ type call [9]uint64
 func (r *repeat) underway() bool { return r.begun && !r.entered }
 func (r *repeat) inside() bool   { return r.entered }
 
-// look must come after the thread was attached to and before it is stopped.
+// look must come after the thread was attached to and before it is stopped. If a
+// signal has stopped it by now, what was seen before still holds.
 func (r *repeat) look(pid, tid int) {
 	for n := 0; n < 3 && restartable[waits(pid, tid)[0]]; n++ {
-		r.switches = switches(pid, tid)
-		r.call = waits(pid, tid)
-		if switches(pid, tid) == r.switches {
+		was := switches(pid, tid)
+		c := waits(pid, tid)
+		if switches(pid, tid) == was { // or that may have been the next call already
+			r.call, r.switches = c, was
 			return
 		}
-		r.call = call{} // that may have been the next call already
 	}
 }
 
@@ -72,6 +75,21 @@ func (t *tracer) restart(th *thread) bool {
 		return false
 	}
 	c := th.call
+	dropped := th.signal != atCall && ignores(t.pid, th.signal)
+	if dropped {
+		th.signal = 0 // it only came because the thread is traced
+	}
+	if th.begun && dropped && (r.Pc == c[8]-4 || r.Pc == c[8] && r.Regs[0] == eintr && c[7] != 0) {
+		if r.Pc == c[8] {
+			r.Pc, r.Regs[0] = r.Pc-4, c[1]
+			if syscall.PtraceSetRegs(th.tid, &r) != nil {
+				return false
+			}
+		}
+		th.entered = false
+		ptrace(syscall.PTRACE_SYSCALL, th.tid, 0)
+		return true
+	}
 	if th.begun {
 		if th.signal == atCall {
 			if r.Regs[8] == syscall.SYS_RESTART_SYSCALL {
@@ -112,6 +130,25 @@ func (t *tracer) restart(th *thread) bool {
 	th.begun = true
 	ptrace(syscall.PTRACE_SYSCALL, th.tid, 0)
 	return true
+}
+
+// ignores reports whether a signal does nothing in the program.
+func ignores(pid, signal int) bool {
+	if signal <= 0 || signal > 64 {
+		return false
+	}
+	b, _ := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+	has := func(name string) bool {
+		_, s, _ := strings.Cut(string(b), "\n"+name+":")
+		var mask uint64
+		fmt.Sscanf(s, "%x", &mask)
+		return mask>>(signal-1)&1 != 0
+	}
+	switch syscall.Signal(signal) {
+	case syscall.SIGCHLD, syscall.SIGCONT, syscall.SIGURG, syscall.SIGWINCH:
+		return has("SigIgn") || len(b) > 0 && !has("SigCgt")
+	}
+	return has("SigIgn")
 }
 
 // setCall changes which system call a thread makes that is about to.
@@ -189,6 +226,25 @@ func registers(r *syscall.PtraceRegs) frame {
 	copy(f.reg[:], r.Regs[:])
 	f.reg[stackReg] = r.Sp
 	return f
+}
+
+// beforeSignal returns where the thread was when a signal came, if f is in the
+// kernel's code that comes after the handler. That has no unwind table here.
+func beforeSignal(f *frame, mem io.ReaderAt) (up frame, ok bool) {
+	const info, context = 128, 184 // siginfo_t, and where ucontext_t has the registers
+	var code [8]byte
+	if _, err := mem.ReadAt(code[:], int64(f.pc)); err != nil || code != [8]byte{0x68, 0x11, 0x80, 0xd2, 1, 0, 0, 0xd4} {
+		return up, false
+	}
+	b := make([]byte, 33*8)
+	if _, err := mem.ReadAt(b, int64(f.reg[stackReg]+info+context)); err != nil {
+		return up, false
+	}
+	for i := range 32 {
+		up.reg[i] = binary.LittleEndian.Uint64(b[8*i:])
+	}
+	up.pc, up.inner, up.back = binary.LittleEndian.Uint64(b[32*8:])&addressBits, true, savedAt
+	return up, true
 }
 
 // link is where a function returns to that has no frame, because it calls

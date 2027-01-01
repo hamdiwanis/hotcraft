@@ -51,6 +51,37 @@ func settled(pc uint64, c Functions) bool {
 	return false
 }
 
+// begin returns where the code starts that set up the frame pointer last before pc.
+func begin(pc uint64, mem io.ReaderAt) uint64 {
+	const far = 1 << 16
+	b := make([]byte, far)
+	from := (pc - min(pc, far)) &^ 3
+	for from < pc { // the page before the code may not be there
+		if n, _ := mem.ReadAt(b[:pc-from], int64(from)); uint64(n) == pc-from {
+			break
+		}
+		from = (from + 1<<12) &^ (1<<12 - 1)
+	}
+	if from >= pc {
+		return pc
+	}
+	i := int(pc-from)&^3 - 4
+	for ; i > 0 && binary.LittleEndian.Uint32(b[i:])&0xff8003ff != 0x910003fd; i -= 4 {
+	}
+	for ; i >= 4 && enters(binary.LittleEndian.Uint32(b[i-4:])); i -= 4 {
+	}
+	return from + uint64(max(i, 0))
+}
+
+// enters reports whether an instruction can be one of those that set up a frame.
+func enters(in uint32) bool {
+	return in&0xffc07fff == 0xa9807bfd || in&0xffc003e0 == 0xa98003e0 || in&0xffc003e0 == 0x6d8003e0 || // stp to [sp, #-n]!
+		in&0xffc003e0 == 0xa90003e0 || in&0xffc003e0 == 0x6d0003e0 || in&0xffc003e0 == 0xf90003e0 || in&0xffe00fe0 == 0xf8000fe0 || // stp, str
+		in&0xff8003ff == 0xd10003ff || in&0xffe0ffe0 == 0xcb2063e0 || in&0xffe0ffff == 0xeb2063ff || // sub from sp, cmp sp
+		in&0xff800000 == 0xd2800000 || in&0xff800000 == 0xf2800000 || in&0xff00001f == 0x54000001 || // mov, movk, b.ne
+		in == 0xd503233f || in&0xffffff1f == 0xd503241f // paciasp, bti
+}
+
 // above returns how much of a call's frame is above its return address. gcc puts
 // the frame pointer at the bottom of a frame, and what it must protect below that.
 func above(start uint64, mem io.ReaderAt) (size uint64, ok bool) {
@@ -91,9 +122,7 @@ func above(start uint64, mem io.ReaderAt) (size uint64, ok bool) {
 			has[d] = int64(in>>5&0xffff) << (in >> 21 & 3 * 16)
 		case in&0xff800000 == 0xf2800000: // movk
 			has[d] |= int64(in>>5&0xffff) << (in >> 21 & 3 * 16)
-		case in&0xffc003e0 == 0xf90003e0, in&0xffc003e0 == 0xa90003e0, in&0xffc003e0 == 0x6d0003e0, // str, stp to the stack
-			in&0xff00001f == 0x54000001, in == 0xd503233f, in&0xffffff1f == 0xd503241f: // b.ne, paciasp, bti
-		default:
+		case !enters(in):
 			return 0, runtime.GOOS == "darwin" // clang has it at the top
 		}
 	}

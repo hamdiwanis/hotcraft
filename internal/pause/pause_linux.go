@@ -237,6 +237,7 @@ func (t *tracer) stop() ([]*thread, error) {
 			if e == 0 {
 				seen[th.tid] = true
 				all = append(all, th)
+				th.look(t.pid, th.tid)
 			} else if e != syscall.ESRCH && !ended(t.pid, th.tid) {
 				// If it ended just now, another one may have its number, as after an exec.
 				if refused++; refused > 3 {

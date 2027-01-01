@@ -296,7 +296,12 @@ func (u *unwinder) caller(f *frame) (up frame, ok bool, err error) {
 		}
 		// A coroutine returns to the start of a function that never called it.
 	}
-	return u.callerAt(f, f.pc)
+	if up, ok, err = u.callerAt(f, f.pc); err == errNoTable && !f.inner {
+		if before, is := beforeSignal(f, u.mem); is {
+			return before, true, nil
+		}
+	}
+	return up, ok, err
 }
 
 func (u *unwinder) callerAt(f *frame, pc uint64) (up frame, ok bool, err error) {

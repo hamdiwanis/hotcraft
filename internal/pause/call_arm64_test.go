@@ -56,5 +56,10 @@ func TestAbove(t *testing.T) {
 		if got, sure := above(0x1000, memory{0x1000: b}); got != c.want || sure != c.sure {
 			t.Errorf("%s: %#x, %v", name, got, sure)
 		}
+		code := binary.LittleEndian.AppendUint32(nil, 0x94000000) // bl, in the function before it
+		code = append(append(code, b...), make([]byte, 64)...)
+		if at := begin(0x2000+uint64(len(code)), memory{0x2000: code}); c.sure && c.want > 0 && at != 0x2004 {
+			t.Errorf("%s: it begins at %#x", name, at)
+		}
 	}
 }

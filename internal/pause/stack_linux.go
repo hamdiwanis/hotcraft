@@ -240,8 +240,9 @@ func (w *walker) above(f *frame) (up frame, ok bool, err error) {
 	}
 	i := int(at - w.sp)
 	up = frame{pc: w.address(i + 8), reg: f.reg}
-	up.reg[frameReg], up.reg[stackReg] = w.at(i), at+16
-	return up, true, nil
+	size, ok := above(begin(f.pc, w.mem), w.mem)
+	up.reg[frameReg], up.reg[stackReg] = w.at(i), at+16+size
+	return up, ok, nil
 }
 
 // walk works without unwind tables. It returns where a thread is: pc, and the
