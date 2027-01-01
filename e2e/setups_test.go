@@ -588,6 +588,48 @@ int main() {
 	}
 }
 
+// The loop that runs moves to code from a part of the unity file, and from there
+// to that of the next one. A crash there has its line.
+func TestUnityRunning(t *testing.T) {
+	t.Parallel()
+	a := scratch(t, map[string]string{
+		"main.cpp": `#include <cstdio>
+#include <unistd.h>
+static int ratio(int a, int b) { return a / b; }
+int main() {
+  int kept = 0;
+  for (int n = 1;; n++) {
+    kept++;
+    std::printf("n=%d kept=%d ratio=%d other=%d\n", n, kept - n, ratio(6, 3), other());
+    std::fflush(stdout);
+    usleep(20000);
+  }
+}
+`,
+		"other.cpp":       "static int other() { return 1; }\n",
+		"build/unity.cxx": "#include \"DIR/other.cpp\"\n#include \"DIR/main.cpp\"\n",
+	})
+	a.made("build", "CXX -g -std=gnu++17 -o unity.o -c DIR/build/unity.cxx", "CXX -g -o ../app unity.o")
+	old := time.Now().Add(-time.Hour)
+	os.Chtimes(filepath.Join(a.dir, "other.cpp"), old, old)
+	a.start("", nil)
+	a.waitLogNote("saves of main.cpp compile only its part of unity.cxx now")
+	from := len(a.snapshot(&a.log))
+	first := a.next()
+	a.want(first, "kept", "0", "ratio", "2", "other", "1")
+	a.moves("main.cpp", "ratio(6, 3)", "ratio(60, 3)")
+	a.want(a.next(), "kept", "0", "ratio", "20", "other", "1")
+	a.moves("main.cpp", "    kept++;", "\n\n    kept++;", "ratio(60, 3)", "ratio(90, 3) + 1")
+	a.want(a.next(), "kept", "0", "ratio", "31", "other", "1")
+	said := a.saves("It waits", "main.cpp", "return a / b;", "\n\n  "+null+" return a / b;")
+	a.matches(said, `crashed \(segmentation fault\) in ratio\(int, int\) at main\.cpp:5, called by main at main\.cpp:12`)
+	a.saves("goes on", "main.cpp", null, "")
+	a.want(a.next(), "kept", "0", "ratio", "31", "other", "1", "pid", first["pid"])
+	if log := strings.Join(a.snapshot(&a.log)[from:], "\n"); strings.Contains(log, "all of unity.cxx") || strings.Count(log, "only the part of main.cpp") != 4 {
+		t.Errorf("more than the part was compiled:\n%s", log)
+	}
+}
+
 var modules = map[string]string{
 	"base.cppm": "export module base;\nexport inline constexpr int step = 5;\n",
 	"calc.cppm": `export module calc;

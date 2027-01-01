@@ -373,6 +373,11 @@ func follow[T any](g *graft, of func(*File) map[string]T) map[string]T {
 			out[n] = v
 		}
 	}
+	for n := range out {
+		if v, ok := is[alias(n)]; ok {
+			out[n] = v
+		}
+	}
 	return out
 }
 
