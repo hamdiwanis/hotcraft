@@ -26,23 +26,28 @@ def ready(thread, program):
     return not any(module(f) in LOCKS or f.GetFunctionName() == "_sigtramp" or not f.IsValid() for f in frames)
 
 
-def call(frame, expression):
+def call(frame, function, arguments):
+    """Calls a function in the program. Returns its result, and why it failed, if it did.
+    It ends in a trap: lldb would have it return to the start of main, and doesn't always stop it there."""
     options = lldb.SBExpressionOptions()
     options.SetLanguage(lldb.eLanguageTypeC)
     options.SetIgnoreBreakpoints(True)
-    options.SetUnwindOnError(False)
+    options.SetUnwindOnError(True)
     options.SetStopOthers(True)  # macOS can lose a signal that a thread gets meanwhile
     options.SetTryAllThreads(True)
     options.SetOneThreadTimeoutInMicroSeconds(1000000)
     options.SetTimeoutInMicroSeconds(20000000)
-    thread, pc = frame.GetThread(), frame.GetPC()
-    result = frame.EvaluateExpression(expression, options)
-    if result.GetError().Success() or thread.GetFrameAtIndex(0).GetPC() == pc:
-        return result, ""
-    at = ", called by ".join(f.GetFunctionName() or hex(f.GetPC()) for f in thread.frames[:4])
-    at = "%s (%s, in %s)" % (result.GetError(), thread.GetStopDescription(200), at)
-    thread.UnwindInnermostExpression()
-    return result, at
+    process, error = frame.GetThread().GetProcess(), lldb.SBError()
+    at = process.AllocateMemory(16, lldb.ePermissionsReadable | lldb.ePermissionsWritable, error)
+    if error.Fail():
+        return 0, str(error)
+    process.WriteMemory(at, bytes(16), error)
+    code = "volatile long *at = (long *)%d; at[1] = (long)(%s)(%s); at[0] = 1; for (;;) __builtin_debugtrap();"
+    result = frame.EvaluateExpression(code % (at, function, arguments), options)
+    done = process.ReadUnsignedFromMemory(at, 8, error) == 1
+    value = process.ReadUnsignedFromMemory(at + 8, 8, error) if done else 0
+    process.DeallocateMemory(at)
+    return value, "" if done else str(result.GetError())
 
 
 def notes(target):
@@ -103,16 +108,15 @@ def load(debugger):
     lib = os.environ["HOTCRAFT_ATTACH_LIB"]
     connect = idle(target, lib)
     if not connect:
-        handle, at = call(frame, '((void *(*)(const char *, int))dlopen)("%s", 2)' % lib)
-        if not handle.GetValueAsUnsigned():
-            why, _ = call(frame, "((const char *(*)(void))dlerror)()")
-            return "the program can't load the agent: %s" % (at or why.GetSummary() or handle.GetError())
-        symbol = '((void *(*)(void *, const char *))dlsym)((void *)%d, "hotcraft_connect")'
-        connect = call(frame, symbol % handle.GetValueAsUnsigned())[0].GetValueAsUnsigned()
+        handle, why = call(frame, "(void *(*)(const char *, int))dlopen", '"%s", 2' % lib)
+        if not handle:
+            said, _ = call(frame, "(const char *(*)(void))dlerror", "")
+            return "the program can't load the agent: %s" % (why or process.ReadCStringFromMemory(said, 4096, lldb.SBError()))
+        connect, _ = call(frame, "(void *(*)(void *, const char *))dlsym", '(void *)%d, "hotcraft_connect"' % handle)
     sock = os.environ["HOTCRAFT_ATTACH_SOCKET"]
-    result, at = call(frame, '((int (*)(const char *))%d)("%s")' % (connect, sock))
-    if result.GetError().Fail() or result.GetValueAsSigned():
-        return "the agent can't reach hcc: %s" % (at or result.GetError() if result.GetError().Fail() else "it doesn't connect")
+    result, why = call(frame, "(int (*)(const char *))%d" % connect, '"%s"' % sock)
+    if why or result:
+        return "the agent can't reach hcc: %s" % (why or "it doesn't connect")
     return "loaded"
 
 

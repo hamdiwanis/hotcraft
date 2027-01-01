@@ -4,9 +4,10 @@ What changes for people who use hotcraft. The newest version comes first.
 
 ## Unreleased
 
+- On a Mac, `hcc attach` could, rarely, make the program start its `main` again. It doesn't rely
+  on lldb for that anymore.
 - hcc tries again to precompile headers that were saved a moment before. Until now, saves of
   such a file could stay on the slower compile until the next save.
-- If loading the agent into a running program fails on a Mac, hcc says where.
 - On Linux, `hcc status` no longer says that a debugger has stopped the program when it was hcc
   itself, for a moment.
 

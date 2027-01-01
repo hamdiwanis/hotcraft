@@ -113,8 +113,8 @@ func TestRefusal(t *testing.T) {
 	}
 }
 
-// A call that fails leaves the program as it was.
-func TestFailedCall(t *testing.T) {
+// A call leaves the program as it was, even if it fails.
+func TestCall(t *testing.T) {
 	dir := t.TempDir()
 	build := func(name, code string, args ...string) string {
 		t.Helper()
@@ -127,9 +127,25 @@ func TestFailedCall(t *testing.T) {
 		}
 		return out
 	}
-	program := build("program", `#include <stdio.h>
+	program := build("program", `#include <pthread.h>
+#include <signal.h>
+#include <stdio.h>
 #include <unistd.h>
-int main(void) {
+unsigned begin;
+static void on(int s) {}
+static void *waits(void *p) {
+	for (;;) usleep(1000);
+}
+static void *sends(void *to) {
+	for (;; usleep(300)) pthread_kill(*(pthread_t *)to, SIGUSR1);
+}
+int main(int argc, char **argv) {
+	if (begin) puts("main runs again");
+	begin = *(unsigned *)main;
+	signal(SIGUSR1, on);
+	pthread_t other, sender;
+	pthread_create(&other, 0, waits, 0);
+	if (argc == 1) pthread_create(&sender, 0, sends, &other);
 	for (long n = 1, sum = 0;; n++) {
 		sum += n;
 		usleep(1000);
@@ -139,14 +155,30 @@ int main(void) {
 }
 `)
 	for name, c := range map[string]struct{ code, want string }{
-		"crash":    {"int length(const char *s) { int n = 0; while (s[n]) n++; return n; }\nint hotcraft_connect(const char *p) { return length((char *)267); }\n", "in length, called by hotcraft_connect"},
-		"hang":     {"#include <unistd.h>\nint hotcraft_connect(const char *p) { for (;;) pause(); }\n", "called by hotcraft_connect"},
+		"crash": {"int length(const char *s) { int n = 0; while (s[n]) n++; return n; }\nint hotcraft_connect(const char *p) { return length((char *)267); }\n", "EXC_BAD_ACCESS"},
+		"hang":  {"#include <unistd.h>\nint hotcraft_connect(const char *p) { for (;;) pause(); }\n", "can't reach hcc"},
+		"no breakpoint": {`#include <libkern/OSCacheControl.h>
+#include <mach/mach.h>
+extern unsigned begin;
+int main(int, char **);
+int hotcraft_connect(const char *p) { // lldb has one at the start of main
+	vm_address_t at = (vm_address_t)main & -vm_page_size;
+	if (vm_protect(mach_task_self(), at, vm_page_size, 0, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY)) return 1;
+	*(unsigned *)main = begin;
+	if (vm_protect(mach_task_self(), at, vm_page_size, 0, VM_PROT_READ | VM_PROT_EXECUTE)) return 1;
+	sys_icache_invalidate((void *)main, 4);
+	return 0;
+}
+`, "loaded"},
 		"unloaded": {"int missing(void);\nint hotcraft_connect(const char *p) { return missing(); }\n", "missing"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			lib := build(name+".dylib", c.code, "-dynamiclib", "-Wl,-undefined,dynamic_lookup", "-Wl,-no_fixup_chains", "-Wl,-bind_at_load")
 			cmd := exec.Command(program)
+			if name == "hang" { // lldb's time limit begins again with each signal
+				cmd.Args = append(cmd.Args, "quiet")
+			}
 			out, err := cmd.StdoutPipe()
 			if err != nil {
 				t.Fatal(err)
