@@ -114,7 +114,7 @@ int main() {
 	a.patched(a.edit("main.cpp", "static int value() { return 0; }", `static std::vector<int> cells(width, 7);
 static std::string path = std::string(root) + "/x";
 static int total = cells[2] + sizes[1];
-static int value() { return (int)(cells.size() * 100 + path.size() * 10) + total; }`), "value()")
+static int value() { return (int)(cells.size() * 100 + path.size() * 10) + total; }`), "value()", "*") // clang may put functions of std::string in another order
 	a.want(a.next(), "value", "379", "pid", pid)
 	contains(t, a.edit("main.cpp", "width = 3", "width = 4"), "✓ width has its new initial value now")
 	a.want(a.next(), "value", "379", "text", "/data5", "pid", pid)
