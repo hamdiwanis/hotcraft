@@ -88,7 +88,7 @@ use.
 
 | Message | Why | What helps |
 |---|---|---|
-| `new thread-local variable: cache`<br>`new thread-local variable in an optimised file: cache`<br>`new thread-local variable that several libraries may have: cache`<br>`draw uses the new thread-local variable cache in a way that only works for those of the build` | On Linux, new ones don't work in optimised files. An `inline` one doesn't in a library, because others may have to use the same one | |
+| `new thread-local variable: cache`<br>`new thread-local variable in an optimised file: cache`<br>`new thread-local variable that several libraries may have: cache`<br>`draw uses the new thread-local variable cache in a way that only works for those of the build` | On Linux, new ones don't work in optimised files. An `inline` one doesn't in a library, because others may have to use the same one | For an `inline` one: save a use of it in the program first, and then the one in the library |
 | `there is no room for more thread-locals`<br>`the alignment of the new thread-local cache is too large` | There are 256 KiB for each thread | Put large ones on the heap |
 | `the code that sets up thread-locals changed, and running threads have done that`<br>`the code that sets up new thread-locals uses cache, which the program has already` | Each thread sets up all of a file's thread-locals at once, and only once | Put the new one inside a function, or in a new file |
 | `hcc doesn't know where the thread-local variable cache of a library is` | The program hasn't used it so far | |

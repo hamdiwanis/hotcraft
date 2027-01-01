@@ -103,6 +103,22 @@ func TestRefusedThreadLocals(t *testing.T) {
 	}
 }
 
+// The program and a library have the same one if it is inline.
+func TestInlineThreadLocalInLibrary(t *testing.T) {
+	t.Parallel()
+	a := startLibs(t)
+	a.edit("shared.h", "int engine_tick();", "int engine_tick();\ninline thread_local int both = 7;")
+	a.patched(a.edit("main.cpp", "int extra() { return 0; }", "int extra() { return ++both; }"), "extra()", "*")
+	a.patched(a.edit("engine.cpp", "return own_tls * 1000 + engine_tls;", "return both++ * 1000;"), "engine_tls_seen()", "*")
+	a.next()
+	for range 2 { // only one of them is called first, and the compiler decides which
+		st := a.next()
+		if of, _ := strconv.Atoi(after(st["tls"])); of%1000 != 0 || of/1000 < 8 || st.num("extra") != of/1000 && st.num("extra") != of/1000+2 {
+			t.Errorf("the program has %s, and the library %d", st["extra"], of/1000)
+		}
+	}
+}
+
 // A static thread-local that becomes one of another file keeps its value in
 // each thread.
 func TestMovedThreadLocal(t *testing.T) {
