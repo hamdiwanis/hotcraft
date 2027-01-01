@@ -85,6 +85,9 @@ after Ctrl-Z. `epoll_wait` and sockets with a timeout wait their full time again
   x86-64: hcc can't move the variables of a running call.
 - **These need a build, or a restart:** the first thread-local variable of a program,
   and with `-O3` a new static variable in a file that has others.
+- **A new initial value can need a restart** where it goes live on Linux. One case is a table
+  whose address a function keeps while it calls `printf` with many arguments. hcc then says
+  `kept the current value of`.
 - **`hcc deoptimize` and `-O3`:** a file with several static variables is refused,
   unless it is compiled with `-mno-global-merge`.
 - **A breakpoint at the start of a very small function** is where hcc's jump must go.

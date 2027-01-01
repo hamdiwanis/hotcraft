@@ -74,6 +74,12 @@ After this, hotcraft is an honest alternative for debug builds.
   builds and starts a famous program, ready to edit. Another one is a new entry
   in `internal/try/programs.go`.
 
+**Open: new initial values on a Mac.** `TestInitialPointers` and `TestGlobalsFromSettled` fail
+there, as hcc keeps the old value. In the first, `main` passes the arguments of `printf` on the
+stack through another register (`mov x9, sp`) and saves that one in its frame. hcc then assumes
+that somebody may read the address of the table from the frame: see `lends` in
+`internal/code/loads.go`. For the second, the cause isn't known yet.
+
 ## Step 4: Windows, after all the rest
 
 *Not started.* This begins when everything above is done, except what says that it is only
