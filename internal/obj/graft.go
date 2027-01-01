@@ -430,14 +430,3 @@ func (f *File) DebugOf(a *Atom) (*dwarf.Data, uint64, error) {
 	d, err := h.Debug()
 	return d, a.Addr % home, err
 }
-
-// Grafted returns the files that parts of it come from, the latest last.
-func (f *File) Grafted() []*File { return f.homes }
-
-// Home returns the one that an atom comes from, or nil if it's the file itself.
-func (f *File) Home(a *Atom) *File {
-	if n := a.Addr / home; n > 0 && n <= uint64(len(f.homes)) {
-		return f.homes[n-1]
-	}
-	return nil
-}

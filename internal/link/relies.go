@@ -32,6 +32,9 @@ func Relies(was, now *obj.File, changed []string, known func(name string) bool) 
 		if len(callers[n]) == 0 {
 			continue
 		}
+		if b := was.Defs[n]; b == nil || b.Atom == nil {
+			return n + " wasn't defined here before"
+		}
 		needs := !was.Arm64() && !was.Outside(was.Defs[n].Atom) && read(now.Defs[n].Atom).Aligned
 		for _, a := range callers[n] {
 			if needs && !known(a.Name()) && read(a).Loose {

@@ -588,10 +588,9 @@ int main() {
 	}
 }
 
-// The loop that runs moves to code from a part of the unity file, and from there
-// to that of the next one. A crash there has its line.
-func TestUnityRunning(t *testing.T) {
-	t.Parallel()
+// startUnity starts a program of one unity file, with the part for main.cpp ready.
+func startUnity(t *testing.T) *app {
+	t.Helper()
 	a := scratch(t, map[string]string{
 		"main.cpp": `#include <cstdio>
 #include <unistd.h>
@@ -600,7 +599,7 @@ int main() {
   int kept = 0;
   for (int n = 1;; n++) {
     kept++;
-    std::printf("n=%d kept=%d ratio=%d other=%d\n", n, kept - n, ratio(6, 3), other());
+    std::printf("n=%d pid=%d kept=%d ratio=%d other=%d\n", n, (int)getpid(), kept - n, ratio(6, 3), other());
     std::fflush(stdout);
     usleep(20000);
   }
@@ -614,6 +613,14 @@ int main() {
 	os.Chtimes(filepath.Join(a.dir, "other.cpp"), old, old)
 	a.start("", nil)
 	a.waitLogNote("saves of main.cpp compile only its part of unity.cxx now")
+	return a
+}
+
+// The loop that runs moves to code from a part of the unity file, and from there
+// to that of the next one. A crash there has its line.
+func TestUnityRunning(t *testing.T) {
+	t.Parallel()
+	a := startUnity(t)
 	from := len(a.snapshot(&a.log))
 	first := a.next()
 	a.want(first, "kept", "0", "ratio", "2", "other", "1")
@@ -628,6 +635,29 @@ int main() {
 	if log := strings.Join(a.snapshot(&a.log)[from:], "\n"); strings.Contains(log, "all of unity.cxx") || strings.Count(log, "only the part of main.cpp") != 4 {
 		t.Errorf("more than the part was compiled:\n%s", log)
 	}
+}
+
+func TestUnityDebugger(t *testing.T) {
+	eachDebugger(t, func(t *testing.T, name string) {
+		a := startUnity(t)
+		from := len(a.snapshot(&a.log))
+		a.patched(a.edit("main.cpp", "return a / b;", "\n  int half = a / b;\n  return half;"), "ratio(int, int)")
+		a.patched(a.edit("main.cpp", "int half = a / b;", "\n  int half = a / b + 1;"), "ratio(int, int)")
+		if log := strings.Join(a.snapshot(&a.log)[from:], "\n"); strings.Count(log, "only the part of main.cpp") != 2 {
+			t.Errorf("more than the part was compiled:\n%s", log)
+		}
+		d := a.debug(name)
+		at := a.line("main.cpp", "return half;")
+		d.breakAt("main.cpp", at)
+		d.want(d.do("continue"), "ratio", fmt.Sprintf("main.cpp:%d", at), "return half;")
+		if a, half := d.print("a"), d.print("half"); a != 6 || half != 3 {
+			t.Errorf("a is %d and half %d", a, half)
+		}
+		d.want(d.do("bt"), "ratio", "main")
+		d.deleteAll()
+		d.detach()
+		a.want(a.next(), "kept", "0", "ratio", "3", "other", "1")
+	})
 }
 
 var modules = map[string]string{

@@ -168,7 +168,7 @@ func TestPlain(t *testing.T) {
 }
 
 func TestOnly(t *testing.T) {
-	v := Look("#define OPEN if (1) {\n#define NEXT __COUNTER__\n#define OPENS OPEN\n", "/p", nil)
+	v := Look("#define OPEN if (1) {\n#define NEXT __COUNTER__\n#define OPENS OPEN\n#define PACK _Pragma(\"pack(1)\")\n#define TEXT(x) _Pragma(#x)\n#define QUIET _Pragma(\"GCC diagnostic push\")\n", "/p", nil)
 	const text = "#include <a>\nint x;\nint f() {\n  return 1;\n}\ninline int g() { return 2; }\nint h() { return 3; }\n"
 	was, _ := Scan(text)
 	plain := []bool{true, false, true}
@@ -191,6 +191,10 @@ func TestOnly(t *testing.T) {
 		{"return 3;", "OPENS return 3; }", false},
 		{"return 3;", "\n#define A 1\nreturn A;", false},
 		{"return 3;", "\n#ifdef A\nreturn 4;\n#endif\nreturn 3;", true},
+		{"return 3;", "PACK return 4;", false},
+		{"return 3;", "TEXT(pack(1)) return 4;", false},
+		{"return 3;", "_Pragma(\"pack(1)\") return 4;", false},
+		{"return 3;", "_Pragma(\"GCC diagnostic push\") QUIET return 4;", true},
 		{"return 3;", "}", false},
 		{"return 3;", "{", false},
 	} {

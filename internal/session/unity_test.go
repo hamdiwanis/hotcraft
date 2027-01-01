@@ -107,6 +107,8 @@ static int count = 1;
 static int lent(int n) { return n + STEP; }
 int first() { static int calls; return lent(calls++) + count; }
 int leaf() { return 1; }
+Iter<int> iter{&count};
+int read() { return (*iter).value; } // the part doesn't know the layout of Box<int>
 `
 	const b = `#include "shared.h"
 #define TWICE(x) ((x) * 2)
@@ -135,7 +137,7 @@ int last() { return 9; }
 `
 	s := startUnity(t, ".cpp", map[string]string{
 		"unity.cpp": "#include \"a.cpp\"\n#include \"b.cpp\"\n#include \"c.cpp\"\n", "a.cpp": a, "b.cpp": b, "c.cpp": c,
-		"shared.h": "#pragma once\n#include <string>\nstruct Shape { int side = 2; virtual int area() const; virtual ~Shape(); };\ntemplate <class T> T larger(T a, T b) { return a < b ? b : a; }\n",
+		"shared.h": "#pragma once\n#include <string>\nstruct Shape { int side = 2; virtual int area() const; virtual ~Shape(); };\ntemplate <class T> T larger(T a, T b) { return a < b ? b : a; }\ntemplate <class T> struct Box { T value; };\ntemplate <class T> struct Iter { using value_type = Box<T>; T *at; value_type operator*() const { return {*at}; } };\n",
 	}, "-std=c++17")
 	if err := s.ready("b.cpp"); err != nil {
 		t.Fatal(err)
@@ -156,6 +158,7 @@ int last() { return 9; }
 		{"an anonymous namespace", "b.cpp", "return ++seen;", "return seen += 2;", ""},
 		{"a macro that leaves a bracket open", "b.cpp", "return 9;", "if (values) BEGIN return 3; END return 9;", "int last ( ) has macros or directives that others may depend on"},
 		{"a new macro", "b.cpp", "return 9;", "\n#define MORE 3\n  return MORE;", "int last ( ) has macros or directives that others may depend on"},
+		{"what only another file had", "b.cpp", "return 9;", "return (*iter).value;", ""},
 		{"a counter", "b.cpp", "return 9;", "return __COUNTER__;", "it uses __COUNTER__"},
 		{"an inline function", "b.cpp", "return 7;", "return 6;", depends},
 		{"an unknown result", "b.cpp", "return 8;", "return 8.5;", depends},

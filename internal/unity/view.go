@@ -9,10 +9,10 @@ import (
 
 // View is what the preprocessor makes of a unity file.
 type View struct {
-	Names    map[string]string // by path: how the compiler writes the names of the sources
-	texts    map[string]string // and what is left of them, on the same lines
-	unpaired map[string]bool   // macros with a bracket that they don't close
-	counts   map[string]bool   // and those that use __COUNTER__
+	Names  map[string]string // by path: how the compiler writes the names of the sources
+	texts  map[string]string // and what is left of them, on the same lines
+	spills map[string]bool   // macros with a bracket that they don't close, or a pragma
+	counts map[string]bool   // and those that use __COUNTER__
 }
 
 var (
@@ -23,7 +23,7 @@ var (
 // Look reads what -E -dD gives. dir is where the compiler ran, and sources are
 // those of the unity file.
 func Look(preprocessed, dir string, sources []string) *View {
-	v := &View{Names: map[string]string{}, texts: map[string]string{}, unpaired: map[string]bool{}, counts: map[string]bool{}}
+	v := &View{Names: map[string]string{}, texts: map[string]string{}, spills: map[string]bool{}, counts: map[string]bool{}}
 	lines, uses := map[string][]string{}, map[string][]string{}
 	for _, s := range sources {
 		lines[s] = nil
@@ -84,8 +84,8 @@ func Look(preprocessed, dir string, sources []string) *View {
 				if v.counts[w] && !v.counts[n] {
 					v.counts[n], more = true, true
 				}
-				if v.unpaired[w] && !v.unpaired[n] {
-					v.unpaired[n], more = true, true
+				if v.spills[w] && !v.spills[n] {
+					v.spills[n], more = true, true
 				}
 			}
 		}
@@ -96,8 +96,10 @@ func Look(preprocessed, dir string, sources []string) *View {
 func (v *View) macro(name, text string, uses map[string][]string) {
 	tokens, ok := cut(text)
 	depth := 0
-	for _, t := range tokens {
+	for i, t := range tokens {
 		switch t.text {
+		case "_Pragma":
+			ok = ok && warns(tokens[i:])
 		case "(", "[", "{":
 			depth++
 		case ")", "]", "}":
@@ -112,9 +114,14 @@ func (v *View) macro(name, text string, uses map[string][]string) {
 		}
 	}
 	if !ok || depth != 0 {
-		v.unpaired[name] = true
+		v.spills[name] = true
 	}
 }
+
+var diagnostic = regexp.MustCompile(`^"(GCC|clang)\s+diagnostic\b`)
+
+// warns reports whether a _Pragma is only about warnings.
+func warns(tokens []token) bool { return len(tokens) > 2 && diagnostic.MatchString(tokens[2].text) }
 
 // Plain says for each function of a source whether nothing but its own code depends on
 // its body. Macros can hide what it is, and a part of it.
@@ -143,11 +150,12 @@ func (v *View) Plain(s *Source, path string) []bool {
 	return out
 }
 
-// whole reports whether the body of a function uses no macro that opens or closes more than itself.
+// whole reports whether the body of a function ends where it seems to, and has no pragma
+// that goes on after it.
 func (v *View) whole(s *Source, i int) bool {
 	f := s.Functions[i]
-	for _, t := range s.tokens {
-		if t.from >= f.from && t.from < f.to && v.unpaired[t.text] {
+	for j, t := range s.tokens {
+		if t.from >= f.from && t.from < f.to && (v.spills[t.text] || t.text == "_Pragma" && !warns(s.tokens[j:])) {
 			return false
 		}
 	}

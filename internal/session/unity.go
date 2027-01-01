@@ -52,8 +52,6 @@ type half struct {
 	start  string // what comes before the source
 	end    string // and after it
 	header string // start and the headers that the source begins with, precompiled, or ""
-	all    []string
-	stamp  string // of those, in the header
 	size   int64
 
 	before, after compiled
@@ -224,12 +222,21 @@ func follow(types, was, is layout.Types) (why string) {
 		if had && old == l {
 			continue
 		}
-		if all, ok := types[n]; had || ok && all != l {
+		all, ok := types[n]
+		if had && !agree(n, old, l) || ok && !agree(n, all, l) {
 			return "the layout of " + n + " changed"
 		}
-		types[n] = l
+		if !ok || len(l) > len(all) {
+			types[n] = l
+		}
 	}
 	return ""
+}
+
+// agree reports whether two compiles say the same of a type. One may only know
+// the name of a class that an alias stands for.
+func agree(name, a, b string) bool {
+	return a == b || strings.HasPrefix(name, "alias ") && len(layout.Changed(layout.Types{name: a}, layout.Types{name: b})) == 0
 }
 
 // unite prepares the part for the source of a unity file that changed last. The results
@@ -467,7 +474,7 @@ func (s *Session) precompileHalf(u *unit, g *united, h *half) error {
 // all. An edit of another one needs all.
 func (g *united) check(h *half) string {
 	for n, l := range h.before.types {
-		if is, ok := g.base.types[n]; ok && is != l && !strings.HasPrefix(n, "kind of ") && !strings.ContainsAny(is+l, "\n\t") {
+		if is, ok := g.base.types[n]; ok && !agree(n, is, l) && !strings.HasPrefix(n, "kind of ") && !strings.ContainsAny(is+l, "\n\t") {
 			return "the layout of " + n + " differs in " + filepath.Base(h.source) + " by itself"
 		}
 	}
