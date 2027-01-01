@@ -6,18 +6,22 @@ on:
   pull_request:
   workflow_call:
   workflow_dispatch:
+    inputs:
+      often:
+        description: Instead of all tests, run only these 200 times, such as "TestUndo ./internal/session". For a failure that is rare.
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}${{ inputs.often && '-often' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # Real x86-64: a core may run code another core is changing, which
   # emulation doesn't reproduce.
   linux:
+    if: ${{ !inputs.often }}
     strategy:
       fail-fast: false
       matrix:
@@ -98,7 +102,7 @@ jobs:
 
   # These runners are only free in a public repository.
   others:
-    if: ${{ !github.event.repository.private }}
+    if: ${{ !github.event.repository.private && !inputs.often }}
     strategy:
       fail-fast: false
       matrix:
@@ -140,3 +144,28 @@ jobs:
       - name: edits
         if: ${{ !cancelled() && startsWith(matrix.part, 'edits') }}
         run: part="${{ matrix.part }}"; .github/edits.sh "${part#edits }" -timeout 55m ${{ runner.os == 'macOS' && '-parallel 2' || '' }}
+
+  often:
+    if: ${{ inputs.often }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, ubuntu-26.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    env:
+      OFTEN: ${{ inputs.often }}
+      HOTCRAFT_WAIT: 60s
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.27.x"
+          cache: false
+      - if: runner.os == 'Linux'
+        run: sudo sysctl kernel.yama.ptrace_scope=0
+      - run: |
+          read -r tests package <<< "$OFTEN"
+          go test -c -o often.test "$package"
+          cd "$package"
+          seq 8 | xargs -P 8 -I{} "$GITHUB_WORKSPACE/often.test" -test.run "$tests" -test.count=25 -test.failfast -test.timeout 60m
