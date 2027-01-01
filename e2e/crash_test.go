@@ -659,7 +659,11 @@ func TestCrashOthers(t *testing.T) {
 	t.Setenv("CHILD", "1")
 	a := startProgram(t, "crash")
 	st := a.next()
-	a.want(st, "rescued", "0", "child", "11")
+	died := "11"
+	if runtime.GOOS == "linux" && runtime.GOARCH == "arm64" && st["child"] == "7" {
+		died = "7" // its handler jumps to a random address, and code can't be at an odd one
+	}
+	a.want(st, "rescued", "0", "child", died)
 	a.patched(a.edit("main.cpp", "\tcounter++;\n", null+"\tcounter++;\n"), "args", "*")
 	a.poll("the program's handler", func() bool { return a.next().num("rescued") > 0 })
 	syscall.Kill(st.num("pid"), syscall.SIGFPE)
