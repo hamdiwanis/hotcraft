@@ -280,6 +280,7 @@ func (s *Session) run(ctx context.Context, t *basis) {
 		}()
 	}
 	wg.Wait()
+	s.tidyShelf()
 }
 
 func (s *Session) compileOnce(ctx context.Context, t *basis, u *unit) {
@@ -382,7 +383,12 @@ func (s *Session) fetch(ctx context.Context, t *basis) *unit {
 func (s *Session) compileFirst(ctx context.Context, t *basis, u *unit) (compiled, error) {
 	files := u.files()
 	if t.same(u, files) {
-		c, err := s.group.Load().compile(ctx, s, u, "", func() (compiled, error) { return s.compileWith(ctx, u, nil, "", "") })
+		c, err := s.group.Load().compile(ctx, s, u, "", func() (compiled, error) {
+			if c, ok := s.fromShelf(ctx, u); ok {
+				return c, nil
+			}
+			return s.compileWith(ctx, u, nil, "", "")
+		})
 		if err == nil {
 			files = append(slices.Clone(c.deps), files...) // it may have missed one that was deleted
 		}

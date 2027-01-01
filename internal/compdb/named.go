@@ -8,7 +8,7 @@ import (
 // Named returns the names of the files that a text includes or looks for,
 // each after its quote or <. whole is false if a macro has such a name.
 func Named(text []byte) (names []string, whole bool) {
-	list, whole := includes(text)
+	list, whole, _ := includes(text)
 	for _, i := range list {
 		n := "<" + i.path
 		if i.quoted {
@@ -19,6 +19,13 @@ func Named(text []byte) (names []string, whole bool) {
 		}
 	}
 	return names, whole
+}
+
+// ByMacro reports whether the only names that Named can't tell are those of files that
+// macros include.
+func ByMacro(text []byte) bool {
+	_, whole, macros := includes(text)
+	return !whole && macros
 }
 
 // Search returns the folders that the command names for headers, two that every

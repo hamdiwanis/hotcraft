@@ -42,6 +42,7 @@ and `hcc try` don't.
 | `notify` | Same as `-notify`: `true` shows on the desktop what a save led to |
 | `jobs` | How many files hcc compiles at once. Otherwise, two fewer than there are processor cores. Precompiled headers are made on top of that, one at a time, with low priority |
 | `compile_limit` | After how many seconds hcc stops a compile that hangs, and says so. Otherwise 600; `0` is no limit. It doesn't count for your build |
+| `cache_size` | How many MB of compiled files hcc keeps for its next start, which then only compiles what changed. Otherwise 2000; `0` keeps none. All your projects share them, and what wasn't used for longest goes first |
 
 `ignore` and `generate_from` work like `.gitignore`: `"third_party"` or
 `"*.pb.h"` counts in any folder, `"gen/version.h"` only there. `*` stands for

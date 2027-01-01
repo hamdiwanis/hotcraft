@@ -135,7 +135,7 @@ func TestRecent(t *testing.T) {
 
 func TestRecentLooks(t *testing.T) {
 	t.Parallel()
-	p := newTrial(t, "-I.")
+	p := newTrial(t, "-I.", "-Isub")
 	p.write("a.cpp", "#if __has_include(<opt.h>)\n#include <opt.h>\n#else\n#define N 1\n#endif\nint value() { return N; }\n")
 	p.compiles(true, 1)
 	p.write("opt.h", "#define N 2\n")
@@ -143,7 +143,8 @@ func TestRecentLooks(t *testing.T) {
 	os.Remove(filepath.Join(p.dir, "opt.h"))
 	p.compiles(false, 1)
 
-	p.write("n.h", "#define N 3\n")
+	os.Mkdir(filepath.Join(p.dir, "sub"), 0o700)
+	p.write("sub/n.h", "#define N 3\n")
 	const plain, macro = "int value() { return 4; }\n", "#define H \"n.h\"\n#include H\nint value() { return N; }\n"
 	p.write("a.cpp", plain)
 	p.compiles(true, 4)
@@ -152,7 +153,21 @@ func TestRecentLooks(t *testing.T) {
 	p.write("a.cpp", plain)
 	p.compiles(false, 4)
 	p.write("a.cpp", macro)
-	p.compiles(true, 3)
+	p.compiles(false, 3)
+	p.write("n.h", "#define N 5\n") // H is this one now
+	p.compiles(true, 5)
+	os.Remove(filepath.Join(p.dir, "n.h"))
+	p.compiles(false, 3)
+
+	const asks = "#define H \"m.h\"\n#if __has_include(H)\nint value() { return 6; }\n#else\nint value() { return 7; }\n#endif\n"
+	p.write("a.cpp", asks)
+	p.compiles(true, 7)
+	p.write("a.cpp", plain)
+	p.compiles(false, 4)
+	p.write("a.cpp", asks)
+	p.compiles(true, 7)
+	p.write("m.h", "")
+	p.compiles(true, 6)
 }
 
 // Debuggers read the object file of the code that runs now.

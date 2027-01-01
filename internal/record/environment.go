@@ -34,6 +34,11 @@ func relevant(env []string) []string {
 	return out
 }
 
+// Environment returns the variables that change what a compiler makes, but for PATH.
+func Environment(env []string) []string {
+	return slices.DeleteFunc(relevant(env), func(v string) bool { return strings.HasPrefix(v, inPath) })
+}
+
 // within returns a command that runs in the environment of the build. Only a
 // compiler that was found by its name needs the build's PATH.
 func (c *compile) within(own []string) []string {

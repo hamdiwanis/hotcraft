@@ -57,7 +57,7 @@ func TestFind(t *testing.T) {
 
 func TestMistakes(t *testing.T) {
 	for text, want := range map[string]string{
-		"{\n  \"build\": \"make\",\n  \"biuld\": \"make\"\n}":       `:3: there is no setting "biuld", only program, args, and, exe, build, compile_commands, log, ignore, add_options, drop_options, generate, generate_from, jobs, compile_limit, on_patch, notify, manual`,
+		"{\n  \"build\": \"make\",\n  \"biuld\": \"make\"\n}":       `:3: there is no setting "biuld", only program, args, and, exe, build, compile_commands, log, ignore, add_options, drop_options, generate, generate_from, jobs, compile_limit, cache_size, on_patch, notify, manual`,
 		"{\n  \"Build\": \"make\"}":                                 `:2: there is no setting "Build"`,
 		"{\n\"build\": \"a\",\n\"build\": \"b\"}":                   `:3: "build" is there twice`,
 		"{\n\"program\": [\"a\"]}":                                  `:2: "program" has to be a text`,
@@ -67,6 +67,7 @@ func TestMistakes(t *testing.T) {
 		"{\n\"jobs\": 0}":                                           `:2: "jobs" has to be 1 or more`,
 		"{\n\"compile_limit\": \"10m\"}":                            `:2: "compile_limit" has to be a whole number of seconds`,
 		"{\n\"compile_limit\": -1}":                                 `:2: "compile_limit" has to be 0 or more, and 0 is no limit`,
+		"{\n\"cache_size\": -1}":                                    `:2: "cache_size" has to be 0 or more, and 0 keeps nothing`,
 		"{\n\"ignore\": [\"[a\"]}":                                  `:2: "ignore" can't have the pattern "[a"`,
 		"{\n\"build\": \"make\"\n\"log\": \"x\"}":                   `:3: invalid character`,
 		"{\n\"build\": \"make\"\n":                                  `:3: unexpected end`,

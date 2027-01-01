@@ -13,6 +13,8 @@ type Settings struct {
 	Add, Drop []string               // compiler options that don't change the code
 	Jobs      int                    // how many compiles run at once
 
+	Keep         int64         // for the next run: how many bytes of object files
+	KeepIn       string        // or "" for hcc's own folder
 	CompileLimit time.Duration // how long a compile may take; 0 for as long as it wants
 
 	Compiling func(command string) // told about each compile; may be called at any time

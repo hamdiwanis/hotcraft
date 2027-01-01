@@ -158,6 +158,8 @@ type Session struct {
 	guest      bool                  // what it has made is for the others too
 	pchs       pchs
 	clang      sync.Map // by compiler
+	compilers  sync.Map // by command
+	shelved    atomic.Bool
 	predefined sync.Map // by the commands that ask for them
 	hidden     sync.Map // sources that turned out to be C++, with their options
 	faster     faster
@@ -1313,6 +1315,7 @@ type compiled struct {
 	by     *fast     // the faster compile that it's from
 	copy   string    // of the source, which that one had
 	again  bool      // it's the result of an earlier compile
+	kept   bool      // by an earlier hcc
 	since  time.Time // as in unit
 	began  time.Time // its compile
 }
@@ -1495,14 +1498,7 @@ func (s *Session) hidesCxx(u *unit) bool {
 }
 
 func (s *Session) compileIn(ctx context.Context, dir string, u *unit, f *fast, src, keep string) (c compiled, err error) {
-	defer func() {
-		if err == nil {
-			c.file.Made = u.counted(c.file.Made, append(slices.Clone(c.all), u.Source)) // with all headers
-		}
-		if err == nil && u.optimised == nil {
-			err = s.sameMacros(ctx, &u.Entry, c.deps)
-		}
-	}()
+	defer func() { err = s.complete(ctx, &c, u, err) }()
 	if u.in != nil {
 		defer func() { c.deps, c.all = u.in.names(c.deps), u.in.names(c.all) }()
 	}
@@ -1554,6 +1550,17 @@ func (s *Session) compileIn(ctx context.Context, dir string, u *unit, f *fast, s
 		c.deps, c.all = merge(c.deps, f.deps), append(append(c.all, u.Source), f.all...)
 	}
 	return s.read(c, o, u, f, keep)
+}
+
+func (s *Session) complete(ctx context.Context, c *compiled, u *unit, err error) error {
+	if err != nil {
+		return err
+	}
+	c.file.Made = u.counted(c.file.Made, append(slices.Clone(c.all), u.Source)) // with all headers
+	if u.optimised != nil {
+		return nil
+	}
+	return s.sameMacros(ctx, &u.Entry, c.deps)
 }
 
 // read reads the object file that a compile made, the fast way if f isn't nil.

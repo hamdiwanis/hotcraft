@@ -113,6 +113,7 @@ func TestOddIncludes(t *testing.T) {
 		"#\\\ninclude \\\r\n <a.h>\n":                  `<a.h`,
 		"\f#\vinclude \"a.h\"\n":                       `"a.h`,
 		"#if __has_include /**/ ( \"a.h\" )\n":         `"a.h`,
+		"#define __has_include(x) 0\n":                 "",
 		"#incl\\\nude \"a.h\"\n":                       "not whole",
 		"#include /* one\n */ \"a.h\"\n":               "not whole",
 		"#include /* no end":                           "not whole",

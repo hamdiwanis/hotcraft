@@ -21,7 +21,7 @@ import (
 const reportName = "hcc-report.txt"
 
 // told are the only environment variables that get into a report.
-var told = []string{"CC", "CXX", "ASAN_OPTIONS", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "HOTCRAFT_FAST", "HOTCRAFT_PAUSE", "HOTCRAFT_RESTART", "LANG", "LC_ALL", "TMPDIR", "XDG_CACHE_HOME"}
+var told = []string{"CC", "CXX", "ASAN_OPTIONS", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "HOTCRAFT_CACHE", "HOTCRAFT_FAST", "HOTCRAFT_PAUSE", "HOTCRAFT_RESTART", "LANG", "LC_ALL", "TMPDIR", "XDG_CACHE_HOME"}
 
 // kept gets hcc's messages too, for a report.
 var kept io.Writer

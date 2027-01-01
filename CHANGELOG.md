@@ -2,6 +2,12 @@
 
 What changes for people who use hotcraft. The newest version comes first.
 
+## Unreleased
+
+- hcc starts faster: it keeps what the compiler made of your files, so the next start only
+  compiles those that changed. That takes up to 2 GB in its cache, or what `cache_size` in
+  [`hotcraft.json`](docs/settings.md) says.
+
 ## 0.2.0 (1 January 2027)
 
 - hotcraft runs on Linux on ARM (arm64), with gcc and clang. `hcc attach` doesn't work there

@@ -28,12 +28,14 @@ var bin string
 
 func TestMain(m *testing.M) {
 	bin = os.Getenv("HOTCRAFT_BIN") // set where there is no Go toolchain
-	dir := ""
+	dir, err := os.MkdirTemp("", "hotcraft-e2e-")
+	if err != nil {
+		panic(err)
+	}
+	if os.Getenv("HOTCRAFT_CACHE") == "" {
+		os.Setenv("HOTCRAFT_CACHE", filepath.Join(dir, "objects"))
+	}
 	if bin == "" {
-		var err error
-		if dir, err = os.MkdirTemp("", "hotcraft-e2e-"); err != nil {
-			panic(err)
-		}
 		bin = filepath.Join(dir, "hcc")
 		if out, err := exec.Command("go", "build", "-o", bin, "../cmd/hcc").CombinedOutput(); err != nil {
 			fmt.Printf("%s", out)
@@ -41,9 +43,7 @@ func TestMain(m *testing.M) {
 		}
 	}
 	code := m.Run()
-	if dir != "" {
-		os.RemoveAll(dir)
-	}
+	os.RemoveAll(dir)
 	os.Exit(code)
 }
 

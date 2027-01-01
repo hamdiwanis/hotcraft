@@ -162,12 +162,13 @@ later. [All of them](#variables-that-change-what-a-compiler-does) are at the end
 
 A command from `-on-patch` gets [its own](settings.md#a-command-after-each-save).
 
-Three are for finding a mistake in hcc. If one of them helps, please [report
+Four are for finding a mistake in hcc. If one of them helps, please [report
 it](troubleshooting.md#report-a-problem):
 
 | Variable | What it does |
 |---|---|
 | `HOTCRAFT_FAST=off` | hcc makes no precompiled headers of its own. Saves take longer |
+| `HOTCRAFT_CACHE=off` | hcc uses no compiled files from before, and keeps none for the next start. With a path instead of `off`, it keeps them in that folder |
 | `HOTCRAFT_PAUSE=signals` | hcc pauses the threads without ptrace, on Linux |
 | `HOTCRAFT_RESTART=build` | Every restart runs the build |
 

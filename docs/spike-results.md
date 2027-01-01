@@ -292,6 +292,14 @@ How it works:
   source.
 - After a restart with `-build`, only what changed is compiled again.
 
+- **For the next start** hotcraft keeps the object files of this first round, and then only
+  compiles what changed since. One is used again if the source, all its headers, also the
+  system's, the command, the compiler and the variables that matter to it are as they were,
+  by what is in them and not by their dates. A new header that the compiler would find first
+  counts too. Files with modules or with a profile always compile. On a busy machine, hotcraft
+  knew all of Redis (122 files) after 58 s and 134 compiles the first time, and after 10 s
+  and 1 compile the second time. The object files took 8 MB.
+
 These early saves wait, because the other files can matter:
 
 - A change of a header, or of several files, or another `#include`.
