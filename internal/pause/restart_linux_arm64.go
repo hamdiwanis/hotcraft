@@ -20,25 +20,38 @@ type repeat struct {
 	resumes  bool // the kernel may go on with it through restart_syscall
 	begun    bool // it was sent to make the call again
 	entered  bool // and has done so
+	waiting  bool // and waits in it
 }
 
 // call is a system call: its number, 6 arguments, stack pointer and program
 // counter.
 type call [9]uint64
 
-func (r *repeat) underway() bool { return r.begun && !r.entered }
-func (r *repeat) inside() bool   { return r.entered }
+func (r *repeat) underway() bool { return r.begun && !r.waiting }
+func (r *repeat) inside() bool   { return r.waiting }
 
 // look must come after the thread was attached to and before it is stopped. If a
-// signal has stopped it by now, what was seen before still holds.
-func (r *repeat) look(pid, tid int) {
-	for n := 0; n < 3 && restartable[waits(pid, tid)[0]]; n++ {
+// signal has stopped it by now, what was seen before still holds. It returns false
+// for a thread that runs: it may be about to wait.
+func (r *repeat) look(pid, tid int) bool {
+	c := waits(pid, tid)
+	for n := 0; n < 3 && restartable[c[0]]; n++ {
 		was := switches(pid, tid)
-		c := waits(pid, tid)
-		if switches(pid, tid) == was { // or that may have been the next call already
+		c = waits(pid, tid)
+		if switches(pid, tid) == was && restartable[c[0]] { // or that may have been the next call already
 			r.call, r.switches = c, was
-			return
+			break
 		}
+	}
+	return c[8] != 0
+}
+
+// arrive notes that the thread waits in its call again. Until then, a signal may be
+// on its way that only comes because the thread is traced.
+func (r *repeat) arrive(pid, tid int) {
+	if r.entered && !r.waiting {
+		c := waits(pid, tid)
+		r.waiting = c[0] == r.call[0] && c[8] == r.call[8] && state(pid, tid) == "S" // or it has stopped just now
 	}
 }
 
@@ -79,18 +92,25 @@ func (t *tracer) restart(th *thread) bool {
 	if dropped {
 		th.signal = 0 // it only came because the thread is traced
 	}
-	if th.begun && dropped && (r.Pc == c[8]-4 || r.Pc == c[8] && r.Regs[0] == eintr && c[7] != 0) {
-		if r.Pc == c[8] {
-			r.Pc, r.Regs[0] = r.Pc-4, c[1]
-			if syscall.PtraceSetRegs(th.tid, &r) != nil {
-				return false
-			}
-		}
-		th.entered = false
+	if th.begun && dropped && r.Pc == c[8]-4 {
 		ptrace(syscall.PTRACE_SYSCALL, th.tid, 0)
 		return true
 	}
 	if th.begun {
+		if th.signal == atCall && th.entered {
+			th.signal = 0
+			if r.Regs[0] != eintr || c[7] == 0 {
+				return false // the call is over
+			}
+			// If a signal is why, it comes now.
+			r.Pc, r.Regs[0] = r.Pc-4, c[1]
+			if syscall.PtraceSetRegs(th.tid, &r) != nil {
+				return false
+			}
+			th.entered = false
+			ptrace(syscall.PTRACE_SYSCALL, th.tid, 0)
+			return true
+		}
 		if th.signal == atCall {
 			if r.Regs[8] == syscall.SYS_RESTART_SYSCALL {
 				r.Regs[8] = c[0]
@@ -99,7 +119,7 @@ func (t *tracer) restart(th *thread) bool {
 			}
 			// Detaching here would end the call with EINTR.
 			th.signal, th.entered = 0, true
-			ptrace(syscall.PTRACE_CONT, th.tid, 0)
+			ptrace(syscall.PTRACE_SYSCALL, th.tid, 0)
 			return true
 		}
 		if r.Pc == c[8]-4 {

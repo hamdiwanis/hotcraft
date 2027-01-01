@@ -14,9 +14,10 @@ type repeat struct {
 	resumes bool // the kernel would go on with the call through restart_syscall
 }
 
-func (repeat) look(pid, tid int) {}
-func (repeat) underway() bool    { return false }
-func (repeat) inside() bool      { return false }
+func (repeat) look(pid, tid int) bool { return true }
+func (repeat) arrive(pid, tid int)    {}
+func (repeat) underway() bool         { return false }
+func (repeat) inside() bool           { return false }
 
 // repeatable makes a stopped thread repeat the system call that stopping it
 // interrupted. The kernel does so on its own for most calls, such as poll
