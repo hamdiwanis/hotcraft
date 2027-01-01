@@ -180,11 +180,15 @@ func (p *Program) Extend(at uint64, s Span) {
 }
 
 func (p *Program) linker() *linker {
+	if p.Blocks == nil {
+		p.Blocks = new(uint64)
+	}
+	blocks := *p.Blocks
 	return &linker{Program: p, objects: map[string]*obj.File{}, patch: &Patch{},
 		given: map[string]map[string]*Known{}, found: map[string]found{}, edited: map[*Known]bool{}, joints: map[string]*joint{}, lent: map[string]*joint{}, spent: map[*obj.File]map[*obj.Atom]bool{}, begins: map[*obj.File]map[*obj.Atom]bool{},
 		placed: map[*obj.Atom]*place{}, slots: map[uint64]uint64{}, stubs: map[uint64]uint64{}, uses: map[string][]uint64{},
 		externs: map[string]uint64{}, pairs: map[[2]uint64]uint64{}, described: map[[2]uint64]uint64{}, bound: map[*Known]uint64{},
-		several: map[string]*place{}, apart: map[*obj.File]*obj.File{}, once: map[*obj.Atom]bool{}, blocks: p.Blocks, finds: map[uint64]bool{},
+		several: map[string]*place{}, apart: map[*obj.File]*obj.File{}, once: map[*obj.Atom]bool{}, blocks: &blocks, finds: map[uint64]bool{},
 		moved: map[*Known]string{}, leave: map[uint64][][2]uint64{}}
 }
 
@@ -197,7 +201,10 @@ func linkers(parts []Part) []*linker {
 		l.arrange()
 		ls = append(ls, l)
 	}
-	for _, l := range ls {
+	for i, l := range ls {
+		if j := slices.IndexFunc(ls, func(o *linker) bool { return o.Blocks == l.Blocks }); j < i {
+			l.blocks = ls[j].blocks
+		}
 		l.peers = slices.DeleteFunc(slices.Clone(ls), func(p *linker) bool { return p == l })
 	}
 	return ls
@@ -347,7 +354,7 @@ func (l *linker) beyond(name string, before bool) (uint64, bool, error) {
 			continue
 		}
 		if k := p.Globals[name]; k != nil {
-			if !k.TLS && (k.Added || before && l.Lasting && !p.hides(name)) {
+			if _, block := blockOffset(k.Addr); k.Added && !block || !k.TLS && before && l.Lasting && !p.hides(name) {
 				return k.Addr, true, nil
 			}
 			continue // it isn't exported
@@ -427,6 +434,9 @@ func (l *linker) thread(pl *place, s *obj.Sym, r obj.Reloc) (module, offset uint
 		k = nil
 		in := l.source(name, true)
 		if in.err != nil {
+			if off, ok, err := l.beyondThread(name); ok || err != nil {
+				return blockModule, off + s.Off, err
+			}
 			return 0, 0, in.err
 		}
 		if source = in.file; source != "" {
@@ -443,6 +453,9 @@ func (l *linker) thread(pl *place, s *obj.Sym, r obj.Reloc) (module, offset uint
 			return 0, 0, err
 		} else if o != nil {
 			l.use(in)
+			if off, ok := blockOffset(o.Addr); ok {
+				return blockModule, off + d.Off + s.Off, nil
+			}
 			return in.TLSModule, o.Addr - in.TLSBase + d.Off + s.Off, nil
 		}
 		v, err := l.newThreadLocal(f, source, d.Atom)

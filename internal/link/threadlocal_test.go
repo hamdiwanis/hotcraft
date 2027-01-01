@@ -121,8 +121,16 @@ func TestThreadLocalAccess(t *testing.T) {
 				t.Errorf("in an optimised file: %v", err)
 			}
 			p.Optimised, p.Library = nil, true
-			if _, err := p.Link([]Change{{Source: "a.cpp", New: f}}); err == nil || !strings.Contains(err.Error(), "new thread-local variable in a library") {
+			used := uint64(40)
+			p.Blocks = &used // by another module
+			if patch, err := p.Link([]Change{{Source: "a.cpp", New: f}}); err != nil {
 				t.Errorf("in a library: %v", err)
+			} else if patch.Spend(); len(patch.ThreadLocals) != 2 || patch.ThreadLocals[0].Offset != 40 || used != 48 {
+				t.Errorf("in a library: %v, and %d bytes are used then", patch.ThreadLocals, used)
+			}
+			inline := builtBy(t, cxx, "inline thread_local int shared;\n"+strings.Replace(old, "return old", "return shared + old", 1))
+			if _, err := p.Link([]Change{{Source: "a.cpp", New: inline}}); err == nil || !strings.Contains(err.Error(), "that several libraries may have: shared") {
+				t.Errorf("an inline one in a library: %v", err)
 			}
 		}
 	})

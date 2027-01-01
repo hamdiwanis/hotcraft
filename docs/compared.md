@@ -33,7 +33,7 @@ and [release notes](https://liveplusplus.tech/releases.html).
 | Changes that aren't safe | The documentation names no refusal | Refused with a reason, before anything is patched |
 | Shared libraries | Yes | Yes |
 | A variable gets another initial value | [Makes no difference](https://liveplusplus.tech/docs/documentation.html#considerations_mutable_data); only a changed constant goes live | Goes live if the program [only reads the variable](patching.md#initial-values) |
-| New thread-local variables | [Not supported](https://liveplusplus.tech/docs/documentation.html#limitation_thread_local_storage) | Yes, but not in shared libraries, and on Linux not in optimised files |
+| New thread-local variables | [Not supported](https://liveplusplus.tech/docs/documentation.html#limitation_thread_local_storage) | Yes, but on Linux not in optimised files |
 | Unity builds | [Splits them](https://liveplusplus.tech/docs/documentation.html#unity_file_splitting), so a save compiles only the file that changed | Compiles only the part of the file that changed, if the edit is inside plain functions, and the whole unity file otherwise |
 | C++20 coroutines | Its documentation doesn't mention them | Go live, for those that [begin after the save](patching.md#coroutines) |
 | C++20 modules | Its documentation doesn't mention them | Yes, without header units |

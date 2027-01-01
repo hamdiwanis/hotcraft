@@ -136,7 +136,7 @@ const (
 )
 
 func newModule(path string, im *image.Image) *module {
-	p := &link.Program{Globals: map[string]*link.Known{}, Locals: map[string]map[string]*link.Known{}, Objects: map[string]*obj.File{}, Partial: map[string]bool{}, Unsure: map[string]*link.Unsure{}, Optimised: map[string]bool{}, Fresh: map[string]bool{}, Foreign: map[string]string{}, Rebuilt: map[string]*link.Rebuilt{}, ExecStack: im.ExecStack, JumpSize: 4}
+	p := &link.Program{Globals: map[string]*link.Known{}, Locals: map[string]map[string]*link.Known{}, Objects: map[string]*obj.File{}, Partial: map[string]bool{}, Unsure: map[string]*link.Unsure{}, Optimised: map[string]bool{}, Fresh: map[string]bool{}, Foreign: map[string]string{}, Rebuilt: map[string]*link.Rebuilt{}, Blocks: new(uint64), ExecStack: im.ExecStack, JumpSize: 4}
 	if runtime.GOARCH == "amd64" {
 		p.JumpSize = 5
 	}
@@ -594,6 +594,7 @@ func (s *Session) open(l agent.Loaded) (*module, error) {
 	}
 	p := m.prog
 	p.Library, p.Lasting = true, l.ID <= s.Conn.FirstImages
+	p.Blocks = s.exe.prog.Blocks
 	p.ExecStack = p.ExecStack || s.exe.prog.ExecStack
 	p.TLSModule, p.Late = l.TLSModule, !im.Library.StaticTLS && (!p.Lasting || s.joined || l.TLSOffset == 0)
 	if runtime.GOOS == "darwin" {

@@ -1866,7 +1866,7 @@ static struct block *blocks;
 static int add_thread_local(uint64_t at, const void *p, uint64_t n) {
 	if (at + n > TLS_SIZE) return FAIL("the memory for new thread-locals is full");
 	memcpy(tls_image + at, p, n);
-	__atomic_store_n(&tls_used, at + n, __ATOMIC_SEQ_CST);
+	if (at + n > tls_used) __atomic_store_n(&tls_used, at + n, __ATOMIC_SEQ_CST);
 	// A thread that gets its block now either finds the new size or is in the list.
 	for (struct block *b = __atomic_load_n(&blocks, __ATOMIC_SEQ_CST); b; b = b->next) memcpy((void *)(uintptr_t)(block_data(b) + at), p, n);
 	return 0;

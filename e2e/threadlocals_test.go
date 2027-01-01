@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -234,3 +235,70 @@ func TestFirstThreadLocalRestart(t *testing.T) {
 		})
 	}
 }
+
+// The program, a library and one that it loads later each get new ones. None takes the
+// place of another.
+func TestThreadLocalsInLibraries(t *testing.T) {
+	t.Parallel()
+	a := buildLibs(t)
+	a.start(os.Getenv("HOTCRAFT_FAST"), []string{"-build", "sh '" + a.dir + "/build.sh'"}, a.dir)
+	a.loads(true)
+	pid := a.next()["pid"]
+	a.patched(a.edit("engine.cpp", "int engine_tls_seen() {", "static thread_local long first = 100;\nthread_local int second = 20;\nint engine_tls_seen() {",
+		"return own_tls * 1000 + engine_tls;", "return ++first * 1000 + second;"), "engine_tls_seen()")
+	a.patched(a.edit("main.cpp", "int extra() { return 0; }", "static thread_local long mine = 7000;\nint extra() { return ++mine; }"), "extra()", "*")
+	a.patched(a.edit("plugin.cpp", "int plugin_tls() { return own_tls; }", "int plugin_tls() { static thread_local int n = 300; return ++n; }"), "plugin_tls", "*")
+	was := a.next()
+	for range 3 {
+		st := a.next()
+		n := st.num("tick") - was.num("tick")
+		engine, _ := strconv.Atoi(after(was["tls"]))
+		if a.want(st, "extra", itoa(was.num("extra")+n), "ptls", itoa(was.num("ptls")+n), "pid", pid); after(st["tls"]) != itoa(engine+n*1000) || engine%1000 != 20 {
+			t.Errorf("tls=%s, %d rounds after %s", st["tls"], n, was["tls"])
+		}
+	}
+
+	// The program reaches the library's, and a later patch has the same ones.
+	a.patched(a.edit("main.cpp", "int extra() { return ++mine; }", "extern thread_local int second;\nint extra() { second = 21; return ++mine; }"), "extra()", "*")
+	a.patched(a.edit("engine.cpp", "return ++first * 1000 + second;", "return ++first * 1000 + second + 100;"), "engine_tls_seen()", "*")
+	a.next()
+	st := a.next()
+	if n, _ := strconv.Atoi(after(st["tls"])); n%1000 != 121 || n < 1000*(100+st.num("tick")-was.num("tick")) {
+		t.Errorf("tls=%s", st["tls"])
+	}
+
+	last := a.next().num("ptls")
+	a.loads(false)
+	a.loads(true)
+	a.patched(a.edit("plugin.cpp", "return ++n;", "return ++n + 100000;"), "plugin_tls", "*")
+	if n := a.next().num("ptls") - 100000; n < 301 || n >= last && runtime.GOOS == "linux" {
+		t.Errorf("loaded again, it has %d, and %d before", n, last)
+	}
+
+	// The loader keeps a library whose variable has to be destroyed when the thread ends.
+	a.patched(a.edit("plugin.cpp", "return ++n + 100000;", "static thread_local std::string s(50, 'x'); s += 'y'; return s.size();"), "plugin_tls", "*")
+	last = a.next().num("ptls")
+	a.loads(false)
+	a.loads(true)
+	a.patched(a.edit("plugin.cpp", "return s.size();", "return s.size() + 100000;"), "plugin_tls", "*")
+	if n := a.next().num("ptls") - 100000; n < 51 || n < last && runtime.GOOS == "linux" {
+		t.Errorf("loaded again, its text has %d characters, and %d before", n, last)
+	}
+	st = a.next()
+	a.want(st, "pid", pid)
+
+	if runtime.GOOS == "darwin" {
+		return // needs a build
+	}
+	a.patched(a.edit("main.cpp", "second = 21; return", "return"), "extra()", "*") // the loader can't give the program one of a library
+	st = a.restartAlong(st)
+	if n, _ := strconv.Atoi(after(st["tls"])); n < 101120 || n > 200000 || st.num("extra") < 7001 || st.num("extra") > 7100 {
+		t.Errorf("after the restart: %v", st)
+	}
+	a.patched(a.edit("engine.cpp", "second + 100;", "second + 200;"), "engine_tls_seen()", "*")
+	if n, _ := strconv.Atoi(after(a.next()["tls"])); n%1000 != 220 {
+		t.Errorf("the next save after the restart: %d", n)
+	}
+}
+
+func after(s string) string { _, s, _ = strings.Cut(s, "/"); return s }

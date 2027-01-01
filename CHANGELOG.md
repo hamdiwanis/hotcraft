@@ -22,6 +22,7 @@ What changes for people who use hotcraft. The newest version comes first.
   other parameters. Until now, they stayed behind for good after such a save.
 - A new global with a constructor can use variables of the program that the program only reads,
   as in `static std::vector<int> cells(width);`. Until now, that needed a restart.
+- New thread-local variables also work in shared libraries.
 - A changed C++20 coroutine goes live. Those that began before the save go on in their old code
   until they end, and hcc says so. Until now, hcc asked for a restart. What is still refused is
   in [When hcc refuses](docs/refusals.md).

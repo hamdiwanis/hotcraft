@@ -1421,8 +1421,10 @@ The loader can't add thread-locals to threads that run. Each thread gets a block
 of memory for the new ones when it first uses one. On x86-64, patched code calls
 the agent for them instead of `__tls_get_addr`. On arm64, the variable's
 descriptor names the agent's function instead of the loader's. There is room for
-256 KiB. New thread-locals are still refused in libraries, and on Linux in optimised
-files and with a `tls_model` of their own.
+256 KiB, which the program and its libraries share. New thread-locals are still refused on
+Linux in optimised files and with a `tls_model` of their own, and in libraries if they are
+`inline`. After a restart without a build, the program can't reach a new one of a library:
+hcc builds then.
 
 A file has one function that sets up all its thread-locals with a constructor,
 and each thread runs it once. So the first such variable of a file can be added,

@@ -227,7 +227,7 @@ func (s *Session) vacate(m *module) {
 // filling warns once most of a room is used.
 func (s *Session) filling() []string {
 	var out []string
-	if h, used := &s.exe.rooms, s.exe.prog.Blocks*100/link.ThreadLocals; used >= 80 && !h.blocks {
+	if h, used := &s.exe.rooms, *s.exe.prog.Blocks*100/link.ThreadLocals; used >= 80 && !h.blocks {
 		h.blocks = true
 		out = append(out, fmt.Sprintf("the memory for new thread-local variables is %d%% full: the program needs a restart before long", used))
 	}

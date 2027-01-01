@@ -92,11 +92,11 @@ type Program struct {
 	paired   map[string]map[string]string // by source file: unnamed types that were in another file, and that file
 
 	Page            uint64
-	Code, CodeEnd   uint64 // free part of the code pool
-	DataAt, DataEnd uint64 // free part of the data pool
-	Blocks          uint64 // used part of the block for new thread-locals
-	JumpSize        uint64 // of the jump written over an old function
-	Sizeless        bool   // Mach-O: the symbols don't say how large something is
+	Code, CodeEnd   uint64  // free part of the code pool
+	DataAt, DataEnd uint64  // free part of the data pool
+	Blocks          *uint64 // used part of the block for new thread-locals, of all modules
+	JumpSize        uint64  // of the jump written over an old function
+	Sizeless        bool    // Mach-O: the symbols don't say how large something is
 
 	// Holds says whether a variable still has this value, which it began with. Nil if the
 	// program may use it at any time.
@@ -285,7 +285,7 @@ type linker struct {
 	once   map[*obj.Atom]bool // code that only runs now
 	spent  map[*obj.File]map[*obj.Atom]bool
 	begins map[*obj.File]map[*obj.Atom]bool
-	blocks uint64
+	blocks *uint64
 	finds  map[uint64]bool // calls that find a new thread-local
 
 	changes []Change // of files that the program has; those of files that are gone have an empty one
@@ -716,7 +716,7 @@ func (l *linker) relocate() error {
 		}
 		l.patch.commit = append(l.patch.commit, func() { c.k.jumps, c.k.spans = true, spans })
 	}
-	if l.blocks > ThreadLocals {
+	if *l.blocks > ThreadLocals {
 		return &Restart{Reasons: []string{"there is no room for more thread-locals"}}
 	}
 	for _, pl := range l.inits {
@@ -777,7 +777,7 @@ func (l *linker) finish() {
 		l.publish(pl)
 	}
 	l.patch.spend = func() {
-		p.Code, p.DataAt, p.Blocks = l.patch.CodeAddr+uint64(len(l.patch.Code)), l.patch.DataAddr+uint64(len(l.patch.Data)), l.blocks
+		p.Code, p.DataAt, *p.Blocks = l.patch.CodeAddr+uint64(len(l.patch.Code)), l.patch.DataAddr+uint64(len(l.patch.Data)), *l.blocks
 	}
 }
 
