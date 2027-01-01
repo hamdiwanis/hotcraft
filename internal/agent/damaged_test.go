@@ -144,7 +144,7 @@ func TestDamagedGreeting(t *testing.T) {
 		here, there := knocks(t)
 		there.Write(c.says)
 		begun := time.Now()
-		if _, err := Welcome(here, false); err != c.want {
+		if _, err := Welcome(here, false, false); err != c.want {
 			t.Errorf("%s: %v", name, err)
 		}
 		if n := time.Since(begun); n > patience/2 {

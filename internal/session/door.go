@@ -22,7 +22,8 @@ type Visit struct {
 	k     agent.Knock
 	pid   int
 	proc  *os.Process
-	over  chan struct{} // closed when it ends
+	over  chan struct{} // closed when it ends, or goes on as another program
+	gone  func()        // closes over
 	in    chan struct{} // closed once forks looks after what it forks
 	at    *door
 	conn  *agent.Conn
@@ -50,7 +51,7 @@ func (v *Visit) known() error {
 // let lets the program go on, and hotcraft talk to it. If wait is true, its own
 // code waits for Begun.
 func (v *Visit) let(wait bool) error {
-	c, err := agent.Welcome(v.c, wait)
+	c, err := agent.Welcome(v.c, wait, v.at.pass)
 	if err != nil {
 		return err
 	}
@@ -83,6 +84,7 @@ type door struct {
 	more  chan *Visit   // others that run while the last one does
 	shut  chan struct{}
 	whole bool // the command isn't over before all of them are
+	pass  bool // also let those in that the program itself starts
 
 	mu   sync.Mutex
 	exe  agent.File
@@ -90,12 +92,12 @@ type door struct {
 	all  []*Visit // that run
 }
 
-func openDoor(socket, path string, exe agent.File, whole bool) (*door, error) {
+func openDoor(socket, path string, exe agent.File, whole, pass bool) (*door, error) {
 	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
 	if err != nil {
 		return nil, err
 	}
-	d := &door{l: l, path: path, in: make(chan *Visit, 1), first: make(chan struct{}), more: make(chan *Visit), shut: make(chan struct{}), whole: whole, exe: exe}
+	d := &door{l: l, path: path, in: make(chan *Visit, 1), first: make(chan struct{}), more: make(chan *Visit), shut: make(chan struct{}), whole: whole, pass: pass, exe: exe}
 	go d.watch()
 	return d, nil
 }
@@ -137,6 +139,11 @@ func (d *door) fork(c *net.UnixConn, h *agent.Hello, pid int) {
 func (d *door) open(c *net.UnixConn, k agent.Knock, pid int) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	for _, was := range d.all {
+		if was.pid == pid { // it has called exec
+			was.gone()
+		}
+	}
 	v := &Visit{Came: time.Now(), c: c, k: k, pid: pid, in: make(chan struct{}), at: d}
 	if k.File != d.exe {
 		now, err := os.Stat(d.path)
@@ -144,7 +151,7 @@ func (d *door) open(c *net.UnixConn, k agent.Knock, pid int) bool {
 			return false
 		}
 	}
-	v.over = end(pid)
+	v.over, v.gone = end(pid)
 	v.proc, _ = os.FindProcess(pid)
 	d.all = append(slices.DeleteFunc(d.all, (*Visit).ended), v)
 	if d.last == nil {
@@ -229,12 +236,13 @@ func (d *door) close(well bool) {
 }
 
 // end returns a channel that is closed when a process ends, which may not be a
-// child.
-func end(pid int) chan struct{} {
-	over := make(chan struct{})
+// child, or when somebody calls gone.
+func end(pid int) (over chan struct{}, gone func()) {
+	over = make(chan struct{})
+	gone = sync.OnceFunc(func() { close(over) })
 	fd, err := pause.PIDFD(pid)
 	go func() {
-		defer close(over)
+		defer gone()
 		if err == nil {
 			pause.Over(pid, fd)
 			return
@@ -243,5 +251,5 @@ func end(pid int) chan struct{} {
 			time.Sleep(100 * time.Millisecond)
 		}
 	}()
-	return over
+	return over, gone
 }

@@ -91,8 +91,9 @@ func main() {
 	db := fs.String("p", "", "")
 	verbose := fs.Bool("v", false, "")
 	log := fs.String("log", "", "")
-	build, exe := new(string), new(string)
+	build, exe, children := new(string), new(string), new(bool)
 	if !attaching {
+		children = fs.Bool("children", false, "")
 		build, exe = fs.String("build", "", ""), fs.String("exe", "", "")
 	}
 	onPatch := fs.String("on-patch", "", "")
@@ -126,6 +127,7 @@ func main() {
 		r.pid = pid
 	}
 	err := r.configure(fs, log)
+	r.settings.Children = !attaching && (r.settings.Children || *children)
 	switch {
 	case err != nil:
 	case command == "doctor":

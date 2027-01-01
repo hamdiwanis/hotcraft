@@ -1003,7 +1003,7 @@ func (s *Session) launch(args []string, held bool) error {
 		return err
 	}
 	path := filepath.Join(dir, "s")
-	if s.door, err = openDoor(path, s.disk.path, agent.FileOf(exe), !os.SameFile(command, exe)); err != nil {
+	if s.door, err = openDoor(path, s.disk.path, agent.FileOf(exe), s.settings.Children || !os.SameFile(command, exe), s.settings.Children); err != nil {
 		return err
 	}
 	s.Cmd = exec.Command(args[0], args[1:]...)
@@ -1166,7 +1166,7 @@ func (s *Session) begun() error {
 // Over is closed when the program has ended that a command started. The command
 // may go on for long before Done.
 func (s *Session) Over() <-chan struct{} {
-	if s.guest || s.Cmd != nil && s.visit.pid == s.Cmd.Process.Pid {
+	if s.guest || s.Cmd != nil && s.visit.pid == s.Cmd.Process.Pid && !s.door.pass {
 		return nil
 	}
 	return s.visit.over

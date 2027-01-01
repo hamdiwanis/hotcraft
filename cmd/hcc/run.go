@@ -640,6 +640,10 @@ func folder(db string) string {
 // script reports whether the command isn't the program, but starts it.
 func (r *runner) script() bool { return r.exe != r.args[0] }
 
+// several reports whether the program may start again, or more than once at a time,
+// without hcc.
+func (r *runner) several() bool { return r.script() || r.settings.Children }
+
 // done gets a value when the running command ends.
 func (r *runner) done() chan error {
 	if !r.started {
@@ -708,7 +712,7 @@ func (r *runner) absent(yet string) {
 
 // visits gets the program each time that the script starts it.
 func (r *runner) visits() <-chan *session.Visit {
-	if !r.started || !r.script() {
+	if !r.started || !r.several() {
 		return nil
 	}
 	return r.s.Visits()

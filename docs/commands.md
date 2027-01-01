@@ -36,6 +36,7 @@ what is started and how it is built. Some can be in a [settings file](settings.m
 | `-p DIR` | The folder with `compile_commands.json`. Without it, hcc looks in the program's folder, and for a test in each folder above it and the `build` folder there |
 | `-build CMD` | The command that builds the program. See [your build system](build-systems.md) |
 | `-exe FILE` | The program to edit, if a [script](#a-script-that-starts-the-program) starts it |
+| `-children` | Also edits the program where it [starts itself again](processes.md#a-program-that-starts-itself-again), such as a server that starts its workers |
 | `-manual` | Starts paused: saves [wait](#several-files-at-once) for `hcc patch` |
 | `-log FILE` | Writes hcc's messages to a file, for a program that uses the whole terminal. Read them with `tail -f FILE` in another one |
 | `-v` | Shows how long things took, whether saves of a file are faster now or why not, and the command for each file that hcc compiles |

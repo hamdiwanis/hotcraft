@@ -3485,13 +3485,14 @@ __attribute__((constructor)) static void start(void) {
 		return;
 	}
 	held = getenv("HOTCRAFT_HOLD") != 0;
-	// Programs this one starts are not being edited.
-	unsetenv("HOTCRAFT_SOCKET");
 	unsetenv("HOTCRAFT_HOLD");
-	leave_list("DYLD_INSERT_LIBRARIES", ":");
-	leave_list("LD_PRELOAD", ": ");
+	if (!(yes & 4)) { // else what this one starts has to knock too
+		unsetenv("HOTCRAFT_SOCKET");
+		leave_list("DYLD_INSERT_LIBRARIES", ":");
+		leave_list("LD_PRELOAD", ": ");
+	}
 	joined = 0;
 	if (enter(fd)) return;
 	follow_forks();
-	if (yes == 2) wait_begun();
+	if (yes & 2) wait_begun();
 }

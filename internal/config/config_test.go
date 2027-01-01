@@ -57,7 +57,7 @@ func TestFind(t *testing.T) {
 
 func TestMistakes(t *testing.T) {
 	for text, want := range map[string]string{
-		"{\n  \"build\": \"make\",\n  \"biuld\": \"make\"\n}":       `:3: there is no setting "biuld", only program, args, and, exe, build, compile_commands, log, ignore, add_options, drop_options, generate, generate_from, jobs, compile_limit, cache_size, on_patch, notify, manual`,
+		"{\n  \"build\": \"make\",\n  \"biuld\": \"make\"\n}":       `:3: there is no setting "biuld", only program, args, and, exe, children, build, compile_commands, log, ignore, add_options, drop_options, generate, generate_from, jobs, compile_limit, cache_size, on_patch, notify, manual`,
 		"{\n  \"Build\": \"make\"}":                                 `:2: there is no setting "Build"`,
 		"{\n\"build\": \"a\",\n\"build\": \"b\"}":                   `:3: "build" is there twice`,
 		"{\n\"program\": [\"a\"]}":                                  `:2: "program" has to be a text`,

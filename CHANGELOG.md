@@ -4,9 +4,15 @@ What changes for people who use hotcraft. The newest version comes first.
 
 ## Unreleased
 
+- `hcc attach` also works on Linux on ARM.
+- After `hcc attach`, a program that crashes waits for the next save and goes on from there, as
+  one that hcc started.
 - hcc starts faster: it keeps what the compiler made of your files, so the next start only
   compiles those that changed. That takes up to 2 GB in its cache, or what `cache_size` in
   [`hotcraft.json`](docs/settings.md) says.
+- With `-children`, hcc also edits the processes of the same program that your program starts
+  itself, and goes on with a program that starts itself again with `exec`. See
+  [the manual](docs/processes.md#a-program-that-starts-itself-again).
 
 ## 0.2.0 (1 January 2027)
 

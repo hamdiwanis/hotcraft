@@ -198,14 +198,18 @@ func ReadKnock(c *net.UnixConn) (k Knock, fork *Hello, pid int, err error) {
 }
 
 // Welcome connects to the program that has knocked. If wait is true, its own
-// code begins after Begun, or after a second or two (Linux).
-func Welcome(c *net.UnixConn, wait bool) (*Conn, error) {
+// code begins after Begun, or after a second or two (Linux). If pass is true, what
+// it starts knocks too.
+func Welcome(c *net.UnixConn, wait, pass bool) (*Conn, error) {
 	c.SetDeadline(time.Now().Add(patience))
 	defer c.SetDeadline(time.Time{})
 	pid := peer(c)
 	yes := byte(1)
 	if wait {
 		yes = 2
+	}
+	if pass {
+		yes |= 4
 	}
 	if _, err := c.Write([]byte{yes}); err != nil {
 		c.Close()

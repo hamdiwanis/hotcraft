@@ -51,9 +51,30 @@ run. If the program was patched with another version of a header that the librar
 uses, the two don't fit together, and with `-build` hcc builds and starts the program
 again.
 
-A process that goes on with `exec` runs a program of its own. hcc doesn't patch
-that, and names it if it is the same executable. To patch it too, start it with
-`-and` instead.
+A process that goes on with `exec` runs a program of its own. If that is the same
+executable, hcc patches it too with [`-children`](#a-program-that-starts-itself-again),
+and otherwise names it. Another program needs [`-and`](#programs-that-run-side-by-side),
+so hcc has to start it.
+
+## A program that starts itself again
+
+A server may start its workers as further processes of the same executable, or go on
+as a new process of itself with `exec`, to take over new settings. With `-children`,
+hcc edits those too:
+
+```bash
+hcc run -p build -children -- build/server --port 1
+```
+
+Or `"children": true` in a [settings file](settings.md). They are called `server 2`,
+`server 3` and so on, and the rest is as for [a script that starts the program several
+times](#a-script-that-starts-the-program-several-times): hcc edits those that run for more
+than a second, they get the earlier patches first, a save goes to all of them or to none,
+and a restart ends all of them and needs a build.
+
+hcc's library is then also loaded into everything else that your program starts, such as
+a shell or a compiler. There it does nothing. A process that the program starts with
+other environment variables than its own doesn't have it, and isn't edited.
 
 ## A script that starts the program several times
 
@@ -72,6 +93,7 @@ reads (`generate_from`), or it only edits the first one.
 An instance that you start without hcc, or that the program starts itself, only has
 what was in the last build. hcc names it if that is older than the patches.
 
-hcc can't patch those that the program starts, because it takes its own variables
-out of the program's environment. Otherwise its library would be loaded into
+hcc only patches those that the program starts with
+[`-children`](#a-program-that-starts-itself-again). Without that, it takes its own
+variables out of the program's environment. Otherwise its library would be loaded into
 everything that your program runs, such as a shell or a compiler.

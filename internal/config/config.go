@@ -24,6 +24,7 @@ type Settings struct {
 	Args            []string
 	And             []string
 	Exe             string
+	Children        bool
 	Build           string
 	CompileCommands string
 	Log             string
@@ -55,6 +56,7 @@ func (s *Settings) keys() []key {
 		{"args", &s.Args, list},
 		{"and", &s.And, list},
 		{"exe", &s.Exe, text},
+		{"children", &s.Children, "true or false"},
 		{"build", &s.Build, text},
 		{"compile_commands", &s.CompileCommands, text},
 		{"log", &s.Log, text},

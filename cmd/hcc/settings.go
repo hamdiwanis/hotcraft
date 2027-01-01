@@ -120,7 +120,7 @@ func (r *runner) toUse(f *trust.Foreign) string {
 
 func (r *runner) choices() session.Settings {
 	set := &r.settings
-	out := session.Settings{Ignored: set.Ignored, Add: set.AddOptions, Drop: set.DropOptions, Jobs: set.Jobs, CompileLimit: compileLimit, Keep: cacheSize}
+	out := session.Settings{Ignored: set.Ignored, Add: set.AddOptions, Drop: set.DropOptions, Jobs: set.Jobs, Children: set.Children, CompileLimit: compileLimit, Keep: cacheSize}
 	if set.CompileLimit != nil {
 		out.CompileLimit = time.Duration(*set.CompileLimit) * time.Second
 	}
