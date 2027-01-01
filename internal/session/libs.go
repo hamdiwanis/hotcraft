@@ -1453,7 +1453,15 @@ func (s *Session) plan(units []*unit, res *Result) (*search, error) {
 	reasons := slices.Concat(res.reasons, matched, q.orphans.Reasons)
 	for _, p := range all {
 		if p.in.prog.Unsure[p.unit.Source] == nil {
-			reasons = append(reasons, changedTypes(s.withoutTemplates(p, append(layout.Changed(p.types, p.next.types), q.back(p)...)), p.types, p.next.types, q.carried.types)...)
+			changed := append(layout.Changed(p.types, p.next.types), q.back(p)...)
+			if longer := p.longer(); len(longer) > 0 && len(q.carried.names) == 0 {
+				changed = slices.DeleteFunc(changed, func(n string) bool { // the linker refuses those that can't move
+					v, ok := strings.CutPrefix(n, "variable ")
+					v = v[strings.LastIndex(v, ":")+1:]
+					return ok && !strings.Contains(p.types[n]+p.next.types[n], "\n") && slices.ContainsFunc(longer, func(s string) bool { return strings.Contains(s, v) })
+				})
+			}
+			reasons = append(reasons, changedTypes(s.withoutTemplates(p, changed), p.types, p.next.types, q.carried.types)...)
 		}
 	}
 	if len(reasons)+len(first) == 0 {
@@ -2025,6 +2033,11 @@ func (s *Session) change(mods []*module, patches []*link.Patch, units map[*part]
 	if err := s.needed(res); err != nil {
 		return err
 	}
+	if why, err := s.longer(mods, patches); err != nil {
+		return err
+	} else if len(why) > 0 {
+		return &link.Restart{Reasons: demangle(why)}
+	}
 	if held, err := s.holders(patches, res.Stays != ""); err != nil {
 		return err
 	} else if len(held) > 0 {
@@ -2368,6 +2381,9 @@ func aliasTemplates(files []string, built int64) []string {
 	}
 	return slices.DeleteFunc(slices.Collect(maps.Keys(is)), func(n string) bool { return !is[n] })
 }
+
+// longer lists the arrays of a file that only have another number of elements now.
+func (p *part) longer() []string { return layout.Longer(p.types, p.next.types) }
 
 func changedTypes(names []string, old, new layout.Types, carried map[string]bool) []string {
 	var out []string

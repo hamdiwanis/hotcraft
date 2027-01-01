@@ -119,6 +119,10 @@ func TestTables(t *testing.T) {
 					{"held[] = {5, 6}", "held[] = {5, 6, 7}", "holder"},
 					{"levels[] = {1, 2}", "levels[] = {1, 2, 3}", "the type of levels changed"},
 				} {
+					if level == "-O0" && e[2] != "holder" { // hcc sees that the program only reads it
+						check(a.edit("main"+ext, e[0], e[1]))
+						continue
+					}
 					a.refused(a.edit("main"+ext, e[0], e[1]), e[2])
 					a.want(a.next(), "pid", first["pid"], "hold", "8")
 					a.edit("main"+ext, e[1], e[0])

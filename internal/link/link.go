@@ -118,6 +118,7 @@ type Change struct {
 	Old    bool      // a spare file that was there when the program was built
 	Keep   []string  // functions to load although nothing calls them
 	Recast []string  // functions whose parameters or result changed
+	Longer []string  // arrays with another number of elements
 	Apart  *obj.File // the same with an init_priority for the Unsplit variables, or nil
 	Why    string    // there is none
 
@@ -177,6 +178,7 @@ type Patch struct {
 	Fresh              []string   // new variables that are set up
 	Kept               []string   // variables whose new initial value was not applied
 	Values             []Value    // those of them that could have it
+	Longer             []Value    // tables that get a new place with another size
 	Unset              []Unset    // those of them that may have no value yet
 	Moved              []Moved    // constants with a new address
 	Behind             []Moved    // variables with new memory, which start anew
@@ -253,6 +255,7 @@ type linker struct {
 	waits    []holder        // variables that no file has, for strand
 	missing  []string
 	images   []valueImage
+	grown    map[string]bool              // arrays that got a new place
 	twice    bool                         // two files define the same
 	bare     map[string]map[string]string // by source: its static symbols, by bare name
 	aliases  map[uint64][]symbol          // by address
@@ -485,6 +488,13 @@ func (l *linker) compareAll() {
 			l.compare(c.Source, c.New, a)
 		}
 	}
+	for _, c := range l.changes {
+		for _, n := range c.Longer {
+			if !l.grown[n] {
+				l.reason("%s", TypeChanged(n))
+			}
+		}
+	}
 	for _, u := range l.users(saved) {
 		l.change(l.was(u.source, u.atom), u.source, u.source, u.file, u.atom)
 	}
@@ -521,6 +531,9 @@ func (l *linker) compare(source string, f *obj.File, a *obj.Atom) {
 	}
 	if k.FP == dropped {
 		l.reason("%s stands for something else now (an alias)", a.Name())
+		return
+	}
+	if l.grow(source, f, a, k) {
 		return
 	}
 	if l.carry && a.Kind != obj.Text {

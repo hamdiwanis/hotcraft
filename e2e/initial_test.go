@@ -183,9 +183,134 @@ func TestInitialPointers(t *testing.T) {
 				a.want(a.next(), append(c.pairs, "pid", pid)...)
 			}
 
-			// A new function in a table, and a table with one more entry.
-			contains(t, a.edit(main, "static int low", "static int three(void) { return 3; }\nstatic int low", "two, 5", "three, 5"), "kept the current value of commands")
-			a.want(a.next(), "run", "2", "pid", pid)
+			contains(t, a.edit(main, "static int low", "static int three(void) { return 3; }\nstatic int low", "two, 5", "three, 5"), "✓ commands has its new initial value now")
+			a.want(a.next(), "run", "3", "pid", pid)
+		})
+	}
+}
+
+const longerTables = `#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+static int one(void) { return 1; }
+static int two(void) { return 2; }
+static struct command { const char *name; int (*run)(void); } commands[] = {{"one", one}, {"two", two}};
+int levels[] = {1, 2, 3};
+static char title[] = "first";
+static char passed[] = "name";
+static int used[] = {1, 2};
+static int held[] = {1, 2};
+static int count(void) { return sizeof commands / sizeof *commands; }
+static int run(const char *name) {
+	for (int i = 0; i < count(); i++) if (!strcmp(commands[i].name, name)) return commands[i].run();
+	return 0;
+}
+static int sum(void) {
+	int all = 0;
+	for (unsigned i = 0; i < sizeof levels / sizeof *levels; i++) all += levels[i];
+	return all;
+}
+static int uses(void) { return used[0]++ > 0 ? (int)(sizeof used / sizeof *used) : 0; }
+static int letters(void) { int n = 0; while (title[n]) n++; return n; }
+static const char *name(void) { return passed; }
+static void show(int tick, int h) { printf("tick=%d pid=%d count=%d one=%d three=%d sum=%d letters=%d name=%s uses=%d held=%d\n", tick, (int)getpid(), count(), run("one"), run("three"), sum(), letters(), name(), uses(), h); }
+int main(void) {
+	int *h = held;
+	for (int tick = 1;; tick++) {
+		show(tick, h[1]);
+		fflush(stdout);
+		usleep(20000);
+	}
+}
+`
+
+// A table that the program only reads can get more or fewer entries.
+func TestLongerTable(t *testing.T) {
+	t.Parallel()
+	for _, ext := range []string{"c", "cpp"} {
+		t.Run(ext, func(t *testing.T) {
+			t.Parallel()
+			main := "main." + ext
+			a := buildFiles(t, map[string]string{main: longerTables}, func(string) []string { return []string{"-g", "-O0"} })
+			a.startBuild()
+			pid := a.next()["pid"]
+			for _, c := range []struct {
+				edits []string
+				pairs []string
+			}{
+				{[]string{`{"two", two}`, `{"two", two}, {"three", one}`}, []string{"count", "3", "one", "1", "three", "1"}},
+				{[]string{`{"three", one}`, `{"three", two}`}, []string{"count", "3", "three", "2"}},
+				{[]string{"static struct command", "static int three(void) { return 3; }\nstatic struct command", `, {"three", two}`, `, {"3", three}, {"three", three}`}, []string{"count", "4", "three", "3"}},
+				{[]string{"{1, 2, 3}", "{1, 2, 3, 4}"}, []string{"sum", "10"}},
+				{[]string{"{1, 2, 3, 4}", "{5, 6}"}, []string{"sum", "11"}},
+				{[]string{"{5, 6}", "{5, 7}"}, []string{"sum", "12"}},
+				{[]string{`"first"`, `"the_second_title"`}, []string{"letters", "16"}},
+				{[]string{`"the_second_title"`, `"3"`}, []string{"letters", "1"}},
+			} {
+				if said := a.edit(main, c.edits...); !strings.Contains(said, "✓ ") {
+					t.Errorf("%s: %s", c.edits, said)
+				}
+				a.want(a.next(), append(c.pairs, "pid", pid)...)
+			}
+			for _, c := range []struct{ old, new, why string }{
+				{`"name"`, `"names"`, "the type of passed changed"},
+				{"used[] = {1, 2}", "used[] = {1, 2, 3}", "the type of used changed"},
+				{"held[] = {1, 2}", "held[] = {1, 4, 3}", "main runs until the program ends, and can't go on in its new code: line 28 changed"},
+			} {
+				contains(t, a.edit(main, c.old, c.new), "↻ not patched, a restart is needed\n", c.why)
+				a.poll("the program to start again", func() bool { return a.next()["pid"] != pid })
+				pid = a.next()["pid"]
+			}
+		})
+	}
+}
+
+// Two files use the table, or the table is in a library.
+func TestLongerTableElsewhere(t *testing.T) {
+	t.Parallel()
+	for _, in := range []string{"program", "library", "both"} {
+		t.Run(in, func(t *testing.T) {
+			t.Parallel()
+			files := map[string]string{
+				"table.h": "struct entry { const char *name; int n; };\n#define MANY 2\n#define ENTRIES {\"a\", 1}, {\"b\", 2}\nextern struct entry entries[MANY];\nint all(void);\n",
+				"table.c": "#include \"table.h\"\nstruct entry entries[MANY] = {ENTRIES};\nint all(void) { int n = 0; for (unsigned i = 0; i < sizeof entries / sizeof *entries; i++) n += entries[i].n; return n; }\n",
+				"main.c": `#include "table.h"
+#include <stdio.h>
+#include <unistd.h>
+static int last(void) { return entries[sizeof entries / sizeof *entries - 1].n; }
+int main(void) {
+	for (int tick = 1;; tick++) {
+		printf("tick=%d pid=%d all=%d last=%d\n", tick, (int)getpid(), all(), last());
+		fflush(stdout);
+		usleep(20000);
+	}
+}
+`,
+			}
+			if in == "library" {
+				files["main.c"] = strings.Replace(files["main.c"], "entries[sizeof entries / sizeof *entries - 1].n", "3", 1)
+			}
+			a := buildFiles(t, files, func(string) []string { return []string{"-g", "-O0", "-fPIC"} })
+			cc := []string{env("CC", "cc"), "-g", "-o", "app", "main.c.o", "table.c.o"}
+			if in != "program" {
+				so := []string{env("CC", "cc"), "-g", "-shared", "table.c.o", "-o", "table.so"}
+				if runtime.GOOS == "darwin" {
+					so = append(so, "-install_name", "@rpath/table.so")
+				}
+				a.sh(so...)
+				cc[len(cc)-1] = "table.so"
+				cc = append(cc, "-Wl,-rpath,"+a.dir)
+			}
+			a.sh(cc...)
+			a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+			pid := a.next()["pid"]
+			said := a.edit("table.h", "MANY 2", "MANY 3", `{"b", 2}`, `{"b", 2}, {"c", 3}`)
+			if in == "both" {
+				contains(t, said, "entries has moved, and another part of the program uses it too")
+				return
+			}
+			contains(t, said, "✓ patched all")
+			a.want(a.next(), "all", "6", "last", "3", "pid", pid)
 		})
 	}
 }

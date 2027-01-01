@@ -214,8 +214,11 @@ func (o *operators) variable(d *data, e *dwarf.Entry, scope, name, in string, ou
 		t, err := typeName(d, typed, false, 0)
 		at, _ := o.objects.address(loc)
 		// On Linux, the linker compares the sizes of the others.
-		if err == nil && (runtime.GOOS == "linux" || o.objects.constant[at]) {
-			t, err = table(d, typed, t)
+		if err == nil {
+			t, err = table(d, typed, t, runtime.GOOS == "linux" || o.objects.constant[at])
+		}
+		if symbol := o.objects.find(loc); err == nil && symbol != "" && strings.Contains(t, array) {
+			out["array "+symbol] = t
 		}
 		out.add("variable "+scope+name, t, in)
 		return err
@@ -453,7 +456,7 @@ var frame = regexp.MustCompile(`\.(Frame|coro_frame_ty)\b`)
 func Changed(old, new Types) []string {
 	var out []string
 	for n, l := range new {
-		if o, ok := old[n]; ok && n != Compiler && !strings.HasPrefix(n, "object ") && !holder.MatchString(n) && !frame.MatchString(n) && compare(n, o, l) != alike {
+		if o, ok := old[n]; ok && n != Compiler && !strings.HasPrefix(n, "object ") && !strings.HasPrefix(n, "array ") && !holder.MatchString(n) && !frame.MatchString(n) && compare(n, o, l) != alike {
 			out = append(out, n)
 		}
 	}
@@ -553,7 +556,7 @@ func After(old, new Types) Types {
 	for n, l := range old {
 		now, ok := new[n]
 		switch {
-		case !ok && !strings.HasPrefix(n, "object ") && !strings.HasPrefix(n, "carries "):
+		case !ok && !strings.HasPrefix(n, "object ") && !strings.HasPrefix(n, "carries ") && !strings.HasPrefix(n, "array "):
 			out[n] = l
 		case ok && nameless.MatchString(n) && !strings.Contains(n, "lambda"): // several structs without a name
 			for _, l := range strings.Split(l, "\n") {
@@ -561,7 +564,7 @@ func After(old, new Types) Types {
 					out.add(n, l, "")
 				}
 			}
-		case ok && now != l && !strings.HasPrefix(n, "object "): // also those in functions that are gone
+		case ok && now != l && !strings.HasPrefix(n, "object ") && !strings.HasPrefix(n, "array "): // also those in functions that are gone
 			is, _ := byFunction(now)
 			for _, l := range strings.Split(l, "\n") {
 				if l, in, _ := strings.Cut(l, "\t"); is[in] == nil {
@@ -1019,7 +1022,7 @@ func typeName(d *data, e *dwarf.Entry, behind bool, depth int) (string, error) {
 
 // table names a constant array without the number of its elements: a longer or
 // shorter one gets a new place, like any constant with a new value.
-func table(d *data, e *dwarf.Entry, name string) (string, error) {
+func table(d *data, e *dwarf.Entry, name string, loose bool) (string, error) {
 	r, constant := d.Reader(), false
 	for range 16 {
 		off, ok := e.Val(dwarf.AttrType).(dwarf.Offset)
@@ -1037,17 +1040,48 @@ func table(d *data, e *dwarf.Entry, name string) (string, error) {
 			constant = true
 		case dwarf.TagArrayType:
 			el, err := typeName(d, t, false, 0)
-			if err != nil || !constant && !strings.HasPrefix(el, dwarf.TagConstType.String()+"(") {
+			if err != nil {
 				return name, err
 			}
-			_, more := dimensions(r, t)
-			return "constant " + el + "[]" + more, nil
+			first, more := dimensions(r, t)
+			if constant = constant || strings.HasPrefix(el, dwarf.TagConstType.String()+"("); constant && loose {
+				return "constant " + el + "[]" + more, nil
+			} else if constant {
+				return name, nil
+			}
+			return el + array + first + more, nil
 		default:
 			return name, nil
 		}
 		e = t
 	}
 	return name, nil
+}
+
+const array = " of "
+
+// Longer lists the symbols of arrays that only have another number of elements now.
+func Longer(old, new Types) (out []string) {
+	for n, l := range new {
+		if symbol, ok := strings.CutPrefix(n, "array "); ok && longer(old[n], l) {
+			out = append(out, symbol)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+func longer(old, new string) bool {
+	el, was, ok := strings.Cut(old, array+"[")
+	same, is, still := strings.Cut(new, array+"[")
+	if !ok || !still || el != same || old == new || strings.Contains(old+new, "\n") {
+		return false
+	}
+	_, was, _ = strings.Cut(was, "]")
+	_, is, _ = strings.Cut(is, "]")
+	was, in, _ := strings.Cut(was, "\t")
+	is, now, _ := strings.Cut(is, "\t")
+	return was == is && in == now
 }
 
 // dimensions names the sizes of an array, of which r reads the children.

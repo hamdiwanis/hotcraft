@@ -670,6 +670,9 @@ func (q *search) adapt() {
 			}
 			p := q.behind[i][j]
 			c.Fresh, c.Recast = q.carried.fresh[p], q.recast(i, c.Source, p.types, p.next.types)
+			if c.Longer = nil; len(q.carried.names) == 0 {
+				c.Longer = p.longer()
+			}
 			if p.used {
 				c.Keep = hooksOf(c.New)
 			}

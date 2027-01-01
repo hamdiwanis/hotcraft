@@ -43,12 +43,33 @@ func (s *Session) tune(mods []*module, patches []*link.Patch, res *Result) error
 	return nil
 }
 
-// tunes reports whether a variable still has its old initial value, and nothing else can use
-// it. What stays of that gets into the new one.
+// longer returns the reasons why tables can't have their new size.
+func (s *Session) longer(mods []*module, patches []*link.Patch) (why []string, err error) {
+	for i, p := range patches {
+		for _, v := range p.Longer {
+			if ok, err := s.untouched(mods[i], &v); err != nil {
+				return nil, err
+			} else if !ok {
+				why = append(why, link.TypeChanged(v.Name))
+			}
+		}
+	}
+	return why, nil
+}
+
+// tunes reports whether a variable can get its new initial value, and puts into that what
+// stays of the old one.
 func (s *Session) tunes(m *module, v *link.Value) (bool, error) {
 	if m != s.exe && !s.Conn.Forks.None() {
 		return false, nil
 	}
+	ok, err := s.untouched(m, v)
+	return ok && !s.inOld(v.Name), err
+}
+
+// untouched reports whether a variable still has its old initial value, and nothing that
+// hcc has no source of can use it.
+func (s *Session) untouched(m *module, v *link.Value) (bool, error) {
 	for _, at := range v.At {
 		now, err := s.Conn.Read(at, uint64(len(v.Was)))
 		if errors.Is(err, agent.ErrRefused) {
@@ -73,7 +94,7 @@ func (s *Session) tunes(m *module, v *link.Value) (bool, error) {
 			return false, err
 		}
 	}
-	return !s.inOld(v.Name), nil
+	return true, nil
 }
 
 func (s *Session) leads(to uint64, p link.Pointer) (bool, error) {

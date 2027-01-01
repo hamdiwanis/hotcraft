@@ -28,50 +28,40 @@ type Pointer struct {
 
 const maxValue = 1 << 16
 
+func TypeChanged(name string) string { return "the type of " + name + " changed" }
+
+// grow reports whether an array has another number of elements. It gives it a new place, and
+// every function that uses it a new version, if nothing could have set it.
+func (l *linker) grow(source string, f *obj.File, a *obj.Atom, k *Known) bool {
+	i := slices.IndexFunc(l.changes, func(c Change) bool { return c.Source == source && slices.Contains(c.Longer, a.Name()) })
+	if i < 0 {
+		return false
+	}
+	_, v, ok := l.unset(source, f, a, k)
+	if !ok || len(v.At) > 1 || !l.own(k) || a.Kind != obj.Data && a.Kind != obj.BSS {
+		return true
+	}
+	if l.grown == nil {
+		l.grown = map[string]bool{}
+	}
+	l.grown[a.Name()] = true
+	l.patch.Longer = append(l.patch.Longer, v)
+	l.moveConst(f, source, a, k)
+	return true
+}
+
 // tune notes the new initial value of a variable if nothing could have set it.
 func (l *linker) tune(source string, f *obj.File, a *obj.Atom, k *Known) {
+	d, v, ok := l.unset(source, f, a, k)
+	if !ok || d.Size != a.Size || slices.ContainsFunc(a.Relocs, func(r obj.Reloc) bool { return !isAddress(a, r) }) {
+		return
+	}
 	old := l.Objects[source]
-	if old == nil || l.carry || k.TLS || k.Shared || a.Size == 0 || a.Size > maxValue || a.Kind == obj.TLS {
-		return
-	}
-	d := old.Defs[a.Name()]
-	if d == nil || d.Atom == nil || d.Off != 0 || d.Atom.Size != a.Size || d.Atom.Kind != obj.Data && d.Atom.Kind != obj.BSS {
-		return
-	}
-	was, ok := l.leads(source, old, d.Atom)
-	if !ok {
-		return
-	} else if _, ok := l.leads(source, f, a); !ok {
-		return
-	} else if !l.onlyReads(source, old, d.Atom) || !l.onlyReads(source, f, a) {
-		return
-	}
-	if a.Names[0].Global {
-		for _, m := range append([]*linker{l}, l.peers...) {
-			for src, o := range m.objects {
-				if (m != l || src != source) && !m.onlyReads(src, o, a) {
-					return
-				}
-			}
-			for _, c := range m.changes {
-				if o := m.Objects[c.Source]; o != nil && (m != l || c.Source != source) && !m.onlyReads(c.Source, o, a) {
-					return
-				}
-			}
-		}
-	}
-	at, ok := l.instances(k, a.Name())
-	if !ok {
-		return
-	}
-	value := func(a *obj.Atom) []byte {
-		return append(slices.Clone(a.Data), make([]byte, a.Size-uint64(len(a.Data)))...)
-	}
-	v := Value{Name: a.Name(), At: at, Was: value(d.Atom), Is: value(a), Pointers: was}
+	v.Is = contents(a)
 	image := &obj.Atom{Kind: obj.Data, Data: v.Is, Size: a.Size, Align: 8}
 	texts := map[string]*obj.Atom{}
 	for _, r := range a.Relocs {
-		if slices.ContainsFunc(d.Atom.Relocs, func(o obj.Reloc) bool { return o.Off == r.Off && old.Target(d.Atom, o) == f.Target(a, r) }) {
+		if slices.ContainsFunc(d.Relocs, func(o obj.Reloc) bool { return o.Off == r.Off && old.Target(d, o) == f.Target(a, r) }) {
 			v.Stay = append(v.Stay, r.Off)
 			continue
 		}
@@ -91,6 +81,44 @@ func (l *linker) tune(source string, f *obj.File, a *obj.Atom, k *Known) {
 	l.patch.Values = append(l.patch.Values, v)
 }
 
+func contents(a *obj.Atom) []byte {
+	return append(slices.Clone(a.Data), make([]byte, a.Size-uint64(len(a.Data)))...)
+}
+
+// unset returns what a variable was and its old initial value, if nothing that hcc has the
+// source of sets it.
+func (l *linker) unset(source string, f *obj.File, a *obj.Atom, k *Known) (*obj.Atom, Value, bool) {
+	var v Value
+	old := l.Objects[source]
+	if old == nil || l.carry || k.TLS || k.Shared || a.Size == 0 || a.Size > maxValue || a.Kind == obj.TLS {
+		return nil, v, false
+	}
+	d := old.Defs[a.Name()]
+	if d == nil || d.Atom == nil || d.Off != 0 || d.Atom.Size > maxValue || d.Atom.Kind != obj.Data && d.Atom.Kind != obj.BSS {
+		return nil, v, false
+	}
+	was, ok := l.leads(source, old, d.Atom)
+	if !ok || !l.onlyReads(source, old, d.Atom) || !l.onlyReads(source, f, a) {
+		return nil, v, false
+	}
+	if a.Names[0].Global {
+		for _, m := range append([]*linker{l}, l.peers...) {
+			for src, o := range m.objects {
+				if (m != l || src != source) && !m.onlyReads(src, o, a) {
+					return nil, v, false
+				}
+			}
+			for _, c := range m.changes {
+				if o := m.Objects[c.Source]; o != nil && (m != l || c.Source != source) && !m.onlyReads(c.Source, o, a) {
+					return nil, v, false
+				}
+			}
+		}
+	}
+	at, ok := l.instances(k, a.Name())
+	return d.Atom, Value{Name: a.Name(), At: at, Was: contents(d.Atom), Pointers: was}, ok
+}
+
 // valueImage is where a new initial value gets its pointers.
 type valueImage struct {
 	value int
@@ -104,11 +132,16 @@ func (l *linker) readImages() {
 	}
 }
 
+// isAddress reports whether a reference is the address of something, which is right wherever it is.
+func isAddress(a *obj.Atom, r obj.Reloc) bool {
+	return r.Kind == obj.Abs64 && r.Sub == nil && r.Sym != nil && !r.ThreadLocal && r.Off+8 <= a.Size
+}
+
 // leads lists the pointers in a variable. It reports false if one isn't to a text or to
 // something that the program has.
 func (l *linker) leads(source string, f *obj.File, a *obj.Atom) (out []Pointer, ok bool) {
 	for _, r := range a.Relocs {
-		if r.Kind != obj.Abs64 || r.Sub != nil || r.Sym == nil || r.ThreadLocal || r.Off+8 > a.Size {
+		if !isAddress(a, r) {
 			return nil, false
 		}
 		p := Pointer{Off: r.Off}

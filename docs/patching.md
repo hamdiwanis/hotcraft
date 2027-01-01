@@ -61,13 +61,16 @@ undo what the program did. That is so if
 - code sets the variable, or passes its address on. A pointer to it in a local variable, as
   in `struct enemy *e = &enemies[i];`, is fine if the function only reads through that. hcc
   looks at all code that could use the variable, not only at what ran
-- it gets a pointer to a new function or variable
 - it is larger than 64 KiB, thread-local, or in a file that is built with optimisation
 - a function that still runs its old code uses it, and changed in the same save
 - something that hcc has no source of uses it, or could find it by its name.
 
 What the program has copied from the variable before, such as a pointer to the old text,
 stays as it is.
+
+Under the same conditions, an array can get more or fewer elements, such as another command
+in a table of commands. It then gets new memory, and hcc loads every function that uses it
+again. Otherwise, that needs a restart. A `const` array always can, as nothing changes it.
 
 ## Coroutines
 
