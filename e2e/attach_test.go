@@ -221,9 +221,13 @@ func testAttachBlocked(t *testing.T, args ...string) {
 	counts := []string{"lost", "read", "sem", "poll", "select", "sleep", "recv", "epoll", "sigwait", "semop", "early"}
 	was, stuck := map[string]int{}, 0
 	if runtime.GOOS == "darwin" { // while lldb attaches, macOS can end calls and lose signals
-		time.Sleep(2500 * time.Millisecond) // the program looks for a lost one after 2 s
-		st := a.next()
-		stuck = st.num("stuck")
+		var st state
+		for stuck = -1; ; stuck = st.num("stuck") { // the program looks for a lost one after 2 s, and again if it stood still that long
+			time.Sleep(2500 * time.Millisecond)
+			if st = a.next(); st.num("stuck") == stuck {
+				break
+			}
+		}
 		for _, c := range counts {
 			if was[c] = st.num(c); was[c] > 2 {
 				t.Errorf("attaching ended too many calls or lost too many signals: %v", st)
