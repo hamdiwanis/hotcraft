@@ -218,7 +218,7 @@ func keptAll(t *testing.T, text string, flags, args []string, found, all bool) {
 		kept, whole := threads[0].Kept(cmd.Process.Pid, nil)
 		is := false
 		for to, k := range kept {
-			is = is || k.PC > waits && k.PC < waits+16 && k.FP > 0 && k.SP >= threads[0].SP && k.SP < to
+			is = is || k.PC > waits && k.PC <= waits+16 && k.FP > 0 && k.SP >= threads[0].SP && k.SP < to
 		}
 		if is == found && whole == all {
 			right++
