@@ -45,8 +45,9 @@ it can't know, and what it can't do. The
   compressed pointer still leads to the old one.
 - **Some wrong options.** If `compile_commands.json` has another `-D` than your build,
   hcc only sees that if the file's code differs because of it.
-- **A change in `CMakeLists.txt` or a `Makefile`,** until you save a source file too.
-  If that only compiles with the change, type `hcc restart`: with `-build`, it builds.
+- **A change in `CMakeLists.txt` or a `Makefile`,** if you run hcc without `-build`, or if the
+  file isn't next to your sources or in a folder above them. With `-build`, hcc says that the
+  change needs a restart.
 - **Some files with compiler options.** hcc reads `@FILE`, `--config=./FILE` and
   `-specs=FILE` again when they change. It doesn't see that for a `--config` without a
   folder in it. If hcc learned the commands from the build, it also misses a change
@@ -74,7 +75,9 @@ after Ctrl-Z. `epoll_wait` and sockets with a timeout wait their full time again
   with `-mno-global-merge`.
 - **A breakpoint at the start of a very small function** is where hcc's jump must go.
   Then hcc doesn't patch that function, and says so.
-- **A large program leaves less room for new code:** a jump only reaches 128 MiB.
+- **A large program leaves less room for new code:** a jump only reaches 128 MiB. Each
+  `hcc attach` that patched a library or counted calls with `hcc ran` also leaves something
+  there. After about 6 such times, the program needs a restart.
 
 ## On a Mac
 

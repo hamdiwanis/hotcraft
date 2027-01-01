@@ -19,7 +19,7 @@ Without a program, it only checks the computer.
 | What you see | Why |
 |---|---|
 | `waiting for hcc patch: main.cpp` | Somebody has typed `hcc pause`, or started hcc with [`-manual`](commands.md#several-files-at-once) |
-| hcc says nothing | It doesn't watch this file. It says so if the file belongs to another program. After a change in `CMakeLists.txt`, save a source too, or type `hcc restart` if that doesn't compile. `ignore` in the [settings](settings.md) also leaves files out |
+| hcc says nothing | It doesn't watch this file. It says so if the file belongs to another program. A change in `CMakeLists.txt` needs a build; with `-build`, hcc says so. `ignore` in the [settings](settings.md) also leaves files out |
 | `no function changed` | The compiled code is the same, for example after a new comment. Or the change is in a macro or template that nothing uses |
 | `still running its old code: serve. It gets the new code when it is called again` | The function hasn't returned since, for example because it waits for input |
 | `still using the old levels: run. It gets the new data when it is called again` | The call of `run` has a pointer to the constant as it was |

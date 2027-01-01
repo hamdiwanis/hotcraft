@@ -10,6 +10,8 @@ What changes for people who use hotcraft. The newest version comes first.
 - hcc starts faster: it keeps what the compiler made of your files, so the next start only
   compiles those that changed. That takes up to 2 GB in its cache, or what `cache_size` in
   [`hotcraft.json`](docs/settings.md) says.
+- With `-build`, hcc says so when you save `CMakeLists.txt`, a `Makefile` or the like, and then
+  builds at the next restart.
 - With `-children`, hcc also edits the processes of the same program that your program starts
   itself, and goes on with a program that starts itself again with `exec`. See
   [the manual](docs/processes.md#a-program-that-starts-itself-again).

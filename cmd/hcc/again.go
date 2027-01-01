@@ -132,7 +132,7 @@ func (r *runner) startAgain(saved time.Time, anyway bool) error {
 	if r.first != nil {
 		return r.askFirst()
 	}
-	if r.command != "" && (r.several() || os.Getenv("HOTCRAFT_RESTART") == "build") {
+	if r.command != "" && (r.several() || os.Getenv("HOTCRAFT_RESTART") == "build" || len(r.unbuiltRecipes()) > 0) {
 		return r.rebuild(saved)
 	}
 	defer r.trying()()

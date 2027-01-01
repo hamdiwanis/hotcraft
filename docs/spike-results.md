@@ -1796,8 +1796,9 @@ new code doesn't fit. If only the nested one changes, old code gets it too.
 - A restart loses the program's state, and processes that it started are left
   alone: one that holds a port may keep the new program from using it.
 - Only sources, headers, `compile_commands.json` and the files that its commands
-  read options from (`@FILE`, `--config`, `-specs`) are watched. After a change
-  to `CMakeLists.txt`, save a source too.
+  read options from (`@FILE`, `--config`, `-specs`) are watched. With `-build`, hcc also
+  says so if a file that says how to build was saved, such as `CMakeLists.txt`, and builds
+  at the next restart.
 - New files are only found next to the known ones, and in new folders there. For
   others, `compile_commands.json` has to list them.
 - Old code stays in the program's memory, as something may still use it. A save

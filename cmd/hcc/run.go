@@ -73,9 +73,10 @@ type runner struct {
 	uncounted map[string]bool   // files whose deletion says nothing yet, see state
 	owed      map[string]bool   // files that only a restart which failed has handled
 	doubted   map[string]bool   // files that the last build may not have as they are
-	writes    map[string]bool   // files that changed in one build after the other, so it may write them itself
-	blamed    bool              // the last restart that failed told of a mistake
-	starts    int               // how often the program was started
+	recipes   recipes
+	writes    map[string]bool // files that changed in one build after the other, so it may write them itself
+	blamed    bool            // the last restart that failed told of a mistake
+	starts    int             // how often the program was started
 	stuck     *stuck
 	unstarted unstarted
 	quiet     int                  // the news that was looked at without finding a change, or 0
@@ -932,6 +933,7 @@ func (r *runner) look() error {
 	}
 	if !own && !r.team.idle(r, began) {
 		if r.quiet == 0 && !r.elsewhere() {
+			r.recipesSaved()
 			r.quiet = news
 		}
 		r.unpatched()

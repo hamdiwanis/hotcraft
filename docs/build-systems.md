@@ -23,11 +23,9 @@ hcc run -build "cmake --build build" -- build/app
 
 If CMake puts the program further down, such as in `build/bin`, add `-p build`.
 
-After a change in `CMakeLists.txt`, save a source file too: hcc only watches
-sources, headers, `compile_commands.json`, and files that its commands read options
-from, such as `@options.txt`. If the source only compiles with the change, hcc says
-`compile error`, and that `CMakeLists.txt was saved after the last build`. Type
-`hcc restart` then, which runs the build.
+After a change in `CMakeLists.txt` or another file that says how to build, hcc says that it
+`counts from the next build on`. Press Ctrl-\ or type `hcc restart`: then it builds. A save
+that needs a restart anyway brings the change along too.
 
 ## CMake with Make
 

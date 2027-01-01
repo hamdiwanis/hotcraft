@@ -387,6 +387,7 @@ func (r *runner) rebuild(saved time.Time) error {
 		return err
 	}
 	r.seen = r.used() // what only the compiler finds is new when it has found it
+	r.recipesBuilt()
 	if r.verbose {
 		r.say("·", "build %v, read the new build %v (%d files compiled again), stop and start %v", b.built.Round(time.Millisecond), b.read.Round(time.Millisecond), b.compiled, time.Since(stopped).Round(time.Millisecond))
 	}

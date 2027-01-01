@@ -280,6 +280,36 @@ func TestPrecompiledDuringBuild(t *testing.T) {
 	}
 }
 
+// Nothing but the build reads these files, so a restart has to run it.
+func TestBuildFileSaved(t *testing.T) {
+	t.Parallel()
+	a := two(t, nil)
+	a.remove("compile_commands.json")
+	cc := env("CC", "cc")
+	a.write("flags.mk", "FLAGS = -g -O0 -Iinc -DSTEP=1\n")
+	a.write("Makefile", "include flags.mk\napp: main.o part.o other.o\n\t"+cc+" -g -o app -pthread main.o part.o other.o\n%.o: %.c flags.mk\n\t"+cc+" $(FLAGS) -c $< -o $@\n")
+	replace(t, a.dir+"/other.c", "return 1;", "return STEP;")
+	a.cwd = a.dir
+	a.begin(os.Getenv("HOTCRAFT_FAST"), "run", "-v", "-build", "make", "--", "./app", a.dir)
+	a.waitLog("watching")
+	first := a.next()
+	a.want(first, "other", "1")
+	time.Sleep(100 * time.Millisecond)
+	replace(t, a.dir+"/flags.mk", "STEP=1", "STEP=2")
+	a.waitLog("flags.mk saved. That counts from the next build on: type hcc restart")
+	a.want(a.next(), "pid", first["pid"], "other", "1")
+	a.restart()
+	now := a.next()
+	a.want(now, "other", "2")
+	a.patched(a.edit("other.c", "return STEP;", "return STEP + 5;"), "other")
+	a.want(a.next(), "other", "7", "pid", now["pid"])
+	from := len(a.snapshot(&a.log))
+	a.restart()
+	if said := strings.Join(a.snapshot(&a.log)[from:], "\n"); strings.Contains(said, "building") || strings.Contains(said, "saved") {
+		t.Errorf("a restart without a change: %s", said)
+	}
+}
+
 // A new option needs a build before hcc knows it.
 func TestNewOptionInMakefile(t *testing.T) {
 	t.Parallel()
