@@ -112,6 +112,11 @@ func (l *linker) open(c Change, was *obj.File, olds []retired) {
 	}
 	own := func(n string) bool { return l.Globals[n] != nil }
 	throws := func(n string) bool {
+		if defines(was, n) && !slices.ContainsFunc(append([]*linker{l}, l.peers...), func(m *linker) bool {
+			return slices.ContainsFunc(m.changes, func(o Change) bool { return o.New != nil && defines(o.New, n) })
+		}) {
+			return false // nothing calls it any more but old code
+		}
 		return more(throwers(c.New, n, own), throwers(was, n, own))
 	}
 	for _, o := range olds {

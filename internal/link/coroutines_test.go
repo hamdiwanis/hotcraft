@@ -165,6 +165,14 @@ func TestCoroutines(t *testing.T) {
 				if l := p.live(t, left, Change{Source: "b.c", New: read(head + moves)}); len(l.Begun) > 0 {
 					t.Errorf("moved to another file: new ones of %q", l.Begun)
 				}
+
+				// Only one of the two can throw, so clang only needs unhandled_exception there.
+				const calm = "int any(int);\nstatic int step(int x) { return x + 1; }\nGen one() { for (int n = 0;;) { n = step(n); co_yield n; } }\n"
+				p = started("linux", map[string]*obj.File{"a.c": read(head + calm)})
+				p.Lookup = func(string) (uint64, error) { return 9 << 20, nil }
+				for _, from := range []string{"any(n)", "step(n)", "any(n + 1)", "step(n)"} {
+					p.live(t, Change{Source: "a.c", New: read(head + strings.Replace(calm, "step(n)", from, 1))})
+				}
 			}
 
 			once := strings.Replace(generators, "int sum()", "static Gen only(int from) { for (;;) co_yield from * 7; }\nstatic Gen first = only(1);\nint sum()", 1)
