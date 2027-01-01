@@ -2,10 +2,12 @@
 
 What changes for people who use hotcraft. The newest version comes first.
 
-## Not released yet
+## 0.2.0 (1 January 2027)
 
-- hotcraft runs on Linux on ARM (arm64), with gcc and clang. What works differently there is
-  in [the limits](docs/limits.md#linux-on-arm).
+- hotcraft runs on Linux on ARM (arm64), with gcc and clang. `hcc attach` doesn't work there
+  yet. What else is different is in [the limits](docs/limits.md#linux-on-arm).
+- With `-build`, hcc crashed at the start if you were in the project's folder through a link, as
+  in a temporary folder on a Mac.
 - In an optimised program, a running loop could keep the old result of a function that you
   changed, although hcc said "patched". That could happen if the build doesn't use
   `-ffunction-sections`. hcc now asks for a restart there, or does it itself with `-build`.

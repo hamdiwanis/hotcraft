@@ -54,7 +54,7 @@ brew install hamdiwanis/tap/hotcraft
 ```
 
 A download for Linux x86-64. For a Mac with Apple silicon, take `darwin-arm64`, and for
-Linux on ARM `linux-arm64`, which comes with the version after 0.1.1:
+Linux on ARM `linux-arm64`:
 
 ```bash
 curl -fsSL https://github.com/hamdiwanis/hotcraft/releases/latest/download/hcc-linux-amd64.tar.gz | tar -xzf - hcc
