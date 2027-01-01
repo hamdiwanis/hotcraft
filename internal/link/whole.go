@@ -56,7 +56,9 @@ type Entry struct {
 }
 
 // Compiler reports whether it comes with the compiler.
-func (e Entry) Compiler() bool { return e.Name == "frame_dummy" || e.Name == "init_have_lse_atomics" }
+func (e Entry) Compiler() bool {
+	return slices.Contains([]string{"frame_dummy", "init_have_lse_atomics", "init_have_sme", "__init_cpu_features", "__cpu_indicator_init"}, e.Name)
+}
 
 // Write is new content for a place in the program itself.
 type Write struct {
