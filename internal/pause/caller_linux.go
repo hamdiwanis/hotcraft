@@ -23,6 +23,15 @@ var (
 	ErrLost    = errors.New("its calls can't be followed")
 )
 
+// AfterHandler reports whether the call is the kernel's code that comes after a signal
+// handler. On arm64, no table says so.
+func (r *Registers) AfterHandler(mem io.ReaderAt) bool {
+	f := frame{pc: r[len(r)-1]}
+	copy(f.reg[:], r[:])
+	_, is := beforeSignal(&f, mem)
+	return is
+}
+
 // Caller goes on to the function that called the one at pc. table is where the
 // search table of its module is. It returns false if there is none. Unlike
 // others here it takes no guesses, for a thread that is to be borrowed. After until

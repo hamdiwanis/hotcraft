@@ -102,7 +102,7 @@ can attach if nothing was patched. After a patch it refuses, and says which
 functions were patched and when: start the program again first. If only your
 libraries were patched, it attaches and leaves those alone. You can attach as often
 as you like, but patched libraries and `hcc ran` each leave some memory in use: after
-about 60 such times, the program needs a restart. hcc never restarts a
+about 60 such times, or 6 on Linux on ARM, the program needs a restart. hcc never restarts a
 program that it didn't start.
 
 After a [crash](restart.md), such a program waits for the next save too. If you end hcc

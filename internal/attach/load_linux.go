@@ -126,6 +126,9 @@ type call struct {
 func (p *process) calls(r *syscall.PtraceRegs, until time.Time) (out []call, err error) {
 	at := pause.NewRegisters(r)
 	for more := true; more; {
+		if at.AfterHandler(p.mem) {
+			return nil, pause.ErrHandler
+		}
 		pc := at[len(at)-1]
 		m := p.module(pc)
 		if m == nil || len(out) > 10000 {

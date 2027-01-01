@@ -347,13 +347,16 @@ func TestFull(t *testing.T) {
 	t.Parallel()
 	cmd, _ := start(t, build(t, "testdata/spin.c"))
 	lib := library(t)
-	n := 0
+	n, least := 0, 50
+	if runtime.GOARCH == "arm64" { // a jump reaches 128 MiB there, not 2 GiB
+		least = 4
+	}
 	const part = 4 << 20
 	left := map[uint64]byte{}
 	for ; n < 100; n++ {
 		target, c, err := attached(cmd.Process.Pid, lib)
 		if err != nil {
-			if want := fmt.Sprintf("the memory near the program is full: %d times,", n); n < 50 || !strings.HasPrefix(err.Error(), want) {
+			if want := fmt.Sprintf("the memory near the program is full: %d times,", n); n < least || !strings.HasPrefix(err.Error(), want) {
 				t.Errorf("time %d: %v", n, err)
 			}
 			break
