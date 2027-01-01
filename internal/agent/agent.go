@@ -80,14 +80,37 @@ func Compile(ctx context.Context, name string, source []byte) (string, error) {
 	if _, err := exec.LookPath(cc); err != nil && strings.TrimSpace(cc) != "" {
 		command = strings.Fields(cc) // "ccache gcc"
 	}
-	cmd := child.Alone(exec.Command(command[0], append(command[1:], append(args, "-o", tmp)...)...))
-	cmd.Stdin = bytes.NewReader(source)
-	if out, err := child.Output(ctx, cmd); errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
+	compile := func(source []byte, more ...string) (string, error) {
+		cmd := child.Alone(exec.Command(command[0], slices.Concat(command[1:], args, more, []string{"-o", tmp})...))
+		cmd.Stdin = bytes.NewReader(source)
+		return child.Output(ctx, cmd)
+	}
+	if runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" && bothArm(ctx, tmp, compile, source) {
+		return path, os.Rename(tmp, path)
+	}
+	if out, err := compile(source); errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
 		return "", fmt.Errorf("there is no C compiler %q, which hcc needs once to build a small library; install gcc or clang (on a Mac: xcode-select --install), or name yours in CC", cc)
 	} else if err != nil {
 		return "", fmt.Errorf("compiling the %s with %s: %w\n%s", name, cc, err, out)
 	}
 	return path, os.Rename(tmp, path)
+}
+
+// bothArm adds an empty library for arm64e, which is what Apple's own programs are: without
+// system integrity protection, one that the program starts ends if it can't load the agent.
+func bothArm(ctx context.Context, tmp string, compile func([]byte, ...string) (string, error), source []byte) bool {
+	parts := []string{tmp + ".arm64", tmp + ".arm64e"}
+	for i, p := range parts {
+		defer os.Remove(p)
+		if i > 0 {
+			source = nil
+		}
+		if _, err := compile(source, "-arch", strings.TrimPrefix(filepath.Ext(p), ".")); err != nil || os.Rename(tmp, p) != nil {
+			return false
+		}
+	}
+	_, err := child.Output(ctx, child.Alone(exec.Command("lipo", "-create", "-output", tmp, parts[0], parts[1])))
+	return err == nil
 }
 
 // Temporary makes a folder for a session. The path of a socket has a limit.
