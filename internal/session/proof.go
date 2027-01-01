@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"debug/elf"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hamdiwanis/hotcraft/internal/compdb"
 	"github.com/hamdiwanis/hotcraft/internal/image"
 	"github.com/hamdiwanis/hotcraft/internal/layout"
 	"github.com/hamdiwanis/hotcraft/internal/link"
@@ -29,8 +31,9 @@ import (
 
 // proof is what was found out about the files of a program or a library.
 type proof struct {
-	im    *image.Image
-	built time.Time
+	im      *image.Image
+	built   time.Time
+	version version // of its file, if known
 
 	once   sync.Once
 	owners map[uint64]int
@@ -60,6 +63,25 @@ type provedKey struct {
 type proved struct {
 	file   *obj.File
 	object version
+}
+
+// sameKey stands for a module and a compile of one of its files. To compare them can
+// take another compile, which the next change of the file makes impossible.
+type sameKey struct {
+	module  string
+	version version
+	entry   string
+	made    [sha256.Size]byte // the files that the compile read
+}
+
+func (s *Session) noted(p *proof, e *compdb.Entry, c compiled) (is bool, note func()) {
+	if p.version == (version{}) || len(c.made) == 0 {
+		return false, func() {}
+	}
+	all := &s.shared().same
+	key := sameKey{p.im.Path, p.version, e.Key(), sha256.Sum256(fmt.Append(nil, c.made))}
+	_, is = all.Load(key)
+	return is, func() { all.Store(key, true) }
 }
 
 func (p *proof) of(f *obj.File) *finding {
@@ -103,7 +125,13 @@ func (s *Session) proves(ctx context.Context, t *basis, p *proof, e *member, c c
 	is := p.types(e)
 	f.mute = is == nil
 	what := p.differs(e, c, is, false, nil)
+	note := func() {}
 	if what != "" && e.Optimised() == "" {
+		var same bool
+		if same, note = s.noted(p, &e.of.Entry, c); same {
+			f.done = true
+			return f, nil
+		}
 		b, err := s.compileAsBuilt(ctx, t, e.of, c)
 		if ctx.Err() != nil {
 			return nil, cmp.Or(err, context.Cause(ctx))
@@ -122,7 +150,9 @@ func (s *Session) proves(ctx context.Context, t *basis, p *proof, e *member, c c
 			f.why = fmt.Sprintf("%s isn't what the command for %s in compile_commands.json gives, and hcc can't tell whether the program has %[2]s at all", what, filepath.Base(e.Source))
 		}
 		f.is = is
-	} else if now.object.changed <= p.built.UnixNano() && now.object == at(e.Made()) {
+		return f, nil
+	}
+	if note(); now.object.changed <= p.built.UnixNano() && now.object == at(e.Made()) {
 		s.proved.Store(key, now)
 	}
 	return f, nil

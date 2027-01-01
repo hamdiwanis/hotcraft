@@ -57,7 +57,12 @@ func (s *Session) differs(p *part, c compiled) string {
 		}
 	}
 	if n != "" && m.im.Machine == elf.EM_AARCH64 {
+		is, note := s.noted(m.proof, &u.Entry, c)
+		if is {
+			return ""
+		}
 		if b, err := s.compileAsBuilt(s.despite(), cmp.Or(s.basis, s.learned), u, c); err == nil && differs(b.file) == "" {
+			note()
 			return ""
 		}
 	}

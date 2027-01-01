@@ -545,7 +545,7 @@ func (s *Session) open(l agent.Loaded) (*module, error) {
 	}
 	m := newModule(l.Path, im)
 	m.at, m.built, m.fresh = l.Image, fi.ModTime(), true
-	m.proof.built = m.built
+	m.proof.built, m.proof.version = m.built, version{fi.Size(), fi.ModTime().UnixNano()}
 	st, _ := fi.Sys().(*syscall.Stat_t)
 	why := ""
 	if s.joined && !s.loadedFrom(l) || st == nil || uint64(st.Ino) != l.Inode || uint64(fi.Size()) != l.Size || uint64(fi.ModTime().UnixNano()) != l.ModifiedAt {
