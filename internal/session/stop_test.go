@@ -164,8 +164,9 @@ func TestStopPatch(t *testing.T) {
 
 // A newer save needs what Learn finds out too, so only a signal stops that.
 func TestStopLearn(t *testing.T) {
-	for rounds := []bool{false, true}; len(rounds) > 0; rounds = rounds[1:] {
-		behind := rounds[0]
+	rounds := []bool{false, true}
+	for i := 0; i < len(rounds); i++ {
+		behind := rounds[i]
 		s, dir := slowly(t, 0, "quick.c", "slow.c")
 		s.settings.Jobs = 2 // the slow file must not hold the only place
 		s.exe, s.disk = newModule("", &image.Image{}), &disk{}
@@ -212,11 +213,12 @@ func TestStopLearn(t *testing.T) {
 		if err := s.Learn(); err != nil || s.basis != nil || s.units[1].last.file == nil {
 			t.Errorf("behind %v: the next time: %v", behind, err)
 		}
-		if behind && time.Since(began) > child.Grace { // it only sleeps, so hcc may have tried it again
-			rounds = append(rounds, true)
+		n := compiles(t, dir, "slow.c")
+		if behind && n == 2 && time.Since(began) > child.Grace && len(rounds) < 7 {
+			rounds = append(rounds, behind) // a compile that sleeps for so long counts as starved
 			continue
 		}
-		if n := compiles(t, dir, "slow.c"); (n == 1) != behind {
+		if (n == 1) != behind {
 			t.Errorf("behind %v: %d compiles of the slow file", behind, n)
 		}
 	}
