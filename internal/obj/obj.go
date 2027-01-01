@@ -198,8 +198,10 @@ type File struct {
 	bases      map[*Atom][]int64 // where tables in data begin
 	fps        map[*Atom]string
 	lines      *dwarf.Data // only line numbers
-	raw        []byte      // the whole file, or nil
-	homes      []*File     // see Graft
+	same       func() bool // the file at Path is still this one
+	pointers   map[uint64][]Local
+	raw        []byte  // the whole file, or nil
+	homes      []*File // see Graft
 
 	Later func() []byte // the whole file, for who needs it after all
 }
@@ -304,12 +306,12 @@ func open(path string, optimised bool) (_ *File, err error) {
 	}
 	f.places = places{}
 	read := f.Sections
-	f.Sections = func() ([]DebugSection, error) {
+	f.same = func() bool {
 		now, err := os.Stat(f.Path)
-		if err != nil {
-			return nil, err
-		}
-		if !os.SameFile(was, now) || !was.ModTime().Equal(now.ModTime()) {
+		return err == nil && os.SameFile(was, now) && was.ModTime().Equal(now.ModTime())
+	}
+	f.Sections = func() ([]DebugSection, error) {
+		if !f.same() {
 			return nil, fs.ErrNotExist
 		}
 		return read()

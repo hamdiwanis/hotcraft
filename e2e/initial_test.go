@@ -18,6 +18,8 @@ static const char *word = "one";
 static int table[] = {1, 2, 3, 4};
 static struct { int a; double b; char c[4]; } settings = {1, 2.5, "abc"};
 static struct { int x; short y; } places[2] = {{1, 1}, {2, 2}};
+static struct enemy { int life; float speed; } enemies[3] = {{1, 1}, {2, 2}, {3, 3}};
+static int life(int i) { char text[16]; struct enemy *e = &enemies[i]; snprintf(text, sizeof text, "%d", i); return text[0] == '1' ? e->life : -e->life; }
 float gravity = 9.5;
 int once = 3;
 int late(int n) { return n == -1 ? once++ : once; }
@@ -26,8 +28,8 @@ int main(void) {
 	for (int tick = 1;; tick++) {
 		static int step = 3;
 		counter += step;
-		printf("tick=%d pid=%d speed=%d counted=%d given=%d word=%s table=%d settings=%d,%.1f,%c places=%d,%d gravity=%.1f twice=%.1f far=%d step=%d once=%d\n", tick, (int)getpid(), speed, counter > 100 && counter < 1000000,
-			given, word, table[tick % 2 + 1] * 0 + table[2], settings.a, settings.b, settings.c[1], places[tick % 2 * 0 + 1].x, places[0].y, gravity, twice(), entry(1), step, late(tick));
+		printf("tick=%d pid=%d speed=%d counted=%d given=%d word=%s table=%d settings=%d,%.1f,%c places=%d,%d gravity=%.1f twice=%.1f far=%d step=%d life=%d once=%d\n", tick, (int)getpid(), speed, counter > 100 && counter < 1000000,
+			given, word, table[tick % 2 + 1] * 0 + table[2], settings.a, settings.b, settings.c[1], places[tick % 2 * 0 + 1].x, places[0].y, gravity, twice(), entry(1), step, life(1), late(tick));
 		fflush(stdout);
 		usleep(20000);
 	}
@@ -80,6 +82,7 @@ func TestInitialValues(t *testing.T) {
 				{main, "{{1, 1}, {2, 2}}", "{{3, 4}, {5, 6}}", "places", []string{"places", "5,4"}},
 				{main, "gravity = 9.5", "gravity = 1.5", "gravity", []string{"gravity", "1.5", "twice", "3.0"}},
 				{main, "step = 3", "step = 4", "step", []string{"step", "4"}},
+				{main, "{2, 2}, {3, 3}", "{20, 2}, {3, 3}", "enemies", []string{"life", "20"}},
 				{main, "once = 3", "once = 4", "", []string{"once", "3"}},
 				{other, "{5, 6, 7}", "{50, 60, 70}", "far", []string{"far", "60"}},
 				{main, "speed = 6", "speed = 0", "speed", []string{"speed", "0"}},
@@ -109,7 +112,7 @@ func TestInitialValues(t *testing.T) {
 			a.edit(main, "{ int x; short y; }", "{ int x; int z; short y; }")
 			a.waitLog("↻")
 			a.poll("the restart", func() bool { return a.next()["pid"] != pid })
-			a.want(a.next(), "speed", "10", "table", "30", "gravity", "1.5", "twice", "3.0", "far", "60", "step", "4", "given", "8", "word", "two", "once", "7")
+			a.want(a.next(), "speed", "10", "table", "30", "gravity", "1.5", "twice", "3.0", "far", "60", "step", "4", "life", "20", "given", "8", "word", "two", "once", "7")
 			a.edit(main, "speed = 10", "speed = 11")
 			a.want(a.next(), "speed", "11")
 		})

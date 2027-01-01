@@ -157,7 +157,7 @@ int moved() {
 			c.symbol = "_" + c.symbol
 		}
 		p := got[c.symbol]
-		if p.Number = false; p != c.want {
+		if p.Number, p.Single = false, false; p != c.want {
 			t.Errorf("%s is at %v, want %v", c.symbol, p, c.want)
 		}
 	}
@@ -255,7 +255,7 @@ func TestPlacesByName(t *testing.T) {
 				if runtime.GOOS == "darwin" {
 					n = strings.TrimPrefix(n, "_")
 				}
-				p.Number = false
+				p.Number, p.Single = false, false
 				at[n] = p
 				lambda = lambda || strings.Contains(n, "plainv") && n != "_Z5plainv" && p == obj.Place{File: source, Line: 4}
 			}
@@ -281,7 +281,7 @@ func TestNumber(t *testing.T) {
 	dir := t.TempDir()
 	src, o := filepath.Join(dir, "a.cpp"), filepath.Join(dir, "a.o")
 	os.WriteFile(src, []byte(`extern "C" {
-typedef int whole; typedef void *any; enum kind { a }; enum class large : long { b }; struct one { int *p; };
+typedef int whole; typedef void *any; enum kind { a }; enum class large : long { b }; struct one { int *p; }; struct two { long n; int *p; }; struct four { long n[3]; int *p; };
 void none() {}
 int integer() { return 1; }
 const whole named() { return 1; }
@@ -294,6 +294,9 @@ any pointer() { return nullptr; }
 int &reference() { static int n; return n; }
 large huge() { return large::b; }
 one whole_struct() { return {}; }
+two pair() { return {}; }
+four large_struct() { return {}; }
+__int128 very_wide() { return 1; }
 }
 `), 0o600)
 	cxx := os.Getenv("CXX")
@@ -308,12 +311,14 @@ one whole_struct() { return {}; }
 		t.Fatal(err)
 	}
 	for n, want := range map[string]bool{"none": true, "integer": true, "named": true, "fraction": true, "yes": true, "sort": true, "letter": true,
-		"wide": false, "pointer": false, "reference": false, "huge": false, "whole_struct": false} {
+		"wide": false, "pointer": false, "reference": false, "huge": false, "whole_struct": false, "pair": false, "large_struct": false, "very_wide": false} {
 		if runtime.GOOS == "darwin" {
 			n = "_" + n
 		}
 		if p, ok := got[n]; !ok || p.Number != want {
 			t.Errorf("%s: %v, want %v", n, p, want)
+		} else if large := strings.HasSuffix(n, "pair") || strings.HasSuffix(n, "large_struct") || strings.HasSuffix(n, "very_wide"); p.Single == large {
+			t.Errorf("%s: %v, and fits into one register: %v", n, p, !large)
 		}
 	}
 }

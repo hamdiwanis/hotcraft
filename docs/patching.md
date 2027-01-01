@@ -29,7 +29,7 @@ Three things surprise people at first:
   patched, but the window is open already.
 - **hcc doesn't know what a number was used for.** After `#define SLOTS 4` becomes
   `8`, new code counts to 8, but memory from `malloc(SLOTS)` is still as small as it
-  was. Restart after such a change.
+  was. The same goes for a variable with a new initial value. Restart after such a change.
 
 Undoing a save, or switching back to another branch, goes live without a compile: hcc keeps
 the last 20 results of each file, up to 200 MB for all files together.
@@ -57,8 +57,9 @@ says `speed has its new initial value now`.
 Otherwise the variable keeps the value it has until a restart, because the new one could
 undo what the program did. That is so if
 
-- code sets the variable, or passes on or keeps its address. hcc looks at all code that
-  could use it, not only at what ran
+- code sets the variable, or passes its address on. A pointer to it in a local variable, as
+  in `struct enemy *e = &enemies[i];`, is fine if the function only reads through that. hcc
+  looks at all code that could use the variable, not only at what ran
 - it holds a pointer, such as `static const char *title = "one";`
 - it is larger than 1 KiB, thread-local, or in a file that is built with optimisation
 - a function that still runs its old code uses it, and changed in the same save

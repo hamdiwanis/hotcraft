@@ -2,6 +2,7 @@ package link
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/hamdiwanis/hotcraft/internal/code"
 	"github.com/hamdiwanis/hotcraft/internal/obj"
@@ -86,9 +87,31 @@ func onlyReads(f *obj.File, is func(*obj.Sym) bool) bool {
 	if f.Arm64() {
 		arch = "arm64"
 	}
+	gnu := len(f.Makers) > 0 && !slices.ContainsFunc(f.Makers, func(m string) bool { return !strings.HasPrefix(m, "GCC:") })
 	for _, a := range f.Atoms {
 		linked := func(from, to int) bool {
 			return slices.ContainsFunc(a.Relocs, func(r obj.Reloc) bool { return r.Off >= uint64(from) && r.Off < uint64(to) })
+		}
+		results := 2
+		if p := f.Places[a.Name()]; p.Number {
+			results = 0
+		} else if p.Single {
+			results = 1
+		}
+		pads := func(at int) (out []int, err error) {
+			all, err := f.Pads(a)
+			for _, p := range all {
+				if uint64(at) >= p.From && uint64(at) < p.To {
+					out = append(out, int(p.At))
+				}
+			}
+			return out, err
+		}
+		plain := func() (out []code.Local) {
+			for _, p := range f.Pointers(a) {
+				out = append(out, code.Local{Frame: p.Base == obj.FromFrame, Stack: p.Base == obj.FromStack, Off: p.Off})
+			}
+			return out
 		}
 		for _, r := range a.Relocs {
 			if r.Sub != nil && is(r.Sub) {
@@ -105,7 +128,7 @@ func onlyReads(f *obj.File, is func(*obj.Sym) bool) bool {
 			default:
 				return false
 			}
-			if !code.OnlyReads(arch, a.Data, code.Use{At: int(r.Off), Pointer: r.Kind == obj.GOTPCRel32 || r.Kind == obj.GOTPageOff12, Passes: !f.Places[a.Name()].Number, Linked: linked}) {
+			if !code.OnlyReads(arch, a.Data, code.Use{At: int(r.Off), Pointer: r.Kind == obj.GOTPCRel32 || r.Kind == obj.GOTPageOff12, Results: results, Linked: linked, Pads: pads, Plain: plain, GNU: gnu}) {
 				return false
 			}
 		}

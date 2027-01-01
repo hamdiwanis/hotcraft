@@ -24,6 +24,7 @@ func TestOnlyReads(t *testing.T) {
 		targets = append(targets, []string{"aarch64-linux-gnu-gcc"})
 	}
 	const number, table, large = "STATIC int v = 1;", "STATIC int v[4] = {1, 2, 3, 4};", "STATIC struct S { int a; double b; char c[8]; } v = {1, 2, \"abc\"};"
+	const structs = "STATIC struct P { int x, y; } v[3] = {{1, 2}, {3, 4}};"
 	for _, c := range []struct {
 		name, text string
 		reads      bool
@@ -47,6 +48,17 @@ func TestOnlyReads(t *testing.T) {
 		{"all of a table", table + "int f(void) { int s = 0; for (int i = 0; i < 4; i++) s += v[i]; return s; }", true},
 		{"structs", "STATIC struct { int x; short y; } v[3] = {{1, 2}}; int f(int i) { return v[i].x + v[i].y; }", true},
 		{"fields", large + "double f(int i) { return v.a + v.b + v.c[i]; }", true},
+
+		{"pointer to an element", structs + "int f(int i) { struct P *p = &v[i]; return p->x + p->y; }", true},
+		{"pointer along a table", table + "int f(void) { int s = 0; for (int *p = v; p < v + 4; p++) s += *p; return s; }", true},
+		{"pointer that gets another value", structs + "int f(struct P *to) { struct P *p = &v[1]; int n = p->x; p = to; p->x = 5; return n; }", true},
+		{"pointer and calls", structs + "void g(int, int); int h(void); int f(int i) { const struct P *p = v + i; if (h()) g(p->x, p->y); return h() ? p->x : 0; }", true},
+		{"two pointers", structs + "int f(int i) { struct P *p = &v[i], *q = p; return p->x + q->y; }", true},
+		{"pointer, and the address of another variable", structs + "void g(int *); int f(int i) { struct P *p = &v[i]; int n; g(&n); return p->x + n; }", true},
+		{"copy of a struct", structs + "int f(int i) { struct P p = v[i]; p.x = 3; return p.x + p.y; }", true},
+		{"value as a result", "struct T { long a; struct T *b; }; STATIC struct T v[2] = {{1}, {2}}; struct T *f(int i) { return v[i].b; }", true},
+		{"handled exception", structs + "void g(void); int f(int i) { struct P *p = &v[i]; try { g(); } catch (...) { return p->y; } return p->x; }", true},
+		{"cleaned up", structs + "struct C { ~C(); }; void g(void); int f(int i) { struct P *p = &v[i]; C c; g(); return p->x; }", true},
 
 		{"set", number + "void f(void) { v = 2; }", false},
 		{"more", number + "void f(void) { v++; }", false},
@@ -75,7 +87,26 @@ func TestOnlyReads(t *testing.T) {
 		{"second element", table + "void f(void) { v[1] = 2; }", false},
 		{"table as an argument", table + "void g(int *); void f(void) { g(v); }", false},
 		{"rest of a table", table + "int *f(int i) { return v + i; }", false},
-		{"pointer along a table", table + "void f(void) { for (int *p = v; p < v + 4; p++) *p = 0; }", false},
+		{"set along a table", table + "void f(void) { for (int *p = v; p < v + 4; p++) *p = 0; }", false},
+		{"set by a pointer", structs + "void f(int i) { struct P *p = &v[i]; p->x = 2; }", false},
+		{"set by a pointer after a call", structs + "void g(void); void f(int i) { struct P *p = &v[i]; g(); p->x = 2; }", false},
+		{"set by a second pointer", structs + "void f(int i) { struct P *p = &v[i], *q = p; q->x = 2; }", false},
+		{"set by a pointer that moves", structs + "void f(int i) { struct P *p = v; p += i; p->x = 2; }", false},
+		{"set in one of two cases", structs + "void f(int i) { struct P *p = 0; if (i) p = &v[i]; else return; p->x = 2; }", false},
+		{"pointer as an argument", structs + "void g(struct P *); void f(int i) { struct P *p = &v[i]; g(p); }", false},
+		{"pointer as a result", structs + "struct P *f(int i) { struct P *p = &v[i]; return p; }", false},
+		{"pointer to the pointer", structs + "void g(struct P **); void f(int i) { struct P *p = &v[i]; g(&p); }", false},
+		{"pointer in a struct", structs + "struct Q { long n; struct P *p; }; void g(struct Q *); void f(int i) { struct Q q = {1, &v[i]}; g(&q); }", false},
+		{"pointer in an array", structs + "void f(int i) { struct P *p[2] = {&v[0], &v[1]}; p[i]->x = 2; }", false},
+		{"pointer in a second register", structs + "struct Q { long n; struct P *p; }; struct Q f(int i) { struct Q q = {1, &v[i]}; return q; }", false},
+		{"pointer in a large result", structs + "struct Q { long n[4]; struct P *p; }; struct Q f(int i) { struct Q q = {{1}, &v[i]}; return q; }", false},
+		{"pointer in a copy of a struct", structs + "struct Q { long n[6]; struct P *p; }; void g(struct Q); void f(int i) { struct Q q = {{1}, &v[i]}; g(q); }", false},
+		{"tenth argument", structs + "void g(int, int, int, int, int, int, int, int, int, struct P *); void f(int i) { g(1, 2, 3, 4, 5, 6, 7, 8, 9, &v[i]); }", false},
+		{"ninth argument", structs + "void g(int, int, int, int, int, int, int, int, struct P *, int); int h(int); void f(int i) { struct P *p = &v[i]; g(1, 2, 3, 4, 5, 6, 7, 8, p, h(i) ? 3 : 4); }", false},
+		{"variable argument", structs + "void g(int, ...); void f(int i) { g(1, &v[i]); }", false},
+		{"set after an exception", structs + "void g(void); void f(int i) { struct P *p = &v[i]; try { g(); } catch (...) { p->x = 2; } }", false},
+		{"set while cleaning up", structs + "struct C { struct P *p; ~C() { p->x = 2; } }; void g(void); void f(int i) { C c = {&v[i]}; g(); }", false},
+		{"variable array", structs + "void f(int i, int n) { struct P *p[n]; p[i] = &v[i]; p[0]->x = 2; }", false},
 		{"field", large + "void f(void) { v.c[1] = 2; }", false},
 		{"field by a pointer", large + "void f(void) { struct S *s = &v; s->b = 1; }", false},
 		{"bit", "STATIC struct { int a : 3, b : 5; } v = {1, 2}; void f(void) { v.b = 3; }", false},
@@ -91,8 +122,15 @@ func TestOnlyReads(t *testing.T) {
 					if err := os.WriteFile(src, []byte(strings.ReplaceAll(c.text, "STATIC", static)), 0o600); err != nil {
 						t.Fatal(err)
 					}
-					args := append(cc[1:len(cc):len(cc)], "-g", "-w", "-O0", "-fno-inline", "-fno-jump-tables", "-ffunction-sections", "-fdata-sections", "-fPIC", "-c", src, "-o", o)
+					lang := "c"
+					if strings.Contains(c.text, "catch") || strings.Contains(c.text, "~") {
+						lang = "c++"
+					}
+					args := append(cc[1:len(cc):len(cc)], "-g", "-w", "-O0", "-fno-inline", "-fno-jump-tables", "-ffunction-sections", "-fdata-sections", "-fPIC", "-x", lang, "-c", src, "-o", o)
 					if out, err := exec.Command(cc[0], args...).CombinedOutput(); err != nil {
+						if strings.Contains(string(out), "cc1plus") {
+							t.Skip("no C++ compiler")
+						}
 						t.Fatalf("%v\n%s", err, out)
 					}
 					f, err := obj.Open(o)
@@ -103,8 +141,11 @@ func TestOnlyReads(t *testing.T) {
 						t.Fatal(err)
 					}
 					n := "v"
+					if lang == "c++" && static != "" {
+						n = "_ZL1v"
+					}
 					if f.MachO {
-						n = "_v"
+						n = "_" + n
 					}
 					v := f.Defs[n]
 					if v == nil || v.Atom == nil {

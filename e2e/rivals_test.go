@@ -281,27 +281,33 @@ func TestSameNameInLaterPlugin(t *testing.T) {
 }
 
 // eachValue runs a test with an ordinary variable and with a thread-local one.
-func eachValue(t *testing.T, test func(*testing.T, *app)) {
+// eachValue runs a test with a variable that keeps its value, and with one that gets the new
+// one, as the plugin only reads it.
+func eachValue(t *testing.T, test func(t *testing.T, a *app, live bool)) {
 	t.Parallel()
-	for name, options := range map[string][]string{"static": nil, "thread-local": {"-DEACH=thread_local"}} {
+	for name, options := range map[string][]string{"static": {"-DRESET"}, "thread-local": {"-DEACH=thread_local"}, "only read": nil} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			test(t, buildRivalsWith(t, options, exported))
+			test(t, buildRivalsWith(t, options, exported), options == nil)
 		})
 	}
 }
 
 func TestPluginInitialValue(t *testing.T) { eachValue(t, keepsValue) }
 
-func keepsValue(t *testing.T, a *app) {
+func keepsValue(t *testing.T, a *app, live bool) {
+	says, one := "kept the current value of count; the new initial value applies after a build and a restart", "12"
+	if live {
+		says, one = "count has its new initial value now, in "+library("one")+", loaded just now", "22"
+	}
 	a.startRivals("local")
 	a.next()
 	if said := a.edit("one.cpp", "count = 10", "count = 20", "count + 1", "count + 2"); !strings.Contains(said, "not in the running program now: one.cpp") || !strings.Contains(said, "the new initial value of count needs a build") {
 		t.Errorf("the plugin isn't loaded: %s", said)
 	}
 	a.touch("load")
-	a.waitLog("kept the current value of count; the new initial value applies after a build and a restart")
-	a.poll("the plugin", func() bool { return a.next()["one"] == "12" })
+	a.waitLog(says)
+	a.poll("the plugin", func() bool { return a.next()["one"] == one })
 	pid := a.next()["pid"]
 	a.notRestarted(library("one") + " has the old initial value of count")
 	a.want(a.next(), "pid", pid)
@@ -312,14 +318,19 @@ func keepsValue(t *testing.T, a *app) {
 
 func TestPluginInitialValueBuild(t *testing.T) { eachValue(t, buildsValue) }
 
-func buildsValue(t *testing.T, a *app) {
+func buildsValue(t *testing.T, a *app, live bool) {
+	says, one := "kept the current value of count; the new initial value applies after a restart", "11"
+	if live {
+		says, one = "count has its new initial value now", "21"
+	}
 	a.touch("load")
 	a.startRivals("local", "-build", "sh '"+a.dir+"/build.sh'")
 	a.next()
-	if said := a.edit("one.cpp", "count = 10", "count = 20"); !strings.Contains(said, "kept the current value of count; the new initial value applies after a restart") {
+	if said := a.edit("one.cpp", "count = 10", "count = 20"); !strings.Contains(said, says) {
 		t.Errorf("a new initial value: %s", said)
 	}
-	a.want(a.next(), "one", "11")
+	a.want(a.next(), "one", one)
+	pid := a.next()["pid"]
 	a.restart()
-	a.poll("the plugin", func() bool { return a.next()["one"] == "21" })
+	a.poll("the plugin", func() bool { now := a.next(); return now["one"] == "21" && now["pid"] != pid })
 }

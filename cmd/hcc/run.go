@@ -1313,6 +1313,14 @@ func (r *runner) library(res *session.Result, err error, took time.Duration) boo
 		}
 		r.tell(r.outcome(res, nil, nil, took), "✓", "patched %s · %dms · in %s, loaded just now%s", list(res.Patched, r.verbose), took.Milliseconds(), strings.Join(res.Libraries, ", "), late)
 	}
+	if len(res.Set) > 0 {
+		now := fmt.Sprintf("%s, in %s, loaded just now", set(res), strings.Join(res.Libraries, ", "))
+		if len(res.Patched) > 0 {
+			r.say("·", "%s", now)
+		} else {
+			r.tell(r.outcome(res, nil, nil, took), "✓", "%s · %dms", now, took.Milliseconds())
+		}
+	}
 	var behind *session.Behind
 	switch {
 	case err == nil:
