@@ -10,11 +10,15 @@ class Hotcraft < Formula
   end
 
   on_linux do
-    depends_on arch: :x86_64
-
     on_intel do
       url "https://github.com/hamdiwanis/hotcraft/releases/download/vVERSION/hcc-linux-amd64.tar.gz"
       sha256 "SHA256-linux-amd64"
+    end
+    on_arm do
+      depends_on arch: :arm64
+
+      url "https://github.com/hamdiwanis/hotcraft/releases/download/vVERSION/hcc-linux-arm64.tar.gz"
+      sha256 "SHA256-linux-arm64"
     end
   end
 

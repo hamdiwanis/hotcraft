@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
+	"debug/elf"
 	"debug/macho"
 	"fmt"
 	"io"
@@ -31,7 +32,7 @@ func TestRelease(t *testing.T) {
 		return string(b)
 	}
 	formula, sums := read("hotcraft.rb"), read("SHA256SUMS")
-	for _, platform := range []string{"linux-amd64", "darwin-arm64"} {
+	for _, platform := range []string{"linux-amd64", "linux-arm64", "darwin-arm64"} {
 		name := "hcc-" + platform + ".tar.gz"
 		archive := read(name)
 		sum := fmt.Sprintf("%x", sha256.Sum256([]byte(archive)))
@@ -48,6 +49,12 @@ func TestRelease(t *testing.T) {
 		if platform == "darwin-arm64" {
 			f, err := macho.NewFile(bytes.NewReader(files["hcc"]))
 			if err != nil || f.Cpu != macho.CpuArm64 {
+				t.Errorf("%s: %v", name, err)
+			}
+		}
+		if platform == "linux-arm64" {
+			f, err := elf.NewFile(bytes.NewReader(files["hcc"]))
+			if err != nil || f.Machine != elf.EM_AARCH64 {
 				t.Errorf("%s: %v", name, err)
 			}
 		}
