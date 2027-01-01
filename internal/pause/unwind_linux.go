@@ -28,6 +28,7 @@ type frame struct {
 	own    uint64 // where the thread keeps its own data, or 0
 	saved  []slot // where the call below keeps registers of this one
 	back   byte   // the kind of rule that pc comes from
+	rough  bool   // the stack pointer may be higher than that
 }
 
 type slot struct {
@@ -383,7 +384,9 @@ func (u *unwinder) step(f *frame, pc, record uint64) (up frame, ok bool, err err
 	}
 
 	var stack uint64
-	if r := now.frame; r.kind == isValue {
+	if r := now.frame; f.rough && (r.kind == isValue || r.reg == stackReg) {
+		return up, false, errNoTable
+	} else if r.kind == isValue {
 		stack, err = r.expr.eval(f, nil)
 	} else {
 		stack = f.reg[r.reg] + uint64(r.off)

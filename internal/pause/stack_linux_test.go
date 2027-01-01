@@ -3,9 +3,12 @@ package pause
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"runtime"
 	"slices"
+	"strconv"
 	"testing"
+	"time"
 )
 
 // Made-up stacks of a thread that waits in a library, called by a loop in
@@ -73,5 +76,59 @@ func TestWalk(t *testing.T) {
 		if !slices.Contains(w.walk(lib, c.fp, stale), stale) {
 			t.Errorf("%s: the function whose address is in a register is missing", c.name)
 		}
+	}
+}
+
+const unknown = `
+#include <stdio.h>
+#include <unistd.h>
+void waits(void) {
+	for (;;) pause();
+}
+__asm__(".text\n.type odd, %function\nodd:\n\tmov x9, sp\n\tstp x29, x30, [x9, #-64]!\n\tmov sp, x9\n\tmov x29, sp\n\tbl waits\n\tldp x29, x30, [sp], #64\n\tret\n.size odd, .-odd\n");
+void odd(void);
+__attribute__((noinline)) int calls(int n) {
+	volatile int much[20] = {n};
+	odd();
+	return much[n];
+}
+int main(void) {
+	printf("%p\n%p\n", (void *)calls, (void *)main);
+	fflush(stdout);
+	return calls(0);
+}
+`
+
+// TestUnknownFrame looks for the callers of a function that has no unwind table and
+// an odd way to make its frame, so that nothing says where its caller's begins.
+func TestUnknownFrame(t *testing.T) {
+	if runtime.GOARCH != "arm64" {
+		t.Skip("elsewhere, a caller's frame begins right above the return address")
+	}
+	cmd, out, _ := compileWith(t, unknown)
+	p := New(cmd.Process.Pid, 0)
+	defer p.Close()
+	var at [2]uint64
+	for i := range at {
+		out.Scan()
+		at[i], _ = strconv.ParseUint(out.Text(), 0, 64)
+	}
+	time.Sleep(patience() / 250)
+	stacks, err := p.Stacks(nil)
+	if errors.Is(err, ErrUnavailable) {
+		t.Skip(err)
+	} else if err != nil || len(stacks) != 1 {
+		t.Fatal(stacks, err)
+	}
+	var found []uint64
+	for _, pc := range stacks[0].At {
+		for _, from := range at {
+			if pc > from && pc < from+128 {
+				found = append(found, from)
+			}
+		}
+	}
+	if !slices.Equal(found, at[:]) {
+		t.Errorf("it is in calls of %#x, want %#x: %+v", found, at, stacks)
 	}
 }
