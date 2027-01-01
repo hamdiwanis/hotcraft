@@ -98,22 +98,20 @@ func (l *linker) inBlocks(pl *place) {
 // checkAccess refuses code that reaches a new thread-local in a way for which
 // each thread would need the same distance from the thread pointer to it.
 func (l *linker) checkAccess(pl *place, r obj.Reloc) error {
-	if r.Kind == obj.TPOffGOT32 || r.Kind == obj.TPOff32 || pair(r.Kind) {
-		module, _, err := l.thread(pl, r.Sym, r)
-		if err != nil || module != blockModule {
-			return err
-		}
-	} else {
+	if !r.Kind.ThreadLocal() {
 		return nil
 	}
-	ok := r.Kind == obj.TLSOff32
+	if module, _, err := l.thread(pl, r.Sym, r); err != nil || module != blockModule {
+		return err
+	}
+	ok := r.Kind == obj.TLSOff32 || described(r.Kind)
 	if !ok {
 		_, ok = finder(pl.atom, r)
 	}
 	switch {
 	case l.Optimised[pl.source]:
 		return fmt.Errorf("new thread-local variable in an optimised file: %s", r.Sym.Name)
-	case !ok || r.Kind != obj.TLSPair32 && merged(pl.atom):
+	case !ok || (r.Kind == obj.TLSModule32 || r.Kind == obj.TLSOff32) && merged(pl.atom):
 		return fmt.Errorf("%s uses the new thread-local variable %s in a way that only works for those of the build", pl.atom.Name(), r.Sym.Name)
 	}
 	return nil

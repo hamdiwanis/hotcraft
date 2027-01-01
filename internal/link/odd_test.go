@@ -39,11 +39,19 @@ func compilers() map[string][][]string {
 	return out
 }
 
+// hostJump is the size of the jump that hcc writes over an old function here.
+func hostJump() uint64 {
+	if runtime.GOARCH == "arm64" {
+		return 4
+	}
+	return 5
+}
+
 func started(goos string, files map[string]*obj.File) *Program {
 	p := &Program{Globals: map[string]*Known{}, Locals: map[string]map[string]*Known{}, Objects: map[string]*obj.File{}, Partial: map[string]bool{},
-		Page: 4096, Code: 1 << 20, CodeEnd: 2 << 20, DataAt: 2 << 20, DataEnd: 3 << 20, JumpSize: 5}
+		Page: 4096, Code: 1 << 20, CodeEnd: 2 << 20, DataAt: 2 << 20, DataEnd: 3 << 20, JumpSize: hostJump()}
 	if goos == "darwin" {
-		p.JumpSize = 4
+		p.JumpSize, p.Sizeless = 4, true
 	}
 	p.Lookup = func(name string) (uint64, error) {
 		if strings.TrimLeft(name, "_") == "rand" {
@@ -99,6 +107,10 @@ func TestOdd(t *testing.T) {
 		both = "static inline __attribute__((always_inline)) int next(void) { static int n = 5; return ++n; }\nint f(void) { MORE return next(); } int g(void) { return next(); }\n"
 	)
 	with := strings.NewReplacer
+	small := "too small"
+	if hostJump() == 4 {
+		small = "" // a jump is as large as the smallest function
+	}
 	for _, e := range []edit{
 		{name: "weak function, now also a strong one", a: "__attribute__((weak)) int hook(void) { return 1; }", b: "int b;", file: "b.c", text: "int hook(void) { return 2; }", patched: []string{"hook"}},
 		{name: "weak function that isn't used", a: "__attribute__((weak)) int hook(void) { return 1; }", b: "int hook(void) { return 2; }", file: "a.c", text: "__attribute__((weak)) int hook(void) { return 3; }"},
@@ -131,7 +143,7 @@ func TestOdd(t *testing.T) {
 		{name: "constant that the linker collects", a: collects, file: "a.c", text: strings.Replace(collects, "{1, 2}", "{5, 2}", 1), refused: "what the linker collects", elf: true},
 		{name: "constant that the linker collects, and a function", a: collects, file: "a.c", text: with("{1, 2}", "{5, 2}", "return 1", "return 2").Replace(collects), refused: "what the linker collects", elf: true},
 		{name: "function next to what the linker collects", a: collects, file: "a.c", text: strings.Replace(collects, "return 1", "return 2", 1), patched: []string{"f"}, elf: true},
-		{name: "small assembly", a: "__asm__(\".globl asm_f\\nasm_f: nop\\nret\\n\");", file: "a.c", text: "__asm__(\".globl asm_f\\nasm_f: ret\\nnop\\n\");", refused: "too small", elf: true},
+		{name: "small assembly", a: "__asm__(\".globl asm_f\\nasm_f: nop\\nret\\n\");", file: "a.c", text: "__asm__(\".globl asm_f\\nasm_f: ret\\nnop\\n\");", refused: small, elf: true, patched: []string{"asm_f"}},
 		{name: "alignment", a: "int x = 3;", file: "a.c", text: "__attribute__((aligned(256))) int x = 3;", refused: "multiple of 256", elf: true},
 	} {
 		for goos, cc := range compilers() {
@@ -295,7 +307,7 @@ func TestPersonality(t *testing.T) {
 	const f, ref = "struct A { A(); ~A(); }; void g(); int f() { A a; g(); return 1; }", "DW.ref.__gxx_personality_v0"
 	for _, cc := range compilers()["linux"] {
 		make := func(src string) *obj.File { return object(t, append(slices.Clone(cc), "-x", "c++"), src) }
-		p := started("linux", map[string]*obj.File{"a.c": make(f), "b.c": make("struct A { A(); ~A(); }; A::A() {} A::~A() {} void g() {} extern \"C\" { void _Unwind_Resume() {} void __stack_chk_fail() {} int __gxx_personality_v0() { return 0; } }")})
+		p := started("linux", map[string]*obj.File{"a.c": make(f), "b.c": make("struct A { A(); ~A(); }; A::A() {} A::~A() {} void g() {} extern \"C\" { long __stack_chk_guard; void _Unwind_Resume() {} void __stack_chk_fail() {} int __gxx_personality_v0() { return 0; } }")})
 		if p.Globals[ref] == nil {
 			t.Fatalf("%s: no %s", cc, ref)
 		}
@@ -437,6 +449,9 @@ func TestModel(t *testing.T) {
 	t.Parallel()
 	const text, got = "static int n; int f(void) { return n; }", 7 << 40
 	for _, cc := range compilers()["linux"] {
+		if runtime.GOARCH != "amd64" {
+			break // compilers have no large model with -fPIC there
+		}
 		make := func(src string) *obj.File { return object(t, append(slices.Clone(cc), "-mcmodel=large"), src) }
 		p := started("linux", map[string]*obj.File{"a.c": make(text)})
 		change := []Change{{Source: "a.c", New: make("extern int rand(void); static int n, *at = &n; int f(void) { return n + *at + rand(); }")}}
@@ -453,11 +468,15 @@ func TestModel(t *testing.T) {
 			t.Errorf("%s: no distance to n: %x", cc, l.Code)
 		}
 	}
-	const size = "int n; int f(void) { __asm__(\".pushsection .text.f; .reloc ., R_X86_64_TYPE, n; .quad 0; .popsection\"); return 1; }"
+	const size = "int n; int f(void) { __asm__(\".pushsection .text.f; .reloc ., TYPE, n; .quad 0; .popsection\"); return 1; }"
+	types, number := [2]string{"R_X86_64_SIZE32", "R_X86_64_SIZE64"}, "33"
+	if runtime.GOARCH == "arm64" {
+		types, number = [2]string{"R_AARCH64_MOVW_UABS_G2", "R_AARCH64_MOVW_UABS_G3"}, "269"
+	}
 	for _, cc := range compilers()["linux"] {
 		make := func(as string) *obj.File { return object(t, cc, strings.Replace(size, "TYPE", as, 1)) }
-		p := started("linux", map[string]*obj.File{"a.c": make("SIZE32")})
-		if _, err := p.Link([]Change{{Source: "a.c", New: make("SIZE64")}}); err == nil || !strings.Contains(err.Error(), "f uses something that hotcraft can't link (relocation type 33)") {
+		p := started("linux", map[string]*obj.File{"a.c": make(types[0])})
+		if _, err := p.Link([]Change{{Source: "a.c", New: make(types[1])}}); err == nil || !strings.Contains(err.Error(), "f uses something that hotcraft can't link (relocation type "+number+")") {
 			t.Errorf("%s: %v", cc, err)
 		}
 	}

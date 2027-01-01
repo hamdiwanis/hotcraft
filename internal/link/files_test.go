@@ -31,7 +31,7 @@ func cfile(t *testing.T, src string) *obj.File {
 func running(t *testing.T, files map[string]string, without ...string) *Program {
 	t.Helper()
 	p := &Program{Globals: map[string]*Known{}, Locals: map[string]map[string]*Known{}, Objects: map[string]*obj.File{}, Partial: map[string]bool{}, Fresh: map[string]bool{},
-		Page: 4096, Code: 1 << 20, CodeEnd: 2 << 20, DataAt: 2 << 20, DataEnd: 3 << 20, JumpSize: 5}
+		Page: 4096, Code: 1 << 20, CodeEnd: 2 << 20, DataAt: 2 << 20, DataEnd: 3 << 20, JumpSize: hostJump()}
 	p.Lookup = func(name string) (uint64, error) {
 		if name == "library" || name == "_library" {
 			return 9 << 20, nil
@@ -318,6 +318,9 @@ func TestNewFileOdd(t *testing.T) {
 	nested := cfile(t, g)
 	nested.ExecStack = true
 	refused(t, p, "can't run code on its stack", Change{Source: "main.c", New: cfile(t, callsG)}, Change{Source: "new.c", New: nested})
+	if hostJump() == 4 {
+		return // a jump is as large as the smallest function
+	}
 	p.Globals[find(p.Globals, "f")].Size, p.Fresh["new.c"] = 2, true
 	refused(t, p, "f is too small to redirect", Change{Source: "f.c", New: cfile(t, "int x;\n")}, Change{Source: "new.c", New: cfile(t, "int f(void) { return 2; }\n")})
 }

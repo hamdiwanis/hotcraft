@@ -75,7 +75,7 @@ func TestLibrary(t *testing.T) {
 		}
 	}
 	for _, n := range []string{"their_tls", "our_tls"} {
-		if l.Threads[n] == 0 {
+		if l.Threads[n] == 0 && l.Found[n] == 0 {
 			t.Errorf("no place for the module of %s", n)
 		}
 	}

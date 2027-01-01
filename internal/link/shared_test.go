@@ -241,6 +241,7 @@ func TestSharedThreadLocal(t *testing.T) {
 			if err == nil {
 				t.Fatalf("alone, the program has no place for it: %+v", p)
 			}
+			a.Lookup = func(string) (uint64, error) { return 9 << 20, nil }
 			ps, err := Link([]Part{{a, []Change{{Source: "a.c", New: object(t, cc, new)}}}, {b, nil}})
 			if err != nil {
 				t.Fatal(err)

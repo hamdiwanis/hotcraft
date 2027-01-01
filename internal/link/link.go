@@ -94,6 +94,7 @@ type Program struct {
 	DataAt, DataEnd uint64 // free part of the data pool
 	Blocks          uint64 // used part of the block for new thread-locals
 	JumpSize        uint64 // of the jump written over an old function
+	Sizeless        bool   // Mach-O: the symbols don't say how large something is
 
 	// Holds says whether a variable still has this value, which it began with. Nil if the
 	// program may use it at any time.
@@ -279,14 +280,16 @@ type linker struct {
 
 	changes []Change // of files that the program has; those of files that are gone have an empty one
 
-	index   int                  // the loader looks into the first module first
-	peers   []*linker            // for the other modules
-	seen    int                  // how many of order had their references looked at
-	pairs   map[[2]uint64]uint64 // module and offset of a thread-local to the address of its slot
-	bound   map[*Known]uint64    // where references to Known.Bind go
-	funcs   []swap
-	retired []retired
-	whole   *whole // set if the program hasn't begun
+	index int                  // the loader looks into the first module first
+	peers []*linker            // for the other modules
+	seen  int                  // how many of order had their references looked at
+	pairs map[[2]uint64]uint64 // module and offset of a thread-local to the address of its slot
+	// The same for the descriptors of arm64.
+	described map[[2]uint64]uint64
+	bound     map[*Known]uint64 // where references to Known.Bind go
+	funcs     []swap
+	retired   []retired
+	whole     *whole // set if the program hasn't begun
 }
 
 func (p *Program) table(source string, global bool) map[string]*Known {
@@ -1212,28 +1215,45 @@ func (l *linker) apply(pl *place, r obj.Reloc, base uint64, unwind bool) error {
 		if r.Kind != obj.Page21 {
 			v = l.slot(v)
 		}
+		return l.pageOrOffset(r, at, v)
+	case obj.GOTPageOff12, obj.TPPageOff12, obj.PageOff12:
+		if r.Kind != obj.PageOff12 {
+			v = l.slot(v)
+		}
+		return l.pageOrOffset(r, at, v)
+	case obj.TPHigh12, obj.TPOff12:
+		if v >= 1<<24 {
+			return farError(r.Sym.Name)
+		}
+		if r.Kind == obj.TPHigh12 {
+			v >>= 12
+		}
+		return l.pageOrOffset(r, at, v)
+	}
+	return fmt.Errorf("unsupported relocation %d", r.Kind)
+}
+
+// pageOrOffset has an arm64 instruction reach v: an ADRP its page, another one its place
+// there.
+func (l *linker) pageOrOffset(r obj.Reloc, at, v uint64) error {
+	in, sh := le.Uint32(l.bytes(at)), uint32(0)
+	if in&0x9f000000 == 0x90000000 {
 		d := int64(v&^0xfff-at&^0xfff) >> 12
 		if d < -(1<<20) || d >= 1<<20 {
 			return farError(r.Sym.Name)
 		}
 		return l.insn(at, 3<<29|0x7ffff<<5, uint32(d&3)<<29|uint32(d>>2&0x7ffff)<<5)
-	case obj.GOTPageOff12, obj.TPPageOff12, obj.PageOff12:
-		if r.Kind != obj.PageOff12 {
-			v = l.slot(v)
-		}
-		in, sh := le.Uint32(l.bytes(at)), uint32(0)
-		if in&0x3b000000 == 0x39000000 { // a load or store scales its offset
-			if sh = in >> 30; sh == 0 && in&0x04800000 == 0x04800000 {
-				sh = 4
-			}
-		}
-		off := uint32(v & 0xfff)
-		if off&(1<<sh-1) != 0 {
-			return fmt.Errorf("%s is misaligned", r.Sym.Name)
-		}
-		return l.insn(at, 0xfff<<10, off>>sh<<10)
 	}
-	return fmt.Errorf("unsupported relocation %d", r.Kind)
+	if in&0x3b000000 == 0x39000000 { // a load or store scales its offset
+		if sh = in >> 30; sh == 0 && in&0x04800000 == 0x04800000 {
+			sh = 4
+		}
+	}
+	off := uint32(v & 0xfff)
+	if off&(1<<sh-1) != 0 {
+		return fmt.Errorf("%s is misaligned", r.Sym.Name)
+	}
+	return l.insn(at, 0xfff<<10, off>>sh<<10)
 }
 
 // bytes returns the patch's bytes that will be at addr.

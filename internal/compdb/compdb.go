@@ -341,11 +341,7 @@ func (e *Entry) flags() []string {
 		// Everything outside the file is reached through a pointer, so it
 		// may be anywhere. Only this model of thread-locals also works in a
 		// library that is loaded later.
-		model := "global-dynamic"
-		if runtime.GOARCH != "amd64" {
-			model = "initial-exec"
-		}
-		args = append(args, "-fPIC", "-ftls-model="+model)
+		args = append(args, "-fPIC", "-ftls-model=global-dynamic")
 		if runtime.GOARCH == "arm64" {
 			// Atomic operations in place: a program has only those of the
 			// compiler's functions for them that it uses itself.

@@ -138,7 +138,7 @@ func newModule(path string, im *image.Image) *module {
 	if runtime.GOARCH == "amd64" {
 		p.JumpSize = 5
 	}
-	p.First = runtime.GOOS != "darwin"
+	p.First, p.Sizeless = runtime.GOOS != "darwin", runtime.GOOS == "darwin"
 	p.Exports = im.Library.Names["main"] || im.Library.Names["_main"]
 	m := &module{path: path, im: im, prog: p, parts: map[string]*part{}, past: map[string]layout.Types{}, proof: &proof{im: im}}
 	p.Read = func(addr, n uint64) []byte { return im.Code(addr-m.at.Slide, n) }
@@ -1070,6 +1070,13 @@ func (s *Session) thread(m *module, name string) (uint64, uint64, error) {
 			found = append(found, o)
 		}
 	}
+	if at, ok := m.im.Library.Found[name]; ok && len(found) > 1 {
+		b, err := s.Conn.Read(at+m.at.Slide, 16)
+		if err != nil {
+			return 0, 0, err
+		}
+		found = slices.DeleteFunc(found, func(o *module) bool { return !s.leadsTo(binary.LittleEndian.Uint64(b[8:]), o, name) })
+	}
 	switch len(found) {
 	case 0:
 		return 0, 0, fmt.Errorf("the program has no thread-local variable %s, nor do its libraries", name)
@@ -1078,6 +1085,17 @@ func (s *Session) thread(m *module, name string) (uint64, uint64, error) {
 		return found[0].at.TLSModule, found[0].im.Globals[name].Addr, nil
 	}
 	return 0, 0, fmt.Errorf("several libraries have the thread-local variable %s", name)
+}
+
+// leadsTo reports whether the loader has written v into a descriptor for the module's
+// thread-local: its offset from the thread pointer, or where its module and its offset there are.
+func (s *Session) leadsTo(v uint64, m *module, name string) bool {
+	own := m.im.Globals[name].Addr
+	if m.at.TLSOffset != 0 && v == m.at.TLSOffset+own {
+		return true
+	}
+	b, err := s.Conn.Read(v, 16)
+	return err == nil && binary.LittleEndian.Uint64(b) == m.at.TLSModule && binary.LittleEndian.Uint64(b[8:]) == own
 }
 
 // Behind means that a library runs without the latest changes until something is

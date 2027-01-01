@@ -69,9 +69,7 @@ func TestThreadLocalAccess(t *testing.T) {
 	const old = "static thread_local int old = 3;\nthread_local int known = 4;\nint f() { return old + known; }\n"
 	const agent, loader = 0x20000000, 0x21000000
 	eachCompiler(t, func(t *testing.T, cxx string) {
-		if runtime.GOARCH != "amd64" {
-			t.Skip("Linux arm64 has no new thread-locals")
-		}
+		arm := runtime.GOOS == "linux" && runtime.GOARCH == "arm64"
 		for _, c := range []struct{ new, why string }{
 			{"static thread_local int a = 1;\nthread_local int b = 2;\nint f() { return old + a + known + b; }", ""},
 			{"__attribute__((tls_model(\"initial-exec\"))) thread_local int a = 1;\nint f() { return a++; }", "_Z1fv uses the new thread-local variable a in a way"},
@@ -102,8 +100,13 @@ func TestThreadLocalAccess(t *testing.T) {
 				continue
 			}
 			calls := map[uint64]int{}
+			for i := 0; arm && i+24 <= len(patch.Data); i += 8 {
+				if d := patch.Data[i:]; le.Uint64(d) == agent { // a descriptor
+					calls[map[uint64]uint64{0: loader, blockModule: agent}[le.Uint64(d[8:])]]++
+				}
+			}
 			for i := range patch.Code[:len(patch.Code)-4] {
-				if patch.Code[i] == 0xe8 {
+				if !arm && patch.Code[i] == 0xe8 {
 					calls[patch.CodeAddr+uint64(i)+5+uint64(int64(int32(le.Uint32(patch.Code[i+1:]))))]++
 				}
 			}

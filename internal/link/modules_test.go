@@ -24,7 +24,7 @@ func prefix() string {
 
 func programAt(f *obj.File, at uint64) *Program {
 	p := &Program{Globals: map[string]*Known{}, Locals: map[string]map[string]*Known{"a.c": {}}, Objects: map[string]*obj.File{}, Partial: map[string]bool{},
-		Page: 4096, Code: at + 1<<20, CodeEnd: at + 2<<20, DataAt: at + 2<<20, DataEnd: at + 3<<20, JumpSize: 5,
+		Page: 4096, Code: at + 1<<20, CodeEnd: at + 2<<20, DataAt: at + 2<<20, DataEnd: at + 3<<20, JumpSize: hostJump(),
 		Lookup: func(string) (uint64, error) { return 0, nil }}
 	for n, s := range f.Defs {
 		if s.Atom != nil && s.Global {

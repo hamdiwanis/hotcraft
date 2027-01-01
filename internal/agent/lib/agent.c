@@ -1810,7 +1810,6 @@ static void agent_init(void) {
 // The loader can't add to the thread-locals of threads that run. Those that a
 // patch adds are in a block of memory that each thread gets when it first uses
 // one. Blocks stay in the list when their thread ends, for the next one.
-#if (defined(__linux__) && defined(__x86_64__)) || defined(__APPLE__)
 #define TLS_SIZE (256u << 10)
 #define TLS_HEAD 4096
 
@@ -1834,9 +1833,36 @@ static int add_thread_local(uint64_t at, const void *p, uint64_t n) {
 	for (struct block *b = __atomic_load_n(&blocks, __ATOMIC_SEQ_CST); b; b = b->next) memcpy((void *)(uintptr_t)(block_data(b) + at), p, n);
 	return 0;
 }
+
+#ifdef __aarch64__
+// The registers that a call may change, but not the one that finds a thread-local.
+#define REGISTERS(op) \
+	"	" op " x2, x3, [sp, #16]\n" \
+	"	" op " x4, x5, [sp, #32]\n" \
+	"	" op " x6, x7, [sp, #48]\n" \
+	"	" op " x8, x9, [sp, #64]\n" \
+	"	" op " x10, x11, [sp, #80]\n" \
+	"	" op " x12, x13, [sp, #96]\n" \
+	"	" op " x14, x15, [sp, #112]\n" \
+	"	" op " q0, q1, [sp, #128]\n" \
+	"	" op " q2, q3, [sp, #160]\n" \
+	"	" op " q4, q5, [sp, #192]\n" \
+	"	" op " q6, q7, [sp, #224]\n" \
+	"	" op " q8, q9, [sp, #256]\n" \
+	"	" op " q10, q11, [sp, #288]\n" \
+	"	" op " q12, q13, [sp, #320]\n" \
+	"	" op " q14, q15, [sp, #352]\n" \
+	"	" op " q16, q17, [sp, #384]\n" \
+	"	" op " q18, q19, [sp, #416]\n" \
+	"	" op " q20, q21, [sp, #448]\n" \
+	"	" op " q22, q23, [sp, #480]\n" \
+	"	" op " q24, q25, [sp, #512]\n" \
+	"	" op " q26, q27, [sp, #544]\n" \
+	"	" op " q28, q29, [sp, #576]\n" \
+	"	" op " q30, q31, [sp, #608]\n"
 #endif
 
-#if defined(__linux__) && defined(__x86_64__)
+#ifdef __linux__
 static struct block *get_block(void) {
 	uint64_t pid = (uint64_t)getpid(), tid = (uint64_t)syscall(SYS_gettid);
 	static uint32_t turn; // so that one thread's claims differ
@@ -1861,24 +1887,98 @@ static struct block *get_block(void) {
 	return b;
 }
 
-// Patched code calls this instead of __tls_get_addr for a new thread-local.
-static uint64_t hotcraft_tls(const uint64_t *var) {
-	static __attribute__((tls_model("initial-exec"))) __thread volatile uint64_t own;
-	if (!own) {
+__attribute__((visibility("hidden"), tls_model("initial-exec"))) __thread volatile uint64_t hotcraft_own;
+
+static uint64_t own_block(void) {
+	if (!hotcraft_own) {
 		sigset_t all, old;
 		sigfillset(&all);
 		pthread_sigmask(SIG_SETMASK, &all, &old); // a handler may need the block too
-		if (!own) {
+		if (!hotcraft_own) {
 			int saved = errno;
 			uint64_t data = block_data(get_block());
 			memcpy((void *)(uintptr_t)data, tls_image, __atomic_load_n(&tls_used, __ATOMIC_SEQ_CST));
-			own = data;
+			hotcraft_own = data;
 			errno = saved;
 		}
 		pthread_sigmask(SIG_SETMASK, &old, 0);
 	}
-	return own + var[1];
+	return hotcraft_own;
 }
+
+#ifdef __x86_64__
+// Patched code calls this instead of __tls_get_addr for a new thread-local.
+static uint64_t hotcraft_tls(const uint64_t *var) { return own_block() + var[1]; }
+#else
+extern char hotcraft_tls[];
+extern void *__tls_get_addr(const uint64_t *);
+
+__attribute__((visibility("hidden"), used)) uint64_t hotcraft_find(const uint64_t *descriptor) {
+	uint64_t at = ~descriptor[1] ? (uint64_t)(uintptr_t)__tls_get_addr(descriptor + 1) : own_block() + descriptor[2];
+	return at - (uint64_t)(uintptr_t)__builtin_thread_pointer();
+}
+
+// hotcraft_tls is the function in the descriptor of a thread-local, which x0 points to: the
+// function, the module and the offset there. Module 0 is for an offset from the thread
+// pointer, which the function returns, and -1 for the blocks. Its callers expect all
+// registers but x0 and the flags unchanged.
+__asm__(".text\n"
+	".globl hotcraft_tls\n"
+	".hidden hotcraft_tls\n"
+	".type hotcraft_tls, %function\n"
+	".p2align 4\n"
+	"hotcraft_tls:\n"
+	"	.cfi_startproc\n"
+	"	hint #34\n" // bti c
+	"	stp x1, x2, [sp, #-32]!\n"
+	"	.cfi_adjust_cfa_offset 32\n"
+	"	str x3, [sp, #16]\n"
+	"	ldp x1, x2, [x0, #8]\n"
+	"	cbz x1, 1f\n"
+	"	cmn x1, #1\n"
+	"	b.ne 2f\n"
+	"	adrp x3, :gottprel:hotcraft_own\n"
+	"	ldr x3, [x3, :gottprel_lo12:hotcraft_own]\n"
+	"	mrs x1, tpidr_el0\n"
+	"	ldr x3, [x1, x3]\n"
+	"	cbz x3, 2f\n"
+	"	sub x3, x3, x1\n"
+	"	add x2, x3, x2\n"
+	"1:	mov x0, x2\n"
+	"	ldr x3, [sp, #16]\n"
+	"	ldp x1, x2, [sp], #32\n"
+	"	.cfi_remember_state\n"
+	"	.cfi_adjust_cfa_offset -32\n"
+	"	ret\n"
+	"	.cfi_restore_state\n"
+	"2:	ldr x3, [sp, #16]\n"
+	"	ldp x1, x2, [sp], #32\n"
+	"	.cfi_adjust_cfa_offset -32\n"
+	"	stp x29, x30, [sp, #-16]!\n"
+	"	.cfi_def_cfa_offset 16\n"
+	"	.cfi_offset 29, -16\n"
+	"	.cfi_offset 30, -8\n"
+	"	mov x29, sp\n"
+	"	.cfi_def_cfa_register 29\n"
+	"	sub sp, sp, #656\n"
+	"	stp x1, x16, [sp]\n"
+	REGISTERS("stp")
+	"	str x17, [sp, #640]\n"
+	"	str x18, [sp, #648]\n"
+	"	bl hotcraft_find\n"
+	"	ldr x18, [sp, #648]\n"
+	"	ldr x17, [sp, #640]\n"
+	REGISTERS("ldp")
+	"	ldp x1, x16, [sp]\n"
+	"	mov sp, x29\n"
+	"	ldp x29, x30, [sp], #16\n"
+	"	.cfi_def_cfa 31, 0\n"
+	"	.cfi_restore 29\n"
+	"	.cfi_restore 30\n"
+	"	ret\n"
+	"	.cfi_endproc\n"
+	".size hotcraft_tls, . - hotcraft_tls\n");
+#endif
 
 static uint64_t thread_local_function(void) { return (uint64_t)(uintptr_t)hotcraft_tls; }
 #endif
@@ -1908,58 +2008,14 @@ __asm__(".text\n"
 	"	mov x29, sp\n"
 	"	sub sp, sp, #656\n"
 	"	stp x0, x1, [sp, #0]\n"
-	"	stp x2, x3, [sp, #16]\n"
-	"	stp x4, x5, [sp, #32]\n"
-	"	stp x6, x7, [sp, #48]\n"
-	"	stp x8, x9, [sp, #64]\n"
-	"	stp x10, x11, [sp, #80]\n"
-	"	stp x12, x13, [sp, #96]\n"
-	"	stp x14, x15, [sp, #112]\n"
-	"	stp q0, q1, [sp, #128]\n"
-	"	stp q2, q3, [sp, #160]\n"
-	"	stp q4, q5, [sp, #192]\n"
-	"	stp q6, q7, [sp, #224]\n"
-	"	stp q8, q9, [sp, #256]\n"
-	"	stp q10, q11, [sp, #288]\n"
-	"	stp q12, q13, [sp, #320]\n"
-	"	stp q14, q15, [sp, #352]\n"
-	"	stp q16, q17, [sp, #384]\n"
-	"	stp q18, q19, [sp, #416]\n"
-	"	stp q20, q21, [sp, #448]\n"
-	"	stp q22, q23, [sp, #480]\n"
-	"	stp q24, q25, [sp, #512]\n"
-	"	stp q26, q27, [sp, #544]\n"
-	"	stp q28, q29, [sp, #576]\n"
-	"	stp q30, q31, [sp, #608]\n"
+	REGISTERS("stp")
 	"	mrs x16, NZCV\n"
 	"	str x16, [sp, #640]\n"
 	"	bl _hotcraft_new_block\n"
 	"	mov x17, x0\n"
 	"	ldr x16, [sp, #640]\n"
 	"	msr NZCV, x16\n"
-	"	ldp q30, q31, [sp, #608]\n"
-	"	ldp q28, q29, [sp, #576]\n"
-	"	ldp q26, q27, [sp, #544]\n"
-	"	ldp q24, q25, [sp, #512]\n"
-	"	ldp q22, q23, [sp, #480]\n"
-	"	ldp q20, q21, [sp, #448]\n"
-	"	ldp q18, q19, [sp, #416]\n"
-	"	ldp q16, q17, [sp, #384]\n"
-	"	ldp q14, q15, [sp, #352]\n"
-	"	ldp q12, q13, [sp, #320]\n"
-	"	ldp q10, q11, [sp, #288]\n"
-	"	ldp q8, q9, [sp, #256]\n"
-	"	ldp q6, q7, [sp, #224]\n"
-	"	ldp q4, q5, [sp, #192]\n"
-	"	ldp q2, q3, [sp, #160]\n"
-	"	ldp q0, q1, [sp, #128]\n"
-	"	ldp x14, x15, [sp, #112]\n"
-	"	ldp x12, x13, [sp, #96]\n"
-	"	ldp x10, x11, [sp, #80]\n"
-	"	ldp x8, x9, [sp, #64]\n"
-	"	ldp x6, x7, [sp, #48]\n"
-	"	ldp x4, x5, [sp, #32]\n"
-	"	ldp x2, x3, [sp, #16]\n"
+	REGISTERS("ldp")
 	"	ldp x0, x1, [sp, #0]\n"
 	"	mov sp, x29\n"
 	"	ldp x29, x30, [sp], #16\n"
@@ -2856,9 +2912,7 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 	switch (op) {
 	case OP_DLSYM: {
 		uint64_t v = (uint64_t)(uintptr_t)dlsym(RTLD_DEFAULT, (char *)p); // NUL-terminated by serve
-#ifdef TLS_SIZE
 		if (!strcmp((char *)p, "hotcraft_tls")) v = thread_local_function();
-#endif
 		return reply(fd, 0, &v, 8);
 	}
 	case OP_WRITE: { // address, 1 = code or 2 = in a library, bytes
@@ -2919,17 +2973,12 @@ static int handle(int fd, uint32_t op, unsigned char *p, uint32_t n) {
 		navoid = 0;
 		return reply(fd, rc, &ns, 8);
 	}
-	case OP_TLS: // offset in the block, address and length of the initial value
-#ifdef TLS_SIZE
-	{
+	case OP_TLS: { // offset in the block, address and length of the initial value
 		uint64_t len = 0;
 		if (n >= 24) memcpy(&len, p + 16, 8);
 		pthread_mutex_lock(&changing);
 		return reply(fd, changed(add_thread_local(a, (void *)b, len)), 0, 0);
 	}
-#else
-		break;
-#endif
 	case OP_APPLY: // hotcraft has stopped them
 		return reply(fd, apply(), 0, 0);
 	case OP_STILL:

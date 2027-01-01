@@ -17,7 +17,7 @@ func TestSequence(t *testing.T) {
 		arch, cc, run string
 		make          func([]uint64) []byte
 	}{
-		{"amd64", "cc", "", sequenceX86},
+		{"amd64", "x86_64-linux-gnu-gcc", "qemu-x86_64-static", sequenceX86},
 		{"arm64", "aarch64-linux-gnu-gcc", "qemu-aarch64-static", sequenceARM64},
 	} {
 		t.Run(c.arch, func(t *testing.T) {

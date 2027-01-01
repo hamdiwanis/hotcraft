@@ -37,4 +37,19 @@ func TestMatchesARMPadding(t *testing.T) {
 			t.Errorf("%s: %v", name, got)
 		}
 	}
+	const adrp, load, mov, movk = 0x90000000, 0xf9400001, 0xd2a00000, 0xf2800200
+	each := &Atom{Data: words(adrp, load, add, call, nop, add, back(1), ret), Relocs: []Reloc{
+		{Kind: TLSDescPage21}, {Off: 4, Kind: TLSDescOff12}, {Off: 8, Kind: TLSDescOff12}, {Off: 12, Kind: TLSDescCall}}}
+	for name, c := range map[string]struct {
+		code []byte
+		want bool
+	}{
+		"a thread-local at a fixed place":   {words(mov, movk, nop, nop, nop, add, back(1), ret), true},
+		"and other padding":                 {words(mov, movk, nop, nop, add, back(1), ret), true},
+		"and another instruction behind it": {words(mov, movk, nop, nop, add2, back(1), ret), false},
+	} {
+		if got := each.Matches(c.code, true); got != c.want {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
 }

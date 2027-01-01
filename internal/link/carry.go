@@ -299,7 +299,7 @@ func (l *linker) moveConst(f *obj.File, source string, a *obj.Atom, k *Known) {
 	pl, size := l.load(f, source, a), max(k.Size, 1)
 	if old := l.Objects[source]; old != nil && old.Defs[a.Name()] != nil && old.Defs[a.Name()].Atom != nil {
 		n := old.Defs[a.Name()].Atom.Size
-		if size = max(size, n); l.JumpSize == 4 && k.since == 0 {
+		if size = max(size, n); l.Sizeless && k.since == 0 {
 			size = max(n, 1) // the program's symbols reach to the next one, over constants without a name
 		}
 	}

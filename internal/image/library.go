@@ -18,12 +18,13 @@ type Library struct {
 	Exports   map[string]bool   // symbols it has that another module's may take the place of
 	Slots     map[string]uint64 // where the loader wrote the address of a symbol it uses, as linked
 	Threads   map[string]uint64 // where it wrote the module and the offset of a thread-local
+	Found     map[string]uint64 // arm64: or what finds it
 	Symbolic  bool
 	StaticTLS bool // its thread-locals are at the same offset in all threads
 }
 
 func empty(path string) *Image {
-	return &Image{Path: path, Globals: map[string]Sym{}, Library: Library{Names: map[string]bool{}, Exports: map[string]bool{}, Slots: map[string]uint64{}, Threads: map[string]uint64{}}}
+	return &Image{Path: path, Globals: map[string]Sym{}, Library: Library{Names: map[string]bool{}, Exports: map[string]bool{}, Slots: map[string]uint64{}, Threads: map[string]uint64{}, Found: map[string]uint64{}}}
 }
 
 func Stripped(path string) *Image {
@@ -77,10 +78,18 @@ func (im *Image) readDynamic(e *elf.File) error {
 		}
 		for le := binary.LittleEndian; len(b) >= 24; b = b[24:] {
 			at, info := le.Uint64(b), le.Uint64(b[8:])
-			if n := info >> 32; n == 0 || n > uint64(len(syms)) {
+			n := info >> 32
+			if n > uint64(len(syms)) {
 				continue
 			}
-			name := syms[info>>32-1].Name
+			// On arm64, linkers don't always say so in the flags.
+			if e.Machine == elf.EM_AARCH64 && elf.R_AARCH64(uint32(info)) == elf.R_AARCH64_TLS_TPREL64 && (n == 0 || syms[n-1].Section != elf.SHN_UNDEF) {
+				l.StaticTLS = true
+			}
+			if n == 0 {
+				continue
+			}
+			name := syms[n-1].Name
 			switch kind := uint32(info); {
 			case e.Machine == elf.EM_X86_64 && (elf.R_X86_64(kind) == elf.R_X86_64_GLOB_DAT || elf.R_X86_64(kind) == elf.R_X86_64_JMP_SLOT),
 				e.Machine == elf.EM_AARCH64 && (elf.R_AARCH64(kind) == elf.R_AARCH64_GLOB_DAT || elf.R_AARCH64(kind) == elf.R_AARCH64_JUMP_SLOT):
@@ -88,6 +97,8 @@ func (im *Image) readDynamic(e *elf.File) error {
 			case e.Machine == elf.EM_X86_64 && elf.R_X86_64(kind) == elf.R_X86_64_DTPMOD64,
 				e.Machine == elf.EM_AARCH64 && elf.R_AARCH64(kind) == elf.R_AARCH64_TLS_DTPMOD64:
 				l.Threads[name] = at
+			case e.Machine == elf.EM_AARCH64 && elf.R_AARCH64(kind) == elf.R_AARCH64_TLSDESC:
+				l.Found[name] = at
 			}
 		}
 	}

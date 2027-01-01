@@ -114,11 +114,12 @@ func (a *Atom) matches(code []byte) bool {
 // matchesARM looks at every instruction that needs no address. macOS's linker
 // may turn some of the others into a nop or a load from a fixed place.
 func (a *Atom) matchesARM(code []byte) bool {
-	linked := map[int]bool{}
+	linked, spare := map[int]bool{}, map[int]bool{}
 	for _, r := range a.Relocs {
 		linked[int(r.Off&^3)] = true
+		spare[int(r.Off&^3)] = r.Kind == TLSDescOff12 || r.Kind == TLSDescCall // a linker may need only the first two
 	}
-	return a.sameWords(code, linked) || a.samePadded(code, linked)
+	return a.sameWords(code, linked) || a.samePadded(code, linked, spare)
 }
 
 func (a *Atom) sameWords(code []byte, linked map[int]bool) bool {
@@ -138,7 +139,7 @@ const armNop = 0xd503201f
 
 // samePadded is for a function that begins at another place in its section: then the
 // compiler puts more or fewer nops in front of its loops.
-func (a *Atom) samePadded(code []byte, linked map[int]bool) bool {
+func (a *Atom) samePadded(code []byte, linked, spare map[int]bool) bool {
 	type jump struct{ from, to, in, target int }
 	var jumps []jump
 	at := map[int]int{} // where an instruction is in the program
@@ -151,7 +152,9 @@ func (a *Atom) samePadded(code []byte, linked map[int]bool) bool {
 	i, j := 0, 0
 	for ; ; i, j = i+4, j+4 {
 		from := i
-		i, j = skip(a.Data, i), skip(code, j)
+		if i = skip(a.Data, i); !spare[i] {
+			j = skip(code, j)
+		}
 		for k := from; k <= i; k += 4 {
 			at[k] = j
 		}
