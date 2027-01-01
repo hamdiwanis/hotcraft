@@ -82,9 +82,9 @@ write it only when something in it is different. That is the only way for a head
 the build writes after it has linked the program: hcc doesn't start then. If you saved
 the file yourself in both builds, just start hcc again.
 
-`the build didn't notice that app.h changed, so hcc deletes what it made of that` comes
-from a build that doesn't know who uses the header, such as a simple Makefile. hcc
-deletes those object files and builds once more.
+`the build didn't notice that app.h changed, so hcc has it make that again` comes from a
+build that doesn't know who uses the header, such as a simple Makefile. hcc gives those
+object files an old date and builds once more.
 `util.h was changed after util.c was compiled, and the build didn't notice. Building
 again didn't help` is for a header that hcc only found while the program ran already.
 The program has the old one then, and hcc can't patch `util.c`.

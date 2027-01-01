@@ -173,7 +173,7 @@ func hopeless(old *session.Outdated, late []string) error {
 }
 
 func unnoticed(err error) string {
-	return fmt.Sprintf("the build didn't notice that %s changed, so hcc deletes what it made of that", filepath.Base(outdated(err)[0]))
+	return fmt.Sprintf("the build didn't notice that %s changed, so hcc has it make that again", filepath.Base(outdated(err)[0]))
 }
 
 func notBuilt(old *session.Outdated) string {

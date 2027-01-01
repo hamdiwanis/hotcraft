@@ -57,7 +57,7 @@ it can't know, and what it can't do. The
 - **A header that you delete after `make clean`,** if no other one takes its place. hcc
   waits for the next build, which may bring it back.
 - **A build of your own that misses a deleted header.** A simple Makefile keeps the old
-  object files then. With `-build`, hcc deletes them before it builds.
+  object files then. With `-build`, hcc has the build make them again.
 - **Libraries loaded with `dlmopen`.** hcc says that their code isn't in the program.
 - **Other programs that yours starts.** Start those with [`-and`](processes.md).
 

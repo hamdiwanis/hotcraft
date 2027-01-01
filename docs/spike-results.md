@@ -513,10 +513,10 @@ with `ninja -C build`, before restarts could do without:
 - The first build is judged in the same way. Until the program has started again, hcc
   keeps in mind when the first of the builds began: one that failed, or that a restart
   cut short, may have left object files with an old text.
-- Before each build, hcc deletes the object files that were made with other headers than
-  the compiler finds now. make doesn't notice that a header is gone, or hides another.
-- For a second build, hcc also deletes the precompiled header, if the list says how it is
-  made. If hcc doesn't know what an object file is called, or a precompiled header, it
+- Before each build, hcc has the object files made again that were made with other headers
+  than the compiler finds now. make doesn't notice that a header is gone, or hides another.
+- For a second build, hcc does the same with the precompiled header, if the list says how
+  it is made. If hcc doesn't know what an object file is called, or a precompiled header, it
   compares the program with the sources after that build.
 - After a crash (SIGSEGV, SIGABRT and the like) that the program can't go on
   from, hotcraft waits for the next save, then starts the program again. If the
@@ -538,7 +538,10 @@ that happens: [protocol.md](protocol.md).
 object file is newer than the save but has the old code, and `make` leaves it at
 that. The `make` that comes with macOS also misses a save in the same second as
 the last build. hotcraft would then have run old code and taken it for new. Now
-it deletes the object files of such sources and builds again.
+it gives the object files of such sources the date of 1 January 1970 and builds again.
+Deleting them isn't enough: with `.SECONDARY` in a makefile, as PostgreSQL has it,
+`make` doesn't miss an object file that is gone. If a build doesn't look at dates and
+leaves them as they are, hcc deletes them and builds once more.
 
 This also fixed a mistake in plain patching: when two files were saved together
 and one didn't compile, the other's change was lost until it was saved again.
