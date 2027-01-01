@@ -426,6 +426,9 @@ func errorsIn(t *testing.T, dir string, names ...string) (out []*regexp.Regexp) 
 	t.Helper()
 	files := parse(t, dir)
 	for _, f := range names {
+		if files[f] == nil {
+			t.Fatalf("%s has no file %s", dir, f)
+		}
 		ast.Inspect(files[f], func(n ast.Node) bool {
 			if c, ok := n.(*ast.CallExpr); ok {
 				if s, ok := c.Fun.(*ast.SelectorExpr); ok && slices.Contains([]string{"Errorf", "New", "Sprintf"}, s.Sel.Name) {
@@ -488,5 +491,5 @@ func TestDocsMessages(t *testing.T) {
 	say, _, _ = strings.Cut(say, "\n}")
 	covered("docs/refusals.md", said(say))
 	covered("docs/restart.md", errorsIn(t, "internal/session", "crash.go", "exceptions.go"))
-	covered("docs/troubleshooting.md", errorsIn(t, "internal/attach", "attach.go", "attach_other.go", "target_linux_amd64.go", "load_linux_amd64.go", "process_linux_amd64.go"))
+	covered("docs/troubleshooting.md", errorsIn(t, "internal/attach", "attach.go", "target_linux.go", "load_linux.go", "process_linux.go"))
 }
