@@ -25,7 +25,7 @@ import (
 const rounds = `#include <stdio.h>
 #include <unistd.h>
 
-static void gate(void) { while (unlink("go")) usleep(1000); }
+static void gate(void) { while (unlink("go")) unlink("waits"), usleep(1000); }
 static void say(const char *s) { FILE *f = fopen("out", "a"); fprintf(f, "%s\n", s); fclose(f); }
 
 static void play(void) {
@@ -145,6 +145,18 @@ func (g *game) round(want string) {
 	g.t.Fatalf("the program doesn't go on: %s", g.stuck())
 }
 
+// waits returns once the program waits for the next round.
+func (g *game) waits() {
+	g.t.Helper()
+	g.write("waits", "")
+	for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
+		if _, err := os.Stat(filepath.Join(g.dir, "waits")); err != nil {
+			return
+		}
+	}
+	g.t.Fatalf("the program doesn't wait: %s", g.stuck())
+}
+
 // stuck says all that helps to find out why a program stands still.
 func (g *game) stuck() string {
 	pid := strconv.Itoa(g.Cmd.Process.Pid)
@@ -211,6 +223,7 @@ func TestBreakpointInLoop(t *testing.T) {
 
 			g = startGame(t, args...)
 			g.round(one)
+			g.waits() // not on its way through the breakpoints
 			for i := range code {
 				code[i][0] += g.Conn.Slide - slide
 				g.put(breakpoint(code[i], g.exe.prog.JumpSize))
