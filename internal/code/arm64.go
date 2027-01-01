@@ -103,10 +103,19 @@ func arm64(b []byte) (insn, error) {
 		read(n)
 		write(d)
 	case w&0x1f800000 == 0x12800000: // movn, movz, movk
-		if w>>29&3 == 3 {
+		v, at := uint64(w>>5&0xffff), w>>21&3*16
+		switch in.set, in.known = int64(v<<at), w>>29&3 == 2; w >> 29 & 3 {
+		case 3:
+			in.part = at + 1
 			read(d)
+		case 0:
+			in.known = false
 		}
 		write(d)
+	case w&0xfffffc00 == 0xb3407c00, w&0xfffffc00 == 0xb3607c00: // half of a register gets the lower half of another one
+		in.from, in.to, in.n, in.half = n, d, 4, 1+int(w>>21&1)
+	case w&0xfffffc00 == 0x33007c00:
+		in.from, in.to = n, d
 	case w&0x1c000000 == 0x10000000: // other immediates
 		if w&0x1f800000 == 0x13000000 && w>>29&3 == 1 {
 			read(d)
@@ -130,9 +139,12 @@ func arm64(b []byte) (insn, error) {
 		}
 	case w&0x1f200000 == 0x0b200000 && w>>29&1 == 0 && (d == 31 || n == 31):
 		read(m)
-		if d == 31 {
+		switch {
+		case w&0xbfe0ffff == 0x8b2063ff && m != 31: // the stack pointer moves by what is in a register
+			in.by, in.down = m+1, w>>30&1 == 1
+		case d == 31:
 			in.lost = true
-		} else {
+		default:
 			write(d)
 		}
 	case w&0x0e000000 == 0x0a000000:

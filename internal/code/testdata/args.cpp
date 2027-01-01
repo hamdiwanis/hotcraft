@@ -2,6 +2,7 @@ struct Point { float x, y; float len() const { return x * x + y * y; } };
 struct Big { long a, b, c; };
 struct Two { long a; double b; };
 struct Four { int v[4]; };
+struct Box { float x, y, w, h; };
 using Row = double __attribute__((vector_size(32)));
 extern "C" {
 int sink(...);
@@ -17,6 +18,7 @@ int changed(int n) { int s = 0; while (n) { s += n; n--; } return s; }
 int passed(int n) { sink(&n); return n; }
 int element(Four f, int i) { f.v[i] = 1; return f.v[0]; }
 float method(Point p) { return p.len(); }
+float box(Box b, int n) { sink(n); return b.x + b.h; }
 int none() { return sink(1); }
 int large(int a) { char b[20000]; sink(b); return a; }
 int array(int a) { int b[4]; for (int i = 0; i < 4; i++) b[i] = a; return b[a & 3]; }

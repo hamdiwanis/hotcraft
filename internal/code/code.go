@@ -74,9 +74,16 @@ type insn struct {
 	regs []int // what a plain load or store moves, n bytes each
 
 	from, to int // a copy between registers, or noReg
+	half     int // it only sets the lower half of to, if 1, or the upper one, if 2
+
+	set   int64 // the value that a register gets, if known
+	known bool
+	part  uint32 // it only sets 16 bits, and this is their place + 1
 
 	push  bool  // a store at a new stack pointer
 	sp    int64 // added to the stack pointer
+	by    int   // the register that is added to it + 1
+	down  bool  // or subtracted
 	lost  bool  // the stack pointer can't be followed any more
 	frame bool  // the frame pointer becomes the stack pointer + off
 	upper bool  // it clears all vector registers but their first 16 bytes
@@ -91,6 +98,8 @@ type value struct{ reg, size int }
 type reader struct {
 	fn        *Func
 	regs      map[int]value // which argument a register still holds
+	upper     map[int]value // the same for its upper 4 bytes, if they have another one
+	sums      map[int]int64 // the values of registers
 	slots     map[int64]value
 	dirty     []Slot
 	addrs     map[int]int64 // the places that registers point to
@@ -103,6 +112,7 @@ type reader struct {
 	params    []int // registers that can hold arguments
 	scratch   []int // registers that a call may change, but doesn't get
 	results   []int // of a call
+	kept      []int // that a call doesn't change
 	first     bool  // still in the code before the first jump or call
 	stale     map[int]bool
 	own       map[int]bool            // registers that the function has written on every way here
@@ -119,7 +129,7 @@ type Reads func(ret uint64, this bool) bool
 func Read(arch string, code []byte, only Reads) (*Func, error) {
 	r := &reader{
 		fn:   &Func{Used: map[int]int{}, Saved: map[int]Slot{}},
-		regs: map[int]value{}, slots: map[int64]value{}, stale: map[int]bool{}, addrs: map[int]int64{}, own: map[int]bool{}, later: map[uint64]map[int]bool{}, only: only, hasSP: true, first: true,
+		regs: map[int]value{}, upper: map[int]value{}, sums: map[int]int64{}, slots: map[int64]value{}, stale: map[int]bool{}, addrs: map[int]int64{}, own: map[int]bool{}, later: map[uint64]map[int]bool{}, only: only, hasSP: true, first: true,
 	}
 	var decode func([]byte) (insn, error)
 	switch arch {
@@ -128,12 +138,16 @@ func Read(arch string, code []byte, only Reads) (*Func, error) {
 		r.params = []int{7, 0, 1, 2, 6, 8, 9, 10} // rax counts the vector registers of a variadic call
 		r.scratch = []int{0, 10, 11}
 		r.results = []int{0, 2, Vec, Vec + 1}
+		r.kept = []int{3, 12, 13, 14, 15}
 		r.stackArgs = 8
 	case "arm64":
 		decode = arm64
 		r.params = []int{0, 1, 2, 3, 4, 5, 6, 7, 8}
 		r.scratch = []int{9, 10, 11, 12, 13, 14, 15, 16, 17, 18}
 		r.results = []int{0, 1, Vec, Vec + 1, Vec + 2, Vec + 3}
+		for i := range 10 {
+			r.kept = append(r.kept, 19+i)
+		}
 	default:
 		return nil, fmt.Errorf("unsupported CPU %s", arch)
 	}
@@ -175,11 +189,16 @@ func (r *reader) use(reg, n int) error {
 	if v, ok := r.regs[reg]; ok {
 		r.fn.Used[v.reg] = max(r.fn.Used[v.reg], min(n, v.size))
 	}
+	if v, ok := r.upper[reg]; ok && n > 4 {
+		r.fn.Used[v.reg] = max(r.fn.Used[v.reg], min(n-4, v.size))
+	}
 	return nil
 }
 
 func (r *reader) set(reg int) {
 	delete(r.regs, reg)
+	delete(r.upper, reg)
+	delete(r.sums, reg)
 	delete(r.stale, reg)
 	delete(r.addrs, reg)
 	r.own[reg] = true
@@ -285,6 +304,12 @@ func (r *reader) step(in insn, pc uint64) error {
 		if r.stale[in.from] && !r.own[in.from] {
 			return errUnusual
 		}
+		if in.half > 0 {
+			if r.stale[in.to] && !r.own[in.to] {
+				return errUnusual
+			}
+			r.escapes(in.from)
+		}
 		got = r.regs[in.from]
 	}
 	for i, g := range in.regs {
@@ -303,14 +328,30 @@ func (r *reader) step(in insn, pc uint64) error {
 		v, ok := r.regs[g]
 		if _, taken := r.slots[at]; ok && framed && !taken && r.first {
 			r.slots[at] = value{v.reg, min(v.size, in.n)}
+			if v, ok := r.upper[g]; ok && in.n == 8 {
+				r.slots[at+4] = v
+			}
 			r.fn.End = pc + uint64(in.size)
 		} else if framed {
 			r.dirty = append(r.dirty, Slot{at, in.n})
 		}
 	}
 	at, copied := r.addrs[in.from]
+	if in.by > 0 {
+		n, ok := r.sums[in.by-1]
+		if in.sp, in.lost = n, !ok; in.down {
+			in.sp = -n
+		}
+	}
+	if in.part > 0 {
+		was, ok := r.sums[in.writes[0]]
+		in.set, in.known = was&^(0xffff<<(in.part-1))|in.set, ok
+	}
 	for _, g := range in.writes {
 		r.set(g)
+		if in.known {
+			r.sums[g] = in.set
+		}
 	}
 	switch {
 	case !framed:
@@ -321,15 +362,30 @@ func (r *reader) step(in insn, pc uint64) error {
 	case in.mem == store && len(in.regs) == 0:
 		r.dirty = append(r.dirty, Slot{where, in.n})
 	}
+	low, up := r.regs[in.to], r.upper[in.from]
+	switch in.half {
+	case 1:
+		up = r.upper[in.to]
+	case 2:
+		got, up = value{low.reg, min(low.size, 4)}, value{got.reg, min(got.size, 4)}
+	}
 	if in.to != noReg {
 		r.set(in.to)
+		if up.size > 0 && (in.half > 0 || in.n == 8) {
+			r.upper[in.to] = up
+		}
 		if got.size > 0 {
 			r.regs[in.to] = value{got.reg, min(got.size, in.n)}
 			if !r.saved(got.reg) {
 				delete(r.own, in.to)
 			}
+			if slices.Contains(r.kept, in.to) {
+				if err := r.use(in.to, in.n); err != nil {
+					return err
+				}
+			}
 		}
-		if copied {
+		if copied && in.half == 0 {
 			r.addrs[in.to] = at
 		}
 	}
@@ -383,6 +439,8 @@ func (r *reader) step(in insn, pc uint64) error {
 			r.sp = r.body
 		}
 		clear(r.regs)
+		clear(r.upper)
+		clear(r.sums)
 		if in.flow == call {
 			for _, p := range r.params {
 				r.stale[p] = !slices.Contains(r.results, p)
