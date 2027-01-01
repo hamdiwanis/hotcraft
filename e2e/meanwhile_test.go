@@ -198,6 +198,10 @@ func TestBuildWritesUnnamedHeader(t *testing.T) {
 	now := a.next()
 	a.patched(a.edit("other.c", "return 1;", "return 2;"), "other")
 	a.want(a.next(), "other", "2", "pid", now["pid"])
+	a.poll("hotcraft to know no.h", func() bool { // only the compiler tells it
+		out, _ := a.hcc("status")
+		return strings.Contains(out, "4 files watched")
+	})
 	before, from := a.count("builds", "built"), len(a.snapshot(&a.log))
 	a.restart()
 	a.waitLogFrom(from, "no.h changes during every build")
