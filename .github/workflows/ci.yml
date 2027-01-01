@@ -113,7 +113,6 @@ jobs:
           - os: macos-latest # cc is clang there
             cc: clang
     runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ matrix.os != 'macos-latest' }} # Linux on ARM is new
     timeout-minutes: 75
     env:
       HOTCRAFT_WAIT: 60s
