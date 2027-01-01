@@ -69,6 +69,12 @@ func (s *Session) alone(files map[string]bool, units, ahead []*unit, current fun
 		return nil, false, nil
 	}
 	res = &Result{Compile: time.Since(began), Sources: 1}
+	if c.fast {
+		res.Fast = 1
+	}
+	if c.again {
+		res.Again = 1
+	}
 	began = time.Now()
 	q, patches, err := s.linkAlone(u)
 	if err != nil || !s.nothingElse(patches[0], names) {
