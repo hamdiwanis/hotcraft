@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/agent"
+	"github.com/hamdiwanis/hotcraft/internal/child"
 	"github.com/hamdiwanis/hotcraft/internal/compdb"
 	"github.com/hamdiwanis/hotcraft/internal/image"
 )
@@ -163,7 +164,8 @@ func TestStopPatch(t *testing.T) {
 
 // A newer save needs what Learn finds out too, so only a signal stops that.
 func TestStopLearn(t *testing.T) {
-	for _, behind := range []bool{false, true} {
+	for rounds := []bool{false, true}; len(rounds) > 0; rounds = rounds[1:] {
+		behind := rounds[0]
 		s, dir := slowly(t, 0, "quick.c", "slow.c")
 		s.settings.Jobs = 2 // the slow file must not hold the only place
 		s.exe, s.disk = newModule("", &image.Image{}), &disk{}
@@ -179,7 +181,7 @@ func TestStopLearn(t *testing.T) {
 		ctx, stop := context.WithCancelCause(t.Context())
 		save, newer := Newer(ctx)
 		undo := s.Until(save)
-		done := make(chan error, 1)
+		done, began := make(chan error, 1), time.Now()
 		go func() { done <- s.Learn() }()
 		appears(t, filepath.Join(dir, "pids"))
 		newer()
@@ -209,6 +211,10 @@ func TestStopLearn(t *testing.T) {
 		}
 		if err := s.Learn(); err != nil || s.basis != nil || s.units[1].last.file == nil {
 			t.Errorf("behind %v: the next time: %v", behind, err)
+		}
+		if behind && time.Since(began) > child.Grace { // it only sleeps, so hcc may have tried it again
+			rounds = append(rounds, true)
+			continue
 		}
 		if n := compiles(t, dir, "slow.c"); (n == 1) != behind {
 			t.Errorf("behind %v: %d compiles of the slow file", behind, n)
