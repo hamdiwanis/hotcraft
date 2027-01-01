@@ -34,13 +34,15 @@ func TestCalls(t *testing.T) {
 	}
 	// Every address in the code that is a multiple of 8 follows a call.
 	code := bytes.Repeat(call, 0x300)
-	names := map[uint64]string{0x200: "tick", 0x300: "run", 0x400: "main"}
+	names := map[uint64]string{0x200: "tick", 0x300: "run", 0x400: "main", 0x500: "deep"}
 	for at := range names {
 		copy(code[at:], start)
 	}
+	copy(code[0x500:], []byte{0xfd, 0x7b, 0xbd, 0xa9, 0xfd, 0x03, 0x00, 0x91}) // stp x29, x30, [sp, #-48]!
 	const (
 		sp                        = 0x10000
 		inTick, inRun, inMain     = 0x240, 0x340, 0x440
+		inDeep                    = 0x540
 		other, lib, lib2, handler = 0x600, 0x1100, 0x1200, 0x1204
 	)
 	c := Functions{Mem: memory{0: code}}
@@ -53,12 +55,13 @@ func TestCalls(t *testing.T) {
 	c.Other = func(pc uint64) bool { return pc&^0xff == other }
 	c.Main = func(pc uint64) bool { return names[pc&^0xff] == "main" }
 	at := func(i int) uint64 { return sp + uint64(i)*8 }
-	for _, v := range []struct {
+	type walk struct {
 		name   string
 		pc, fp uint64
 		stack  []uint64
 		want   string // the functions, with the words where a frame's library part, its own and its end are
-	}{
+	}
+	walks := []walk{
 		{"in the program", inTick, at(1),
 			[]uint64{0, at(4), inRun, 0, at(7), inMain, 0, 0, lib, 0, 0},
 			"tick 0 0 3, run 3 3 6, main 6 6 9"},
@@ -83,6 +86,12 @@ func TestCalls(t *testing.T) {
 		{"a library called a function", inTick, at(1),
 			[]uint64{0, at(6), lib, 0, inMain, 0, 0, lib2, 0, 0},
 			"tick 0 0 3, main 3 4 8"},
+		{"a library has main's address", lib, at(1),
+			[]uint64{0, at(5), lib2, 0x400, 0, at(8), inRun, 0, at(11), inMain, 0, 0, lib, 0},
+			"run 0 3 7, run 7 7 10, main 10 10 13"},
+		{"a call at the end of main", inTick, at(1),
+			[]uint64{0, at(4), 0x500, 0, at(7), lib, 0, 0, lib, 0},
+			"tick 0 0 3, main 3 3 6"},
 		{"only a library", lib, at(2), []uint64{0, 0, 0, lib2, 0}, ""},
 		{"code that may keep no frame pointer", lib, at(4), []uint64{0, other + 8, inMain, 0, 0, lib2, 0}, "?"},
 		{"in such code", other + 8, at(1), []uint64{0, 0, lib2, 0}, "?"},
@@ -92,7 +101,22 @@ func TestCalls(t *testing.T) {
 			"run+main 0 2 11"},
 		{"no frame is found", lib, 0x7777, []uint64{0, 0, inMain, 0, 0, lib2, 0}, "?"},
 		{"no thread", 0, 0, []uint64{0, 0}, "?"},
-	} {
+	}
+	if runtime.GOARCH == "arm64" {
+		walks = append(walks,
+			walk{"variables above the frame pointer", inDeep, at(1),
+				[]uint64{0, at(7), inMain, 1, 2, 3, 4, at(10), lib, 0},
+				"deep 0 0 7, main 7 7 9"},
+			walk{"such a call between others", inTick, at(1),
+				[]uint64{0, at(3), inDeep, at(10), inMain, 1, 2, 3, 4, 0, at(13), lib, 0, 0},
+				"tick 0 0 3, deep 3 3 9, main 9 9 12"},
+			walk{"a library that it called", lib, at(3),
+				[]uint64{0, inDeep, 0, at(10), inMain, 1, 2, 3, 4, 0, at(13), lib, 0, 0},
+				"deep 0 1 9, main 9 9 12"},
+			walk{"where it can't be told whose they are", lib, at(4),
+				[]uint64{0, inDeep, inTick, 0, at(10), inMain, 1, 2, 3, 4, at(13), lib, 0, 0}, "?"})
+	}
+	for _, v := range walks {
 		th := Thread{PC: v.pc, SP: sp, FP: v.fp, From: sp, Stack: words(v.stack...)}
 		if v.pc == 0 {
 			th.SP = 0
@@ -107,7 +131,7 @@ func TestCalls(t *testing.T) {
 				if j > 0 {
 					got += "+"
 				}
-				got += names[pc&^0xff]
+				got += names[(pc-1)&^0xff]
 			}
 			got += fmt.Sprintf(" %d %d %d", (f.Below-sp)/8, (f.From-sp)/8, (f.To-sp)/8)
 		}

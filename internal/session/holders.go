@@ -196,7 +196,7 @@ func (s *Session) calling(into, places [][2]uint64, code program) (out []held, e
 		}
 	}
 	fns := pause.Functions{Plain: code.plain, Other: code.other, Mem: code, Main: code.main}
-	in := func(c pause.Call) uint64 { return c.PC[len(c.PC)-1] }
+	in := func(c pause.Call) uint64 { return c.PC[len(c.PC)-1] - 1 }
 	for _, t := range threads {
 		found := t.Pointers(into)
 		if len(found) == 0 {
@@ -288,7 +288,7 @@ func (p program) code(call pause.Call) (fn *move.Func, at int) {
 	if len(call.PC) > 1 {
 		return nil, 0
 	}
-	c := p.find(call.PC[0])
+	c := p.find(call.PC[0] - 1)
 	v := c.body()
 	fn, err := v.run()
 	if like, lerr := v.like(); err != nil || lerr != nil || like.Reenters() {
@@ -301,13 +301,13 @@ func (p program) code(call pause.Call) (fn *move.Func, at int) {
 // what nobody uses.
 func (p program) above(call pause.Call, place uint64) bool {
 	fn, _ := p.code(call)
-	return fn != nil && p.main(call.PC[0]) && fn.Above(place, call.To-16)
+	return fn != nil && p.main(call.PC[0]-1) && fn.Above(place, call.FP)
 }
 
 // needs reports whether a call may still use a pointer at a place in its frame.
 func (p program) needs(call pause.Call, place uint64) bool {
 	fn, at := p.code(call)
-	return fn == nil || fn.Needs(at, place, call.To-16)
+	return fn == nil || fn.Needs(at, place, call.FP)
 }
 
 // keeps reports whether a call may have a pointer in a register while it calls
@@ -324,10 +324,10 @@ func (p program) settle(call pause.Call) pause.Call {
 		if len(call.At) < 2 {
 			break
 		}
-		c := p.find(call.PC[n])
+		c := p.find(call.PC[n] - 1)
 		if fn, err := c.body().run(); err != nil {
 			return call
-		} else if fn.Called(int(call.PC[n]-c.at), at, call.To-16) {
+		} else if fn.Called(int(call.PC[n]-c.at), at, call.FP) {
 			if len(own.PC) == 1 {
 				return call
 			}

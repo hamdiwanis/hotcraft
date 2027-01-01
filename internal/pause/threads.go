@@ -36,7 +36,8 @@ func (c Functions) Registers(pc uint64) bool { return saves(c.Plain(pc), c.Mem) 
 type Call struct {
 	Below    uint64 // a library that it called has what is between this and From
 	From, To uint64
-	PC       []uint64 // where it is. More than one if old addresses lie around
+	FP       uint64   // its frame pointer
+	PC       []uint64 // where it goes on, which can be at its end. More than one if old addresses lie around
 	At       []uint64 // where on the stack those are, if a library was called
 }
 
@@ -106,7 +107,9 @@ func (t *Thread) Calls(c Functions) (out []Call, ok bool) {
 		seen[v] = n == 8 && isCall(b)
 		return seen[v]
 	}
-	plain := func(pc uint64) bool { return c.Plain(pc) != 0 }
+	// A call that never returns can be the last instruction of a function: the
+	// address behind it isn't in the next one.
+	plain := func(back uint64) bool { return c.Plain(back-1) != 0 }
 	end := t.From + uint64(len(t.Stack))
 	at := func(a uint64) uint64 { return t.at(int(a - t.From)) }
 
@@ -114,7 +117,7 @@ func (t *Thread) Calls(c Functions) (out []Call, ok bool) {
 	var calls []uint64
 	other := end // the first one into code that can't be followed
 	for a := (t.SP + 7) &^ 7; a+8 <= end; a += 8 {
-		if v := at(a) & addressBits; c.Other(v) && returns(v) {
+		if v := at(a) & addressBits; c.Other(v-1) && returns(v) {
 			other = min(other, a)
 		} else if plain(v) && returns(v) {
 			calls = append(calls, a)
@@ -146,11 +149,11 @@ func (t *Thread) Calls(c Functions) (out []Call, ok bool) {
 
 	first := func(fp uint64, in ...uint64) bool {
 		by := at(fp+8) & addressBits
-		return !plain(by) && !c.Other(by) && c.Main != nil && !slices.ContainsFunc(in, func(pc uint64) bool { return !c.Main(pc) })
+		return !plain(by) && !c.Other(by-1) && c.Main != nil && !slices.ContainsFunc(in, func(pc uint64) bool { return !c.Main(pc - 1) })
 	}
 
-	pc, fp := t.PC, t.FP
-	if plain(pc) && !settled(pc, c) { // the frame pointer is still the caller's, or again
+	pc, fp, inside := t.PC, t.FP, c.Plain(t.PC) != 0
+	if inside && !settled(pc, c) { // the frame pointer is still the caller's, or again
 		pc = t.Link & addressBits
 		if !plain(pc) || !returns(pc) {
 			return nil, false
@@ -159,14 +162,17 @@ func (t *Thread) Calls(c Functions) (out []Call, ok bool) {
 	if pc == 0 || c.Other(pc) {
 		return nil, false
 	}
-	for from, below := t.From, t.From; ; from, fp, pc = fp+16, at(fp), at(fp+8)&addressBits {
-		if plain(pc) {
-			if !frame(fp, from) {
+	to := uint64(0)
+	for from, below := t.From, t.From; ; from, fp, pc = to, at(fp), at(fp+8)&addressBits {
+		if inside = inside || from > t.From; inside && plain(pc) {
+			size, sure := above(c.Plain(pc-1), c.Mem)
+			if !frame(fp, from) || !sure {
 				return nil, false
 			}
-			out = append(out, Call{Below: below, From: from, To: fp + 16, PC: []uint64{pc}})
-			if below = fp + 16; first(fp, pc) {
-				return out, other >= below
+			to = fp + 16 + size
+			out = append(out, Call{Below: below, From: from, To: to, FP: fp, PC: []uint64{pc}})
+			if below = to; first(fp, pc) {
+				return out, other >= fp+16
 			}
 			continue
 		}
@@ -181,14 +187,22 @@ func (t *Thread) Calls(c Functions) (out []Call, ok bool) {
 				return nil, false
 			}
 		}
+		to = fp + 16
 		if in := between(from, fp); len(in) > 0 {
-			f := Call{Below: below, From: in[0], To: fp + 16, At: in}
-			for _, a := range in {
-				f.PC = append(f.PC, at(a)&addressBits)
+			f := Call{Below: below, From: in[0], FP: fp, At: in}
+			for n, a := range in {
+				pc := at(a) & addressBits
+				f.PC = append(f.PC, pc)
+				if size, sure := above(c.Plain(pc-1), c.Mem); !sure || n > 0 && to != fp+16+size {
+					return nil, false
+				} else {
+					to = fp + 16 + size
+				}
 			}
+			f.To = to
 			out = append(out, f)
-			if below = fp + 16; first(fp, f.PC...) {
-				return out, other >= below
+			if below = to; first(fp, f.PC...) {
+				return out, other >= fp+16
 			}
 		}
 	}
