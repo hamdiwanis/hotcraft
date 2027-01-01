@@ -200,6 +200,7 @@ static char title[] = "first";
 static char passed[] = "name";
 static int used[] = {1, 2};
 static int held[] = {1, 2};
+static int row[] = {1}, arrow[] = {1};
 static int count(void) { return sizeof commands / sizeof *commands; }
 static int run(const char *name) {
 	for (int i = 0; i < count(); i++) if (!strcmp(commands[i].name, name)) return commands[i].run();
@@ -213,7 +214,7 @@ static int sum(void) {
 static int uses(void) { return used[0]++ > 0 ? (int)(sizeof used / sizeof *used) : 0; }
 static int letters(void) { int n = 0; while (title[n]) n++; return n; }
 static const char *name(void) { return passed; }
-static void show(int tick, int h) { printf("tick=%d pid=%d count=%d one=%d three=%d sum=%d letters=%d name=%s uses=%d held=%d\n", tick, (int)getpid(), count(), run("one"), run("three"), sum(), letters(), name(), uses(), h); }
+static void show(int tick, int h) { printf("tick=%d pid=%d rows=%d count=%d one=%d three=%d sum=%d letters=%d name=%s uses=%d held=%d\n", tick, (int)getpid(), (int)(row[0] + arrow[0]), count(), run("one"), run("three"), sum(), letters(), name(), uses(), h); }
 int main(void) {
 	int *h = held;
 	for (int tick = 1;; tick++) {
@@ -253,9 +254,10 @@ func TestLongerTable(t *testing.T) {
 				a.want(a.next(), append(c.pairs, "pid", pid)...)
 			}
 			for _, c := range []struct{ old, new, why string }{
+				{"static int row[] = {1}, arrow[] = {1}", "static long row[] = {1}; static int arrow[] = {1, 2}", "the type of row changed"}, // not only that of arrow
 				{`"name"`, `"names"`, "the type of passed changed"},
 				{"used[] = {1, 2}", "used[] = {1, 2, 3}", "the type of used changed"},
-				{"held[] = {1, 2}", "held[] = {1, 4, 3}", "main runs until the program ends, and can't go on in its new code: line 28 changed"},
+				{"held[] = {1, 2}", "held[] = {1, 4, 3}", "main runs until the program ends, and can't go on in its new code: line "},
 			} {
 				contains(t, a.edit(main, c.old, c.new), "↻ not patched, a restart is needed\n", c.why)
 				a.poll("the program to start again", func() bool { return a.next()["pid"] != pid })

@@ -1458,7 +1458,7 @@ func (s *Session) plan(units []*unit, res *Result) (*search, error) {
 				changed = slices.DeleteFunc(changed, func(n string) bool { // the linker refuses those that can't move
 					v, ok := strings.CutPrefix(n, "variable ")
 					v = v[strings.LastIndex(v, ":")+1:]
-					return ok && !strings.Contains(p.types[n]+p.next.types[n], "\n") && slices.ContainsFunc(longer, func(s string) bool { return strings.Contains(s, v) })
+					return ok && layout.IsLonger(p.types[n], p.next.types[n]) && slices.ContainsFunc(longer, func(s string) bool { return strings.Contains(s, v) })
 				})
 			}
 			reasons = append(reasons, changedTypes(s.withoutTemplates(p, changed), p.types, p.next.types, q.carried.types)...)

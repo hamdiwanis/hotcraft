@@ -1063,7 +1063,7 @@ const array = " of "
 // Longer lists the symbols of arrays that only have another number of elements now.
 func Longer(old, new Types) (out []string) {
 	for n, l := range new {
-		if symbol, ok := strings.CutPrefix(n, "array "); ok && longer(old[n], l) {
+		if symbol, ok := strings.CutPrefix(n, "array "); ok && IsLonger(old[n], l) {
 			out = append(out, symbol)
 		}
 	}
@@ -1071,7 +1071,8 @@ func Longer(old, new Types) (out []string) {
 	return out
 }
 
-func longer(old, new string) bool {
+// IsLonger reports whether two types are the same but for the number of elements of an array.
+func IsLonger(old, new string) bool {
 	el, was, ok := strings.Cut(old, array+"[")
 	same, is, still := strings.Cut(new, array+"[")
 	if !ok || !still || el != same || old == new || strings.Contains(old+new, "\n") {
