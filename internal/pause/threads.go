@@ -71,6 +71,34 @@ func Real(calls []Call, kept map[uint64]Kept) (out []Call) {
 	return out
 }
 
+// Known lists the calls as Calls does, which can't always be sure. kept has to
+// have all of them.
+func (t *Thread) Known(c Functions, kept map[uint64]Kept) (out []Call, ok bool) {
+	if c.Other(t.PC) || c.Plain(t.PC) != 0 && !settled(t.PC, c) {
+		return nil, false
+	}
+	var ends []uint64
+	for to := range kept {
+		ends = append(ends, to)
+	}
+	slices.Sort(ends)
+	below := t.From
+	for _, to := range ends {
+		k := kept[to]
+		in := k.PC
+		if k.SP != 0 {
+			in--
+		}
+		if c.Other(in) {
+			return nil, false
+		} else if c.Plain(in) != 0 {
+			out = append(out, Call{Below: below, From: max(below, k.SP), To: to, FP: k.FP, PC: []uint64{k.PC}})
+		}
+		below = to
+	}
+	return out, true
+}
+
 const untagged = 1<<48 - 1
 
 func (t *Thread) at(i int) uint64 { return binary.LittleEndian.Uint64(t.Stack[i:]) }

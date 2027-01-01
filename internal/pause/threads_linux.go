@@ -30,23 +30,28 @@ func (t *tracer) Threads() (out []Thread, err error) {
 // has stopped. For regs, see Copy.
 func CopyThreads(pid int, regs []uint64) ([]Thread, error) { return copyThreads(pid, listed(regs)) }
 
-// Kept lists what calls of a thread keep in registers, by Call.To. It leaves out
-// those for which the unwind tables don't tell.
-func (t *Thread) Kept(pid int, loaded []Frame) map[uint64]Kept {
+// Kept lists what the unwind tables tell about a thread's calls, by Call.To. all
+// means that they lead to where the thread started, without a guess.
+func (t *Thread) Kept(pid int, loaded []Frame) (kept map[uint64]Kept, all bool) {
 	mem, err := os.Open(Proc(pid, "mem"))
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	defer mem.Close()
 	regions, _, _, _ := maps(pid, nil)
 	u := &unwinder{mem: &then{mem, t.From, t.Stack}, regions: regions, tables: map[uint64]span{}, loaded: loaded}
 	f := frame{pc: t.PC, inner: true}
 	copy(f.reg[:], t.Regs)
-	out := map[uint64]Kept{}
-	for {
+	kept, all = map[uint64]Kept{}, true
+	for first := true; ; first = false {
 		up, ok, err := u.caller(&f)
-		if err != nil || up.reg[stackReg] < f.reg[stackReg] || !f.inner && up.reg[stackReg] == f.reg[stackReg] {
-			return out
+		if err != nil || up.reg[stackReg] < f.reg[stackReg] || ok && !f.inner && up.reg[stackReg] == f.reg[stackReg] {
+			return kept, false
+		}
+		if f.inner {
+			all = all && first // or a signal came there
+		} else if _, _, err := u.callerAt(&f, f.pc-1); err != nil {
+			all = false
 		}
 		k := Kept{PC: f.pc & addressBits, FP: f.reg[frameReg]}
 		if !f.inner {
@@ -56,10 +61,10 @@ func (t *Thread) Kept(pid int, loaded []Frame) map[uint64]Kept {
 			k.Values, k.Slots = append(k.Values, f.reg[s.reg]&untagged), append(k.Slots, s.at)
 		}
 		if up.reg[stackReg] > f.reg[stackReg] { // or it has nothing on the stack
-			out[up.reg[stackReg]] = k
+			kept[up.reg[stackReg]] = k
 		}
 		if !ok {
-			return out
+			return kept, all && up.back == undefined
 		}
 		f = up
 	}

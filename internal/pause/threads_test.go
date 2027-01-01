@@ -183,6 +183,48 @@ func TestReal(t *testing.T) {
 	}
 }
 
+// The unwind tables tell the calls, also where old addresses would hide them.
+func TestKnown(t *testing.T) {
+	const tick, run, other, lib = 0x200, 0x300, 0x600, 0x1100
+	code := memory{0: make([]byte, 0x700)}
+	for _, at := range []int{tick, run} {
+		copy(code[0][at:], words(0xe5894855)) // push rbp; mov rbp, rsp
+		if runtime.GOARCH == "arm64" {
+			copy(code[0][at:], words(0x910003fda9bf7bfd)) // stp x29, x30, [sp, #-16]!; mov x29, sp
+		}
+	}
+	c := Functions{Mem: code, Other: func(pc uint64) bool { return pc&^0xff == other }, Plain: func(pc uint64) uint64 {
+		if at := pc &^ 0xff; at == tick || at == run {
+			return at
+		}
+		return 0
+	}}
+	const inTick, inRun = tick + 0x40, run + 0x40
+	first := Call{Below: 0x1000, From: 0x1000, To: 0x1060, FP: 0x1050, PC: []uint64{inTick}}
+	for name, v := range map[string]struct {
+		pc   uint64
+		kept map[uint64]Kept
+		want []Call
+		ok   bool
+	}{
+		"in the program": {inTick, map[uint64]Kept{0x1060: {PC: inTick, FP: 0x1050}, 0x10a0: {PC: inRun, FP: 0x1090, SP: 0x1060}, 0x1100: {PC: lib, SP: 0x10a0}},
+			[]Call{first, {Below: 0x1060, From: 0x1060, To: 0x10a0, FP: 0x1090, PC: []uint64{inRun}}}, true},
+		"in a library, with data above its frame pointer": {lib, map[uint64]Kept{0x1040: {PC: lib, FP: 0x1010}, 0x10a0: {PC: inRun, FP: 0x1090, SP: 0x1060}},
+			[]Call{{Below: 0x1040, From: 0x1060, To: 0x10a0, FP: 0x1090, PC: []uint64{inRun}}}, true},
+		"a call at the end of run":       {lib, map[uint64]Kept{0x10a0: {PC: run + 0x100, FP: 0x1090, SP: 0x1040}}, []Call{{Below: 0x1000, From: 0x1040, To: 0x10a0, FP: 0x1090, PC: []uint64{run + 0x100}}}, true},
+		"only a library":                 {lib, map[uint64]Kept{0x1040: {PC: lib}}, nil, true},
+		"at the start of a function":     {tick, map[uint64]Kept{0x10a0: {PC: inRun, FP: 0x1090, SP: 0x1060}}, nil, false},
+		"code without frame pointers":    {inTick, map[uint64]Kept{0x1060: {PC: inTick, FP: 0x1050}, 0x10a0: {PC: other + 8, SP: 0x1060}}, nil, false},
+		"in such code, without a frame":  {other + 8, map[uint64]Kept{0x10a0: {PC: inRun, FP: 0x1090, SP: 0x1060}}, nil, false},
+		"a call at the end of such code": {lib, map[uint64]Kept{0x10a0: {PC: other + 0x100, SP: 0x1060}}, nil, false},
+	} {
+		th := Thread{PC: v.pc, SP: 0x1000, From: 0x1000}
+		if got, ok := th.Known(c, v.kept); ok != v.ok || !reflect.DeepEqual(got, v.want) {
+			t.Errorf("%s: %x, %v, want %x", name, got, ok, v.want)
+		}
+	}
+}
+
 func TestThreadPointers(t *testing.T) {
 	th := Thread{Regs: []uint64{1, 0x5008}, From: 0x1000, Low: 0x800, Stack: words(0x5000, 0x4fff, 0x5010, 0x500f)}
 	want := [][2]uint64{{0, 0x5008}, {0x1000, 0x5000}, {0x1018, 0x500f}}
