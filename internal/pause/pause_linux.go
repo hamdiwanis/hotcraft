@@ -239,7 +239,7 @@ func (t *tracer) stop() ([]*thread, error) {
 				seen[th.tid] = true
 				all = append(all, th)
 				th.look(t.pid, th.tid)
-			} else if e != syscall.ESRCH && !ended(t.pid, th.tid) {
+			} else if e != syscall.ESRCH && !ending(t.pid, th.tid) {
 				// If it ended just now, another one may have its number, as after an exec.
 				if refused++; refused > 3 {
 					err = fmt.Errorf("%w: %v", ErrUnavailable, e)
@@ -605,6 +605,18 @@ func ptrace(req, tid int, data uintptr) syscall.Errno {
 func ended(pid, tid int) bool {
 	s := state(pid, tid)
 	return s == "" || s == "Z" || s == "X"
+}
+
+// ending reports whether a thread is over, or about to be: it runs nothing of
+// the program any more. From Linux 7 on, only root may trace it then.
+func ending(pid, tid int) bool {
+	const exiting = 0x4 // PF_EXITING
+	f := stat(fmt.Sprintf("/proc/%d/task/%d/stat", pid, tid))
+	if len(f) < 7 {
+		return true
+	}
+	flags, _ := strconv.Atoi(f[6])
+	return f[0] == "Z" || f[0] == "X" || flags&exiting != 0
 }
 
 // state returns "" if there is no such thread.
