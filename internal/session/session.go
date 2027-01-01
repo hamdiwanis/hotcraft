@@ -135,8 +135,9 @@ type Session struct {
 	gaps   gaps
 	proved sync.Map // by provedKey
 
-	needs   map[uint64][]uint64 // for each function of a change what agent.Code.Uses says
-	only    string              // why only the program itself can get the change
+	needs   map[uint64][]uint64    // for each function of a change what agent.Code.Uses says
+	only    string                 // why only the program itself can get the change
+	looked  map[*agent.Conn]string // why each fork can't
 	fits    func(agent.Loaded) error
 	brought brought
 	since   int // how many changes there were before

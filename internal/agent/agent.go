@@ -695,8 +695,9 @@ type Code struct {
 
 	// Uses says for each address above where the library is that it belongs to,
 	// or the program, and which other addresses the new code uses.
-	Uses  map[uint64][]uint64
-	Alone string // why this isn't for the program's forks too, if it isn't
+	Uses   map[uint64][]uint64
+	Alone  string           // why this isn't for the program's forks too, if it isn't
+	Looked map[*Conn]string // why each fork can't have it, if that depends on what it has in memory
 
 	// Fits says why a fork can't have this together with a library that it
 	// loaded itself. Forks call it at any time.

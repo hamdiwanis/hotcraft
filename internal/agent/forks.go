@@ -398,6 +398,12 @@ func (f *Forks) repeat(k *fork, c *change) (got bool, err error) {
 		}
 		if code.Alone != "" {
 			return false, errors.New(code.Alone)
+		} else if c.code.Looked != nil {
+			if why, ok := c.code.Looked[k.Conn]; !ok {
+				return false, errors.New("hcc can't tell what it points to")
+			} else if why != "" {
+				return false, errors.New(why)
+			}
 		}
 		for _, l := range k.images {
 			if l.ID > k.LastImage && c.code.Fits != nil {
@@ -503,6 +509,17 @@ func (f *Forks) pauser(k *Conn) pause.Pauser {
 		f.mu.Unlock()
 	}
 	return p
+}
+
+// Threads is Conn.Threads for a fork, while Each does something with it.
+func (f *Forks) Threads(c *Conn) ([]pause.Thread, error) {
+	if p := f.pauser(c); p != nil {
+		defer p.Close()
+		if out, err := p.Threads(); !errors.Is(err, pause.ErrUnavailable) {
+			return out, err
+		}
+	}
+	return c.Threads()
 }
 
 // Count returns how many changes the program has got so far.

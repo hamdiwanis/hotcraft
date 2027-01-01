@@ -18,6 +18,8 @@ What changes for people who use hotcraft. The newest version comes first.
 - A new initial value, such as another number in `static float speed = 5`, goes live at once if
   the program only reads the variable. That also works for texts, and for tables and structs,
   and such a table can get more rows. Until now, it always needed a restart. [When it does](docs/patching.md#initial-values) is in the manual.
+- Processes that the program forked also get a changed constant or table, and a function with
+  other parameters. Until now, they stayed behind for good after such a save.
 - A new global with a constructor can use variables of the program that the program only reads,
   as in `static std::vector<int> cells(width);`. Until now, that needed a restart.
 - A changed C++20 coroutine goes live. Those that began before the save go on in their old code

@@ -135,19 +135,6 @@ const (
 	maxPast = 512 << 20 // what those between the build's and the latest may take together
 )
 
-// alone says why only the program itself can get a change, if that is so.
-func alone(patches []*link.Patch, carried bool) string {
-	switch {
-	case carried:
-		return "a struct changed, and only the program's own objects were carried over"
-	case slices.ContainsFunc(patches, func(p *link.Patch) bool { return len(p.Recast) > 0 }):
-		return "a function's parameters or result changed, and hcc only knows what calls it in the program itself"
-	case len(moved(patches)) > 0:
-		return "a constant changed, and hcc only knows what points to it in the program itself"
-	}
-	return ""
-}
-
 func newModule(path string, im *image.Image) *module {
 	p := &link.Program{Globals: map[string]*link.Known{}, Locals: map[string]map[string]*link.Known{}, Objects: map[string]*obj.File{}, Partial: map[string]bool{}, Unsure: map[string]*link.Unsure{}, Optimised: map[string]bool{}, Fresh: map[string]bool{}, Foreign: map[string]string{}, Rebuilt: map[string]*link.Rebuilt{}, ExecStack: im.ExecStack, JumpSize: 4}
 	if runtime.GOARCH == "amd64" {
@@ -2104,7 +2091,11 @@ func (s *Session) change(mods []*module, patches []*link.Patch, units map[*part]
 		err = s.leavesBehind(patches, true)
 	}
 	if err == nil {
-		s.only = alone(patches, about.old != nil)
+		if about.old != nil || slices.ContainsFunc(patches, func(p *link.Patch) bool { return len(p.Behind) > 0 }) {
+			s.only = "a struct changed, and only the program's own objects were carried over"
+		} else {
+			s.looked = s.inForks(patches, res.Stays != "")
+		}
 		err = s.load(mods, patches, res, about.old)
 	}
 	if err != nil {
@@ -2212,7 +2203,7 @@ func (s *Session) load(mods []*module, patches []*link.Patch, res *Result, old *
 			s.needs[r.At] = uses
 		}
 	}
-	defer func() { s.needs, s.only, s.fits = nil, "", nil }()
+	defer func() { s.needs, s.only, s.looked, s.fits = nil, "", nil, nil }()
 	s.since = s.Conn.Forks.Count()
 	replace := func(old *agent.Avoid) (time.Duration, error) {
 		return s.jump(pairs, back, old, empty...)

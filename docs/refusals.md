@@ -207,7 +207,7 @@ running program.
 | `the program hasn't used stderr before, and frame can't reach it without a new build` | Optimised code reaches the variables of a library in a way that only the linker can prepare |
 | `a lambda was added, removed or moved in step()` | hcc can't tell the lambdas of an optimised file apart. It also says so if several of a function changed at once, and what is around and in them doesn't show that each stayed in its place. Change one, save, then the next |
 | `load() is a coroutine, and its optimised code doesn't show what a suspended one keeps` | A constant moved that it uses, and its own code is the same |
-| `a coroutine that began in the old code of load() may still wait, and that code doesn't go with the change` | You changed `load` before, and now a function that its old code calls. hcc can't see whether one still waits. With `-O0`, this is only for the rare changes that are listed [above](#code-that-is-running) for a function that is running |
+| `a coroutine that began in the old code of load() may still wait, and that code can't go on with the new read()` | You changed `load` before, and now a function that its old code calls. hcc can't see whether one still waits. With `-O0`, this is only for the rare changes that are listed [above](#code-that-is-running) for a function that is running |
 | `util.c is built with -flto, which mixes the functions of different files` | Link-time optimisation isn't supported. This also goes for `-O0` |
 | `the program's code of draw can't be read` | It has instructions that hcc doesn't know |
 | `load() is a coroutine, and a suspended one would go on with other code`<br>`the compiler gives the lambda step() another number without optimisation`<br>`the program may have a pointer to draw, which has no unoptimised form` | `hcc deoptimize` doesn't work for this file |
@@ -341,8 +341,8 @@ the program again when that matters.
 | Message | Why | What helps |
 |---|---|---|
 | `a struct changed, and only the program's own objects were carried over` | The [hooks](hooks.md#change-a-struct-and-keep-its-objects) only ran in the program | |
-| `a function's parameters or result changed, and hcc only knows what calls it in the program itself` | The other process may be in the middle of such a call | |
-| `a constant changed, and hcc only knows what points to it in the program itself` | It may have kept a pointer to the old one | |
+| `colors points to red, which changed`<br>`draw() keeps a pointer to red, which changed`<br>`the program has stored a pointer to red, which changed` | The other process has a pointer to the old constant or function, and the program itself has none | |
+| `hcc can't tell what it points to` | It started during the save | Save again |
 | `it lacks libplug.so, which the new code uses`<br>`it has a libplug.so of its own`<br>`it may lack a library that the new code uses` | One of the two loaded the library after the `fork` | Load it before |
 | `it loaded libplug.so itself, which was built with another api.h` | The library is from the last build, and the new code has the new `api.h`. One could take a type or a function of the other for something else | Load it before the `fork` |
 | `the memory for new code is in use` | New code has to be at the same address in each of them, and the other process has something of its own there. It is rare: hcc looks for a place that forks don't use | |
