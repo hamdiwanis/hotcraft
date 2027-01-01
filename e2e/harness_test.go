@@ -492,9 +492,13 @@ func (a *app) edit(file string, pairs ...string) string {
 		if len(log) == from {
 			return false
 		}
-		time.Sleep(pause())
-		said = strings.Join(a.snapshot(&a.log)[from:], "\n")
-		return true
+		for end := time.Now().Add(20 * pause()); ; {
+			time.Sleep(pause())
+			said = strings.Join(a.snapshot(&a.log)[from:], "\n")
+			if !strings.Contains(said, "hcc ✓ patched") || strings.Contains(said, "hcc · waited ") || time.Now().After(end) {
+				return true // on a busy machine, the last line comes late
+			}
+		}
 	})
 	return said
 }
