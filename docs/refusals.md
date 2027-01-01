@@ -44,6 +44,7 @@ Objects in memory have the old layout, and new code would read them wrongly.
 |---|---|---|
 | `the layout of App changed` | A struct or class got, lost or moved a field | [Hooks](hooks.md#change-a-struct-and-keep-its-objects) can carry the objects over |
 | `the type of speed changed`<br>`the size of table changed`<br>`table has to be at a multiple of 16 now` | A variable needs another place, more room, or means something else. Tables that are constant, or that the program [only reads](patching.md#initial-values), can get more or fewer rows | Give the new one another name: that is a new variable |
+| `commands would get new memory, but the program has changed it, or uses it in code that hcc has no source of` | A table gets more rows, or something that it points to has changed. What uses the old one would go on with that | The same |
 | `limit was a constant in the program, and is a variable now` | It is in a part of the memory that can't be written, or each thread has its own | The same |
 | `the initial value of table changed, perhaps because of the new layout` | A table that the compiler makes for a class isn't the same any more | |
 | `Pet stands for another type now: Dog, and not Cat` | `using Pet = Cat` or a `typedef` changed. The program may have objects that new code would take for the other type. hcc can't tell if there are any | |

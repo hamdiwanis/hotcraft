@@ -2033,7 +2033,7 @@ func (s *Session) change(mods []*module, patches []*link.Patch, units map[*part]
 	if err := s.needed(res); err != nil {
 		return err
 	}
-	if why, err := s.longer(mods, patches); err != nil {
+	if why, err := s.rehoused(mods, patches); err != nil {
 		return err
 	} else if len(why) > 0 {
 		return &link.Restart{Reasons: demangle(why)}

@@ -138,7 +138,8 @@ type user struct {
 
 // users returns the functions that need a new version although their code may
 // be the same: they use something that moves, or destroy what stays behind.
-// Constants that point to one that moves have to move too.
+// Constants that point to one that moves have to move too, and so does what the program only
+// reads.
 func (l *linker) users(saved map[string]bool) (out []user) {
 	if len(l.moved)+len(l.leave) == 0 {
 		return nil
@@ -167,12 +168,16 @@ func (l *linker) users(saved map[string]bool) (out []user) {
 		for _, source := range sources {
 			f := l.objects[source]
 			for _, a := range f.Atoms {
-				if a.Kind != obj.ROData || obj.IsVTable(a.Name()) {
+				if a.Kind != obj.ROData && a.Kind != obj.Data || obj.IsVTable(a.Name()) {
 					continue
 				}
 				if k := l.was(source, a); k != nil && l.moved[k] == "" {
-					if to := refers(source, a, 0); len(to) > 0 && !slices.ContainsFunc(to, recast) {
+					if to := refers(source, a, 0); len(to) == 0 || slices.ContainsFunc(to, recast) {
+						continue
+					} else if a.Kind == obj.ROData {
 						l.moveConst(f, source, a, k)
+					} else if l.rehouse(source, f, a, k) {
+						l.patch.Kept = slices.DeleteFunc(l.patch.Kept, func(n string) bool { return n == a.Name() })
 					}
 				}
 			}

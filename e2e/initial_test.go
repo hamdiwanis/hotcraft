@@ -267,6 +267,70 @@ func TestLongerTable(t *testing.T) {
 	}
 }
 
+const menus = `#include <stdio.h>
+#include <unistd.h>
+struct item { const char *name; int key; };
+struct menu { const char *title; const struct item *items; int n; };
+static const struct item main_items[] = {{"Open", 1}, {"Save", 2}};
+static const struct item edit_items[] = {{"Undo", 3}};
+static const int cursor_keys[] = {7, 8};
+static struct item own_items[] = {{"Own", 9}};
+static struct menu own = {"Own", own_items, 1};
+static struct menu menus[] = {{"File", main_items, 2}, {"Edit", edit_items, 1}};
+static struct { const int *keys; int at; } cursor = {cursor_keys, 0};
+static int keys(void) {
+	int all = 0;
+	for (unsigned m = 0; m < sizeof menus / sizeof *menus; m++) for (int i = 0; i < menus[m].n; i++) all = all * 10 + menus[m].items[i].key;
+	return all;
+}
+static int first(void) { return menus[1].items[0].key; }
+static int owned(void) { return own.items[0].key; }
+static int cursors(void) { cursor.at = 1; return cursor.keys[cursor.at]; }
+int main(void) {
+	for (int tick = 1;; tick++) {
+		printf("tick=%d pid=%d keys=%d first=%d cursor=%d own=%d\n", tick, (int)getpid(), keys(), first(), cursors(), owned());
+		fflush(stdout);
+		usleep(20000);
+	}
+}
+`
+
+// A table that the program only reads gets a new place too if what it points to does.
+func TestTablesOfTables(t *testing.T) {
+	t.Parallel()
+	for _, ext := range []string{"c", "cpp"} {
+		t.Run(ext, func(t *testing.T) {
+			t.Parallel()
+			main := "main." + ext
+			a := buildFiles(t, map[string]string{main: menus}, func(string) []string { return []string{"-g", "-O0"} })
+			a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+			a.want(a.next(), "keys", "123", "first", "3", "cursor", "8")
+			pid := a.next()["pid"]
+			for _, c := range []struct {
+				edits []string
+				pairs []string
+			}{
+				{[]string{`{"Save", 2}`, `{"Save", 4}`}, []string{"keys", "143", "first", "3"}},
+				{[]string{`{"Save", 4}`, `{"Save", 4}, {"Quit", 5}`, "main_items, 2", "main_items, 3"}, []string{"keys", "1453", "first", "3"}},
+				{[]string{`{"Undo", 3}`, `{"Undo", 3}, {"Redo", 6}`, "edit_items, 1", "edit_items, 2"}, []string{"keys", "14536", "first", "3"}},
+				{[]string{`{"Undo", 3}`, `{"Undo", 8}`}, []string{"keys", "14586", "first", "8"}},
+				{[]string{"{\"Edit\", edit_items, 2}", "{\"Edit\", edit_items, 2}, {\"Help\", main_items, 1}"}, []string{"keys", "145861", "first", "8"}},
+				{[]string{"main_items, 1}", "main_items, 2}"}, []string{"keys", "1458614", "first", "8"}},
+			} {
+				if said := a.edit(main, c.edits...); !strings.Contains(said, "✓ ") || strings.Contains(said, "kept the current") {
+					t.Errorf("%s: %s", c.edits, said)
+				}
+				a.want(a.next(), append(c.pairs, "cursor", "8", "pid", pid)...)
+			}
+			a.refused(a.edit(main, "cursor_keys[] = {7, 8}", "cursor_keys[] = {7, 9, 8}"), "cursor holds the address of cursor_keys, which moves")
+			a.edit(main, "cursor_keys[] = {7, 9, 8}", "cursor_keys[] = {7, 8}")
+			// What leads to them could change them.
+			a.refused(a.edit(main, `{"Own", 9}`, `{"Own", 9}, {"More", 1}`), "the type of own_items changed")
+			a.want(a.next(), "cursor", "8", "own", "9", "pid", pid)
+		})
+	}
+}
+
 // Two files use the table, or the table is in a library.
 func TestLongerTableElsewhere(t *testing.T) {
 	t.Parallel()
@@ -324,12 +388,13 @@ func TestInitialValueOfStranger(t *testing.T) {
 		t.Run(map[bool]string{false: "object", true: "library"}[library], func(t *testing.T) {
 			t.Parallel()
 			a := buildFiles(t, map[string]string{
-				"a.c": "extern int level; int more(int n) { return n == -1 ? ++level : 0; }\n",
+				"a.c": "extern int level, levels[]; int more(int n) { return n == -1 ? ++level + ++levels[0] : 0; }\n",
 				"main.c": `#include <stdio.h>
 #include <unistd.h>
-int level = 1, speed = 1;
+int level = 1, speed = 1, levels[] = {1, 2};
 int more(int);
-int main(void) { for (int tick = 1;; tick++) { printf("tick=%d level=%d speed=%d more=%d\n", tick, level, speed, more(tick)); fflush(stdout); usleep(20000); } }
+static int sum(void) { int n = 0; for (unsigned i = 0; i < sizeof levels / sizeof *levels; i++) n += levels[i]; return n; }
+int main(void) { for (int tick = 1;; tick++) { printf("tick=%d level=%d speed=%d more=%d sum=%d\n", tick, level, speed, more(tick), sum()); fflush(stdout); usleep(20000); } }
 `,
 			}, func(string) []string { return []string{"-g", "-O0", "-fPIC"} })
 			db := strings.Split(a.text("compile_commands.json"), "},{")
@@ -345,7 +410,8 @@ int main(void) { for (int tick = 1;; tick++) { printf("tick=%d level=%d speed=%d
 			a.start(os.Getenv("HOTCRAFT_FAST"), nil)
 			contains(t, a.edit("main.c", "level = 1", "level = 2"), "kept the current value of level")
 			contains(t, a.edit("main.c", "speed = 1", "speed = 2"), "✓ speed has its new initial value now")
-			a.want(a.next(), "level", "1", "speed", "2", "more", "0")
+			a.refused(a.edit("main.c", "{1, 2}", "{1, 2, 3}"), "levels would get new memory, but the program has changed it, or uses it in code that hcc has no source of")
+			a.want(a.next(), "level", "1", "speed", "2", "more", "0", "sum", "3")
 		})
 	}
 }

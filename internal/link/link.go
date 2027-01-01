@@ -178,7 +178,7 @@ type Patch struct {
 	Fresh              []string   // new variables that are set up
 	Kept               []string   // variables whose new initial value was not applied
 	Values             []Value    // those of them that could have it
-	Longer             []Value    // tables that get a new place with another size
+	Rehoused           []Value    // variables with a new place, which the program only reads
 	Unset              []Unset    // those of them that may have no value yet
 	Moved              []Moved    // constants with a new address
 	Behind             []Moved    // variables with new memory, which start anew
@@ -254,6 +254,7 @@ type linker struct {
 	outlived map[string]bool // variables that nothing has or uses, and a static one of that name goes on
 	waits    []holder        // variables that no file has, for strand
 	missing  []string
+	tunes    []func()
 	images   []valueImage
 	grown    map[string]bool              // arrays that got a new place
 	twice    bool                         // two files define the same
@@ -498,6 +499,9 @@ func (l *linker) compareAll() {
 	for _, u := range l.users(saved) {
 		l.change(l.was(u.source, u.atom), u.source, u.source, u.file, u.atom)
 	}
+	for _, tune := range l.tunes {
+		tune()
+	}
 	for _, c := range l.changes {
 		l.hooks(c)
 	}
@@ -557,7 +561,7 @@ func (l *linker) compare(source string, f *obj.File, a *obj.Atom) {
 	case a.Kind == obj.Data || a.Kind == obj.BSS || a.Kind == obj.TLS:
 		l.edited[k] = true
 		l.checkUnset(source, f, a)
-		l.tune(source, f, a, k)
+		l.tunes = append(l.tunes, func() { l.tune(source, f, a, k) })
 		l.patch.Kept = append(l.patch.Kept, strings.TrimSuffix(a.Name(), tlvInit))
 		l.patch.commit = append(l.patch.commit, func() { k.FP = fp })
 	case a.Kind == obj.ROData:

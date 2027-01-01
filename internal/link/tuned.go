@@ -37,21 +37,31 @@ func (l *linker) grow(source string, f *obj.File, a *obj.Atom, k *Known) bool {
 	if i < 0 {
 		return false
 	}
+	if l.rehouse(source, f, a, k) {
+		if l.grown == nil {
+			l.grown = map[string]bool{}
+		}
+		l.grown[a.Name()] = true
+	}
+	return true
+}
+
+// rehouse gives a variable a new place, as if it were constant, if nothing could have set it.
+func (l *linker) rehouse(source string, f *obj.File, a *obj.Atom, k *Known) bool {
 	_, v, ok := l.unset(source, f, a, k)
 	if !ok || len(v.At) > 1 || !l.own(k) || a.Kind != obj.Data && a.Kind != obj.BSS {
-		return true
+		return false
 	}
-	if l.grown == nil {
-		l.grown = map[string]bool{}
-	}
-	l.grown[a.Name()] = true
-	l.patch.Longer = append(l.patch.Longer, v)
+	l.patch.Rehoused = append(l.patch.Rehoused, v)
 	l.moveConst(f, source, a, k)
 	return true
 }
 
 // tune notes the new initial value of a variable if nothing could have set it.
 func (l *linker) tune(source string, f *obj.File, a *obj.Atom, k *Known) {
+	if l.moved[k] != "" {
+		return
+	}
 	d, v, ok := l.unset(source, f, a, k)
 	if !ok || d.Size != a.Size || slices.ContainsFunc(a.Relocs, func(r obj.Reloc) bool { return !isAddress(a, r) }) {
 		return
@@ -164,7 +174,7 @@ func (l *linker) leads(source string, f *obj.File, a *obj.Atom) (out []Pointer, 
 			if p.Text = f.Constant(r); p.Text == nil {
 				return nil, false
 			}
-		} else if p.To, ok = l.there(source, f, r); !ok {
+		} else if p.To, ok = l.there(source, r); !ok {
 			return nil, false
 		}
 		out = append(out, p)
@@ -173,14 +183,14 @@ func (l *linker) leads(source string, f *obj.File, a *obj.Atom) (out []Pointer, 
 }
 
 // there returns the address of a function or a variable of the program that a pointer leads to.
-func (l *linker) there(source string, f *obj.File, r obj.Reloc) (uint64, bool) {
+func (l *linker) there(source string, r obj.Reloc) (uint64, bool) {
 	s := r.Sym
 	k := l.Globals[s.Name]
 	if s.Atom != nil {
-		k = l.find(source, s.Atom)
+		k = l.was(source, s.Atom)
 	}
 	off := s.Off + uint64(r.Add)
-	if k == nil || k.TLS || k.Picks || l.moved[k] != "" || k.Kind == obj.Text && off != 0 || k.Kind == obj.ROData && (s.Atom == nil || k.FP != f.Fingerprint(s.Atom)) {
+	if k == nil || k.TLS || k.Picks || k.Kind == obj.Text && off != 0 {
 		return 0, false
 	}
 	at, err := l.at(k, off)

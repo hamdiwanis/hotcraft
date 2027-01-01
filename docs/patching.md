@@ -70,7 +70,8 @@ stays as it is.
 
 Under the same conditions, an array can get more or fewer elements, such as another command
 in a table of commands. It then gets new memory, and hcc loads every function that uses it
-again. Otherwise, that needs a restart. A `const` array always can, as nothing changes it.
+again. It is the same if the array points to a constant that changed, as a menu does to its
+items. Otherwise, that needs a restart. A `const` array always can, as nothing changes it.
 
 ## Coroutines
 

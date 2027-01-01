@@ -43,14 +43,14 @@ func (s *Session) tune(mods []*module, patches []*link.Patch, res *Result) error
 	return nil
 }
 
-// longer returns the reasons why tables can't have their new size.
-func (s *Session) longer(mods []*module, patches []*link.Patch) (why []string, err error) {
+// rehoused returns the reasons why variables can't have a new place.
+func (s *Session) rehoused(mods []*module, patches []*link.Patch) (why []string, err error) {
 	for i, p := range patches {
-		for _, v := range p.Longer {
+		for _, v := range p.Rehoused {
 			if ok, err := s.untouched(mods[i], &v); err != nil {
 				return nil, err
 			} else if !ok {
-				why = append(why, link.TypeChanged(v.Name))
+				why = append(why, v.Name+" would get new memory, but the program has changed it, or uses it in code that hcc has no source of")
 			}
 		}
 	}
