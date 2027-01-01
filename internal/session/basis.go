@@ -738,12 +738,8 @@ func (t *basis) outdated(m *module, e *member, made map[string]version) (why str
 // when returns when the build made something of the source, and whether it is a
 // recorded one.
 func (e *member) when() (then time.Time, recorded bool) {
-	fi, err := os.Stat(e.Product)
-	if recorded = err == nil; !recorded {
-		fi, err = os.Stat(e.Object())
-	}
-	if err == nil {
-		then = fi.ModTime()
+	if then, recorded = madeAt(e.Product); !recorded {
+		then, _ = madeAt(e.Object())
 	}
 	return then, recorded
 }

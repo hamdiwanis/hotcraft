@@ -950,8 +950,8 @@ func (s *Session) later() ([]string, error) {
 // builtFrom returns how new a source can be in the module. A copy of a library
 // is newer than what it was linked from.
 func (m *module) builtFrom(u *unit) time.Time {
-	if fi, err := os.Stat(u.Made()); err == nil && fi.ModTime().Before(m.built) {
-		return fi.ModTime()
+	if made, ok := madeAt(u.Made()); ok && made.Before(m.built) {
+		return made
 	}
 	return m.built
 }

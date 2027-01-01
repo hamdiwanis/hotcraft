@@ -681,15 +681,47 @@ func savedAfter(file string, t time.Time) bool {
 	return at(file).changed > then || touched(file) > then && !texts.kept(file, then)
 }
 
-// Discard deletes what the project's own build made from these files, so that
-// it makes it again. Many build tools only look whether an object file is
-// newer than its source. It is, but without the change, if the source was saved
-// during its compile. And make on macOS doesn't see a save in the same second.
-// It returns those that something else may still be made from, which it doesn't
+// longAgo is the time of an object file that the next build has to make again.
+// For some makefiles (.SECONDARY), one that is gone is no reason to do that.
+var longAgo = time.Unix(1, 0)
+
+// madeAt returns when the build made an object file, if it is still good.
+func madeAt(object string) (time.Time, bool) {
+	fi, err := os.Stat(object)
+	if err != nil || fi.ModTime().Equal(longAgo) {
+		return time.Time{}, false
+	}
+	return fi.ModTime(), true
+}
+
+// Refused deletes those of the discarded object files that a build didn't make
+// again, as its tool doesn't look at times, and reports whether there are any.
+func Refused(discarded []string) bool {
+	some := false
+	for _, o := range discarded {
+		if fi, err := os.Stat(o); err == nil && fi.ModTime().Equal(longAgo) {
+			some = os.Remove(o) == nil || some
+		}
+	}
+	return some
+}
+
+// Discard has the project's own build make again what it made from these files.
+// Many build tools only look whether an object file is newer than its source. It
+// is, but without the change, if the source was saved during its compile. And
+// make on macOS doesn't see a save in the same second. It returns the object
+// files, and those that something else may still be made from, which it doesn't
 // know.
 //
 // A build may not know at all that a file with compiler options was changed.
-func (s *Session) Discard(files []string) (left []string) {
+func (s *Session) Discard(files []string) (discarded, left []string) {
+	again := func(made string) {
+		if os.Chtimes(made, longAgo, longAgo) == nil {
+			discarded = append(discarded, made)
+		} else {
+			os.Remove(made)
+		}
+	}
 	n := &s.around
 	n.built = append(n.built, s.relist()...)
 	now := n.listed
@@ -699,7 +731,7 @@ func (s *Session) Discard(files []string) (left []string) {
 	for src, was := range n.first {
 		if slices.ContainsFunc(now[src], func(e compdb.Entry) bool { return !same(e, was) }) {
 			for _, o := range objects(now[src]) {
-				os.Remove(o)
+				again(o)
 			}
 		}
 	}
@@ -714,16 +746,16 @@ func (s *Session) Discard(files []string) (left []string) {
 			continue
 		}
 		for _, o := range u.objects {
-			os.Remove(o)
+			again(o)
 		}
 		if u.PCHMade != "" {
-			os.Remove(u.PCHMade)
+			again(u.PCHMade)
 		}
 		if len(u.objects) == 0 || u.Modular || u.PCH != "" && u.PCHMade == "" {
 			left = append(left, in...)
 		}
 	}
-	return left
+	return discarded, left
 }
 
 // doubt is about files that were saved while the build compiled them, maybe.

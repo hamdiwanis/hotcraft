@@ -1532,7 +1532,8 @@ func (r *runner) build(live bool) (string, error) {
 		return "", err
 	}
 	if old := r.team.overtook(r); len(old) > 0 {
-		r.s.Discard(old)
+		out, _ := r.s.Discard(old)
+		discarded.add(out)
 	}
 	was := time.Unix(builtAt.Load(), 0)
 	if fi, err := os.Stat(r.exe); err == nil && fi.ModTime().Before(time.Now()) && fi.ModTime().After(was) {
@@ -1542,6 +1543,14 @@ func (r *runner) build(live bool) (string, error) {
 		time.Sleep(min(time.Until(was.Add(time.Second)), time.Second)) // its make only compares seconds: what is made now has to be newer than the program
 	}
 	defer func() { builtAt.Store(time.Now().Unix()) }()
+	out, err := r.make(live)
+	if err == nil && discarded.refused() {
+		out, err = r.make(live)
+	}
+	return out, err
+}
+
+func (r *runner) make(live bool) (string, error) {
 	cmd := exec.Command("sh", "-c", r.command)
 	if r.locked != nil {
 		// If hcc is killed, the outer shell keeps the lock until the build ends. What that leaves behind doesn't.
