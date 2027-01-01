@@ -390,6 +390,19 @@ func (g *graft) describe(atoms map[*Atom]*Atom, ours map[*Atom]bool) {
 	}
 	g.Path = g.Is.Path
 	to := g.File
+	// stays is a function that isn't loaded. In Mach-O, the others are found from it.
+	var stays func(a *Atom) *Atom
+	stays = func(a *Atom) *Atom {
+		b := *a
+		b.at = func(off uint64) (*Atom, uint64) {
+			t, off := a.at(off)
+			if t != nil && t.Kind == Text && (ours[t] || atoms[t] == nil) {
+				return stays(t), off
+			}
+			return atoms[t], off
+		}
+		return &b
+	}
 	g.Sections = func() ([]DebugSection, error) {
 		g.Is.Path = to.Path
 		out, err := read()
@@ -398,8 +411,10 @@ func (g *graft) describe(atoms map[*Atom]*Atom, ours map[*Atom]bool) {
 				if r.Sym == nil || r.Sym.Atom == nil {
 					continue
 				}
-				s := *r.Sym
-				if s.Atom = atoms[s.Atom]; ours[r.Sym.Atom] && r.Sym.Atom.Kind == Text {
+				s, a := *r.Sym, r.Sym.Atom
+				if s.Atom = atoms[a]; a.Kind == Text && a.at != nil && (ours[a] || s.Atom == nil) {
+					s = Sym{Atom: stays(a), Off: s.Off}
+				} else if ours[a] && a.Kind == Text {
 					s = Sym{}
 				}
 				d.Relocs[i].Sym = &s
