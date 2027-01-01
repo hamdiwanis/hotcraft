@@ -20,6 +20,10 @@
   height: 30px;
 }
 
+.VPNavBar:not(.has-sidebar) .container {
+  max-width: 1152px;
+}
+
 .VPHero .text {
   max-width: none;
   font-size: clamp(28px, 4.2vw, 48px);
