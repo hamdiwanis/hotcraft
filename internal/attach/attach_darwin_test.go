@@ -1,7 +1,9 @@
 package attach
 
 import (
+	"bufio"
 	"encoding/binary"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -108,5 +110,76 @@ func TestRefusal(t *testing.T) {
 	c.Close()
 	if err := refusal(t.Context(), l, os.Getpid()); err == nil || !strings.Contains(err.Error(), why) {
 		t.Errorf("got %v", err)
+	}
+}
+
+// A call that fails leaves the program as it was.
+func TestFailedCall(t *testing.T) {
+	dir := t.TempDir()
+	build := func(name, code string, args ...string) string {
+		t.Helper()
+		src, out := filepath.Join(dir, name+".c"), filepath.Join(dir, name)
+		if err := os.WriteFile(src, []byte(code), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if b, err := exec.Command("cc", append(args, "-g", "-o", out, src)...).CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s", err, b)
+		}
+		return out
+	}
+	program := build("program", `#include <stdio.h>
+#include <unistd.h>
+int main(void) {
+	for (long n = 1, sum = 0;; n++) {
+		sum += n;
+		usleep(1000);
+		printf("%ld %d\n", n, sum == n * (n + 1) / 2);
+		fflush(stdout);
+	}
+}
+`)
+	for name, c := range map[string]struct{ code, want string }{
+		"crash":    {"int length(const char *s) { int n = 0; while (s[n]) n++; return n; }\nint hotcraft_connect(const char *p) { return length((char *)267); }\n", "in length, called by hotcraft_connect"},
+		"hang":     {"#include <unistd.h>\nint hotcraft_connect(const char *p) { for (;;) pause(); }\n", "called by hotcraft_connect"},
+		"unloaded": {"int missing(void);\nint hotcraft_connect(const char *p) { return missing(); }\n", "missing"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			lib := build(name+".dylib", c.code, "-dynamiclib", "-Wl,-undefined,dynamic_lookup", "-Wl,-no_fixup_chains", "-Wl,-bind_at_load")
+			cmd := exec.Command(program)
+			out, err := cmd.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer cmd.Wait()
+			defer cmd.Process.Kill()
+			lines := bufio.NewScanner(out)
+			next := func() (n int) {
+				t.Helper()
+				var right int
+				if !lines.Scan() {
+					t.Fatal("the program has ended")
+				}
+				if _, err := fmt.Sscan(lines.Text(), &n, &right); err != nil || right != 1 {
+					t.Fatalf("the program printed %q", lines.Text())
+				}
+				return n
+			}
+			next()
+			said, all, err := (&Target{PID: cmd.Process.Pid}).ask(lib, "/nowhere")
+			if err != nil || !strings.Contains(said, c.want) {
+				t.Errorf("lldb said %q, %v\n%s", said, err, all)
+			}
+			for was, end := next(), time.Now().Add(time.Second); time.Now().Before(end); {
+				n := next()
+				if n != was+1 {
+					t.Fatalf("%d comes after %d", n, was)
+				}
+				was = n
+			}
+		})
 	}
 }

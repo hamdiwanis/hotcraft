@@ -81,6 +81,9 @@ after Ctrl-Z. `epoll_wait` and sockets with a timeout wait their full time again
   program's end, can hear at that moment that it has no such child. lldb does the
   same without hcc. On an overloaded Mac, lldb itself can hang. hcc then gives up after
   three minutes. After a patch, each later `hcc attach` has less room for new code.
+- **`hcc attach` can fail with `the agent can't reach hcc` on a Mac.** It happened once in
+  GitHub's tests, and the cause isn't known. The program runs on as it was; attach again.
+  The message names the place, so please report it.
 - **With `-build`, a restart that wasn't needed:** in one test on a slow Mac, hcc took a
   call that waited for input for a loop, and restarted the program. The cause isn't known.
 - **With `-build`, a rebuild can start up to a second later:** the `make` of macOS

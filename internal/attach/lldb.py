@@ -30,12 +30,19 @@ def call(frame, expression):
     options = lldb.SBExpressionOptions()
     options.SetLanguage(lldb.eLanguageTypeC)
     options.SetIgnoreBreakpoints(True)
-    options.SetUnwindOnError(True)
+    options.SetUnwindOnError(False)
     options.SetStopOthers(True)  # macOS can lose a signal that a thread gets meanwhile
     options.SetTryAllThreads(True)
     options.SetOneThreadTimeoutInMicroSeconds(1000000)
     options.SetTimeoutInMicroSeconds(20000000)
-    return frame.EvaluateExpression(expression, options)
+    thread, pc = frame.GetThread(), frame.GetPC()
+    result = frame.EvaluateExpression(expression, options)
+    if result.GetError().Success() or thread.GetFrameAtIndex(0).GetPC() == pc:
+        return result, ""
+    at = ", called by ".join(f.GetFunctionName() or hex(f.GetPC()) for f in thread.frames[:4])
+    at = "%s (%s, in %s)" % (result.GetError(), thread.GetStopDescription(200), at)
+    thread.UnwindInnermostExpression()
+    return result, at
 
 
 def notes(target):
@@ -96,16 +103,16 @@ def load(debugger):
     lib = os.environ["HOTCRAFT_ATTACH_LIB"]
     connect = idle(target, lib)
     if not connect:
-        handle = call(frame, '((void *(*)(const char *, int))dlopen)("%s", 2)' % lib)
+        handle, at = call(frame, '((void *(*)(const char *, int))dlopen)("%s", 2)' % lib)
         if not handle.GetValueAsUnsigned():
-            why = call(frame, "((const char *(*)(void))dlerror)()")
-            return "the program can't load the agent: %s" % (why.GetSummary() or handle.GetError())
+            why, _ = call(frame, "((const char *(*)(void))dlerror)()")
+            return "the program can't load the agent: %s" % (at or why.GetSummary() or handle.GetError())
         symbol = '((void *(*)(void *, const char *))dlsym)((void *)%d, "hotcraft_connect")'
-        connect = call(frame, symbol % handle.GetValueAsUnsigned()).GetValueAsUnsigned()
+        connect = call(frame, symbol % handle.GetValueAsUnsigned())[0].GetValueAsUnsigned()
     sock = os.environ["HOTCRAFT_ATTACH_SOCKET"]
-    result = call(frame, '((int (*)(const char *))%d)("%s")' % (connect, sock))
+    result, at = call(frame, '((int (*)(const char *))%d)("%s")' % (connect, sock))
     if result.GetError().Fail() or result.GetValueAsSigned():
-        return "the agent can't reach hcc: %s" % (result.GetError() if result.GetError().Fail() else "it doesn't connect")
+        return "the agent can't reach hcc: %s" % (at or result.GetError() if result.GetError().Fail() else "it doesn't connect")
     return "loaded"
 
 
