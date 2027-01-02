@@ -52,6 +52,12 @@ static int caught(int n) {
 	}
 }
 
+static int by_lambda(int n) {
+	auto f = [n](int x) { return x + n; };
+	auto g = [&f](int x) { return f(x) + 10; };
+	return g(1) - n;
+}
+
 static int on_thread() { return mine += 1; }
 
 int quick(int n) { return n * 2 - n * 2 + 1; }
@@ -73,8 +79,8 @@ int main() {
 	int (*pointer)(int) = step;
 	for (int n = 1;; n++) {
 		int s = pointer(1), a = shape->area(), c = caught(n), t = on_thread(), w = twice(n);
-		printf("n=%d step=%d calls=%d total=%d area=%d caught=%d mine=%d twice=%d other=%d text=%s looped=%d wrong=%d\n",
-			n, s, calls, total, a, c, t, w - 2 * n, count_of_other(), text(), looped > 0, (int)wrong);
+		printf("n=%d step=%d calls=%d total=%d area=%d caught=%d mine=%d twice=%d other=%d text=%s lambda=%d looped=%d wrong=%d\n",
+			n, s, calls, total, a, c, t, w - 2 * n, count_of_other(), text(), by_lambda(n), looped > 0, (int)wrong);
 		Sleep(20);
 	}
 }

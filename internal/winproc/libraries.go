@@ -127,9 +127,9 @@ func real(name string) string {
 	return name
 }
 
-// runtime reports whether a library has the functions of C or C++. A program may have
+// ofLanguage reports whether a library has the functions of C or C++. A program may have
 // several, each with a heap and files of its own.
-func runtime(name string) bool {
+func ofLanguage(name string) bool {
 	return slices.ContainsFunc([]string{"ucrtbase", "msvcr", "vcruntime", "msvcp", "concrt"}, func(s string) bool { return strings.HasPrefix(name, s) })
 }
 
@@ -144,7 +144,7 @@ func (ls Libraries) Find(name string) (uint64, error) {
 		var at uint64
 		var in string
 		for _, l := range ls[1:] {
-			if direct[l.name()] != linked || !linked && runtime(l.name()) {
+			if direct[l.name()] != linked || !linked && ofLanguage(l.name()) {
 				continue
 			}
 			to := ls.follow(l, name, 0)

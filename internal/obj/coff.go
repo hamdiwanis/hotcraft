@@ -21,7 +21,7 @@ var unused = regexp.MustCompile(`^\.(debug|drectve|chks64|voltbl|gfids|giats|glj
 
 // numberedByCompiler matches the names of texts, of numbers in memory, of what an exception
 // needs, and of places in functions. What they are called says what is in them, or nothing.
-var numberedByCompiler = regexp.MustCompile(`^(\$|\?\?_C@|__(real|[xyz]mm|mask)@)`)
+var numberedByCompiler = regexp.MustCompile(`^(\$|\?\?_C@|__unnamed_\d+$|__(real|[xyz]mm|mask)@)`)
 
 // tryPart matches what Microsoft's compiler makes of a catch block and of what runs when an exception passes.
 var tryPart = regexp.MustCompile(`^\?(catch|dtor|filt|fin)\$`)
@@ -134,7 +134,7 @@ func (f *File) readCOFF(b []byte) error {
 			n.Name, n.Start = "", true
 			continue
 		}
-		if numberedByCompiler.MatchString(n.Name) || s.Class != coff.External && s.Class != coff.Static || strings.HasPrefix(n.Name, "__catch$") || tables[n.Atom] {
+		if numberedByCompiler.MatchString(n.Name) || s.Class != coff.External && s.Class != coff.Static || handling.MatchString(n.Name) && n.Off > 0 || tables[n.Atom] {
 			if strings.HasPrefix(n.Name, "$SG") && n.Off == 0 {
 				n.Atom.trimText()
 			}
@@ -247,6 +247,9 @@ func (f *File) readCOFF(b []byte) error {
 	f.Sections = func() ([]DebugSection, error) { return nil, fs.ErrNotExist }
 	return nil
 }
+
+// handling matches the names of what belongs to a function that handles exceptions.
+var handling = regexp.MustCompile(`^(__catch|__tryend|\?(catch|dtor|filt|fin))\$`)
 
 // inBlock matches the number of a block in the name of something in a function. Any block
 // before it in that function changes that number.

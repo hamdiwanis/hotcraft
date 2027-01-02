@@ -399,6 +399,9 @@ func (p *Program) Baseline(source string, f *obj.File) {
 	p.ran[source] = runs(f)
 	p.absent[source] = map[string]bool{}
 	p.point(source, f.Pointed())
+	if p.Windows && p.Read != nil {
+		p.learn(source, f)
+	}
 	for _, a := range f.Atoms {
 		for _, n := range a.Names {
 			t := p.table(source, n.Global)
@@ -534,7 +537,7 @@ func (l *linker) compare(source string, f *obj.File, a *obj.Atom) {
 			l.idle = append(l.idle, a)
 		}
 	}
-	if l.rival(source, f, a, fp) || k == nil || l.moved[k] != "" {
+	if l.rival(source, f, a, fp) || k == nil || l.moved[k] != "" || l.fromLibrary(source, a, k, fp) {
 		return
 	}
 	if k.FP == dropped {
@@ -1193,7 +1196,9 @@ func (l *linker) apply(pl *place, r obj.Reloc, base uint64, unwind bool) error {
 		return err
 	}
 	if l.Windows {
-		s = l.fromWindows(pl, r, s)
+		if s, err = l.fromWindows(pl, r, s); err != nil {
+			return err
+		}
 	}
 	v := s + uint64(r.Add)
 	if offset, ok := blockOffset(s); ok { // in a descriptor

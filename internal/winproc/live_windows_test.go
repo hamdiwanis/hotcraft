@@ -1,4 +1,4 @@
-package main
+package winproc
 
 import (
 	"bufio"
@@ -13,6 +13,10 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/hamdiwanis/hotcraft/internal/image"
+	"github.com/hamdiwanis/hotcraft/internal/link"
+	"github.com/hamdiwanis/hotcraft/internal/obj"
 )
 
 // app is a running program that was built in the usual way, and its sources.
@@ -21,10 +25,10 @@ type app struct {
 	dir      string
 	compiler string
 	flags    []string
-	*program
-	pid   int
+	*Process
+	prog  *link.Program
+	add   uint64 // RtlAddFunctionTable
 	texts map[string]string
-	was   map[string]*object
 	n     int
 
 	mu   sync.Mutex
@@ -36,7 +40,7 @@ func start(t *testing.T, compiler string, flags ...string) *app {
 	if _, err := exec.LookPath(compiler); err != nil {
 		t.Skip(err)
 	}
-	a := &app{T: t, dir: t.TempDir(), compiler: compiler, flags: append([]string{"/nologo", "/EHsc"}, flags...), texts: map[string]string{}, was: map[string]*object{}}
+	a := &app{T: t, dir: t.TempDir(), compiler: compiler, flags: append([]string{"/nologo", "/EHsc"}, flags...), texts: map[string]string{}}
 	for _, f := range []string{"app.cpp", "other.cpp"} {
 		b, err := os.ReadFile("testdata/" + f)
 		if err != nil {
@@ -82,20 +86,56 @@ func start(t *testing.T, compiler string, flags ...string) *app {
 			t.Logf("its last lines:\n%s", strings.Join(a.all[max(0, len(a.all)-5):], "\n"))
 		}
 	})
-	a.pid = cmd.Process.Pid
 	a.expect("looped=1")
 	began := time.Now()
-	if a.program, err = attach(uint32(a.pid)); err != nil {
+	if a.Process, err = Open(uint32(cmd.Process.Pid)); err != nil {
 		t.Fatal(err)
 	}
-	for f := range a.texts {
-		a.was[f] = a.compile(f)
-		if err := a.learn(f, a.was[f]); err != nil {
-			t.Fatal(err)
-		}
-	}
+	t.Cleanup(func() { a.Process.Close() })
+	a.read(filepath.Join(a.dir, "app.exe"))
 	t.Logf("attached in %v, with both compiles", time.Since(began).Round(time.Millisecond))
 	return a
+}
+
+// read tells the linker what the program has.
+func (a *app) read(exe string) {
+	a.Helper()
+	im, err := image.Open(exe)
+	a.must(err)
+	libs, err := a.Libraries()
+	a.must(err)
+	a.add, err = libs.Find("RtlAddFunctionTable")
+	a.must(err)
+	base, size := libs[0].Base, libs[0].Size
+	const room = 16 << 20
+	at, err := a.Room(base+size, base+1<<31, room, room)
+	a.must(err)
+	slide := base - im.Base()
+	a.prog = &link.Program{Globals: known(im.Globals, slide), Locals: map[string]map[string]*link.Known{}, Objects: map[string]*obj.File{}, Partial: map[string]bool{},
+		Unsure: map[string]*link.Unsure{}, Optimised: map[string]bool{}, Fresh: map[string]bool{}, Foreign: map[string]string{}, Rebuilt: map[string]*link.Rebuilt{},
+		Blocks: new(uint64), JumpSize: jumpSize, Page: 4096, Windows: true,
+		Code: at, CodeEnd: at + room, DataAt: at + room, DataEnd: at + 2*room}
+	a.prog.Header, a.prog.Lookup = base, libs.Find
+	a.prog.Read = func(at, n uint64) []byte { return im.Code(at-slide, n) }
+	for f := range a.texts {
+		units, _ := im.Find(filepath.Join(a.dir, f))
+		if len(units) != 1 {
+			a.Fatalf("the program has %d files that may be %s", len(units), f)
+		}
+		a.prog.Locals[f] = known(im.Locals(units[0]), slide)
+		a.prog.Baseline(f, a.compile(f))
+	}
+}
+
+func known(syms map[string]image.Sym, slide uint64) map[string]*link.Known {
+	out := map[string]*link.Known{}
+	for n, y := range syms {
+		out[n] = &link.Known{Addr: y.Addr, Size: y.Size, TLS: y.TLS, Also: y.Also}
+		if !y.TLS {
+			out[n].Addr += slide
+		}
+	}
+	return out
 }
 
 func (a *app) tool(name string, args ...string) {
@@ -114,12 +154,12 @@ func (a *app) save(file string) {
 }
 
 // compile makes an object file as hcc would: with each function on its own, and without the program's PDB.
-func (a *app) compile(file string) *object {
+func (a *app) compile(file string) *obj.File {
 	a.Helper()
 	a.n++
 	out := fmt.Sprintf("%s.%d.obj", file, a.n)
 	a.tool(a.compiler, slices.Concat(a.flags, []string{"/Z7", "/Gy", "/Gw", "/c", file, "/Fo" + out})...)
-	o, err := readObject(filepath.Join(a.dir, out))
+	o, err := obj.Open(filepath.Join(a.dir, out))
 	if err != nil {
 		a.Fatal(err)
 	}
@@ -139,13 +179,55 @@ func (a *app) edit(file string, pairs ...string) error {
 	t := time.Now()
 	is := a.compile(file)
 	compiled := time.Since(t)
-	names, stood, err := a.patch(file, a.was[file], is)
+	names, stood, err := a.patch(file, is)
 	if err != nil {
 		return err
 	}
-	a.was[file] = is
 	a.Logf("%s · compile %v, the rest %v, stood still %v", strings.Join(names, ", "), compiled.Round(time.Millisecond), (time.Since(t) - compiled).Round(10*time.Microsecond), stood.Round(time.Microsecond))
 	return nil
+}
+
+// patch gives the program what a new object file has. It returns the changed functions, and how long
+// the program stood still.
+func (a *app) patch(file string, is *obj.File) ([]string, time.Duration, error) {
+	patch, err := a.prog.Link([]link.Change{{Source: file, New: is}})
+	if err != nil {
+		return nil, 0, err
+	}
+	if len(patch.Kept) > 0 {
+		return nil, 0, fmt.Errorf("a new initial value: %s", patch.Kept)
+	}
+	for _, w := range append([]link.Write{{Addr: patch.CodeAddr, Data: patch.Code}, {Addr: patch.DataAddr, Data: patch.Data}}, patch.Writes...) {
+		if err := a.Write(w.Addr, w.Data); err != nil {
+			return nil, 0, err
+		}
+	}
+	patch.Spend()
+	if err := a.Allow(patch.Taken); err != nil {
+		return nil, 0, err
+	}
+	if patch.Unwind != 0 {
+		from := patch.Unwind - patch.DataAddr
+		t := Table{Base: a.prog.Header, From: patch.CodeAddr, To: patch.CodeAddr + uint64(len(patch.Code)), Entries: patch.Data[from : from+patch.UnwindLen]}
+		if err := a.Learn(a.add, t, patch.Unwind); err != nil {
+			return nil, 0, err
+		}
+	}
+	for _, f := range patch.Inits {
+		if _, err := a.Call(false, 5*time.Second, f); err != nil {
+			return nil, 0, err
+		}
+	}
+	var jumps []Jump
+	for _, r := range patch.Redirects {
+		jumps = append(jumps, Jump{r.At, r.To})
+	}
+	stood, err := a.Redirect(time.Second, jumps)
+	if err != nil {
+		return nil, 0, err
+	}
+	patch.Commit()
+	return patch.Names(), stood, nil
 }
 
 func (a *app) must(err error) {
@@ -222,7 +304,7 @@ func edits(a *app) {
 	// new functions, a new global, what the program never called before
 	err := a.edit("app.cpp", "static const char *text() {", "#include <cmath>\nint fresh = 5;\nstatic int brand_new(int x) { return x + ++fresh; }\nstatic int by_pointer(int x) { int (*volatile p)(int) = brand_new; return p(x); }\nstatic const char *text() {\n\tstatic char b[99];\n\tsprintf_s(b, \"%d/%d/%.0f\", by_pointer(1) > 6, GetTickCount64() > 0, std::hypot(3.0, 4.0 + n_()));\n\treturn b;", "static int helper", "static double n_() { return 0; }\nstatic int helper")
 	if slices.Contains(a.flags, "/MTd") { // the C library is in the program, but only what it uses of it
-		if err == nil || !strings.Contains(err.Error(), "have hypot") {
+		if err == nil || !strings.Contains(err.Error(), "has no hypot") {
 			a.Fatal(err)
 		}
 		err = a.edit("app.cpp", "std::hypot(3.0, 4.0 + n_())", "5.0 + n_()")
@@ -249,6 +331,27 @@ func edits(a *app) {
 	a.must(a.edit("app.cpp", "catch (const Newer &)", "catch (const std::bad_alloc &)"))
 	a.expect("caught=-48")
 
+	a.must(a.edit("app.cpp", "static int caught(int n) {", "static int again(int n) {\n\ttry {\n\t\treturn thrown(n);\n\t} catch (const std::logic_error &) {\n\t\tthrow;\n\t}\n}\n\nstatic int caught(int n) {", "\ttry {\n\t\treturn thrown(n);", "\ttry {\n\t\treturn again(n) + 1;"))
+	a.expect("caught=-48")
+	a.expect("caught=100[0-9]*")
+
+	// lambdas, and blocks that come before a static
+	a.expect("lambda=11")
+	a.must(a.edit("app.cpp", "return x + n;", "return x + n + 100;"))
+	a.expect("lambda=111")
+	a.must(a.edit("app.cpp", "auto f = [n](int x)", "auto h = [](int x) { return x * 1000; };\n\tauto f = [n](int x)", "f(x) + 10", "f(x) + h(2)"))
+	a.expect("lambda=2101")
+	steps = a.value("step") - 3000000
+	a.must(a.edit("app.cpp", "\tstatic int steps;", "\tif (n == -5) {\n\t\tstatic int never = 7;\n\t\tnever++;\n\t}\n\tstatic int steps;"))
+	a.expect("step=300[0-9]*")
+	if s := a.value("step") - 3000000; s < steps || s > steps+500 {
+		a.Fatalf("step went from %d to %d", steps, s)
+	}
+
+	// a static that is set up when the new code first runs, and a new class
+	a.must(a.edit("app.cpp", "static const char *text() {", "struct Round : Shape {\n\tint area() override { return 3; }\n};\nstatic const char *text() {\n\tstatic std::string made = std::string(\"made\") + \" here\";\n\tstatic Shape *shapes[] = {new Round, new Square};\n\tif (dynamic_cast<Round *>(shapes[0]) && !dynamic_cast<Round *>(shapes[1]) && made.size() == 9 && shapes[0]->area() == 3) return \"all-right\";"))
+	a.expect("text=all-right")
+
 	// what would need more than new code
 	if err := a.edit("app.cpp", "int fresh = 5", "int fresh = 6"); err == nil || !strings.Contains(err.Error(), "initial value") {
 		a.Error(err)
@@ -268,7 +371,7 @@ func TestFolded(t *testing.T) {
 			a := start(t, c, "/Od", "/MDd", "/Gy", "/link", "/OPT:ICF", "/INCREMENTAL:NO")
 			for _, edit := range [][3]string{{"other.cpp", "int single(int x) { return x - 9; }", "int single(int x) { return x - 8; }"}, {"other.cpp", "static int hidden(int x) { return x - 7; }", "static int hidden(int x) { return x - 6; }"}} {
 				err := a.edit(edit[0], edit[1], edit[2])
-				if err == nil || !strings.Contains(err.Error(), "made one function of") {
+				if err == nil || !strings.Contains(err.Error(), "have the same code in the program") {
 					t.Error(err)
 				}
 				a.texts[edit[0]] = strings.Replace(a.texts[edit[0]], edit[2], edit[1], 1)
@@ -284,14 +387,14 @@ func TestStorm(t *testing.T) {
 	for _, c := range []string{"cl", "clang-cl"} {
 		t.Run(c, func(t *testing.T) {
 			a := start(t, c, "/Od", "/MDd")
-			one := a.was["app.cpp"]
+			one := a.compile("app.cpp")
 			a.texts["app.cpp"] = strings.Replace(a.texts["app.cpp"], "n * 2 - n * 2 + 1", "n * 3 - n * 3 + 2", 1)
 			a.save("app.cpp")
 			two := a.compile("app.cpp")
 			var most, all time.Duration
 			const times = 500
 			for i := range times {
-				names, stood, err := a.patch("app.cpp", one, two)
+				names, stood, err := a.patch("app.cpp", two)
 				if err != nil || len(names) != 1 {
 					t.Fatal(i, names, err)
 				}

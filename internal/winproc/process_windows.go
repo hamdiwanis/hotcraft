@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
 	"syscall"
 	"time"
@@ -29,6 +30,7 @@ var (
 	suspend         = kernel.NewProc("SuspendThread")
 	resume          = kernel.NewProc("ResumeThread")
 	getContext      = kernel.NewProc("GetThreadContext")
+	setPriority     = kernel.NewProc("SetThreadPriority")
 	threadID        = kernel.NewProc("GetThreadId")
 	policyOf        = kernel.NewProc("GetProcessMitigationPolicy")
 	allowTargets    = syscall.NewLazyDLL("kernelbase.dll").NewProc("SetProcessValidCallTargets")
@@ -209,11 +211,17 @@ func (p *Process) Forbids() bool { const dynamicCode = 2; return p.policy(dynami
 // its linker didn't allow (Control Flow Guard).
 func (p *Process) Guarded() bool { const flowGuard = 7; return p.policy(flowGuard)&1 != 0 }
 
-// Allow lets a guarded program call these functions through pointers. New code may be called from the
-// start.
+// Allow lets a guarded program call these through pointers, if they are functions. New code may be
+// called from the start.
 func (p *Process) Allow(functions []uint64) error {
-	const page = 4096
+	const page, executable = 4096, 0xf0
+	if !p.Guarded() {
+		return nil
+	}
 	for _, f := range functions {
+		if r, err := p.region(f); err != nil || r.protect&executable == 0 {
+			continue // a variable
+		}
 		if f%16 != 0 {
 			return fmt.Errorf("the program is built with /guard:cf, which doesn't allow pointers to the function at %#x", f)
 		}
@@ -379,6 +387,11 @@ func (p *Process) Do(limit time.Duration, busy func(Stack) bool, f func([]Stack)
 	if err != nil {
 		return 0, err
 	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	const atOnce, usual = 15, 0 // the program stands still for longer if others run first
+	setPriority.Call(^uintptr(1), atOnce)
+	defer setPriority.Call(^uintptr(1), usual)
 	for end := time.Now().Add(limit); ; {
 		began := time.Now()
 		stacks, goOn, err := p.stop(tables)
