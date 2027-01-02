@@ -76,10 +76,9 @@ After this, hotcraft is an honest alternative for debug builds.
 
 ## Step 4: Windows, after all the rest
 
-*Not started.* This begins when everything above is done, except what says that it is only
-worth it if someone misses it. Windows has Live++, the Hot Reload of Visual Studio and blink
-already, so hotcraft helps more on Linux and macOS first. What it would bring there: a free
-tool that needs no change to the program and refuses what isn't safe.
+*The experiment is done, the rest isn't started.* Windows has Live++, the Hot Reload of Visual
+Studio and blink already, so hotcraft helps more on Linux and macOS first. What it would bring
+there: a free tool that needs no change to the program and refuses what isn't safe.
 
 Watching files, the settings, the messages, the editor extension and `hcc mcp` can mostly
 stay. What reads object files or touches the running program has to be written again. It
@@ -87,9 +86,9 @@ starts with x86-64 and debug builds.
 
 | # | Part | Done when | Size |
 |---|---|---|---|
-| 19 | **An experiment** | One function of a running program is replaced, once built with Microsoft's compiler and once with clang-cl. Then it is clear how hard the rest is, which of the two comes first, and whether to go on. | S |
-| 20 | **Object files and debug info** | hcc reads COFF, PE and PDB, and refuses a changed struct as it does on Linux. | L |
-| 21 | **The agent** | It gets into a program without a change to it, stops the threads, and puts in new code. | L |
+| 19 | **An experiment** | *Done:* functions of a running program are replaced, with both compilers. Microsoft's comes first, and it is worth going on ([results](spike-results.md#windows-an-experiment)). | S |
+| 20 | **Object files and debug info** | hcc reads COFF, also with `/bigobj`, PE and PDB, and refuses a changed struct as it does on Linux. | L |
+| 21 | **The running program** | hcc stops the threads and puts in new code, from outside as the experiment does. An agent only does what that can't. | L |
 | 22 | **The build** | hcc knows the compile commands of CMake with Ninja, and of a Visual Studio project. | M |
 | 23 | **Trust** | The end-to-end tests pass on Windows in CI, and ordinary edits of real programs, as in 4, are never wrongly called "patched". | L |
 | 24 | **The other features** | Crash, fix, continue; restart; `hcc attach`; breakpoints in Visual Studio. One at a time. | L |
