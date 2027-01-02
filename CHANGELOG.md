@@ -2,9 +2,10 @@
 
 What changes for people who use hotcraft. The newest version comes first.
 
-## Unreleased
+## 0.2.0 (2 January 2027)
 
-- `hcc attach` also works on Linux on ARM.
+- hotcraft runs on Linux on ARM (arm64), with gcc and clang. What is different there is in
+  [the limits](docs/limits.md#linux-on-arm).
 - After `hcc attach`, a program that crashes waits for the next save and goes on from there, as
   one that hcc started.
 - hcc starts faster: it keeps what the compiler made of your files, so the next start only
@@ -32,17 +33,10 @@ What changes for people who use hotcraft. The newest version comes first.
 - With `-build`, hcc deleted object files that the build had to make again, and some makefiles,
   such as PostgreSQL's, then never made them. The next build failed until a `make clean`. Now
   hcc only gives them an old date.
-- On Linux on ARM, a save could, very rarely, make a program miss a signal that it waited for in
-  `epoll_pwait` or a similar call.
 - In an optimised program, hcc could overlook a running function that was just catching a C++
   exception. It then said "patched", and if the old code of that function didn't go with the
   new, the program could crash. Now hcc sees the function, or looks again a moment later.
 - With several programs in one hcc, hcc itself could, rarely, crash at the first `hcc patch`.
-
-## 0.2.0 (1 January 2027)
-
-- hotcraft runs on Linux on ARM (arm64), with gcc and clang. `hcc attach` doesn't work there
-  yet. What else is different is in [the limits](docs/limits.md#linux-on-arm).
 - With `-build`, hcc crashed at the start if you were in the project's folder through a link, as
   in a temporary folder on a Mac.
 - In an optimised program, a running loop could keep the old result of a function that you
