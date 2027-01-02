@@ -320,7 +320,7 @@ a build. In these cases hcc builds, or without `-build` asks you to.
 ## Something hcc doesn't know
 
 Messages such as `target out of reach`, `draw is out of reach`, `draw is misaligned`,
-`unsupported relocation 42`, `unwind information of draw: too long`,
+`unsupported relocation 42`, `unwind information of draw: too long`, `draw has no entry for its unwind information`,
 `draw uses something that hotcraft can't link (relocation type 42)`,
 `draw.o is damaged, or hcc can't read it: index out of range`,
 `draw has an instruction that hotcraft doesn't know`,
