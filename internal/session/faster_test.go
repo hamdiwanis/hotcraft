@@ -33,7 +33,7 @@ func race(t *testing.T, files map[string]string, args ...string) *racer {
 	}
 	q.u = &unit{Entry: compdb.Entry{Dir: filepath.Join(dir, "p"), Source: filepath.Join(dir, "p/src", name), Args: append(append([]string{cc, "-O0"}, args...), "-c", "src/"+name, "-o", "a.o")}}
 	q.Session = &Session{tmp: tmp, units: []*unit{q.u}}
-	q.startFaster()
+	q.startFaster(false)
 	t.Cleanup(func() {
 		q.faster.stop()
 		q.faster.wg.Wait()
@@ -202,7 +202,7 @@ func TestFasterKept(t *testing.T) {
 			}
 			sources, _ := filepath.Glob(dir + "/*.c*")
 			s := &Session{tmp: t.TempDir()}
-			s.startFaster()
+			s.startFaster(false)
 			defer s.faster.wg.Wait()
 			defer s.faster.stop()
 			n := 0

@@ -122,11 +122,54 @@ static kern_return_t thread_info(thread_act_t i, int kind, thread_info_t out, ma
 
 #include "macos.c.part"
 
-static int crashes(void) { return 0; }
-static void *map_at(uint64_t at, uint64_t size) { return (void)at, (void)size, (void *)0; }
+// library makes one with three functions, which begin at 0x400 and every 0x40 after it.
+// The first is unlinked, the second one is too but for its table, and the third sets the frame pointer.
+static uint64_t library(int compressed) {
+	static uint32_t room[2][2048] __attribute__((aligned(4096)));
+	uint32_t *at = room[compressed], *info = at + 0x800 / 4, *page = info + 0x100 / 4;
+	const uint32_t dwarf = 0x53000000, plain = 0x04000000, call = 0x94000001, save = 0xa9017bfd, set = 0x910043fd;
+	const uint32_t code[3][4] = {{0xd503237f, save, call, 0xd65f03c0}, {save, call}, {save, set, call}};
+	for (int i = 0; i < 3; i++) memcpy(at + 0x400 / 4 + i * 16, code[i], sizeof code[i]);
+	memcpy(info, (uint32_t[]){1, 0x40, 1, 0, 0, 0x80, 2, 0}, 32);
+	info[0x40 / 4] = dwarf;
+	memcpy(info + 0x80 / 4, (uint32_t[]){0x400, 0x100, 0, 0x4c0, 0, 0}, 24);
+	if (compressed) {
+		memcpy(page, (uint32_t[]){3, 3 << 16 | 12, 1 << 16 | 24, 0, 1u << 24 | 0x40, 0x80, plain}, 28);
+	} else memcpy(page, (uint32_t[]){2, 3 << 16 | 8, 0x400, dwarf, 0x440, plain, 0x480, dwarf}, 32);
+	unwinds[nunwinds++] = (struct unwinds){(uintptr_t)at, (uintptr_t)at + 0x800, (void *)info};
+	return (uintptr_t)at + 0x400;
+}
 
 // call puts a frame at a place of a stack: where its caller's is, and the return address.
 static void call(uint64_t *at, uint64_t *up, uint64_t to) { at[0] = (uintptr_t)up, at[1] = to; }
+
+// hides_callers walks threads in functions of such a library.
+static int hides_callers(void) {
+	enum { LOOP = 0x1100, START = 0x3300, SIGNED = 0x7a };
+	uint32_t *code = (uint32_t *)&made[3000];
+	code[0] = 0x94000002, code[1] = 0xd503201f, code[2] = 0xd73f0910;
+	uint64_t caller = (uintptr_t)&code[1], other = (uintptr_t)&code[3];
+	call(&made[100], 0, START);
+	made[60] = (uintptr_t)&made[100], made[61] = caller | (uint64_t)SIGNED << 48;
+	made[62] = caller + 4, made[63] = other;
+	for (int compressed = 0; compressed < 2; compressed++) {
+		uint64_t at = library(compressed);
+		call(&made[40 + compressed * 2], &made[100], at + 12);
+		uint64_t pc[][3] = {{at + 8, LOOP, 50}, {at + 0x44, LOOP, 50}, {at + 0x88, LOOP, 50}, {LOOP, at + 12, 50}, {LOOP, LOOP, 40 + compressed * 2}, {LOOP, caller | (uint64_t)SIGNED << 48, 70}};
+		for (nthreads = 0; nthreads < 6; nthreads++) {
+			uint64_t *t = pc[nthreads], deep = t[2] < 50;
+			states[nthreads] = (arm_thread_state64_t){.pc = t[0], .lr = t[1], .fp = (uintptr_t)&made[deep ? t[2] : 100], .sp = (uintptr_t)&made[deep ? 30 : t[2]]};
+		}
+		fwrite((uint64_t[]){at, caller, other}, 8, 3, stdout);
+		size_t n = stacks();
+		fwrite(&n, 8, 1, stdout);
+		fwrite(frames, sizeof *frames, n, stdout);
+	}
+	return 0;
+}
+
+static int crashes(void) { return 0; }
+static void *map_at(uint64_t at, uint64_t size) { return (void)at, (void)size, (void *)0; }
 
 static int walks(void) {
 	enum { LOOP = 0x1100, MAIN = 0x2200, START = 0x3300, HANDLER = 0x4400 };
@@ -200,6 +243,22 @@ static int copies(void) {
 	return 0;
 }
 
+// switching says for threads at the end of a throw whether their calls can be seen.
+static int switching(void) {
+	uint32_t *code = (uint32_t *)&made[3000];
+	const uint32_t none = 0xd503201f, ret = 0xd65f03c0, own = 0xa9417bfd, other = 0xa94e741c; // ldp x29, x30, [sp, #16] and ldp x28, x29, [x0, #224]
+	const uint32_t last[][3] = {{none, none, none}, {none, own, none}, {none, other, none}, {other, ret, none}, {none, none, other}};
+	call(&made[100], 0, 0x3300);
+	for (nthreads = 0; nthreads < 5; nthreads++) {
+		uint32_t *at = code + 64 * (nthreads + 1);
+		memcpy(at - 3, last[nthreads], sizeof last[nthreads]);
+		states[nthreads] = (arm_thread_state64_t){.pc = (uintptr_t)at, .lr = 0x1100, .fp = (uintptr_t)&made[100], .sp = (uintptr_t)&made[50]};
+	}
+	size_t n = stacks();
+	for (uint64_t *t = frames; t < frames + n; t += 6 + t[5]) puts(t[2] ? "can't tell" : "seen");
+	return 0;
+}
+
 static int crowds(void) {
 	for (nthreads = MANY; nthreads <= MANY + 1; nthreads++) {
 		printf("%d\n", stop_threads(0, 0));
@@ -210,5 +269,5 @@ static int crowds(void) {
 
 int main(int argc, char **argv) {
 	const char *what = argc > 1 ? argv[1] : "";
-	return !strcmp(what, "writes") ? writes() : !strcmp(what, "copies") ? copies() : !strcmp(what, "crowds") ? crowds() : walks();
+	return !strcmp(what, "writes") ? writes() : !strcmp(what, "copies") ? copies() : !strcmp(what, "crowds") ? crowds() : !strcmp(what, "hides") ? hides_callers() : !strcmp(what, "switches") ? switching() : walks();
 }

@@ -7,7 +7,9 @@ These changes go live at the next save, and the program keeps its memory:
 - the body of any function, also in headers, templates and classes
 - new functions, and functions with other parameters
 - new variables, constants and texts, also objects such as a `std::string`
+- the [initial value](#initial-values) of a variable that the program only reads
 - lambdas: new ones, changed ones, moved and removed
+- [coroutines](#coroutines), for those that begin after the save
 - functions that move to another file, and [new files](#new-files)
 - your [shared libraries](#shared-libraries), also those that the program loads later
 - a [loop that never ends](#a-loop-that-never-ends), such as the one in `main`
@@ -20,13 +22,14 @@ doesn't notice.
 
 Three things surprise people at first:
 
-- **A variable keeps its value.** If you change `int speed = 5;` to `7`, the
-  program goes on with the value it has. hcc says `kept the current value of`.
+- **A variable keeps its value** if the program may have changed it. If you change
+  `int lives = 3;` to `5`, the program goes on with the value it has, and hcc says
+  `kept the current value of`. See [initial values](#initial-values).
 - **What ran once doesn't run again.** A change in the code that opens a window is
   patched, but the window is open already.
 - **hcc doesn't know what a number was used for.** After `#define SLOTS 4` becomes
   `8`, new code counts to 8, but memory from `malloc(SLOTS)` is still as small as it
-  was. Restart after such a change.
+  was. The same goes for a variable with a new initial value. Restart after such a change.
 
 Undoing a save, or switching back to another branch, goes live without a compile: hcc keeps
 the last 20 results of each file, up to 200 MB for all files together.
@@ -44,6 +47,40 @@ A main loop is never called again, so hcc leads it to the new code while it runs
 That works if the change is inside the loop. A change in front of it has no effect
 any more, so that needs a restart. If you put what happens in one round into a
 function of its own, you can change all of it.
+
+## Initial values
+
+If the program only reads a variable, a new initial value goes live at once. So you can
+tune numbers such as `static float speed = 5;`, texts such as
+`static const char *title = "one";`, and tables and structs of them. hcc says
+`speed has its new initial value now`.
+
+Otherwise the variable keeps the value it has until a restart, because the new one could
+undo what the program did. That is so if
+
+- code sets the variable, or passes its address on. A pointer to it in a local variable, as
+  in `struct enemy *e = &enemies[i];`, is fine if the function only reads through that. hcc
+  looks at all code that could use the variable, not only at what ran
+- it is larger than 64 KiB, thread-local, or in a file that is built with optimisation
+- a function that still runs its old code uses it, and changed in the same save
+- something that hcc has no source of uses it, or could find it by its name.
+
+What the program has copied from the variable before, such as a pointer to the old text,
+stays as it is.
+
+Under the same conditions, an array can get more or fewer elements, such as another command
+in a table of commands. It then gets new memory, and hcc loads every function that uses it
+again. It is the same if the array points to a constant that changed, as a menu does to its
+items. Otherwise, that needs a restart. A `const` array always can, as nothing changes it.
+
+## Coroutines
+
+A coroutine that waits has its variables where its old code put them. So it goes on with
+the old code until it ends, and those that begin after the save have the new code. hcc
+says so with the patch: `coroutines that began before go on in their old code until they
+end: load()`. One that never ends gets the edit with a restart, and so does one that
+[crashed](restart.md#crash). To change more without one, have it call normal functions:
+those change for all coroutines.
 
 ## New files
 

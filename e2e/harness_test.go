@@ -28,12 +28,14 @@ var bin string
 
 func TestMain(m *testing.M) {
 	bin = os.Getenv("HOTCRAFT_BIN") // set where there is no Go toolchain
-	dir := ""
+	dir, err := os.MkdirTemp("", "hotcraft-e2e-")
+	if err != nil {
+		panic(err)
+	}
+	if os.Getenv("HOTCRAFT_CACHE") == "" {
+		os.Setenv("HOTCRAFT_CACHE", filepath.Join(dir, "objects"))
+	}
 	if bin == "" {
-		var err error
-		if dir, err = os.MkdirTemp("", "hotcraft-e2e-"); err != nil {
-			panic(err)
-		}
 		bin = filepath.Join(dir, "hcc")
 		if out, err := exec.Command("go", "build", "-o", bin, "../cmd/hcc").CombinedOutput(); err != nil {
 			fmt.Printf("%s", out)
@@ -41,9 +43,7 @@ func TestMain(m *testing.M) {
 		}
 	}
 	code := m.Run()
-	if dir != "" {
-		os.RemoveAll(dir)
-	}
+	os.RemoveAll(dir)
 	os.Exit(code)
 }
 
@@ -225,8 +225,8 @@ var aside = regexp.MustCompile(`still running its old code|still using the old |
 
 var ahead = regexp.MustCompile(`^hcc · ` + who + `(saves of |compil(ed|ing) every file once)`)
 
-// late matches a warning about the build, and what follows a patch.
-var late = regexp.MustCompile(`^(hcc !|      |hcc · ` + who + `(waited |pausing threads |hcc restarts the program itself|.* on disk is still the old build))`)
+// late matches a warning about the build, and what follows a patch or a restart.
+var late = regexp.MustCompile(`^(hcc !|      |hcc · ` + who + `(waited |pausing threads |build .*, read the new build |started with the changes in |hcc restarts the program itself|.* on disk is still the old build))`)
 
 var idle = regexp.MustCompile(`^hcc · ` + who + `(not run since the patch|now it ran): `)
 
@@ -492,9 +492,13 @@ func (a *app) edit(file string, pairs ...string) string {
 		if len(log) == from {
 			return false
 		}
-		time.Sleep(pause())
-		said = strings.Join(a.snapshot(&a.log)[from:], "\n")
-		return true
+		for end := time.Now().Add(20 * pause()); ; {
+			time.Sleep(pause())
+			said = strings.Join(a.snapshot(&a.log)[from:], "\n")
+			if !strings.Contains(said, "hcc ✓ patched") || strings.Contains(said, "hcc · waited ") || time.Now().After(end) {
+				return true // on a busy machine, the last line comes late
+			}
+		}
 	})
 	return said
 }

@@ -132,7 +132,7 @@ func (r *runner) startAgain(saved time.Time, anyway bool) error {
 	if r.first != nil {
 		return r.askFirst()
 	}
-	if r.command != "" && (r.script() || os.Getenv("HOTCRAFT_RESTART") == "build") {
+	if r.command != "" && (r.several() || os.Getenv("HOTCRAFT_RESTART") == "build" || len(r.unbuiltRecipes()) > 0) {
 		return r.rebuild(saved)
 	}
 	defer r.trying()()
@@ -152,7 +152,7 @@ func (r *runner) startAgain(saved time.Time, anyway bool) error {
 		return err
 	}
 	start := func(ctx context.Context) error { return r.s.Again(ctx, r.args, stop) }
-	if r.script() {
+	if r.several() {
 		start = r.s.Check
 	}
 	err := r.lately(&saved, start)
@@ -170,7 +170,7 @@ func (r *runner) startAgain(saved time.Time, anyway bool) error {
 		}
 	}
 	switch {
-	case err == nil && r.script(): // it can't run twice at the same time
+	case err == nil && r.several(): // it can't run twice at the same time
 		return r.replace(saved)
 	case err == nil:
 		r.starts++

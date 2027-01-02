@@ -202,8 +202,8 @@ func TestRandomClosures(t *testing.T) {
 	}
 }
 
-// A coroutine that waits goes on in the code it began with, so a change of it
-// can't go live. The rest of its file can.
+// A coroutine that waits goes on in the code it began with. One that begins
+// after a save has the new code, unless both would share an object of a changed type.
 func TestChangedCoroutine(t *testing.T) {
 	t.Parallel()
 	a := buildWith(t, "coroutines", func(string) []string { return []string{"-std=c++20", "-g", "-O0"} })
@@ -215,12 +215,18 @@ func TestChangedCoroutine(t *testing.T) {
 	}
 	check(1)
 	for _, e := range [][2]string{{"from + i;", "from + i * 2;"}, {"by * i;", "by + i;"}} {
-		if said := a.edit("main.cpp", e[0], e[1]); !strings.Contains(said, "not patched") || !strings.Contains(said, "a coroutine changed") {
+		said := a.edit("main.cpp", e[0], e[1])
+		if a.patched(said, "*"); !strings.Contains(said, "go on in their old code until they end: ") {
 			t.Errorf("%s: %s", e[1], said)
 		}
 		check(1)
 		a.edit("main.cpp", e[1], e[0])
 	}
+	if said := a.edit("main.cpp", "int v = 0;", "long v = 0;", "from + i;", "from + i * 2;"); !strings.Contains(said, "not patched") || !strings.Contains(said, "the layout of ") {
+		t.Errorf("another promise type: %s", said)
+	}
+	a.edit("main.cpp", "long v = 0;", "int v = 0;", "from + i * 2;", "from + i;")
+	check(1)
 	a.patched(a.edit("main.cpp", "return x;", "return x * 3;"), "scale(int)")
 	check(3)
 	a.patched(a.edit("main.cpp", "// START", "auto more = [](int by) -> Gen { co_yield by; };\n\tmore(1);"), "start()", "*")

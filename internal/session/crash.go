@@ -98,7 +98,7 @@ func (s *Session) functions(pcs []uint64) map[uint64]*function {
 			r.source = "" // the function may be in another file now
 		}
 		if s.added(r.live.at) {
-			add(function{in: r.in, name: r.name, source: r.source, at: at, from: r.live.at, to: r.live.to, patched: true, entered: r.entered()})
+			add(function{in: r.in, name: r.name, source: r.source, at: at, from: r.live.at, to: r.live.to, patched: true, old: s.resumes[at] != nil, entered: r.entered()})
 		}
 		for _, o := range r.old {
 			add(function{in: r.in, name: r.name, source: r.source, at: at, from: o.at, to: o.to, old: true})
@@ -106,6 +106,9 @@ func (s *Session) functions(pcs []uint64) map[uint64]*function {
 		for _, v := range r.moved {
 			add(function{in: r.in, name: r.name, source: r.source, at: at, from: v.at, to: v.to, old: true})
 		}
+	}
+	for _, f := range s.resumes {
+		add(*f)
 	}
 	for _, m := range s.modules() {
 		known := func(source string, t map[string]*link.Known) {
@@ -328,9 +331,25 @@ type compiledIn struct {
 	patched bool
 }
 
-type lines struct {
+// lines has where the debug information of an object file has its functions.
+type lines map[string]struct {
 	data *dwarf.Data
-	at   map[string]uint64
+	at   uint64
+}
+
+// read adds the functions of an object file that it is meant for.
+func (o lines) read(f *keptFile, name func(string) string, mine func(string) bool) {
+	b := f.read()
+	if b == nil {
+		return
+	}
+	data, at, _ := layout.Debug(b)
+	for n, pc := range at {
+		if l := o[name(n)]; data != nil && mine(n) {
+			l.data, l.at = data, pc
+			o[name(n)] = l
+		}
+	}
 }
 
 func (d *finder) close() {
@@ -358,7 +377,7 @@ func (d *finder) module(m *module) *dwarf.Data {
 }
 
 func (d *finder) find(f *function, pc uint64) (layout.Code, bool) {
-	if f.old && f.from != f.at {
+	if f.old && (f.from != f.at || f.patched) {
 		return layout.Code{}, false // the object file has newer code
 	}
 	if runtime.GOOS == "linux" && (!f.patched && f.from == f.at || f.patched && f.built()) {
@@ -369,11 +388,11 @@ func (d *finder) find(f *function, pc uint64) (layout.Code, bool) {
 		return layout.Find(data, runtime.GOARCH, f.at+pc-f.from-f.in.at.Slide)
 	}
 	o := d.object(f)
-	at, ok := o.at[f.name]
-	if o.data == nil || !ok {
+	at, ok := o[f.name]
+	if !ok {
 		return layout.Code{}, false
 	}
-	return layout.Find(o.data, runtime.GOARCH, at+pc-f.from)
+	return layout.Find(at.data, runtime.GOARCH, at.at+pc-f.from)
 }
 
 // built reports whether its source has the code of the build. After a restart
@@ -390,17 +409,16 @@ func (d *finder) object(f *function) lines {
 	if o, ok := d.files[key]; ok || p == nil {
 		return o
 	}
-	o := lines{at: map[string]uint64{}}
-	b, name := p.debug.read(), f.in.prog.Objects[f.source].Current
+	o := lines{}
+	kept, name := p.debug, f.in.prog.Objects[f.source].Current
 	if !f.patched || f.built() {
-		b, _ = os.ReadFile(cmp.Or(p.unit.Product, p.unit.Object()))
-		name = func(n string) string { return n }
+		b, _ := os.ReadFile(cmp.Or(p.unit.Product, p.unit.Object()))
+		kept, name = &keptFile{b: b}, func(n string) string { return n }
 	}
-	if b != nil {
-		data, at, _ := layout.Debug(b)
-		o.data = data
-		for n, pc := range at {
-			o.at[name(n)] = pc
+	o.read(kept, name, func(n string) bool { return kept.parts[n] == nil })
+	if kept != nil {
+		for _, one := range kept.all() {
+			o.read(one, name, func(n string) bool { return kept.parts[n] == one })
 		}
 	}
 	if d.files == nil {
@@ -601,11 +619,15 @@ func (s *Session) Plan(c *Crash, r *Result) (*Way, error) {
 		changed = r.funcs
 	}
 	i := c.pick(func(f *function) bool { return slices.Contains(changed, f.at) })
-	if i < 0 {
+	direct := i >= 0
+	if !direct {
 		i = c.pick(func(f *function) bool { return !library.MatchString(bare(f.name)) && again(f) == nil })
 	}
 	if i < 0 {
 		return nil, errors.New("no function on its stack can run again")
+	}
+	if n, name := c.outdated(s.resumes); r != nil && n >= 0 && (n <= i || !direct && slices.Contains(r.Begun, name)) {
+		return nil, fmt.Errorf("%s is a coroutine that goes on in its old code", name)
 	}
 	w, err := s.rerun(c, i)
 	if errors.Is(err, errArguments) {
@@ -614,6 +636,16 @@ func (s *Session) Plan(c *Crash, r *Result) (*Way, error) {
 		}
 	}
 	return w, err
+}
+
+// outdated finds the innermost call of a coroutine that has new code, but not for this one.
+func (c *Crash) outdated(resumes map[uint64]*function) (int, string) {
+	n := slices.IndexFunc(c.calls, func(f call) bool { return f.fn != nil && resumes[f.fn.at] != nil })
+	if n < 0 {
+		return n, ""
+	}
+	of, _ := obj.Coroutine(c.calls[n].fn.name)
+	return n, demangle([]string{obj.Begins(of)})[0]
 }
 
 func (c *Crash) pick(want func(*function) bool) int {

@@ -17,22 +17,6 @@ import (
 	"time"
 )
 
-func canAttach(t *testing.T) {
-	t.Helper()
-	if runtime.GOOS == "linux" && runtime.GOARCH != "amd64" {
-		t.Skip("hcc attach works on x86-64 and macOS only; TestAttachOtherCPU is for the rest")
-	}
-}
-
-func TestAttachOtherCPU(t *testing.T) {
-	if runtime.GOOS != "linux" || runtime.GOARCH == "amd64" {
-		t.Skip("for CPUs that hcc attach doesn't know")
-	}
-	a := &app{t: t, done: make(chan error, 1)}
-	a.begin("", "attach", strconv.Itoa(os.Getpid()))
-	a.turnedAway("doesn't work on this kind of machine yet")
-}
-
 // alone starts a program without hotcraft.
 func alone(t *testing.T, program string, args ...string) (*app, *exec.Cmd) {
 	t.Helper()
@@ -43,7 +27,6 @@ func alone(t *testing.T, program string, args ...string) (*app, *exec.Cmd) {
 func (a *app) alone(args ...string) *exec.Cmd {
 	t := a.t
 	t.Helper()
-	canAttach(t)
 	if t.Failed() {
 		t.FailNow()
 	}
@@ -238,9 +221,13 @@ func testAttachBlocked(t *testing.T, args ...string) {
 	counts := []string{"lost", "read", "sem", "poll", "select", "sleep", "recv", "epoll", "sigwait", "semop", "early"}
 	was, stuck := map[string]int{}, 0
 	if runtime.GOOS == "darwin" { // while lldb attaches, macOS can end calls and lose signals
-		time.Sleep(2500 * time.Millisecond) // the program looks for a lost one after 2 s
-		st := a.next()
-		stuck = st.num("stuck")
+		var st state
+		for stuck = -1; ; stuck = st.num("stuck") { // the program looks for a lost one after 2 s, and again if it stood still that long
+			time.Sleep(2500 * time.Millisecond)
+			if st = a.next(); st.num("stuck") == stuck {
+				break
+			}
+		}
 		for _, c := range counts {
 			if was[c] = st.num(c); was[c] > 2 {
 				t.Errorf("attaching ended too many calls or lost too many signals: %v", st)
@@ -641,7 +628,6 @@ func TestAttachRan(t *testing.T) {
 // patch, and attaches another one.
 func TestAttachKilled(t *testing.T) {
 	t.Parallel()
-	canAttach(t)
 	a := build(t, "app")
 	a.start(os.Getenv("HOTCRAFT_FAST"), nil)
 	pid := a.next().num("pid")
@@ -678,7 +664,6 @@ func TestAttachKilled(t *testing.T) {
 // Whatever hcc changed, the program goes on without it, and the next hcc knows.
 func TestKilledAfter(t *testing.T) {
 	t.Parallel()
-	canAttach(t)
 	plain := func(t *testing.T) *app { return start(t) }
 	ball := func(t *testing.T) *app { return startSource(t, "main.c", ballC) }
 	optimised := func(t *testing.T) *app {
@@ -834,26 +819,91 @@ func TestAttachEnd(t *testing.T) {
 	}
 }
 
-// hotcraft doesn't have its memory, so it ends as it would without.
+// caught returns which signals the program handles, as the kernel says it.
+func caught(t *testing.T, pid int) string {
+	t.Helper()
+	if runtime.GOOS != "linux" {
+		return ""
+	}
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+	_, after, ok := strings.Cut(string(b), "\nSigCgt:")
+	if err != nil || !ok {
+		t.Fatalf("no signals in the status of %d: %v", pid, err)
+	}
+	return strings.Fields(after)[0]
+}
+
 func TestAttachCrash(t *testing.T) {
 	t.Parallel()
+	a := buildCrash(t)
+	cmd := a.alone()
+	own := caught(t, cmd.Process.Pid)
+	a.attach(cmd)
+	a.waitLog("watching")
+	a.detach()
+	a.poll("the agent to take its handlers back", func() bool { return caught(t, cmd.Process.Pid) == own })
+
+	a.attach(cmd)
+	a.waitLog("watching")
+	before := a.next()
+	a.matches(a.crashes("\tcounter++;\n", null+"\tcounter++;\n"), `\(segmentation fault\) in args\(int, .*\) at main\.cpp:\d+, called by main at`)
+	a.says("status", "waiting after a crash")
+	a.matches(a.goesOn(null, ""), `args\(.*\) runs again`)
+	before = a.kept(before)
+	a.want(before, "pid", strconv.Itoa(cmd.Process.Pid))
+	a.matches(a.crashes("n < 8", "n < 7"), `in __assert\w+, called by checked\(int\)`)
+	a.matches(a.goesOn("n < 7", "n < 8"), `checked\(int\) runs again`)
+	a.kept(before)
+
+	a.crashes("\tcounter++;\n", null+"\tcounter++;\n")
+	a.detach()
+	crashed(t, cmd)
+	if log := strings.Join(a.snapshot(&a.log), "\n"); !strings.Contains(log, "ends now: it crashed") || strings.Contains(log, "goes on with the code it has") {
+		t.Errorf("hotcraft said %s", log)
+	}
+}
+
+func crashed(t *testing.T, cmd *exec.Cmd, or ...string) {
+	t.Helper()
+	if err := cmd.Wait(); err == nil || !slices.Contains(append(or, "segmentation fault"), strings.TrimSuffix(strings.TrimPrefix(err.Error(), "signal: "), " (core dumped)")) {
+		t.Errorf("the program ended with %v", err)
+	}
+}
+
+// The main thread of a program that was running has no second stack for a signal.
+func TestAttachCrashFull(t *testing.T) {
+	t.Parallel()
+	attachedCrash(t, "depth(here - 1)", "depth(here + 1)", "the program ended")
+}
+
+func TestAttachCrashHopeless(t *testing.T) {
+	t.Parallel()
+	attachedCrash(t, "l(mutex);", "l(mutex); "+null, "the program crashed (segmentation fault) in ", "It can't go on: ", "the program ended")
+}
+
+func attachedCrash(t *testing.T, old, crash string, said ...string) {
+	t.Helper()
 	a, cmd := alone(t, "crash")
 	a.attach(cmd)
 	a.waitLog("watching")
-	a.tryEdit("main.cpp", "\tcounter++;\n", null+"\tcounter++;\n")
+	a.tryEdit("main.cpp", old, crash)
 	a.ends(0)
-	if err := cmd.Wait(); err == nil || err.Error() != "signal: segmentation fault" && err.Error() != "signal: segmentation fault (core dumped)" {
-		t.Errorf("the program ended with %v", err)
+	var or []string
+	if runtime.GOOS == "darwin" {
+		or = []string{"illegal instruction"} // that's how macOS ends one whose stack has no room for the signal
 	}
-	if log := strings.Join(a.snapshot(&a.log), "\n"); !strings.Contains(log, "the program ended") || strings.Contains(log, "waits") {
-		t.Errorf("hotcraft said %s", log)
+	crashed(t, cmd, or...)
+	log := strings.Join(a.snapshot(&a.log), "\n")
+	for _, s := range said {
+		if !strings.Contains(log, s) || strings.Contains(log, "It waits") {
+			t.Errorf("want %q in %s", s, log)
+		}
 	}
 }
 
 // TestAttachRecorded attaches with the commands that an earlier -build showed.
 func TestAttachRecorded(t *testing.T) {
 	t.Parallel()
-	canAttach(t)
 	a := project(t, "make")
 	a.running("make")
 	a.end()
@@ -890,7 +940,6 @@ func TestAttachRefused(t *testing.T) {
 // TestAttachForbidden attaches to a program of another user, and to one that
 // the system protects.
 func TestAttachForbidden(t *testing.T) {
-	canAttach(t)
 	if os.Geteuid() != 0 {
 		a := &app{t: t, done: make(chan error, 1)}
 		a.begin("", "attach", "1")

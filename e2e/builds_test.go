@@ -422,3 +422,56 @@ func TestUnnamedHeaderBeforeLink(t *testing.T) {
 		}
 	})
 }
+
+// PostgreSQL's makefiles are like this: make doesn't miss an object file that is
+// gone. And its build writes a header that looks like one that people edit.
+func TestMakeMissesNoObjectFile(t *testing.T) {
+	t.Parallel()
+	eachWay(t, func(t *testing.T, listed bool) {
+		a := stepped(t, listed, "", map[string]string{"b.c": "#include \"made.h\"\nint b(void) { return MADE; }\n"})
+		a.write("Makefile", strings.Replace(a.text("Makefile"), "app: main.o a.o b.o\n", "app: list\n", 1)+`
+.SECONDARY:
+list: main.o a.o b.o
+	echo main.o a.o b.o > list
+b.o: made.h
+made.h:
+	echo '#define MADE 1' > made.h
+	sleep 0.1
+`)
+		a.running("make")
+		a.want(a.next(), "a", "1", "b", "1")
+		for _, o := range []string{"main.o", "a.o", "b.o"} {
+			if !a.has(o) {
+				t.Errorf("%s is gone, and make doesn't make it again", o)
+			}
+		}
+		a.end()
+		a.resave("a.c", "return 1;", "return 2;")
+		a.running("make")
+		a.want(a.next(), "a", "2", "b", "1")
+	})
+}
+
+// This build goes by what is in the files, not by their times.
+func TestBuildIgnoresTimes(t *testing.T) {
+	t.Parallel()
+	eachWay(t, func(t *testing.T, listed bool) {
+		a := stepped(t, listed, "", nil)
+		a.write("sums.sh", `for f in main a b; do
+	[ -e $f.o ] && [ "$(cat $f.c s.h | cksum)" = "$(cat $f.sum)" ] && continue
+	make $f.o || exit 1
+	cat $f.c s.h | cksum > $f.sum
+	rm -f app
+done
+[ -e app ] || make app
+`)
+		a.touch("after.a.c.1")
+		a.building("sh sums.sh")
+		a.exists("did.a.c.1")
+		a.resave("a.c", "return 1;", "return 2;")
+		a.remove("after.a.c.1")
+		a.waitLog("a file was saved during the build")
+		a.waitLog("watching")
+		a.want(a.next(), "a", "2", "b", "1")
+	})
+}

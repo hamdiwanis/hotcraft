@@ -86,7 +86,8 @@ struct Buffer : std::streambuf { int overflow(int) override { return touch(); } 
 struct Button { std::string name; int (*press)(); Button(const char *name, int (*press)()) : name(name), press(press) {} };
 struct Value { int n; Value(int n) : n(n) {} ~Value() { touch(); } };
 struct Plain { std::string text; Plain(int n) : text(std::to_string(n)) {} ~Plain() {} };
-int order[] = {2, 1};
+int order[] = {2, 1}, fixed[] = {2, 1};
+void turn() { order[0]++; }
 // NEW
 `
 	old := build(t, before)
@@ -100,6 +101,7 @@ int order[] = {2, 1};
 		{"int lib = elsewhere;", ""},
 		{"static Value v(deep());", "v can't be set up while the program runs: it uses hits"},
 		{"static Value v(order[0]);", "it uses order"},
+		{"static Value v(fixed[0]);", ""},
 		{"std::vector<Value> v{1, 2};", "it uses hits"}, // destroys the values it copies
 		{"static int n = (new Child)->act();", "it uses hits"},
 		{"static int n = (std::qsort(new int[2]{2, 1}, 2, sizeof(int), compare), 1);", "it uses hits"},

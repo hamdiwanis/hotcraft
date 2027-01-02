@@ -43,7 +43,7 @@ func (v *variable) holds(off int64) bool {
 
 // FromObject describes a function in an object file.
 func FromObject(f *obj.File, a *obj.Atom) (*Func, error) {
-	d, err := f.Debug()
+	d, at, err := f.DebugOf(a)
 	if err != nil {
 		return nil, err
 	}
@@ -53,7 +53,7 @@ func FromObject(f *obj.File, a *obj.Atom) (*Func, error) {
 	}
 	fn := &Func{Name: a.Name(), Code: a.Data, refs: f.Refs(a), pads: pads, arm: f.Arm64(), mach: f.MachO}
 	fn.gcc = slices.ContainsFunc(f.Makers, func(s string) bool { return strings.HasPrefix(s, "GCC: ") })
-	return fn, fn.describe(d, a.Addr)
+	return fn, fn.describe(d, at)
 }
 
 // Renew marks references, by offset, to something that has a new address

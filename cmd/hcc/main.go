@@ -91,8 +91,9 @@ func main() {
 	db := fs.String("p", "", "")
 	verbose := fs.Bool("v", false, "")
 	log := fs.String("log", "", "")
-	build, exe := new(string), new(string)
+	build, exe, children := new(string), new(string), new(bool)
 	if !attaching {
+		children = fs.Bool("children", false, "")
 		build, exe = fs.String("build", "", ""), fs.String("exe", "", "")
 	}
 	onPatch := fs.String("on-patch", "", "")
@@ -126,6 +127,7 @@ func main() {
 		r.pid = pid
 	}
 	err := r.configure(fs, log)
+	r.settings.Children = !attaching && (r.settings.Children || *children)
 	switch {
 	case err != nil:
 	case command == "doctor":
@@ -245,6 +247,8 @@ func (h *runner) report(r *session.Result, err error, changed map[string]bool, w
 		h.tell(e, "↻", "%s", h.stays(r))
 	case len(r.Moved) > 0:
 		h.tell(e, "✓", "moved %s to the new code · %dms", loops(r.Moved, false, h.verbose), took.Milliseconds())
+	case len(r.Set) > 0:
+		h.tell(e, "✓", "%s · %dms", set(r), took.Milliseconds())
 	case len(notes) > 0:
 		h.tell(e, "·", "%s", notes[0])
 		notes = notes[1:]
@@ -265,6 +269,14 @@ func (h *runner) report(r *session.Result, err error, changed map[string]bool, w
 			how = fmt.Sprintf(" (%d of %d done before)", r.Again, r.Sources)
 		} else if r.Fast > 0 {
 			how = fmt.Sprintf(" (%d of %d with precompiled headers)", r.Fast, r.Sources)
+		} else if len(r.Whole) > 0 {
+			how = fmt.Sprintf(" (%s)", strings.Join(r.Whole, ", "))
+		} else if len(r.Parts) > 0 {
+			var names []string
+			for _, f := range r.Parts {
+				names = append(names, filepath.Base(f))
+			}
+			how = fmt.Sprintf(" (only the part of %s)", strings.Join(names, ", "))
 		}
 		h.say("·", "waited %v for the save, compile %v%s, link %v, load %v, program stopped for %v", waited.Round(time.Millisecond), r.Compile.Round(time.Millisecond), how, r.Link.Round(10*time.Microsecond), r.Load.Round(10*time.Microsecond), r.Stopped.Round(time.Microsecond))
 		for _, why := range h.s.Untold() {
@@ -298,6 +310,9 @@ func (h *runner) moved(r *session.Result) string {
 
 func (h *runner) notes(r *session.Result) []string {
 	notes := append(h.newFiles(r), r.Notes...)
+	if len(r.Set) > 0 && len(r.Patched)+len(r.Moved) > 0 {
+		notes = append([]string{set(r)}, notes...)
+	}
 	if len(r.Away) > 0 {
 		notes = append(notes, fmt.Sprintf("not in the running program now: %s. The changes go live when it loads a library made from it", files(r.Away, 0, false)))
 	}
@@ -310,6 +325,13 @@ func (h *runner) notes(r *session.Result) []string {
 	return notes
 }
 
+func set(r *session.Result) string {
+	if len(r.Set) == 1 {
+		return r.Set[0] + " has its new initial value now"
+	}
+	return strings.Join(r.Set, ", ") + " have their new initial values now"
+}
+
 func (h *runner) fills(r *session.Result) {
 	for _, text := range r.Filling {
 		h.say("!", "%s", text)
@@ -319,6 +341,9 @@ func (h *runner) fills(r *session.Result) {
 // unsure says which part of a patch has no effect, or "".
 func (h *runner) unsure(r *session.Result) string {
 	text := strings.TrimSpace(behind(r) + "\n" + left(r.Left))
+	if len(r.Begun) > 0 {
+		text = strings.TrimSpace("coroutines that began before go on in their old code until they end: " + list(r.Begun, h.verbose) + "\n" + text)
+	}
 	if r.Stays != "" && len(r.Patched) > 0 {
 		text = strings.TrimSpace(h.stays(r) + "\n" + text)
 	}

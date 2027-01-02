@@ -36,6 +36,7 @@ func readPlaces(path string) (places map[string]obj.Place, inlined map[string][]
 	var all []*dwarf.LineFile
 	var unit *dwarf.Entry
 	var opening map[uint64]obj.Place
+	known := map[dwarf.Offset]fit{}
 	r := d.Reader()
 	for {
 		e, err := r.Next()
@@ -71,12 +72,14 @@ func readPlaces(path string) (places map[string]obj.Place, inlined map[string][]
 				p, ok = opening[pc]
 			}
 			if ok {
+				p.Number, p.Single = result(d, e, known)
 				for _, n := range names[pc] {
 					places[n] = p
 				}
 			}
 		case dwarf.TagInlinedSubroutine:
 			if p, ok := place(d, e, all); ok {
+				p.Number, p.Single = result(d, e, known)
 				for _, n := range around {
 					if !slices.Contains(inlined[n], p) {
 						inlined[n] = append(inlined[n], p)
@@ -85,6 +88,56 @@ func readPlaces(path string) (places map[string]obj.Place, inlined map[string][]
 			}
 		}
 	}
+}
+
+type fit struct{ number, single bool }
+
+// result reports whether a function has no result or one that can't be an address, and
+// whether that fits into one register.
+func result(d *dwarf.Data, e *dwarf.Entry, known map[dwarf.Offset]fit) (number, single bool) {
+	for ; e != nil; e = origin(d, e) {
+		if at, ok := e.Val(dwarf.AttrType).(dwarf.Offset); ok {
+			k, ok := known[at]
+			if !ok {
+				k = fits(d, at)
+				known[at] = k
+			}
+			return k.number, k.single
+		}
+	}
+	return true, true
+}
+
+func fits(d *dwarf.Data, at dwarf.Offset) fit {
+	const float, boolean = 4, 2
+	r := d.Reader()
+	for range 20 {
+		r.Seek(at)
+		e, err := r.Next()
+		if err != nil || e == nil {
+			return fit{}
+		}
+		size, sized := e.Val(dwarf.AttrByteSize).(int64)
+		code, _ := e.Val(dwarf.AttrEncoding).(int64)
+		register := sized && size > 0 && size <= 8
+		switch e.Tag {
+		case dwarf.TagTypedef, dwarf.TagConstType, dwarf.TagVolatileType:
+			if at, _ = e.Val(dwarf.AttrType).(dwarf.Offset); at == 0 {
+				return fit{e.Tag != dwarf.TagTypedef, true}
+			}
+			continue
+		case dwarf.TagBaseType:
+			return fit{code == float || code == boolean || register && size < 8, register}
+		case dwarf.TagEnumerationType:
+			return fit{register && size < 8, register}
+		case dwarf.TagPointerType, dwarf.TagReferenceType, dwarf.TagRvalueReferenceType:
+			return fit{false, true}
+		case dwarf.TagStructType, dwarf.TagClassType, dwarf.TagUnionType:
+			return fit{false, register}
+		}
+		return fit{}
+	}
+	return fit{}
 }
 
 // files returns the files that a unit's entries refer to by number.

@@ -205,6 +205,42 @@ func TestStdFunction(t *testing.T) {
 	})
 }
 
+// A coroutine's frame is its own, and its functions aren't other forms of the one
+// that begins it.
+func TestCoroutines(t *testing.T) {
+	src := func(body string) string {
+		return `#include <coroutine>
+struct Gen { struct promise_type {
+	int v = 0;
+	Gen get_return_object() { return {std::coroutine_handle<promise_type>::from_promise(*this)}; }
+	std::suspend_always initial_suspend() noexcept { return {}; }
+	std::suspend_always final_suspend() noexcept { return {}; }
+	std::suspend_always yield_value(int x) { v = x; return {}; }
+	void return_void() {}
+	void unhandled_exception() {}
+}; std::coroutine_handle<promise_type> h; };
+int use(const void *);
+struct S { int k; Gen member(int from) { for (;;) { ` + body + ` co_yield from + k; } } };
+static Gen plain(int from) { ` + body + ` co_yield from; co_yield use(&from); }
+Gen all(int from) { auto f = [](int from) -> Gen { ` + body + ` co_yield from; }; S s{3}; s.member(from); f(from); Gen g = plain(from); g.h.resume(); return g; }
+`
+	}
+	for _, level := range []string{"-O0", "-O2"} {
+		compilers(t, func(t *testing.T, read func(string) (Types, Lambdas, *obj.File)) {
+			old, _, _ := read(src(""))
+			if strings.Contains(old["function _ZN1S6memberEi"], "\n") {
+				t.Errorf("%q", old["function _ZN1S6memberEi"])
+			}
+			for _, body := range []string{"long q[4]; use(q); co_yield 7; use(q);", "struct D { ~D() { use(this); } } d;", "co_return;"} {
+				new, _, _ := read(src(body))
+				for _, n := range append(Changed(old, new), Changed(new, old)...) {
+					t.Errorf("%s: %s: %q, %q", body, n, old[n], new[n])
+				}
+			}
+		}, "-std=c++20", level)
+	}
+}
+
 // In C, a struct often only has the name of a typedef.
 func TestTypedef(t *testing.T) {
 	src := func(member string) string {

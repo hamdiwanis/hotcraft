@@ -38,7 +38,7 @@ func visiting(t *testing.T) *visitors {
 	if v.lib, err = agent.Library(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if v.door, err = openDoor(v.socket, v.path, agent.FileOf(fi), false); err != nil {
+	if v.door, err = openDoor(v.socket, v.path, agent.FileOf(fi), false, false); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { v.door.l.Close() })
@@ -106,7 +106,7 @@ func TestDoor(t *testing.T) {
 	if visit.New || visit.pid == first.Process.Pid {
 		t.Errorf("not the program that the script started: %+v", visit)
 	}
-	c, err := agent.Welcome(visit.c, false)
+	c, err := agent.Welcome(visit.c, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}

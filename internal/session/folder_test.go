@@ -34,7 +34,7 @@ func TestNewFolder(t *testing.T) {
 		}
 	}
 	write("src/a.cpp", "#include <cstdio>\nint f(int x) { return x; }\n")
-	s.startFaster()
+	s.startFaster(false)
 	defer s.faster.wg.Wait()
 	defer s.faster.stop()
 	if done, why, err := s.precompile(u); !done || err != nil {
@@ -90,7 +90,7 @@ func TestFolderGoneMeanwhile(t *testing.T) {
 
 	os.Remove(once)
 	write("src/a.cpp", "#include <cstdio>\nint f(int x) { return x; }\n")
-	s.startFaster()
+	s.startFaster(false)
 	defer s.faster.wg.Wait()
 	defer s.faster.stop()
 	if done, why, err := s.precompile(u); done || why == "" || err != nil {

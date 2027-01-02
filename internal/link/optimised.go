@@ -31,6 +31,7 @@ type retired struct {
 	spans  []Span
 	gone   bool // the new code doesn't have the function, but it may still be called
 	plain  bool // its file runs without optimisation since
+	begun  bool // it is a coroutine's, and one that waits goes on in it
 
 	uses     map[string]bool // what its own code refers to
 	pointer  bool            // it also calls what a pointer leads to
@@ -208,7 +209,7 @@ func (l *linker) check(changes []Change, funcs []swap) {
 			l.reason("the change is also in main(), which is running and would go on with its old code")
 		}
 		if of, hidden := obj.Coroutine(n); hidden && l.objects[c.source].Defs[of+".resume"] != nil {
-			l.reason("%s is a coroutine, and its optimised code doesn't show what a suspended one keeps", of)
+			l.reason("%s is a coroutine, and its optimised code doesn't show what a suspended one keeps", obj.Begins(of))
 		}
 		o := l.retire(c)
 		olds = append(olds, o)
@@ -217,6 +218,9 @@ func (l *linker) check(changes []Change, funcs []swap) {
 		}
 	}
 	for _, c := range changes {
+		if l.Optimised[c.Source] {
+			olds = append(olds, l.goOn(c.Source)...)
+		}
 		if old := l.Objects[c.Source]; old != nil {
 			olds = append(olds, l.gone(c, old)...)
 		}
@@ -224,14 +228,14 @@ func (l *linker) check(changes []Change, funcs []swap) {
 	l.retired = olds
 	for _, o := range slices.Concat(l.old, olds) {
 		// The compiler may have relied on what the functions it calls did.
-		for n := range calls(l.Objects[o.source], o.calls) {
-			if k := l.known(o.source, n); k == nil || !replaced[k] {
-				continue
-			} else if o.gone {
-				l.reason("the program may still call %s, which the new code doesn't have, and which was compiled to fit what changed", o.name)
-				break
-			} else {
-				l.patch.Avoid = append(l.patch.Avoid, o.spans...)
+		from := o.calls
+		if of, _ := obj.Coroutine(o.name); o.begun { // it still has its own ones
+			from = maps.Clone(from)
+			maps.DeleteFunc(from, func(n string, _ bool) bool { to, _ := obj.Coroutine(n); return to == of })
+		}
+		for n := range calls(l.Objects[o.source], from) {
+			if k := l.known(o.source, n); k != nil && replaced[k] {
+				l.vacate(o, n)
 				break
 			}
 		}

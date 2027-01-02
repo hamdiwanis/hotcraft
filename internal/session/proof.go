@@ -192,7 +192,7 @@ func (s *Session) compileAsBuilt(ctx context.Context, t *basis, u *unit, c compi
 	files := slices.Collect(maps.Keys(c.made))
 	same := func() bool { return len(files) > 0 && maps.Equal(versions(files), c.made) }
 	if same() {
-		if b, err = s.compileWith(ctx, v, nil, "", ""); same() {
+		if b, err = s.compileKept(ctx, v, same); same() {
 			return b, err
 		}
 	}

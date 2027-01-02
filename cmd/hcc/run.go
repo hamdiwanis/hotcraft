@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/hamdiwanis/hotcraft/internal/agent"
 	"github.com/hamdiwanis/hotcraft/internal/attach"
 	"github.com/hamdiwanis/hotcraft/internal/child"
 	"github.com/hamdiwanis/hotcraft/internal/config"
@@ -73,9 +74,10 @@ type runner struct {
 	uncounted map[string]bool   // files whose deletion says nothing yet, see state
 	owed      map[string]bool   // files that only a restart which failed has handled
 	doubted   map[string]bool   // files that the last build may not have as they are
-	writes    map[string]bool   // files that changed in one build after the other, so it may write them itself
-	blamed    bool              // the last restart that failed told of a mistake
-	starts    int               // how often the program was started
+	recipes   recipes
+	writes    map[string]bool // files that changed in one build after the other, so it may write them itself
+	blamed    bool            // the last restart that failed told of a mistake
+	starts    int             // how often the program was started
 	stuck     *stuck
 	unstarted unstarted
 	quiet     int                  // the news that was looked at without finding a change, or 0
@@ -298,6 +300,9 @@ func (r *runner) begin() error {
 		r.addNew()
 		r.watching(0, "watching %s · pid %d", count(len(r.seen), "file"), r.s.Conn.PID)
 		r.warn()
+		if r.settings.Children && !agent.ForAll(context.Background()) {
+			r.say("!", "system integrity protection is off, so programs of macOS, such as sh, end at once if yours starts them. If it does, run hcc without -children")
+		}
 		if r.ready != nil {
 			r.ready()
 		}
@@ -483,7 +488,11 @@ func (r *runner) detach(sig os.Signal) error {
 	default:
 	}
 	r.wait(func() { r.s.Ran() }) // after a count, hcc can only attach again if the code is as before
-	r.say("·", "pid %d goes on with the code it has now", r.pid)
+	if len(r.crashes) > 0 {
+		r.say("·", "pid %d ends now: it crashed, and only waited for hcc", r.pid)
+	} else {
+		r.say("·", "pid %d goes on with the code it has now", r.pid)
+	}
 	return ended{0}
 }
 
@@ -636,6 +645,10 @@ func folder(db string) string {
 // script reports whether the command isn't the program, but starts it.
 func (r *runner) script() bool { return r.exe != r.args[0] }
 
+// several reports whether the program may start again, or more than once at a time,
+// without hcc.
+func (r *runner) several() bool { return r.script() || r.settings.Children }
+
 // done gets a value when the running command ends.
 func (r *runner) done() chan error {
 	if !r.started {
@@ -704,7 +717,7 @@ func (r *runner) absent(yet string) {
 
 // visits gets the program each time that the script starts it.
 func (r *runner) visits() <-chan *session.Visit {
-	if !r.started || !r.script() {
+	if !r.started || !r.several() {
 		return nil
 	}
 	return r.s.Visits()
@@ -808,6 +821,9 @@ func (r *runner) over(err error) error {
 	r.life = life{}
 	if r.first != nil {
 		return r.departed(hopeless)
+	}
+	if r.pid != 0 && hopeless != nil {
+		r.tell(control.Event{Event: "crashed", Signal: hopeless.Signal.String()}, "✗", "%s\nIt can't go on: %s", what(hopeless, r.verbose), hopeless.Hopeless)
 	}
 	if r.pid != 0 {
 		r.say("·", "the program ended")
@@ -921,6 +937,7 @@ func (r *runner) look() error {
 	}
 	if !own && !r.team.idle(r, began) {
 		if r.quiet == 0 && !r.elsewhere() {
+			r.recipesSaved()
 			r.quiet = news
 		}
 		r.unpatched()
@@ -1277,8 +1294,8 @@ func (r *runner) library(res *session.Result, err error, took time.Duration) boo
 	if len(bad) > 0 {
 		why = "compile error\n" + bad[0].Output
 	}
-	text := fmt.Sprint(res.Libraries, res.Patched, res.Without, res.Late, res.Kept, err)
-	if len(res.Patched)+len(res.Without)+len(res.Kept) == 0 && err == nil || text == r.brought { // some programs load a library over and over
+	text := fmt.Sprint(res.Libraries, res.Patched, res.Without, res.Late, res.Set, res.Kept, err)
+	if len(res.Patched)+len(res.Without)+len(res.Set)+len(res.Kept) == 0 && err == nil || text == r.brought { // some programs load a library over and over
 		return false
 	}
 	r.brought = text
@@ -1299,6 +1316,14 @@ func (r *runner) library(res *session.Result, err error, took time.Duration) boo
 			late = ". Until now, it ran its old code"
 		}
 		r.tell(r.outcome(res, nil, nil, took), "✓", "patched %s · %dms · in %s, loaded just now%s", list(res.Patched, r.verbose), took.Milliseconds(), strings.Join(res.Libraries, ", "), late)
+	}
+	if len(res.Set) > 0 {
+		now := fmt.Sprintf("%s, in %s, loaded just now", set(res), strings.Join(res.Libraries, ", "))
+		if len(res.Patched) > 0 {
+			r.say("·", "%s", now)
+		} else {
+			r.tell(r.outcome(res, nil, nil, took), "✓", "%s · %dms", now, took.Milliseconds())
+		}
 	}
 	var behind *session.Behind
 	switch {
@@ -1511,7 +1536,8 @@ func (r *runner) build(live bool) (string, error) {
 		return "", err
 	}
 	if old := r.team.overtook(r); len(old) > 0 {
-		r.s.Discard(old)
+		out, _ := r.s.Discard(old)
+		discarded.add(out)
 	}
 	was := time.Unix(builtAt.Load(), 0)
 	if fi, err := os.Stat(r.exe); err == nil && fi.ModTime().Before(time.Now()) && fi.ModTime().After(was) {
@@ -1521,6 +1547,14 @@ func (r *runner) build(live bool) (string, error) {
 		time.Sleep(min(time.Until(was.Add(time.Second)), time.Second)) // its make only compares seconds: what is made now has to be newer than the program
 	}
 	defer func() { builtAt.Store(time.Now().Unix()) }()
+	out, err := r.make(live)
+	if err == nil && discarded.refused() {
+		out, err = r.make(live)
+	}
+	return out, err
+}
+
+func (r *runner) make(live bool) (string, error) {
 	cmd := exec.Command("sh", "-c", r.command)
 	if r.locked != nil {
 		// If hcc is killed, the outer shell keeps the lock until the build ends. What that leaves behind doesn't.

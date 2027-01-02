@@ -81,6 +81,7 @@ type Program struct {
 	tlsRoom  Threads                    // the room that the first thread-locals got at a restart
 	orphans  map[string]bool            // variables of the program that no file defines anymore
 	homeless map[string]string          // functions of the program that no file defines anymore, and the last that did
+	waiting  map[string]bool            // coroutines that may still go on in old code
 	adrift   map[string]holder          // variables that it still uses, but no file defines anymore, by id
 	loose    map[string]string          // what was loaded from a new file that didn't go live then, and that file
 
@@ -91,11 +92,11 @@ type Program struct {
 	paired   map[string]map[string]string // by source file: unnamed types that were in another file, and that file
 
 	Page            uint64
-	Code, CodeEnd   uint64 // free part of the code pool
-	DataAt, DataEnd uint64 // free part of the data pool
-	Blocks          uint64 // used part of the block for new thread-locals
-	JumpSize        uint64 // of the jump written over an old function
-	Sizeless        bool   // Mach-O: the symbols don't say how large something is
+	Code, CodeEnd   uint64  // free part of the code pool
+	DataAt, DataEnd uint64  // free part of the data pool
+	Blocks          *uint64 // used part of the block for new thread-locals, of all modules
+	JumpSize        uint64  // of the jump written over an old function
+	Sizeless        bool    // Mach-O: the symbols don't say how large something is
 
 	// Holds says whether a variable still has this value, which it began with. Nil if the
 	// program may use it at any time.
@@ -117,6 +118,7 @@ type Change struct {
 	Old    bool      // a spare file that was there when the program was built
 	Keep   []string  // functions to load although nothing calls them
 	Recast []string  // functions whose parameters or result changed
+	Longer []string  // arrays with another number of elements
 	Apart  *obj.File // the same with an init_priority for the Unsplit variables, or nil
 	Why    string    // there is none
 
@@ -175,6 +177,8 @@ type Patch struct {
 	Added              []string   // new functions
 	Fresh              []string   // new variables that are set up
 	Kept               []string   // variables whose new initial value was not applied
+	Values             []Value    // those of them that could have it
+	Rehoused           []Value    // variables with a new place, which the program only reads
 	Unset              []Unset    // those of them that may have no value yet
 	Moved              []Moved    // constants with a new address
 	Behind             []Moved    // variables with new memory, which start anew
@@ -194,6 +198,8 @@ type Patch struct {
 	Rivals             []Rival    // that the program has from elsewhere, or did without
 	Recast             []Redirect // functions whose parameters or result changed: At, Name and Source
 	Nested             []Redirect // likewise, those that weren't redirected because old code has other frames
+	Begun              []string   // changed coroutines: those that began before go on in their old code
+	Waiting            []Redirect // that code: At, Name, Source and Size
 
 	recast []string // functions that weren't redirected: old callers need the old ones
 
@@ -248,6 +254,9 @@ type linker struct {
 	outlived map[string]bool // variables that nothing has or uses, and a static one of that name goes on
 	waits    []holder        // variables that no file has, for strand
 	missing  []string
+	tunes    []func()
+	images   []valueImage
+	grown    map[string]bool              // arrays that got a new place
 	twice    bool                         // two files define the same
 	bare     map[string]map[string]string // by source: its static symbols, by bare name
 	aliases  map[uint64][]symbol          // by address
@@ -276,7 +285,7 @@ type linker struct {
 	once   map[*obj.Atom]bool // code that only runs now
 	spent  map[*obj.File]map[*obj.Atom]bool
 	begins map[*obj.File]map[*obj.Atom]bool
-	blocks uint64
+	blocks *uint64
 	finds  map[uint64]bool // calls that find a new thread-local
 
 	changes []Change // of files that the program has; those of files that are gone have an empty one
@@ -290,6 +299,7 @@ type linker struct {
 	bound     map[*Known]uint64 // where references to Known.Bind go
 	funcs     []swap
 	retired   []retired
+	begun     []swap // the old functions of changed coroutines
 	whole     *whole // set if the program hasn't begun
 }
 
@@ -448,6 +458,14 @@ func (l *linker) compareAll() {
 			l.edit(t.k, t.from, t.source, f, t.atom)
 		}
 	}
+	if !l.carry {
+		l.coroutines()
+	}
+	for _, n := range slices.Sorted(maps.Keys(l.waiting)) {
+		if l.carry {
+			l.reason("a layout changed, and a coroutine that waits may still use the old one: %s", n)
+		}
+	}
 	if l.carry && len(l.patch.Moves) > 0 {
 		l.reason("a layout changed, and functions or variables moved to another file in the same save")
 	}
@@ -471,8 +489,18 @@ func (l *linker) compareAll() {
 			l.compare(c.Source, c.New, a)
 		}
 	}
+	for _, c := range l.changes {
+		for _, n := range c.Longer {
+			if !l.grown[n] {
+				l.reason("%s", TypeChanged(n))
+			}
+		}
+	}
 	for _, u := range l.users(saved) {
 		l.change(l.was(u.source, u.atom), u.source, u.source, u.file, u.atom)
+	}
+	for _, tune := range l.tunes {
+		tune()
 	}
 	for _, c := range l.changes {
 		l.hooks(c)
@@ -509,6 +537,9 @@ func (l *linker) compare(source string, f *obj.File, a *obj.Atom) {
 		l.reason("%s stands for something else now (an alias)", a.Name())
 		return
 	}
+	if l.grow(source, f, a, k) {
+		return
+	}
 	if l.carry && a.Kind != obj.Text {
 		l.checkSize(source, a)
 	}
@@ -530,6 +561,7 @@ func (l *linker) compare(source string, f *obj.File, a *obj.Atom) {
 	case a.Kind == obj.Data || a.Kind == obj.BSS || a.Kind == obj.TLS:
 		l.edited[k] = true
 		l.checkUnset(source, f, a)
+		l.tunes = append(l.tunes, func() { l.tune(source, f, a, k) })
 		l.patch.Kept = append(l.patch.Kept, strings.TrimSuffix(a.Name(), tlvInit))
 		l.patch.commit = append(l.patch.commit, func() { k.FP = fp })
 	case a.Kind == obj.ROData:
@@ -548,7 +580,7 @@ func (l *linker) edit(k *Known, from, source string, f *obj.File, a *obj.Atom) {
 		l.reason("the parameters or the result of main changed, and nothing calls it again")
 	}
 	switch {
-	case obj.IsCoroutine(a.Name()):
+	case coroutine(a) != "":
 		l.reason("a coroutine changed, and one that waits would go on in the new code: %s", a.Name())
 	case isThreadInit(a):
 		l.reason("the code that sets up thread-locals changed, and running threads have done that")
@@ -684,7 +716,7 @@ func (l *linker) relocate() error {
 		}
 		l.patch.commit = append(l.patch.commit, func() { c.k.jumps, c.k.spans = true, spans })
 	}
-	if l.blocks > ThreadLocals {
+	if *l.blocks > ThreadLocals {
 		return &Restart{Reasons: []string{"there is no room for more thread-locals"}}
 	}
 	for _, pl := range l.inits {
@@ -740,11 +772,12 @@ func (l *linker) finish() {
 	}
 	p := l.Program
 	l.patch.Loaded = l.loaded()
+	l.readImages()
 	for _, pl := range l.order {
 		l.publish(pl)
 	}
 	l.patch.spend = func() {
-		p.Code, p.DataAt, p.Blocks = l.patch.CodeAddr+uint64(len(l.patch.Code)), l.patch.DataAddr+uint64(len(l.patch.Data)), l.blocks
+		p.Code, p.DataAt, *p.Blocks = l.patch.CodeAddr+uint64(len(l.patch.Code)), l.patch.DataAddr+uint64(len(l.patch.Data)), *l.blocks
 	}
 }
 
@@ -794,7 +827,7 @@ func (l *linker) publish(pl *place) {
 	if k != nil && a.Kind != obj.ROData {
 		return // a changed function: it keeps its address, which now jumps here
 	}
-	if a.Kind == obj.Text && !slices.Contains(l.patch.recast, a.Name()) && !slices.ContainsFunc(l.patch.Nested, func(r Redirect) bool { return r.Name == a.Name() }) {
+	if a.Kind == obj.Text && !l.resumed(pl.source, a) && !slices.Contains(l.patch.recast, a.Name()) && !slices.ContainsFunc(l.patch.Nested, func(r Redirect) bool { return r.Name == a.Name() }) {
 		l.patch.Added = append(l.patch.Added, a.Name())
 	}
 	kind := a.Kind

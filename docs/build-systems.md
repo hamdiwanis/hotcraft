@@ -23,11 +23,9 @@ hcc run -build "cmake --build build" -- build/app
 
 If CMake puts the program further down, such as in `build/bin`, add `-p build`.
 
-After a change in `CMakeLists.txt`, save a source file too: hcc only watches
-sources, headers, `compile_commands.json`, and files that its commands read options
-from, such as `@options.txt`. If the source only compiles with the change, hcc says
-`compile error`, and that `CMakeLists.txt was saved after the last build`. Type
-`hcc restart` then, which runs the build.
+After a change in `CMakeLists.txt` or another file that says how to build, hcc says that it
+`counts from the next build on`. Press Ctrl-\ or type `hcc restart`: then it builds. A save
+that needs a restart anyway brings the change along too.
 
 ## CMake with Make
 
@@ -118,7 +116,12 @@ These need no setting:
 
 - **Precompiled headers:** hcc makes its own from the same header, and leaves
   those of your build alone.
-- **Unity builds:** a save compiles the whole unity file, as your build does.
+- **Unity builds:** hcc compiles only the part of the source that you saved, if the
+  edit is inside plain functions. The first save of a source usually still compiles the
+  whole unity file. So does a change that other sources in it may depend on: a macro, a
+  template, an `inline` function, a variable, a new function or a header. Optimised unity
+  files and those with sanitizers are always compiled whole. With `-v`, hcc says what it
+  compiled and why. [How it works](spike-results.md#parts-of-unity-files).
 - **C++20 modules:** an edit to a module reaches every file that imports it. If a
   file imports another module than before, that needs a restart. Header units
   (`import <vector>;`) don't work.

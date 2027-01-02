@@ -63,18 +63,21 @@ func (r *runner) followUp() {
 func (r *runner) anew() string { return r.needed("") }
 
 func (r *runner) needed(before string) string {
+	return "a restart is needed: " + before + r.howToRestart()
+}
+
+func (r *runner) howToRestart() string {
 	tty := r.tty
 	if r.first != nil {
 		tty = r.first.tty
 	}
-	how := `press Ctrl-\ or type hcc restart`
 	switch {
 	case r.pid != 0:
-		how = "build and start the program again"
+		return "build and start the program again"
 	case tty == nil:
-		how = "type hcc restart"
+		return "type hcc restart"
 	}
-	return "a restart is needed: " + before + how
+	return `press Ctrl-\ or type hcc restart`
 }
 
 // advice says how a refused change can go live.
@@ -82,7 +85,7 @@ func (r *runner) advice(re *link.Restart) string {
 	if re.Futile() {
 		return "and a restart doesn't help. The change goes live once this is solved:"
 	}
-	if first := cmp.Or(r.first, r); first.command == "" && first.pid == 0 && (first.script() || r.s != nil && r.s.Unbuilt()) {
+	if first := cmp.Or(r.first, r); first.command == "" && first.pid == 0 && (first.several() || r.s != nil && r.s.Unbuilt()) {
 		return r.needed("build the program, then ") // or it starts the old one
 	}
 	return r.anew()

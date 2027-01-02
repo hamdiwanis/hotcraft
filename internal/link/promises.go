@@ -26,19 +26,26 @@ func promises(ls []*linker, replaced map[*Known]bool) {
 			if was == nil || c.New == nil {
 				continue
 			}
+			simple := func(o retired) {
+				if s := was.Defs[o.name]; s != nil && s.Atom != nil {
+					if throws(was) {
+						o.ways = was.Ways(s.Atom)
+					}
+					if l.unaligned(was, s.Atom, true) {
+						o.unaligned = o.calls
+					}
+				}
+				o.calls, o.declared, o.simple = nil, nil, true
+				olds = append(olds, o)
+			}
 			for _, f := range l.funcs {
 				if f.source == c.Source && !l.Fitted(c.Source, f.pl.atom.Name()) {
-					o := l.retire(f)
-					if s := was.Defs[o.name]; s != nil && s.Atom != nil {
-						if throws(was) {
-							o.ways = was.Ways(s.Atom)
-						}
-						if l.unaligned(was, s.Atom, true) {
-							o.unaligned = o.calls
-						}
-					}
-					o.calls, o.declared, o.simple = nil, nil, true
-					olds = append(olds, o)
+					simple(l.retire(f))
+				}
+			}
+			if !l.Optimised[c.Source] {
+				for _, o := range l.goOn(c.Source) {
+					simple(o)
 				}
 			}
 			l.open(c, was, olds)
@@ -60,27 +67,26 @@ func promises(ls []*linker, replaced map[*Known]bool) {
 			}
 		}
 		olds = slices.DeleteFunc(olds, func(o retired) bool {
-			return !o.waits() && len(o.ways)+len(o.unaligned) == 0
+			return !o.begun && !o.waits() && len(o.ways)+len(o.unaligned) == 0
 		})
 		l.patch.commit = append(l.patch.commit, func() { l.old = olds })
 		for _, o := range olds {
-			held := !o.simple && slices.ContainsFunc(slices.Collect(maps.Keys(o.uses)), func(n string) bool {
+			changed := ""
+			held := !o.simple && slices.ContainsFunc(slices.Sorted(maps.Keys(o.uses)), func(n string) bool {
+				changed = n
 				return decl.Has(o.declared.Fixed(), n) && l.varies(n, replaced)
 			})
 			if !held && !slices.ContainsFunc(ls, func(m *linker) bool {
 				return slices.ContainsFunc(m.funcs, func(f swap) bool {
 					return slices.ContainsFunc(f.pl.atom.Names, func(n *obj.Sym) bool {
+						changed = n.Name
 						return (n.Global || m == l && f.source == o.source) && (o.uses[n.Name] || o.pointer) && o.relies(n.Name)
 					})
 				})
 			}) {
 				continue
 			}
-			if o.gone {
-				l.reason("the program may still call %s, which the new code doesn't have, and which was compiled to fit what changed", o.name)
-			} else {
-				l.patch.Avoid = append(l.patch.Avoid, o.spans...)
-			}
+			l.vacate(o, changed)
 		}
 	}
 }
@@ -104,14 +110,14 @@ func (l *linker) open(c Change, was *obj.File, olds []retired) {
 		s, is := was.Defs[n], c.New.Defs[n]
 		return s != nil && s.Atom != nil && s.Atom.Fitted && was.Stays(s.Atom) && is != nil && is.Atom != nil && !c.New.Stays(is.Atom)
 	}
+	own := func(n string) bool { return l.Globals[n] != nil }
 	throws := func(n string) bool {
-		old := l.throwers(was, n)
-		for t := range l.throwers(c.New, n) {
-			if !old[t] {
-				return true
-			}
+		if defines(was, n) && !slices.ContainsFunc(append([]*linker{l}, l.peers...), func(m *linker) bool {
+			return slices.ContainsFunc(m.changes, func(o Change) bool { return o.New != nil && defines(o.New, n) })
+		}) {
+			return false // nothing calls it any more but old code
 		}
-		return false
+		return more(throwers(c.New, n, own), throwers(was, n, own))
 	}
 	for _, o := range olds {
 		if !o.simple || o.source != c.Source {
@@ -122,15 +128,19 @@ func (l *linker) open(c Change, was *obj.File, olds []retired) {
 		if s != nil && s.Atom != nil {
 			now = c.New.Ways(s.Atom)
 		}
+		changed := ""
 		if slices.ContainsFunc(l.funcs, func(f swap) bool {
-			return f.source == o.source && slices.ContainsFunc(f.pl.atom.Names, func(n *obj.Sym) bool { return o.unaligned[n.Name] })
+			return f.source == o.source && slices.ContainsFunc(f.pl.atom.Names, func(n *obj.Sym) bool {
+				changed = n.Name
+				return o.unaligned[n.Name]
+			})
 		}) && (s == nil || s.Atom == nil || !l.unaligned(c.New, s.Atom, false)) {
-			l.patch.Avoid = append(l.patch.Avoid, o.spans...)
+			l.vacate(o, changed)
 			continue
 		}
 		for n, w := range o.ways {
 			if returns(n) || lacks(o.name, w, now[n]) && throws(n) {
-				l.patch.Avoid = append(l.patch.Avoid, o.spans...)
+				l.vacate(o, n)
 				break
 			}
 		}
@@ -168,9 +178,19 @@ func lacks(name string, was, now obj.Way) bool {
 // if the program wants that, or if there is no memory.
 var harmless = regexp.MustCompile(`^_?_Z(NSo|Stls|St4(cout|cerr|clog|endl)|St5flush|St16__ostream_insert|n[wa]|d[la])`)
 
+func more(now, was map[string]bool) bool {
+	for t := range now {
+		if !was[t] {
+			return true
+		}
+	}
+	return false
+}
+
 // throwers lists where exceptions from a function can begin, as far as its file
-// shows: functions of other files, and "" for what a pointer leads to.
-func (l *linker) throwers(f *obj.File, name string) map[string]bool {
+// shows: functions of other files, and "" for what a pointer leads to. own says
+// which C functions are the program's.
+func throwers(f *obj.File, name string, own func(string) bool) map[string]bool {
 	out, seen := map[string]bool{}, map[string]bool{name: true}
 	for todo := []string{name}; len(todo) > 0; {
 		n := todo[0]
@@ -192,7 +212,7 @@ func (l *linker) throwers(f *obj.File, name string) map[string]bool {
 			continue
 		}
 		bare := strings.TrimLeft(n, "_")
-		if bare == "cxa_throw" || bare == "cxa_rethrow" || l.Globals[n] != nil || strings.HasPrefix(bare, "Z") && !harmless.MatchString(n) {
+		if bare == "cxa_throw" || bare == "cxa_rethrow" || own(n) || strings.HasPrefix(bare, "Z") && !harmless.MatchString(n) {
 			out[n] = true
 		}
 	}

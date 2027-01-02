@@ -45,8 +45,9 @@ it can't know, and what it can't do. The
   compressed pointer still leads to the old one.
 - **Some wrong options.** If `compile_commands.json` has another `-D` than your build,
   hcc only sees that if the file's code differs because of it.
-- **A change in `CMakeLists.txt` or a `Makefile`,** until you save a source file too.
-  If that only compiles with the change, type `hcc restart`: with `-build`, it builds.
+- **A change in `CMakeLists.txt` or a `Makefile`,** if you run hcc without `-build`, or if the
+  file isn't next to your sources or in a folder above them. With `-build`, hcc says that the
+  change needs a restart.
 - **Some files with compiler options.** hcc reads `@FILE`, `--config=./FILE` and
   `-specs=FILE` again when they change. It doesn't see that for a `--config` without a
   folder in it. If hcc learned the commands from the build, it also misses a change
@@ -56,7 +57,7 @@ it can't know, and what it can't do. The
 - **A header that you delete after `make clean`,** if no other one takes its place. hcc
   waits for the next build, which may bring it back.
 - **A build of your own that misses a deleted header.** A simple Makefile keeps the old
-  object files then. With `-build`, hcc deletes them before it builds.
+  object files then. With `-build`, hcc has the build make them again.
 - **Libraries loaded with `dlmopen`.** hcc says that their code isn't in the program.
 - **Other programs that yours starts.** Start those with [`-and`](processes.md).
 
@@ -67,7 +68,6 @@ after Ctrl-Z. `epoll_wait` and sockets with a timeout wait their full time again
 
 ## Linux on ARM
 
-- **`hcc attach` doesn't work there yet.** Start the program with hcc.
 - **With clang, after you edit a loop that is running,** more changes need a restart than on
   x86-64: hcc can't move the variables of a running call.
 - **With clang and `-O3`,** a new static variable in a file that has others needs a build, or a
@@ -75,7 +75,9 @@ after Ctrl-Z. `epoll_wait` and sockets with a timeout wait their full time again
   with `-mno-global-merge`.
 - **A breakpoint at the start of a very small function** is where hcc's jump must go.
   Then hcc doesn't patch that function, and says so.
-- **A large program leaves less room for new code:** a jump only reaches 128 MiB.
+- **A large program leaves less room for new code:** a jump only reaches 128 MiB. Each
+  `hcc attach` that patched a library or counted calls with `hcc ran` also leaves something
+  there. After about 6 such times, the program needs a restart.
 
 ## On a Mac
 
@@ -97,6 +99,9 @@ after Ctrl-Z. `epoll_wait` and sockets with a timeout wait their full time again
   call that waited for input for a loop, and restarted the program. The cause isn't known.
 - **If your build changes a header every time,** hcc compiles again after each build to check
   what the program was made from. A save during that check can cost one more build or restart.
+- **`-children` without system integrity protection:** macOS then loads hcc's library into
+  its own programs too, such as `sh`, and they end at once, as it isn't built for them. hcc
+  says so at the start. On a Mac with the normal settings they run.
 - **With `-build`, a rebuild can start up to a second later:** the `make` of macOS
   only compares whole seconds.
 - **`sample`, Instruments and sanitizers** don't name patched functions.
@@ -117,5 +122,6 @@ after Ctrl-Z. `epoll_wait` and sockets with a timeout wait their full time again
 - Counting patched functions with `--coverage` or `-fprofile-generate`
 - Windows and Intel Macs
 
-These need a restart: a new field in a struct without [hooks](hooks.md), a changed
-coroutine, and new parameters of `main`.
+These need a restart: a new field in a struct without [hooks](hooks.md), a new field in
+the `promise_type` of a coroutine, an edit for a [coroutine](patching.md#coroutines) that
+waits already, and new parameters of `main`.

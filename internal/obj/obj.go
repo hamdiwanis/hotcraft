@@ -13,6 +13,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unsafe"
 
@@ -46,6 +47,7 @@ type Atom struct {
 	Names    []*Sym // named symbols at offset 0
 	EntSize  uint64 // of a section whose constants the linker merges
 	Strings  bool   // each of those ends with a zero, and EntSize is that of a character
+	CStrings bool   // it's one text, as in a Mac's object file
 	Group    string // of all files' sections with this name, a linker takes one file's
 	Index    int
 	Addr     uint64 // in the debug information
@@ -197,7 +199,12 @@ type File struct {
 	bases      map[*Atom][]int64 // where tables in data begin
 	fps        map[*Atom]string
 	lines      *dwarf.Data // only line numbers
-	raw        []byte      // the whole file, or nil
+	same       func() bool // the file at Path is still this one
+	pointers   map[uint64][]Local
+	raw        []byte  // the whole file, or nil
+	homes      []*File // see Graft
+
+	Later func() []byte // the whole file, for who needs it after all
 }
 
 // rank puts the names that other files use first: gcc gives some functions a
@@ -300,12 +307,12 @@ func open(path string, optimised bool) (_ *File, err error) {
 	}
 	f.places = places{}
 	read := f.Sections
-	f.Sections = func() ([]DebugSection, error) {
+	f.same = func() bool {
 		now, err := os.Stat(f.Path)
-		if err != nil {
-			return nil, err
-		}
-		if !os.SameFile(was, now) || !was.ModTime().Equal(now.ModTime()) {
+		return err == nil && os.SameFile(was, now) && was.ModTime().Equal(now.ModTime())
+	}
+	f.Sections = func() ([]DebugSection, error) {
+		if !f.same() {
 			return nil, fs.ErrNotExist
 		}
 		return read()
@@ -387,12 +394,35 @@ var part = regexp.MustCompile(`\.cold(\.\d+)?$`)
 // suspended, or "". With clang, an optimised object doesn't say what such a
 // coroutine keeps (hidden).
 func Coroutine(name string) (of string, hidden bool) {
-	for _, suffix := range []string{".resume", ".destroy", ".cleanup", ".actor"} {
-		if of, ok := strings.CutSuffix(name, suffix); ok {
-			return of, suffix != ".actor"
+	m := resumes.FindStringSubmatch(name)
+	if m == nil {
+		return "", false
+	}
+	return m[1], m[2] != "actor"
+}
+
+// clang's noalloc begins a coroutine in the frame of another one.
+var resumes = regexp.MustCompile(`^(.+)\.(resume|destroy|cleanup|noalloc|actor)(?:\.(?:part|isra|constprop|localalias)(?:\.\d+)?)*$`)
+
+// Begins returns the function that begins a coroutine which Coroutine returned. gcc
+// has that name in the one of the frame: _Z1fPZ1fvE8_Z1fv.Frame is for _Z1fv.
+func Begins(of string) string {
+	s, _ := strings.CutSuffix(of, ".Frame")
+	for i := 1; i < len(s); i++ {
+		if n := len(s) - i + len(".Frame"); strings.HasPrefix(s[i:], "_Z") && strings.HasSuffix(s[:i], strconv.Itoa(n)) {
+			return s[i:]
 		}
 	}
-	return "", false
+	return s
+}
+
+// Coroutine reports whether a function begins a coroutine, or goes on with one.
+func (a *Atom) Coroutine() bool {
+	resumes := func(a *Atom) bool {
+		of, _ := Coroutine(a.Name())
+		return of != "" && a.Kind == Text
+	}
+	return resumes(a) || slices.ContainsFunc(a.Relocs, func(r Reloc) bool { return r.Sym.Atom != nil && resumes(r.Sym.Atom) })
 }
 
 // IsVTable and IsTypeInfo recognize the Itanium C++ ABI's special data, with
@@ -405,12 +435,6 @@ func IsVTable(name string) bool {
 func IsTypeInfo(name string) bool {
 	n := "_" + strings.TrimLeft(name, "_")
 	return strings.HasPrefix(n, "_ZTI") || strings.HasPrefix(n, "_ZTS")
-}
-
-// IsCoroutine reports whether a function goes on with a coroutine that waits.
-func IsCoroutine(name string) bool {
-	of, _ := Coroutine(name)
-	return strings.HasPrefix(strings.TrimLeft(of, "_"), "Z")
 }
 
 // Sanitizers and coverage tell their libraries about a file's variables with these.

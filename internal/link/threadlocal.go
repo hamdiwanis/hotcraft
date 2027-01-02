@@ -39,14 +39,14 @@ func (l *linker) newThreadLocal(f *obj.File, source string, a *obj.Atom) (uint64
 	}
 	if k, in, err := l.livingThreadLocal(a); err != nil {
 		return 0, err
-	} else if k != nil && isDescriptor(a) {
+	} else if k != nil && (isDescriptor(a) || k.Addr>>62 == 1) {
 		l.use(in)
 		return k.Addr, nil
 	} else if k != nil {
 		return 0, fmt.Errorf("hcc doesn't know where the thread-local variable %s of a library is", a.Name())
 	}
-	if l.Library {
-		return 0, fmt.Errorf("new thread-local variable in a library: %s", a.Name())
+	if len(a.Names) > 0 && a.Names[0].Weak && visible(a.Names[0]) && l.Library {
+		return 0, fmt.Errorf("new thread-local variable that several libraries may have: %s", a.Name())
 	}
 	if v, err := l.agent(); err != nil {
 		return 0, err
@@ -55,6 +55,9 @@ func (l *linker) newThreadLocal(f *obj.File, source string, a *obj.Atom) (uint64
 	}
 	if a.Align > 4096 {
 		return 0, fmt.Errorf("the alignment of the new thread-local %s is too large", a.Name())
+	}
+	if l.Library && isDescriptor(a) { // macOS never unloads a library that has one
+		l.patch.Stays = true
 	}
 	pl := l.load(f, source, a)
 	if isDescriptor(a) {
@@ -70,12 +73,30 @@ func (l *linker) livingThreadLocal(a *obj.Atom) (*Known, *linker, error) {
 		return nil, nil, nil
 	}
 	k, in, _, err := l.living(a.Names[0])
-	if err == nil && k != nil {
-		if _, ok := blockOffset(k.Addr); ok && !isDescriptor(a) {
-			err = fmt.Errorf("new thread-local variable in a library: %s", a.Name())
+	return k, in, err
+}
+
+// beyondThread finds the offset of a new one of another module.
+func (l *linker) beyondThread(name string) (offset uint64, ok bool, err error) {
+	for _, p := range l.peers {
+		if !p.Lasting || p.hides(name) {
+			continue
+		}
+		if k := p.Globals[name]; k != nil {
+			if offset, ok = blockOffset(k.Addr); ok && k.Added {
+				return offset, true, nil
+			}
+			continue
+		}
+		for src, f := range p.objects {
+			if d := f.Defs[name]; d != nil && d.Global && d.Atom != nil && d.Atom.Kind == obj.TLS {
+				v, err := p.newThreadLocal(f, src, d.Atom)
+				offset, ok = blockOffset(v)
+				return offset + d.Off, ok, err
+			}
 		}
 	}
-	return k, in, err
+	return 0, false, nil
 }
 
 // agent returns the agent's function that finds the block of a thread, or 0
@@ -89,9 +110,8 @@ func (l *linker) agent() (uint64, error) {
 
 // inBlocks gives a loaded thread-local its place in the blocks.
 func (l *linker) inBlocks(pl *place) {
-	l.blocks = align(l.blocks, max(pl.atom.Align, 1))
-	pl.block = l.blocks
-	l.blocks += pl.atom.Size
+	pl.block = align(*l.blocks, max(pl.atom.Align, 1))
+	*l.blocks = pl.block + pl.atom.Size
 	l.patch.ThreadLocals = append(l.patch.ThreadLocals, ThreadLocal{pl.block, pl.addr, pl.atom.Size})
 }
 

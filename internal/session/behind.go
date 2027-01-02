@@ -62,8 +62,8 @@ func (s *Session) leavesBehind(patches []*link.Patch, hooked bool) error {
 // unwinds reports whether a place belongs to Apple's list of the code that hcc
 // has registered for exceptions: a description, where the code begins and ends,
 // and the description again.
-func (s *Session) unwinds(at uint64) bool {
-	b, err := s.Conn.Read(at-16, 40)
+func (s *Session) unwinds(in *agent.Conn, at uint64) bool {
+	b, err := in.Read(at-16, 40)
 	if err != nil || runtime.GOOS != "darwin" {
 		return false
 	}
@@ -77,8 +77,8 @@ func (s *Session) unwinds(at uint64) bool {
 // atExit reports whether a place belongs to what the C library calls at exit:
 // a destructor, its object, and the program or library that both are in. The
 // destructor leaves objects alone that were left behind.
-func (s *Session) atExit(at uint64) bool {
-	b, err := s.Conn.Read(at+8, 8)
+func (s *Session) atExit(in *agent.Conn, at uint64) bool {
+	b, err := in.Read(at+8, 8)
 	return err == nil && slices.ContainsFunc(s.modules(), func(m *module) bool {
 		h := m.prog.DSOHandle()
 		return h != 0 && h == binary.LittleEndian.Uint64(b)

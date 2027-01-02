@@ -67,18 +67,86 @@ type Use struct {
 	done bool   // the call doesn't use it anymore, or only a library that it went to has it
 }
 
-// holders returns the reasons why constants can't move: something would use
-// the old copy for good. stays means that the result says so about main.
-func (s *Session) holders(patches []*link.Patch, stays bool) (reasons []string, err error) {
-	moved := moved(patches)
-	if len(moved) == 0 {
-		return nil, nil
+// process is where to look for pointers: the program, or a fork of it.
+type process struct {
+	*agent.Conn
+	threads func() ([]pause.Thread, error)
+}
+
+// eachFork looks for pointers in all forks that answer.
+func (s *Session) eachFork(old []link.Moved, do func(c *agent.Conn, uses []Use, err error)) {
+	type fork struct {
+		*agent.Conn
+		found [][2]uint64
+		err   error
+		done  chan struct{}
 	}
-	var names []string
+	ready, over := make(chan fork), make(chan struct{})
+	go func() {
+		defer close(over)
+		s.Conn.Forks.Each(func(c *agent.Conn) {
+			found, err := c.Pointers(ranges(old))
+			f := fork{c, found, err, make(chan struct{})}
+			select {
+			case ready <- f:
+				<-f.done
+			case <-over:
+			}
+		})
+	}()
+	for {
+		select {
+		case f := <-ready:
+			var uses []Use
+			if f.err == nil {
+				uses, f.err = s.among(process{f.Conn, func() ([]pause.Thread, error) { return s.Conn.Forks.Threads(f.Conn) }}, old, f.found)
+			}
+			do(f.Conn, uses, f.err)
+			close(f.done)
+		case <-over:
+			return
+		}
+	}
+}
+
+// moving returns the old copies of the constants that patches move.
+func (s *Session) moving(patches []*link.Patch) (names []string, old []link.Moved) {
+	moved := moved(patches)
 	for _, m := range moved {
 		names = append(names, m.Name)
 	}
-	uses, err := s.uses(append(s.old.of(names), moved...))
+	return names, append(s.old.of(names), moved...)
+}
+
+// holders returns the reasons why constants can't move: something would use
+// the old copy for good. stays means that the result says so about main.
+func (s *Session) holders(patches []*link.Patch, stays bool) (reasons []string, err error) {
+	names, old := s.moving(patches)
+	if len(names) == 0 {
+		return nil, nil
+	}
+	uses, err := s.uses(old)
+	return holding(names, uses, err, stays)
+}
+
+// inForks returns for each fork why constants can't move there.
+func (s *Session) inForks(patches []*link.Patch, stays bool) map[*agent.Conn]string {
+	names, old := s.moving(patches)
+	if len(names) == 0 {
+		return nil
+	}
+	out := map[*agent.Conn]string{}
+	s.eachFork(old, func(c *agent.Conn, uses []Use, err error) {
+		why, err := holding(names, uses, err, stays)
+		if err != nil {
+			why = []string{err.Error()} // it has ended
+		}
+		out[c] = strings.Join(demangle(why), ", ")
+	})
+	return out
+}
+
+func holding(names []string, uses []Use, err error, stays bool) (reasons []string, _ error) {
 	if errors.Is(err, agent.ErrGone) {
 		return nil, err
 	} else if err != nil {
@@ -106,10 +174,12 @@ func (s *Session) StillUsing() (out []Use, known bool) {
 	if len(s.old.last) == 0 {
 		return nil, true
 	}
-	out, err := s.uses(s.old.of(s.old.last))
+	old := s.old.of(s.old.last)
+	out, err := s.uses(old)
 	if err != nil {
 		return nil, false
 	}
+	s.eachFork(old, func(_ *agent.Conn, uses []Use, _ error) { out = append(out, uses...) })
 	s.old.last, s.old.left = nil, nil
 	out = slices.DeleteFunc(out, func(u Use) bool {
 		if u.old {
@@ -123,19 +193,27 @@ func (s *Session) StillUsing() (out []Use, known bool) {
 	return out, true
 }
 
-// uses finds what has a pointer into the old copies. If a thread is where its
-// calls can't be told, it looks again.
-func (s *Session) uses(old []link.Moved) (out []Use, err error) {
-	var into [][2]uint64
+func ranges(old []link.Moved) (out [][2]uint64) {
 	for _, m := range old {
-		into = append(into, [2]uint64{m.From, m.To})
+		out = append(out, [2]uint64{m.From, m.To})
 	}
-	what := func(p uint64) string {
-		return old[slices.IndexFunc(old, func(m link.Moved) bool { return p >= m.From && p < m.To })].Name
-	}
-	found, err := s.Conn.Pointers(into)
+	return out
+}
+
+// uses finds what in the program has a pointer into the old copies.
+func (s *Session) uses(old []link.Moved) ([]Use, error) {
+	found, err := s.Conn.Pointers(ranges(old))
 	if err != nil {
 		return nil, err
+	}
+	return s.among(process{s.Conn, s.threads}, old, found)
+}
+
+// among tells what has the pointers that were found in a process, and looks at
+// its threads. If one is where its calls can't be told, it looks again.
+func (s *Session) among(in process, old []link.Moved, found [][2]uint64) (out []Use, err error) {
+	what := func(p uint64) string {
+		return old[slices.IndexFunc(old, func(m link.Moved) bool { return p >= m.From && p < m.To })].Name
 	}
 	var places [][2]uint64
 	for _, f := range found {
@@ -145,8 +223,8 @@ func (s *Session) uses(old []link.Moved) (out []Use, err error) {
 				name, known = m.prog.Variable(f[0])
 			}
 		}
-		in := func(m link.Moved) bool { return f[0] >= m.From && f[0] < m.To }
-		if !known && (slices.ContainsFunc(s.old.vars, in) || s.placed(f[0]) || s.describes(f[0]) || s.unwinds(f[0]) || s.atExit(f[0])) {
+		has := func(m link.Moved) bool { return f[0] >= m.From && f[0] < m.To }
+		if !known && (slices.ContainsFunc(s.old.vars, has) || s.placed(f[0]) || s.describes(f[0]) || s.unwinds(in.Conn, f[0]) || s.atExit(in.Conn, f[0])) {
 			continue
 		} else if known {
 			out = append(out, Use{What: what(f[1]), in: name, from: f[0]})
@@ -154,9 +232,9 @@ func (s *Session) uses(old []link.Moved) (out []Use, err error) {
 			places = append(places, f)
 		}
 	}
-	code := program{s: s}
+	code := program{s: s, in: in.Conn}
 	if runtime.GOOS == "linux" {
-		mem, err := os.Open(pause.Proc(int(s.Conn.PID), "mem"))
+		mem, err := os.Open(pause.Proc(int(in.PID), "mem"))
 		if err != nil {
 			return nil, err
 		}
@@ -165,7 +243,7 @@ func (s *Session) uses(old []link.Moved) (out []Use, err error) {
 	}
 	code.copies = s.copies()
 	for n := 1; ; n++ {
-		more, err := s.calling(into, places, code)
+		more, err := s.calling(in, ranges(old), places, code)
 		for i := range more {
 			more[i].What = what(more[i].at)
 		}
@@ -186,8 +264,8 @@ type held struct {
 
 // calling finds the calls that have a pointer into the pieces of memory. places
 // are those pointers that aren't in the main thread's stack.
-func (s *Session) calling(into, places [][2]uint64, code program) (out []held, err error) {
-	threads, err := s.threads()
+func (s *Session) calling(is process, into, places [][2]uint64, code program) (out []held, err error) {
+	threads, err := is.threads()
 	if err != nil {
 		return nil, err
 	}
@@ -204,7 +282,7 @@ func (s *Session) calling(into, places [][2]uint64, code program) (out []held, e
 			continue
 		}
 		calls, ok := t.Calls(fns)
-		kept, all := t.Kept(int(s.Conn.PID), s.frames)
+		kept, all := t.Kept(int(is.PID), s.frames)
 		if calls = pause.Real(calls, kept); !ok || fns.Missing(calls, kept) {
 			calls, ok = nil, false
 			if all {
@@ -219,12 +297,12 @@ func (s *Session) calling(into, places [][2]uint64, code program) (out []held, e
 			calls[i] = code.settle(calls[i])
 		}
 		for _, f := range found {
-			if f[0] != 0 && s.Conn.CrashedAt(f[0]) {
+			if f[0] != 0 && is.CrashedAt(f[0]) {
 				continue // the thread goes on with other registers
 			}
 			i := slices.IndexFunc(calls, func(c pause.Call) bool { return f[0] < c.To })
 			if !ok || i < 0 {
-				above := ok && len(calls) > 0 && code.above(calls[len(calls)-1], f[0]) && f[0] < s.arguments()
+				above := ok && len(calls) > 0 && code.above(calls[len(calls)-1], f[0]) && f[0] < arguments(int(is.PID))
 				u := held{at: f[1], Use: Use{runs: true, Ends: above, done: above}}
 				if ok && !above && f[0] >= top {
 					u.Use = Use{from: f[0]}
@@ -257,11 +335,11 @@ func (s *Session) calling(into, places [][2]uint64, code program) (out []held, e
 
 // arguments returns where the program's arguments and environment begin, above
 // the main stack. The program can change those.
-func (s *Session) arguments() uint64 {
+func arguments(pid int) uint64 {
 	if runtime.GOOS != "linux" {
 		return ^uint64(0)
 	}
-	b, _ := os.ReadFile(pause.Proc(int(s.Conn.PID), "stat"))
+	b, _ := os.ReadFile(pause.Proc(pid, "stat"))
 	stat := strings.Fields(string(b[bytes.LastIndexByte(b, ')')+1:]))
 	const startStack = 28 - 3
 	if len(stat) <= startStack {
@@ -284,6 +362,7 @@ func (s *Session) threads() ([]pause.Thread, error) {
 // program is the program's code and memory.
 type program struct {
 	s      *Session
+	in     *agent.Conn
 	copies []copied
 	mem    io.ReaderAt // nil on macOS
 }
@@ -397,7 +476,7 @@ func (p program) other(pc uint64) bool {
 func (p program) ReadAt(b []byte, at int64) (n int, err error) {
 	if p.mem != nil {
 		n, err = p.mem.ReadAt(b, at)
-	} else if got, e := p.s.Conn.Read(uint64(at), uint64(len(b))); e == nil {
+	} else if got, e := p.in.Read(uint64(at), uint64(len(b))); e == nil {
 		n = copy(b, got)
 	} else {
 		err = e

@@ -57,6 +57,7 @@ type text struct {
 	is    [sha256.Size]byte
 	names []string // of the files that it includes or looks for
 	whole bool
+	macro bool   // where whole is false: as compdb.ByMacro
 	own   string // a macro in it that depends on where the source is, or ""
 }
 
@@ -89,6 +90,7 @@ func (v *view) text(path string) *text {
 		b, _ := os.ReadFile(path)
 		t = &text{at: at, is: sha256.Sum256(b)}
 		t.names, t.whole = compdb.Named(b)
+		t.macro = !t.whole && compdb.ByMacro(b)
 		for _, m := range []string{"__BASE_FILE__", "__TIMESTAMP__", "__has_embed"} {
 			if bytes.Contains(b, []byte(m)) {
 				t.own = m
@@ -151,7 +153,7 @@ func (v *view) of(u *unit, deps, all []string) (sum [sha256.Size]byte, ok bool) 
 	for _, f := range all {
 		t := v.text(f)
 		fmt.Fprintf(h, "%s %x\n", f, t.is)
-		if own[f] && !t.whole {
+		if own[f] && !t.whole && !t.macro {
 			return sum, false
 		}
 	}
@@ -203,11 +205,30 @@ func (v *view) places(h io.Writer, e *compdb.Entry, own map[string]bool, all []s
 		find(n)
 	}
 	for _, f := range all {
+		if own[f] && v.text(f).macro {
+			v.guess(append([]string{filepath.Dir(f)}, folders...), all, look)
+		}
 		for _, n := range v.text(f).names {
 			if own[f] && n[0] == '"' {
 				look(filepath.Join(filepath.Dir(f), n[1:]))
 			}
 			find(n)
+		}
+	}
+}
+
+// guess looks wherever a header that a macro names could be found instead: it is one of
+// those that were read, by its path from one of the folders.
+func (v *view) guess(folders, all []string, look func(path string)) {
+	seen := map[string]bool{}
+	for _, f := range all {
+		for _, d := range folders {
+			if n, err := filepath.Rel(d, f); err == nil && !seen[n] {
+				seen[n] = true
+				for _, d := range folders {
+					look(filepath.Join(d, n))
+				}
+			}
 		}
 	}
 }
@@ -321,13 +342,15 @@ func (s *Session) store(u *unit, c compiled, object []byte, began time.Time, fir
 	v := s.view()
 	u = u.real()
 	a := &result{u: u, size: int64(len(object)), compiled: c, root: c.file.Root, lambdas: c.file.Lambdas, places: c.file.Places, inlined: c.file.Inlined, names: c.file.Made, source: v.text(u.Source).is}
-	a.compiled.file, a.compiled.debug, a.compiled.object = nil, nil, nil
-	var ok bool
-	if a.is, ok = v.of(u, c.deps, c.all); !ok || v.latest > began.Add(-coarse).UnixNano() || !maps.Equal(c.made, versions(slices.Collect(maps.Keys(c.made)))) {
+	a.compiled.file, a.compiled.debug, a.compiled.object, a.compiled.whole = nil, nil, nil, ""
+	is, ok := v.of(u, c.deps, c.all)
+	if !ok || v.latest > began.Add(-coarse).UnixNano() || !maps.Equal(c.made, versions(slices.Collect(maps.Keys(c.made)))) {
 		if !first {
 			return
 		}
-		a.source, a.is = [sha256.Size]byte{}, [sha256.Size]byte{} // only for a Twin
+		a.source = [sha256.Size]byte{} // only for a Twin
+	} else if a.is = is; first {
+		s.toShelf(u, c, object, is)
 	}
 	r := &s.recent
 	r.mu.Lock()

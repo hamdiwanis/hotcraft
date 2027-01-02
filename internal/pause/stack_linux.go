@@ -1,6 +1,7 @@
 package pause
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -77,14 +78,14 @@ func copyStacks(pid int, own [][2]uint64, loaded []Frame, threads []frame) (func
 	}
 	regions, text, code, stacks := maps(pid, own)
 	var all []*walker
+	room := make([]byte, 1<<20)
 	for _, f := range threads {
 		w := &walker{start: f, text: text, code: code, sp: f.reg[stackReg] - below}
 		for _, s := range stacks {
 			if w.sp >= s.from && w.sp < s.to {
 				// A deep stack is cut off: 1 MiB holds thousands of calls.
-				b := make([]byte, min(s.to-w.sp, 1<<20)&^7)
-				n, _ := mem.ReadAt(b, int64(w.sp))
-				w.stack = b[:n&^7]
+				n, _ := mem.ReadAt(room[:min(s.to-w.sp, 1<<20)&^7], int64(w.sp))
+				w.stack = bytes.Clone(room[:n&^7])
 			}
 		}
 		all = append(all, w)
@@ -205,7 +206,9 @@ func (w *walker) unwind(u *unwinder) Stack {
 	calls := 0
 	for f := w.start; calls < 1<<16; calls++ {
 		up, ok, err := u.caller(&f)
-		if err != nil && in(w.text, f.pc) {
+		if err == errThrows {
+			s.Lost = true
+		} else if err != nil && in(w.text, f.pc) {
 			if w.returns(w.text, f.link()) {
 				s.Maybe = append(s.Maybe, f.link())
 			}

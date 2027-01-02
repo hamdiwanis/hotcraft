@@ -22,10 +22,12 @@ func TestConstsOfOtherFiles(t *testing.T) {
 	a.patched(a.edit("main.c", "entries[0]->fn(10)", "entries[0]->fn(100)"), "call")
 	a.want(a.next(), "sum", "33", "count", "7", "call", "400", "pid", pid)
 
-	if said := a.edit("table.c", "held = 5", "held = 6"); !strings.Contains(said, "not patched") || !strings.Contains(said, "holder holds the address of held, which moves") {
-		t.Errorf("a pointer to a constant: %q", said)
-	}
-	a.want(a.next(), "hold", "5", "pid", pid)
+	// Nothing changes the pointer to it, so that follows.
+	a.patched(a.edit("table.c", "held = 5", "held = 6"), "hold")
+	a.want(a.next(), "hold", "6", "pid", pid)
+	a.patched(a.edit("main.c", "return *holder;", "if (*holder < 0) holder = 0; return *holder;"), "hold")
+	a.refused(a.edit("table.c", "held = 6", "held = 7"), "holder holds the address of held, which moves")
+	a.want(a.next(), "hold", "6", "pid", pid)
 }
 
 func TestStoredPointersToConsts(t *testing.T) {
@@ -119,6 +121,10 @@ func TestTables(t *testing.T) {
 					{"held[] = {5, 6}", "held[] = {5, 6, 7}", "holder"},
 					{"levels[] = {1, 2}", "levels[] = {1, 2, 3}", "the type of levels changed"},
 				} {
+					if level == "-O0" { // hcc sees that the program only reads them
+						check(a.edit("main"+ext, e[0], e[1]))
+						continue
+					}
 					a.refused(a.edit("main"+ext, e[0], e[1]), e[2])
 					a.want(a.next(), "pid", first["pid"], "hold", "8")
 					a.edit("main"+ext, e[1], e[0])

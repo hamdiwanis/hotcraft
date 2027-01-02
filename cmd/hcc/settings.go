@@ -19,6 +19,8 @@ import (
 // compileLimit is long enough for the slowest file that compiles at all.
 const compileLimit = 10 * time.Minute
 
+const cacheSize = 2000 << 20
+
 // A program or a command runs in the folder where it was written down.
 func (r *runner) configure(fs *flag.FlagSet, log *string) error {
 	here, err := os.Getwd()
@@ -118,9 +120,17 @@ func (r *runner) toUse(f *trust.Foreign) string {
 
 func (r *runner) choices() session.Settings {
 	set := &r.settings
-	out := session.Settings{Ignored: set.Ignored, Add: set.AddOptions, Drop: set.DropOptions, Jobs: set.Jobs, CompileLimit: compileLimit}
+	out := session.Settings{Ignored: set.Ignored, Add: set.AddOptions, Drop: set.DropOptions, Jobs: set.Jobs, Children: set.Children, CompileLimit: compileLimit, Keep: cacheSize}
 	if set.CompileLimit != nil {
 		out.CompileLimit = time.Duration(*set.CompileLimit) * time.Second
+	}
+	if set.CacheSize != nil {
+		out.Keep = int64(*set.CacheSize) << 20
+	}
+	if in := os.Getenv("HOTCRAFT_CACHE"); in == "off" {
+		out.Keep = 0
+	} else if filepath.IsAbs(in) {
+		out.KeepIn = in
 	}
 	if r.verbose {
 		out.Compiling = func(command string) { say("$", "%s", command) }

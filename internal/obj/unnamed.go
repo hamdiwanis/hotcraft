@@ -28,8 +28,10 @@ type Lambda struct {
 
 // Place is where a function is in the sources.
 type Place struct {
-	File string
-	Line int
+	File   string
+	Line   int
+	Number bool // the result can't be an address
+	Single bool // it fits into one register
 }
 
 // symbol is a parsed symbol, with the IDs of its unnamed types.

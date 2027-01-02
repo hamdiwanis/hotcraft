@@ -225,7 +225,7 @@ prefixes:
 		return in, err
 	}
 	if index != noReg {
-		in.some = true
+		in.some, in.at = true, index+1
 		in.reads = append(in.reads, index)
 	}
 
@@ -417,7 +417,7 @@ prefixes:
 		in.reads = append(in.reads, bank+reg)
 	}
 	readsOnly := op == 0x38 || op == 0x39 || op == 0x3a || op == 0x3b || op == 0x84 || op == 0x85 || op == 0x0f2e || op == 0x0f2f || op == 0x0fa3
-	if !alone && !readsOnly {
+	if !alone && !readsOnly && !(one && op < 0x40 && op&2 == 0) { // which change the operand
 		in.writes = append(in.writes, bank+reg)
 	}
 	if one && low >= 0xf6 && low <= 0xf7 && digit >= 4 {
@@ -435,6 +435,8 @@ prefixes:
 		if !(readsOnly || loads(op, digit)) || alone && !loads(op, digit) {
 			in.writes = append(in.writes, other+rm)
 		}
+	case op == 0xff && digit == 6:
+		in.mem, in.sp = load, -8
 	case loads(op, digit):
 		in.mem = load
 	default:

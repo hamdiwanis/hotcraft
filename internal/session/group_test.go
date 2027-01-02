@@ -5,6 +5,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -83,6 +85,27 @@ func TestGroupHeader(t *testing.T) {
 		t.Errorf("while another program compiles it: %v", err)
 	}
 	h.leave()
+}
+
+// The programs of a group can all begin at the same moment, as after hcc patch.
+func TestGroupFasterAtOnce(t *testing.T) {
+	t.Setenv("HOTCRAFT_FAST", "")
+	for range 2000 {
+		g, begin := NewGroup(), make(chan struct{})
+		var all sync.WaitGroup
+		for i := range 4 {
+			s := &Session{units: []*unit{{key: strconv.Itoa(i), Entry: compdb.Entry{Source: "/nowhere.c"}}}}
+			s.group.Store(g)
+			all.Go(func() {
+				<-begin
+				s.speedUpAll()
+			})
+		}
+		close(begin)
+		all.Wait()
+		g.faster.stop()
+		g.faster.wg.Wait()
+	}
 }
 
 // Each program of a group gets its faster compiles, not only the first.

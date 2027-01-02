@@ -90,6 +90,25 @@ func Compile(ctx context.Context, name string, source []byte) (string, error) {
 	return path, os.Rename(tmp, path)
 }
 
+// ForAll reports whether everything that a program starts also starts with the agent
+// in its environment. Apple's own programs need one for arm64e, and only system
+// integrity protection keeps this one from them. With a part for arm64e in it,
+// macOS takes that for other programs too.
+func ForAll(ctx context.Context) bool {
+	if runtime.GOOS != "darwin" {
+		return true
+	}
+	lib, err := Library(ctx)
+	if err != nil {
+		return true
+	}
+	cmd := child.Alone(exec.Command("/usr/bin/true"))
+	cmd.Env = []string{"DYLD_INSERT_LIBRARIES=" + lib}
+	_, err = child.Output(ctx, cmd)
+	var failed *exec.ExitError
+	return !errors.As(err, &failed)
+}
+
 // Temporary makes a folder for a session. The path of a socket has a limit.
 func Temporary() (string, error) {
 	dir, err := private.Temporary()
@@ -198,14 +217,18 @@ func ReadKnock(c *net.UnixConn) (k Knock, fork *Hello, pid int, err error) {
 }
 
 // Welcome connects to the program that has knocked. If wait is true, its own
-// code begins after Begun, or after a second or two (Linux).
-func Welcome(c *net.UnixConn, wait bool) (*Conn, error) {
+// code begins after Begun, or after a second or two (Linux). If pass is true, what
+// it starts knocks too.
+func Welcome(c *net.UnixConn, wait, pass bool) (*Conn, error) {
 	c.SetDeadline(time.Now().Add(patience))
 	defer c.SetDeadline(time.Time{})
 	pid := peer(c)
 	yes := byte(1)
 	if wait {
 		yes = 2
+	}
+	if pass {
+		yes |= 4
 	}
 	if _, err := c.Write([]byte{yes}); err != nil {
 		c.Close()
@@ -691,8 +714,9 @@ type Code struct {
 
 	// Uses says for each address above where the library is that it belongs to,
 	// or the program, and which other addresses the new code uses.
-	Uses  map[uint64][]uint64
-	Alone string // why this isn't for the program's forks too, if it isn't
+	Uses   map[uint64][]uint64
+	Alone  string           // why this isn't for the program's forks too, if it isn't
+	Looked map[*Conn]string // why each fork can't have it, if that depends on what it has in memory
 
 	// Fits says why a fork can't have this together with a library that it
 	// loaded itself. Forks call it at any time.

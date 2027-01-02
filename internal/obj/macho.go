@@ -132,7 +132,7 @@ func (f *File) readMachO(b []byte) error {
 			if j+1 < len(s.addrs) {
 				end = s.addrs[j+1] - lead(s.addrs[j+1])
 			}
-			at := &Atom{Section: s.Name, Kind: kind, Size: end - a, Addr: a}
+			at := &Atom{Section: s.Name, Kind: kind, Size: end - a, Addr: a, CStrings: s.Flags&sTypeMask == sCStrings}
 			// The section's alignment, or less if the address shows less.
 			at.Align = uint64(1) << min(s.Align, 31)
 			for at.Align > 1 && a%at.Align != 0 {

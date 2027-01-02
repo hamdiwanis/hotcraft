@@ -87,11 +87,22 @@ func TestGaps(t *testing.T) {
 	missed("built again", true)
 	put("made.pch", "")
 	a.PCH, a.PCHMade = path("pre.h"), path("made.pch")
-	if left := s.Discard([]string{path("inc/v.h")}); len(left) > 0 || !missing(path("a.o")) || !missing(path("made.pch")) {
-		t.Errorf("something is still there: %v", left)
+	old, left := s.Discard([]string{path("inc/v.h")})
+	if want := []string{path("a.o"), path("made.pch")}; len(left) > 0 || !slices.Equal(old, want) {
+		t.Errorf("discarded %v, left %v", old, left)
 	}
+	for _, f := range old {
+		if fi, err := os.Stat(f); err != nil || !fi.ModTime().Before(time.Unix(2, 0)) {
+			t.Errorf("make may take %s as it is: %v", f, err)
+		}
+	}
+	put("a.o", "made again")
+	if !Refused(old) || missing(path("a.o")) || !missing(path("made.pch")) || Refused(old) {
+		t.Error("a build that doesn't look at times has to find out")
+	}
+	os.Remove(path("a.o"))
 	a.PCHMade = ""
-	if left := s.Discard([]string{path("other.h"), path("inc/v.h")}); !slices.Equal(left, []string{path("inc/v.h")}) {
+	if _, left := s.Discard([]string{path("other.h"), path("inc/v.h")}); !slices.Equal(left, []string{path("inc/v.h")}) {
 		t.Errorf("nobody knows the precompiled file, but the rest is %v", left)
 	}
 	a.PCH = ""

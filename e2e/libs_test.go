@@ -231,7 +231,7 @@ func TestLibraryNewGlobals(t *testing.T) {
 
 	for _, c := range []struct{ file, old, new, why string }{
 		{"main.cpp", "int extra() {", "static int early = engine_tick();\nint extra() {", "the new global early can't be set up while the program runs: it uses "},
-		{"engine.cpp", "int engine_press() {", "static thread_local int each;\nint engine_press() { each++;", "new thread-local variable in a library: each"},
+		{"engine.cpp", "int engine_press() {", "inline thread_local int each;\nint engine_press() { each++;", "new thread-local variable that several libraries may have: each"},
 	} {
 		if said := a.edit(c.file, c.old, c.new); !strings.Contains(said, "not patched") || !strings.Contains(said, c.why) {
 			t.Errorf("%s: want %q, got %s", c.new, c.why, said)

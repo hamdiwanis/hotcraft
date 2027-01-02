@@ -19,7 +19,7 @@ Without a program, it only checks the computer.
 | What you see | Why |
 |---|---|
 | `waiting for hcc patch: main.cpp` | Somebody has typed `hcc pause`, or started hcc with [`-manual`](commands.md#several-files-at-once) |
-| hcc says nothing | It doesn't watch this file. It says so if the file belongs to another program. After a change in `CMakeLists.txt`, save a source too, or type `hcc restart` if that doesn't compile. `ignore` in the [settings](settings.md) also leaves files out |
+| hcc says nothing | It doesn't watch this file. It says so if the file belongs to another program. A change in `CMakeLists.txt` needs a build; with `-build`, hcc says so. `ignore` in the [settings](settings.md) also leaves files out |
 | `no function changed` | The compiled code is the same, for example after a new comment. Or the change is in a macro or template that nothing uses |
 | `still running its old code: serve. It gets the new code when it is called again` | The function hasn't returned since, for example because it waits for input |
 | `still using the old levels: run. It gets the new data when it is called again` | The call of `run` has a pointer to the constant as it was |
@@ -32,9 +32,10 @@ Without a program, it only checks the computer.
 | `libplug.so was loaded without the latest changes, which hcc is compiling` | The library runs its old code if that takes more than 5 seconds. `patched` follows when it has the changes |
 | `a library was loaded with changes that the program lacks`, or `without the latest changes`, and needs a restart | The program goes on, but the library [may not fit it](patching.md#shared-libraries). Don't rely on it until it has started again. Without `-build`, build and restart it yourself |
 | `part.cpp was changed after libplug.so was built. Its edits are refused` | hcc doesn't know what the library has. Build before you start the program, or use `-build` |
-| `kept the current value of speed; the new initial value applies after a restart` | A running program goes on with its values |
+| `kept the current value of speed; the new initial value applies after a restart` | The program may have changed it, so it goes on with the value that it has. See [initial values](patching.md#initial-values) |
 | `kept the current value of speed; the new initial value applies after a build and a restart`<br>`the new initial value of speed needs a build` | The variable is in a library, which starts with the values that are in its file. With `-build`, a restart builds it |
 | `the program's answer to hcc is damaged, so it can't be patched anymore; restart it` | The program wrote over memory or into a file that isn't its own, and hit hotcraft's agent. Look for that mistake: it can hit your own data too. With `-build`, hcc restarts the program |
+| `coroutines that began before go on in their old code until they end: load()` | Only a [coroutine](patching.md#coroutines) that begins after the save has the new code. One that never ends needs a restart |
 | `main.cpp has no code for on_key() any more, but it may still run as it was` | You removed or renamed the function, or nothing in the file uses it now. But another file calls it, a pointer to it is in the program's memory, such as a callback, or a thread is in it. What still runs it gets no edits and no new constants. Register the new function, or restart. hcc says it once, and can't tell a pointer that is never used again |
 | `patched`, but it looks the same | The function runs, but maybe not up to the changed line. Or another one draws what you see: `hcc ran` shows [what runs](commands.md#hcc-ran) |
 | `not patched` | The message says why, and [here](refusals.md) is what to do |
@@ -81,9 +82,9 @@ write it only when something in it is different. That is the only way for a head
 the build writes after it has linked the program: hcc doesn't start then. If you saved
 the file yourself in both builds, just start hcc again.
 
-`the build didn't notice that app.h changed, so hcc deletes what it made of that` comes
-from a build that doesn't know who uses the header, such as a simple Makefile. hcc
-deletes those object files and builds once more.
+`the build didn't notice that app.h changed, so hcc has it make that again` comes from a
+build that doesn't know who uses the header, such as a simple Makefile. hcc gives those
+object files an old date and builds once more.
 `util.h was changed after util.c was compiled, and the build didn't notice. Building
 again didn't help` is for a header that hcc only found while the program ran already.
 The program has the old one then, and hcc can't patch `util.c`.
@@ -113,7 +114,7 @@ help either. Make a clean build then.
 | `the program is built for another kind of CPU than hcc` | hcc and the program must be for the same |
 | `the program uses musl; hotcraft's agent needs glibc` | Start the program with `hcc run`, which works with musl |
 | `the program restricts its own system calls (seccomp) and could be killed for loading the agent` | Turn that off in the debug build |
-| `the program runs with a shadow stack (CET), which could end it for loading the agent. Start it with hcc run` | Do that |
+| `the program runs with a shadow stack (CET), which could end it for loading the agent. Start it with hcc run`<br>On ARM it says `GCS` | Do that |
 | `the memory near the program is full: 61 times, hcc attach has left something there that may still be in use. Start the program again` | Do that. These were times with a patched library or `hcc ran` |
 | `the program runs in a PID namespace of its own, most likely a container. Run hcc in there`<br>`the program sees other files than hcc (it has a mount namespace of its own), most likely in a container. Run hcc in there` | See [containers](containers.md#attach) |
 | `the program doesn't load the agent: it may still be loading another library`<br>`the program is loading a library` | Try again |
@@ -127,7 +128,6 @@ help either. Make a clean build then.
 | `the program has no room for a few more instructions`<br>`the program can't be found in its own memory` | Start the program with `hcc run` |
 | `hcc attach needs Linux 5.6 or newer` | Start the program with `hcc run` |
 | `the program's main thread has ended, and hcc attach needs Linux 6.9 for such a program: invalid argument` | Start the program with `hcc run` |
-| `hcc attach doesn't work on this kind of machine yet; start the program with hcc run` | Do that |
 
 ## Report a problem
 

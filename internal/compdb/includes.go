@@ -101,7 +101,7 @@ func (s *Scan) includes(g *group, file string) headers {
 	}
 	list, ok := s.files[file]
 	if !ok {
-		list, _ = includes(s.Read(file))
+		list, _, _ = includes(s.Read(file))
 		s.files[file] = list
 	}
 	var out headers
@@ -147,15 +147,19 @@ func (s *Scan) exists(path string) bool {
 }
 
 // includes returns the files that a text includes or looks for. whole is false
-// if one has no plain name, such as a macro.
-func includes(text []byte) (out []include, whole bool) {
-	whole = true
-	add := func(at int, next bool) {
-		i, ok := named(text[:at+lineEnd(text[at:])], at)
+// if one has no plain name, and macros is true if each of those is a macro after #include.
+func includes(text []byte) (out []include, whole, macros bool) {
+	whole, macros = true, true
+	add := func(at int, next, macro bool) {
+		line := text[:at+lineEnd(text[at:])]
+		i, ok := named(line, at)
 		if i.next = next; ok {
 			out = append(out, i)
+			return
 		}
-		whole = whole && ok
+		whole = false
+		rest := line[at+blank(line[at:]):]
+		macros = macros && macro && len(rest) > 0 && (rest[0] == '_' || rest[0]|0x20 >= 'a' && rest[0]|0x20 <= 'z')
 	}
 	for _, mark := range []string{"#", "%:", "??="} {
 		for at := 0; ; {
@@ -175,10 +179,12 @@ func includes(text []byte) (out []include, whole bool) {
 			}
 			switch word := string(text[start : start+n]); word {
 			case "include", "include_next", "import", "embed":
-				add(start+n, word == "include_next")
+				add(start+n, word == "include_next", word != "embed")
 			default:
 				half := strings.HasPrefix("include_next", word) || strings.HasPrefix("import", word) || strings.HasPrefix("embed", word)
-				whole = whole && (!half || text[start+n] != '\\')
+				if half && text[start+n] == '\\' {
+					whole, macros = false, false
+				}
 			}
 		}
 	}
@@ -190,15 +196,16 @@ func includes(text []byte) (out []include, whole bool) {
 		at += i + len("__has_")
 		for _, w := range []string{"include_next", "include", "embed"} {
 			if rest, ok := bytes.CutPrefix(text[at:], []byte(w)); ok {
-				if rest = rest[blank(rest):]; len(rest) > 0 && rest[0] == '(' {
-					add(len(text)-len(rest)+1, w == "include_next")
+				before := bytes.TrimRight(text[:at-len("__has_")], " \t")
+				if rest = rest[blank(rest):]; len(rest) > 0 && rest[0] == '(' && !bytes.HasSuffix(before, []byte("define")) {
+					add(len(text)-len(rest)+1, w == "include_next", false)
 				}
 				break
 			}
 		}
 	}
 	slices.SortFunc(out, func(a, b include) int { return a.at - b.at })
-	return out, whole
+	return out, whole, macros
 }
 
 // blank returns how long the white space and the comments are at the start of a text.
@@ -260,7 +267,7 @@ func named(text []byte, at int) (i include, ok bool) {
 func Redirect(text []byte, to func(path string) string) []byte {
 	var out []byte
 	at := 0
-	list, _ := includes(text)
+	list, _, _ := includes(text)
 	for _, i := range list {
 		if filepath.IsAbs(i.path) {
 			out = append(append(out, text[at:i.at]...), to(i.path)...)

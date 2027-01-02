@@ -99,13 +99,7 @@ func (t *tracer) run(before int) {
 		runtime.UnlockOSThread()
 		return
 	}
-	for n := 0; syscall.Tgkill(t.main, before, 0) == nil; n++ {
-		if n < 100 {
-			runtime.Gosched()
-		} else {
-			time.Sleep(50 * time.Microsecond)
-		}
-	}
+	t.ended(before)
 	for {
 		var tick <-chan time.Time
 		if len(t.late) > 0 {
@@ -131,6 +125,26 @@ func (t *tracer) run(before int) {
 }
 
 func (t *tracer) Close() { close(t.calls) }
+
+// end closes t and waits until it holds no thread any more. Another tracer
+// couldn't stop that one.
+func (t *tracer) end() {
+	var last int
+	t.call(func() { last = syscall.Gettid() })
+	t.Close()
+	t.ended(last)
+}
+
+// ended waits until a thread of hcc has ended, and let go of all it held.
+func (t *tracer) ended(tid int) {
+	for n := 0; syscall.Tgkill(t.main, tid, 0) == nil; n++ {
+		if n < 100 {
+			runtime.Gosched()
+		} else {
+			time.Sleep(50 * time.Microsecond)
+		}
+	}
+}
 
 func (t *tracer) Do(busy Busy, f func() error) (d time.Duration, err error) {
 	patience := stuck
@@ -239,10 +253,10 @@ func (t *tracer) stop() ([]*thread, error) {
 				seen[th.tid] = true
 				all = append(all, th)
 				th.look(t.pid, th.tid)
-			} else if e != syscall.ESRCH && !ended(t.pid, th.tid) {
+			} else if e != syscall.ESRCH && !ending(t.pid, th.tid) {
 				// If it ended just now, another one may have its number, as after an exec.
 				if refused++; refused > 3 {
-					err = fmt.Errorf("%w: %v", ErrUnavailable, e)
+					err = fmt.Errorf("%w: thread %d, %v%s", ErrUnavailable, th.tid, e, held(t.pid, th.tid))
 					break
 				}
 			}
@@ -605,6 +619,28 @@ func ptrace(req, tid int, data uintptr) syscall.Errno {
 func ended(pid, tid int) bool {
 	s := state(pid, tid)
 	return s == "" || s == "Z" || s == "X"
+}
+
+// held says who traces a thread already, if somebody does.
+func held(pid, tid int) string {
+	b, _ := os.ReadFile(fmt.Sprintf("/proc/%d/task/%d/status", pid, tid))
+	_, by, _ := strings.Cut(string(b), "\nTracerPid:\t")
+	if by, _, _ = strings.Cut(by, "\n"); by == "" || by == "0" {
+		return ""
+	}
+	return ": process " + by + " looks into it"
+}
+
+// ending reports whether a thread is over, or about to be: it runs nothing of
+// the program any more. From Linux 7 on, only root may trace it then.
+func ending(pid, tid int) bool {
+	const exiting = 0x4 // PF_EXITING
+	f := stat(fmt.Sprintf("/proc/%d/task/%d/stat", pid, tid))
+	if len(f) < 7 {
+		return true
+	}
+	flags, _ := strconv.Atoi(f[6])
+	return f[0] == "Z" || f[0] == "X" || flags&exiting != 0
 }
 
 // state returns "" if there is no such thread.

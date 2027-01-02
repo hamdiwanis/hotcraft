@@ -64,8 +64,13 @@ func (l *linker) deoptimize(c Change) (show func()) {
 	}
 	for _, n := range slices.Sorted(maps.Keys(old.Defs)) {
 		if of, _ := obj.Coroutine(n); of != "" && old.Defs[n].Atom != nil {
-			l.reason("%s is a coroutine, and a suspended one would go on with other code", of)
+			l.reason("%s is a coroutine, and a suspended one would go on with other code", obj.Begins(of))
 			break
+		}
+	}
+	for _, o := range p.old {
+		if of, _ := obj.Coroutine(o.name); o.begun && o.source == source {
+			l.reason("%s is a coroutine, and a suspended one would go on with other code", obj.Begins(of))
 		}
 	}
 	for _, n := range slices.Sorted(maps.Keys(old.Lambdas)) {

@@ -77,7 +77,9 @@ file, hcc run learns the commands from -build`},
 "cmake --build build". hcc runs it at the start. When a change
 can't be patched or a crash can't be fixed, hcc restarts the
 program, and builds only if it has to`},
-	"exe":    {"FILE", "the program to edit, if PROGRAM is a script that starts it"},
+	"exe": {"FILE", "the program to edit, if PROGRAM is a script that starts it"},
+	"children": {"", `also edit the program where it starts itself again, such as a
+server that starts its workers`},
 	"manual": {"", "start paused: saves wait for hcc patch or hcc resume"},
 	"log": {"FILE", `write hcc's messages to a file, for a program that uses the
 whole terminal. Read them in another one with tail -f FILE`},

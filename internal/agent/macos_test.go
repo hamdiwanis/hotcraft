@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -29,7 +30,11 @@ func macos(t *testing.T, what string) []byte {
 		}
 	}
 	exe := filepath.Join(dir, "a")
-	if b, err := exec.Command(cmp.Or(os.Getenv("CC"), "cc"), "-g", "-w", "-I", dir, "-o", exe, "testdata/macos.c").CombinedOutput(); err != nil {
+	args := []string{"-g", "-w", "-I", dir, "-o", exe, "testdata/macos.c"}
+	if runtime.GOOS == "linux" { // on ARM, others can be at addresses that macOS doesn't have
+		args = append(args, "-no-pie", "-fno-pie")
+	}
+	if b, err := exec.Command(cmp.Or(os.Getenv("CC"), "cc"), args...).CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, b)
 	}
 	out, err := exec.Command(exe, what).Output()
@@ -79,6 +84,42 @@ func TestMacOSStacks(t *testing.T) {
 	}
 	if used := registers(b[len(b)-16:]); int64(used[0]) != -1 || used[1] != 1 {
 		t.Errorf("it's in what to avoid: %v, want none, and unknown", used)
+	}
+}
+
+// A library function that doesn't set the frame pointer, and what it called, lead to
+// its caller only through the stack.
+func TestMacOSHiddenCallers(t *testing.T) {
+	const loop, start = 0x1100, 0x3300
+	b := macos(t, "hides")
+	for range 2 { // both kinds of tables
+		at, caller, other, n := le.Uint64(b), le.Uint64(b[8:]), le.Uint64(b[16:]), 8*le.Uint64(b[24:])
+		got, err := new(Conn).stacks(b[32 : 32+n])
+		b = b[32+n:]
+		want := [][]uint64{
+			{at + 8, loop, caller, other, start},
+			{at + 0x44, loop, start},
+			{at + 0x88, loop, start},
+			{loop, at + 12, caller, other, start},
+			{loop, loop, at + 12, caller, other, start},
+			{loop, caller, start},
+		}
+		if err != nil || len(got) != len(want) {
+			t.Fatalf("%d threads, want %d, and %v", len(got), len(want), err)
+		}
+		for i := range want {
+			if !slices.Equal(got[i].At, want[i]) || got[i].Cut {
+				t.Errorf("%d: %#x, want %#x, cut %v", i, got[i].At, want[i], got[i].Cut)
+			}
+		}
+	}
+}
+
+// A thread that has the frame pointer of the function where it goes on, but isn't there yet.
+func TestMacOSSwitches(t *testing.T) {
+	const want = "seen\nseen\ncan't tell\nseen\ncan't tell\n"
+	if got := string(macos(t, "switches")); got != want {
+		t.Errorf("%q, want %q", got, want)
 	}
 }
 

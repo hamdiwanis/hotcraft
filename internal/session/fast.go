@@ -66,6 +66,7 @@ type faster struct {
 	ready   map[string]*fast // by the unit's key, as are the others
 	queued  map[string]bool
 	refused map[string]refusal
+	united  map[string]*united
 }
 
 // refusal is what a fast compile didn't work for.
@@ -75,11 +76,19 @@ type refusal struct {
 	stamp    string
 }
 
-func (s *Session) startFaster() {
+// startFaster begins to prepare faster compiles, unless another program of the
+// group did.
+func (s *Session) startFaster(all bool) {
 	f := s.quick()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.next != nil {
+		return
+	}
+	f.all = all
 	f.ctx, f.stop = context.WithCancel(context.Background())
 	f.next = make(chan job, 1024)
-	f.ready, f.queued, f.refused = map[string]*fast{}, map[string]bool{}, map[string]refusal{}
+	f.ready, f.queued, f.refused, f.united = map[string]*fast{}, map[string]bool{}, map[string]refusal{}, map[string]*united{}
 	f.wg.Add(1)
 	go func() {
 		defer f.wg.Done()
@@ -93,19 +102,33 @@ func (s *Session) startFaster() {
 				delete(f.queued, u.key)
 				f.mu.Unlock()
 				t := time.Now()
-				done, why, err := s.precompile(u)
+				prepare := s.precompile
+				file, names := u.parts()
+				if file != nil {
+					prepare = func(u *unit) (bool, string, error) { return s.unite(u, file, names) }
+				}
+				done, why, err := prepare(u)
 				for tries := 1; why == changedMeanwhile && tries < 3; tries++ {
 					select {
 					case <-f.ctx.Done():
 						return
 					case <-time.After(settled):
 					}
-					done, why, err = s.precompile(u)
+					done, why, err = prepare(u)
 				}
 				if s.Notice == nil || f.ctx.Err() != nil {
 					continue
 				}
-				if err != nil {
+				if of := filepath.Base(u.Source); file != nil {
+					switch part := filepath.Base(latest(names)[0]); {
+					case err != nil:
+						s.Notice(fmt.Sprintf("saves of %s compile all of %s: %v", part, of, err))
+					case why != "":
+						s.Notice(fmt.Sprintf("saves of %s compile all of %s for now: %s", part, of, why))
+					case done:
+						s.Notice(fmt.Sprintf("saves of %s compile only its part of %s now, which was prepared in %v", part, of, time.Since(t).Round(time.Millisecond)))
+					}
+				} else if err != nil {
 					s.Notice(fmt.Sprintf("saves of %s take the normal compile: %v", filepath.Base(u.Source), err))
 				} else if why != "" {
 					s.Notice(fmt.Sprintf("saves of %s take the normal compile for now: %s", filepath.Base(u.Source), why))
@@ -117,15 +140,19 @@ func (s *Session) startFaster() {
 	}()
 }
 
+// prepares reports whether every source gets its faster compile at once.
+func (f *faster) prepares() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.all
+}
+
 // speedUp prepares the faster compile of a source, unless it's there already.
 func (s *Session) speedUp(u *unit) {
 	f := s.quick()
-	if f.next == nil {
-		return
-	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if !f.queued[u.key] {
+	if f.next != nil && !f.queued[u.key] {
 		select {
 		case f.next <- job{s, u}:
 			f.queued[u.key] = true
@@ -139,10 +166,10 @@ func (s *Session) speedUp(u *unit) {
 func (s *Session) speedUpFirst(all bool) {
 	units := slices.Clone(s.units)
 	changed := func(u *unit) int64 {
-		if fi, err := os.Stat(u.Source); err == nil {
-			return fi.ModTime().UnixNano()
+		if _, names := u.parts(); names != nil {
+			return at(latest(names)[0]).changed
 		}
-		return 0
+		return at(u.Source).changed
 	}
 	slices.SortStableFunc(units, func(a, b *unit) int { return int(min(max(changed(b)-changed(a), -1), 1)) })
 	for i, u := range units {
@@ -187,6 +214,10 @@ func (s *Session) forget(u *unit, f *fast) {
 func (s *Session) drop(u *unit) {
 	s.quick().mu.Lock()
 	f := s.quick().ready[u.key]
+	if g := s.quick().united[u.key]; g != nil {
+		os.RemoveAll(g.dir)
+	}
+	delete(s.quick().united, u.key)
 	delete(s.quick().refused, u.key)
 	s.quick().mu.Unlock()
 	s.lose(func(r *result) bool { return r.u == u })

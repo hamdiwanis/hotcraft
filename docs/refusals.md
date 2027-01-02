@@ -43,7 +43,8 @@ Objects in memory have the old layout, and new code would read them wrongly.
 | Message | Why | What helps |
 |---|---|---|
 | `the layout of App changed` | A struct or class got, lost or moved a field | [Hooks](hooks.md#change-a-struct-and-keep-its-objects) can carry the objects over |
-| `the type of speed changed`<br>`the size of table changed`<br>`table has to be at a multiple of 16 now` | A variable needs another place, more room, or means something else. Constant tables can get more or fewer rows | Give the new one another name: that is a new variable |
+| `the type of speed changed`<br>`the size of table changed`<br>`table has to be at a multiple of 16 now` | A variable needs another place, more room, or means something else. Tables that are constant, or that the program [only reads](patching.md#initial-values), can get more or fewer rows | Give the new one another name: that is a new variable |
+| `commands would get new memory, but the program has changed it, or uses it in code that hcc has no source of` | A table gets more rows, or something that it points to has changed. What uses the old one would go on with that | The same |
 | `limit was a constant in the program, and is a variable now` | It is in a part of the memory that can't be written, or each thread has its own | The same |
 | `the initial value of table changed, perhaps because of the new layout` | A table that the compiler makes for a class isn't the same any more | |
 | `Pet stands for another type now: Dog, and not Cat` | `using Pet = Cat` or a `typedef` changed. The program may have objects that new code would take for the other type. hcc can't tell if there are any | |
@@ -74,7 +75,7 @@ use.
 
 | Message | Why | What helps |
 |---|---|---|
-| `the new global names can't be set up while the program runs: it uses count, which the program may be using too` | Another thread could change `count` at that moment | A `static` in a function |
+| `the new global names can't be set up while the program runs: it uses count, which the program may be using too` | Another thread could change `count` at that moment. It may use variables that the program [only reads](patching.md#initial-values) | A `static` in a function |
 | `the new global names can't be set up while the program runs: it uses count, which the program may have in another form` | The compiler gave `count` another shape in the program | The same |
 | `it uses count, which is new too; save them one after the other`<br>`it uses table, which changed too; save them one after the other`<br>`the new global names can't be set up together with a changed constant or new parameters: add it in a save of its own` | One needs the other to be there already | Two saves |
 | `the new global limit can't be set up apart from the file's others: it is const, and they use it`<br>`the new global names can't be set up apart from the file's others: the file is optimised` | gcc makes one function for all globals of a file, and most of it ran already. The end of the message says why hcc can't cut the new part out | A `static` in a function |
@@ -87,7 +88,7 @@ use.
 
 | Message | Why | What helps |
 |---|---|---|
-| `new thread-local variable: cache`<br>`new thread-local variable in a library: cache`<br>`new thread-local variable in an optimised file: cache`<br>`draw uses the new thread-local variable cache in a way that only works for those of the build` | New ones work in the program itself, but not in libraries, and on Linux not in optimised files | |
+| `new thread-local variable: cache`<br>`new thread-local variable in an optimised file: cache`<br>`new thread-local variable that several libraries may have: cache`<br>`draw uses the new thread-local variable cache in a way that only works for those of the build` | On Linux, new ones don't work in optimised files. An `inline` one doesn't in a library, because others may have to use the same one | For an `inline` one: save a use of it in the program first, and then the one in the library |
 | `there is no room for more thread-locals`<br>`the alignment of the new thread-local cache is too large` | There are 256 KiB for each thread | Put large ones on the heap |
 | `the code that sets up thread-locals changed, and running threads have done that`<br>`the code that sets up new thread-locals uses cache, which the program has already` | Each thread sets up all of a file's thread-locals at once, and only once | Put the new one inside a function, or in a new file |
 | `hcc doesn't know where the thread-local variable cache of a library is` | The program hasn't used it so far | |
@@ -176,6 +177,7 @@ own. Then you can change all of that.
 | `it was compiled in another way`<br>`its file is built with optimisation`<br>`it is built with optimisation`<br>`it has no debug information`<br>`it has no line numbers`<br>`its code is unknown`<br>`it has no code` | hcc needs `-O0 -g` for this |
 | `there is no room for a jump in its loop`<br>`its loop is inside an expression`<br>`its loop is in another function's code`<br>`a register has a value there`<br>`a thread may be where the jump has to go`<br>`the new code is out of reach` | No place in the loop is safe to leave it |
 | `it does something that hotcraft can't follow, such as setjmp or a computed goto`<br>`its stack frame changes its size: alloca, an array of variable size, or a large alignment`<br>`its stack frame has an unusual form`<br>`it has a function inside`<br>`it has instructions that hotcraft doesn't know`<br>`hotcraft can't tell where its variables are`<br>`hotcraft can't tell which variables it uses`<br>`its assembly code changes a register that the function doesn't save here` | The function is too unusual |
+| `it is a coroutine` | It goes on with its old code. See [coroutines](patching.md#coroutines) |
 | `hcc can't see whether it still runs: the stack of a thread can't be read to its start` | On macOS: the thread is on a stack that the program made (a fiber), in a signal handler, or many hundred calls deep, or a file is built with `-fomit-frame-pointer` |
 | `hcc can't see whether it still runs: a process that the program forked doesn't answer` | It is stopped, or the computer is very busy |
 
@@ -183,7 +185,8 @@ And these:
 
 | Message | Why | What helps |
 |---|---|---|
-| `a coroutine changed, and one that waits would go on in the new code: load()` | It has the variables of the old one | Have it call normal functions, and change those |
+| `a coroutine changed, and one that waits would go on in the new code: load()` | Mostly, a changed [coroutine](patching.md#coroutines) goes live. Not if it moved to another file in the same save, if a struct changed that your hooks carry over, or if a pragma or an attribute has gcc optimise it in a file with `-O0` | Save one change after the other, or have it call normal functions, and change those |
+| `a layout changed, and a coroutine that waits may still use the old one: load()` | You changed `load` before. Those that began before go on in their old code | Restart |
 | `the change needs a moment when none of the changed functions run, and hcc can't see which functions are running (ptrace is not available)`<br>`steps changed, and hcc can't tell what has a pointer to it: the stacks of the program's threads can't be read` | Only for optimised files, and for constants | [Allow ptrace](containers.md#ptrace), detach a debugger |
 | `the change needs a moment when none of the changed functions run, and hcc can't see which ones do: main.cpp is built with -fomit-frame-pointer` | On macOS, for an optimised file | Build without that option |
 | `load() is running, and its old code doesn't go with the new`<br>`load() is running and may go on with an earlier result of limit()` | hcc waited a second, and the function hasn't returned. With `-O0`, only if a function that it calls loses its `noreturn` or `noexcept`, gets or loses an attribute such as `ms_abi`, or can throw its first exception, or with gcc if it calls something outside the file for the first time, or if a pragma or an attribute has the compiler optimise something there | Build with `-O0` |
@@ -203,7 +206,8 @@ running program.
 | `the program may still have a pointer to draw, but the new code calls it in another way`<br>`the program may still have a pointer to draw, but the new code has it only as a part of others`<br>`the program may still call draw, which the new code doesn't have, and which was compiled to fit what changed`<br>`the parameters or the result of draw changed, and the program may have a pointer to it`<br>`the parameters or the result of draw changed, and main.cpp uses it` | Old code may reach a function that has changed its ways |
 | `the program hasn't used stderr before, and frame can't reach it without a new build` | Optimised code reaches the variables of a library in a way that only the linker can prepare |
 | `a lambda was added, removed or moved in step()` | hcc can't tell the lambdas of an optimised file apart. It also says so if several of a function changed at once, and what is around and in them doesn't show that each stayed in its place. Change one, save, then the next |
-| `load() is a coroutine, and its optimised code doesn't show what a suspended one keeps` | |
+| `load() is a coroutine, and its optimised code doesn't show what a suspended one keeps` | A constant moved that it uses, and its own code is the same |
+| `a coroutine that began in the old code of load() may still wait, and that code can't go on with the new read()` | You changed `load` before, and now a function that its old code calls. hcc can't see whether one still waits. With `-O0`, this is only for the rare changes that are listed [above](#code-that-is-running) for a function that is running |
 | `util.c is built with -flto, which mixes the functions of different files` | Link-time optimisation isn't supported. This also goes for `-O0` |
 | `the program's code of draw can't be read` | It has instructions that hcc doesn't know |
 | `load() is a coroutine, and a suspended one would go on with other code`<br>`the compiler gives the lambda step() another number without optimisation`<br>`the program may have a pointer to draw, which has no unoptimised form` | `hcc deoptimize` doesn't work for this file |
@@ -286,7 +290,7 @@ hcc stops all threads for a moment to put a patch in.
 | `agent: the program has more than 4096 threads, so they can't all be stopped` | Without ptrace, and on macOS, hcc stops no more than that | On Linux, [allow ptrace](containers.md#ptrace) |
 | `a thread of the program doesn't stop: it waits in the kernel, for example for a program that it starts`<br>`a thread of the program doesn't stop` | In some calls, the kernel stops a thread only when they end. hcc tried for 5 seconds | Save again |
 | `the program starts threads faster than they can be stopped` | There was no moment when all of them stood still | Save again |
-| `the program closed its connection to hotcraft, or replaced itself with exec, and can't be patched anymore; restart it` | `exec` puts another program in its place, which hcc has no part in | `hcc restart` |
+| `the program closed its connection to hotcraft, or replaced itself with exec, and can't be patched anymore; restart it` | `exec` puts another program in its place, which hcc has no part in | `hcc restart`. If it starts itself again that way, use [`-children`](processes.md#a-program-that-starts-itself-again) |
 | `process 1234 shares the program's memory, and hcc can't stop it` | It isn't one of the program's threads, but runs the same code: the program made it with `clone(CLONE_VM)`, or with `vfork` or `posix_spawn` and it hasn't started its own program within a second | Save again when it has ended |
 | `a thread stayed at the start of a function being replaced`<br>`agent: a thread stayed at the start of a function being replaced` | It was about to run the code where the jump has to go, or a signal handler interrupted it there and it goes back when the handler ends. A garbage collector may stop threads like that | Save again |
 | `hcc can't see where a thread comes back to: nothing shows where its stack ends`<br>`agent: hcc can't see where a thread comes back to: nothing shows where its stack ends` | The thread is on a stack that the program made (a coroutine), inside more than 64 MB of other memory. With ptrace, that is a problem only in code without unwind tables | Save again while it is elsewhere, [allow ptrace](containers.md#ptrace), or build with `-fasynchronous-unwind-tables` |
@@ -337,8 +341,8 @@ the program again when that matters.
 | Message | Why | What helps |
 |---|---|---|
 | `a struct changed, and only the program's own objects were carried over` | The [hooks](hooks.md#change-a-struct-and-keep-its-objects) only ran in the program | |
-| `a function's parameters or result changed, and hcc only knows what calls it in the program itself` | The other process may be in the middle of such a call | |
-| `a constant changed, and hcc only knows what points to it in the program itself` | It may have kept a pointer to the old one | |
+| `colors points to red, which changed`<br>`draw() keeps a pointer to red, which changed`<br>`the program has stored a pointer to red, which changed` | The other process has a pointer to the old constant or function, and the program itself has none | |
+| `hcc can't tell what it points to` | It started during the save | Save again |
 | `it lacks libplug.so, which the new code uses`<br>`it has a libplug.so of its own`<br>`it may lack a library that the new code uses` | One of the two loaded the library after the `fork` | Load it before |
 | `it loaded libplug.so itself, which was built with another api.h` | The library is from the last build, and the new code has the new `api.h`. One could take a type or a function of the other for something else | Load it before the `fork` |
 | `the memory for new code is in use` | New code has to be at the same address in each of them, and the other process has something of its own there. It is rare: hcc looks for a place that forks don't use | |

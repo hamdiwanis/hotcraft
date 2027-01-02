@@ -107,7 +107,7 @@ func (t *tracer) restart(th *thread) bool {
 			if syscall.PtraceSetRegs(th.tid, &r) != nil {
 				return false
 			}
-			th.entered = false
+			th.entered, th.waiting = false, false // letting go now would hide that signal from the call
 			ptrace(syscall.PTRACE_SYSCALL, th.tid, 0)
 			return true
 		}
@@ -139,7 +139,7 @@ func (t *tracer) restart(th *thread) bool {
 		ptrace(syscall.PTRACE_SYSCALL, th.tid, 0)
 		return true
 	}
-	if th.signal != 0 || x[0] != eintr || !restartable[c[0]] || c != (call{x[8], c[1], x[1], x[2], x[3], x[4], x[5], r.Sp, r.Pc}) ||
+	if th.signal != 0 || x[0] != eintr || !restartable[c[0]] || c != inCall(&r, c[1]) ||
 		switches(t.pid, th.tid) != th.switches+1 {
 		return false
 	}
@@ -150,6 +150,11 @@ func (t *tracer) restart(th *thread) bool {
 	th.begun = true
 	ptrace(syscall.PTRACE_SYSCALL, th.tid, 0)
 	return true
+}
+
+// inCall returns the call that a thread comes from, whose first argument is gone.
+func inCall(r *syscall.PtraceRegs, first uint64) call {
+	return call{r.Regs[8], first, r.Regs[1], r.Regs[2], r.Regs[3], r.Regs[4], r.Regs[5], r.Sp, r.Pc}
 }
 
 // ignores reports whether a signal does nothing in the program.

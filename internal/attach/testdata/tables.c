@@ -4,9 +4,14 @@
 #include <unistd.h>
 
 void spin(void **stack);
-__asm__(".text\n.globl spin\n.type spin,@function\nspin:\n.cfi_startproc\n"
+#ifdef __aarch64__
+#define LOOP ".cfi_def_cfa sp,16\n.cfi_offset x30,-16\nmov sp,x0\n1: yield\nb 1b\nnop\n"
+#else
+#define LOOP "mov %rdi,%rsp\n1: pause\njmp 1b\nnop\n"
+#endif
+__asm__(".text\n.globl spin\n.type spin,%function\nspin:\n.cfi_startproc\n"
 	".rept 500000\n.cfi_escape 0x2e,0\n.endr\n"
-	"mov %rdi,%rsp\n1: pause\njmp 1b\nnop\n.cfi_endproc\n");
+	LOOP ".cfi_endproc\n");
 
 static void *run(void *p) {
 	puts("ready");

@@ -480,7 +480,7 @@ func (s *Session) jumps(pairs [][2]uint64, back []link.Redirect, debugged bool) 
 		}
 		c.Was = append(c.Was, [2]uint64{h.at, word(now)})
 	}
-	c.Alone, c.Fits, c.Uses = s.only, s.fits, map[uint64][]uint64{}
+	c.Alone, c.Looked, c.Fits, c.Uses = s.only, s.looked, s.fits, map[uint64][]uint64{}
 	for _, r := range lead {
 		uses := s.needs[r.At]
 		if uses == nil {

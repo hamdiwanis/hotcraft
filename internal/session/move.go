@@ -33,6 +33,7 @@ type body struct {
 	of        *part
 	since     map[uint64]int // what link.Program.Renewed says
 	optimised bool
+	data      []string // the names of all that it uses but functions and constants of its file, or nil if that's unknown
 	run       func() (*move.Func, error)
 	like      func() (*move.Func, error) // the same version, compiled as a save is
 	loose     func() (loose, error)      // and for move.Arrange
@@ -64,6 +65,9 @@ type way struct {
 func (s *Session) newBody(p *part, f *obj.File, name, code string, renewed map[uint64]int, at, size uint64) *body {
 	get := sync.OnceValues(func() (*move.Func, error) {
 		if a := find(f, name); a != nil {
+			if a.Coroutine() {
+				return nil, errors.New("it is a coroutine")
+			}
 			fn, err := move.FromObject(f, a)
 			if err == nil {
 				fn.Renew(renewed)
@@ -75,10 +79,23 @@ func (s *Session) newBody(p *part, f *obj.File, name, code string, renewed map[u
 	v := &body{span: span{at, at + size}, at: at, code: code, of: p, since: renewed, run: get, like: get}
 	if a := find(f, name); a != nil {
 		v.optimised = a.Fitted
+		v.data = []string{}
+		for _, r := range a.Relocs {
+			if t := r.Sym.Atom; t == nil || t.Kind != obj.Text && t.Kind != obj.ROData {
+				v.data = append(v.data, r.Sym.Name)
+				if t != nil {
+					v.data = append(v.data, t.Name())
+				}
+			}
+		}
+		slices.Sort(v.data)
+		v.data = slices.Clip(slices.Compact(v.data))
 	}
 	v.loose = sync.OnceValues(func() (loose, error) { return s.compileLoose(v, f, name) })
 	return v
 }
+
+func (v *body) uses(variable string) bool { return v.data == nil || slices.Contains(v.data, variable) }
 
 func (v *body) in(at []uint64) bool { return v.last(at) >= 0 }
 
@@ -261,7 +278,7 @@ func (s *Session) firstCopy(from *part, r link.Redirect) *body {
 // drop frees the object file that a copy was made from.
 func (v *body) drop() {
 	gone := errors.New("no call was left in it")
-	v.gone = true
+	v.gone, v.data = true, nil
 	v.run = func() (*move.Func, error) { return nil, gone }
 	v.like, v.loose = v.run, func() (loose, error) { return loose{}, gone }
 	if v.way != nil {

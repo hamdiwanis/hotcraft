@@ -32,12 +32,14 @@ and [release notes](https://liveplusplus.tech/releases.html).
 | A function that never returns, such as a main loop | [Keeps its old code](https://liveplusplus.tech/docs/documentation.html#limitation_functions_on_the_stack) | Goes on in the new code if the change is inside the loop, otherwise it restarts or says so |
 | Changes that aren't safe | The documentation names no refusal | Refused with a reason, before anything is patched |
 | Shared libraries | Yes | Yes |
-| New thread-local variables | [Not supported](https://liveplusplus.tech/docs/documentation.html#limitation_thread_local_storage) | Yes, but not in shared libraries, and on Linux not in optimised files |
-| Unity builds | [Splits them](https://liveplusplus.tech/docs/documentation.html#unity_file_splitting), so a save compiles only the file that changed | A save compiles the whole unity file |
+| A variable gets another initial value | [Makes no difference](https://liveplusplus.tech/docs/documentation.html#considerations_mutable_data); only a changed constant goes live | Goes live if the program [only reads the variable](patching.md#initial-values) |
+| New thread-local variables | [Not supported](https://liveplusplus.tech/docs/documentation.html#limitation_thread_local_storage) | Yes, but on Linux not in optimised files |
+| Unity builds | [Splits them](https://liveplusplus.tech/docs/documentation.html#unity_file_splitting), so a save compiles only the file that changed | Compiles only the part of the file that changed, if the edit is inside plain functions, and the whole unity file otherwise |
+| C++20 coroutines | Its documentation doesn't mention them | Go live, for those that [begin after the save](patching.md#coroutines) |
 | C++20 modules | Its documentation doesn't mention them | Yes, without header units |
 | Optimised builds | Yes, but not with link-time optimisation | Refuses more changes than in a debug build. Not with link-time optimisation |
 | Optimisation off for one file | Yes | Yes, with [`hcc deoptimize`](restart.md#optimised-code-in-a-debugger) |
-| New globals with a constructor | Not with Clang | Restarts if they use other variables of the program |
+| New globals with a constructor | Not with Clang | Restarts if they use variables that the program changes |
 | Choose the moment of the patch | Yes | Yes, with an [optional header](hooks.md#choose-the-moment) |
 | Breakpoints in patched code | Yes | Yes, with gdb and lldb |
 | After a crash | Skips the instruction or leaves the function, and goes on | Runs the corrected function again or leaves it, and goes on. Starts again if that isn't safe |

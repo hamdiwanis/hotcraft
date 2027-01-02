@@ -98,8 +98,9 @@ To uninstall it, end the programs that run under it, then delete:
 
 - the command: `brew uninstall hotcraft`, or `rm "$(command -v hcc)"`
 - `~/.cache/hotcraft`, on a Mac `~/Library/Caches/hotcraft`. It has the small
-  libraries that hotcraft built, the compile commands that it learned from your
-  builds, the programs of `hcc test`, and its messages from the last run of each program. If you set
+  libraries that hotcraft built, compiled files for a faster start (at most
+  [2 GB](docs/settings.md)), the compile commands that it learned from your builds, the
+  programs of `hcc test`, and its messages from the last run of each program. If you set
   `XDG_CACHE_HOME`, it is in there on Linux
 - the folders called `hotcraft-` and a number in `$TMPDIR` or `/tmp`, and on Linux
   `/tmp/perf-PID.map`, with the process number of your program. There are none,

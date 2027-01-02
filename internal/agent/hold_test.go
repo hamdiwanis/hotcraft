@@ -109,7 +109,7 @@ func welcome(t *testing.T, l net.Listener) *Conn {
 	if _, _, _, err := ReadKnock(in.(*net.UnixConn)); err != nil {
 		t.Fatal(err)
 	}
-	c, err := Welcome(in.(*net.UnixConn), false)
+	c, err := Welcome(in.(*net.UnixConn), false, false)
 	if err != nil {
 		t.Fatal(err)
 	}

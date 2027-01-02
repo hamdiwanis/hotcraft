@@ -156,13 +156,14 @@ int moved() {
 		if runtime.GOOS == "darwin" {
 			c.symbol = "_" + c.symbol
 		}
-		if p := got[c.symbol]; p != c.want {
+		p := got[c.symbol]
+		if p.Number, p.Single = false, false; p != c.want {
 			t.Errorf("%s is at %v, want %v", c.symbol, p, c.want)
 		}
 	}
 	lambda := false
 	for n, p := range got {
-		lambda = lambda || strings.Contains(n, "_ZZ5movedv") && p == (obj.Place{File: "/elsewhere/b.cpp", Line: 2})
+		lambda = lambda || strings.Contains(n, "_ZZ5movedv") && p.File == "/elsewhere/b.cpp" && p.Line == 2
 	}
 	if !lambda {
 		t.Errorf("the lambda isn't in %v", got)
@@ -189,6 +190,7 @@ int fourth(int x) {
 	}
 	return x;
 }
+int (*also)(int) = inner;
 `), 0o600)
 	cxx := os.Getenv("CXX")
 	if cxx == "" {
@@ -198,9 +200,14 @@ int fourth(int x) {
 		if out, err := exec.Command(cxx, "-g", level, "-ffunction-sections", "-c", src, "-o", o).CombinedOutput(); err != nil {
 			t.Fatalf("%v\n%s", err, out)
 		}
-		_, got, err := Places(o)
+		own, got, err := Places(o)
 		if err != nil {
 			t.Fatal(err)
+		}
+		for n, p := range own {
+			if strings.Contains(n, "inner") && !slices.Contains(slices.Concat(slices.Collect(maps.Values(got))...), p) {
+				t.Errorf("%s: inner is %v, and its copies are %v", level, p, got)
+			}
 		}
 		for name, want := range map[string][]int{"first": {2, 3}, "second": {2}, "third": nil, "fourth": {2}} {
 			var lines []int
@@ -248,6 +255,7 @@ func TestPlacesByName(t *testing.T) {
 				if runtime.GOOS == "darwin" {
 					n = strings.TrimPrefix(n, "_")
 				}
+				p.Number, p.Single = false, false
 				at[n] = p
 				lambda = lambda || strings.Contains(n, "plainv") && n != "_Z5plainv" && p == obj.Place{File: source, Line: 4}
 			}
@@ -266,5 +274,51 @@ func TestGlobalsOfNothing(t *testing.T) {
 	}
 	if all, err := Globals(out); err != nil || len(all) > 0 {
 		t.Error(all, err)
+	}
+}
+
+func TestNumber(t *testing.T) {
+	dir := t.TempDir()
+	src, o := filepath.Join(dir, "a.cpp"), filepath.Join(dir, "a.o")
+	os.WriteFile(src, []byte(`extern "C" {
+typedef int whole; typedef void *any; enum kind { a }; enum class large : long { b }; struct one { int *p; }; struct two { long n; int *p; }; struct four { long n[3]; int *p; };
+void none() {}
+int integer() { return 1; }
+const whole named() { return 1; }
+double fraction() { return 1; }
+bool yes() { return true; }
+kind sort() { return a; }
+char letter() { return 1; }
+long wide() { return 1; }
+any pointer() { return nullptr; }
+int &reference() { static int n; return n; }
+large huge() { return large::b; }
+one whole_struct() { return {}; }
+two pair() { return {}; }
+four large_struct() { return {}; }
+__int128 very_wide() { return 1; }
+}
+`), 0o600)
+	cxx := os.Getenv("CXX")
+	if cxx == "" {
+		cxx = "c++"
+	}
+	if out, err := exec.Command(cxx, "-g", "-w", "-O0", "-c", src, "-o", o).CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	got, _, err := Places(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for n, want := range map[string]bool{"none": true, "integer": true, "named": true, "fraction": true, "yes": true, "sort": true, "letter": true,
+		"wide": false, "pointer": false, "reference": false, "huge": false, "whole_struct": false, "pair": false, "large_struct": false, "very_wide": false} {
+		if runtime.GOOS == "darwin" {
+			n = "_" + n
+		}
+		if p, ok := got[n]; !ok || p.Number != want {
+			t.Errorf("%s: %v, want %v", n, p, want)
+		} else if large := strings.HasSuffix(n, "pair") || strings.HasSuffix(n, "large_struct") || strings.HasSuffix(n, "very_wide"); p.Single == large {
+			t.Errorf("%s: %v, and fits into one register: %v", n, p, !large)
+		}
 	}
 }

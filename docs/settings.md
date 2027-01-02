@@ -38,10 +38,12 @@ and `hcc try` don't.
 | `generate` | A command that makes generated code. hcc runs it after a save, before it compiles. Your build has to do the same, because hcc leaves it out when it builds |
 | `generate_from` | A list of the files that this command reads, such as `"protos/*.proto"`. hcc watches them too, and only runs the command when one of them was saved. Without this list, it runs on every save of a source file, which doesn't work with `and` |
 | `on_patch` | Same as `-on-patch`, see below |
+| `children` | Same as `-children`: `true` also edits the program where it [starts itself again](processes.md#a-program-that-starts-itself-again) |
 | `manual` | Same as `-manual`: `true` starts paused, and saves wait for `hcc patch` |
 | `notify` | Same as `-notify`: `true` shows on the desktop what a save led to |
 | `jobs` | How many files hcc compiles at once. Otherwise, two fewer than there are processor cores. Precompiled headers are made on top of that, one at a time, with low priority |
 | `compile_limit` | After how many seconds hcc stops a compile that hangs, and says so. Otherwise 600; `0` is no limit. It doesn't count for your build |
+| `cache_size` | How many MB of compiled files hcc keeps for its next start, which then only compiles what changed. Otherwise 2000; `0` keeps none. All your projects share them, and what wasn't used for longest goes first |
 
 `ignore` and `generate_from` work like `.gitignore`: `"third_party"` or
 `"*.pb.h"` counts in any folder, `"gen/version.h"` only there. `*` stands for

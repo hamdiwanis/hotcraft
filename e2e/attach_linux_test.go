@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -27,9 +28,12 @@ func TestAttachOtherCode(t *testing.T) {
 	code := make([]byte, to-from)
 	mem.ReadAt(code, from)
 	padding := []byte("\x0f\x1f\x80\x00\x00\x00\x00")
+	if runtime.GOARCH == "arm64" {
+		padding = bytes.Repeat([]byte("\x1f\x20\x03\xd5"), 3)
+	}
 	if i := bytes.Index(code, padding); i < 0 {
 		t.Fatal("no byte that doesn't matter")
-	} else if _, err := mem.WriteAt([]byte{1}, from+int64(i+3)); err != nil {
+	} else if _, err := mem.WriteAt([]byte{1}, from+int64(i+4)); err != nil {
 		t.Fatal(err)
 	}
 	a.attach(cmd)

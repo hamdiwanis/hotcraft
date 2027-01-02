@@ -2,6 +2,7 @@ package agent
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -92,7 +93,7 @@ func TestAnotherLibraryInPlace(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, waits := range map[string]string{"first.so": "0", "second.so": "1"} {
-		if out, err := exec.Command("cc", "-shared", "-fPIC", "-Wl,-z,max-page-size=4096", "-DWAITS="+waits, "-o", name, "lib.c").CombinedOutput(); err != nil {
+		if out, err := exec.Command("cc", "-shared", "-fPIC", fmt.Sprintf("-Wl,-z,max-page-size=%d", os.Getpagesize()), "-DWAITS="+waits, "-o", name, "lib.c").CombinedOutput(); err != nil {
 			t.Fatalf("%v\n%s", err, out)
 		}
 	}

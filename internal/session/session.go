@@ -135,8 +135,9 @@ type Session struct {
 	gaps   gaps
 	proved sync.Map // by provedKey
 
-	needs   map[uint64][]uint64 // for each function of a change what agent.Code.Uses says
-	only    string              // why only the program itself can get the change
+	needs   map[uint64][]uint64    // for each function of a change what agent.Code.Uses says
+	only    string                 // why only the program itself can get the change
+	looked  map[*agent.Conn]string // why each fork can't
 	fits    func(agent.Loaded) error
 	brought brought
 	since   int // how many changes there were before
@@ -158,6 +159,8 @@ type Session struct {
 	guest      bool                  // what it has made is for the others too
 	pchs       pchs
 	clang      sync.Map // by compiler
+	compilers  sync.Map // by command
+	shelved    atomic.Bool
 	predefined sync.Map // by the commands that ask for them
 	hidden     sync.Map // sources that turned out to be C++, with their options
 	faster     faster
@@ -183,6 +186,7 @@ type running struct {
 	stopped  map[*Crash]bool      // threads that wait after a crash
 	early    []*Crash             // those that crashed before the last patch, until Crashed returns them
 	replaced map[uint64]*replaced // by the address of the program's own copy
+	resumes  map[uint64]*function // that coroutines which began before a patch go on with, by address
 	calls    calls
 	patched  []Function
 	old      olds
@@ -218,12 +222,15 @@ type Result struct {
 	Added   []string
 	Fresh   []string // new variables that needed code to set them up
 	Kept    []string // variables that keep their value although their initial value changed
+	Set     []string // variables that have their new initial value, as the program only reads them
 	Old     []string // those of libraries, whose files have the old one
 	Stay    []string // functions that Deoptimize had to leave as they are
 	Compile time.Duration
-	Sources int // how many were compiled
-	Fast    int // how many of them with precompiled headers
-	Again   int // and how many weren't, as they had been compiled before
+	Sources int      // how many were compiled
+	Fast    int      // how many of them with precompiled headers
+	Again   int      // and how many weren't, as they had been compiled before
+	Parts   []string // sources in unity files that were compiled without the others
+	Whole   []string // why other unity files were compiled as a whole
 	Link    time.Duration
 	Load    time.Duration
 	Stopped time.Duration  // how long the program stood still
@@ -241,6 +248,7 @@ type Result struct {
 	Without   []string // libraries loaded just now that lack changes, as the program does
 	Late      bool     // the program didn't wait for a library's patches
 	Left      []Left   // functions that no file has any more, but may still run
+	Begun     []string // coroutines: those that began before go on in their old code
 	Ahead     bool     // a library has changes that the program lacks
 	Away      []string // saved sources of libraries that the program hasn't loaded
 	Later     []string // variables in them with another initial value now
@@ -673,15 +681,47 @@ func savedAfter(file string, t time.Time) bool {
 	return at(file).changed > then || touched(file) > then && !texts.kept(file, then)
 }
 
-// Discard deletes what the project's own build made from these files, so that
-// it makes it again. Many build tools only look whether an object file is
-// newer than its source. It is, but without the change, if the source was saved
-// during its compile. And make on macOS doesn't see a save in the same second.
-// It returns those that something else may still be made from, which it doesn't
+// longAgo is the time of an object file that the next build has to make again.
+// For some makefiles (.SECONDARY), one that is gone is no reason to do that.
+var longAgo = time.Unix(1, 0)
+
+// madeAt returns when the build made an object file, if it is still good.
+func madeAt(object string) (time.Time, bool) {
+	fi, err := os.Stat(object)
+	if err != nil || fi.ModTime().Equal(longAgo) {
+		return time.Time{}, false
+	}
+	return fi.ModTime(), true
+}
+
+// Refused deletes those of the discarded object files that a build didn't make
+// again, as its tool doesn't look at times, and reports whether there are any.
+func Refused(discarded []string) bool {
+	some := false
+	for _, o := range discarded {
+		if fi, err := os.Stat(o); err == nil && fi.ModTime().Equal(longAgo) {
+			some = os.Remove(o) == nil || some
+		}
+	}
+	return some
+}
+
+// Discard has the project's own build make again what it made from these files.
+// Many build tools only look whether an object file is newer than its source. It
+// is, but without the change, if the source was saved during its compile. And
+// make on macOS doesn't see a save in the same second. It returns the object
+// files, and those that something else may still be made from, which it doesn't
 // know.
 //
 // A build may not know at all that a file with compiler options was changed.
-func (s *Session) Discard(files []string) (left []string) {
+func (s *Session) Discard(files []string) (discarded, left []string) {
+	again := func(made string) {
+		if os.Chtimes(made, longAgo, longAgo) == nil {
+			discarded = append(discarded, made)
+		} else {
+			os.Remove(made)
+		}
+	}
 	n := &s.around
 	n.built = append(n.built, s.relist()...)
 	now := n.listed
@@ -691,7 +731,7 @@ func (s *Session) Discard(files []string) (left []string) {
 	for src, was := range n.first {
 		if slices.ContainsFunc(now[src], func(e compdb.Entry) bool { return !same(e, was) }) {
 			for _, o := range objects(now[src]) {
-				os.Remove(o)
+				again(o)
 			}
 		}
 	}
@@ -706,16 +746,16 @@ func (s *Session) Discard(files []string) (left []string) {
 			continue
 		}
 		for _, o := range u.objects {
-			os.Remove(o)
+			again(o)
 		}
 		if u.PCHMade != "" {
-			os.Remove(u.PCHMade)
+			again(u.PCHMade)
 		}
 		if len(u.objects) == 0 || u.Modular || u.PCH != "" && u.PCHMade == "" {
 			left = append(left, in...)
 		}
 	}
-	return left
+	return discarded, left
 }
 
 // doubt is about files that were saved while the build compiled them, maybe.
@@ -1001,7 +1041,7 @@ func (s *Session) launch(args []string, held bool) error {
 		return err
 	}
 	path := filepath.Join(dir, "s")
-	if s.door, err = openDoor(path, s.disk.path, agent.FileOf(exe), !os.SameFile(command, exe)); err != nil {
+	if s.door, err = openDoor(path, s.disk.path, agent.FileOf(exe), s.settings.Children || !os.SameFile(command, exe), s.settings.Children); err != nil {
 		return err
 	}
 	s.Cmd = exec.Command(args[0], args[1:]...)
@@ -1164,7 +1204,7 @@ func (s *Session) begun() error {
 // Over is closed when the program has ended that a command started. The command
 // may go on for long before Done.
 func (s *Session) Over() <-chan struct{} {
-	if s.guest || s.Cmd != nil && s.visit.pid == s.Cmd.Process.Pid {
+	if s.guest || s.Cmd != nil && s.visit.pid == s.Cmd.Process.Pid && !s.door.pass {
 		return nil
 	}
 	return s.visit.over
@@ -1195,10 +1235,7 @@ func (s *Session) Signal(sig os.Signal) {
 func (s *Session) speedUpAll() {
 	if mode := os.Getenv("HOTCRAFT_FAST"); mode != "off" && !s.sped { // both are for tests
 		s.sped = true
-		if s.quick().next == nil {
-			s.startFaster()
-			s.quick().all = mode == "all"
-		}
+		s.startFaster(mode == "all")
 		s.speedUpFirst(mode == "all")
 	}
 }
@@ -1312,7 +1349,10 @@ type compiled struct {
 	object []byte
 	by     *fast     // the faster compile that it's from
 	copy   string    // of the source, which that one had
+	part   []string  // of a unity file, the only sources that were compiled; nil if all were
+	whole  string    // why all of them were
 	again  bool      // it's the result of an earlier compile
+	kept   bool      // by an earlier hcc
 	since  time.Time // as in unit
 	began  time.Time // its compile
 }
@@ -1412,7 +1452,7 @@ func (s *Session) attempt(ctx context.Context, u *unit, more ...string) (c compi
 		c.object = nil
 		made := unchanged(append([]string{u.Source}, c.deps...), before, began)
 		c.began = began
-		if c.made = made; made != nil && !c.again {
+		if c.made = made; made != nil && !c.again && c.part == nil {
 			s.store(u, c, object, began, false)
 		}
 		take = func() {
@@ -1437,6 +1477,11 @@ func (s *Session) attempt(ctx context.Context, u *unit, more ...string) (c compi
 
 // compileAny compiles a unit, the fast way if it can.
 func (s *Session) compileAny(ctx context.Context, u *unit, keep string) (c compiled, err error) {
+	part, ok, err := s.compilePart(ctx, u, keep)
+	if ok {
+		return part, err
+	}
+	defer func() { c.whole = part.whole }()
 	if f, src := s.usable(u); f != nil {
 		s.show(ctx, u)
 		if c, err = s.compileWith(ctx, u, f, src, keep); err == nil || ctx.Err() != nil {
@@ -1495,14 +1540,7 @@ func (s *Session) hidesCxx(u *unit) bool {
 }
 
 func (s *Session) compileIn(ctx context.Context, dir string, u *unit, f *fast, src, keep string) (c compiled, err error) {
-	defer func() {
-		if err == nil {
-			c.file.Made = u.counted(c.file.Made, append(slices.Clone(c.all), u.Source)) // with all headers
-		}
-		if err == nil && u.optimised == nil {
-			err = s.sameMacros(ctx, &u.Entry, c.deps)
-		}
-	}()
+	defer func() { err = s.complete(ctx, &c, u, err) }()
 	if u.in != nil {
 		defer func() { c.deps, c.all = u.in.names(c.deps), u.in.names(c.all) }()
 	}
@@ -1554,6 +1592,17 @@ func (s *Session) compileIn(ctx context.Context, dir string, u *unit, f *fast, s
 		c.deps, c.all = merge(c.deps, f.deps), append(append(c.all, u.Source), f.all...)
 	}
 	return s.read(c, o, u, f, keep)
+}
+
+func (s *Session) complete(ctx context.Context, c *compiled, u *unit, err error) error {
+	if err != nil {
+		return err
+	}
+	c.file.Made = u.counted(c.file.Made, append(slices.Clone(c.all), u.Source)) // with all headers
+	if u.optimised != nil {
+		return nil
+	}
+	return s.sameMacros(ctx, &u.Entry, c.deps)
 }
 
 // read reads the object file that a compile made, the fast way if f isn't nil.
@@ -1828,14 +1877,18 @@ func (s *Session) save(files map[string]bool, hit map[*unit]bool, waiting bool, 
 		s.together(units, err)
 	}()
 	for i, u := range units {
-		u.edited = u.edited || files[u.Source]
+		u.edited = u.edited || files[u.Source] || u.unites(files)
 		if objs[i].fast {
 			did.Fast++
 		}
 		if objs[i].again {
 			did.Again++
 		}
-		if u.edited && (objs[i].again || !objs[i].fast) {
+		did.Parts = append(did.Parts, objs[i].part...)
+		if objs[i].whole != "" {
+			did.Whole = append(did.Whole, demangle([]string{fmt.Sprintf("all of %s, as %s", filepath.Base(u.Source), objs[i].whole)})[0])
+		}
+		if u.edited && (objs[i].again || !objs[i].fast && objs[i].part == nil) {
 			defer s.speedUp(u)
 		}
 	}

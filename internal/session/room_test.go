@@ -69,7 +69,7 @@ func housed(t *testing.T, jump, exe, size uint64) *house {
 }
 
 func aModule(name string, jump, at uint64) *module {
-	return &module{path: name, prog: &link.Program{JumpSize: jump, Page: 4096}, at: agent.Image{From: at, To: at + mib}}
+	return &module{path: name, prog: &link.Program{JumpSize: jump, Page: 4096, Blocks: new(uint64)}, at: agent.Image{From: at, To: at + mib}}
 }
 
 func (m *module) spend(code, data uint64) {
@@ -126,7 +126,7 @@ func TestGrow(t *testing.T) {
 		t.Fatalf("%#x %v", h.exe.left(), err)
 	}
 
-	h.exe.prog.Blocks = link.ThreadLocals * 9 / 10
+	*h.exe.prog.Blocks = link.ThreadLocals * 9 / 10
 	if text := h.filling(); len(text) != 1 || text[0] != "the memory for new thread-local variables is 89% full: the program needs a restart before long" {
 		t.Errorf("%q", text)
 	}

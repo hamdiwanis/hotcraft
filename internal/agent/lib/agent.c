@@ -418,6 +418,7 @@ static uint64_t moves(void); // that, and how many were closed
 #ifdef __APPLE__
 #include <libkern/OSCacheControl.h>
 #include <mach-o/dyld.h>
+#include <mach-o/getsect.h>
 #include <mach-o/loader.h>
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
@@ -833,7 +834,119 @@ static int began(uint64_t at, uint64_t sp, uint64_t *low) {
 	return 1;
 }
 
+// Where a library has its code and its compact unwind table. A new one is at the
+// end, so that a walk needs no lock.
+static struct unwinds {
+	uint64_t from, to;
+	const unsigned char *info;
+} unwinds[16384];
+static size_t nunwinds;
+
+static uint32_t word(const unsigned char *at) { return *(const uint32_t *)(const void *)at; }
+
+// entry_before returns the last of n entries that begins at or before an offset, or n.
+static size_t entry_before(const unsigned char *at, size_t n, size_t size, uint32_t mask, uint64_t off) {
+	size_t from = 0, to = n;
+	while (from < to) {
+		size_t mid = (from + to) / 2;
+		if ((word(at + mid * size) & mask) <= off) from = mid + 1;
+		else to = mid;
+	}
+	return from ? from - 1 : n;
+}
+
+static int is_call(uint32_t code) { return code >> 26 == 0x25 || (code & 0xfefff000) == 0xd63f0000; }
+
+// unlinked reports whether a function with an address in it may save where it returns to,
+// but leave the frame pointer as it is, as __cxa_begin_catch does. Its caller isn't
+// among those that frame pointers lead to. Only a function with an entry of its own
+// for debuggers, in DWARF, can be one.
+static int unlinked(uint64_t at) {
+	enum { IN_PAGE = 0xffffff, DWARF = 3 };
+	const struct unwinds *u = unwinds, *end = u + __atomic_load_n(&nunwinds, __ATOMIC_ACQUIRE);
+	while (u < end && (at < u->from || at >= u->to)) u++;
+	if (u == end || word(u->info) != 1) return 0;
+	const unsigned char *info = u->info, *index = info + word(info + 20);
+	size_t pages = word(info + 24), common = word(info + 8), i = entry_before(index, pages, 12, ~0u, at - u->from);
+	if (i + 1 >= pages || !word(index + i * 12 + 4)) return 0;
+	const unsigned char *page = info + word(index + i * 12 + 4), *list = page + (word(page + 4) & 0xffff);
+	size_t n = word(page + 4) >> 16, k;
+	uint64_t base = u->from, next = word(index + (i + 1) * 12);
+	uint32_t how;
+	if (word(page) == 2) {
+		if ((k = entry_before(list, n, 8, ~0u, at - base)) == n) return 0;
+		how = word(list + k * 8 + 4);
+		if (k + 1 < n) next = word(list + (k + 1) * 8);
+		list += k * 8;
+	} else {
+		uint32_t first = word(index + i * 12);
+		base += first;
+		if ((k = entry_before(list, n, 4, IN_PAGE, at - base)) == n) return 0;
+		uint32_t which = word(list + k * 4) >> 24;
+		how = which < common ? word(info + word(info + 4) + which * 4) : word(page + (word(page + 8) & 0xffff) + (which - common) * 4);
+		next = k + 1 < n ? word(list + (k + 1) * 4) & IN_PAGE : next - first;
+		list += k * 4;
+	}
+	if ((how >> 24 & 15) != DWARF) return 0;
+	const unsigned char *code = (const unsigned char *)(uintptr_t)base;
+	for (uint64_t off = word(list) & (word(page) == 2 ? ~0u : IN_PAGE); off < next; off += 4) {
+		uint32_t c = word(code + off);
+		if ((c & 0xffc003ff) == 0x910003fd) return 0; // add x29, sp, #n
+		if (is_call(c)) return 1;
+	}
+	return 0; // it calls nothing
+}
+
+// hidden adds the addresses after a call on a part of a stack. It returns how many
+// frames has then, or 0 if it can't be sure.
+static uint64_t part[8192];
+static size_t hidden(size_t n, size_t max, uint64_t from, uint64_t to) {
+	mach_vm_size_t got = 0;
+	from = (from + 7) & ~7ull;
+	if (from >= to) return n;
+	if (to - from > sizeof part || mach_vm_read_overwrite(mach_task_self(), from, to - from, (mach_vm_address_t)part, &got) || got != to - from) return 0;
+	for (size_t i = 0; i < got / 8; i++) {
+		uint64_t at = part[i] & 0x7fffffffffff;
+		uint32_t code;
+		mach_vm_size_t c = 0;
+		if (at < 4096 || at % 4 || mach_vm_read_overwrite(mach_task_self(), at - 4, sizeof code, (mach_vm_address_t)&code, &c) || !is_call(code)) continue;
+		if (n == max) return 0;
+		frames[n++] = at;
+	}
+	return n;
+}
+
+static struct answer {
+	uint64_t at;
+	int (*of)(uint64_t);
+	int is;
+} answers[256];
+
+// switches reports whether a thread is about to go on in another function, as at the
+// end of a throw or a longjmp: it has the frame pointer from there already, which the
+// code loads from a place that isn't on the stack.
+static int switches(uint64_t pc) {
+	uint32_t code[48];
+	mach_vm_size_t got = 0;
+	if (mach_vm_read_overwrite(mach_task_self(), pc - sizeof code, sizeof code, (mach_vm_address_t)code, &got) || got != sizeof code) return 0;
+	for (size_t i = sizeof code / sizeof *code; i--;) {
+		uint32_t c = code[i], base = c >> 5 & 31;
+		if ((c & 0xfffff800) == 0xd65f0800 || (c & 0xfffffc1f) == 0xd65f0000) return 0; // ret: the rest is another function
+		int pair = (c & 0xffc00000) == 0xa9400000 && ((c & 31) == 29 || (c >> 10 & 31) == 29), one = (c & 0xffc0001f) == 0xf940001d;
+		if ((pair || one) && base != 31 && base != 29) return 1;
+	}
+	return 0;
+}
+
+// Threads often wait in the same functions, so this keeps the answers of one walk.
+static int answer(int (*of)(uint64_t), uint64_t at) {
+	size_t i = (at >> 2) % (sizeof answers / sizeof *answers);
+	if (answers[i].at != at || answers[i].of != of) answers[i] = (struct answer){at, of, of(at)};
+	return answers[i].is;
+}
+
 static size_t walk(void) {
+	memset(answers, 0, sizeof answers);
 	size_t n = 0, max = sizeof frames / sizeof *frames - 6;
 	task_t self = mach_task_self();
 	int missing = 0;
@@ -859,9 +972,9 @@ static size_t walk(void) {
 		if (never_ran(&t)) continue;
 		n += 6;
 		frames[n++] = t.pc;
-		frames[n++] = t.link;
-		uint64_t fp = t.fp, first = t.sp;
-		int cut = interrupts(head[6]);
+		frames[n++] = t.link & 0x7fffffffffff;
+		uint64_t fp = t.fp, first = t.sp, from = t.sp;
+		int cut = interrupts(t.pc) || answer(switches, t.pc), skipped = answer(unlinked, t.pc) || answer(unlinked, head[7] - 1);
 		head[3] = first;
 		for (int depth = 0; fp; depth++) {
 			if (depth == 512 || n == max) {
@@ -874,9 +987,15 @@ static size_t walk(void) {
 				cut = 1;
 				break;
 			}
+			if (skipped) {
+				size_t all = hidden(n, max - 1, from, fp);
+				if (all) n = all;
+				else cut = 1;
+			}
 			frames[n++] = pair[1] & 0x7fffffffffff; // without a pointer signature
-			first = fp;
+			first = fp, from = fp + 16;
 			cut |= interrupts(frames[n - 1]);
+			skipped = answer(unlinked, frames[n - 1] - 1);
 			if (pair[0] <= fp) {
 				cut |= pair[0] != 0; // on another stack
 				break;
@@ -966,11 +1085,30 @@ static long in_use(void) {
 
 static useconds_t longer(useconds_t t) { return t; }
 static void take_signal(int sig) { (void)sig; }
+static void unwinds_added(const struct mach_header *mh, intptr_t slide) {
+	(void)slide;
+	unsigned long size = 0, info = 0;
+	uint64_t text = (uintptr_t)getsegmentdata((const void *)mh, SEG_TEXT, &size);
+	const unsigned char *table = getsectiondata((const void *)mh, SEG_TEXT, "__unwind_info", &info);
+	size_t i = 0;
+	while (i < nunwinds && unwinds[i].to) i++;
+	if (!text || !table || i == sizeof unwinds / sizeof *unwinds) return;
+	unwinds[i].from = text, unwinds[i].info = table;
+	__atomic_store_n(&unwinds[i].to, text + size, __ATOMIC_RELEASE);
+	if (i == nunwinds) __atomic_store_n(&nunwinds, i + 1, __ATOMIC_RELEASE);
+}
+static void unwinds_removed(const struct mach_header *mh, intptr_t slide) {
+	(void)slide;
+	for (size_t i = 0; i < nunwinds; i++)
+		if (unwinds[i].from == (uintptr_t)mh) __atomic_store_n(&unwinds[i].to, 0, __ATOMIC_RELEASE);
+}
 static void agent_init(void) {
 	if (loaded) return;
 	trampoline = (uint64_t)(uintptr_t)dlsym(RTLD_DEFAULT, "_sigtramp") & 0x7fffffffffff;
 	_dyld_register_func_for_add_image(image_added);
 	_dyld_register_func_for_remove_image(image_removed);
+	_dyld_register_func_for_add_image(unwinds_added);
+	_dyld_register_func_for_remove_image(unwinds_removed);
 }
 static void find_spare(struct spare *s) { memset(s, 0, sizeof *s); }
 #endif
@@ -1866,7 +2004,7 @@ static struct block *blocks;
 static int add_thread_local(uint64_t at, const void *p, uint64_t n) {
 	if (at + n > TLS_SIZE) return FAIL("the memory for new thread-locals is full");
 	memcpy(tls_image + at, p, n);
-	__atomic_store_n(&tls_used, at + n, __ATOMIC_SEQ_CST);
+	if (at + n > tls_used) __atomic_store_n(&tls_used, at + n, __ATOMIC_SEQ_CST);
 	// A thread that gets its block now either finds the new size or is in the list.
 	for (struct block *b = __atomic_load_n(&blocks, __ATOMIC_SEQ_CST); b; b = b->next) memcpy((void *)(uintptr_t)(block_data(b) + at), p, n);
 	return 0;
@@ -2778,6 +2916,9 @@ static ssize_t pointers(const struct piece *in, size_t nin) {
 #ifdef __APPLE__
 	    {(uintptr_t)avoid, (uintptr_t)avoid + sizeof avoid},
 	    {(uintptr_t)frames, (uintptr_t)frames + sizeof frames},
+	    {(uintptr_t)part, (uintptr_t)part + sizeof part},
+	    {(uintptr_t)unwinds, (uintptr_t)unwinds + sizeof unwinds},
+	    {(uintptr_t)answers, (uintptr_t)answers + sizeof answers},
 #else
 	    {(uintptr_t)exposed, (uintptr_t)exposed + sizeof exposed},
 	    {(uintptr_t)pages, (uintptr_t)pages + sizeof pages},
@@ -2840,8 +2981,17 @@ static int list_images(int fd) {
 
 // To ThreadSanitizer, memcpy would be a write by the program.
 static void put(void *to, const void *from, size_t n) {
-	volatile unsigned char *t = to;
-	for (const unsigned char *f = from; n--;) *t++ = *f++;
+	unsigned char *t = to;
+	const unsigned char *f = from;
+	for (size_t w; n; t += w, f += w, n -= w) { // a thread that reads a number gets a whole one
+		for (w = 8; w > n || (uintptr_t)t % w;) w /= 2;
+		uint64_t v = 0;
+		memcpy(&v, f, w);
+		if (w == 8) *(volatile uint64_t *)t = v;
+		else if (w == 4) *(volatile uint32_t *)t = (uint32_t)v;
+		else if (w == 2) *(volatile uint16_t *)t = (uint16_t)v;
+		else *(volatile unsigned char *)t = (unsigned char)v;
+	}
 }
 
 // The next hcc that attaches reads this from outside, and uses this copy of the
@@ -3343,7 +3493,7 @@ static int enter(int fd) {
 	if (greet(fd)) return -1;
 	if (held && !requests(fd)) return -1;
 	sigset_t mask;
-	if (!joined && !pthread_sigmask(SIG_SETMASK, 0, &mask)) crash_init(&mask);
+	if (!pthread_sigmask(SIG_SETMASK, 0, &mask)) crash_init(&mask);
 	int rc = start_serving(fd);
 	if (rc) crash_end();
 	return rc;
@@ -3418,7 +3568,7 @@ static void follow_forks(void) {
 }
 
 // hotcraft_connect is what a debugger calls after loading the agent into a
-// program that is already running. Its crashes stay its own.
+// program that is already running.
 __attribute__((visibility("default"))) int hotcraft_connect(const char *path) {
 	hotcraft_idle = 0;
 	snprintf(link_to.path, sizeof link_to.path, "%s", path);
@@ -3440,6 +3590,7 @@ __attribute__((visibility("default"))) void *hotcraft_attach(const struct attach
 	char c;
 	hotcraft_idle = 0;
 	if (greet(on_link(a.fd))) return 0;
+	crash_init(0);
 	// The first request comes when hotcraft is done with the memory it used.
 	if (recv(a.fd, &c, 1, MSG_PEEK) == 1) munmap(a.mem, a.size);
 	return serve((void *)(intptr_t)a.fd);
@@ -3484,13 +3635,14 @@ __attribute__((constructor)) static void start(void) {
 		return;
 	}
 	held = getenv("HOTCRAFT_HOLD") != 0;
-	// Programs this one starts are not being edited.
-	unsetenv("HOTCRAFT_SOCKET");
 	unsetenv("HOTCRAFT_HOLD");
-	leave_list("DYLD_INSERT_LIBRARIES", ":");
-	leave_list("LD_PRELOAD", ": ");
+	if (!(yes & 4)) { // else what this one starts has to knock too
+		unsetenv("HOTCRAFT_SOCKET");
+		leave_list("DYLD_INSERT_LIBRARIES", ":");
+		leave_list("LD_PRELOAD", ": ");
+	}
 	joined = 0;
 	if (enter(fd)) return;
 	follow_forks();
-	if (yes == 2) wait_begun();
+	if (yes & 2) wait_begun();
 }

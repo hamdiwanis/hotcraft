@@ -206,6 +206,85 @@ func TestForksBehind(t *testing.T) {
 	}
 }
 
+// What a fork has a pointer to is looked up in that fork.
+func TestForksPointers(t *testing.T) {
+	t.Parallel()
+	for _, level := range []string{"-O0", "-O2"} {
+		t.Run(level, func(t *testing.T) { t.Parallel(); testForksPointers(t, level) })
+	}
+}
+
+func testForksPointers(t *testing.T, level string) {
+	a := buildFiles(t, map[string]string{
+		"main.c": `#include <stdio.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+static long now(void) { struct timespec t; clock_gettime(CLOCK_REALTIME, &t); return t.tv_sec * 1000L + t.tv_nsec / 1000000; }
+static const char *const words[] = {"one", "two"};
+static const int limits[] = {1, 2};
+static const int *kept, *volatile seen;
+__attribute__((noinline)) static int scale(int n) { return n * 10; }
+__attribute__((noinline)) static int scaled(int n) { return scale(n); }
+__attribute__((noinline)) static int limit(int i) { seen = &limits[i]; int n = *seen; seen = 0; return n; }
+__attribute__((noinline)) static const char *word(int i) { return words[i]; }
+__attribute__((noinline)) static void print(const char *name, int n) {
+	char line[200];
+	int len = snprintf(line, sizeof line, "name=%s pid=%d n=%d word=%s limit=%d scaled=%d kept=%d t=%ld\n", name, (int)getpid(), n, word(1), limit(1), scaled(n % 2 + 1), kept ? *kept : 0, now());
+	if (write(1, line, len) != len) _exit(1);
+}
+__attribute__((noinline)) static void keep(void) { kept = &limits[0]; }
+__attribute__((noinline)) static void work(const char *name) {
+	if (!strcmp(name, "keeper")) keep();
+	for (int n = 1;; n++) { print(name, n); usleep(10000); }
+}
+int main(void) {
+	if (!fork()) work("keeper");
+	if (!fork()) work("worker");
+	work("main");
+}
+`,
+	}, func(string) []string { return []string{"-g", level, "-fPIC"} })
+	a.start(os.Getenv("HOTCRAFT_FAST"), nil)
+	pid := map[string]string{}
+	for _, n := range []string{"main", "worker", "keeper"} {
+		pid[n] = a.from(n)["pid"]
+	}
+	want := func(who string, pairs ...string) {
+		t.Helper()
+		a.want(a.from(who), append(pairs, "pid", pid[who])...)
+	}
+	all := func(pairs ...string) {
+		t.Helper()
+		for n := range pid {
+			want(n, pairs...)
+		}
+	}
+	edit := func(forks string, pairs ...string) string {
+		t.Helper()
+		from := len(a.snapshot(&a.log))
+		contains(t, a.edit("main.c", pairs...), "✓ patched", "also in "+forks)
+		return strings.Join(a.snapshot(&a.log)[from:], "\n")
+	}
+	edit("2 processes it forked", `"two"`, `"second"`)
+	all("word", "second", "limit", "2")
+	edit("2 processes it forked", "scale(int n) { return n * 10; }", "scale(int n, int by) { return n * by; }", "return scale(n);", "return scale(n, 7);")
+	all("word", "second")
+	for n := range pid {
+		if st := a.from(n); st.num("scaled")%7 != 0 {
+			t.Errorf("%s has the wrong arguments: %v", n, st)
+		}
+	}
+	edit("the process it forked", "limits[] = {1, 2}", "limits[] = {3, 4}")
+	a.waitLog("(pid " + pid["keeper"] + "): kept points to limits, which changed")
+	want("main", "limit", "4", "kept", "0")
+	want("worker", "limit", "4", "kept", "0")
+	want("keeper", "limit", "2", "kept", "1", "word", "second")
+	edit("the process it forked", `"second"`, `"third"`)
+	want("worker", "word", "third", "limit", "4")
+	want("keeper", "word", "second", "limit", "2", "kept", "1")
+}
+
 // The hooks of a program carry over its own objects, not those of a fork.
 func TestForkKeepsLayout(t *testing.T) {
 	t.Parallel()

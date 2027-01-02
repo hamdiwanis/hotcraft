@@ -2,6 +2,43 @@
 
 What changes for people who use hotcraft. The newest version comes first.
 
+## Unreleased
+
+- `hcc attach` also works on Linux on ARM.
+- After `hcc attach`, a program that crashes waits for the next save and goes on from there, as
+  one that hcc started.
+- hcc starts faster: it keeps what the compiler made of your files, so the next start only
+  compiles those that changed. That takes up to 2 GB in its cache, or what `cache_size` in
+  [`hotcraft.json`](docs/settings.md) says.
+- With `-build`, hcc says so when you save `CMakeLists.txt`, a `Makefile` or the like, and then
+  builds at the next restart.
+- With `-children`, hcc also edits the processes of the same program that your program starts
+  itself, and goes on with a program that starts itself again with `exec`. See
+  [the manual](docs/processes.md#a-program-that-starts-itself-again).
+- A new initial value, such as another number in `static float speed = 5`, goes live at once if
+  the program only reads the variable. That also works for texts, and for tables and structs,
+  and such a table can get more rows. Until now, it always needed a restart. [When it does](docs/patching.md#initial-values) is in the manual.
+- Processes that the program forked also get a changed constant or table, and a function with
+  other parameters. Until now, they stayed behind for good after such a save.
+- A new global with a constructor can use variables of the program that the program only reads,
+  as in `static std::vector<int> cells(width);`. Until now, that needed a restart.
+- New thread-local variables also work in shared libraries.
+- A changed C++20 coroutine goes live. Those that began before the save go on in their old code
+  until they end, and hcc says so. Until now, hcc asked for a restart. What is still refused is
+  in [When hcc refuses](docs/refusals.md).
+- In a unity build, a save compiles only the part of the unity file that you edited, if the
+  edit is inside plain functions. Until now, every save compiled all of it. What still
+  compiles all of it is in [build systems](docs/build-systems.md#precompiled-headers-unity-builds-and-modules).
+- With `-build`, hcc deleted object files that the build had to make again, and some makefiles,
+  such as PostgreSQL's, then never made them. The next build failed until a `make clean`. Now
+  hcc only gives them an old date.
+- On Linux on ARM, a save could, very rarely, make a program miss a signal that it waited for in
+  `epoll_pwait` or a similar call.
+- In an optimised program, hcc could overlook a running function that was just catching a C++
+  exception. It then said "patched", and if the old code of that function didn't go with the
+  new, the program could crash. Now hcc sees the function, or looks again a moment later.
+- With several programs in one hcc, hcc itself could, rarely, crash at the first `hcc patch`.
+
 ## 0.2.0 (1 January 2027)
 
 - hotcraft runs on Linux on ARM (arm64), with gcc and clang. `hcc attach` doesn't work there

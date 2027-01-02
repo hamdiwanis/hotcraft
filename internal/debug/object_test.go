@@ -16,6 +16,7 @@ import (
 
 	"github.com/hamdiwanis/hotcraft/internal/link"
 	"github.com/hamdiwanis/hotcraft/internal/obj"
+	"github.com/hamdiwanis/hotcraft/internal/unity"
 )
 
 const before = `static int hidden = 5;
@@ -207,6 +208,87 @@ func TestObject(t *testing.T) {
 			}
 			if file, line := Line(b, same); file != "" || line != 0 {
 				t.Errorf("a function that wasn't loaded is at %s:%d", file, line)
+			}
+		})
+	}
+}
+
+// New code can be from a compile of only a part of a unity file. In Mach-O, the lines of all
+// its functions count from the first, which may not be loaded.
+func TestObjectOfPart(t *testing.T) {
+	const mark = "void " + unity.Mark + "(void) __attribute__((noreturn));\n"
+	const other = "static int other(int n) { return n; }\nint third(void) { return other(3); }\n"
+	const main = "static int ratio(int a, int b);\nint first(void) { return ratio(6, 3) + other(1); }\nstatic int ratio(int a, int b) { return a / b; }\n"
+	now := strings.Replace(main, "return a / b;", "\n\tint half = a / b;\n\treturn half;\n", 1)
+	scan, ok := unity.Scan(other)
+	if !ok {
+		t.Fatal("it can't be read")
+	}
+	rest := scan.Without(unity.Body, func(int) bool { return true })
+	for _, cc := range [][]string{{"gcc"}, {"clang"}, {"clang", "-target", "arm64-apple-macos13", "-gdwarf-4"}, {"clang", "-target", "arm64-apple-macos13", "-gdwarf-5"}} {
+		t.Run(strings.Join(cc, " "), func(t *testing.T) {
+			mac := len(cc) > 2
+			if !mac && (runtime.GOOS != "linux" || runtime.GOARCH != "amd64") {
+				t.Skip("another object format")
+			}
+			file := func(a, b string) *obj.File {
+				return compile(t, cc, mark+"#line 1 \"/p/a.c\"\n"+a+"\n#line 1 \"/p/b.c\"\n"+b)
+			}
+			whole := file(other, main)
+			name := func(s string) string { return s }
+			if mac {
+				name = func(s string) string { return "_" + s }
+			}
+			whole.Places = map[string]obj.Place{name("first"): {File: "/p/b.c"}, name("ratio"): {File: "/p/b.c"}}
+			next, names, why := whole.Graft(obj.Part{Was: file(rest, main), Is: file(rest, now), Mark: unity.Mark, Source: "/p/b.c"})
+			if why != "" || !slices.Equal(names, []string{name("ratio")}) {
+				t.Fatalf("changed %v: %s", names, why)
+			}
+			p := &link.Program{
+				Globals: map[string]*link.Known{name("first"): {Addr: same, Size: 64}, name("third"): {Addr: last, Size: 64}},
+				Locals:  map[string]map[string]*link.Known{"a.c": {name("ratio"): {Addr: old, Size: 64}, name("other"): {Addr: shared, Size: 64}}},
+				Objects: map[string]*obj.File{}, Partial: map[string]bool{},
+				Lookup: func(string) (uint64, error) { return 0, nil },
+				Page:   0x4000, Code: code, CodeEnd: code + 1<<20, DataAt: data, DataEnd: data + 1<<20, JumpSize: 4,
+			}
+			p.Baseline("a.c", whole)
+			out, err := p.Link([]link.Change{{Source: "a.c", New: next}})
+			if err != nil || len(out.Redirects) != 1 || len(out.Loaded) != 1 {
+				t.Fatalf("%v, %+v", err, out)
+			}
+			b, err := Object(out, out.Loaded[0], nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			seen := map[int]bool{}
+			for off := uint64(0); off < 32; off += 4 {
+				if file, line := Line(b, out.Redirects[0].To+off); file != "/p/b.c" && file != "" || line != 0 && (line < 3 || line > 6) {
+					t.Errorf("ratio+%d is %s:%d", off, file, line)
+				} else {
+					seen[line] = true
+				}
+			}
+			if !seen[3] || !seen[4] {
+				t.Errorf("lines of ratio: %v", seen)
+			}
+			e, err := elf.NewFile(bytes.NewReader(b))
+			if err != nil {
+				t.Fatal(err)
+			}
+			d, err := e.DWARF()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for r := d.Reader(); ; {
+				x, err := r.Next()
+				if err != nil {
+					t.Fatal(err)
+				} else if x == nil {
+					break
+				}
+				if low, _ := x.Val(dwarf.AttrLowpc).(uint64); x.Tag == dwarf.TagSubprogram && x.Val(dwarf.AttrName) == "ratio" && low != out.Redirects[0].To {
+					t.Errorf("ratio is at %#x, want %#x", low, out.Redirects[0].To)
+				}
 			}
 		})
 	}

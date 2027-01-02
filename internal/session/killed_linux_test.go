@@ -344,12 +344,6 @@ func TestKilledPatching(t *testing.T) {
 			if err == nil {
 				target.Close()
 			}
-			if runtime.GOARCH != "amd64" {
-				if err == nil || !strings.Contains(err.Error(), "doesn't work on this kind of machine yet") {
-					t.Errorf("another hcc says %v", err)
-				}
-				return
-			}
 			if c.patched == nil && err != nil {
 				t.Fatalf("nothing was patched, but another hcc says %v", err)
 			}

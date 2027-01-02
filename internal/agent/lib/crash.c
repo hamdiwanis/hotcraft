@@ -387,10 +387,18 @@ static void on_crash(int sig, siginfo_t *si, void *arg) {
 	errno = saved;
 }
 
+// swap_handler replaces a handler, 0 for the default. If a running program has set
+// another one meanwhile, it gets that back.
+static void swap_handler(int sig, const struct sigaction *by, void (*from)(int, siginfo_t *, void *)) {
+	struct sigaction was;
+	if (!sigaction(sig, by, &was) && (from ? was.sa_sigaction != from : was.sa_handler != SIG_DFL)) sigaction(sig, &was, 0);
+}
+
 // crash_init leaves signals alone that the program or its environment handles
 // already. A handler that the program installs later replaces this one.
 static void crash_init(const sigset_t *mask) {
-	first_mask = *mask;
+	sigemptyset(&first_mask);
+	if (!joined) first_mask = *mask;
 	home = getpid();
 	// Looking them up in a crash could need the loader's lock.
 	exceptions = (struct exceptions * (*)(void)) dlsym(RTLD_DEFAULT, "__cxa_get_globals_fast");
@@ -399,13 +407,13 @@ static void crash_init(const sigset_t *mask) {
 	// For a stack overflow. Only this thread gets one: the others belong to
 	// the program.
 	stack_t old;
-	if (!sigaltstack(0, &old) && (old.ss_flags & SS_DISABLE)) {
+	if (!joined && !sigaltstack(0, &old) && (old.ss_flags & SS_DISABLE)) {
 		void *p = mmap(0, SPARE_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
 		stack_t st = {.ss_sp = p, .ss_size = SPARE_SIZE};
 		if (p != MAP_FAILED && !sigaltstack(&st, 0)) spare_stack = (uintptr_t)p;
 	}
 #ifdef __linux__
-	see_main();
+	if (!joined) see_main();
 #endif
 	for (size_t i = 0; i < NSIGNALS; i++) {
 		struct sigaction sa, was;
@@ -417,7 +425,7 @@ static void crash_init(const sigset_t *mask) {
 #ifdef __linux__
 		sigdelset(&sa.sa_mask, stop_sig);
 #endif
-		sigaction(crash_signals[i], &sa, 0);
+		swap_handler(crash_signals[i], &sa, 0);
 	}
 }
 
@@ -487,7 +495,12 @@ static int crash_release(const void *p, uint32_t n) {
 	return 0;
 }
 
-static void crash_end(void) { connected = 0; }
+static void crash_end(void) {
+	connected = 0;
+	struct sigaction none = {.sa_handler = SIG_DFL}, is;
+	for (size_t i = 0; joined && i < NSIGNALS; i++)
+		if (!sigaction(crash_signals[i], 0, &is) && is.sa_sigaction == on_crash) swap_handler(crash_signals[i], &none, on_crash);
+}
 
 static void crash_forget(void) {
 	connected = 0;

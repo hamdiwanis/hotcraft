@@ -54,7 +54,7 @@ next save starts it again.
 | It wasn't in your code, or memory is damaged | `it wasn't in a function of the program, or its stack is damaged`<br>`its stack is damaged`<br>`free crashed, so the heap is damaged` |
 | A lock would stay taken | `load() may hold a lock (it calls pthread_mutex_unlock)`<br>`it was in fopen, which may hold a lock`<br>`it was called by dlopen, which holds a lock that hcc needs too` |
 | An object would never be destroyed, or stay half done | `load() has an object that must be destroyed (it calls File::~File())`<br>`load() was just creating a static variable`<br>`load() may have been creating a static variable`<br>`File::File() would leave an object half done` |
-| Something that can't run again | `main and what runs before it can't start over`<br>`it was in a signal handler`<br>`its arguments may have changed since it was called`<br>`load() has other parameters now`<br>`the caller of load() needs its result` |
+| Something that can't run again | `main and what runs before it can't start over`<br>`it was in a signal handler`<br>`its arguments may have changed since it was called`<br>`load() is a coroutine that goes on in its old code`<br>`load() has other parameters now`<br>`the caller of load() needs its result` |
 | hcc doesn't know enough | `load() is optimised, so hcc can't tell what it would leave behind`<br>`load() was replaced while it ran`<br>`hcc doesn't know the source of load()`<br>`the code of load() is unusual`<br>`nobody knows what called load()`<br>`hcc can't tell which exceptions load() was handling`<br>`too many different functions are on the stack`<br>`libraries are in the middle of the calls`<br>`no function on its stack can run again`<br>`no function on its stack can be left` |
 
 hcc finds a lock by the calls to functions with `unlock` in their name. It can't see
@@ -62,8 +62,8 @@ one that your program has made itself, such as a loop around an atomic variable.
 function may crash while it holds one, start the program again.
 
 A program that handles crashes itself, as those with a crash reporter or
-AddressSanitizer do, goes on doing that. One that `hcc attach` edits ends after a
-crash, as it would without hcc.
+AddressSanitizer do, goes on doing that. One that `hcc attach` edits waits too, until
+you end hcc: then it ends, as it would without hcc.
 
 ## Debugger
 

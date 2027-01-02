@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/control"
@@ -172,7 +173,7 @@ func hopeless(old *session.Outdated, late []string) error {
 }
 
 func unnoticed(err error) string {
-	return fmt.Sprintf("the build didn't notice that %s changed, so hcc deletes what it made of that", filepath.Base(outdated(err)[0]))
+	return fmt.Sprintf("the build didn't notice that %s changed, so hcc has it make that again", filepath.Base(outdated(err)[0]))
 }
 
 func notBuilt(old *session.Outdated) string {
@@ -239,7 +240,33 @@ func tooLate(file, program string) string {
 // and returns those for which that isn't sure.
 func (r *runner) discard(files []string) []string {
 	defer r.discardMissing()
-	return r.s.Discard(files)
+	out, left := r.s.Discard(files)
+	discarded.add(out)
+	return left
+}
+
+// discarded are the object files that a build has to make again. One build is for
+// all programs.
+var discarded redo
+
+type redo struct {
+	mu    sync.Mutex
+	files []string
+}
+
+func (d *redo) add(files []string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.files = append(d.files, files...)
+}
+
+// refused reports whether a build that went well has to run once more for them.
+func (d *redo) refused() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	files := d.files
+	d.files = nil
+	return session.Refused(files)
 }
 
 // made is a build that has ended.
@@ -390,6 +417,7 @@ func (r *runner) rebuild(saved time.Time) error {
 	if r.verbose {
 		r.say("·", "build %v, read the new build %v (%d files compiled again), stop and start %v", b.built.Round(time.Millisecond), b.read.Round(time.Millisecond), b.compiled, time.Since(stopped).Round(time.Millisecond))
 	}
+	r.recipesBuilt()
 	return nil
 }
 

@@ -85,6 +85,9 @@ func (p *part) took() {
 type keptFile struct {
 	path string
 	b    []byte
+
+	whole *keptFile            // the file, if only parts of it were compiled since
+	parts map[string]*keptFile // those, by function
 }
 
 var keptFiles atomic.Int64
@@ -103,10 +106,22 @@ func keepFile(from, dir string) *keptFile {
 	return w
 }
 
+// all returns the object files of the parts.
+func (w *keptFile) all() (out []*keptFile) {
+	for _, f := range w.parts {
+		if f != nil && !slices.Contains(out, f) {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
 // read returns nil if it isn't known.
 func (w *keptFile) read() []byte {
 	if w == nil {
 		return nil
+	} else if w.whole != nil {
+		return w.whole.read()
 	} else if w.path == "" {
 		return w.b
 	}
@@ -120,21 +135,8 @@ const (
 	maxPast = 512 << 20 // what those between the build's and the latest may take together
 )
 
-// alone says why only the program itself can get a change, if that is so.
-func alone(patches []*link.Patch, carried bool) string {
-	switch {
-	case carried:
-		return "a struct changed, and only the program's own objects were carried over"
-	case slices.ContainsFunc(patches, func(p *link.Patch) bool { return len(p.Recast) > 0 }):
-		return "a function's parameters or result changed, and hcc only knows what calls it in the program itself"
-	case len(moved(patches)) > 0:
-		return "a constant changed, and hcc only knows what points to it in the program itself"
-	}
-	return ""
-}
-
 func newModule(path string, im *image.Image) *module {
-	p := &link.Program{Globals: map[string]*link.Known{}, Locals: map[string]map[string]*link.Known{}, Objects: map[string]*obj.File{}, Partial: map[string]bool{}, Unsure: map[string]*link.Unsure{}, Optimised: map[string]bool{}, Fresh: map[string]bool{}, Foreign: map[string]string{}, Rebuilt: map[string]*link.Rebuilt{}, ExecStack: im.ExecStack, JumpSize: 4}
+	p := &link.Program{Globals: map[string]*link.Known{}, Locals: map[string]map[string]*link.Known{}, Objects: map[string]*obj.File{}, Partial: map[string]bool{}, Unsure: map[string]*link.Unsure{}, Optimised: map[string]bool{}, Fresh: map[string]bool{}, Foreign: map[string]string{}, Rebuilt: map[string]*link.Rebuilt{}, Blocks: new(uint64), ExecStack: im.ExecStack, JumpSize: 4}
 	if runtime.GOARCH == "amd64" {
 		p.JumpSize = 5
 	}
@@ -442,6 +444,7 @@ func (s *Session) gone(m *module) {
 	moved := func(o link.Moved) bool { return inside(o.From) }
 	s.old.all, s.old.vars = slices.DeleteFunc(s.old.all, moved), slices.DeleteFunc(s.old.vars, moved)
 	maps.DeleteFunc(s.replaced, func(at uint64, _ *replaced) bool { return inside(at) })
+	maps.DeleteFunc(s.resumes, func(_ uint64, f *function) bool { return f.in == m })
 	s.patched = slices.DeleteFunc(s.patched, func(f Function) bool { return f.of.in == m })
 	maps.DeleteFunc(s.calls.stubs, func(at [2]uint64, _ stub) bool { return inside(at[0]) })
 	maps.DeleteFunc(s.calls.on, func(f *counted, _ bool) bool { return f.in == m })
@@ -591,6 +594,7 @@ func (s *Session) open(l agent.Loaded) (*module, error) {
 	}
 	p := m.prog
 	p.Library, p.Lasting = true, l.ID <= s.Conn.FirstImages
+	p.Blocks = s.exe.prog.Blocks
 	p.ExecStack = p.ExecStack || s.exe.prog.ExecStack
 	p.TLSModule, p.Late = l.TLSModule, !im.Library.StaticTLS && (!p.Lasting || s.joined || l.TLSOffset == 0)
 	if runtime.GOOS == "darwin" {
@@ -689,7 +693,7 @@ func (s *Session) borrow(in []*member) {
 			e.of.lib = true
 			s.units = append(s.units, e.of)
 			s.others = slices.DeleteFunc(s.others, func(f string) bool { return f == e.Source })
-			if s.quick().all {
+			if s.quick().prepares() {
 				e.of.edited = true
 				s.speedUp(e.of)
 			}
@@ -946,8 +950,8 @@ func (s *Session) later() ([]string, error) {
 // builtFrom returns how new a source can be in the module. A copy of a library
 // is newer than what it was linked from.
 func (m *module) builtFrom(u *unit) time.Time {
-	if fi, err := os.Stat(u.Made()); err == nil && fi.ModTime().Before(m.built) {
-		return fi.ModTime()
+	if made, ok := madeAt(u.Made()); ok && made.Before(m.built) {
+		return made
 	}
 	return m.built
 }
@@ -1437,7 +1441,15 @@ func (s *Session) plan(units []*unit, res *Result) (*search, error) {
 	reasons := slices.Concat(res.reasons, matched, q.orphans.Reasons)
 	for _, p := range all {
 		if p.in.prog.Unsure[p.unit.Source] == nil {
-			reasons = append(reasons, changedTypes(s.withoutTemplates(p, append(layout.Changed(p.types, p.next.types), q.back(p)...)), p.types, p.next.types, q.carried.types)...)
+			changed := append(layout.Changed(p.types, p.next.types), q.back(p)...)
+			if longer := p.longer(); len(longer) > 0 && len(q.carried.names) == 0 {
+				changed = slices.DeleteFunc(changed, func(n string) bool { // the linker refuses those that can't move
+					v, ok := strings.CutPrefix(n, "variable ")
+					v = v[strings.LastIndex(v, ":")+1:]
+					return ok && layout.IsLonger(p.types[n], p.next.types[n]) && slices.ContainsFunc(longer, func(s string) bool { return strings.Contains(s, v) })
+				})
+			}
+			reasons = append(reasons, changedTypes(s.withoutTemplates(p, changed), p.types, p.next.types, q.carried.types)...)
 		}
 	}
 	if len(reasons)+len(first) == 0 {
@@ -1896,8 +1908,9 @@ func (s *Session) follow(mods []*module, patches []*link.Patch, res *Result, sav
 		res.Patched = slices.DeleteFunc(res.Patched, func(n string) bool { return n == res.Stays })
 		res.funcs = slices.DeleteFunc(res.funcs, func(at uint64) bool { return at == s.main() })
 	}
+	err := s.tune(mods, patches, res)
 	s.note(mods, patches, res.Stays, saved)
-	return cmp.Or(s.partly(), s.needed(res))
+	return cmp.Or(err, s.partly(), s.needed(res))
 }
 
 // partly asks for a restart if the program has only a part of a change.
@@ -1970,14 +1983,14 @@ func (s *Session) change(mods []*module, patches []*link.Patch, units map[*part]
 			return err
 		}
 	}
-	var names, added, fresh, kept, old []string
+	var names, added, fresh, kept, old, begun []string
 	avoid := false
 	for i, p := range patches {
 		if mods[i] != s.exe {
 			old = append(old, p.Kept...)
 		}
 		names, added, fresh, kept = append(names, p.Names()...), append(added, p.Added...), append(fresh, p.Fresh...), append(kept, p.Kept...)
-		avoid = avoid || len(p.Avoid) > 0
+		begun, avoid = append(begun, p.Begun...), avoid || len(p.Avoid) > 0
 	}
 	if avoid {
 		for _, m := range mods {
@@ -2007,6 +2020,11 @@ func (s *Session) change(mods []*module, patches []*link.Patch, units map[*part]
 	}
 	if err := s.needed(res); err != nil {
 		return err
+	}
+	if why, err := s.rehoused(mods, patches); err != nil {
+		return err
+	} else if len(why) > 0 {
+		return &link.Restart{Reasons: demangle(why)}
 	}
 	if held, err := s.holders(patches, res.Stays != ""); err != nil {
 		return err
@@ -2074,7 +2092,11 @@ func (s *Session) change(mods []*module, patches []*link.Patch, units map[*part]
 		err = s.leavesBehind(patches, true)
 	}
 	if err == nil {
-		s.only = alone(patches, about.old != nil)
+		if about.old != nil || slices.ContainsFunc(patches, func(p *link.Patch) bool { return len(p.Behind) > 0 }) {
+			s.only = "a struct changed, and only the program's own objects were carried over"
+		} else {
+			s.looked = s.inForks(patches, res.Stays != "")
+		}
 		err = s.load(mods, patches, res, about.old)
 	}
 	if err != nil {
@@ -2103,6 +2125,15 @@ func (s *Session) change(mods []*module, patches []*link.Patch, units map[*part]
 	live()
 	s.old.add(patches)
 	res.Patched, res.Added, res.Fresh, res.Kept, res.Old = about.functions, unique(added), unique(fresh), unique(kept), unique(old)
+	res.Begun = unique(begun)
+	for i, p := range patches {
+		for _, r := range p.Waiting {
+			if s.resumes == nil {
+				s.resumes = map[uint64]*function{}
+			}
+			s.resumes[r.At] = &function{in: mods[i], name: r.Name, source: r.Source, at: r.At, from: r.At, to: r.At + r.Size, patched: s.added(r.At), old: true}
+		}
+	}
 	res.Filling = append(res.Filling, s.filling()...)
 	// A library that is closed from here on doesn't matter.
 	if err := s.arm(); err != nil && !errors.Is(err, agent.ErrClosed) {
@@ -2173,7 +2204,7 @@ func (s *Session) load(mods []*module, patches []*link.Patch, res *Result, old *
 			s.needs[r.At] = uses
 		}
 	}
-	defer func() { s.needs, s.only, s.fits = nil, "", nil }()
+	defer func() { s.needs, s.only, s.looked, s.fits = nil, "", nil, nil }()
 	s.since = s.Conn.Forks.Count()
 	replace := func(old *agent.Avoid) (time.Duration, error) {
 		return s.jump(pairs, back, old, empty...)
@@ -2342,6 +2373,9 @@ func aliasTemplates(files []string, built int64) []string {
 	}
 	return slices.DeleteFunc(slices.Collect(maps.Keys(is)), func(n string) bool { return !is[n] })
 }
+
+// longer lists the arrays of a file that only have another number of elements now.
+func (p *part) longer() []string { return layout.Longer(p.types, p.next.types) }
 
 func changedTypes(names []string, old, new layout.Types, carried map[string]bool) []string {
 	var out []string

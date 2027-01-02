@@ -109,8 +109,8 @@ func (s *Session) comparing(from []origin) (fits, old func(agent.Loaded) error) 
 		}}
 		for _, e := range in {
 			built := int64(l.ModifiedAt)
-			if fi, err := os.Stat(e.Made()); err == nil {
-				built = min(built, fi.ModTime().UnixNano())
+			if made, ok := madeAt(e.Made()); ok {
+				built = min(built, made.UnixNano())
 			}
 			lists := used[e.Key()]
 			if lists == nil {

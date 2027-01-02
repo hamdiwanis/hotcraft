@@ -34,7 +34,7 @@ const plain = "\x01zR\x00"
 
 func climb(b []byte, pc uint64) (r Registers, ok bool, err error) {
 	r = Registers{stackReg: 0x100, pcReg: pc, 10: 0x1010}
-	ok, err = r.Caller(bytes.NewReader(b), 0, pc, time.Now().Add(Longest))
+	ok, err = r.Caller(bytes.NewReader(b), 0, pc, false, time.Now().Add(Longest))
 	return r, ok, err
 }
 

@@ -230,6 +230,76 @@ How it works:
   folder, and at most 1 GB. They are deleted at the end, or by the next run if
   hotcraft was killed.
 
+## Parts of unity files
+
+For the compiler a unity file is one source, so a save of any file in it took as long
+as all of them. What could be won, in CPU seconds for one unity file with 8 sources, a
+debug build on a busy x86-64 machine, best of 3 or 4:
+
+| | the whole file | its headers precompiled | one source's part |
+|---|---|---|---|
+| yaml-cpp, gcc 13 | 1.58 | 1.22 | 0.35 to 0.91 |
+| yaml-cpp, clang 18 | 1.37 | 0.91 | 0.23 to 0.63 |
+| leveldb, gcc 13 | 1.20 | 0.87 | 0.26 to 0.70 |
+| leveldb, clang 18 | 0.85 | 0.57 | 0.12 to 0.40 |
+
+In box2d, which is written like C and includes little, the whole file takes 0.2 s. There
+is nothing to win.
+
+A complete save with `hcc`, for an edit in yaml-cpp's `emitter.cpp` after the first one,
+best of 10 to 15 with a load of 27 to 57 on 4 cores:
+
+| | Before | Now |
+|---|---|---|
+| gcc 13 | 2.4 s | 1.1 s |
+| clang 18 | 1.9 s | 0.8 s |
+
+0.1 to 0.2 s of each is the link. To prepare a part took 5 to 14 s in the background there.
+The first save of a source, and one that comes before its part is ready, take as long as
+before.
+
+How it works:
+
+- **A part** is the unity file without the bodies of the other sources' functions. Each
+  of those calls a function that doesn't exist instead. Everything else stays: types,
+  macros, templates, variables, and the names that one source has from another. What
+  comes before the source is precompiled.
+- hotcraft prepares it in the background: at the start for the source that changed
+  last, for others after their first save. It keeps up to 4 parts of a unity file.
+- **The part is compiled twice,** before the edit and after it. Only the functions that differ
+  between these two go into a copy of the last compile of the whole file, with the data that
+  they use. From there on, a save is checked and linked like any other. So
+  hotcraft never compares a part with the whole.
+- **The edit has to be inside the body of a plain function.** A body may matter elsewhere
+  if the function is a template, `inline`, `constexpr`, in a class, or has no written result
+  type (`auto`). If it has a new macro, a pragma or `__COUNTER__`, it isn't plain either.
+- **Compilers do look at other functions,** even without optimisation. gcc and clang leave
+  out the clean-up for exceptions in a caller if they see that nothing is thrown. gcc doesn't
+  align the stack for a function that doesn't need it. If an edit changes that,
+  and a caller's body isn't in the part, the whole file is compiled.
+- In all other cases too: a header or a second source changed that has no part, the part
+  doesn't compile, a type has another layout in it, or a source uses `__COUNTER__` or
+  `__INCLUDE_LEVEL__`. Optimised unity files, and those with sanitizers or modules, are
+  never split. `-v` says why.
+
+To check it, a test that isn't in the repository edited up to 3 functions in each source of
+yaml-cpp and leveldb, with gcc 13 and clang 18. The edits added static variables,
+lambdas, texts and classes with virtual functions. 281 of them only needed a part, and the
+result of each had the same functions, variables, types and lines as a compile of the whole
+file. 34 took the whole file. Nearly all of these edits were in an empty body, which
+hotcraft took for a change outside of it, or the test had put them into an initialiser
+such as `m_stream{}`. The first is fixed since, but the two projects weren't tried again
+after that. No part of `exceptions.cpp` could be prepared: it only has empty destructors.
+`TestUnityDecision` makes the same comparison for small files.
+
+This ran on Linux x86-64 only, not on arm64 and not on a Mac.
+
+Two things remain. A part can only be more careful than the whole: a function in it may
+align the stack or clean up where that isn't needed. When the whole file is compiled
+later, such a function can be patched once more without an edit. And clang before 17 numbers the
+lambdas of a whole file in one row, so a new lambda can get another number in a part. If
+the whole file has that number for another one, it is compiled.
+
 ## Fast start
 
 hotcraft starts to watch before it has compiled anything. It still compiles every
@@ -291,6 +361,14 @@ How it works:
   left out. If only a macro names such a new header, hotcraft refuses to patch the
   source.
 - After a restart with `-build`, only what changed is compiled again.
+
+- **For the next start** hotcraft keeps the object files of this first round, and then only
+  compiles what changed since. One is used again if the source, all its headers, also the
+  system's, the command, the compiler and the variables that matter to it are as they were,
+  by what is in them and not by their dates. A new header that the compiler would find first
+  counts too. Files with modules or with a profile always compile. On a busy machine, hotcraft
+  knew all of Redis (122 files) after 58 s and 134 compiles the first time, and after 10 s
+  and 1 compile the second time. The object files took 8 MB.
 
 These early saves wait, because the other files can matter:
 
@@ -435,10 +513,10 @@ with `ninja -C build`, before restarts could do without:
 - The first build is judged in the same way. Until the program has started again, hcc
   keeps in mind when the first of the builds began: one that failed, or that a restart
   cut short, may have left object files with an old text.
-- Before each build, hcc deletes the object files that were made with other headers than
-  the compiler finds now. make doesn't notice that a header is gone, or hides another.
-- For a second build, hcc also deletes the precompiled header, if the list says how it is
-  made. If hcc doesn't know what an object file is called, or a precompiled header, it
+- Before each build, hcc has the object files made again that were made with other headers
+  than the compiler finds now. make doesn't notice that a header is gone, or hides another.
+- For a second build, hcc does the same with the precompiled header, if the list says how
+  it is made. If hcc doesn't know what an object file is called, or a precompiled header, it
   compares the program with the sources after that build.
 - After a crash (SIGSEGV, SIGABRT and the like) that the program can't go on
   from, hotcraft waits for the next save, then starts the program again. If the
@@ -460,7 +538,10 @@ that happens: [protocol.md](protocol.md).
 object file is newer than the save but has the old code, and `make` leaves it at
 that. The `make` that comes with macOS also misses a save in the same second as
 the last build. hotcraft would then have run old code and taken it for new. Now
-it deletes the object files of such sources and builds again.
+it gives the object files of such sources the date of 1 January 1970 and builds again.
+Deleting them isn't enough: with `.SECONDARY` in a makefile, as PostgreSQL has it,
+`make` doesn't miss an object file that is gone. If a build doesn't look at dates and
+leaves them as they are, hcc deletes them and builds once more.
 
 This also fixed a mistake in plain patching: when two files were saved together
 and one didn't compile, the other's change was lost until it was saved again.
@@ -651,9 +732,9 @@ ends as it would have without it:
   doing so, and hotcraft sees nothing of the crash. With AddressSanitizer you get
   its report, and the program ends. With gcc's `-fsanitize=undefined` the program
   waits as usual.
-- A program that hcc attached to ends after a crash, as it would without hcc.
 - Only the main thread survives a full stack: it needs a second stack for the
-  handler, and that of other threads is the program's business.
+  handler, and that of other threads is the program's business. After `hcc attach`,
+  the main thread doesn't either.
 
 All of this works on macOS too. There, dividing a number by zero isn't a crash: the
 processor gives 0.
@@ -982,9 +1063,8 @@ patched can't be edited any more, but the program and other libraries can.
 
 ## Linux arm64
 
-All tests, but for those of `hcc attach`, run in CI on a real machine with Ubuntu 26.04, with
-gcc 15 and with clang 21. They ran on an emulated machine before. What only the real one
-showed, all of it fixed:
+All tests run in CI on a real machine with Ubuntu 26.04, with gcc 15 and with clang 21. They
+ran on an emulated machine before. What only the real one showed, all of it fixed:
 
 - **A search for pointers could take minutes** in a program with ThreadSanitizer. That
   reserves terabytes and uses little of them, and the agent read pieces of it. It now asks the
@@ -999,6 +1079,12 @@ Kernels from 2026 no longer tell a debugger the first argument of a call it inte
 letting go of a thread that makes a call ends that call. So hcc reads the argument before it
 stops the thread, has it make the call again, and lets go of it once it waits there.
 `TestWaits` and `TestRepeat` check that.
+
+`hcc attach` borrows a thread there as on x86-64, with three differences. Only the return
+from a signal handler sets all registers at once, so the thread's way back without hcc is
+made like one. It keeps the registers of SVE too if the thread uses them; one that uses SME
+isn't borrowed. And the C library passes `read` and `recv` on without a trace on the stack,
+so hcc goes by the system call there.
 
 `tools/linux-arm64.sh` makes the emulated Ubuntu machine and runs tests there. It is slow,
 but good for a look at a single test. Emulation can't show mistakes in cache flushing or
@@ -1327,8 +1413,8 @@ destroyed at exit like the others. Only its own startup code runs, once.
   the program's copy does the same.
 - If it crashes or throws, the program ends, as it would at the start. If it
   takes more than 10 seconds, nothing is patched; the next save looks again.
-- A changed initial value still needs a restart, and so does a change to a lambda
-  or a static function that only computes one: it has run already. So does
+- A changed initial value that code computes still needs a restart, and so does a
+  change to a lambda or a static function that only computes one: it has run already. So does
   removing a global with gcc, unless that undoes a change.
 - A function with the attribute `constructor` or `destructor` can't be added: it
   would never run. A removed `destructor` function is refused too, as it still
@@ -1338,8 +1424,10 @@ The loader can't add thread-locals to threads that run. Each thread gets a block
 of memory for the new ones when it first uses one. On x86-64, patched code calls
 the agent for them instead of `__tls_get_addr`. On arm64, the variable's
 descriptor names the agent's function instead of the loader's. There is room for
-256 KiB. New thread-locals are still refused in libraries, and on Linux in optimised
-files and with a `tls_model` of their own.
+256 KiB, which the program and its libraries share. New thread-locals are still refused on
+Linux in optimised files and with a `tls_model` of their own, and in libraries if they are
+`inline`. After a restart without a build, the program can't reach a new one of a library:
+hcc builds then.
 
 A file has one function that sets up all its thread-locals with a constructor,
 and each thread runs it once. So the first such variable of a file can be added,
@@ -1383,7 +1471,8 @@ middle of three saves, on a busy machine:
 to a file in it is an edit to that source. With 8 files of 30 functions in one, a
 save took 3.0 s with gcc and 3.1 s with clang. The project's own compile of the
 file took 2.7 s and 3.0 s, its build with the link 3.7 s and 2.9 s. hotcraft's
-own part was under 0.1 s, so splitting the file up again isn't worth it.
+own part was under 0.1 s. Since then, hotcraft can compile
+[only a part](#parts-of-unity-files).
 
 **C++20 modules** work the same way: hotcraft compiles the interfaces itself. An
 edit to one reaches every file that imports it, also through another module.
@@ -1602,13 +1691,12 @@ new code doesn't fit. If only the nested one changes, old code gets it too.
   stand still.
 - **`hcc attach` refuses** programs that are statically linked, stopped or held
   by a debugger, that restrict their own system calls (seccomp), that run with a
-  shadow stack (CET), that use musl or ThreadSanitizer, that were patched
+  shadow stack (CET, or GCS on ARM), that use musl or ThreadSanitizer, that were patched
   before, or whose file was built again since they started. No machine with a
   shadow stack was there to try: that check is only tested on the text the
   kernel writes. It needs Linux 5.6 (6.9 if the
   program's main thread has ended) and glibc 2.34. With an older glibc, a
   program linked with `-pthread -ldl` should do too, but that hasn't been tried.
-  Linux arm64 is refused.
 - **What an attached program can do to hcc:** hcc reads the files of its libraries
   before the program stands still, and only regular ones. If such a file is on a
   network that doesn't answer, hcc waits, the program doesn't, and Ctrl-C ends it.
@@ -1652,8 +1740,15 @@ new code doesn't fit. If only the nested one changes, old code gets it too.
   optimised file, only the code of a lambda can change: adding, removing or moving
   one is refused, because such a file doesn't have the code of each. If several of
   a function change in one save, the source must show that each stayed in its place.
-- **A changed coroutine is refused:** one that waits would go on in the new code
-  with the variables of the old.
+- **A coroutine that waits keeps its old code until it ends.** Its frame has the
+  addresses of its functions, and its variables where those expect them. So hcc leaves
+  them as they are, and gives new copies of all of them to the coroutines that begin
+  after the save. hcc doesn't move a waiting one to the new code, even if its frame looks the
+  same: a variable that the new code sets before the place where it waits would have no
+  value. It can't see whether one still waits either. In an optimised file, old code may be
+  fitted to what it calls, so a later change of such a function is refused. That was
+  tested with gcc 13 and clang 18 on x86-64, at `-O0` and `-O2`. Other versions of
+  them, and clang for arm64, were only tested with object files.
 - **Some edits of a function that never returns need a restart,** see
   [Functions that never return](#functions-that-never-return). Moving the loop's
   body into a function of its own makes all of it editable. In an optimised
@@ -1784,8 +1879,9 @@ new code doesn't fit. If only the nested one changes, old code gets it too.
 - A restart loses the program's state, and processes that it started are left
   alone: one that holds a port may keep the new program from using it.
 - Only sources, headers, `compile_commands.json` and the files that its commands
-  read options from (`@FILE`, `--config`, `-specs`) are watched. After a change
-  to `CMakeLists.txt`, save a source too.
+  read options from (`@FILE`, `--config`, `-specs`) are watched. With `-build`, hcc also
+  says so if a file that says how to build was saved, such as `CMakeLists.txt`, and builds
+  at the next restart.
 - New files are only found next to the known ones, and in new folders there. For
   others, `compile_commands.json` has to list them.
 - Old code stays in the program's memory, as something may still use it. A save

@@ -36,6 +36,7 @@ what is started and how it is built. Some can be in a [settings file](settings.m
 | `-p DIR` | The folder with `compile_commands.json`. Without it, hcc looks in the program's folder, and for a test in each folder above it and the `build` folder there |
 | `-build CMD` | The command that builds the program. See [your build system](build-systems.md) |
 | `-exe FILE` | The program to edit, if a [script](#a-script-that-starts-the-program) starts it |
+| `-children` | Also edits the program where it [starts itself again](processes.md#a-program-that-starts-itself-again), such as a server that starts its workers |
 | `-manual` | Starts paused: saves [wait](#several-files-at-once) for `hcc patch` |
 | `-log FILE` | Writes hcc's messages to a file, for a program that uses the whole terminal. Read them with `tail -f FILE` in another one |
 | `-v` | Shows how long things took, whether saves of a file are faster now or why not, and the command for each file that hcc compiles |
@@ -101,14 +102,17 @@ can attach if nothing was patched. After a patch it refuses, and says which
 functions were patched and when: start the program again first. If only your
 libraries were patched, it attaches and leaves those alone. You can attach as often
 as you like, but patched libraries and `hcc ran` each leave some memory in use: after
-about 60 such times, the program needs a restart. hcc never restarts a
-program that it didn't start, and such a program doesn't wait after a crash.
+about 60 such times, or 6 on Linux on ARM, the program needs a restart. hcc never restarts a
+program that it didn't start.
 
-On Linux it works on x86-64, not on ARM yet, with a dynamically linked program and glibc 2.34 or newer.
-With an older glibc, the program has to be linked with `-pthread` and `-ldl`. Many
-systems let only root look into a program that is already running: use
-`sudo hcc attach`, or start the program with `hcc run`, which needs no rights. On
-macOS it goes through `lldb`, which stops the program for about a second. What it refuses is in
+After a [crash](restart.md), such a program waits for the next save too. If you end hcc
+then, the program ends. It also ends if its stack is full, and if it crashes when no hcc
+is there.
+
+On Linux the program has to be dynamically linked, with glibc 2.34 or newer. With an
+older glibc, it also has to be linked with `-pthread` and `-ldl`. Many systems let only
+root look into a program that is already running: use `sudo hcc attach`, or start the
+program with `hcc run`, which needs no rights. On macOS it goes through `lldb`, which stops the program for about a second. What it refuses is in
 [troubleshooting](troubleshooting.md#when-hcc-cant-attach).
 
 ## hcc test
@@ -159,12 +163,13 @@ later. [All of them](#variables-that-change-what-a-compiler-does) are at the end
 
 A command from `-on-patch` gets [its own](settings.md#a-command-after-each-save).
 
-Three are for finding a mistake in hcc. If one of them helps, please [report
+Four are for finding a mistake in hcc. If one of them helps, please [report
 it](troubleshooting.md#report-a-problem):
 
 | Variable | What it does |
 |---|---|
 | `HOTCRAFT_FAST=off` | hcc makes no precompiled headers of its own. Saves take longer |
+| `HOTCRAFT_CACHE=off` | hcc uses no compiled files from before, and keeps none for the next start. With a path instead of `off`, it keeps them in that folder |
 | `HOTCRAFT_PAUSE=signals` | hcc pauses the threads without ptrace, on Linux |
 | `HOTCRAFT_RESTART=build` | Every restart runs the build |
 
