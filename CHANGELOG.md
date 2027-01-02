@@ -37,6 +37,7 @@ What changes for people who use hotcraft. The newest version comes first.
 - In an optimised program, hcc could overlook a running function that was just catching a C++
   exception. It then said "patched", and if the old code of that function didn't go with the
   new, the program could crash. Now hcc sees the function, or looks again a moment later.
+- With several programs in one hcc, hcc itself could, rarely, crash at the first `hcc patch`.
 
 ## 0.2.0 (1 January 2027)
 

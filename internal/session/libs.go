@@ -693,7 +693,7 @@ func (s *Session) borrow(in []*member) {
 			e.of.lib = true
 			s.units = append(s.units, e.of)
 			s.others = slices.DeleteFunc(s.others, func(f string) bool { return f == e.Source })
-			if s.quick().all {
+			if s.quick().prepares() {
 				e.of.edited = true
 				s.speedUp(e.of)
 			}

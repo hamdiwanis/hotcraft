@@ -1235,10 +1235,7 @@ func (s *Session) Signal(sig os.Signal) {
 func (s *Session) speedUpAll() {
 	if mode := os.Getenv("HOTCRAFT_FAST"); mode != "off" && !s.sped { // both are for tests
 		s.sped = true
-		if s.quick().next == nil {
-			s.startFaster()
-			s.quick().all = mode == "all"
-		}
+		s.startFaster(mode == "all")
 		s.speedUpFirst(mode == "all")
 	}
 }

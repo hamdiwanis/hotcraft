@@ -68,7 +68,7 @@ exec `+cxx+` "$@"
 
 	u := &unit{Entry: compdb.Entry{Dir: dir, Source: source, Args: []string{compiler, "-O0", "-c", source, "-o", "a.o"}}}
 	s := &Session{tmp: dir, units: []*unit{u}}
-	s.startFaster()
+	s.startFaster(false)
 	defer s.faster.wg.Wait()
 	defer s.faster.stop()
 	if done, why, err := s.precompile(u); !done || err != nil {
@@ -94,7 +94,7 @@ func TestPrecompileAfterSave(t *testing.T) {
 	source, said := filepath.Join(dir, "a.cpp"), make(chan string, 8)
 	u := &unit{Entry: compdb.Entry{Dir: dir, Source: source, Args: []string{cxx, "-O0", "-c", source, "-o", "a.o"}}}
 	s := &Session{tmp: t.TempDir(), units: []*unit{u}, Notice: func(m string) { said <- m }}
-	s.startFaster()
+	s.startFaster(false)
 	defer s.faster.wg.Wait()
 	defer s.faster.stop()
 	for name, text := range map[string]string{"a.cpp": "#include \"a.h\"\nint f() { return N; }\n", "a.h": "#define N 1\n"} {
@@ -173,7 +173,7 @@ func TestPrecompileSays(t *testing.T) {
 			c.set(&u.Entry)
 			said := make(chan string, 1)
 			s := &Session{tmp: t.TempDir(), units: []*unit{u}, Notice: func(text string) { said <- text }}
-			s.startFaster()
+			s.startFaster(false)
 			defer s.faster.wg.Wait()
 			defer s.faster.stop()
 			s.speedUp(u)

@@ -2917,6 +2917,8 @@ static ssize_t pointers(const struct piece *in, size_t nin) {
 	    {(uintptr_t)avoid, (uintptr_t)avoid + sizeof avoid},
 	    {(uintptr_t)frames, (uintptr_t)frames + sizeof frames},
 	    {(uintptr_t)part, (uintptr_t)part + sizeof part},
+	    {(uintptr_t)unwinds, (uintptr_t)unwinds + sizeof unwinds},
+	    {(uintptr_t)answers, (uintptr_t)answers + sizeof answers},
 #else
 	    {(uintptr_t)exposed, (uintptr_t)exposed + sizeof exposed},
 	    {(uintptr_t)pages, (uintptr_t)pages + sizeof pages},

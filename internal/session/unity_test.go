@@ -65,7 +65,7 @@ func startUnity(t *testing.T, ext string, files map[string]string, options ...st
 		s.write(name, text)
 		os.Chtimes(filepath.Join(dir, name), old, old)
 	}
-	s.startFaster()
+	s.startFaster(false)
 	t.Cleanup(func() {
 		s.faster.stop()
 		s.faster.wg.Wait()

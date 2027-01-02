@@ -76,8 +76,16 @@ type refusal struct {
 	stamp    string
 }
 
-func (s *Session) startFaster() {
+// startFaster begins to prepare faster compiles, unless another program of the
+// group did.
+func (s *Session) startFaster(all bool) {
 	f := s.quick()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.next != nil {
+		return
+	}
+	f.all = all
 	f.ctx, f.stop = context.WithCancel(context.Background())
 	f.next = make(chan job, 1024)
 	f.ready, f.queued, f.refused, f.united = map[string]*fast{}, map[string]bool{}, map[string]refusal{}, map[string]*united{}
@@ -132,15 +140,19 @@ func (s *Session) startFaster() {
 	}()
 }
 
+// prepares reports whether every source gets its faster compile at once.
+func (f *faster) prepares() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.all
+}
+
 // speedUp prepares the faster compile of a source, unless it's there already.
 func (s *Session) speedUp(u *unit) {
 	f := s.quick()
-	if f.next == nil {
-		return
-	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if !f.queued[u.key] {
+	if f.next != nil && !f.queued[u.key] {
 		select {
 		case f.next <- job{s, u}:
 			f.queued[u.key] = true
