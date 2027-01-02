@@ -168,7 +168,8 @@ type Redirect struct {
 type Patch struct {
 	CodeAddr, DataAddr uint64
 	Code, Data         []byte
-	Unwind             uint64 // address of the unwind records in Data, 0 if none
+	Unwind             uint64   // address of the unwind records in Data, 0 if none
+	Taken              []uint64 // Windows: what new code refers to other than by calls, and isn't new
 	UnwindLen          uint64
 	ThreadLocals       []ThreadLocal
 	Inits              []uint64 // functions that set up new globals: to run once, before the redirects
@@ -269,6 +270,8 @@ type linker struct {
 	order    []*place
 	slots    map[uint64]uint64 // pointer value to the address of its slot
 	stubs    map[uint64]uint64
+	throws   uint64 // Windows: see thrower
+	throwing []byte
 	uses     map[string][]uint64 // the stubs of each source
 	reasons  []string
 	also     []string
@@ -1189,8 +1192,8 @@ func (l *linker) apply(pl *place, r obj.Reloc, base uint64, unwind bool) error {
 	if err != nil {
 		return err
 	}
-	if l.bySlot(r.Sym) {
-		s = l.slot(s)
+	if l.Windows {
+		s = l.fromWindows(pl, r, s)
 	}
 	v := s + uint64(r.Add)
 	if offset, ok := blockOffset(s); ok { // in a descriptor

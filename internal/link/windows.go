@@ -9,20 +9,24 @@ import (
 	"github.com/hamdiwanis/hotcraft/internal/obj"
 )
 
-const importPrefix = "__imp_"
+const (
+	importPrefix = "__imp_"
+	throwName    = "_CxxThrowException"
+)
 
-// imported finds what only a program of Windows has: its start, and what code refers to by
-// the place that has its address. If the program has no such place, bySlot makes one.
+// imported finds what only a program of Windows has: its start, and what fromWindows
+// makes something of.
 func (l *linker) imported(name string) (at uint64, ok bool, err error) {
-	if name == "__ImageBase" {
+	of, slot := strings.CutPrefix(name, importPrefix)
+	switch {
+	case name == "__ImageBase":
 		return l.Header, true, nil
-	}
-	of, ok := strings.CutPrefix(name, importPrefix)
-	if !ok {
+	case name == throwName:
+		of = "RaiseException"
+	case !slot:
 		return 0, false, nil
-	}
-	if k := l.Globals[of]; k != nil { // it is the program's own
-		at, err = l.at(k, 0)
+	case l.Globals[of] != nil: // it is the program's own
+		at, err = l.at(l.Globals[of], 0)
 		return at, true, err
 	}
 	if at, err = l.lookup(of); err == nil && at == 0 {
@@ -31,9 +35,55 @@ func (l *linker) imported(name string) (at uint64, ok bool, err error) {
 	return at, true, err
 }
 
-// bySlot reports whether a symbol stands for a new place with what imported returned.
-func (l *linker) bySlot(s *obj.Sym) bool {
-	return l.Windows && s.Atom == nil && strings.HasPrefix(s.Name, importPrefix) && l.Globals[s.Name] == nil
+// fromWindows returns what code has to use for a symbol that is at an address: for some, a place
+// with that address, or new code.
+func (l *linker) fromWindows(pl *place, r obj.Reloc, at uint64) uint64 {
+	switch s := r.Sym; {
+	case s.Atom == nil && s.Name == throwName:
+		return l.thrower(at)
+	case s.Atom == nil && strings.HasPrefix(s.Name, importPrefix) && l.Globals[s.Name] == nil:
+		return l.slot(at)
+	}
+	called := r.Kind == obj.PCRel32 && pl.atom.Kind == obj.Text && r.Off > 0 && pl.atom.Data[r.Off-1]&0xfe == 0xe8
+	if !called && (r.Kind == obj.PCRel32 || r.Kind == obj.Abs64) && (at < l.patch.CodeAddr || at >= l.DataEnd) && !slices.Contains(l.patch.Taken, at) {
+		l.patch.Taken = append(l.patch.Taken, at)
+	}
+	return at
+}
+
+// thrower returns what stands in for _CxxThrowException. Microsoft's asks Windows which file
+// the description of the type is in, and new code is in none.
+func (l *linker) thrower(raise uint64) uint64 {
+	if l.throws != 0 {
+		return l.throws
+	}
+	code := []byte{
+		0x48, 0x83, 0xec, 0x48, // sub  rsp, 72
+		0x48, 0xc7, 0x44, 0x24, 0x20, 0x20, 0x05, 0x93, 0x19, // mov  qword [rsp+32], 0x19930520
+		0x48, 0x89, 0x4c, 0x24, 0x28, // mov  [rsp+40], rcx: the object
+		0x48, 0x89, 0x54, 0x24, 0x30, // mov  [rsp+48], rdx: its type
+		0x48, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, // mov  rax, the program's file
+		0x48, 0x89, 0x44, 0x24, 0x38, // mov  [rsp+56], rax
+		0xb9, 0x63, 0x73, 0x6d, 0xe0, // mov  ecx, 0xe06d7363
+		0xba, 1, 0, 0, 0, // mov  edx, 1: it can't be continued
+		0x41, 0xb8, 4, 0, 0, 0, // mov  r8d, 4
+		0x4c, 0x8d, 0x4c, 0x24, 0x20, // lea  r9, [rsp+32]
+		0x48, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, // mov  rax, RaiseException
+		0xff, 0xd0, // call rax
+		0xcc,
+	}
+	le.PutUint64(code[25:], l.Header)
+	le.PutUint64(code[61:], raise)
+	l.patch.Code = padCode(l.patch.Code, 16)
+	l.throws = l.patch.CodeAddr + uint64(len(l.patch.Code))
+	l.patch.Code = append(l.patch.Code, code...)
+	l.patch.Data = pad(l.patch.Data, 4)
+	info := l.patch.DataAddr + uint64(len(l.patch.Data))
+	l.patch.Data = append(l.patch.Data, 1, 4, 1, 0, 4, 0x82, 0, 0) // after 4 bytes, the stack has 72 more
+	for _, v := range []uint64{l.throws, l.throws + uint64(len(code)), info} {
+		l.throwing = le.AppendUint32(l.throwing, uint32(v-l.Header))
+	}
+	return l.throws
 }
 
 // fromStart writes a distance from the start of the program. New code is behind it, and what
@@ -59,6 +109,10 @@ func (l *linker) unwindWindows() error {
 		at uint64
 	}
 	var all []entry
+	if l.throws != 0 {
+		own := &place{addr: l.throws, atom: &obj.Atom{Size: uint64(le.Uint32(l.throwing[4:]) - le.Uint32(l.throwing))}}
+		all = append(all, entry{own, &obj.Record{Data: l.throwing}, l.throws})
+	}
 	for _, pl := range l.order {
 		for _, f := range pl.file.Frames[pl.atom] {
 			if len(f.FDE.Relocs) == 0 {
