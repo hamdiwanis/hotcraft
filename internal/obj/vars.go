@@ -5,11 +5,14 @@ import (
 	"cmp"
 	"debug/dwarf"
 	"debug/elf"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
 	"strings"
 
+	"github.com/hamdiwanis/hotcraft/internal/codeview"
+	"github.com/hamdiwanis/hotcraft/internal/coff"
 	"github.com/hamdiwanis/hotcraft/internal/mac"
 	"github.com/hamdiwanis/hotcraft/internal/mangle"
 )
@@ -50,6 +53,9 @@ type places struct {
 func (f *File) readVars(b []byte) error {
 	if !slices.ContainsFunc(f.Atoms, func(a *Atom) bool { return a.Size > 0 }) {
 		return nil // clang writes no debug information about nothing
+	}
+	if coff.Is(b) {
+		return errors.New("hcc can't change optimised code on Windows yet")
 	}
 	d, err := debugInfo(b)
 	if err != nil {
@@ -494,6 +500,21 @@ func typed(d *dwarf.Data, e *dwarf.Entry) bool {
 	return err != nil || decl == nil || decl.Val(dwarf.AttrType) != nil
 }
 
+func windowsDebug(b []byte) (*dwarf.Data, error) {
+	o, err := coff.Read(b)
+	if err != nil {
+		return nil, err
+	}
+	i, err := codeview.Object(o)
+	if err == nil && i.Data == nil {
+		err = errors.New("no debug information")
+	}
+	if err != nil {
+		return nil, err
+	}
+	return i.Data, nil
+}
+
 func debugInfo(b []byte) (*dwarf.Data, error) {
 	if bytes.HasPrefix(b, []byte("\x7fELF")) {
 		b, _, err := Spread(b, func(int, *elf.Section) uint64 { return 0 })
@@ -505,6 +526,9 @@ func debugInfo(b []byte) (*dwarf.Data, error) {
 			return nil, err
 		}
 		return e.DWARF()
+	}
+	if coff.Is(b) {
+		return windowsDebug(b)
 	}
 	m, err := mac.NewFile(bytes.NewReader(b))
 	if err != nil {

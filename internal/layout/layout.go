@@ -92,7 +92,7 @@ func ReadUnit(d *dwarf.Data, names map[uint64]string, addresses []byte, threadLo
 func readAll(file *dwarf.Data, syms symbols, source func(string) ([]byte, error)) (out Types, lambdas Lambdas, names []obj.Made, err error) {
 	d := &data{Data: file, named: map[dwarf.Offset]string{}, enums: map[dwarf.Offset]string{}, stored: Types{}, has: map[string]bool{}, places: map[dwarf.Offset]string{}}
 	out, lambdas = Types{}, Lambdas{}
-	calls := &operators{declared: map[dwarf.Offset]declaration{}, class: map[dwarf.Offset]*dwarf.Entry{}, body: map[dwarf.Offset][]string{}, passed: map[dwarf.Offset]bool{}, source: source, read: map[string]*text{}, inlined: map[string]int{}, statics: map[variable][]spot{}, functions: map[string]string{},
+	calls := &operators{declared: map[dwarf.Offset]declaration{}, class: map[dwarf.Offset]*dwarf.Entry{}, body: map[dwarf.Offset][]string{}, passed: map[dwarf.Offset]bool{}, source: source, read: map[string]*text{}, inlined: map[string]int{}, statics: map[variable][]spot{}, functions: map[string]string{}, begins: map[string]spot{},
 		objects: objects{symbols: syms}}
 	if err := walk(d, d.Reader(), "", out, calls); err != nil {
 		return nil, nil, nil, err
@@ -168,6 +168,7 @@ type operators struct {
 	member    bool              // a class is being read
 	in        string            // the symbol of the function that is being read
 	functions map[string]string // by symbol: the scope of what is in them
+	begins    map[string]spot   // by symbol
 
 	passed map[dwarf.Offset]bool // structs without a name that have an entry
 	bare   []*dwarf.Entry        // others, outside of classes
@@ -765,6 +766,7 @@ func walk(d *data, r *dwarf.Reader, scope string, out Types, calls *operators) e
 				calls.in = strings.TrimSuffix(inner, "::")
 			default:
 				calls.in, calls.functions[symbol] = symbol, inner
+				calls.begins[symbol] = calls.place(e, 0)
 			}
 		case dwarf.TagCompileUnit:
 			calls.dir, _ = e.Val(dwarf.AttrCompDir).(string)

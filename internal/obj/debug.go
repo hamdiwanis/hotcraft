@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/hamdiwanis/hotcraft/internal/coff"
 	"github.com/hamdiwanis/hotcraft/internal/mac"
 )
 
@@ -51,6 +52,8 @@ func (f *File) Debug() (*dwarf.Data, error) {
 			return nil, err
 		}
 		return e.DWARF()
+	case coff.Is(f.raw):
+		return windowsDebug(f.raw)
 	}
 	m, err := mac.NewFile(bytes.NewReader(f.raw))
 	if err != nil {
@@ -115,6 +118,12 @@ func addressOf(section int) uint64 { return uint64(section+1) << 32 }
 // readLines gets the line numbers, which are a small part of the debug
 // information.
 func (f *File) readLines(b []byte) {
+	if coff.Is(b) {
+		if d, err := windowsDebug(b); err == nil {
+			f.lines = d
+		}
+		return
+	}
 	line, names := lines(b)
 	if line == nil {
 		return

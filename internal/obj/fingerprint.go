@@ -26,13 +26,13 @@ func (f *File) Fingerprint(a *Atom) string {
 	}
 	f.fps[a] = "cycle:" + a.Name() // while it is being computed
 	h := &text{Writer: sha256.New()}
-	switch a.Kind {
-	case Data, BSS, TLS:
+	switch {
+	case a.Kind == Data, a.Kind == BSS, a.Kind == TLS, a.Section == ".xdata":
 		// A Mach-O variable reaches to the next one, padding included, and so
 		// depends on its neighbours. A new size is a new type: layout sees it.
 		fmt.Fprintf(h, "%d ", a.Kind)
 		h.Write(bytes.TrimRight(a.Data, "\x00"))
-	case ROData:
+	case a.Kind == ROData:
 		if name, _, ok := bytes.Cut(a.Data, []byte{0}); ok && strings.HasPrefix(strings.TrimLeft(a.Name(), "_"), "ZTS") {
 			fmt.Fprintf(h, "%d %s", a.Kind, name) // Mach-O doesn't tell it from constants without a name after it
 			break
@@ -55,7 +55,9 @@ func (f *File) Fingerprint(a *Atom) string {
 			f.target(h, a, Reloc{Kind: r.Kind}, r.Sub)
 		}
 	}
-	if a.Kind == Text {
+	if a.Kind == Text && f.COFF {
+		f.described(h, a)
+	} else if a.Kind == Text {
 		f.handlers(h, a)
 	}
 	if a.NoUnwind { // what it catches is unknown, too
