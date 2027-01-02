@@ -107,6 +107,8 @@ type walk struct {
 	sets   map[int]uint64 // before each instruction, the registers that got something since the last jump or call
 	begins map[int]int    // for each instruction, the first one since then
 	plain  map[int64]bool // where variables are that are nothing but a pointer
+	saves  []int          // instructions that lend the stack pointer to a register that is then saved
+	lent   map[int]bool   // those, and the ones that get it back
 }
 
 func (w *walk) from(at int, h held) bool {
@@ -319,8 +321,10 @@ func (w *walk) argument(at int, where int64) bool {
 		if err != nil || in.size == 0 {
 			return true
 		}
-		if w.lends(in, i) {
-			through = in.writes[0]
+		if r, saved := w.lends(in, i); r != noReg && (len(saved) == 0 || w.lent[i]) {
+			through = r
+		} else if w.lent[i] {
+			through = in.regs[0]
 		} else if in.mem == store && (in.base == sp || through != noReg && in.base == through) {
 			to, known := f.sp+in.off, true
 			if in.base == sp {
@@ -354,26 +358,92 @@ func (w *walk) argument(at int, where int64) bool {
 	return false
 }
 
-// lends reports whether an instruction copies the stack pointer to a register that
-// only stores arguments of the next call, as clang does.
-func (w *walk) lends(in insn, at int) bool {
-	if w.arch != "arm64" || in.mem != address || in.base != sp || in.off != 0 || in.some || len(in.writes) != 1 || in.writes[0] < 8 || in.writes[0] > 17 {
+// lends returns the register that an instruction copies the stack pointer to, if that
+// only stores arguments of the next call, as clang does, and where it is saved.
+func (w *walk) lends(in insn, at int) (r int, saved []int) {
+	if w.arch != "arm64" || in.mem != address || in.base != sp || in.off != 0 || in.some || len(in.writes) != 1 {
+		return noReg, nil
+	}
+	ok, saved := w.passes(in.writes[0], at+in.size)
+	if !ok {
+		return noReg, nil
+	}
+	return in.writes[0], saved
+}
+
+// passes reports whether a register only stores arguments of the next call, and which
+// instructions save it in the frame.
+func (w *walk) passes(r, at int) (ok bool, saved []int) {
+	if r < 8 || r > 17 {
+		return false, nil
+	}
+	for at < len(w.code) {
+		in, err := w.decode(w.code[at:])
+		if err != nil || in.size == 0 || in.at-1 == r || in.from == r {
+			return false, nil
+		} else if in.mem == store && slices.Contains(in.regs, r) {
+			if in.base != sp && in.base != fp || in.some || in.push || in.n != 8 || len(in.regs) != 1 {
+				return false, nil
+			}
+			saved = append(saved, at)
+		} else if in.base == r && in.mem != store || in.base != r && slices.Contains(in.reads, r) {
+			return false, nil
+		} else if in.flow == call {
+			return true, saved
+		} else if in.flow != next || slices.Contains(in.writes, r) || in.to == r || slices.Contains(in.regs, r) {
+			return false, nil
+		}
+		at += in.size
+	}
+	return false, nil
+}
+
+// settle decides whether the saved copies of the stack pointer are only for arguments too.
+// If not, the whole frame is in reach of who gets one.
+func (w *walk) settle() {
+	lent := map[int]bool{}
+	for _, at := range w.saves {
+		in, _ := w.decode(w.code[at:])
+		_, saved := w.lends(in, at)
+		for _, s := range saved {
+			if !w.returned(s, w.frames[at], lent) {
+				for _, at := range w.saves {
+					w.taken = append(w.taken, w.frames[at].sp)
+				}
+				return
+			}
+		}
+		lent[at] = true
+	}
+	w.lent = lent
+}
+
+// returned reports whether what an instruction saves is only read to store arguments.
+func (w *walk) returned(save int, f frame, lent map[int]bool) bool {
+	in, _ := w.decode(w.code[save:])
+	to, ok := w.frames[save].place(in)
+	if !ok || !f.hasSP || slices.ContainsFunc(w.taken, func(t int64) bool { return t <= to }) {
 		return false
 	}
-	r := in.writes[0]
-	for at += in.size; at < len(w.code); at += in.size {
-		var err error
-		if in, err = w.decode(w.code[at:]); err != nil || in.size == 0 || in.at-1 == r || in.from == r || slices.Contains(in.regs, r) && in.mem == store {
+	for at := 0; at < len(w.code); at += in.size {
+		if in, _ = w.decode(w.code[at:]); in.mem == none || in.mem == address || in.base != sp && in.base != fp {
+			continue
+		}
+		from, ok := w.frames[at].place(in)
+		if !ok || in.some {
 			return false
-		} else if in.base == r && in.mem != store || in.base != r && slices.Contains(in.reads, r) {
-			return false
-		} else if in.flow == call {
-			return true
-		} else if in.flow != next || slices.Contains(in.writes, r) || in.to == r || slices.Contains(in.regs, r) {
+		} else if from >= to+8 || from+int64(in.n*max(len(in.regs), 1)) <= to || at == save {
+			continue
+		}
+		if in.mem == store || from != to || in.n != 8 || len(in.regs) != 1 || w.frames[at].sp != f.sp {
 			return false
 		}
+		if ok, saved := w.passes(in.regs[0], at+in.size); !ok || len(saved) > 0 {
+			return false
+		}
+		lent[at] = true
 	}
-	return false
+	return true
 }
 
 // place returns where a memory operand in the frame is.
@@ -430,6 +500,7 @@ func (w *walk) survey() {
 		}
 		at += in.size
 	}
+	w.settle()
 }
 
 // lay follows all ways from a place in the code.
@@ -497,8 +568,11 @@ func (w *walk) uses(in insn, at int, f frame) {
 	if in.mem == store {
 		reads = append(reads, in.regs...)
 	}
+	lent, saved := w.lends(in, at)
 	switch {
-	case w.lends(in, at):
+	case lent != noReg && len(saved) == 0:
+	case lent != noReg:
+		w.saves = append(w.saves, at)
 	case in.mem == address && framed && known && !in.lost:
 		w.taken = append(w.taken, where)
 	case in.mem == address && framed && !in.lost, w.arch == "arm64" && w.adds(at), slices.ContainsFunc(pointers, func(r int) bool { return slices.Contains(reads, r) }):

@@ -63,12 +63,16 @@ func (l *linker) tune(source string, f *obj.File, a *obj.Atom, k *Known) {
 		return
 	}
 	d, v, ok := l.unset(source, f, a, k)
-	if !ok || d.Size != a.Size || slices.ContainsFunc(a.Relocs, func(r obj.Reloc) bool { return !isAddress(a, r) }) {
+	if !ok || !l.Sizeless && d.Size != a.Size || slices.ContainsFunc(a.Relocs, func(r obj.Reloc) bool { return !isAddress(a, r) }) {
 		return
 	}
 	old := l.Objects[source]
-	v.Is = contents(a)
-	image := &obj.Atom{Kind: obj.Data, Data: v.Is, Size: a.Size, Align: 8}
+	n := min(uint64(len(v.Was)), a.Size)
+	if !ends(d, n) || !ends(a, n) {
+		return
+	}
+	v.Was, v.Is = v.Was[:n], contents(a)[:n]
+	image := &obj.Atom{Kind: obj.Data, Data: v.Is, Size: n, Align: 8}
 	texts := map[string]*obj.Atom{}
 	for _, r := range a.Relocs {
 		if slices.ContainsFunc(d.Relocs, func(o obj.Reloc) bool { return o.Off == r.Off && old.Target(d, o) == f.Target(a, r) }) {
@@ -93,6 +97,12 @@ func (l *linker) tune(source string, f *obj.File, a *obj.Atom, k *Known) {
 
 func contents(a *obj.Atom) []byte {
 	return append(slices.Clone(a.Data), make([]byte, a.Size-uint64(len(a.Data)))...)
+}
+
+// ends reports whether nothing comes after the first n bytes of a variable. Mach-O
+// doesn't say how long one is, so what lies between it and the next one counts as its own.
+func ends(a *obj.Atom, n uint64) bool {
+	return !slices.ContainsFunc(contents(a)[n:], func(b byte) bool { return b != 0 }) && !slices.ContainsFunc(a.Relocs, func(r obj.Reloc) bool { return r.Off+8 > n })
 }
 
 // unset returns what a variable was and its old initial value, if nothing that hcc has the
@@ -125,8 +135,14 @@ func (l *linker) unset(source string, f *obj.File, a *obj.Atom, k *Known) (*obj.
 			}
 		}
 	}
+	n := d.Atom.Size
+	if l.Sizeless { // the program may have the next variable closer to it than the object file
+		if n = min(n, k.Size); n == 0 || !ends(d.Atom, n) {
+			return nil, v, false
+		}
+	}
 	at, ok := l.instances(k, a.Name())
-	return d.Atom, Value{Name: a.Name(), At: at, Was: contents(d.Atom), Pointers: was}, ok
+	return d.Atom, Value{Name: a.Name(), At: at, Was: contents(d.Atom)[:n], Pointers: was}, ok
 }
 
 // steady reports whether the program only reads a variable, and this save doesn't change it.

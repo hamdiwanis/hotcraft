@@ -61,8 +61,10 @@ func TestOnlyReads(t *testing.T) {
 		{"cleaned up", structs + "struct C { ~C(); }; void g(void); int f(int i) { struct P *p = &v[i]; C c; g(); return p->x; }", true},
 
 		{"address kept above the arguments", structs + "int h(void); static int same; void many(int, int, int, int, int, int, int, int, int, int, int, int, int, int); void f(void) { for (int n = 0; n < 3; n++) { struct P *p = &v[0]; same = v[1].x == n; many(n, h(), 3, 4, 5, 6, 7, 8, same, h(), p->x, v[1].y, p->y, 14); } }", true},
+		{"address kept above many arguments", structs + "void many(const char *, ...); int h(void); static int same; void f(void) { for (int n = 0; n < 3; n++) { struct P *p = &v[0]; same = v[1].x == n; many(\"\", n, h(), p->x, h(), p->y, v[1].y, n > 2 ? 1 : 0, same, v[2].x); many(\"\", h(), p->x, h(), v[1].x); } }", true},
 
 		{"set", number + "void f(void) { v = 2; }", false},
+		{"set through an array with its address", structs + "int h(void); void f(void) { struct P *own[2]; struct P **at = own; own[0] = &v[0]; at[h()]->x = 5; }", false},
 		{"more", number + "void f(void) { v++; }", false},
 		{"added", number + "void f(int i) { v += i; }", false},
 		{"shifted", number + "void f(int i) { v <<= 2; }", false},
@@ -158,6 +160,44 @@ func TestOnlyReads(t *testing.T) {
 						t.Error(fmt.Sprintf("only reads: %v", got))
 					}
 				})
+			}
+		}
+	}
+}
+
+// In Mach-O, the space between two variables counts as part of the first. In the program,
+// the next variable may begin there.
+func TestTunesOnlyItsOwn(t *testing.T) {
+	t.Parallel()
+	const text = "static int width = 3; static const char *root = \"/\"; int f(void) { return width + root[0]; }"
+	for _, cc := range compilers()["darwin"] {
+		for _, c := range []struct {
+			room uint64
+			is   string // the new text
+			want string
+		}{
+			{8, "4", "0400000000000000"},
+			{4, "4", "04000000"},
+			{2, "70000", ""}, // no variable is that short: it's another one
+		} {
+			was, is := object(t, cc, text), object(t, cc, strings.Replace(text, "= 3", "= "+c.is, 1))
+			if n := was.Defs["_width"].Atom.Size; n != 8 {
+				t.Fatalf("the object file has %d bytes for it", n)
+			}
+			p := started("darwin", map[string]*obj.File{"a.c": was})
+			p.Locals["a.c"]["_width"].Size = c.room
+			patch, err := p.Link([]Change{{Source: "a.c", New: is}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := ""
+			for _, v := range patch.Values {
+				if got = fmt.Sprintf("%x", v.Is); len(v.Was) != len(v.Is) {
+					t.Errorf("%d bytes become %d", len(v.Was), len(v.Is))
+				}
+			}
+			if got != c.want {
+				t.Errorf("with %d bytes in the program: %q, want %q", c.room, got, c.want)
 			}
 		}
 	}

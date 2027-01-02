@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"runtime"
 	"testing"
 
 	"github.com/hamdiwanis/hotcraft/internal/image"
@@ -32,14 +33,24 @@ func TestWritesWholeNumbers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	at := im.Globals["whole"].Addr + c.Slide
+	where := func(name string) uint64 {
+		if runtime.GOOS == "darwin" {
+			name = "_" + name
+		}
+		k, ok := im.Globals[name]
+		if !ok {
+			t.Fatalf("no %s in the program", name)
+		}
+		return k.Addr + c.Slide
+	}
+	at := where("whole")
 	for i := range 3000 {
 		if err := c.Write(at, bytes.Repeat([]byte{byte(1 + i%2)}, 200*24-4), false); err != nil {
 			t.Fatal(err)
 		}
 	}
 	for _, n := range []string{"rounds", "torn"} {
-		b, err := c.Read(im.Globals[n].Addr+c.Slide, 4)
+		b, err := c.Read(where(n), 4)
 		if err != nil {
 			t.Fatal(err)
 		} else if got := le.Uint32(b); (n == "torn") != (got == 0) {
