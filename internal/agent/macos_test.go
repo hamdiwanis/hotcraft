@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -29,7 +30,11 @@ func macos(t *testing.T, what string) []byte {
 		}
 	}
 	exe := filepath.Join(dir, "a")
-	if b, err := exec.Command(cmp.Or(os.Getenv("CC"), "cc"), "-g", "-w", "-I", dir, "-o", exe, "testdata/macos.c").CombinedOutput(); err != nil {
+	args := []string{"-g", "-w", "-I", dir, "-o", exe, "testdata/macos.c"}
+	if runtime.GOOS == "linux" { // on ARM, others can be at addresses that macOS doesn't have
+		args = append(args, "-no-pie", "-fno-pie")
+	}
+	if b, err := exec.Command(cmp.Or(os.Getenv("CC"), "cc"), args...).CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, b)
 	}
 	out, err := exec.Command(exe, what).Output()
