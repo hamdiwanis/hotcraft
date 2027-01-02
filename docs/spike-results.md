@@ -1092,6 +1092,68 @@ memory order.
 
 Nothing has run with pages of 16 or 64 KiB yet.
 
+## Windows: an experiment
+
+Question: can hcc replace a function of a running, unmodified program on Windows? **Yes,** in a
+build of Microsoft's compiler (14.44) and in one of clang-cl. The experiment is
+[`tools/windows`](../tools/windows), 950 lines of Go that share nothing with hcc. It ran on
+2 January 2027 on Windows Server 2025, x86-64, with debug builds.
+
+Its test starts one small program and edits it 13 times while it runs, for each compiler with
+three sets of options: the C library as a DLL, linked into the program, and with the checks
+that Visual Studio turns on and Control Flow Guard. All of these went live:
+
+- static variables keep their values, also those with the same name in two files, and one with
+  a constructor isn't made again
+- texts, a virtual function, a thread-local variable, new functions and globals, and functions
+  of Windows and the C library that the program didn't call before
+- exceptions through new code, caught by it and thrown by it, also of a new type
+
+500 times in a row, a function was replaced while three threads called it all the time. None
+of them ever saw anything else than the old or the new result.
+
+| | Microsoft's | clang-cl |
+|---|---|---|
+| Compile, median of about 40 | 344 ms | 419 ms |
+| All else until the change is live | 1.8 ms | 1.5 ms |
+| Of that, the program stands still | 0.16 ms | 0.15 ms |
+
+What we learned:
+
+1. **Patching needs no agent in the program.** Windows lets another process of the same user
+   get memory in it, write there, stop its threads, and start one. So `hcc attach` is the same
+   as a start. What an agent does besides, such as waiting after a crash, wasn't tried.
+2. **The PDB only has to say where the functions are.** Where a static variable is, the
+   program's own code tells: the old object file names the variable at each place in it.
+   That also finds those that the PDB doesn't name, such as the guard of a static with a
+   constructor. If the code isn't the same, the experiment refuses.
+3. **hcc's compile needs `/Z7 /Gy /Gw`,** so that it doesn't write into the program's PDB, and
+   each function is on its own. The code stays the same.
+4. **Exceptions need two things.** The tables for new code count from the start of the program's
+   file, and the new code needs its own `_CxxThrowException`, as Microsoft's only knows types
+   that are in a file.
+5. **A `catch` block is a function of its own,** and what it catches is only in a table. Both
+   have to be compared, or a change there is missed.
+6. **Microsoft's compiler only numbers texts** (`$SG123`), so they are compared by what is in
+   them. clang-cl, and Microsoft's with `/GF`, put that into the name.
+7. **Control Flow Guard** ends a program that calls a function through a pointer which the linker
+   didn't expect. Windows has a call to allow more of them.
+8. **The linker can make one function of two that are the same** (`/OPT:ICF`, usual in release
+   builds). The experiment notices that in the PDB and refuses.
+9. **With the C library linked in** (`/MT`), only what the program already uses of it is there.
+   Anything else has to come out of the library's file, or is refused, as here.
+
+Not tried: changed structs, which hcc must refuse, optimised builds, DLLs of the program,
+object files with very many sections (`/bigobj`, which Go's reader doesn't know), Visual Studio's
+debugger, precompiled headers, ARM, virus scanners, which may dislike such access, and real programs.
+
+**So it's worth going on, with Microsoft's compiler first:** most programs on Windows are built
+with it, and clang-cl needed nothing of its own. The largest part is to teach hcc's own reader
+and linker these files, with all that they refuse today. Finding changed structs should need
+no PDB, as with `/Z7` the types are in the object files.
+
+To run it, in a command prompt of Visual Studio: `go test ./tools/windows`.
+
 ## What ran?
 
 `hcc ran` counts the calls of the program's own functions for a while, and those

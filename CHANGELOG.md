@@ -4,10 +4,15 @@ What changes for people who use hotcraft. The newest version comes first.
 
 ## Unreleased
 
-- On a Mac, hcc sometimes refused a table that got more rows, because a counter of the system
-  looked like a pointer to it. It doesn't any more.
 - hcc names the function that keeps a pointer to a changed table also when the computer is so
   busy that the program hardly runs.
+
+## 0.2.1 (2 January 2027)
+
+- On a Mac, hcc sometimes asked for a restart because "the program has stored a pointer to" a
+  changed constant or table, although it hadn't: numbers in the system's memory looked like
+  one. In a test, that was 1 in 340 starts of a program. After `hcc attach`, it can still
+  happen, but less often.
 
 ## 0.2.0 (2 January 2027)
 

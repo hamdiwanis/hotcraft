@@ -7,7 +7,7 @@
 typedef int kern_return_t, vm_prot_t, task_t;
 typedef unsigned natural_t, mach_msg_type_number_t, thread_act_t, *thread_act_array_t;
 typedef uint64_t mach_vm_address_t, mach_vm_size_t;
-typedef struct { int protection, user_tag, share_mode, external_pager, shadow_depth; } vm_region_submap_info_data_64_t, *vm_region_recurse_info_t;
+typedef struct { int protection, user_tag, share_mode, external_pager, shadow_depth; } vm_region_submap_short_info_data_64_t, *vm_region_recurse_info_t;
 typedef struct { uint64_t __x[29], fp, lr, sp, pc; } arm_thread_state64_t, *thread_state_t;
 typedef struct { uint64_t thread_id; } thread_identifier_info_data_t;
 struct used { int seconds, microseconds; };
@@ -19,7 +19,7 @@ enum { FALSE, VM_PROT_READ, VM_PROT_WRITE, VM_PROT_EXECUTE = 4, VM_PROT_COPY = 1
 enum { SM_EMPTY = 7, VM_PAGE_QUERY_PAGE_PRESENT = 1, VM_PAGE_QUERY_PAGE_DIRTY = 8, VM_PAGE_QUERY_PAGE_PAGED_OUT = 16, VM_PAGE_QUERY_PAGE_COPIED = 32, VM_PAGE_QUERY_PAGE_EXTERNAL = 128 };
 #define mach_vm_page_range_query(...) 1
 enum { VM_FLAGS_FIXED = 0, VM_FLAGS_ANYWHERE = 1, VM_FLAGS_OVERWRITE = 0x4000 };
-enum { VM_REGION_SUBMAP_INFO_COUNT_64, ARM_THREAD_STATE64, ARM_THREAD_STATE64_COUNT, THREAD_BASIC_INFO, THREAD_BASIC_INFO_COUNT, THREAD_IDENTIFIER_INFO, THREAD_IDENTIFIER_INFO_COUNT };
+enum { VM_REGION_SUBMAP_SHORT_INFO_COUNT_64, ARM_THREAD_STATE64, ARM_THREAD_STATE64_COUNT, THREAD_BASIC_INFO, THREAD_BASIC_INFO_COUNT, THREAD_IDENTIFIER_INFO, THREAD_IDENTIFIER_INFO_COUNT };
 #define arm_thread_state64_get_pc(s) (s).pc
 #define arm_thread_state64_get_lr(s) (s).lr
 #define arm_thread_state64_get_fp(s) (s).fp

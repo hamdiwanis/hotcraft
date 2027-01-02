@@ -579,8 +579,8 @@ static int next_area(uint64_t *from, uint64_t *to, int *stack) {
 	for (mach_vm_address_t a = *to;;) {
 		mach_vm_size_t size = 0;
 		natural_t depth = 1024;
-		vm_region_submap_info_data_64_t info;
-		mach_msg_type_number_t n = VM_REGION_SUBMAP_INFO_COUNT_64;
+		vm_region_submap_short_info_data_64_t info; // the long one counts pages, which takes five times as long
+		mach_msg_type_number_t n = VM_REGION_SUBMAP_SHORT_INFO_COUNT_64;
 		if (mach_vm_region_recurse(mach_task_self(), &a, &size, &depth, (vm_region_recurse_info_t)&info, &n)) return 0;
 		*from = a;
 		*to = a += size;
@@ -2902,6 +2902,46 @@ static struct {
 	uint64_t at, value;
 } found[4096];
 
+#ifdef __APPLE__
+// What looks like a pointer in the system's libraries and in malloc's own data before
+// any code of the program has run, such as two small numbers next to each other. As
+// long as it stays the same, the program didn't store it.
+static struct {
+	uint64_t at, value;
+} earlier[4096];
+static size_t nearlier;
+
+static void remember(void) {
+	static uint64_t copy[2048];
+	free(realpath("/", 0)); // this keeps the number of the disk, followed by a 1
+	for (uint64_t from = 0, to = 0; memory_next(&from, &to);)
+		for (uint64_t at = from, got; neat && at < to; at += got) {
+			got = memory_copy(at, copy, to - at < sizeof copy ? to - at : sizeof copy);
+			for (size_t i = 0; i < got / 8; i++) {
+				uint64_t v = copy[i] & ~0ull >> 16;
+				if (v < 1ull << 32 || v >= SHARED_REGION_BASE_ARM64) continue;
+				if (nearlier == sizeof earlier / sizeof *earlier) return;
+				earlier[nearlier].at = at + i * 8;
+				earlier[nearlier++].value = v;
+			}
+			if (!got) got = page_size;
+		}
+}
+
+static int was_there(uint64_t at, uint64_t value) {
+	size_t from = 0, to = nearlier;
+	while (from < to) {
+		size_t mid = (from + to) / 2;
+		if (earlier[mid].at < at) from = mid + 1;
+		else to = mid;
+	}
+	return from < nearlier && earlier[from].at == at && earlier[from].value == value;
+}
+#else
+static void remember(void) {}
+static int was_there(uint64_t at, uint64_t value) { return (void)at, (void)value, 0; }
+#endif
+
 // pointers finds what in writable memory looks like a pointer into one of the
 // pieces from outside of them, at any address, as a packed struct can have one.
 // The upper 16 bits may be a tag. It returns how many it found, and stops when
@@ -2921,6 +2961,7 @@ static ssize_t pointers(const struct piece *in, size_t nin) {
 	    {(uintptr_t)part, (uintptr_t)part + sizeof part},
 	    {(uintptr_t)unwinds, (uintptr_t)unwinds + sizeof unwinds},
 	    {(uintptr_t)answers, (uintptr_t)answers + sizeof answers},
+	    {(uintptr_t)earlier, (uintptr_t)earlier + sizeof earlier},
 #else
 	    {(uintptr_t)exposed, (uintptr_t)exposed + sizeof exposed},
 	    {(uintptr_t)pages, (uintptr_t)pages + sizeof pages},
@@ -2943,7 +2984,7 @@ static ssize_t pointers(const struct piece *in, size_t nin) {
 				if (v - low >= high - low || (neat && (at + i) % 8)) continue;
 				for (size_t j = 0; j < nin; j++) {
 					if (v - in[j].from >= in[j].to - in[j].from) continue;
-					int own = crash_owns(at + i);
+					int own = crash_owns(at + i) || was_there(at + i, v);
 					for (size_t k = 0; k < sizeof mine / sizeof *mine; k++) own |= at + i >= mine[k][0] && at + i < mine[k][1];
 					for (size_t k = 0; k < nin; k++) own |= at + i >= in[k].from && at + i < in[k].to;
 					if (own) continue;
@@ -3644,6 +3685,8 @@ __attribute__((constructor)) static void start(void) {
 		leave_list("LD_PRELOAD", ": ");
 	}
 	joined = 0;
+	page_size = (uint64_t)sysconf(_SC_PAGESIZE);
+	remember();
 	if (enter(fd)) return;
 	follow_forks();
 	if (yes & 2) wait_begun();
