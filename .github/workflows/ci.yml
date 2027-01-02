@@ -161,6 +161,8 @@ jobs:
       - name: object files, debug information and running programs
         run: |
           for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
+          set "PATH=%VSINSTALLDIR%VC\Tools\Llvm\x64\bin;%PATH%"
+          clang-cl --version
           go vet ./internal/coff ./internal/codeview ./internal/pdb ./internal/obj ./internal/layout ./internal/image ./internal/winproc || exit 1
           go test -count=1 -v ./internal/coff ./internal/codeview || exit 1
           go test -count=1 -v -run Windows ./internal/obj ./internal/layout ./internal/image || exit 1
