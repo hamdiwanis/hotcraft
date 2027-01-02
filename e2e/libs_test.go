@@ -1404,7 +1404,7 @@ func TestLibraryOptionsRestart(t *testing.T) {
 		a.want(a.loadsPatched("plugin_part"), "part", "34")
 		a.patched(a.edit("engine.cpp", "side * side + MORE", "side * side + MORE + 100"), "Square::area() const")
 		a.restart()
-		a.want(a.loads(true), "area", "111", "part", "34")
+		a.want(a.loadsPatched("plugin_part"), "area", "111", "part", "34")
 		a.patched(a.hears(func() { a.defines("engine.cpp") }), "Square::area() const")
 		a.want(a.next(), "area", "109")
 		a.restart()
