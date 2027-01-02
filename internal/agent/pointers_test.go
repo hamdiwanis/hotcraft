@@ -5,6 +5,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -125,6 +126,71 @@ func TestPointersUnwritten(t *testing.T) {
 	got, err := c.Pointers([][2]uint64{{1 << 32, 1<<32 + 1<<28}})
 	if err != nil || len(got) > 2000 {
 		t.Errorf("%d places look like pointers to a program: %v", len(got), err)
+	}
+}
+
+// Two small numbers next to each other look like a pointer into a program that macOS
+// loads at that address: the disk's number in realpath, and counts of malloc.
+func TestPointersEarlier(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("programs on Linux are at larger addresses")
+	}
+	var root syscall.Stat_t
+	if err := syscall.Stat("/", &root); err != nil {
+		t.Fatal(err)
+	}
+	disk := 1<<32 | uint64(uint32(root.Dev))
+	c, exe, _ := start(t, door(t), `#include <stdlib.h>
+#include <unistd.h>
+char target[64], *base;
+int main(void) {
+	realpath("/", malloc(1024));
+	optarg = target;
+	base = target;
+	for (;;) usleep(1000);
+}
+`, nil)
+	im, err := image.Open(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := begun(t, c, im.Globals[underscore+"base"].Addr+c.Slide)
+	got, err := c.Pointers([][2]uint64{{disk, disk + 1}, {1<<32 + 1<<16 + 1, 1<<32 + 1<<16 + 256}})
+	if err != nil || len(got) > 0 {
+		t.Errorf("no code of the program stored these: %#x: %v", got, err)
+	}
+	if got, err := c.Pointers([][2]uint64{{target, target + 64}}); err != nil || len(got) != 2 {
+		t.Errorf("want optarg and base, got %#x: %v", got, err)
+	}
+}
+
+// A program that is loaded at a low address is where malloc's counters seem to point to.
+func TestPointersOfMalloc(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS tells which memory is malloc's own")
+	}
+	c, exe, _ := start(t, door(t), `#include <mach/vm_statistics.h>
+#include <stdint.h>
+#include <sys/mman.h>
+#include <unistd.h>
+char target[64];
+uintptr_t *volatile base;
+int main(void) {
+	uintptr_t *m = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, VM_MAKE_TAG(VM_MEMORY_MALLOC), 0);
+	m[2] = (uintptr_t)target | 1ul << 56;
+	m[4] = (uintptr_t)target;
+	for (base = m;;) usleep(1000);
+}
+`, nil)
+	im, err := image.Open(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := begun(t, c, im.Globals["_base"].Addr+c.Slide)
+	target := im.Globals["_target"].Addr + c.Slide
+	got, err := c.Pointers([][2]uint64{{target, target + 64}})
+	if err != nil || slices.Contains(got, [2]uint64{base + 16, target}) || !slices.Contains(got, [2]uint64{base + 32, target}) {
+		t.Errorf("want only the one at %#x, got %#x: %v", base+32, got, err)
 	}
 }
 
