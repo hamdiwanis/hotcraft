@@ -2,6 +2,11 @@
 
 What changes for people who use hotcraft. The newest version comes first.
 
+## Unreleased
+
+- On a Mac, hcc sometimes refused a table that got more rows, because a counter of the system
+  looked like a pointer to it. It doesn't any more.
+
 ## 0.2.0 (2 January 2027)
 
 - hotcraft runs on Linux on ARM (arm64), with gcc and clang. What is different there is in

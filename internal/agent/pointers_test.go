@@ -128,6 +128,36 @@ func TestPointersUnwritten(t *testing.T) {
 	}
 }
 
+// A program that is loaded at a low address is where malloc's counters seem to point to.
+func TestPointersOfMalloc(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS tells which memory is malloc's own")
+	}
+	c, exe, _ := start(t, door(t), `#include <mach/vm_statistics.h>
+#include <stdint.h>
+#include <sys/mman.h>
+#include <unistd.h>
+char target[64];
+uintptr_t *volatile base;
+int main(void) {
+	uintptr_t *m = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, VM_MAKE_TAG(VM_MEMORY_MALLOC), 0);
+	m[2] = (uintptr_t)target | 1ul << 56;
+	m[4] = (uintptr_t)target;
+	for (base = m;;) usleep(1000);
+}
+`, nil)
+	im, err := image.Open(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := begun(t, c, im.Globals["_base"].Addr+c.Slide)
+	target := im.Globals["_target"].Addr + c.Slide
+	got, err := c.Pointers([][2]uint64{{target, target + 64}})
+	if err != nil || slices.Contains(got, [2]uint64{base + 16, target}) || !slices.Contains(got, [2]uint64{base + 32, target}) {
+		t.Errorf("want only the one at %#x, got %#x: %v", base+32, got, err)
+	}
+}
+
 // Reading all of it would take minutes.
 func TestPointersReserved(t *testing.T) {
 	size := "1ul << 43"
