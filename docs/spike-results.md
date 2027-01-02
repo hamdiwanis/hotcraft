@@ -1095,8 +1095,9 @@ Nothing has run with pages of 16 or 64 KiB yet.
 ## Windows: an experiment
 
 Question: can hcc replace a function of a running, unmodified program on Windows? **Yes,** in a
-build of Microsoft's compiler (14.44) and in one of clang-cl. The experiment is
-[`tools/windows`](../tools/windows), 950 lines of Go that share nothing with hcc. It ran on
+build of Microsoft's compiler (14.44) and in one of clang-cl. The experiment was
+950 lines of Go that shared nothing with hcc; [hcc's own code](#windows-the-running-program) has
+replaced it since. It ran on
 2 January 2027 on Windows Server 2025, x86-64, with debug builds.
 
 Its test starts one small program and edits it 13 times while it runs, for each compiler with
@@ -1152,8 +1153,6 @@ with it, and clang-cl needed nothing of its own. The largest part is to teach hc
 and linker these files, with all that they refuse today. Finding changed structs should need
 no PDB, as with `/Z7` the types are in the object files.
 
-To run it, in a command prompt of Visual Studio: `go test ./tools/windows`.
-
 ## Windows: object files and debug information
 
 hcc's own code now reads what the compilers of Windows write: object files, also with
@@ -1174,8 +1173,8 @@ What we learned, and what is left for the next items:
 
 1. **Names depend on other code.** Microsoft's compiler puts the number of the block into the
    name of a static variable in a function, so an `if` before it gives it another name. The
-   name of a lambda comes from a hash that changes with the file's path at least; what else it
-   depends on isn't known. hcc has to match both in another way.
+   name of a lambda comes from a hash of what is in it and of the file's path. hcc has to match
+   both in another way.
 2. **The PDB has the short names** of static variables and functions, the object file the
    long ones. The old object file has to translate.
 3. **With `/Zi` the types are in a PDB** beside the object file. hcc says so and refuses. Its
@@ -1184,6 +1183,42 @@ What we learned, and what is left for the next items:
 
 Not tried: an object file with very many sections from Microsoft's compiler. The one in the
 tests comes from clang, in the same form.
+
+## Windows: the running program
+
+hcc's own linker now puts changed functions into a running program on Windows. What a
+save does there is still missing around it: hcc doesn't know how such a program is built,
+and has no `hcc run` there. So nobody can use it yet.
+
+[`internal/winproc`](../internal/winproc) does all of it from outside, without an agent: it stops
+the threads, sees in which functions they are, and lets the old functions jump to the new ones.
+If a thread is just about to run the bytes of such a jump, it waits for a moment when none is.
+
+The tests passed on 2 January 2027 on Windows Server 2025, x86-64, with Microsoft's
+compiler (14.44) and clang-cl, in debug builds. They do all that the experiment did, with the same
+three sets of options, and:
+
+- an exception that new code catches and throws again, a new class that `dynamic_cast` has to
+  know, and a new static with a constructor
+- lambdas: a changed one, and one that comes before others. Changed captures are refused
+- two functions that the linker made into one are refused
+
+In 500 patches in a row, with three threads in the function all the time, the program
+stood still for 0.5 ms each time (median), and at most 11 ms.
+
+What we learned:
+
+1. **Names change with edits nobody made.** A new block in a function changes the names of
+   the static variables after it, and clang numbers lambdas through the whole file. hcc
+   matches them as on other systems. Microsoft's compiler names a lambda after what is in it, so only a changed
+   one has a new name.
+2. **The PDB and the object file name the same variable differently.** hcc pairs them by the debug
+   information that the object file has too.
+3. **If a library function isn't in the program, hcc takes it from a loaded DLL.** When two DLLs
+   have it and hcc can't tell which one a new build would use, it says so and wants a restart.
+
+Not there yet: programs that forbid new code (Arbitrary Code Guard), which are refused, new
+thread-local variables, also refused, optimised builds, DLLs of the program, and ARM.
 
 ## What ran?
 

@@ -3,11 +3,13 @@ package link
 import (
 	"encoding/binary"
 	"errors"
+	"os"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/hamdiwanis/hotcraft/internal/image"
+	"github.com/hamdiwanis/hotcraft/internal/layout"
 	"github.com/hamdiwanis/hotcraft/internal/obj"
 	"github.com/hamdiwanis/hotcraft/internal/wincc"
 )
@@ -25,8 +27,9 @@ int step(int n) { return add(n) + shared(n) + levels[n % 3]; }
 extern "C" int main() { return step(points) + hero.twice(); }
 `
 
-// windowsImage returns what hcc knows about a linked program that was built from a file.
-func windowsImage(t *testing.T, object string) (*image.Image, *Program) {
+// windowsImage returns what hcc knows about a linked program that was built from a file. again is
+// what hcc compiled from the same source.
+func windowsImage(t *testing.T, object, again string) (*image.Image, *Program) {
 	t.Helper()
 	im, err := image.Open(wincc.Link(t, object))
 	if err != nil {
@@ -53,23 +56,38 @@ func windowsImage(t *testing.T, object string) (*image.Image, *Program) {
 	}
 	p.Globals = known(im.Globals)
 	p.Locals["a.cpp"] = known(im.Locals(0))
-	f, err := obj.Open(object)
+	p.Baseline("a.cpp", windowsObject(t, again))
+	return im, p
+}
+
+func windowsObject(t *testing.T, path string) *obj.File {
+	t.Helper()
+	f, err := obj.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.Baseline("a.cpp", f)
-	return im, p
+	if _, f.Lambdas, err = layout.Read(path, os.ReadFile); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+// uses returns the places that new code refers to.
+func uses(p *Patch) map[uint64]bool {
+	out := map[uint64]bool{}
+	for i := 0; i+4 <= len(p.Code); i++ {
+		out[p.CodeAddr+uint64(i)+4+uint64(int64(int32(binary.LittleEndian.Uint32(p.Code[i:]))))] = true
+	}
+	return out
 }
 
 func TestWindows(t *testing.T) {
 	wincc.Each(t, func(t *testing.T, compile wincc.Compile) {
-		im, p := windowsImage(t, compile("a.cpp", windowsProgram))
+		object := compile("a.cpp", windowsProgram)
+		im, p := windowsImage(t, object, object)
 		edit := func(pairs ...string) (*Patch, error) {
 			t.Helper()
-			f, err := obj.Open(compile("a.cpp", strings.NewReplacer(pairs...).Replace(windowsProgram)))
-			if err != nil {
-				t.Fatal(err)
-			}
+			f := windowsObject(t, compile("a.cpp", strings.NewReplacer(pairs...).Replace(windowsProgram)))
 			return p.Link([]Change{{Source: "a.cpp", New: f}})
 		}
 		if patch, err := edit(); err != nil || len(patch.Redirects) > 0 || len(patch.Code) > 0 {
@@ -86,10 +104,7 @@ func TestWindows(t *testing.T) {
 		if at := patch.Redirects[0].At; at != locals["add"].Addr {
 			t.Errorf("it replaces what is at %#x, not %+v", at, locals["add"])
 		}
-		targets := map[uint64]bool{}
-		for i := 0; i+4 <= len(patch.Code); i++ {
-			targets[patch.CodeAddr+uint64(i)+4+uint64(int64(int32(binary.LittleEndian.Uint32(patch.Code[i:]))))] = true
-		}
+		targets := uses(patch)
 		for _, n := range []string{"hidden", "add::calls"} {
 			if !targets[locals[n].Addr] {
 				t.Errorf("the new code doesn't use %s of the program, at %#x", n, locals[n].Addr)
@@ -120,6 +135,69 @@ func TestWindows(t *testing.T) {
 		}
 		if _, err := edit("int step(int n) { return", "static __declspec(thread) int mine;\nint step(int n) { return mine +"); !errors.As(err, &re) || !strings.Contains(err.Error(), "thread-local") {
 			t.Errorf("a new thread-local: %v", err)
+		}
+	})
+}
+
+// Compilers number the lambdas of a file, so that a new one changes the names of others.
+func TestWindowsLambdas(t *testing.T) {
+	const text = `
+int seen;
+typedef int (*Go)(int);
+Go first, second;
+int start(int n) {
+	first = [](int x) -> int { static int calls; return x + ++calls; };
+	second = [](int x) -> int { static int calls; return x * ++calls; };
+	return first(n) + second(n);
+}
+int other(int n) {
+	auto add = [n](int x) { return x + n + seen; };
+	return add(1);
+}
+extern "C" int main() { return start(3) + other(4); }
+`
+	wincc.Each(t, func(t *testing.T, compile wincc.Compile) {
+		im, p := windowsImage(t, compile("a.cpp", text), compile("a.cpp", text, "/Gy", "/Gw"))
+		locals := im.Locals(0)
+		calls := func(second bool) uint64 {
+			var at []uint64
+			for n, y := range locals {
+				if strings.Contains(n, "::calls") {
+					at = append(at, y.Addr)
+				}
+			}
+			if slices.Sort(at); len(at) != 2 {
+				t.Fatalf("variables: %#x of %v", at, locals)
+			}
+			return at[map[bool]int{true: 1}[second]]
+		}
+		edit := func(pairs ...string) (*Patch, error) {
+			t.Helper()
+			f := windowsObject(t, compile("a.cpp", strings.NewReplacer(pairs...).Replace(text), "/Gy", "/Gw"))
+			changes := []Change{{Source: "a.cpp", New: f}}
+			if why := p.Match(changes); why != nil {
+				t.Fatal(why)
+			}
+			return p.Link(changes)
+		}
+		patch, err := edit("int start(int n) {", "int start(int n) {\n\tauto one = [](int x) { return x - 1; };\n\tn = one(n);", "x * ++calls", "x * ++calls + 7")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var changed []string
+		for _, n := range patch.Names() {
+			if strings.Contains(n, "other") || strings.HasPrefix(n, "??R") && !strings.Contains(n, "start") {
+				t.Errorf("%s changed", n)
+			}
+			if strings.HasPrefix(n, "??R") {
+				changed = append(changed, n)
+			}
+		}
+		if len(changed) != 1 {
+			t.Errorf("changed: %q", patch.Names())
+		}
+		if u := uses(patch); u[calls(false)] || !u[calls(true)] {
+			t.Errorf("the new code uses the variable of the first lambda: %v, of the second: %v", u[calls(false)], u[calls(true)])
 		}
 	})
 }

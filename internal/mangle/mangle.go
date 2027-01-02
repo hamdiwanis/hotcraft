@@ -72,6 +72,8 @@ func (u *Unnamed) ID(n Numbers) string {
 
 func (u *Unnamed) tail(n int) string {
 	switch {
+	case u.Kind == lambdaKind:
+		return lambdaText(n)
 	case u.Kind[0] != 'U':
 		name := u.Kind + strconv.Itoa(n)
 		return strconv.Itoa(len(name)) + name
@@ -101,6 +103,9 @@ func (s *Symbol) Rename(n Numbers) string {
 // empty list.
 func Parse(symbol string) (s *Symbol, err error) {
 	s = &Symbol{Text: symbol}
+	if strings.Contains(symbol, "?") {
+		return parseWindows(symbol)
+	}
 	at := strings.Index(symbol, "_Z")
 	if at < 0 || !hint(symbol) {
 		return s, nil
@@ -109,20 +114,23 @@ func Parse(symbol string) (s *Symbol, err error) {
 		return s, nil // a C name, or startup code
 	}
 	p := &parser{s: symbol, i: at + 2, out: s}
-	defer func() {
-		if r := recover(); r != nil {
-			bad, ok := r.(failure)
-			if !ok {
-				panic(r)
-			}
-			s, err = nil, fmt.Errorf("can't read the symbol %s: %s at %d", symbol, string(bad), p.i)
-		}
-	}()
+	defer p.recover(&s, &err)
 	p.encoding()
 	if p.i < len(symbol) && !strings.ContainsRune(".@#$", rune(symbol[p.i])) {
 		p.fail("unexpected text")
 	}
 	return s, nil
+}
+
+// recover is for defer. It turns a failure into an error.
+func (p *parser) recover(s **Symbol, err *error) {
+	if r := recover(); r != nil {
+		bad, ok := r.(failure)
+		if !ok {
+			panic(r)
+		}
+		*s, *err = nil, fmt.Errorf("can't read the symbol %s: %s at %d", p.s, string(bad), p.i)
+	}
 }
 
 // library are names of the C++ library and the compiler outside of namespace std.

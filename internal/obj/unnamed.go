@@ -190,9 +190,19 @@ func (f *File) Renumber(to map[string]int) *File {
 			continue
 		}
 		a := g.Defs[now].Atom
-		_, was, _ := strings.Cut(name, "_ZTS")
-		_, now, _ = strings.Cut(now, "_ZTS")
-		a.Data = bytes.Replace(a.Data, []byte(was+"\x00"), []byte(now+"\x00"), 1)
+		if strings.HasPrefix(name, typeOnWindows) {
+			list := lambdaNames.FindAllString(now, -1)
+			a.Data = lambdaNames.ReplaceAllFunc(a.Data, func(b []byte) []byte {
+				if len(list) > 0 {
+					b, list = []byte(list[0]), list[1:]
+				}
+				return b
+			})
+		} else {
+			_, was, _ := strings.Cut(name, "_ZTS")
+			_, now, _ = strings.Cut(now, "_ZTS")
+			a.Data = bytes.Replace(a.Data, []byte(was+"\x00"), []byte(now+"\x00"), 1)
+		}
 		a.Size = uint64(len(a.Data))
 		delete(g.fps, a)
 	}
@@ -208,9 +218,16 @@ func (f *File) Renumber(to map[string]int) *File {
 	return g
 }
 
-var inPath = regexp.MustCompile(`_+Z[\w$]+`)
+var inPath = regexp.MustCompile(`_+Z[\w$]+|\?[\w$.?@<>*]+`)
 
-func isTypeName(name string) bool { return strings.HasPrefix(strings.TrimLeft(name, "_"), "ZTS") }
+// typeOnWindows is what the name of a type's description begins with. That has the type's name too.
+const typeOnWindows = "??_R0"
+
+var lambdaNames = regexp.MustCompile(`<lambda_[0-9a-f]+>`)
+
+func isTypeName(name string) bool {
+	return strings.HasPrefix(name, typeOnWindows) || strings.HasPrefix(strings.TrimLeft(name, "_"), "ZTS")
+}
 
 // Follow gives them the numbers that they have in another object of the same
 // source, and what macros made its names.

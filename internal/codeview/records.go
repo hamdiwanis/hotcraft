@@ -431,6 +431,8 @@ func parts(name string) (out []string) {
 			quoted++
 		case c == '\'' && quoted > 0:
 			quoted--
+		case i == from && strings.HasPrefix(name[i:], call):
+			i += len(call) - 1
 		case i == from && operator.MatchString(name[i:]):
 			i = len(name) // the last part, which can have any sign
 		case c == '<' || c == '(' || c == '[' || c == '{':

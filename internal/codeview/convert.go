@@ -53,6 +53,9 @@ func (m *maker) space(name string) (in *die, last string) {
 	all := parts(name)
 	in = m.unit
 	for _, p := range all[:len(all)-1] {
+		if block.MatchString(p) {
+			continue
+		}
 		if m.spaces[in] == nil {
 			m.spaces[in] = map[string]*die{}
 		}
@@ -67,16 +70,57 @@ func (m *maker) space(name string) (in *die, last string) {
 }
 
 // unquoted writes a name as other compilers do: `anonymous namespace' is (anonymous namespace).
+// It leaves out numbers, which change with any edit: those of lambdas and blocks.
 func unquoted(name string) string {
 	if strings.HasPrefix(name, "`anonymous") {
 		return "(anonymous namespace)"
 	}
-	return name
+	return lambdas.ReplaceAllString(blocks.ReplaceAllString(name, "$1"), "<lambda>")
 }
+
+var (
+	block   = regexp.MustCompile(`^__l\d+$`)
+	lambdas = regexp.MustCompile(`<lambda_[0-9a-f]+>`)
+	blocks  = regexp.MustCompile(`(^|[^\w])(?:__l\d+::)+`)
+)
 
 // nameless reports whether a class got its name from the compiler.
 func nameless(name string) bool {
-	return strings.HasPrefix(name, "<unnamed-") || strings.HasPrefix(name, "<anonymous-") || name == "__unnamed"
+	return lambda(name) || strings.HasPrefix(name, "<unnamed-") || strings.HasPrefix(name, "<anonymous-") || name == "__unnamed"
+}
+
+func lambda(name string) bool { return strings.HasPrefix(name, "<lambda_") }
+
+// call returns the operator() that a lambda's class declares, if typ is the type of it.
+func (m *maker) call(typ uint32, name string) (*die, error) {
+	r := m.at(typ)
+	if r == nil || r.kind != lfMFunction || !strings.HasPrefix(name, call) {
+		return nil, nil
+	}
+	f := &fields{b: r.data}
+	result, of := f.u32(), f.u32()
+	if c, ok := m.class(of); !ok || f.cut || !lambda(last(c.name)) {
+		return nil, nil
+	}
+	d, err := m.typ(of)
+	if err != nil {
+		return nil, err
+	}
+	for _, k := range d.kids {
+		if k.tag == dwarf.TagSubprogram && slices.Contains(k.attrs, attr{dwarf.AttrName, call}) {
+			return k, nil
+		}
+	}
+	// A template isn't in the list.
+	k := d.add(dwarf.TagSubprogram).named(call).set(dwarf.AttrDeclaration, true)
+	return k, m.of(k, result)
+}
+
+const call = "operator()"
+
+func last(name string) string {
+	all := parts(name)
+	return all[len(all)-1]
 }
 
 // typ returns the entry of a type, or nil for void.
@@ -286,7 +330,7 @@ func (m *maker) classOf(i uint32) (*die, error) {
 		d.tag = dwarf.TagEnumerationType
 	}
 	if !nameless(last) {
-		d.named(last)
+		d.named(unquoted(last))
 	}
 	if s, ok := m.lines[i]; ok {
 		d.set(dwarf.AttrDeclFile, int64(m.index(s.file)+1)).set(dwarf.AttrDeclLine, s.line)
@@ -404,6 +448,11 @@ func (m *maker) symbols(b []byte, place place) (out []span, err error) {
 			d.named(unquoted(last)).set(dwarf.AttrLowpc, at).set(dwarf.AttrHighpc, at+uint64(size))
 			if symbol != "" {
 				d.set(dwarf.AttrLinkageName, symbol)
+			}
+			if of, err := m.call(typ, last); err != nil {
+				return err
+			} else if of != nil {
+				d.set(dwarf.AttrSpecification, of)
 			}
 			out = append(out, span{at, at + uint64(size), d})
 			return m.signature(d, typ)

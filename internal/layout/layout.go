@@ -411,12 +411,12 @@ func (t Types) add(name, layout, in string) {
 	t[name] = layout
 }
 
-var mangled = regexp.MustCompile(`\b_+Z[\w$.]+`)
+var mangled = regexp.MustCompile(`\b_+Z[\w$.]+|\?[\w$.?@<>*]+`)
 
 // Rename returns the types with the symbols in their names replaced.
 func (t Types) Rename(to func(symbol string) string) Types {
 	rename := func(s string) string {
-		if !strings.Contains(s, "_Z") {
+		if !strings.Contains(s, "_Z") && !strings.Contains(s, "?") {
 			return s
 		}
 		return mangled.ReplaceAllStringFunc(s, to)

@@ -251,10 +251,6 @@ func (f *File) readCOFF(b []byte) error {
 // handling matches the names of what belongs to a function that handles exceptions.
 var handling = regexp.MustCompile(`^(__catch|__tryend|\?(catch|dtor|filt|fin))\$`)
 
-// inBlock matches the number of a block in the name of something in a function. Any block
-// before it in that function changes that number.
-var inBlock = regexp.MustCompile(`@\?(\d|[A-P]+@)\?`)
-
 // nameAsProgram gives each symbol the name that the program has for it as Raw: a PDB has
 // the one of the source for what only this file can use. Name doesn't depend on
 // the blocks of a function that come before.
@@ -269,50 +265,26 @@ func (f *File) nameAsProgram(o *coff.Object) error {
 			as[list[i].Place()] = n
 		}
 	}
-	type numbered struct {
-		*Sym
-		numbers []int
+	var names []string
+	for _, a := range f.Atoms {
+		for _, n := range a.Names {
+			names = append(names, n.Name)
+		}
 	}
-	same := map[string][]numbered{}
+	steady := coff.Steady(names)
 	for _, a := range f.Atoms {
 		for _, n := range a.Names {
 			if is := as[a.Addr+n.Off]; !n.Global && is != n.Name {
 				n.Raw = is
 			}
-			m := numbered{Sym: n}
-			name := inBlock.ReplaceAllStringFunc(n.Name, func(s string) string {
-				m.numbers = append(m.numbers, blockNumber(s[2:len(s)-1]))
-				return "@?*?"
-			})
-			if m.numbers != nil {
-				same[name] = append(same[name], m)
+			if is, ok := steady[n.Name]; ok {
+				raw := cmp.Or(n.Raw, n.Name)
+				f.rename(n, is)
+				n.Raw = raw
 			}
-		}
-	}
-	for name, in := range same {
-		slices.SortFunc(in, func(a, b numbered) int { return slices.Compare(a.numbers, b.numbers) })
-		for i, n := range in {
-			raw := cmp.Or(n.Raw, n.Name)
-			as := name
-			if i > 0 {
-				as += fmt.Sprint("#", i+1)
-			}
-			f.rename(n.Sym, as)
-			n.Raw = raw
 		}
 	}
 	return nil
-}
-
-// blockNumber reads a number as Microsoft's compiler writes it in a name.
-func blockNumber(s string) (n int) {
-	if len(s) == 1 && s[0] <= '9' {
-		return int(s[0]-'0') + 1
-	}
-	for _, c := range strings.TrimSuffix(s, "@") {
-		n = n<<4 | int(c-'A')
-	}
-	return n
 }
 
 // trimCode leaves out what fills up to the next function.

@@ -1,6 +1,7 @@
 package codeview
 
 import (
+	"cmp"
 	"debug/dwarf"
 	"errors"
 	"slices"
@@ -9,7 +10,7 @@ import (
 	"github.com/hamdiwanis/hotcraft/internal/coff"
 )
 
-// Info is the debug information of an object file.
+// Info is the debug information of an object file. Its names are those of coff.Steady.
 type Info struct {
 	*dwarf.Data // or nil, if the file has none
 
@@ -51,10 +52,17 @@ func eachPart(b []byte, each func(kind uint32, at int, b []byte) error) error {
 func Object(o *coff.Object) (*Info, error) {
 	const magic = 4
 	out := &Info{Names: map[uint64][]string{}}
+	var all []string
+	for _, s := range o.Symbols {
+		if s != nil && s.Section > 0 {
+			all = append(all, s.Name)
+		}
+	}
+	steady := coff.Steady(all)
 	for _, s := range o.Symbols {
 		if s != nil && s.Section > 0 && !s.Whole && s.Class != coff.Label {
 			at := Address(s.Section, s.Value)
-			out.Names[at] = append(out.Names[at], s.Name)
+			out.Names[at] = append(out.Names[at], cmp.Or(steady[s.Name], s.Name))
 		}
 	}
 	var types []byte
@@ -123,7 +131,7 @@ func Object(o *coff.Object) (*Info, error) {
 				if s == nil || s.Section < 1 || off+4 > len(b) {
 					return 0, "", false
 				}
-				place, name := Address(s.Section, s.Value+le.Uint32(b[off:])), s.Name
+				place, name := Address(s.Section, s.Value+le.Uint32(b[off:])), cmp.Or(steady[s.Name], s.Name)
 				if names := out.Names[place]; s.Whole || len(names) > 0 && !slices.Contains(names, name) {
 					if name = ""; len(names) > 0 {
 						name = names[0]

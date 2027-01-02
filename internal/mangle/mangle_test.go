@@ -31,6 +31,15 @@ var symbols = []struct{ is, as, ids string }{
 	{"_ZN1S2f1ENS_Ut0_E", "_ZN1S2f1ENS_Ut9_E", "1SUt0_"},
 	{"_ZZ3lamiENUliE_clEPZZ3lamiENKS_clEiE26_ZZ3lamiENKUliE_clEi.Frame.actor", "_ZZ3lamiENUliE8_clEPZZ3lamiENKS_clEiE27_ZZ3lamiENKUliE8_clEi.Frame.actor", "Z3lamiEUliE_"},
 	{"C.0@_ZZ4mainENKUliE_clEi", "C.0@_ZZ4mainENKUliE8_clEi", "Z4mainEUliE_"},
+	{"??R<lambda_0>@?0??f@@YAHH@Z@QEBA?A?<auto>@@XZ", "??R<lambda_9>@?0??f@@YAHH@Z@QEBA?A?<auto>@@XZ", "?0??f@@YAHH@Z<lambda_0>"},
+	{"??R<lambda_2>@@QEBA?A?<auto>@@H@Z", "??R<lambda_11>@@QEBA?A?<auto>@@H@Z", "<lambda_2>"},
+	{"?global@@3V<lambda_2>@@A", "?global@@3V<lambda_11>@@A", "<lambda_2>"},
+	{"??R<lambda_1>@?0???R<lambda_0>@?0??m@S@@QEBAHH@Z@QEBA?A?<auto>@@HPEBD@Z@QEBA?A?4@XZ", "??R<lambda_10>@?0???R<lambda_9>@?0??m@S@@QEBAHH@Z@QEBA?A?<auto>@@HPEBD@Z@QEBA?A?4@XZ",
+		"?0???R<lambda_0>@?0??m@S@@QEBAHH@Z@QEBA?A?<auto>@@HPEBD@Z<lambda_1> ?0??m@S@@QEBAHH@Z<lambda_0>"},
+	{"??$call@V<lambda_0>@?0??m@S@@QEBAHH@Z@H@@YAHV<lambda_0>@?0??m@S@@QEBAHH@Z@H@Z", "??$call@V<lambda_9>@?0??m@S@@QEBAHH@Z@H@@YAHV<lambda_9>@?0??m@S@@QEBAHH@Z@H@Z", "?0??m@S@@QEBAHH@Z<lambda_0>"},
+	{"?k@?*???R<lambda_3>@?*??by@@YAHH@Z@QEBA?A?<auto>@@H@Z@4HA", "?k@?*???R<lambda_12>@?*??by@@YAHH@Z@QEBA?A?<auto>@@H@Z@4HA", "?*??by@@YAHH@Z<lambda_3>"},
+	{"?k@?1???R<lambda_0>@?0?main@QEBA?A?<auto>@@H@Z@4HA", "?k@?1???R<lambda_9>@?0?main@QEBA?A?<auto>@@H@Z@4HA", "?0?main<lambda_0>"},
+	{"?by@@YAHH@Z$catch$1", "?by@@YAHH@Z$catch$1", ""},
 	{"_Z4mainv", "_Z4mainv", ""},
 	{"_Z5Ultrav", "_Z5Ultrav", ""},
 	{"_ZN3Ul_3$x_E", "_ZN3Ul_3$x_E", ""},
@@ -64,6 +73,39 @@ func TestRename(t *testing.T) {
 	}
 }
 
+// Microsoft's compiler has a hash for each lambda.
+func TestHash(t *testing.T) {
+	const a, b = "65e615be2a453ca0576c979606f46740", "a4618ef15ebbddf67d401626b1008bbb"
+	name := func(hash string) string {
+		return "??$grow@V<lambda_" + hash + ">@@PEBD_K@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@AEAAAEAV01@_KV<lambda_" + hash + ">@@PEBD_K@Z"
+	}
+	s, err := Parse(name(a))
+	if err != nil {
+		t.Fatal(err)
+	}
+	o, err := Parse("??R<lambda_" + b + ">@@QEBA@H@Z")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.Body == nil || len(s.Unnamed()) != 2 {
+		t.Fatalf("%+v, %+v", o, s.Unnamed())
+	}
+	if got := s.Rename(func(*Unnamed) int { return o.Body.Number }); got != name(b) {
+		t.Errorf("%s became %s", s.Text, got)
+	}
+}
+
+// A digit that stands for a name is the same lambda only if that is in the same function.
+func TestTwoOfOneName(t *testing.T) {
+	const one = "?f@@YAHPEAV<lambda_0>@?0??a@@YAHXZ@PEBV1?0??"
+	if s, err := Parse(one + "2@YAHXZ@@Z"); err != nil || len(s.Unnamed()) != 1 {
+		t.Errorf("%+v, %v", s, err)
+	}
+	if s, err := Parse(one + "b@@YAHXZ@@Z"); err == nil {
+		t.Errorf("read as %+v", s)
+	}
+}
+
 func TestBody(t *testing.T) {
 	for s, want := range map[string]string{
 		"_ZZ4mainENKUliE_clEi":             "Z4mainEUliE_",
@@ -74,6 +116,11 @@ func TestBody(t *testing.T) {
 		"_ZZ4mainENUliE_4_FUNEi":           "",
 		"_ZZZ4mainENKUliE_clEiE1n":         "",
 		"_ZTIZ4mainEUliE_":                 "",
+
+		"??R<lambda_0>@?0??f@@YAHH@Z@QEBA?A?<auto>@@XZ":                    "?0??f@@YAHH@Z<lambda_0>",
+		"??$?RH@<lambda_1>@?0??s@S@@SAHP6AXH@ZPEAU2@@Z@QEBA?A?<auto>@@H@Z": "?0??s@S@@SAHP6AXH@ZPEAU2@@Z<lambda_1>",
+		"?k@?0???R<lambda_0>@@QEBA@H@Z@4HA":                                "",
+		"??_R0?AV<lambda_0>@?0??f@@YAHH@Z@@8":                              "",
 	} {
 		p, err := Parse(s)
 		if err != nil {

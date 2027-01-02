@@ -148,9 +148,10 @@ func (ls Libraries) Find(name string) (uint64, error) {
 				continue
 			}
 			to := ls.follow(l, name, 0)
-			if to == 0 || to == at {
+			newer := strings.HasPrefix(l.name(), "ucrtbase")
+			if to == 0 || to == at || newer && strings.HasPrefix(in, "vcruntime") {
 				continue
-			} else if at != 0 {
+			} else if at != 0 && !(strings.HasPrefix(in, "ucrtbase") && strings.HasPrefix(l.name(), "vcruntime")) {
 				return 0, fmt.Errorf("both %s and %s have %s, and hcc can't tell which one the program would use", in, l.name(), name)
 			}
 			at, in = to, l.name()

@@ -52,6 +52,12 @@ static int caught(int n) {
 	}
 }
 
+static std::string letters(int n) {
+	char b[16];
+	snprintf(b, sizeof b, "%d", n);
+	return std::string(b) + "!";
+}
+
 static int by_lambda(int n) {
 	auto f = [n](int x) { return x + n; };
 	auto g = [&f](int x) { return f(x) + 10; };
@@ -80,7 +86,7 @@ int main() {
 	for (int n = 1;; n++) {
 		int s = pointer(1), a = shape->area(), c = caught(n), t = on_thread(), w = twice(n);
 		printf("n=%d step=%d calls=%d total=%d area=%d caught=%d mine=%d twice=%d other=%d text=%s lambda=%d looped=%d wrong=%d\n",
-			n, s, calls, total, a, c, t, w - 2 * n, count_of_other(), text(), by_lambda(n), looped > 0, (int)wrong);
+			n, s, calls, total, a, c, t, w - 2 * n, count_of_other(), text(), by_lambda(n) + (int)letters(7).size() - 2, looped > 0, (int)wrong);
 		Sleep(20);
 	}
 }

@@ -2,6 +2,7 @@ package winproc
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/image"
+	"github.com/hamdiwanis/hotcraft/internal/layout"
 	"github.com/hamdiwanis/hotcraft/internal/link"
 	"github.com/hamdiwanis/hotcraft/internal/obj"
 )
@@ -159,10 +161,11 @@ func (a *app) compile(file string) *obj.File {
 	a.n++
 	out := fmt.Sprintf("%s.%d.obj", file, a.n)
 	a.tool(a.compiler, slices.Concat(a.flags, []string{"/Z7", "/Gy", "/Gw", "/c", file, "/Fo" + out})...)
-	o, err := obj.Open(filepath.Join(a.dir, out))
-	if err != nil {
-		a.Fatal(err)
-	}
+	out = filepath.Join(a.dir, out)
+	o, err := obj.Open(out)
+	a.must(err)
+	_, o.Lambdas, err = layout.Read(out, os.ReadFile)
+	a.must(err)
 	return o
 }
 
@@ -190,7 +193,11 @@ func (a *app) edit(file string, pairs ...string) error {
 // patch gives the program what a new object file has. It returns the changed functions, and how long
 // the program stood still.
 func (a *app) patch(file string, is *obj.File) ([]string, time.Duration, error) {
-	patch, err := a.prog.Link([]link.Change{{Source: file, New: is}})
+	changes := []link.Change{{Source: file, New: is}}
+	if why := link.Match([]link.Part{{Program: a.prog, Changes: changes}}); why != nil {
+		return nil, 0, errors.New(strings.Join(why, "; "))
+	}
+	patch, err := a.prog.Link(changes)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -331,27 +338,6 @@ func edits(a *app) {
 	a.must(a.edit("app.cpp", "catch (const Newer &)", "catch (const std::bad_alloc &)"))
 	a.expect("caught=-48")
 
-	a.must(a.edit("app.cpp", "static int caught(int n) {", "static int again(int n) {\n\ttry {\n\t\treturn thrown(n);\n\t} catch (const std::logic_error &) {\n\t\tthrow;\n\t}\n}\n\nstatic int caught(int n) {", "\ttry {\n\t\treturn thrown(n);", "\ttry {\n\t\treturn again(n) + 1;"))
-	a.expect("caught=-48")
-	a.expect("caught=100[0-9]*")
-
-	// lambdas, and blocks that come before a static
-	a.expect("lambda=11")
-	a.must(a.edit("app.cpp", "return x + n;", "return x + n + 100;"))
-	a.expect("lambda=111")
-	a.must(a.edit("app.cpp", "auto f = [n](int x)", "auto h = [](int x) { return x * 1000; };\n\tauto f = [n](int x)", "f(x) + 10", "f(x) + h(2)"))
-	a.expect("lambda=2101")
-	steps = a.value("step") - 3000000
-	a.must(a.edit("app.cpp", "\tstatic int steps;", "\tif (n == -5) {\n\t\tstatic int never = 7;\n\t\tnever++;\n\t}\n\tstatic int steps;"))
-	a.expect("step=300[0-9]*")
-	if s := a.value("step") - 3000000; s < steps || s > steps+500 {
-		a.Fatalf("step went from %d to %d", steps, s)
-	}
-
-	// a static that is set up when the new code first runs, and a new class
-	a.must(a.edit("app.cpp", "static const char *text() {", "struct Round : Shape {\n\tint area() override { return 3; }\n};\nstatic const char *text() {\n\tstatic std::string made = std::string(\"made\") + \" here\";\n\tstatic Shape *shapes[] = {new Round, new Square};\n\tif (dynamic_cast<Round *>(shapes[0]) && !dynamic_cast<Round *>(shapes[1]) && made.size() == 9 && shapes[0]->area() == 3) return \"all-right\";"))
-	a.expect("text=all-right")
-
 	// what would need more than new code
 	if err := a.edit("app.cpp", "int fresh = 5", "int fresh = 6"); err == nil || !strings.Contains(err.Error(), "initial value") {
 		a.Error(err)
@@ -362,6 +348,45 @@ func edits(a *app) {
 	if n := strings.Count(strings.Join(a.all, "\n"), "made log"); n != 1 {
 		a.Errorf("the static with a constructor was made %d times", n)
 	}
+}
+
+// TestMore makes edits whose names, types or unwind information need more than the ones in TestEdits.
+func TestMore(t *testing.T) {
+	for _, c := range []string{"cl", "clang-cl"} {
+		t.Run(c, func(t *testing.T) {
+			t.Parallel()
+			more(start(t, c, "/Od", "/MDd"))
+		})
+	}
+}
+
+func more(a *app) {
+	// an exception that is caught and thrown again in new code
+	a.must(a.edit("app.cpp", "static int caught(int n) {\n\ttry {\n\t\treturn thrown(n);", "static int again(int n) {\n\ttry {\n\t\treturn thrown(n);\n\t} catch (const std::runtime_error &) {\n\t\tthrow;\n\t}\n}\n\nstatic int caught(int n) {\n\ttry {\n\t\treturn again(n) + 1000000;"))
+	a.expect("caught=-3")
+	a.expect("caught=100[0-9]*")
+
+	// lambdas, and blocks that come before a static
+	a.expect("lambda=11")
+	a.must(a.edit("app.cpp", "return x + n;", "return x + n + 100;"))
+	a.expect("lambda=111")
+	a.must(a.edit("app.cpp", "auto f = [n](int x)", "auto h = [](int x) { return x * 1000; };\n\tauto f = [n](int x)", "return g(1) - n;", "return g(1) - n + h(2);"))
+	a.expect("lambda=2111")
+	text := a.texts["app.cpp"]
+	if err := a.edit("app.cpp", "auto f = [n](int x)", "auto f = [n, h](int x)"); err == nil || !strings.Contains(err.Error(), "captures") {
+		a.Error(err)
+	}
+	a.texts["app.cpp"] = text
+	steps := a.value("step")
+	a.must(a.edit("app.cpp", "\tstatic int steps;", "\tif (n == -5) {\n\t\tstatic int never = 7;\n\t\tnever++;\n\t}\n\tstatic int steps;"))
+	a.expect("step=[0-9]+")
+	if s := a.value("step"); s < steps || s > steps+500 {
+		a.Fatalf("step went from %d to %d", steps, s)
+	}
+
+	// a static that is set up when the new code first runs, and a new class
+	a.must(a.edit("app.cpp", "static const char *text() {", "struct Round : Shape {\n\tint area() override { return 3; }\n};\nstatic const char *text() {\n\tstatic std::string made = std::string(\"made\") + \" here\";\n\tstatic Shape *shapes[] = {new Round, new Square};\n\tif (dynamic_cast<Round *>(shapes[0]) && !dynamic_cast<Round *>(shapes[1]) && made.size() == 9 && shapes[0]->area() == 3) return \"all-right\";"))
+	a.expect("text=all-right")
 }
 
 // The linker can make one function of two that are the same. A change to one would change the other.
