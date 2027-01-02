@@ -34,6 +34,9 @@ What changes for people who use hotcraft. The newest version comes first.
   hcc only gives them an old date.
 - On Linux on ARM, a save could, very rarely, make a program miss a signal that it waited for in
   `epoll_pwait` or a similar call.
+- In an optimised program, hcc could overlook a running function that was just catching a C++
+  exception. It then said "patched", and if the old code of that function didn't go with the
+  new, the program could crash. Now hcc sees the function, or looks again a moment later.
 
 ## 0.2.0 (1 January 2027)
 

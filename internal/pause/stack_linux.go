@@ -206,7 +206,9 @@ func (w *walker) unwind(u *unwinder) Stack {
 	calls := 0
 	for f := w.start; calls < 1<<16; calls++ {
 		up, ok, err := u.caller(&f)
-		if err != nil && in(w.text, f.pc) {
+		if err == errThrows {
+			s.Lost = true
+		} else if err != nil && in(w.text, f.pc) {
 			if w.returns(w.text, f.link()) {
 				s.Maybe = append(s.Maybe, f.link())
 			}

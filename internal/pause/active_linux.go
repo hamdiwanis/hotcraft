@@ -1,6 +1,7 @@
 package pause
 
 import (
+	"bytes"
 	"os"
 	"slices"
 	"syscall"
@@ -12,7 +13,8 @@ func (t *tracer) Active(code, frames, ours, main [][2]uint64, held int, stack ui
 		return len(code), true
 	}
 	defer mem.Close()
-	_, text, all, stacks := maps(t.pid, ours)
+	regions, text, all, stacks := maps(t.pid, ours)
+	u := &unwinder{mem: mem, regions: regions, tables: map[uint64]span{}, loaded: t.loaded}
 	left := budget(largest)
 	for _, th := range t.now {
 		var r syscall.PtraceRegs
@@ -26,6 +28,8 @@ func (t *tracer) Active(code, frames, ours, main [][2]uint64, held int, stack ui
 		}
 		if th.tid == held {
 			sp, fp, link = stack, stack, 0
+		} else if u.throws(pc) {
+			return len(code), false
 		}
 		i := slices.IndexFunc(stacks, func(s span) bool { return sp >= s.from && sp < s.to })
 		if i < 0 {
@@ -44,6 +48,16 @@ func (t *tracer) Active(code, frames, ours, main [][2]uint64, held int, stack ui
 		}
 	}
 	return -1, false
+}
+
+// throws reports whether a thread is in a function that ends a throw.
+func (u *unwinder) throws(pc uint64) bool {
+	var b [4]byte
+	if _, err := u.mem.ReadAt(b[:], int64(pc-4)); err != nil || bytes.HasSuffix(b[:], systemCall) {
+		return false // most threads wait
+	}
+	_, _, err := u.callerAt(&frame{pc: pc, inner: true}, pc)
+	return err == errThrows
 }
 
 // active is walk for when a mistake is not only a wrong hint. It follows the

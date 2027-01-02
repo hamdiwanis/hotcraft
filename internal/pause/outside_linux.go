@@ -67,6 +67,13 @@ func (u *unwinder) inside(f frame, code []Code, left *budget) *Code {
 			return n
 		}
 		up, ok, err := u.caller(&f)
+		if err == errThrows { // where it jumps to may only be in a register
+			for _, v := range f.reg {
+				if n := at(v&addressBits, false); n != nil {
+					return n
+				}
+			}
+		}
 		if err != nil || ok && !f.inner && up.reg[stackReg] <= f.reg[stackReg] {
 			break
 		}

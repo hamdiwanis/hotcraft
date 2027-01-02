@@ -1,6 +1,7 @@
 package pause
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -12,6 +13,11 @@ import (
 // where each function's caller is (DWARF's call frame information).
 
 var errNoTable = errors.New("no unwind table")
+
+// errThrows means that a thread is in a function that ends a throw. It writes the
+// registers of the function that catches over those that it saved, moves the stack
+// pointer there and jumps. Until then, neither tells the truth.
+var errThrows = errors.New("the unwind tables don't describe the end of a throw")
 
 // Longest is how long hcc follows the calls of a program that stands still.
 // Real programs take milliseconds. Damaged tables could take minutes.
@@ -286,6 +292,20 @@ const (
 type row struct {
 	frame rule // where the caller's stack begins: reg + off, or expr
 	regs  [33]rule
+	saves *[2]bool // whether it ever saves registers 0 and 1
+}
+
+// throws reports whether a function saves the two registers that an exception is
+// passed in. Only those that end a throw do, and the return from a signal.
+func (w row) throws(d cursor, from, code uint64, data int64, encoding byte) bool {
+	at := len(d.room) - int(d.end-d.at)
+	if d.err != nil || at < 0 || bytes.IndexByte(d.room[at:], 0x80) < 0 || bytes.IndexByte(d.room[at:], 0x81) < 0 {
+		return false
+	}
+	first := w
+	w.saves = new([2]bool)
+	w.run(&d, &first, from, ^uint64(0), code, data, encoding)
+	return w.saves[0] && w.saves[1]
 }
 
 // caller returns the call that f is in. ok is false if there is none.
@@ -378,7 +398,9 @@ func (u *unwinder) step(f *frame, pc, record uint64) (up frame, ok bool, err err
 	if err := now.run(&c, nil, from, ^uint64(0), code, data, encoding); err != nil {
 		return up, false, err
 	}
-	first = now
+	if first = now; !signal && now.throws(d, from, code, data, encoding) {
+		return up, false, errThrows
+	}
 	if err := now.run(&d, &first, from, pc, code, data, encoding); err != nil {
 		return up, false, err
 	}
@@ -436,6 +458,9 @@ func (w *row) run(c *cursor, first *row, at, pc, code uint64, data int64, encodi
 	set := func(reg uint64, r rule) {
 		if reg < uint64(len(w.regs)) {
 			w.regs[reg] = r
+		}
+		if reg < 2 && r.kind == saved && w.saves != nil {
+			w.saves[reg] = true
 		}
 	}
 	restore := func(reg uint64) {

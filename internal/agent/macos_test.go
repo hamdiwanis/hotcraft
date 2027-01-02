@@ -82,6 +82,42 @@ func TestMacOSStacks(t *testing.T) {
 	}
 }
 
+// A library function that doesn't set the frame pointer, and what it called, lead to
+// its caller only through the stack.
+func TestMacOSHiddenCallers(t *testing.T) {
+	const loop, start = 0x1100, 0x3300
+	b := macos(t, "hides")
+	for range 2 { // both kinds of tables
+		at, caller, other, n := le.Uint64(b), le.Uint64(b[8:]), le.Uint64(b[16:]), 8*le.Uint64(b[24:])
+		got, err := new(Conn).stacks(b[32 : 32+n])
+		b = b[32+n:]
+		want := [][]uint64{
+			{at + 8, loop, caller, other, start},
+			{at + 0x44, loop, start},
+			{at + 0x88, loop, start},
+			{loop, at + 12, caller, other, start},
+			{loop, loop, at + 12, caller, other, start},
+			{loop, caller, start},
+		}
+		if err != nil || len(got) != len(want) {
+			t.Fatalf("%d threads, want %d, and %v", len(got), len(want), err)
+		}
+		for i := range want {
+			if !slices.Equal(got[i].At, want[i]) || got[i].Cut {
+				t.Errorf("%d: %#x, want %#x, cut %v", i, got[i].At, want[i], got[i].Cut)
+			}
+		}
+	}
+}
+
+// A thread that has the frame pointer of the function where it goes on, but isn't there yet.
+func TestMacOSSwitches(t *testing.T) {
+	const want = "seen\nseen\ncan't tell\nseen\ncan't tell\n"
+	if got := string(macos(t, "switches")); got != want {
+		t.Errorf("%q, want %q", got, want)
+	}
+}
+
 func TestMacOSCrowd(t *testing.T) {
 	if got := string(macos(t, "crowds")); got != "0\n-4\n" {
 		t.Error(got)
