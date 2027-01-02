@@ -2,6 +2,12 @@
 
 What changes for people who use hotcraft. The newest version comes first.
 
+## 0.2.1 (2 January 2027)
+
+- On a Mac, hcc sometimes asked for a restart because "the program has stored a pointer to" a
+  changed constant, although it hadn't: two small numbers in the system's memory looked like
+  one. In a test, that was 1 in 340 starts of a program. It can still happen after `hcc attach`.
+
 ## 0.2.0 (2 January 2027)
 
 - hotcraft runs on Linux on ARM (arm64), with gcc and clang. What is different there is in
