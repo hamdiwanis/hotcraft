@@ -6,6 +6,8 @@ What changes for people who use hotcraft. The newest version comes first.
 
 - On a Mac, hcc sometimes refused a table that got more rows, because a counter of the system
   looked like a pointer to it. It doesn't any more.
+- hcc names the function that keeps a pointer to a changed table also when the computer is so
+  busy that the program hardly runs.
 
 ## 0.2.0 (2 January 2027)
 

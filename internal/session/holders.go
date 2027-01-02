@@ -242,18 +242,33 @@ func (s *Session) among(in process, old []link.Moved, found [][2]uint64) (out []
 		code.mem = mem
 	}
 	code.copies = s.copies()
-	for n := 1; ; n++ {
+	const patience = 2 * time.Second
+	begin := time.Now()
+	var told []held // what the latest look found that could tell whose the pointers are
+	for n := 1; ; {
 		more, err := s.calling(in, ranges(old), places, code)
 		for i := range more {
 			more[i].What = what(more[i].at)
 		}
-		if n == 5 || err == nil && !slices.ContainsFunc(more, func(u held) bool { return !u.Ends && !u.done }) {
+		stays := func(u held) bool { return !u.Ends && !u.done }
+		unknown := slices.ContainsFunc(more, func(u held) bool { return stays(u) && u.Func == "" })
+		if err == nil && !unknown {
+			told = more
+		}
+		if n == 5 || err == nil && !slices.ContainsFunc(more, stays) {
+			if err == nil && told != nil {
+				more = told
+			}
 			for _, u := range more {
 				out = append(out, u.Use)
 			}
 			return out, err
 		}
+		starved := pause.Starved(int(in.PID))
 		time.Sleep(10 * time.Millisecond)
+		if !unknown || !starved() || time.Since(begin) > patience {
+			n++
+		}
 	}
 }
 

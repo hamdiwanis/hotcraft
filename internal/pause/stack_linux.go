@@ -313,6 +313,28 @@ func Ran(pid int, thread uint64) (ns uint64) {
 	return ns
 }
 
+// Starved returns a function that reports whether a thread of the process has waited
+// for a processor ever since, and so is where it was.
+func Starved(pid int) func() bool {
+	t := &tracer{pid: pid}
+	waiting := func(tid int) bool { return state(pid, tid) == "R" }
+	tids, _ := t.tids()
+	ran := map[int]uint64{}
+	for _, tid := range tids {
+		if waiting(tid) {
+			ran[tid] = Ran(pid, uint64(tid))
+		}
+	}
+	return func() bool {
+		for tid, before := range ran {
+			if waiting(tid) && before != 0 && Ran(pid, uint64(tid)) == before {
+				return true
+			}
+		}
+		return false
+	}
+}
+
 // MainEnded reports whether the main thread of a process is over. The others
 // may go on.
 func MainEnded(pid int) bool { return ended(pid, pid) }

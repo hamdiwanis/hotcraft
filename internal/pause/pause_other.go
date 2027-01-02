@@ -38,6 +38,9 @@ func ours(pid int) bool {
 // Ran returns 0: the agent says it with the stacks.
 func Ran(pid int, thread uint64) uint64 { return 0 }
 
+// Starved is only for Linux.
+func Starved(pid int) func() bool { return func() bool { return false } }
+
 // Room is only for Linux.
 func Room(pid int, sp, own uint64, others []uint64) uint64 { return 0 }
 
