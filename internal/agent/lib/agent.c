@@ -407,7 +407,9 @@ struct image {
 	char *name;
 };
 
-static int neat; // pointers are only at multiples of 8 in the memory that memory_next is at
+// In the memory that memory_next is at, pointers are only at multiples of 8, and
+// have no tags: malloc's counters often look like one that has.
+static int neat, untagged;
 
 typedef void each_image(const struct image *im, const char *name);
 static void each_loaded(each_image *f);
@@ -583,7 +585,7 @@ static int next_area(uint64_t *from, uint64_t *to, int *stack) {
 		*from = a;
 		*to = a += size;
 		*stack = info.user_tag == VM_MEMORY_STACK;
-		neat = info.user_tag == VM_MEMORY_MALLOC; // malloc's own data, not what it returns
+		neat = untagged = info.user_tag == VM_MEMORY_MALLOC; // malloc's own data, not what it returns
 		unused = info.share_mode == SM_EMPTY;
 		blank = !info.external_pager && !info.shadow_depth;
 		if (info.protection & VM_PROT_WRITE) return 1;
@@ -2978,7 +2980,7 @@ static ssize_t pointers(const struct piece *in, size_t nin) {
 			for (uint64_t i = 0; i + 8 <= got; i++) {
 				uint64_t v;
 				memcpy(&v, copy + i, 8);
-				v &= ~0ull >> 16;
+				if (!untagged) v &= ~0ull >> 16;
 				if (v - low >= high - low || (neat && (at + i) % 8)) continue;
 				for (size_t j = 0; j < nin; j++) {
 					if (v - in[j].from >= in[j].to - in[j].from) continue;
