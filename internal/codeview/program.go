@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"path"
 	"strings"
+
+	"github.com/hamdiwanis/hotcraft/internal/coff"
 )
 
 // Program has the types of a program, from its PDB.
@@ -61,6 +63,9 @@ type Symbol struct {
 	Func    bool
 	Thread  bool // Off is from where the thread-locals begin
 	Global  bool // other modules can use it
+
+	at    int // where its place is in the records
+	place uint64
 }
 
 // Symbols lists those of a module, and its source file, if it says so.
@@ -68,6 +73,68 @@ func (p *Program) Symbols(b []byte) (out []Symbol, file string, err error) {
 	if len(b) < 4 {
 		return nil, "", nil
 	}
+	out, err = list(b[4:], func(id uint32) { file = p.source(id) })
+	return out, file, err
+}
+
+// Statics lists the symbols of an object file, in the order in which a program has them.
+func Statics(o *coff.Object) (out []Symbol, err error) {
+	for _, s := range o.Sections {
+		if s.Name != ".debug$S" || len(s.Data) < 4 {
+			continue
+		}
+		to := map[uint32]*coff.Symbol{}
+		for _, r := range s.Relocs {
+			if r.Type == coff.SecRel {
+				to[r.Off] = o.Symbols[r.Symbol]
+			}
+		}
+		err := eachPart(s.Data[4:], func(kind uint32, at int, b []byte) error {
+			if kind != partSymbols {
+				return nil
+			}
+			more, err := list(b, func(uint32) {})
+			for _, y := range more {
+				if at := to[uint32(4+at+y.at)]; at != nil && at.Section > 0 {
+					y.Section, y.Off = uint16(at.Section), y.Off+at.Value
+					y.place = Address(at.Section, y.Off)
+					out = append(out, y)
+				}
+			}
+			return err
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// Place is the address of a symbol that Statics returned.
+func (s *Symbol) Place() uint64 { return s.place }
+
+// Unique gives each symbol that only its own file can use a name of its own: several
+// functions, and variables in different blocks, can have the same one.
+func Unique(list []Symbol) []string {
+	out, seen := make([]string, len(list)), map[string]int{}
+	for i, s := range list {
+		if s.Global {
+			continue
+		}
+		n := s.Name
+		if s.In != "" {
+			n = s.In + "::" + n
+		}
+		if seen[n]++; seen[n] > 1 {
+			n += fmt.Sprint("#", seen[n])
+		}
+		out[i] = n
+	}
+	return out
+}
+
+// list reads symbols.
+func list(b []byte, build func(id uint32)) (out []Symbol, err error) {
 	var open []string
 	in := func() string {
 		if len(open) == 0 {
@@ -75,13 +142,14 @@ func (p *Program) Symbols(b []byte) (out []Symbol, file string, err error) {
 		}
 		return open[len(open)-1]
 	}
-	err = records(b[4:], func(r record) error {
+	err = records(b, func(r record) error {
 		f := &fields{b: r.data}
 		switch r.kind {
 		case sLProc32, sGProc32, sLProc32ID, sGProc32ID, sLProc32DPC, sLProc32DPCID:
 			f.take(12)
 			s := Symbol{Size: f.u32(), Func: true, Global: r.kind == sGProc32 || r.kind == sGProc32ID}
 			f.take(12)
+			s.at = r.at + 28
 			s.Off, s.Section = f.u32(), f.u16()
 			f.u8()
 			s.Name = f.text()
@@ -97,16 +165,17 @@ func (p *Program) Symbols(b []byte) (out []Symbol, file string, err error) {
 		case sLData32, sGData32, sLThread32, sGThread32:
 			f.u32()
 			s := Symbol{In: in(), Thread: r.kind == sLThread32 || r.kind == sGThread32, Global: r.kind == sGData32 || r.kind == sGThread32}
+			s.at = r.at + 4
 			s.Off, s.Section = f.u32(), f.u16()
 			if s.Name = f.text(); s.Name != "" { // a table of a switch has none
 				out = append(out, s)
 			}
 		case sBuildInfo:
-			file = p.source(f.u32())
+			build(f.u32())
 		}
 		return nil
 	})
-	return out, file, err
+	return out, err
 }
 
 // source returns the file that a compiler was called for.

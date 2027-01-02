@@ -96,7 +96,8 @@ type Program struct {
 	DataAt, DataEnd uint64  // free part of the data pool
 	Blocks          *uint64 // used part of the block for new thread-locals, of all modules
 	JumpSize        uint64  // of the jump written over an old function
-	Sizeless        bool    // Mach-O: the symbols don't say how large something is
+	Windows         bool
+	Sizeless        bool // Mach-O: the symbols don't say how large something is
 
 	// Holds says whether a variable still has this value, which it began with. Nil if the
 	// program may use it at any time.
@@ -626,8 +627,10 @@ func (l *linker) follow() {
 			in.visit(pl, r, false)
 		}
 		for _, f := range pl.file.Frames[pl.atom] {
-			for _, r := range f.CIE.Relocs {
-				l.visit(pl, r, true)
+			if f.CIE != nil {
+				for _, r := range f.CIE.Relocs {
+					l.visit(pl, r, true)
+				}
 			}
 			for _, r := range f.FDE.Relocs {
 				l.visit(pl, r, true)
@@ -1096,6 +1099,11 @@ func (l *linker) extern(s *obj.Sym, threadLocal bool) (uint64, error) {
 		}
 		return l.at(k, 0)
 	}
+	if l.Windows {
+		if at, ok, err := l.imported(s.Name); ok {
+			return at, err
+		}
+	}
 	switch strings.TrimLeft(s.Name, "_") {
 	case "dso_handle":
 		return l.dsoHandle()
@@ -1181,6 +1189,9 @@ func (l *linker) apply(pl *place, r obj.Reloc, base uint64, unwind bool) error {
 	if err != nil {
 		return err
 	}
+	if l.bySlot(r.Sym) {
+		s = l.slot(s)
+	}
 	v := s + uint64(r.Add)
 	if offset, ok := blockOffset(s); ok { // in a descriptor
 		v = offset + uint64(r.Add)
@@ -1223,6 +1234,8 @@ func (l *linker) apply(pl *place, r obj.Reloc, base uint64, unwind bool) error {
 		return nil
 	case obj.TPOff32:
 		return l.put32(at, int64(v))
+	case obj.ImageRel32:
+		return l.fromStart(pl, r, at, v)
 	case obj.Call32:
 		if d := int64(v - at); d != int64(int32(d)) {
 			v = l.stub(pl.source, s) + uint64(r.Add)
@@ -1355,6 +1368,9 @@ func (l *linker) stub(source string, v uint64) uint64 {
 
 // unwind writes the unwind records of the loaded functions.
 func (l *linker) unwind() error {
+	if l.Windows {
+		return l.unwindWindows()
+	}
 	type rec struct {
 		pl *place
 		r  *obj.Record

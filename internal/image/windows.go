@@ -276,7 +276,8 @@ func (im *Image) readPDB(path string, id [16]byte) error {
 			}
 			s.parts = append(s.parts, f)
 		}
-		for _, y := range list {
+		names := codeview.Unique(list)
+		for i, y := range list {
 			at, ok := w.at(y.Section, y.Off)
 			if y.Thread {
 				at, ok = w.thread+uint64(y.Off), true
@@ -291,11 +292,7 @@ func (im *Image) readPDB(path string, id [16]byte) error {
 			}
 			threads[at] = threads[at] || y.Thread
 			if !y.Global {
-				name := y.Name
-				if y.In != "" {
-					name = y.In + "::" + name
-				}
-				u.syms[name] = Sym{Addr: at, Size: uint64(y.Size), Func: y.Func, TLS: y.Thread}
+				u.syms[names[i]] = Sym{Addr: at, Size: uint64(y.Size), Func: y.Func, TLS: y.Thread}
 			}
 		}
 		s.code = u.code
@@ -409,4 +406,12 @@ func (w *windows) details() (*details, error) {
 		return nil, err
 	}
 	return &details{p, program}, nil
+}
+
+// Base is where a program of Windows wants to begin.
+func (im *Image) Base() uint64 {
+	if im.windows == nil {
+		return 0
+	}
+	return im.windows.base
 }

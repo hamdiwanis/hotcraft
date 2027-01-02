@@ -11,7 +11,7 @@ import (
 )
 
 type Module struct {
-	Header uint64 // macOS: where it starts, for a library
+	Header uint64 // where it starts. macOS: for a library
 
 	Bound func(name string, own uint64) (uint64, error)
 

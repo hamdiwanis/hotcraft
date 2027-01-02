@@ -29,7 +29,7 @@ func (f *File) copy(name func(string) string) *File {
 	}
 	records := map[*Record]*Record{}
 	record := func(r *Record) *Record {
-		if records[r] == nil {
+		if r != nil && records[r] == nil {
 			records[r] = &Record{Data: r.Data, Relocs: c.relocs(r.Relocs)}
 		}
 		return records[r]

@@ -273,7 +273,9 @@ func (f *File) syms(do func(*Sym)) {
 		}
 		relocs(a.Relocs)
 		for _, r := range f.Frames[a] {
-			relocs(r.CIE.Relocs)
+			if r.CIE != nil {
+				relocs(r.CIE.Relocs)
+			}
 			relocs(r.FDE.Relocs)
 		}
 	}

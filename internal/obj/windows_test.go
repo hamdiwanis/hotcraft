@@ -58,7 +58,7 @@ func TestWindows(t *testing.T) {
 			{"?zero", BSS, 4, false, false},
 			{"?hero", BSS, 16, false, false},
 			{"?mine", TLS, 4, false, false},
-			{"?n@?1??go@Hero", Data, 4, false, false},
+			{"?n@?*??go@Hero", Data, 4, false, false},
 			{"??_7Hero", ROData, 0, true, false},
 			{"??_R0?AUHero", Data, 0, true, false},
 		} {

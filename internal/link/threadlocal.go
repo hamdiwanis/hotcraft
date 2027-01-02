@@ -123,6 +123,8 @@ func (l *linker) checkAccess(pl *place, r obj.Reloc) error {
 	}
 	if module, _, err := l.thread(pl, r.Sym, r); err != nil || module != blockModule {
 		return err
+	} else if l.Windows {
+		return fmt.Errorf("new thread-local variable: %s", r.Sym.Name)
 	}
 	ok := r.Kind == obj.TLSOff32 || described(r.Kind)
 	if !ok {

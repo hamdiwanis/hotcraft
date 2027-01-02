@@ -212,7 +212,7 @@ func (g *graft) take() string {
 	c.finish()
 	records := map[*Record]*Record{}
 	record := func(r *Record) *Record {
-		if records[r] == nil {
+		if r != nil && records[r] == nil {
 			records[r] = &Record{Data: r.Data, Relocs: c.relocs(r.Relocs)}
 			c.finish()
 		}
@@ -346,7 +346,9 @@ func (f *File) leadsFrom(a *Atom, do func(*Atom)) {
 	}
 	each(a.Relocs)
 	for _, fr := range f.Frames[a] {
-		each(fr.CIE.Relocs)
+		if fr.CIE != nil {
+			each(fr.CIE.Relocs)
+		}
 		each(fr.FDE.Relocs)
 	}
 }
