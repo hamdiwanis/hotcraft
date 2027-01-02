@@ -56,8 +56,9 @@ type Image struct {
 	Entry uint64 // the C library's code that calls main (ELF)
 	Loads bool   // it finds functions by name while it runs
 
-	stacks string
-	fixed  [2]uint64 // where it always is, or nothing (Linux)
+	stacks  string
+	windows *windows
+	fixed   [2]uint64 // where it always is, or nothing (Linux)
 }
 
 // Code returns the program's bytes at an address, or fewer if it has none.
@@ -72,7 +73,8 @@ func (im *Image) Code(addr, n uint64) []byte {
 
 type unit struct {
 	path   string // a base name if the folder isn't known
-	object string // macOS: the file it was linked from
+	object string // macOS, Windows: the file it was linked from
+	module int    // Windows: its number in the PDB
 	made   int64  // macOS: when that was written, in seconds
 	syms   map[string]Sym
 	code   [][2]uint64 // where its functions are (on Linux only with debug information)
@@ -96,6 +98,8 @@ func Open(path string) (_ *Image, err error) {
 	}
 	if string(magic) == "\x7fELF" {
 		err = im.readELF()
+	} else if string(magic[:2]) == "MZ" {
+		err = im.readPE()
 	} else {
 		err = im.readMachO()
 	}

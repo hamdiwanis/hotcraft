@@ -25,6 +25,7 @@ type maker struct {
 	later  []func() error
 	lines  map[uint32]source // where a class is
 	index  func(file string) int
+	part   bool // it's a part of a program: the types are those of all files
 }
 
 type source struct {
@@ -418,15 +419,19 @@ func (m *maker) symbols(b []byte, place place) (out []span, err error) {
 		case sLData32, sGData32, sLThread32, sGThread32:
 			typ := f.u32()
 			at, _, ok := place(r.at + 4)
+			thread := r.kind == sLThread32 || r.kind == sGThread32
+			if thread && m.part { // it counts from where the thread-locals begin
+				at, ok = uint64(le.Uint32(r.data[4:])), true
+			}
 			f.take(6)
 			name := f.text()
-			if !ok {
+			if !ok || name == "" { // the linker left it out, or it's the table of a switch
 				return nil
 			}
 			if in == m.unit {
 				in, name = m.space(name)
 			}
-			return m.variable(in, name, typ, at, r.kind == sLThread32 || r.kind == sGThread32)
+			return m.variable(in, name, typ, at, thread)
 		case sUDT:
 			typ, name := f.u32(), f.text()
 			if c, ok := m.class(typ); ok && c.name == name || names[name] {
@@ -493,6 +498,9 @@ func (m *maker) udtLines(name func(r *record) (class uint32, s source, ok bool))
 func (m *maker) finish(files []string, rows []row, spans []span) (*dwarf.Data, error) {
 	// A class that no variable has the type of still has to be known.
 	for i := range m.all {
+		if m.part {
+			break
+		}
 		i := firstType + uint32(i)
 		if c, ok := m.class(i); ok && !c.declared && c.kind != lfEnum {
 			if _, err := m.typ(i); err != nil {

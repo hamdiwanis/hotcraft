@@ -615,7 +615,7 @@ func (s *Session) Vanished(files []string) []string {
 		return nil
 	}
 	return slices.DeleteFunc(files, func(f string) bool {
-		return compdb.Dialect(f) == "" || !missing(f) || !b.exe.im.Describes(f) && !slices.Contains(b.sources, f)
+		return decl.Dialect(f) == "" || !missing(f) || !b.exe.im.Describes(f) && !slices.Contains(b.sources, f)
 	})
 }
 

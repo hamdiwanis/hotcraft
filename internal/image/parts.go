@@ -64,6 +64,15 @@ func (im *Image) Parts() (*Parts, error) {
 		defer e.Close()
 		return p, p.readELF(e)
 	}
+	if im.windows != nil {
+		l, err := load(im.Path)
+		if err != nil {
+			return nil, err
+		}
+		defer l.Close()
+		p.readPE(l)
+		return p, nil
+	}
 	m, err := mac.Open(im.Path)
 	if err != nil {
 		return nil, err

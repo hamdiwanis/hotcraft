@@ -40,7 +40,7 @@ int blocks(int k) {
 `
 
 func TestWindows(t *testing.T) {
-	wincc.Each(t, func(t *testing.T, compile func(name, source string, options ...string) string) {
+	wincc.Each(t, func(t *testing.T, compile wincc.Compile) {
 		read := func(source string) Types {
 			types, _, err := Read(compile("a.cpp", source), os.ReadFile)
 			if err != nil {
@@ -88,7 +88,7 @@ func TestWindows(t *testing.T) {
 }
 
 func TestWindowsPlaces(t *testing.T) {
-	wincc.Each(t, func(t *testing.T, compile func(name, source string, options ...string) string) {
+	wincc.Each(t, func(t *testing.T, compile wincc.Compile) {
 		places, _, err := Places(compile("a.cpp", "int one(int i) {\n\treturn i;\n}\n\nstruct S {\n\tint two() {\n\t\treturn 2;\n\t}\n};\nint three() { return S().two(); }\n"))
 		if err != nil {
 			t.Fatal(err)

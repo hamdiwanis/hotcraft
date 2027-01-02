@@ -40,7 +40,7 @@ func read(t *testing.T, path string) *coff.Object {
 }
 
 func TestObject(t *testing.T) {
-	wincc.Each(t, func(t *testing.T, compile func(name, source string, options ...string) string) {
+	wincc.Each(t, func(t *testing.T, compile wincc.Compile) {
 		i, err := Object(read(t, compile("a.cpp", program)))
 		if err != nil {
 			t.Fatal(err)
@@ -83,7 +83,7 @@ func TestObject(t *testing.T) {
 }
 
 func TestTypesElsewhere(t *testing.T) {
-	wincc.Each(t, func(t *testing.T, compile func(name, source string, options ...string) string) {
+	wincc.Each(t, func(t *testing.T, compile wincc.Compile) {
 		o := read(t, compile("a.cpp", program))
 		for _, p := range o.Sections {
 			if p.Name == ".debug$T" { // as with /Zi
@@ -98,7 +98,7 @@ func TestTypesElsewhere(t *testing.T) {
 
 // A file that was cut off or overwritten gives an error or wrong names, but no panic.
 func TestDamaged(t *testing.T) {
-	wincc.Each(t, func(t *testing.T, compile func(name, source string, options ...string) string) {
+	wincc.Each(t, func(t *testing.T, compile wincc.Compile) {
 		path := compile("a.cpp", program)
 		good := read(t, path)
 		random := rand.New(rand.NewPCG(1, 2))

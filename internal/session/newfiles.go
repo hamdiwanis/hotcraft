@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/compdb"
+	"github.com/hamdiwanis/hotcraft/internal/decl"
 	"github.com/hamdiwanis/hotcraft/internal/image"
 	"github.com/hamdiwanis/hotcraft/internal/layout"
 	"github.com/hamdiwanis/hotcraft/internal/link"
@@ -339,7 +340,7 @@ func (s *Session) survey() []string {
 				}
 				continue
 			}
-			if known[path] || compdb.Dialect(name) == "" && !header(name) || s.ignored(path) {
+			if known[path] || decl.Dialect(name) == "" && !header(name) || s.ignored(path) {
 				continue
 			}
 			fi, err := e.Info()
@@ -1010,7 +1011,7 @@ func (s *Session) search(symbols []string, listed bool, have func(*unit) bool) (
 	files := slices.Concat(slices.Collect(maps.Keys(n.files)), s.others)
 	slices.Sort(files)
 	for _, f := range slices.Compact(files) {
-		if n.unlisted[f] || compdb.Dialect(f) == "" || !n.changed[f] && !listed && n.listed[f] != nil || !mentions(f) {
+		if n.unlisted[f] || decl.Dialect(f) == "" || !n.changed[f] && !listed && n.listed[f] != nil || !mentions(f) {
 			continue
 		}
 		u := n.units[f]
@@ -1076,7 +1077,7 @@ func (s *Session) outsider(file string) (u *unit, why string) {
 	var best *unit
 	most := math.MinInt
 	for _, u := range s.units {
-		if !u.lib && !s.part(u) || compdb.Dialect(u.Source) != compdb.Dialect(file) {
+		if !u.lib && !s.part(u) || decl.Dialect(u.Source) != decl.Dialect(file) {
 			continue
 		}
 		if n := common(filepath.Dir(u.Source), filepath.Dir(file)); n > most || n == most && best.lib && !u.lib {
@@ -1087,7 +1088,7 @@ func (s *Session) outsider(file string) (u *unit, why string) {
 		return nil, "it is next to the files of a library, and hotcraft can't add a file to one"
 	}
 	if best == nil {
-		return nil, fmt.Sprintf("the program has no other file in %s, so its compiler options aren't known", compdb.Dialect(file))
+		return nil, fmt.Sprintf("the program has no other file in %s, so its compiler options aren't known", decl.Dialect(file))
 	}
 	e := best.usual().For(file)
 	e.Join(s.entries)
@@ -1199,7 +1200,7 @@ func (s *Session) known(files map[string]bool) map[string]bool {
 	n, out := &s.around, maps.Clone(files)
 	maps.DeleteFunc(out, func(f string, _ bool) bool {
 		_, arrived := n.arrived[f]
-		return arrived && (n.came[f] || compdb.Dialect(f) != "")
+		return arrived && (n.came[f] || decl.Dialect(f) != "")
 	})
 	return out
 }
@@ -1253,7 +1254,7 @@ func (s *Session) unlisted(b *build, im *image.Image, libs []*image.Image) []com
 	var news []string
 	for _, im := range append(slices.Clone(libs), im) {
 		news = append(news, slices.DeleteFunc(im.Sources(), func(f string) bool {
-			return b.listed[f] != nil || slices.Contains(b.unread.files, f) || compdb.Dialect(f) == "" || missing(f) || added(f) || before(f)
+			return b.listed[f] != nil || slices.Contains(b.unread.files, f) || decl.Dialect(f) == "" || missing(f) || added(f) || before(f)
 		})...)
 	}
 	found := s.standIns(gone, distinct(news), t)

@@ -37,7 +37,7 @@ func startsWith(f *File, name string) *Atom {
 }
 
 func TestWindows(t *testing.T) {
-	wincc.Each(t, func(t *testing.T, compile func(name, source string, options ...string) string) {
+	wincc.Each(t, func(t *testing.T, compile wincc.Compile) {
 		f, err := Open(compile("a.cpp", forWindows))
 		if err != nil {
 			t.Fatal(err)
@@ -103,7 +103,7 @@ func TestWindows(t *testing.T) {
 
 // A change shows in the function that has it, and in no other.
 func TestWindowsChanges(t *testing.T) {
-	wincc.Each(t, func(t *testing.T, compile func(name, source string, options ...string) string) {
+	wincc.Each(t, func(t *testing.T, compile wincc.Compile) {
 		prints := func(source string) map[string]string {
 			f, err := Open(compile("a.cpp", source))
 			if err != nil {

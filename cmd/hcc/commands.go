@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/hamdiwanis/hotcraft/internal/compdb"
+	"github.com/hamdiwanis/hotcraft/internal/decl"
 	"github.com/hamdiwanis/hotcraft/internal/record"
 	"github.com/hamdiwanis/hotcraft/internal/session"
 	"github.com/hamdiwanis/hotcraft/internal/trust"
@@ -134,7 +135,7 @@ func (r *runner) locate() (string, error) {
 	}
 	fi, missing := os.Stat(name)
 	switch {
-	case missing == nil && compdb.Dialect(name) != "":
+	case missing == nil && decl.Dialect(name) != "":
 		return "", fmt.Errorf("%s is a source file. Give hcc the program that is built from it", name)
 	case missing == nil && fi.Mode().IsRegular() && !strings.Contains(name, "/"):
 		return "", fmt.Errorf("there is no command %s; did you mean ./%[1]s?", name)

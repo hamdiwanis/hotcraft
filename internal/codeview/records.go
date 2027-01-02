@@ -46,6 +46,7 @@ const (
 	lfInterface   = 0x1519
 	lfFuncID      = 0x1601
 	lfMFuncID     = 0x1602
+	lfBuildInfo   = 0x1603
 	lfStringID    = 0x1605
 	lfUDTSrcLine  = 0x1606
 	lfUDTModLine  = 0x1607
@@ -66,6 +67,7 @@ const (
 	sCompile3     = 0x113c
 	sLProc32ID    = 0x1146
 	sGProc32ID    = 0x1147
+	sBuildInfo    = 0x114c
 	sInlineSite   = 0x114d
 	sInlineEnd    = 0x114e
 	sProcIDEnd    = 0x114f
