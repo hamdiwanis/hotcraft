@@ -10,7 +10,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/hamdiwanis/hotcraft/internal/compdb"
+	"github.com/hamdiwanis/hotcraft/internal/decl"
 	"github.com/hamdiwanis/hotcraft/internal/mac"
 	"github.com/hamdiwanis/hotcraft/internal/obj"
 )
@@ -138,7 +138,7 @@ func readSource(info, abbrev, line, ranges, str []byte, more map[string][]byte) 
 	s.code, _ = d.Ranges(c)
 	if lines, err := d.LineReader(c); err == nil && lines != nil {
 		for _, f := range lines.Files() {
-			if f != nil && compdb.Dialect(f.Name) != "" && abs(f.Name) != s.path {
+			if f != nil && decl.Dialect(f.Name) != "" && abs(f.Name) != s.path {
 				s.parts = append(s.parts, abs(f.Name))
 			}
 		}

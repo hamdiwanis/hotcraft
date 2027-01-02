@@ -6,6 +6,8 @@ import (
 	"errors"
 	"io"
 	"slices"
+
+	"github.com/hamdiwanis/hotcraft/internal/obj"
 )
 
 // Details reads the debug information of single units of an ELF program: the
@@ -15,11 +17,17 @@ type Details struct {
 	file *elf.File
 	info io.ReaderAt
 	rest map[string][]byte
+
+	windows *details
 }
 
 func (im *Image) Details() (*Details, error) {
 	if len(im.sources) == 0 {
 		return nil, errors.New("no debug information")
+	}
+	if im.windows != nil {
+		w, err := im.windows.details()
+		return &Details{im: im, windows: w}, err
 	}
 	e, err := elf.Open(im.Path)
 	if err != nil {
@@ -46,12 +54,27 @@ func (im *Image) Details() (*Details, error) {
 	return d, nil
 }
 
-func (d *Details) Close() { d.file.Close() }
+func (d *Details) Close() {
+	if d.windows != nil {
+		d.windows.Close()
+		return
+	}
+	d.file.Close()
+}
 
 // Of returns what a unit has, or nil if that isn't known, and the addresses that
 // it refers to by number.
 func (d *Details) Of(unit int) (out *dwarf.Data, addresses []byte, err error) {
 	u := &d.im.units[unit]
+	if w := d.windows; w != nil {
+		defer obj.Damaged(d.im.windows.pdb, &err)
+		symbols, lines, err := w.Of(u.module)
+		if err != nil {
+			return nil, nil, err
+		}
+		out, err := w.program.Unit(symbols, lines, d.im.windows.at, d.im.windows.names)
+		return out, nil, err
+	}
 	var found *source
 	for _, s := range d.im.sources {
 		if s.path == u.path && slices.Equal(s.code, u.code) {

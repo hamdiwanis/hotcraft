@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/hamdiwanis/hotcraft/internal/codeview"
+	"github.com/hamdiwanis/hotcraft/internal/coff"
 	"github.com/hamdiwanis/hotcraft/internal/mac"
 	"github.com/hamdiwanis/hotcraft/internal/mangle"
 	"github.com/hamdiwanis/hotcraft/internal/obj"
@@ -151,6 +153,9 @@ func open(path string) (*dwarf.Data, symbols, error) {
 	if bytes.HasPrefix(b, []byte("\x7fELF")) {
 		return openELF(b)
 	}
+	if coff.Is(b) {
+		return openCOFF(b)
+	}
 	m, err := mac.NewFile(bytes.NewReader(b))
 	if err != nil {
 		return nil, symbols{}, err
@@ -177,6 +182,23 @@ func open(path string) (*dwarf.Data, symbols, error) {
 	}
 	d, err := m.DWARF()
 	return d, s, err
+}
+
+func openCOFF(b []byte) (*dwarf.Data, symbols, error) {
+	s := symbols{names: map[uint64]string{}, constant: map[uint64]bool{}}
+	o, err := coff.Read(b)
+	if err != nil {
+		return nil, s, err
+	}
+	i, err := codeview.Object(o)
+	if err != nil {
+		return nil, s, err
+	}
+	for at, names := range i.Names {
+		s.names[at] = names[0]
+		s.constant[at] = o.Sections[at>>32-1].Flags&coff.Write == 0
+	}
+	return i.Data, s, nil
 }
 
 // openELF moves the sections of an object file apart, by changing the values

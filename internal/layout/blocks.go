@@ -90,6 +90,9 @@ func (o *operators) blocks(out Types) {
 		if classes {
 			kind = decl.Class
 		}
+		if slices.ContainsFunc(list, func(s spot) bool { return s.line == 0 }) {
+			list = o.inside(v, kind, len(list)) // CodeView doesn't say where they are
+		}
 		slices.SortStableFunc(list, func(a, b spot) int { return a.line - b.line })
 		var lines []int
 		for _, s := range list {
@@ -97,7 +100,7 @@ func (o *operators) blocks(out Types) {
 		}
 		sum := func(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s)))[:16] }
 		var words []string
-		if !slices.ContainsFunc(list, func(s spot) bool { return s.file != list[0].file }) {
+		if len(list) > 0 && !slices.ContainsFunc(list, func(s spot) bool { return s.file != list[0].file }) {
 			for _, b := range o.file(list[0].file).Blocks(kind, v.name, lines) {
 				words = append(words, sum(b.Around)+":"+sum(b.Own))
 			}
@@ -107,6 +110,21 @@ func (o *operators) blocks(out Types) {
 		}
 		out.add("blocks of "+v.scope+v.name, strings.Join(words, " "), v.in)
 	}
+}
+
+// inside finds variables in the text of their function, or returns nil.
+func (o *operators) inside(v variable, kind []string, n int) (out []spot) {
+	fn := o.begins[v.in]
+	if fn.line == 0 {
+		return nil
+	}
+	for _, l := range o.file(fn.file).Inside(kind, v.name, fn.line) {
+		out = append(out, spot{file: fn.file, line: l})
+	}
+	if len(out) != n {
+		return nil
+	}
+	return out
 }
 
 // Sure adds what functions do where their blocks are unknown: while that stays

@@ -1773,7 +1773,7 @@ func likely(u *unit, files []string) (with, others []string) {
 		}
 	}
 	for _, f := range files {
-		if compdb.Dialect(f) != compdb.Dialect(u.Source) {
+		if decl.Dialect(f) != decl.Dialect(u.Source) {
 			continue
 		}
 		text, _ := os.ReadFile(f)

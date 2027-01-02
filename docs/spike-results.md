@@ -1154,6 +1154,37 @@ no PDB, as with `/Z7` the types are in the object files.
 
 To run it, in a command prompt of Visual Studio: `go test ./tools/windows`.
 
+## Windows: object files and debug information
+
+hcc's own code now reads what the compilers of Windows write: object files, also with
+`/bigobj`, finished programs and their PDBs. hcc doesn't run there yet, so nobody can use it.
+
+The debug information is translated into the form that hcc reads on Linux. So the checks for
+changed structs, variables and functions are the same code for all systems. The tests passed
+on 2 January 2027 on Windows Server 2025 with Microsoft's compiler (14.44) and clang-cl, with
+debug builds. They edit a file, and compare the new object file with the old one and with the
+PDB. Programs and object files with damaged bytes give an error, not a crash.
+
+| Program | PDB | Open | Read one source file's part |
+|---|---|---|---|
+| The shell of SQLite, 2 files | 2.7 MB | 7 ms | 11 and 30 ms |
+| One file with much of the C++ library | 3.8 MB | 8 ms | 28 ms |
+
+What we learned, and what is left for the next items:
+
+1. **Names depend on other code.** Microsoft's compiler puts the number of the block into the
+   name of a static variable in a function, so an `if` before it gives it another name. The
+   name of a lambda comes from a hash that changes with the file's path at least; what else it
+   depends on isn't known. hcc has to match both in another way.
+2. **The PDB has the short names** of static variables and functions, the object file the
+   long ones. The old object file has to translate.
+3. **With `/Zi` the types are in a PDB** beside the object file. hcc says so and refuses. Its
+   own compile uses `/Z7`.
+4. **Optimised code** is refused for now.
+
+Not tried: an object file with very many sections from Microsoft's compiler. The one in the
+tests comes from clang, in the same form.
+
 ## What ran?
 
 `hcc ran` counts the calls of the program's own functions for a while, and those

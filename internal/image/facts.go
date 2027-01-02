@@ -55,6 +55,8 @@ func Look(path string) (*Facts, error) {
 		return facts, nil
 	case string(magic) == elf.ELFMAG:
 		return facts, facts.elf(f)
+	case string(magic[:2]) == "MZ":
+		return facts, facts.pe(path)
 	case bytes.Equal(magic, []byte{0xca, 0xfe, 0xba, 0xbe}):
 		facts.Foreign = "several processors"
 		return facts, nil

@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"debug/dwarf"
 	"debug/elf"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
+	"github.com/hamdiwanis/hotcraft/internal/codeview"
+	"github.com/hamdiwanis/hotcraft/internal/coff"
 	"github.com/hamdiwanis/hotcraft/internal/mac"
 	"github.com/hamdiwanis/hotcraft/internal/mangle"
 	"github.com/hamdiwanis/hotcraft/internal/obj"
@@ -231,6 +234,20 @@ func openings(d *dwarf.Data, unit *dwarf.Entry, names map[uint64][]string) map[u
 func functions(object []byte) (*dwarf.Data, map[uint64][]string, error) {
 	if bytes.HasPrefix(object, []byte(elf.ELFMAG)) {
 		return elfFunctions(object)
+	}
+	if coff.Is(object) {
+		o, err := coff.Read(object)
+		if err != nil {
+			return nil, nil, err
+		}
+		i, err := codeview.Object(o)
+		if err == nil && i.Data == nil {
+			err = errors.New("no debug information")
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		return i.Data, i.Names, nil
 	}
 	return machoFunctions(object)
 }

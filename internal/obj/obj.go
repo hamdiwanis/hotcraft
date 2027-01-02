@@ -17,6 +17,7 @@ import (
 	"strings"
 	"unsafe"
 
+	"github.com/hamdiwanis/hotcraft/internal/coff"
 	"github.com/hamdiwanis/hotcraft/internal/decl"
 )
 
@@ -44,7 +45,7 @@ type Atom struct {
 	Data     []byte // nil for BSS
 	Size     uint64
 	Relocs   []Reloc
-	Names    []*Sym // named symbols at offset 0
+	Names    []*Sym // named symbols at offset 0. That of a vtable on Windows is 8 bytes later
 	EntSize  uint64 // of a section whose constants the linker merges
 	Strings  bool   // each of those ends with a zero, and EntSize is that of a character
 	CStrings bool   // it's one text, as in a Mac's object file
@@ -109,6 +110,7 @@ const (
 	TLSDescCall             // marks the call of the function in the descriptor
 	TLSPairPage21           // ADRP of S's module and its offset there
 	TLSPairOff12            // its ADD offset
+	ImageRel32              // S + A - the start of the program's file in memory (Windows)
 )
 
 // Wide reports whether it's for 8 bytes.
@@ -130,7 +132,8 @@ type Reloc struct {
 }
 
 // A Frame is the unwind information of one function: a DWARF FDE, and the
-// CIE it refers to. The word at offset 4 of FDE is left for the linker.
+// CIE it refers to. The word at offset 4 of FDE is left for the linker. On Windows,
+// FDE is an entry of .pdata, and CIE is nil.
 type Frame struct {
 	Func *Atom
 	CIE  *Record
@@ -148,6 +151,7 @@ type File struct {
 	Defs   map[string]*Sym // named definitions
 	Frames map[*Atom][]*Frame
 	MachO  bool
+	COFF   bool
 
 	// Sections has the debug information. It fails with fs.ErrNotExist if the file at Path is gone or another one.
 	Sections func() ([]DebugSection, error)
@@ -285,6 +289,8 @@ func open(path string, optimised bool) (_ *File, err error) {
 	case bytes.HasPrefix(b, []byte("\xcf\xfa\xed\xfe")):
 		f.arm64 = true
 		err = f.readMachO(b)
+	case coff.Is(b):
+		err = f.readCOFF(b)
 	default:
 		err = fmt.Errorf("not an ELF or Mach-O object (is -flto on?)")
 	}
@@ -386,7 +392,7 @@ func (f *File) rename(n *Sym, name string) {
 // IsPart reports whether a function is a piece of another one that the
 // compiler moved away because it rarely runs. Only that function enters it,
 // at any place.
-func IsPart(name string) bool { return part.MatchString(name) }
+func IsPart(name string) bool { return part.MatchString(name) || tryPart.MatchString(name) }
 
 var part = regexp.MustCompile(`\.cold(\.\d+)?$`)
 
@@ -429,13 +435,16 @@ func (a *Atom) Coroutine() bool {
 // or without macOS's leading underscore.
 func IsVTable(name string) bool {
 	n := "_" + strings.TrimLeft(name, "_")
-	return strings.HasPrefix(n, "_ZTV") || strings.HasPrefix(n, "_ZTT") || strings.HasPrefix(n, "_ZTC")
+	return strings.HasPrefix(name, "??_7") || strings.HasPrefix(name, "??_8") || strings.HasPrefix(n, "_ZTV") || strings.HasPrefix(n, "_ZTT") || strings.HasPrefix(n, "_ZTC")
 }
 
 func IsTypeInfo(name string) bool {
 	n := "_" + strings.TrimLeft(name, "_")
-	return strings.HasPrefix(n, "_ZTI") || strings.HasPrefix(n, "_ZTS")
+	return strings.HasPrefix(name, "??_R") || throws.MatchString(name) || strings.HasPrefix(n, "_ZTI") || strings.HasPrefix(n, "_ZTS")
 }
+
+// throws matches what says on Windows which type a throw has: _TI1H, _CTA1H, and _CT??_R0H@84.
+var throws = regexp.MustCompile(`^_(TI|CTA)[C-X]*\d|^_CT\?\?_R`)
 
 // Sanitizers and coverage tell their libraries about a file's variables with these.
 func instruments(name string) bool { return instrumentation.MatchString(name) }
@@ -446,7 +455,7 @@ var instrumentation = regexp.MustCompile(`^_sub_[ID]_\d+_\d+$|^_*[a-z]+san\.modu
 // globals, or at exit, to destroy an array. The compiler numbers them.
 func IsStartup(name string) bool {
 	n := strings.TrimLeft(name, "_")
-	return instruments(name) || strings.HasPrefix(n, "GLOBAL__") || strings.HasPrefix(n, "ZGIW") || strings.HasPrefix(n, "cxx_global_var_init") ||
+	return strings.HasPrefix(name, "??__E") || strings.HasPrefix(name, "??__F") || instruments(name) || strings.HasPrefix(n, "GLOBAL__") || strings.HasPrefix(n, "ZGIW") || strings.HasPrefix(n, "cxx_global_var_init") ||
 		strings.HasPrefix(n, "cxx_global_array_dtor") || strings.Contains(n, "__static_initialization_and_destruction_") ||
 		arrayDtor.MatchString(name)
 }

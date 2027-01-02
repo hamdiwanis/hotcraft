@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/hamdiwanis/hotcraft/internal/compdb"
+	"github.com/hamdiwanis/hotcraft/internal/decl"
 	"github.com/hamdiwanis/hotcraft/internal/link"
 	"github.com/hamdiwanis/hotcraft/internal/obj"
 )
@@ -21,7 +22,7 @@ func (q *search) left(files map[string]bool, patches []*link.Patch) (why, note s
 	}
 	var headers []string
 	for f := range files {
-		if !known[f] && compdb.Dialect(f) == "" {
+		if !known[f] && decl.Dialect(f) == "" {
 			headers = append(headers, f)
 		}
 	}
@@ -58,7 +59,7 @@ func (s *Session) user(headers []string, known map[string]bool) (source, header 
 	for _, im := range s.allImages() {
 		built := at(im.Path).changed
 		for _, src := range im.Sources() {
-			if known[src] || !filepath.IsAbs(src) || compdb.Dialect(src) == "" || missing(src) {
+			if known[src] || !filepath.IsAbs(src) || decl.Dialect(src) == "" || missing(src) {
 				continue
 			}
 			u, _ := s.outsider(src)

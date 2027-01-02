@@ -97,17 +97,6 @@ func (e *Entry) asked() (lang string) {
 	return lang
 }
 
-// Dialect returns "C" or "C++" for a source, and "" for any other file.
-func Dialect(path string) string {
-	switch filepath.Ext(path) {
-	case ".c":
-		return "C"
-	case ".cc", ".cpp", ".cxx", ".c++", ".C":
-		return "C++"
-	}
-	return ""
-}
-
 // Changed returns the options that only one of two commands has. They are
 // harmless if they do no more than an edit of the source could: code that was
 // compiled with either then fits in one program.

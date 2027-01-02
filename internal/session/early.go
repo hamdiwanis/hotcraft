@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/hamdiwanis/hotcraft/internal/agent"
-	"github.com/hamdiwanis/hotcraft/internal/compdb"
+	"github.com/hamdiwanis/hotcraft/internal/decl"
 	"github.com/hamdiwanis/hotcraft/internal/link"
 	"github.com/hamdiwanis/hotcraft/internal/obj"
 	"github.com/hamdiwanis/hotcraft/internal/pause"
@@ -59,7 +59,7 @@ func (s *Session) alone(files map[string]bool, units, ahead []*unit, current fun
 	used := slices.DeleteFunc(slices.Collect(maps.Keys(c.made)), func(f string) bool { return f == u.Source })
 	unfit := func(f string) bool {
 		_, ok := t.base[u].made[f]
-		return !ok || compdb.Dialect(f) != "" // others may get a header that is new here
+		return !ok || decl.Dialect(f) != "" // others may get a header that is new here
 	}
 	if errs[0] != nil || !u.current() || len(t.changed(used)) > 0 || slices.ContainsFunc(used, unfit) || !maps.Equal(p.types, c.types) {
 		return nil, false, nil

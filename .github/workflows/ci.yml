@@ -144,6 +144,27 @@ jobs:
         if: ${{ !cancelled() && startsWith(matrix.part, 'edits') }}
         run: part="${{ matrix.part }}"; .github/edits.sh "${part#edits }" -timeout 55m ${{ runner.os == 'macOS' && '-parallel 2' || '' }}
 
+  # hcc doesn't run there yet. This is what it can read.
+  windows:
+    if: ${{ !inputs.often }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: cmd
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.27.x"
+          cache: false
+      - name: object files, programs and debug information
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
+          go vet ./internal/coff ./internal/codeview ./internal/pdb ./internal/obj ./internal/layout ./internal/image || exit 1
+          go test -count=1 -v ./internal/coff ./internal/codeview || exit 1
+          go test -count=1 -v -run Windows ./internal/obj ./internal/layout ./internal/image
+
   often:
     if: ${{ inputs.often }}
     strategy:

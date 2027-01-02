@@ -305,3 +305,30 @@ func (s *Source) Blocks(kind []string, name string, lines []int) []Block {
 	}
 	return out
 }
+
+// Inside returns the lines on which the function that begins on a line declares
+// what Blocks finds, or nil if that isn't clear.
+func (s *Source) Inside(kind []string, name string, line int) (lines []int) {
+	first := slices.IndexFunc(s.blocks[1:], func(b block) bool { return s.tokens[b.from].line >= line }) + 1
+	if first == 0 {
+		return nil
+	}
+	body := s.blocks[first]
+	for _, b := range s.blocks[first+1:] {
+		if b.from > body.to && s.tokens[b.from].line == s.tokens[body.from].line {
+			return nil // several in a line
+		}
+	}
+	found := false
+	for i := body.from; i < body.to; i++ {
+		switch t := s.tokens[i]; {
+		case t.text == ";" || t.text == "{" || t.text == "}":
+			found = false
+		case slices.Contains(kind, t.text):
+			found = true
+		case found && t.text == name:
+			lines, found = append(lines, t.line), false
+		}
+	}
+	return lines
+}
